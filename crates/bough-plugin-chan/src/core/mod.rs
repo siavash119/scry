@@ -180,6 +180,7 @@ impl ChanCore {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn view_hints_len(&self) -> usize {
         self.view_hints.lock().map_or(0, |g| g.len())
     }

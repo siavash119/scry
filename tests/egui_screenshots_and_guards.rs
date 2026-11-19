@@ -1,0 +1,1056 @@
+#![cfg(any(feature = "egui", feature = "egui-glow"))]
+
+#[cfg(feature = "egui")]
+use std::io::Cursor;
+
+#[cfg(feature = "egui")]
+use bough_core::{MediaKey, ShellCommand};
+use bough_core::{ShellTabKind, TabTree, TestSandbox, ThemePreset};
+use bough_egui::{BrowserShell, PluginRoute, ShellProfile, ViewRouter};
+#[cfg(feature = "egui")]
+use bough_runtime::ClipboardPayload;
+use bough_runtime::{SettingsEvent, ShellSettingsMessage};
+#[cfg(feature = "egui")]
+use image::{ImageFormat, Rgba, RgbaImage};
+#[cfg(feature = "egui")]
+use rschan::core::PostStreamMessage;
+use rschan::model::api::{Post, Thread};
+use rschan::model::archive_store::ArchiveStore;
+#[cfg(feature = "egui")]
+use rschan::model::session::ThreadViewMode;
+#[cfg(feature = "egui")]
+use rschan::model::settings::PostCardWidthMode;
+use rschan::model::settings::SettingsMessage;
+use rschan::{CHAN_PLUGIN_ID, ChanPlugin, Message};
+
+#[cfg(any(feature = "egui", feature = "egui-glow"))]
+#[allow(dead_code)]
+fn create_sandboxed_chan_egui_shell(test_name: &str) -> (TestSandbox, BrowserShell, egui::Context) {
+    let sandbox = TestSandbox::new(test_name);
+    let profile =
+        ShellProfile::sandboxed("rschan-egui", "rschan", true, &sandbox).with_toolkit_id("egui");
+
+    let mut router = ViewRouter::new();
+    router.register_plugin(ChanPlugin::new_plugin());
+
+    let mut init_tree: TabTree<PluginRoute> = TabTree::new();
+    init_tree.add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
+
+    let mut shell = BrowserShell::new_with_tree(profile, router, init_tree);
+    for msg in [
+        SettingsMessage::SiteApiBaseChanged("http://127.0.0.1:9".to_string()),
+        SettingsMessage::SiteImageBaseChanged("http://127.0.0.1:9".to_string()),
+        SettingsMessage::SiteStaticBaseChanged("http://127.0.0.1:9".to_string()),
+        SettingsMessage::SiteSysBaseChanged("http://127.0.0.1:9".to_string()),
+        SettingsMessage::SaveSiteConfig,
+    ] {
+        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, Message::Settings(msg));
+    }
+
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        },
+    );
+    (sandbox, shell, ctx)
+}
+
+#[allow(dead_code)]
+fn send_key_and_drain(
+    shell: &mut BrowserShell,
+    ctx: &egui::Context,
+    screen: egui::Rect,
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+    _text: Option<&str>,
+) {
+    let events = vec![egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }];
+    shell.run_headless_frame(
+        ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events,
+            ..Default::default()
+        },
+    );
+    for _ in 0..4 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        shell.run_headless_frame(
+            ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                ..Default::default()
+            },
+        );
+    }
+}
+
+#[cfg(feature = "egui")]
+fn find_png_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                find_png_files(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("png") {
+                out.push(path);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "egui")]
+#[test]
+fn test_gui_post_and_thread_screenshots_via_shortcuts_selection_gallery_and_clipboard() {
+    if !bough_egui::is_offscreen_wgpu_available() {
+        return;
+    }
+
+    let (sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_gui_screenshots_s_shift_s_selection_gallery");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+
+    let shots_dir = sandbox.join("custom_screenshots");
+    std::fs::create_dir_all(&shots_dir).expect("create shots dir");
+
+    for msg in [
+        SettingsMessage::ScreenshotsInputChanged(shots_dir.to_string_lossy().to_string()),
+        SettingsMessage::SaveScreenshotsDirectory,
+        SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
+        SettingsMessage::PostCardMaxWidthInputChanged("720".to_string()),
+    ] {
+        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, Message::Settings(msg));
+    }
+
+    let store = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .archive
+        .clone();
+
+    let op_time = 1_710_700_000_u64;
+    let op_tim = 1_710_700_000_111_u64;
+    let reply_tim = 1_710_700_000_222_u64;
+    let posts = vec![
+        Post {
+            no: 700_100,
+            resto: 0,
+            time: op_time,
+            name: "Anonymous".to_string(),
+            sub: Some("Offscreen WGPU Thread".to_string()),
+            com: Some("&gt;&gt;700101 Short OP with striped chart".to_string()),
+            tim: Some(op_tim),
+            filename: Some("stripes".to_string()),
+            ext: Some(".png".to_string()),
+            fsize: Some(48_000),
+            w: Some(1200),
+            h: Some(600),
+            tn_w: Some(250),
+            tn_h: Some(125),
+            ..Default::default()
+        },
+        Post {
+            no: 700_101,
+            resto: 700_100,
+            time: op_time + 10,
+            name: "Anonymous".to_string(),
+            com: Some("Nested reply body".to_string()),
+            tim: Some(reply_tim),
+            filename: Some("thumb_two".to_string()),
+            ext: Some(".png".to_string()),
+            fsize: Some(12_000),
+            w: Some(320),
+            h: Some(240),
+            tn_w: Some(125),
+            tn_h: Some(94),
+            ..Default::default()
+        },
+        Post {
+            no: 700_102,
+            resto: 700_100,
+            time: op_time + 20,
+            name: "Anonymous".to_string(),
+            com: Some("Third reply in thread".to_string()),
+            ..Default::default()
+        },
+        Post {
+            no: 700_103,
+            resto: 700_100,
+            time: op_time + 30,
+            name: "Anonymous".to_string(),
+            com: Some("Fourth reply for multi-post selection".to_string()),
+            ..Default::default()
+        },
+    ];
+    let thread = Thread { posts };
+    store
+        .save_thread("g", 700_100, &thread)
+        .expect("save thread");
+
+    // Write high-contrast vertical stripes PNG for OP full image + thumbnail, and blue thumbnail for 700101
+    let thread_dir = store.thread_dir("g", op_time, 700_100);
+    let thumbs_dir = store.thread_thumbnails_dir("g", op_time, 700_100);
+    let mut stripe_img = RgbaImage::new(1200, 600);
+    for (x, _y, px) in stripe_img.enumerate_pixels_mut() {
+        let v = if (x / 6).is_multiple_of(2) { 255_u8 } else { 0_u8 };
+        *px = Rgba([v, v, v, 255]);
+    }
+    let mut stripe_png = Vec::new();
+    image::DynamicImage::ImageRgba8(stripe_img)
+        .write_to(&mut Cursor::new(&mut stripe_png), ImageFormat::Png)
+        .expect("encode stripes");
+    store
+        .write_media_file(&thread_dir.join(format!("{op_tim}.png")), &stripe_png)
+        .expect("write full op png");
+    store
+        .write_media_file(&thumbs_dir.join(format!("{op_tim}s.jpg")), &stripe_png)
+        .expect("write op thumb");
+
+    let mut blue_png = Vec::new();
+    image::DynamicImage::ImageRgba8(RgbaImage::from_pixel(125, 94, Rgba([40, 110, 235, 255])))
+        .write_to(&mut Cursor::new(&mut blue_png), ImageFormat::Png)
+        .expect("encode blue thumb");
+    store
+        .write_media_file(&thumbs_dir.join(format!("{reply_tim}s.jpg")), &blue_png)
+        .expect("write reply thumb");
+
+    shell.submit_url("/g/thread/700100");
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        },
+    );
+    let tab_id = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("active thread tab");
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(thread),
+        },
+    );
+    // Expand OP image inline + nest >>700101 under OP
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::ToggleExpandMedia(vec![700_100])),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::QuoteLeftClicked {
+            path: vec![700_100],
+            target: rschan::model::api::post::QuoteTarget::Local(700_101),
+        }),
+    );
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        },
+    );
+
+    // 1. Press `S` (Shift+S -> ScreenshotSelectedPosts) -> focused OP post (with expanded image & nested reply) in Tight mode (`crop_to_content_width = true`)
+    send_key_and_drain(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::S,
+        egui::Modifiers::SHIFT,
+        Some("S"),
+    );
+
+    let mut saved_pngs = Vec::new();
+    find_png_files(&shots_dir, &mut saved_pngs);
+    assert_eq!(
+        saved_pngs.len(),
+        1,
+        "pressing `S` (Shift+S) must persist 1 PNG screenshot to configured directory"
+    );
+    let shot1 = image::open(&saved_pngs[0])
+        .expect("open focused post PNG")
+        .into_rgba8();
+    assert!(
+        shot1.width() <= 750 && shot1.width() >= 380,
+        "Tight-mode post screenshot must crop width to <= 750px (max_card_width 720 + margin), got {}",
+        shot1.width()
+    );
+    assert!(shot1.height() >= 250);
+
+    // Verify sandbox clipboard received matching RgbaImage!
+    match shell.sandbox_clipboard() {
+        Some(ClipboardPayload::RgbaImage {
+            width,
+            height,
+            rgba,
+        }) => {
+            assert_eq!((*width, *height), shot1.dimensions());
+            assert_eq!(rgba.len(), (*width as usize) * (*height as usize) * 4);
+        }
+        other => panic!("expected RgbaImage in sandbox_clipboard after `S`, got {other:?}"),
+    }
+
+    // Verify expanded striped chart pixels actually rendered with crisp contrast!
+    let sample_y = 180.min(shot1.height().saturating_sub(1));
+    let mut min_luma = 255_u8;
+    let mut max_luma = 0_u8;
+    for x in 40..shot1.width().min(360) {
+        let luma = shot1.get_pixel(x, sample_y).0[0];
+        min_luma = min_luma.min(luma);
+        max_luma = max_luma.max(luma);
+    }
+    assert!(
+        max_luma.saturating_sub(min_luma) >= 200,
+        "expanded disk PNG stripes must render crisply in offscreen wgpu screenshot, got min={min_luma} max={max_luma}"
+    );
+
+    // 2. Use `Alt+S` (TogglePostSelection) + `j` to select 2 posts via keyboard, then `S` (Shift+S) -> PostSelection screenshot!
+    std::fs::remove_file(&saved_pngs[0]).expect("clear shot1");
+    // Step down past nested [700100, 700101] onto root 700101, mark with Alt+S, step to 700102, mark with Alt+S
+    send_key_and_drain(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::J,
+        egui::Modifiers::NONE,
+        None,
+    );
+    send_key_and_drain(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::J,
+        egui::Modifiers::NONE,
+        None,
+    );
+    send_key_and_drain(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::S,
+        egui::Modifiers::ALT,
+        None,
+    );
+    send_key_and_drain(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::J,
+        egui::Modifiers::NONE,
+        None,
+    );
+    send_key_and_drain(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::S,
+        egui::Modifiers::ALT,
+        None,
+    );
+    send_key_and_drain(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::S,
+        egui::Modifiers::SHIFT,
+        None,
+    );
+
+    saved_pngs.clear();
+    find_png_files(&shots_dir, &mut saved_pngs);
+    assert_eq!(saved_pngs.len(), 1, "PostSelection `S` must save PNG");
+    let sel_shot = image::open(&saved_pngs[0]).expect("open selection PNG");
+    assert!(sel_shot.height() >= 120);
+    std::fs::remove_file(&saved_pngs[0]).expect("clear sel_shot");
+
+    // 3. Switch to Expand width mode and press `Ctrl+Shift+S` (ScreenshotThread) -> Full Thread unvirtualized screenshot!
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Settings(SettingsMessage::PostCardWidthModeSelected(
+            PostCardWidthMode::Expand,
+        )),
+    );
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        },
+    );
+    let ctrl_shift = egui::Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Default::default()
+    };
+    send_key_and_drain(&mut shell, &ctx, screen, egui::Key::S, ctrl_shift, None);
+
+    saved_pngs.clear();
+    find_png_files(&shots_dir, &mut saved_pngs);
+    assert_eq!(
+        saved_pngs.len(),
+        1,
+        "Ctrl+Shift+S full thread screenshot must save PNG"
+    );
+    let full_shot = image::open(&saved_pngs[0]).expect("open full thread PNG");
+    assert!(
+        full_shot.width() >= 950,
+        "Expand-mode full thread screenshot must span stream viewport width, got {}",
+        full_shot.width()
+    );
+    assert!(
+        full_shot.height() > shot1.height(),
+        "Full 4-post thread screenshot ({}) must be taller than single OP screenshot ({})",
+        full_shot.height(),
+        shot1.height()
+    );
+    std::fs::remove_file(&saved_pngs[0]).expect("clear full_shot");
+
+    // 4. Switch to Gallery mode and press `Ctrl+Shift+S` -> Gallery cards screenshot!
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::ViewModeChanged(ThreadViewMode::Gallery)),
+    );
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        },
+    );
+    send_key_and_drain(&mut shell, &ctx, screen, egui::Key::S, ctrl_shift, None);
+
+    saved_pngs.clear();
+    find_png_files(&shots_dir, &mut saved_pngs);
+    assert_eq!(saved_pngs.len(), 1, "Gallery mode Ctrl+Shift+S must save PNG");
+    let gal_shot = image::open(&saved_pngs[0]).expect("open gallery PNG");
+    assert!(gal_shot.width() >= 400 && gal_shot.height() >= 150);
+}
+
+#[cfg(feature = "egui")]
+#[test]
+fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_private_bytes_without_disk_trace() {
+    let (sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_screenshot_chrome_free_and_private_tab");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+
+    // Part A: Verify `render_posts_unvirtualized` (`for_screenshot = true`) suppresses all interactive chrome!
+    let op_time = 1_710_800_000_u64;
+    let tim_root = 1_710_800_000_111_u64;
+    let tim_nested = 1_710_800_000_222_u64;
+    let store = ArchiveStore::new(sandbox.join("chrome_check_archive"));
+    let thread = Thread {
+        posts: vec![
+            Post {
+                no: 800_100,
+                resto: 0,
+                time: op_time,
+                name: "Anonymous".to_string(),
+                com: Some("&gt;&gt;800101 Root (You) post".to_string()),
+                tim: Some(tim_root),
+                filename: Some("big_root".to_string()),
+                ext: Some(".png".to_string()),
+                fsize: Some(64_000),
+                w: Some(2400),
+                h: Some(1600),
+                tn_w: Some(250),
+                tn_h: Some(166),
+                ..Default::default()
+            },
+            Post {
+                no: 800_101,
+                resto: 800_100,
+                time: op_time + 10,
+                name: "Anonymous".to_string(),
+                com: Some("Nested reply with oversized image".to_string()),
+                tim: Some(tim_nested),
+                filename: Some("big_nested".to_string()),
+                ext: Some(".png".to_string()),
+                fsize: Some(64_000),
+                w: Some(2400),
+                h: Some(1600),
+                tn_w: Some(250),
+                tn_h: Some(166),
+                ..Default::default()
+            },
+        ],
+    };
+    store.save_thread("g", 800_100, &thread).expect("save thread");
+    let tdir = store.thread_dir("g", op_time, 800_100);
+    let mut big_png = Vec::new();
+    image::DynamicImage::ImageRgba8(RgbaImage::from_pixel(2400, 1600, Rgba([60, 150, 210, 255])))
+        .write_to(&mut Cursor::new(&mut big_png), ImageFormat::Png)
+        .expect("encode big png");
+    store
+        .write_media_file(&tdir.join(format!("{tim_root}.png")), &big_png)
+        .expect("write root big");
+    store
+        .write_media_file(&tdir.join(format!("{tim_nested}.png")), &big_png)
+        .expect("write nested big");
+
+    let mut session = rschan::model::session::TabSession::with_thread(thread);
+    session.you_posts.insert(800_100, "secretpw".to_string());
+    session.selected_posts.insert(800_100);
+    session.open_delete_confirmation(800_100, "g", true, "secretpw");
+    session.nested_quotes.push((vec![800_100], 800_101));
+    let tab_kind = rschan::model::tab::TabKind::View(rschan::model::tab::ChanRoute::Thread {
+        board_code: "g".to_string(),
+        thread_no: 800_100,
+        title: "OP".to_string(),
+        site: "4chan".to_string(),
+    });
+    let _ = session.toggle_media_at_path(&tab_kind, vec![800_100], &[], false);
+    let _ = session.toggle_media_at_path(&tab_kind, vec![800_100, 800_101], &[], false);
+
+    let job = rschan::core::screenshot::ChanScreenshotJob {
+        tab_id: 1,
+        tab_kind,
+        plan: rschan::model::session::ScreenshotPlan {
+            single_thread: Some(("g".to_string(), 800_100)),
+            post_nos: vec![800_100],
+            view_mode: ThreadViewMode::All,
+            filename: "shot.png".to_string(),
+        },
+        session,
+        compiled_filters: Vec::new(),
+        client: rschan::model::api::ChanClient::with_fixtures(rschan::model::api::ChanSite::default()),
+        archive: Some(store),
+        render_width: 960.0,
+        render_height: 800.0,
+        font_scale: 1.0,
+        op_comment_max_height: 0.0,
+        post_card_width_mode: PostCardWidthMode::Expand,
+        post_card_max_width: 960.0,
+        crop_to_content_width: false,
+        effective_theme: bough_core::ThemePreset::Dark.colors(),
+        save_dest: None,
+        copy_to_clipboard: false,
+    };
+
+    let inspected_texts = rschan::egui_view::screenshot::inspect_screenshot_rendered_texts(&job);
+    // Content state MUST be preserved:
+    assert!(inspected_texts.iter().any(|t| t.contains("(You)")));
+    assert!(inspected_texts.iter().any(|t| t.contains("Nested reply with oversized image")));
+    // Interactive & transient chrome MUST be omitted:
+    for banned_chrome in [
+        "[1:1]",
+        "[Fit]",
+        "🗑",
+        "Delete #",
+        "☐",
+        "✓",
+        "✕",
+        "MATCH",
+        "Thread #800100",
+    ] {
+        assert!(
+            !inspected_texts.iter().any(|t| t.contains(banned_chrome)),
+            "for_screenshot=true leaked interactive chrome '{banned_chrome}' in texts: {inspected_texts:?}"
+        );
+    }
+
+    // Part B: PrivateTab screenshot captures RAM-only `private://` image into clipboard with ZERO disk writes!
+    if !bough_egui::is_offscreen_wgpu_available() {
+        return;
+    }
+
+    let priv_shots_dir = sandbox.join("priv_shots_must_stay_empty");
+    std::fs::create_dir_all(&priv_shots_dir).expect("create priv_shots_dir");
+    for msg in [
+        SettingsMessage::ScreenshotsInputChanged(priv_shots_dir.to_string_lossy().to_string()),
+        SettingsMessage::SaveScreenshotsDirectory,
+    ] {
+        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, Message::Settings(msg));
+    }
+
+    let wid = shell.workspace().focused_id().expect("primary wid");
+    shell.execute_shell_command(Some(wid), ShellCommand::NewPrivateTab);
+    shell.submit_url("/g/thread/888999");
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        },
+    );
+    let priv_tid = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("private tab id");
+    assert!(
+        shell
+            .focused_tree()
+            .and_then(|t| t.get_node(priv_tid))
+            .expect("priv node")
+            .is_private
+    );
+
+    // Seed magenta PNG exclusively into RAM `SharedPrivateBytes` under `ChanClient`'s ephemeral key format!
+    let priv_tim = 1_710_888_999_555_u64;
+    let priv_post = Post {
+        no: 888_999,
+        resto: 0,
+        time: 1_710_888_999,
+        name: "Anonymous".to_string(),
+        com: Some("Private ephemeral media post".to_string()),
+        tim: Some(priv_tim),
+        filename: Some("secret_magenta".to_string()),
+        ext: Some(".png".to_string()),
+        fsize: Some(16_000),
+        w: Some(200),
+        h: Some(150),
+        tn_w: Some(200),
+        tn_h: Some(150),
+        ..Default::default()
+    };
+
+    let mut magenta_png = Vec::new();
+    image::DynamicImage::ImageRgba8(RgbaImage::from_pixel(200, 150, Rgba([230, 30, 210, 255])))
+        .write_to(&mut Cursor::new(&mut magenta_png), ImageFormat::Png)
+        .expect("encode magenta png");
+
+    // Store under both full and thumbnail ephemeral keys resolved by `ChanClient` when `archive == None`
+    let client_ref = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .client
+        .clone();
+    let thumb_ephem =
+        rschan::model::api::ChanClient::private_thread_thumbnail_key("g", 888_999, &priv_post);
+    shell
+        .media_store_mut()
+        .store_private_bytes(&thumb_ephem, magenta_png.clone());
+    if let Ok(mut g) = client_ref.private_bytes().write()
+        && let MediaKey::Ephemeral(k) = &thumb_ephem
+    {
+        g.insert(k.clone(), std::sync::Arc::new(magenta_png));
+    }
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id: priv_tid,
+            result: Ok(Thread {
+                posts: vec![priv_post],
+            }),
+        },
+    );
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        },
+    );
+
+    // Unfocus URL bar (focused by NewPrivateTab), then press `S` (Shift+S) to capture PrivateTab post screenshot
+    send_key_and_drain(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::Escape,
+        egui::Modifiers::NONE,
+        None,
+    );
+    send_key_and_drain(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::S,
+        egui::Modifiers::SHIFT,
+        Some("S"),
+    );
+
+    // Zero PNG files may be written to disk for a PrivateTab!
+    let mut leaked_files = Vec::new();
+    find_png_files(&priv_shots_dir, &mut leaked_files);
+    assert!(
+        leaked_files.is_empty(),
+        "PrivateTab screenshot must NEVER write PNG files to disk, found {leaked_files:?}"
+    );
+
+    // Clipboard MUST hold the rendered RgbaImage containing the private magenta thumbnail!
+    let (w, h, rgba) = match shell.sandbox_clipboard() {
+        Some(ClipboardPayload::RgbaImage {
+            width,
+            height,
+            rgba,
+        }) => (*width, *height, rgba.clone()),
+        other => panic!("expected RgbaImage in sandbox_clipboard for PrivateTab, got {other:?}"),
+    };
+    let priv_img = RgbaImage::from_raw(w, h, (*rgba).clone()).expect("priv rgba image");
+    let found_magenta = priv_img
+        .pixels()
+        .any(|px| px.0[0] > 190 && px.0[1] < 80 && px.0[2] > 170);
+    assert!(
+        found_magenta,
+        "PrivateTab offscreen screenshot must render RAM-only private:// magenta image into pixels!"
+    );
+}
+
+#[test]
+fn test_cli_screenshot_routes_through_egui_wgpu_and_glow_diagnostic() {
+    let sandbox = TestSandbox::new("egui_cli_screenshot_routing");
+    let mut settings_ctrl = bough_runtime::SettingsController::load(
+        ShellProfile::sandboxed("rschan", "rschan", true, &sandbox).with_toolkit_id("egui"),
+    );
+    let _ = settings_ctrl.handle(
+        SettingsEvent::ui(
+            ShellSettingsMessage::SetGlobalTheme(ThemePreset::Light.id().to_string()),
+            false,
+        ),
+        &mut bough_runtime::RuntimeRouter::new(),
+    );
+    let egui_profile = settings_ctrl.profile().clone();
+
+    let chan_ctx = egui_profile.load_resolved_plugin_context(CHAN_PLUGIN_ID);
+    let store = ArchiveStore::new(chan_ctx.default_data_subdir("storage"));
+    store
+        .save_thread(
+            "g",
+            950_100,
+            &Thread {
+                posts: vec![Post {
+                    no: 950_100,
+                    resto: 0,
+                    time: 1_710_950_000,
+                    name: "Anonymous".to_string(),
+                    sub: Some("Headless CLI Egui Shot".to_string()),
+                    com: Some("Rendered via execute_plugin_cli with toolkit_id=egui".to_string()),
+                    ..Default::default()
+                }],
+            },
+        )
+        .expect("save cli thread");
+
+    let out_png = sandbox.join("cli_egui_light_shot.png");
+    let cli_res = rschan::execute_plugin_cli(
+        &egui_profile,
+        "screenshot",
+        &[
+            "/g/950100".to_string(),
+            "--posts".to_string(),
+            "950100".to_string(),
+            "--width".to_string(),
+            "800".to_string(),
+            "-o".to_string(),
+            out_png.to_string_lossy().to_string(),
+        ],
+    );
+
+    #[cfg(feature = "egui")]
+    {
+        if bough_egui::is_offscreen_wgpu_available() {
+            assert_eq!(
+                cli_res,
+                Ok(()),
+                "CLI screenshot with toolkit_id=egui and feature=egui must succeed"
+            );
+            assert!(out_png.exists(), "CLI output PNG must exist on disk");
+            let decoded = image::open(&out_png).expect("open CLI PNG").into_rgba8();
+            assert_eq!(decoded.width(), 800);
+            assert!(decoded.height() >= 40);
+            // Corner background pixel (2, 2) must match Light theme bg_base (#f5f6fa -> ~[245, 246, 250])!
+            let corner = decoded.get_pixel(2, 2).0;
+            assert!(
+                corner[0] > 220 && corner[1] > 220 && corner[2] > 225,
+                "CLI egui screenshot must honor resolved Light theme from shell.json, got corner={corner:?}"
+            );
+
+            // Also verify multi-plugin `bough chan screenshot ...` dispatch via `resolve_and_dispatch_cli`!
+            let bough_sandbox = TestSandbox::new("bough_multi_plugin_cli_egui_screenshot");
+            let bough_prof = ShellProfile::multi_plugin("bough", "Bough")
+                .with_toolkit_id("egui")
+                .with_profile_dir(&bough_sandbox)
+                .with_ipc_enabled(false);
+            let bough_chan_ctx = bough_prof.load_resolved_plugin_context(CHAN_PLUGIN_ID);
+            let bough_store = ArchiveStore::new(bough_chan_ctx.default_data_subdir("storage"));
+            bough_store
+                .save_thread(
+                    "g",
+                    950_200,
+                    &Thread {
+                        posts: vec![Post {
+                            no: 950_200,
+                            resto: 0,
+                            time: 1_710_950_200,
+                            name: "Anonymous".to_string(),
+                            com: Some("Multi-plugin bough chan screenshot via egui".to_string()),
+                            ..Default::default()
+                        }],
+                    },
+                )
+                .expect("save bough thread");
+            let bough_out = bough_sandbox.join("bough_chan_shot.png");
+            let router =
+                bough_runtime::RuntimeRouter::new().with_plugin(ChanPlugin::new_plugin());
+            let bough_cli_res = bough_runtime::resolve_and_dispatch_cli(
+                &router,
+                bough_prof,
+                &[
+                    "chan".to_string(),
+                    "screenshot".to_string(),
+                    "/g/950200".to_string(),
+                    "--width".to_string(),
+                    "720".to_string(),
+                    "-o".to_string(),
+                    bough_out.to_string_lossy().to_string(),
+                ],
+            );
+            assert!(
+                matches!(
+                    bough_cli_res,
+                    Ok(bough_runtime::RuntimeCliOutcome::SubcommandExecuted)
+                ),
+                "multi-plugin `bough chan screenshot` must execute cleanly via egui, got {bough_cli_res:?}"
+            );
+            let bough_decoded = image::open(&bough_out).expect("open bough CLI PNG");
+            assert_eq!(bough_decoded.width(), 720);
+        } else {
+            assert_eq!(cli_res, Err(1));
+        }
+    }
+
+    #[cfg(all(feature = "egui-glow", not(feature = "egui")))]
+    {
+        assert_eq!(
+            cli_res,
+            Err(1),
+            "CLI screenshot on glow-only build without wgpu must return clean Err(1) diagnostic"
+        );
+
+        // Also verify GUI `Shift+S` on `glow`-only build records a clear diagnostic status without panicking!
+        let (_sb, mut glow_shell, glow_ctx) =
+            create_sandboxed_chan_egui_shell("egui_glow_gui_screenshot_diagnostic");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+        glow_shell.submit_url("/g/thread/950300");
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        glow_shell.run_headless_frame(
+            &glow_ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                ..Default::default()
+            },
+        );
+        let tid = glow_shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("glow tab id");
+        glow_shell.send_plugin_message::<ChanPlugin>(
+            CHAN_PLUGIN_ID,
+            Message::ThreadLoaded {
+                tab_id: tid,
+                result: Ok(Thread {
+                    posts: vec![Post {
+                        no: 950_300,
+                        resto: 0,
+                        time: 1_710_950_300,
+                        name: "Anonymous".to_string(),
+                        com: Some("Glow-only screenshot diagnostic check".to_string()),
+                        ..Default::default()
+                    }],
+                }),
+            },
+        );
+        send_key_and_drain(
+            &mut glow_shell,
+            &glow_ctx,
+            screen,
+            egui::Key::S,
+            egui::Modifiers::SHIFT,
+            None,
+        );
+        let status = glow_shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|tabs| tabs.get(tid))
+            .and_then(|s| s.screenshot_status.as_deref())
+            .unwrap_or("");
+        assert!(
+            status.contains("wgpu"),
+            "GUI Shift+S on glow-only build must display wgpu capability diagnostic, got {status:?}"
+        );
+    }
+}
+
+fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_rs_files(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+}
+
+fn strip_cfg_test_module(source: &str) -> String {
+    let before_test = source
+        .split("#[cfg(test)]")
+        .next()
+        .unwrap_or(source)
+        .split("#[cfg(all(test")
+        .next()
+        .unwrap_or(source);
+    before_test
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn test_all_8_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwrap_guards() {
+    let ws_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+
+    // 1. All 8 workspace crate `src` directories exist, are non-empty, and have zero production `.unwrap(` / `.expect(`
+    let crate_src_dirs = [
+        "src",
+        "crates/bough-core/src",
+        "crates/bough-runtime/src",
+        "crates/bough-iced/src",
+        "crates/bough-egui/src",
+        "crates/bough-plugin-notes/src",
+        "crates/bough-plugin-chan/src",
+        "crates/bough/src",
+    ];
+    assert_eq!(crate_src_dirs.len(), 8);
+    let mut all_prod_rs = Vec::new();
+    for rel in crate_src_dirs {
+        let dir = ws_root.join(rel);
+        assert!(dir.is_dir(), "Missing workspace crate dir {}", dir.display());
+        let before = all_prod_rs.len();
+        collect_rs_files(&dir, &mut all_prod_rs);
+        assert!(all_prod_rs.len() > before);
+    }
+    for file in &all_prod_rs {
+        let content = std::fs::read_to_string(file).expect("read rs file");
+        let non_test = strip_cfg_test_module(&content);
+        assert!(
+            !non_test.contains(".unwrap("),
+            "Production .unwrap() found in {}",
+            file.display()
+        );
+        assert!(
+            !non_test.contains(".expect("),
+            "Production .expect() found in {}",
+            file.display()
+        );
+    }
+
+    // 2. Zero `iced` crate dependencies or source imports in `bough-egui` and in non-`iced`
+    //    modules of `bough-plugin-chan` and `bough-plugin-notes`
+    let egui_toml =
+        std::fs::read_to_string(ws_root.join("crates/bough-egui/Cargo.toml")).expect("egui toml");
+    for banned in ["iced", "bough-iced", "tiny-skia", "tiny_skia"] {
+        assert!(
+            !egui_toml.contains(banned),
+            "bough-egui/Cargo.toml must not reference `{banned}`"
+        );
+    }
+    let mut non_iced_rs = Vec::new();
+    collect_rs_files(&ws_root.join("crates/bough-egui/src"), &mut non_iced_rs);
+    collect_rs_files(
+        &ws_root.join("crates/bough-plugin-chan/src/model"),
+        &mut non_iced_rs,
+    );
+    collect_rs_files(
+        &ws_root.join("crates/bough-plugin-chan/src/core"),
+        &mut non_iced_rs,
+    );
+    collect_rs_files(
+        &ws_root.join("crates/bough-plugin-chan/src/egui_view"),
+        &mut non_iced_rs,
+    );
+    non_iced_rs.push(ws_root.join("crates/bough-plugin-chan/src/cli.rs"));
+    non_iced_rs.push(ws_root.join("crates/bough-plugin-notes/src/egui_view.rs"));
+
+    for file in &non_iced_rs {
+        let content = std::fs::read_to_string(file).expect("read non-iced rs");
+        let non_test = strip_cfg_test_module(&content);
+        for banned in [
+            "bough_iced",
+            "iced::",
+            "use iced",
+            "crate::gui",
+            "crate::iced_view",
+            "tiny_skia",
+            "tiny-skia",
+        ] {
+            assert!(
+                !non_test.contains(banned),
+                "{} must not import or reference Iced ('{banned}')",
+                file.display()
+            );
+        }
+    }
+
+    // 3. Zero `egui` imports in `bough-core`, `bough-runtime`, and `bough-iced`
+    let mut zero_egui_rs = Vec::new();
+    collect_rs_files(&ws_root.join("crates/bough-core/src"), &mut zero_egui_rs);
+    collect_rs_files(&ws_root.join("crates/bough-runtime/src"), &mut zero_egui_rs);
+    collect_rs_files(&ws_root.join("crates/bough-iced/src"), &mut zero_egui_rs);
+    collect_rs_files(
+        &ws_root.join("crates/bough-plugin-chan/src/gui"),
+        &mut zero_egui_rs,
+    );
+    zero_egui_rs.push(ws_root.join("crates/bough-plugin-notes/src/iced_view.rs"));
+
+    for file in &zero_egui_rs {
+        let content = std::fs::read_to_string(file).expect("read zero-egui rs");
+        let non_test = strip_cfg_test_module(&content);
+        for banned in [
+            "bough_egui",
+            "egui::",
+            "use egui",
+            "eframe::",
+            "use eframe",
+            "egui_extras",
+            "egui_virtual_list",
+            "egui_wgpu",
+        ] {
+            assert!(
+                !non_test.contains(banned),
+                "{} must not import or reference egui ('{banned}')",
+                file.display()
+            );
+        }
+    }
+
+    // 4. Zero `http` image-loader feature in `bough-egui`
+    let root_toml = std::fs::read_to_string(ws_root.join("Cargo.toml")).expect("root Cargo.toml");
+    let egui_extras_line = root_toml
+        .lines()
+        .find(|l| l.trim_start().starts_with("egui_extras"))
+        .expect("egui_extras line");
+    assert!(egui_extras_line.contains("default-features = false"));
+    for banned_http in ["\"http\"", "\"all_loaders\"", "ehttp"] {
+        assert!(!egui_extras_line.contains(banned_http) && !egui_toml.contains(banned_http));
+    }
+}
