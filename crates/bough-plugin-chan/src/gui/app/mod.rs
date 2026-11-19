@@ -10,7 +10,7 @@ pub use crate::gui::components::chan_settings::{
     ChanSettingsState, ChanSettingsView, SettingsMessage,
 };
 pub use message::Message;
-pub use state::{TabSession, is_post_visible, is_thread_visible};
+pub use state::{ChanTabViewCache, ChanViewCaches, TabSession, is_post_visible, is_thread_visible};
 pub use tasks::{
     download_and_load_clipboard_media, download_and_open_video, download_thread_post_original,
     load_media_clipboard_content,
@@ -49,7 +49,7 @@ pub struct ChanPlugin {
     pub compiled_filters: Vec<FilterRule>,
     pub media_player: bough_iced::ExternalMediaPlayer,
     pub cookie_store: CookieStore,
-    pub quick_reply_cache: crate::gui::components::quick_reply::QuickReplyComposerCache,
+    pub view_caches: ChanViewCaches,
     pub last_clipboard_content: Option<iced::clipboard::Content>,
     pub plugin_ctx: Option<bough_iced::PluginContext>,
     pub pending_route_target_posts: HashMap<(String, u64), u64>,
@@ -71,9 +71,8 @@ impl ChanPlugin {
         let compiled_filters = settings.compile_filters();
         let client = ChanClient::with_fixtures(settings.site.clone());
         let archive = ArchiveStore::new(&settings.storage_directory);
-        let quick_reply_cache =
-            crate::gui::components::quick_reply::QuickReplyComposerCache::default();
-        let default_model = crate::model::session::TabSession {
+        let view_caches = ChanViewCaches::new();
+        let default_state = crate::model::session::TabSession {
             stream: bough_core::VirtualStream {
                 viewport_width: (1280.0_f32 - 250.0).max(400.0),
                 viewport_height: (840.0_f32 - 80.0).max(300.0),
@@ -82,7 +81,7 @@ impl ChanPlugin {
             ..Default::default()
         };
         Self {
-            default_state: TabSession::from_model(default_model),
+            default_state,
             settings,
             settings_state,
             client,
@@ -94,7 +93,7 @@ impl ChanPlugin {
             compiled_filters,
             media_player: bough_iced::ExternalMediaPlayer::new(),
             cookie_store: CookieStore::default(),
-            quick_reply_cache,
+            view_caches,
             last_clipboard_content: None,
             plugin_ctx: None,
             pending_route_target_posts: HashMap::new(),

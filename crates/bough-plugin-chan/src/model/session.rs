@@ -568,6 +568,7 @@ pub struct TabSession {
     pub selected_posts: std::collections::BTreeSet<u64>,
     pub screenshot_status: Option<String>,
     pub screenshot_status_set_at: Option<std::time::Instant>,
+    pub body_pool_clear_epoch: u64,
     pub stream_index_cache: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<StreamIndexData>>>>,
     pub visibility_cache: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<StreamVisibilityCache>>>>,
 }
@@ -607,6 +608,7 @@ impl Default for TabSession {
             selected_posts: std::collections::BTreeSet::new(),
             screenshot_status: None,
             screenshot_status_set_at: None,
+            body_pool_clear_epoch: 0,
             stream_index_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
             visibility_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
         }
@@ -742,12 +744,17 @@ impl TabSession {
             _ => None,
         }
     }
+    pub fn bump_body_pool_clear_epoch(&mut self) {
+        self.body_pool_clear_epoch = self.body_pool_clear_epoch.wrapping_add(1);
+    }
+
     pub fn with_thread(thread: Thread) -> Self {
         Self {
             route: RouteSession::Thread(ThreadSession {
                 thread: Some(thread),
                 ..Default::default()
             }),
+            body_pool_clear_epoch: 1,
             ..Default::default()
         }
     }
@@ -755,6 +762,7 @@ impl TabSession {
     pub fn with_board(page: IndexPage) -> Self {
         Self {
             route: RouteSession::Board(BoardSession { page: Some(page) }),
+            body_pool_clear_epoch: 1,
             ..Default::default()
         }
     }
@@ -765,6 +773,7 @@ impl TabSession {
                 threads: Some(threads),
                 sort: CatalogSort::BumpOrder,
             }),
+            body_pool_clear_epoch: 1,
             ..Default::default()
         }
     }
@@ -775,6 +784,7 @@ impl TabSession {
                 threads: Some(threads),
                 ..Default::default()
             }),
+            body_pool_clear_epoch: 1,
             ..Default::default()
         }
     }
@@ -785,6 +795,7 @@ impl TabSession {
                 posts,
                 thread_ids: Vec::new(),
             }),
+            body_pool_clear_epoch: 1,
             ..Default::default()
         }
     }
@@ -819,6 +830,7 @@ impl TabSession {
 
     pub fn set_thread_data(&mut self, thread: Option<Thread>) {
         self.thread_session_mut().thread = thread;
+        self.bump_body_pool_clear_epoch();
     }
 
     pub fn pending_target_post(&self) -> Option<u64> {
@@ -879,6 +891,7 @@ impl TabSession {
 
     pub fn set_board_data(&mut self, page: Option<IndexPage>) {
         self.board_session_mut().page = page;
+        self.bump_body_pool_clear_epoch();
     }
 
     pub fn catalog_session(&self) -> Option<&CatalogSession> {
@@ -904,6 +917,7 @@ impl TabSession {
 
     pub fn set_catalog_data(&mut self, threads: Option<Vec<CatalogThread>>) {
         self.catalog_session_mut().threads = threads;
+        self.bump_body_pool_clear_epoch();
     }
 
     pub fn catalog_sort(&self) -> CatalogSort {
@@ -937,6 +951,7 @@ impl TabSession {
 
     pub fn set_archive_threads(&mut self, threads: Option<Vec<ArchivedThreadRecord>>) {
         self.archive_session_mut().threads = threads;
+        self.bump_body_pool_clear_epoch();
     }
 
     pub fn archive_boards(&self) -> &[String] {
@@ -991,6 +1006,7 @@ impl TabSession {
 
     pub fn set_merged_posts(&mut self, posts: Vec<MergedPostItem>) {
         self.merged_session_mut().posts = posts;
+        self.bump_body_pool_clear_epoch();
     }
 
     pub fn merged_container_thread_ids(&self) -> &[u64] {
@@ -1700,6 +1716,7 @@ impl TabSession {
                 if outcome.post_no > 0 {
                     self.you_posts
                         .insert(outcome.post_no, password.to_string());
+                    self.bump_body_pool_clear_epoch();
                 }
                 let stay_open = is_pinned || self.draft.keep_open;
                 self.draft.clear_after_submit();
@@ -1733,6 +1750,7 @@ impl TabSession {
             }
         }
         self.recalculate_unread_you_count();
+        self.bump_body_pool_clear_epoch();
     }
 
     /// Returns `true` if `record` is visible in the current `ArchiveView` (`archive_full_media_only` + `search_filter`).
@@ -2781,12 +2799,14 @@ impl TabSession {
             if let Some(no) = focus_no {
                 self.set_pending_collapse_check(vec![no]);
             }
+            self.bump_body_pool_clear_epoch();
             false
         } else {
             self.stream.set_all_bodies_expanded(visible_ids, true);
             if let Some(no) = focus_no {
                 self.set_pending_expand_check(vec![no]);
             }
+            self.bump_body_pool_clear_epoch();
             true
         }
     }
@@ -3943,7 +3963,11 @@ impl TabSession {
             && let Some(idx) = remote_thread.posts.iter().position(|p| p.no == target_post)
         {
             self.focused_idx = idx;
-            self.set_thread_data(Some(remote_thread));
+            let prev_empty = prev_opt.unwrap_or(0) == 0;
+            self.thread_session_mut().thread = Some(remote_thread);
+            if prev_empty {
+                self.bump_body_pool_clear_epoch();
+            }
             return (is_dead, self.unread_count, Some(target_post), false);
         }
 
@@ -3971,10 +3995,14 @@ impl TabSession {
         }
 
         let is_initial_load = prev_opt.is_none();
+        let prev_empty = prev_opt.unwrap_or(0) == 0;
         if is_initial_load {
             self.scroll_y = 0.0;
         }
-        self.set_thread_data(Some(remote_thread));
+        self.thread_session_mut().thread = Some(remote_thread);
+        if is_initial_load || prev_empty {
+            self.bump_body_pool_clear_epoch();
+        }
         self.recalculate_unread_you_count();
 
         (is_dead, self.unread_count, None, is_initial_load)

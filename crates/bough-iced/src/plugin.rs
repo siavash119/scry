@@ -292,6 +292,7 @@ pub trait PluginView<C: PluginCore>: Any + Send + 'static {
     fn on_tab_stashed(&mut self, _tab_id: TabId, _is_private: bool) {}
     fn on_tab_closed(&mut self, _tab_id: TabId) {}
     fn on_tab_reset(&mut self, _tab_id: TabId) {}
+    fn on_prune_closed(&mut self, _retained_live_or_closed_ids: &std::collections::HashSet<TabId>) {}
     fn on_all_private_closed(&mut self) {}
 }
 
@@ -671,6 +672,10 @@ pub trait ViewPlugin: Any + Send + 'static {
         Vec::new()
     }
 
+    fn settings_section_spec(&self, _section_id: &str) -> Option<SettingsSectionSpec<Self::Message>> {
+        None
+    }
+
     fn view_settings_section<'a>(
         &'a self,
         _section_id: &str,
@@ -699,4 +704,9 @@ pub trait ViewPlugin: Any + Send + 'static {
     ) -> Result<(), i32> {
         Err(1)
     }
+
+    fn on_tab_stashed(&mut self, _tab_id: TabId, _is_private: bool) {}
+    fn on_tab_closed(&mut self, _tab_id: TabId) {}
+    fn on_tab_reset(&mut self, _tab_id: TabId) {}
+    fn on_prune_closed(&mut self, _retained_live_or_closed_ids: &std::collections::HashSet<TabId>) {}
 }

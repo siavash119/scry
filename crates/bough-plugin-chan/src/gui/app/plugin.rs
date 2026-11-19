@@ -8,7 +8,7 @@ use bough_iced::{
     PluginSettingsSection, PluginSnapshot, PluginStateRef, PluginUpdateContext, PluginViewContext,
     SearchStatus, ViewPlugin,
 };
-use iced::{Element, Subscription, Task, Widget};
+use iced::{Element, Subscription, Task};
 
 use crate::gui::app::tasks::{
     fetch_archive_threads, fetch_board, fetch_catalog, fetch_thread,
@@ -17,7 +17,7 @@ use crate::gui::app::{
     CHAN_PLUGIN_ID, ChanOutcome, ChanPlugin, ChanTopology, Message, QUICK_REPLY_PANEL_KEY,
     TabSession,
 };
-use crate::gui::components::chan_settings::{ChanSettingsState, ChanSettingsView};
+use crate::gui::components::chan_settings::{ChanSettingsState, chan_settings_section_spec};
 use crate::gui::components::content::ContentArea;
 use crate::gui::components::quick_reply::{QuickReplyMessage, QuickReplyPanel};
 use crate::model::api::endpoint::{ParsedTarget, parse_target_url_with_post};
@@ -576,9 +576,11 @@ impl ViewPlugin for ChanPlugin {
         msg: Self::Message,
     ) -> PluginOutcome<Self::Route, Self::Message> {
         let topo = state.topology;
+        let tabs = state.tabs;
         self.sync_update_ctx(ctx, state.media);
         let mut out = ChanOutcome::none();
-        let task = self.update_inner(state.tabs, state.media, topo, &mut out, msg);
+        let task = self.update_inner(tabs, state.media, topo, &mut out, msg);
+        self.view_caches.sync_live_tabs(tabs);
         out.with_task(task)
     }
 
@@ -592,7 +594,7 @@ impl ViewPlugin for ChanPlugin {
         self.sync_update_ctx(ctx, state.media);
         let tabs = state.tabs;
         let media = state.media;
-        match event {
+        let out = match event {
             PluginEvent::ProfilePathsChanged(new_ctx) => {
                 self.handle_profile_paths_changed(&new_ctx);
                 PluginOutcome::none()
@@ -664,8 +666,20 @@ impl ViewPlugin for ChanPlugin {
                 };
                 PluginOutcome::from_task(task)
             }
-            PluginEvent::TabRestored { .. } => PluginOutcome::none(),
-            PluginEvent::AllPrivateClosed => PluginOutcome::none(),
+            PluginEvent::TabRestored {
+                tab_id, is_private, ..
+            } => {
+                if let Some(session) = tabs.get(tab_id) {
+                    self.view_caches
+                        .entry_mut(tab_id, is_private)
+                        .sync_with_session(session);
+                }
+                PluginOutcome::none()
+            }
+            PluginEvent::AllPrivateClosed => {
+                self.view_caches.on_all_private_closed();
+                PluginOutcome::none()
+            }
             PluginEvent::ContainerActivated {
                 container_id,
                 is_private,
@@ -691,17 +705,19 @@ impl ViewPlugin for ChanPlugin {
                         &mut out,
                         Message::OpenArchive { board_code: None },
                     );
-                    return out.with_task(task);
+                    out.with_task(task)
+                } else {
+                    PluginOutcome::none()
                 }
-                PluginOutcome::none()
             }
             PluginEvent::KeybindAction(action_id) => {
                 if let Some(cmd) = AppCommand::from_action_name(&action_id) {
                     let mut out = ChanOutcome::none();
                     let task = self.handle_command(tabs, media, topo, &mut out, cmd);
-                    return out.with_task(task);
+                    out.with_task(task)
+                } else {
+                    PluginOutcome::none()
                 }
-                PluginOutcome::none()
             }
             PluginEvent::WindowResized {
                 active_tab,
@@ -741,15 +757,18 @@ impl ViewPlugin for ChanPlugin {
                             st.draft.file_path = Some(path);
                         }
                         let prep_task = self.prepare_quick_reply_for_tab(tabs, topo, tid);
-                        return PluginOutcome::from_task(prep_task).with_panel_action(
+                        PluginOutcome::from_task(prep_task).with_panel_action(
                             PluginPanelAction::OpenForTab {
                                 panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
                                 tab_id: tid,
                             },
-                        );
+                        )
+                    } else {
+                        PluginOutcome::none()
                     }
+                } else {
+                    PluginOutcome::none()
                 }
-                PluginOutcome::none()
             }
             PluginEvent::SearchQueryChanged { tab_id, query } => {
                 self.apply_search_query_changed(tabs, topo, tab_id, &query);
@@ -786,7 +805,9 @@ impl ViewPlugin for ChanPlugin {
                 PluginOutcome::none()
             }
             PluginEvent::PanelPinChanged { .. } => PluginOutcome::none(),
-        }
+        };
+        self.view_caches.sync_live_tabs(tabs);
+        out
     }
 
     fn on_input(
@@ -797,13 +818,14 @@ impl ViewPlugin for ChanPlugin {
     ) -> Option<PluginOutcome<Self::Route, Self::Message>> {
         let topo = state.topology;
         self.sync_update_ctx(ctx, state.media);
-        match input {
+        let tabs = state.tabs;
+        let out = match input {
             PluginInputEvent::RawKeyPress {
                 input,
                 is_input_focused,
-            } => self.handle_raw_key_press(state.tabs, topo, &input, is_input_focused),
+            } => self.handle_raw_key_press(tabs, topo, &input, is_input_focused),
             PluginInputEvent::CloseOverlay { is_input_focused } => {
-                self.handle_close_overlay(state.tabs, topo, is_input_focused)
+                self.handle_close_overlay(tabs, topo, is_input_focused)
             }
             PluginInputEvent::MouseNav { forward } => {
                 let cmd = if forward {
@@ -812,10 +834,14 @@ impl ViewPlugin for ChanPlugin {
                     AppCommand::JumpBackward
                 };
                 let mut out = ChanOutcome::none();
-                let task = self.handle_command(state.tabs, state.media, topo, &mut out, cmd);
+                let task = self.handle_command(tabs, state.media, topo, &mut out, cmd);
                 Some(out.with_task(task))
             }
+        };
+        if out.is_some() {
+            self.view_caches.sync_live_tabs(tabs);
         }
+        out
     }
 
     fn view<'a>(
@@ -994,15 +1020,20 @@ impl ViewPlugin for ChanPlugin {
         let (dest_options, selected_dest) =
             self.view_post_destinations(snap.tabs, snap.topology(), tid);
 
+        let draft_editor = self
+            .view_caches
+            .get(tid)
+            .and_then(|c| c.draft_comment_content.as_ref());
+
         Some(
             QuickReplyPanel::view_dockable(
                 &ts.draft,
                 dest_options,
                 selected_dest,
-                ts.draft_comment_content.as_ref(),
+                draft_editor,
                 &ts.you_posts,
                 &tab_kind,
-                &self.quick_reply_cache,
+                &self.view_caches.quick_reply_cache,
                 snap.media,
                 self.cookie_store.has_active_pass(),
                 &palette,
@@ -1063,26 +1094,22 @@ impl ViewPlugin for ChanPlugin {
         ]
     }
 
-    fn view_settings_section<'a>(
-        &'a self,
+    fn settings_section_spec(
+        &self,
         section_id: &str,
-        viewport_size: iced::Size,
-        palette: AppPalette,
-    ) -> Element<'a, Self::Message> {
+    ) -> Option<bough_iced::SettingsSectionSpec<Self::Message>> {
         let default_storage = self.default_storage_directory();
         let default_screenshots = self.default_screenshots_directory();
-        ChanSettingsView::view_plugin_section(
-            section_id,
-            &self.settings_state,
-            &self.settings,
-            &default_storage,
-            &default_screenshots,
-            viewport_size.width,
-            viewport_size.height.max(320.0),
-            &palette,
+        Some(
+            chan_settings_section_spec(
+                section_id,
+                &self.settings_state,
+                &self.settings,
+                &default_storage,
+                &default_screenshots,
+            )
+            .map(Message::Settings),
         )
-        .map(Message::Settings)
-        .boxed()
     }
 
     fn subscription(
@@ -1182,5 +1209,21 @@ impl ViewPlugin for ChanPlugin {
         args: &[String],
     ) -> Result<(), i32> {
         crate::execute_cli_with_context(ctx, subcommand, args)
+    }
+
+    fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
+        self.view_caches.on_tab_stashed(tab_id, is_private);
+    }
+
+    fn on_tab_closed(&mut self, tab_id: TabId) {
+        self.view_caches.on_tab_closed(tab_id);
+    }
+
+    fn on_tab_reset(&mut self, tab_id: TabId) {
+        self.view_caches.on_tab_reset(tab_id);
+    }
+
+    fn on_prune_closed(&mut self, retained_live_or_closed_ids: &std::collections::HashSet<TabId>) {
+        self.view_caches.on_prune_closed(retained_live_or_closed_ids);
     }
 }

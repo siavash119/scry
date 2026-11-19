@@ -219,7 +219,7 @@ impl ScreenshotRenderJob {
             None
         };
 
-        let mut session = state.inner.clone();
+        let mut session = state.clone();
         session.set_focused_nested_path(None);
         session.view_mode = plan.view_mode;
         session.viewport_width = render_width;
@@ -299,17 +299,19 @@ impl ScreenshotRenderJob {
     /// Hydrates comment contents, builds the offscreen widget tree, rasterizes via `tiny-skia`,
     /// encodes the PNG, and atomically writes to `save_dest` if configured.
     pub fn execute(self) -> Result<RenderedScreenshot, String> {
-        let mut session = TabSession::from_model(self.session);
+        let mut session = self.session;
         session.view_mode = self.plan.view_mode;
         session.viewport_width = self.render_width;
         session.viewport_height = self.render_height;
-        session.ensure_comment_contents_for_posts(&self.plan.post_nos);
+        let mut view_cache = crate::gui::app::state::ChanTabViewCache::new();
+        view_cache.ensure_comment_contents_for_posts(&session, &self.plan.post_nos);
 
         let media =
             bough_iced::MediaCache::with_shared_private_bytes(self.client.private_bytes().clone());
         let ctx = ViewContext {
             tab_id: 0,
             tab_state: &session,
+            view_cache: &view_cache,
             client: &self.client,
             archive: self.archive.as_ref(),
             media: &media,
@@ -723,20 +725,21 @@ mod tests {
             .write_media_file(&thread_dir.join(format!("{tim_nested}.png")), &png_buf)
             .unwrap();
 
-        let mut session = crate::gui::app::state::TabSession::from_model(
-            crate::model::session::TabSession::with_thread(thread),
-        );
+        let mut session = crate::model::session::TabSession::with_thread(thread);
         session.you_posts.insert(9200, "pw".to_string());
         session.nested_quotes.push((vec![9200], 9201));
         let tab_kind = TabKind::thread("g", 9200, "OP", "4chan");
         let _ = session.toggle_media_at_path(&tab_kind, vec![9200], &[], false);
         let _ = session.toggle_media_at_path(&tab_kind, vec![9200, 9201], &[], false);
+        let mut view_cache = crate::gui::app::state::ChanTabViewCache::new();
+        view_cache.ensure_comment_contents(&session);
 
         let client = ChanClient::with_fixtures(ChanSite::default());
         let media = bough_iced::MediaCache::with_shared_private_bytes(client.private_bytes().clone());
         let ctx = ViewContext {
             tab_id: 1,
             tab_state: &session,
+            view_cache: &view_cache,
             client: &client,
             archive: Some(&store),
             media: &media,

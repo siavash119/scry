@@ -473,8 +473,15 @@ impl ChanPlugin {
             state.you_posts = you_map;
             state.you_posts_loaded = true;
             state.recalculate_unread_you_count();
-            if changed && !state.comment_contents.is_empty() {
-                state.rebuild_comment_contents();
+            if changed {
+                state.bump_body_pool_clear_epoch();
+                if let Some(vc) = self.view_caches.get(tab_id)
+                    && !vc.comment_contents.is_empty()
+                {
+                    self.view_caches
+                        .entry_mut(tab_id, false)
+                        .rebuild_comment_contents(state);
+                }
             }
         }
         self.sync_tab_unread_badges(tabs, topo, out, tab_id);
@@ -563,7 +570,9 @@ impl ChanPlugin {
         if state.draft.name.is_empty() && !default_name.is_empty() {
             state.draft.name = default_name;
         }
-        state.sync_draft_comment_editor();
+        self.view_caches
+            .entry_mut(tab_id, is_priv)
+            .sync_draft_comment_editor(state);
         Task::none()
     }
 
@@ -580,7 +589,9 @@ impl ChanPlugin {
             let state = tabs.entry_or_default(tab_id, is_priv);
             state.draft.captcha_focused = false;
             state.draft.preview_mode = false;
-            state.sync_draft_comment_editor();
+            self.view_caches
+                .entry_mut(tab_id, is_priv)
+                .sync_draft_comment_editor(state);
             return focus(Id::new(QUICK_REPLY_COMMENT_INPUT_ID));
         }
 
@@ -758,7 +769,9 @@ impl ChanPlugin {
                     let state = tabs.entry_or_default(target_id, is_priv);
                     state.draft.preview_mode = !state.draft.preview_mode;
                     if !state.draft.preview_mode {
-                        state.sync_draft_comment_editor();
+                        self.view_caches
+                            .entry_mut(target_id, is_priv)
+                            .sync_draft_comment_editor(state);
                     }
                     !state.draft.preview_mode
                 };
@@ -773,7 +786,9 @@ impl ChanPlugin {
                     let state = tabs.entry_or_default(target_id, is_priv);
                     state.draft.preview_mode = preview;
                     if !state.draft.preview_mode {
-                        state.sync_draft_comment_editor();
+                        self.view_caches
+                            .entry_mut(target_id, is_priv)
+                            .sync_draft_comment_editor(state);
                     }
                     !state.draft.preview_mode
                 };
@@ -809,19 +824,25 @@ impl ChanPlugin {
             QuickReplyMessage::CommentChanged(val) => {
                 let state = tabs.entry_or_default(target_id, is_priv);
                 state.draft.comment = val;
-                state.sync_draft_comment_editor();
+                self.view_caches
+                    .entry_mut(target_id, is_priv)
+                    .sync_draft_comment_editor(state);
                 Task::none()
             }
             QuickReplyMessage::CommentEditorAction(action) => {
                 let state = tabs.entry_or_default(target_id, is_priv);
-                state.apply_draft_comment_action(action);
+                self.view_caches
+                    .entry_mut(target_id, is_priv)
+                    .apply_draft_comment_action(state, action);
                 Task::none()
             }
             QuickReplyMessage::AppendCommentNewline => {
                 let state = tabs.entry_or_default(target_id, is_priv);
                 state.draft.comment.push('\n');
                 state.draft.preview_mode = false;
-                state.sync_draft_comment_editor();
+                self.view_caches
+                    .entry_mut(target_id, is_priv)
+                    .sync_draft_comment_editor(state);
                 focus(Id::new(QUICK_REPLY_COMMENT_INPUT_ID))
             }
             QuickReplyMessage::QuotePost(post_no) => {
@@ -876,7 +897,9 @@ impl ChanPlugin {
                         state.draft.set_destination(dest);
                     }
                     state.draft.captcha_focused = false;
-                    state.sync_draft_comment_editor();
+                    self.view_caches
+                        .entry_mut(target_id, is_priv)
+                        .sync_draft_comment_editor(state);
                 }
                 let prep_task = self.prepare_quick_reply_for_tab(tabs, topo, target_id);
                 let focus_task = Self::open_quick_reply_panel_and_focus(out, target_id);
@@ -1088,6 +1111,7 @@ impl ChanPlugin {
                     self.settings_state.sync_cookies(&self.cookie_store);
                     if challenge.cooldown_msg.is_none() {
                         let _ = self
+                            .view_caches
                             .quick_reply_cache
                             .get_or_build_captcha_handles(challenge);
                     }

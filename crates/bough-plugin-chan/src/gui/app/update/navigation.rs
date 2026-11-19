@@ -127,7 +127,9 @@ impl ChanPlugin {
                 NavTarget::None => {}
                 NavTarget::SnapStart => {
                     let state = tabs.entry_or_default(active_id, is_private);
-                    state.hydrate_nav_target(tab_kind, &nav);
+                    self.view_caches
+                        .entry_mut(active_id, is_private)
+                        .hydrate_nav_target(state, tab_kind, &nav);
                     state.scroll_y = 0.0;
                     state.set_pending_scroll_realign_nav(None);
                     state.suppress_next_scroll_focus_clamp = true;
@@ -136,7 +138,9 @@ impl ChanPlugin {
                     {
                         let state = tabs.entry_or_default(active_id, is_private);
                         state.scroll_y = state.content_height.max(1_000_000.0);
-                        state.hydrate_nav_target(tab_kind, &nav);
+                        self.view_caches
+                            .entry_mut(active_id, is_private)
+                            .hydrate_nav_target(state, tab_kind, &nav);
                         state.set_pending_scroll_realign_nav(None);
                         state.suppress_next_scroll_focus_clamp = true;
                     }
@@ -151,7 +155,9 @@ impl ChanPlugin {
                 | NavTarget::AlignPostBody { .. } => {
                     {
                         let state = tabs.entry_or_default(active_id, is_private);
-                        state.hydrate_nav_target(tab_kind, &nav);
+                        self.view_caches
+                            .entry_mut(active_id, is_private)
+                            .hydrate_nav_target(state, tab_kind, &nav);
                         state.set_pending_scroll_realign_nav(Some(nav.clone()));
                         state.suppress_next_scroll_focus_clamp = true;
                     }
@@ -296,15 +302,19 @@ impl ChanPlugin {
         let font_scale = self.settings.post_font_scale;
         let width_mode = self.settings.post_card_width_mode;
         let max_card_width = self.settings.effective_post_card_max_width();
+        let is_priv = self.is_tab_private(tabs, topo, active_id);
         if let Some(state) = tabs.get_mut(active_id) {
             state.scroll_y = (state.scroll_y + delta).max(0.0);
-            state.clamp_focus_to_viewport_with_card_width(
-                &tab_kind,
-                &self.compiled_filters,
-                font_scale,
-                width_mode,
-                max_card_width,
-            );
+            self.view_caches
+                .entry_mut(active_id, is_priv)
+                .clamp_focus_to_viewport_with_card_width(
+                    state,
+                    &tab_kind,
+                    &self.compiled_filters,
+                    font_scale,
+                    width_mode,
+                    max_card_width,
+                );
         }
         self.update_thread_unread_count(tabs, topo, out, active_id);
         self.update_container_unread_counts(tabs, topo, out, active_id);
@@ -425,7 +435,9 @@ impl ChanPlugin {
                     let scroll_y = {
                         let state = tabs.entry_or_default(tab_id, is_private);
                         state.set_board_data(Some(index));
-                        state.ensure_comment_contents();
+                        self.view_caches
+                            .entry_mut(tab_id, is_private)
+                            .ensure_comment_contents(state);
                         state.scroll_y
                     };
                     self.is_refreshing = false;
@@ -457,7 +469,9 @@ impl ChanPlugin {
                         });
                         if let Some((target_post, idx)) = found_idx {
                             state.focused_idx = idx;
-                            state.ensure_comment_content_at(idx);
+                            self.view_caches
+                                .entry_mut(tab_id, is_private)
+                                .ensure_comment_content_at(state, idx);
                             state.set_pending_scroll_realign_nav(Some(NavTarget::FocusCard {
                                 item_no: target_post,
                                 nested_path: None,
@@ -491,7 +505,8 @@ impl ChanPlugin {
                             state.mark_dead();
                         }
                         state.set_thread_data(Some(thread));
-                        state.ensure_comment_contents();
+                        let vcache = self.view_caches.entry_mut(tab_id, is_private);
+                        vcache.ensure_comment_contents(state);
                         let became_dead = state.is_dead();
                         let pending_target_post = state.take_pending_target_post();
                         let target_idx = pending_target_post.and_then(|target_post| {
@@ -502,7 +517,7 @@ impl ChanPlugin {
                         });
                         if let Some((target_post, idx)) = target_idx {
                             state.focused_idx = idx;
-                            state.ensure_comment_content_at(idx);
+                            vcache.ensure_comment_content_at(state, idx);
                             state.set_pending_scroll_realign_nav(Some(NavTarget::FocusCard {
                                 item_no: target_post,
                                 nested_path: None,

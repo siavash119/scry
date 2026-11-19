@@ -612,11 +612,8 @@ fn test_expanded_image_pushes_text_under_image() {
 
     let thread = Thread { posts: vec![post] };
 
-    {
-        let state = app.tab_mut(t1);
-        state.set_thread_data(Some(thread));
-        state.ensure_comment_contents();
-    }
+    app.tab_mut(t1).set_thread_data(Some(thread));
+    app.ensure_comment_contents(t1);
 
     // 1. Initial state: unexpanded thumbnail
     let _ = app.view();
@@ -643,9 +640,10 @@ fn test_expanded_image_pushes_text_under_image() {
     {
         let state = app.tab_mut(t1);
         state.thread_data_mut().unwrap().posts.push(compact_post);
-        state.ensure_comment_contents();
+        state.bump_body_pool_clear_epoch();
         state.set_media_expanded_at_path(&[801], true);
     }
+    app.ensure_comment_contents(t1);
     let _ = app.view();
 
     // 4. Collapse images back to thumbnails

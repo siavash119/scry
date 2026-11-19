@@ -31,6 +31,7 @@ use crate::model::tab::TabId;
 pub struct ViewContext<'a, 'h> {
     pub tab_id: TabId,
     pub tab_state: &'a TabSession,
+    pub view_cache: &'a crate::gui::app::state::ChanTabViewCache,
     pub client: &'a ChanClient,
     pub archive: Option<&'a ArchiveStore>,
     pub media: &'a bough_iced::MediaCache,

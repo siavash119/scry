@@ -60,7 +60,9 @@ impl ChanPlugin {
                     let state = tabs.entry_or_default(id, is_private);
                     state.focused_idx = idx;
                     state.set_focused_nested_path(None);
-                    state.ensure_comment_content_at(idx);
+                    self.view_caches
+                        .entry_mut(id, is_private)
+                        .ensure_comment_content_at(state, idx);
                 }
                 Task::none()
             }
@@ -70,7 +72,9 @@ impl ChanPlugin {
                     let state = tabs.entry_or_default(id, is_private);
                     state.focused_idx = thread_idx;
                     if let Some(&reply_no) = path.last() {
-                        state.ensure_comment_content_for_post_no(reply_no);
+                        self.view_caches
+                            .entry_mut(id, is_private)
+                            .ensure_comment_content_for_post_no(state, reply_no);
                     }
                     state.set_focused_nested_path(Some(path));
                 }
@@ -87,7 +91,9 @@ impl ChanPlugin {
                     let is_private = self.is_tab_private(tabs, topo, id);
                     let state = tabs.entry_or_default(id, is_private);
                     state.toggle_comment_expansion(post_no);
-                    state.ensure_comment_content_for_post_no(post_no);
+                    self.view_caches
+                        .entry_mut(id, is_private)
+                        .ensure_comment_content_for_post_no(state, post_no);
                 }
                 Task::none()
             }
@@ -101,7 +107,13 @@ impl ChanPlugin {
                     let is_private = self.is_tab_private(tabs, topo, id);
                     let outcome = {
                         let state = tabs.entry_or_default(id, is_private);
-                        state.apply_comment_action(active_kind.as_ref(), path, post_no, action)
+                        self.view_caches.entry_mut(id, is_private).apply_comment_action(
+                            state,
+                            active_kind.as_ref(),
+                            path,
+                            post_no,
+                            action,
+                        )
                     };
                     match outcome {
                         crate::gui::app::state::CommentInteractionOutcome::QuoteClicked(
@@ -135,7 +147,9 @@ impl ChanPlugin {
                     let is_private = self.is_tab_private(tabs, topo, id);
                     let outcome = {
                         let state = tabs.entry_or_default(id, is_private);
-                        state.apply_comment_body_event(active_kind.as_ref(), path, post_no, event)
+                        self.view_caches
+                            .entry_mut(id, is_private)
+                            .apply_comment_body_event(state, active_kind.as_ref(), path, post_no, event)
                     };
                     match outcome {
                         crate::gui::app::state::CommentInteractionOutcome::QuoteClicked(
@@ -166,6 +180,7 @@ impl ChanPlugin {
                     let is_private = self.is_tab_private(tabs, topo, id);
                     let (realign_nav, view_mode) = {
                         let state = tabs.entry_or_default(id, is_private);
+                        let vcache = self.view_caches.entry_mut(id, is_private);
                         let new_y = viewport.absolute_offset().y;
                         let y_unchanged = (state.scroll_y - new_y).abs() < 0.5;
                         let suppress_clamp =
@@ -175,7 +190,7 @@ impl ChanPlugin {
                         state.viewport_height = viewport.bounds.height;
                         state.viewport_width = viewport.bounds.width;
                         state.content_height = viewport.content.height;
-                        let inserted = state.ensure_comment_contents_for_scroll();
+                        let inserted = vcache.ensure_comment_contents_for_scroll(state);
                         let nav = state.take_pending_scroll_realign_nav().filter(|_| inserted);
                         if !suppress_clamp
                             && !y_unchanged
@@ -183,7 +198,8 @@ impl ChanPlugin {
                             && state.pending_scroll_realign.is_none()
                             && let Some(ref kind) = active_kind
                         {
-                            state.clamp_focus_to_viewport_with_card_width(
+                            vcache.clamp_focus_to_viewport_with_card_width(
+                                state,
                                 kind,
                                 &self.compiled_filters,
                                 font_scale,

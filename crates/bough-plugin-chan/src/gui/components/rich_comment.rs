@@ -95,7 +95,7 @@ pub fn render_selectable_comment<'a>(
     post_no: u64,
     base_font_size: f32,
 ) -> Element<'a, PostStreamMessage> {
-    if let Some(entry) = ctx.tab_state.comment_contents.entry(current_path) {
+    if let Some(entry) = ctx.view_cache.comment_contents.entry(current_path) {
         let path_vec = current_path.to_vec();
         build_selectable_body(
             &entry.content,
@@ -147,7 +147,7 @@ pub fn render_selectable_comment_static<'a, Message: 'a + Clone>(
     base_font_size: f32,
     on_event: impl Fn(Vec<u64>, u64, SelectableBodyEvent) -> Message + Clone + 'a,
 ) -> Element<'a, Message> {
-    if let Some(entry) = ctx.tab_state.comment_contents.entry(current_path) {
+    if let Some(entry) = ctx.view_cache.comment_contents.entry(current_path) {
         let path_vec = current_path.to_vec();
         build_selectable_body(
             &entry.content,
