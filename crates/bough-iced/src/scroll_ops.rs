@@ -445,6 +445,102 @@ pub fn scroll_expanded_media_into_view<M: MaybeSend + 'static>(
     )
 }
 
+/// Translates toolkit-free [`bough_runtime::ScrollIntent`]s into Iced scrollable [`Task`]s using
+/// caller-supplied `scroller_id` and `slot_id` widget ID resolvers.
+pub fn execute_scroll_intents<M: MaybeSend + 'static>(
+    intents: &[bough_runtime::ScrollIntent],
+    scroller_id: impl Fn(bough_core::TabId, &bough_runtime::StreamScrollerKind) -> Id,
+    slot_id: impl Fn(
+        bough_core::TabId,
+        u64,
+        Option<&[u64]>,
+        bough_runtime::ScrollSlot,
+    ) -> Id,
+) -> Task<M> {
+    use bough_runtime::{ScrollAlignMode, ScrollOp, ScrollSlot};
+    use iced::widget::operation::scrollable::{RelativeOffset, scroll_to, snap_to};
+
+    let mut tasks = Vec::with_capacity(intents.len());
+    for intent in intents {
+        let scroller = scroller_id(intent.tab_id, &intent.scroller);
+        let t = match &intent.op {
+            ScrollOp::SnapTop => snap_to(
+                scroller,
+                RelativeOffset::START,
+                iced::widget::operation::Animation::Instant,
+            ),
+            ScrollOp::SnapBottom => snap_to(
+                scroller,
+                RelativeOffset::END,
+                iced::widget::operation::Animation::Instant,
+            ),
+            ScrollOp::ScrollBy(delta) => scroll_by(
+                scroller,
+                AbsoluteOffset { x: 0.0, y: *delta },
+                iced::widget::operation::Animation::Instant,
+            ),
+            ScrollOp::ScrollToY(y) => scroll_to(
+                scroller,
+                AbsoluteOffset {
+                    x: None,
+                    y: Some(*y),
+                },
+                iced::widget::operation::Animation::Instant,
+            ),
+            ScrollOp::AlignItem {
+                item_key,
+                sub_path,
+                slot,
+                mode,
+            } => {
+                let target = slot_id(intent.tab_id, *item_key, sub_path.as_deref(), *slot);
+                match mode {
+                    ScrollAlignMode::ExpandedMedia {
+                        is_expanded,
+                        is_selected,
+                    } => {
+                        let card = (*slot == ScrollSlot::Media).then(|| {
+                            slot_id(
+                                intent.tab_id,
+                                *item_key,
+                                sub_path.as_deref(),
+                                ScrollSlot::Card,
+                            )
+                        });
+                        scroll_expanded_media_into_view(
+                            scroller,
+                            target,
+                            card,
+                            *is_expanded,
+                            *is_selected,
+                        )
+                    }
+                    ScrollAlignMode::FocusStep { is_down } => scroll_into_view(
+                        scroller,
+                        target,
+                        ScrollAlignmentMode::FocusStep { is_down: *is_down },
+                    ),
+                    ScrollAlignMode::AlignEdge { align_top } => scroll_into_view(
+                        scroller,
+                        target,
+                        ScrollAlignmentMode::AlignEdge {
+                            align_top: *align_top,
+                        },
+                    ),
+                    ScrollAlignMode::ExpandedCard => {
+                        scroll_into_view(scroller, target, ScrollAlignmentMode::ExpandedCard)
+                    }
+                    ScrollAlignMode::CollapsedCard => {
+                        scroll_into_view(scroller, target, ScrollAlignmentMode::CollapsedCard)
+                    }
+                }
+            }
+        };
+        tasks.push(t);
+    }
+    Task::batch(tasks)
+}
+
 /// Widget tree [`Operation`] scrolling `target` by `offset` (`Animation::Instant`), useful for
 /// headless integration tests and custom scroll coordinators.
 pub fn scroll_by_offset_op(target: impl Into<Id>, offset: AbsoluteOffset) -> impl Operation<()> {

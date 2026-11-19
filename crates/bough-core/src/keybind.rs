@@ -160,6 +160,45 @@ impl KeyPressInput {
     pub fn has_ctrl_or_cmd(&self) -> bool {
         self.ctrl || self.command
     }
+
+    pub fn modifiers(&self) -> KeyModifiers {
+        KeyModifiers {
+            ctrl: self.ctrl,
+            alt: self.alt,
+            shift: self.shift,
+            logo: self.command,
+        }
+    }
+}
+
+/// Toolkit-independent active keyboard modifier snapshot (`Ctrl`, `Alt`, `Shift`, `Logo`/`Super`/`Command`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct KeyModifiers {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub logo: bool,
+}
+
+impl KeyModifiers {
+    pub const EMPTY: Self = Self {
+        ctrl: false,
+        alt: false,
+        shift: false,
+        logo: false,
+    };
+
+    pub fn empty() -> Self {
+        Self::EMPTY
+    }
+
+    pub fn is_empty(self) -> bool {
+        !self.ctrl && !self.alt && !self.shift && !self.logo
+    }
+
+    pub fn command(self) -> bool {
+        self.ctrl || self.logo
+    }
 }
 
 /// Normalized representation of a keyboard chord combination (e.g. `Ctrl+Shift+t`).

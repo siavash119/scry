@@ -12,19 +12,7 @@ pub fn bottom_search_input_id(window_id: Option<iced::window::Id>) -> Id {
     }
 }
 
-/// In-page search match counter and active match index reported by a view.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct SearchStatus {
-    pub match_count: usize,
-    pub current_match_idx: Option<usize>,
-}
-
-/// Per-tab in-page search bar query and highlight toggle state owned by the shell.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct TabSearchState {
-    pub query: String,
-    pub highlight_enabled: bool,
-}
+pub use bough_runtime::{SearchStatus, TabSearchState};
 
 #[derive(Debug, Clone)]
 pub enum SearchBarMessage {
