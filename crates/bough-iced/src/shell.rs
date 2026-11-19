@@ -5,14 +5,14 @@ use std::path::{Path, PathBuf};
 use bough_core::{
     CompiledKeybinds, CompiledPluginKeybinds, ContainerViewMode, DockablePanelPrefs, DomainKey,
     DomainNamedKey, ExternalOpenRequest, FeedItem, HistoryDirection, HistoryPruneOp,
-    KeyPressInput, KeySequenceState, MediaExpansionMode, NavAction, ParsedShellCli, PluginTabStore,
-    RouteMeta, STREAM_ACTION_ACTIVATE, STREAM_ACTION_BOTTOM, STREAM_ACTION_NEXT,
-    STREAM_ACTION_PREV, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA, SequenceMatchOutcome,
-    ShellCommand, ShellSettings, ShellTabKind, SubtreeDropPos, TabId, TabModifyOp, TabStep,
-    TabTree, TreeArrange, WindowGeometry, WorkspaceEffects, WorkspaceWindow,
-    matching_feed_item_indices, parse_shell_cli_args, sort_feed_items_chronologically,
-    strip_profile_dir_args,
+    KeyPressInput, KeySequenceState, MediaExpansionMode, NavAction, PluginTabStore, RouteMeta,
+    STREAM_ACTION_ACTIVATE, STREAM_ACTION_BOTTOM, STREAM_ACTION_NEXT, STREAM_ACTION_PREV,
+    STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA, SequenceMatchOutcome, ShellCommand, ShellSettings,
+    ShellTabKind, SubtreeDropPos, TabId, TabModifyOp, TabStep, TabTree, TreeArrange,
+    WindowGeometry, WorkspaceEffects, WorkspaceWindow, matching_feed_item_indices,
+    sort_feed_items_chronologically,
 };
+use bough_runtime::{RuntimeCliOutcome, resolve_and_dispatch_cli};
 use iced::widget::{Space, column, container, mouse_area, row};
 use iced::{Element, Length, Subscription, Task, Widget};
 
@@ -179,7 +179,7 @@ impl BrowserShell {
         profile: ShellProfile,
         build_router: impl Fn() -> ViewRouter + Send + Sync + 'static,
     ) -> iced::Result {
-        let mut profile = Self::ensure_iced_toolkit_profile(profile);
+        let profile = Self::ensure_iced_toolkit_profile(profile);
         let default_filter = format!(
             "warn,wgpu_hal=error,{}=info,bough=info,bough_core=info,bough_runtime=info,bough_iced=info,bough_plugin_chan=info,bough_plugin_notes=info",
             profile.app_id.replace('-', "_")
@@ -209,59 +209,17 @@ impl BrowserShell {
 
         let raw_args: Vec<String> = std::env::args().skip(1).collect();
         let router = build_router();
-        let (profile_dir_opt, stripped_args) = match strip_profile_dir_args(&raw_args) {
-            Ok(pair) => pair,
-            Err(err) => {
-                tracing::error!(error = %err, "invalid command-line arguments");
-                eprintln!("Error: {err}");
-                print!("{}", router.format_help(&profile));
-                std::process::exit(1);
-            }
-        };
-        if let Some(ref dir) = profile_dir_opt {
-            profile = profile.with_profile_dir(dir);
-        }
-
-        let specs = router.cli_subcommand_specs();
-        let subcommand_names: Vec<(&str, Vec<&str>)> = specs
-            .iter()
-            .map(|(pid, list)| (*pid, list.iter().map(|s| s.name).collect()))
-            .collect();
-        let subcommand_slices: Vec<(&str, &[&str])> = subcommand_names
-            .iter()
-            .map(|(pid, v)| (*pid, v.as_slice()))
-            .collect();
-        let standalone_plugin = if profile.is_standalone {
-            subcommand_slices.first().copied()
-        } else {
-            None
-        };
-
-        match parse_shell_cli_args(&stripped_args, standalone_plugin, &subcommand_slices) {
-            Ok(ParsedShellCli::Help) => {
-                print!("{}", router.format_help(&profile));
+        match resolve_and_dispatch_cli(&router, profile, &raw_args) {
+            Ok(RuntimeCliOutcome::Help(help)) => {
+                print!("{help}");
                 Ok(())
             }
-            Ok(ParsedShellCli::PluginSubcommand {
-                plugin_id,
-                subcommand,
-                args,
+            Ok(RuntimeCliOutcome::SubcommandExecuted) => Ok(()),
+            Ok(RuntimeCliOutcome::GuiLaunch {
+                profile,
+                request: ext_req,
             }) => {
-                let settings = SettingsController::load(profile);
-                if let Err(code) = router.execute_plugin_cli(
-                    settings.profile(),
-                    &settings,
-                    &plugin_id,
-                    &subcommand,
-                    &args,
-                ) {
-                    std::process::exit(code);
-                }
-                Ok(())
-            }
-            Ok(ParsedShellCli::GuiLaunch(mut ext_req)) => {
-                ext_req.profile_dir = profile_dir_opt;
-                profile.apply_cli_open_request(&ext_req);
+                let profile = *profile;
                 if try_forward_for_profile(&profile, &ext_req) {
                     return Ok(());
                 }
@@ -282,11 +240,12 @@ impl BrowserShell {
                 .subscription(BrowserShell::subscription)
                 .run()
             }
-            Err(err) => {
-                tracing::error!(error = %err, "invalid command-line arguments");
-                eprintln!("Error: {err}");
-                print!("{}", router.format_help(&profile));
-                std::process::exit(1);
+            Err((code, msg)) => {
+                if !msg.is_empty() {
+                    tracing::error!(message = %msg, "invalid command-line arguments");
+                    eprint!("{msg}");
+                }
+                std::process::exit(code);
             }
         }
     }
@@ -620,7 +579,8 @@ impl BrowserShell {
             ClipboardReadKind::Text => data.text.is_some().then_some(data),
             ClipboardReadKind::Image => data.image_png.is_some().then_some(data),
             ClipboardReadKind::TextOrImage => {
-                (data.text.is_some() || data.image_png.is_some()).then_some(data)
+                (data.text.as_deref().is_some_and(|s| !s.is_empty()) || data.image_png.is_some())
+                    .then_some(data)
             }
         }
     }
@@ -1266,6 +1226,9 @@ impl BrowserShell {
             if fx.all_private_closed {
                 self.unified_feeds.purge_all_private();
             }
+            if fx.all_private_closed || fx.stashed_tabs.iter().any(|(_, _, is_priv)| *is_priv) {
+                self.last_clipboard_content = None;
+            }
         }
         for (wid, _, _, _) in &fx.activated_tabs {
             if let Some(win) = self.workspace.window(*wid) {
@@ -1318,6 +1281,7 @@ impl BrowserShell {
             self.persist_session();
         }
 
+        self.router.sync_before_view(&mut self.media_cache);
         self.sync_active_unified_feed_bodies();
         Task::batch(tasks)
     }
@@ -2566,13 +2530,16 @@ impl BrowserShell {
                         Some(tid),
                     )));
                 }
-                FocusTarget::NamedInput { id, select_all } => {
-                    let wid = iced::widget::Id::from(id);
-                    tasks.push(if select_all {
-                        focus_and_select_all(wid)
-                    } else {
-                        iced::widget::operation::focus(wid)
-                    });
+                FocusTarget::PluginInput { role, select_all } => {
+                    if let Some(wid) = source_plugin_id
+                        .and_then(|pid| self.router.resolve_plugin_input_id(pid, &role))
+                    {
+                        tasks.push(if select_all {
+                            focus_and_select_all(wid)
+                        } else {
+                            iced::widget::operation::focus(wid)
+                        });
+                    }
                 }
                 FocusTarget::Unfocus => {
                     tasks.push(iced::advanced::widget::operate(
@@ -2583,27 +2550,15 @@ impl BrowserShell {
         }
 
         for read_req in outcome.clipboard_reads {
-            if let Some(cached_data) = self.resolve_cached_clipboard_read(read_req.kind) {
-                let msg = (read_req.on_read)(cached_data);
-                tasks.push(self.update(ShellMessage::Plugin(msg)));
-            } else if self.settings.profile().is_sandboxed {
-                let msg = (read_req.on_read)(ClipboardReadData::default());
+            if self.settings.profile().is_sandboxed {
+                let data = self
+                    .resolve_cached_clipboard_read(read_req.kind)
+                    .unwrap_or_default();
+                let msg = (read_req.on_read)(data);
                 tasks.push(self.update(ShellMessage::Plugin(msg)));
             } else {
                 let on_read = read_req.on_read;
-                let iced_kind = match read_req.kind {
-                    ClipboardReadKind::Image => iced::clipboard::Kind::Image,
-                    ClipboardReadKind::Text | ClipboardReadKind::TextOrImage => {
-                        iced::clipboard::Kind::Text
-                    }
-                };
-                tasks.push(iced::clipboard::read(iced_kind).map(move |res| {
-                    let data = res
-                        .ok()
-                        .map(|arc| clipboard_content_to_read_data(&arc))
-                        .unwrap_or_default();
-                    ShellMessage::Plugin(on_read(data))
-                }));
+                tasks.push(build_os_clipboard_read_task(read_req.kind, on_read));
             }
         }
 
@@ -2715,6 +2670,7 @@ impl BrowserShell {
             }
         }
 
+        self.router.sync_before_view(&mut self.media_cache);
         self.sync_active_unified_feed_bodies();
         Task::batch(tasks)
     }
@@ -5569,6 +5525,55 @@ impl BrowserShell {
             .boxed()
     }
 
+    /// Resolves the effective [`ContainerViewMode`] rendered for `container_id` on the focused
+    /// window's `TabTree` (accounting for `PluginView::supports_custom_container_view` and `FeedItem` availability).
+    pub fn effective_container_view_mode(&self, container_id: TabId) -> Option<ContainerViewMode> {
+        let tab_tree = self
+            .workspace
+            .window_containing_tab(container_id)
+            .and_then(|wid| self.workspace.window(wid))
+            .map(|w| w.tab_tree())?;
+        if !tab_tree
+            .nodes
+            .get(&container_id)
+            .is_some_and(|n| n.is_container())
+        {
+            return None;
+        }
+        let can_plugin_merge = self
+            .router
+            .homogeneous_container_plugin(
+                tab_tree,
+                container_id,
+                &self.settings,
+                self.settings.profile().is_standalone,
+            )
+            .is_some();
+        let has_feed_items = self.router.has_any_feed_items(
+            &self.workspace,
+            tab_tree,
+            container_id,
+            &self.media_cache,
+            &self.settings,
+            self.settings.profile().is_standalone,
+        );
+        let explicit_mode = tab_tree.container_view_mode(container_id);
+        Some(match explicit_mode {
+            ContainerViewMode::PluginMerged if can_plugin_merge => ContainerViewMode::PluginMerged,
+            ContainerViewMode::UnifiedFeed => ContainerViewMode::UnifiedFeed,
+            ContainerViewMode::FolderOverview => ContainerViewMode::FolderOverview,
+            _ => {
+                if can_plugin_merge {
+                    ContainerViewMode::PluginMerged
+                } else if has_feed_items {
+                    ContainerViewMode::UnifiedFeed
+                } else {
+                    ContainerViewMode::FolderOverview
+                }
+            }
+        })
+    }
+
     fn render_container_pane<'a>(
         &'a self,
         container_id: TabId,
@@ -5594,22 +5599,9 @@ impl BrowserShell {
         );
 
         let explicit_mode = tab_tree.container_view_mode(container_id);
-        let active_mode = match explicit_mode {
-            ContainerViewMode::PluginMerged if can_plugin_merge => {
-                ContainerViewMode::PluginMerged
-            }
-            ContainerViewMode::UnifiedFeed => ContainerViewMode::UnifiedFeed,
-            ContainerViewMode::FolderOverview => ContainerViewMode::FolderOverview,
-            _ => {
-                if can_plugin_merge {
-                    ContainerViewMode::PluginMerged
-                } else if has_feed_items {
-                    ContainerViewMode::UnifiedFeed
-                } else {
-                    ContainerViewMode::FolderOverview
-                }
-            }
-        };
+        let active_mode = self
+            .effective_container_view_mode(container_id)
+            .unwrap_or(ContainerViewMode::FolderOverview);
 
         let (mut feed_items, unprojected_count) = if active_mode == ContainerViewMode::UnifiedFeed {
             self.router.collect_feed_items(
@@ -5871,7 +5863,68 @@ impl BrowserShell {
     }
 }
 
-fn clipboard_content_to_read_data(content: &iced::clipboard::Content) -> ClipboardReadData {
+fn build_os_clipboard_read_task(
+    kind: ClipboardReadKind,
+    on_read: std::sync::Arc<dyn Fn(ClipboardReadData) -> RouterMessage + Send + Sync>,
+) -> Task<ShellMessage> {
+    match kind {
+        ClipboardReadKind::Text => iced::clipboard::read(iced::clipboard::Kind::Text).map(
+            move |res| {
+                let data = res
+                    .ok()
+                    .map(|arc| clipboard_content_to_read_data(&arc))
+                    .unwrap_or_default();
+                ShellMessage::Plugin(on_read(data))
+            },
+        ),
+        ClipboardReadKind::Image => iced::clipboard::read(iced::clipboard::Kind::Image).map(
+            move |res| {
+                let data = res
+                    .ok()
+                    .map(|arc| clipboard_content_to_read_data(&arc))
+                    .unwrap_or_default();
+                ShellMessage::Plugin(on_read(data))
+            },
+        ),
+        ClipboardReadKind::TextOrImage => {
+            iced::clipboard::read(iced::clipboard::Kind::Text).then(move |res| {
+                let cb_img = std::sync::Arc::clone(&on_read);
+                let cb_txt = std::sync::Arc::clone(&on_read);
+                resolve_clipboard_text_or_fallback(
+                    res.ok(),
+                    move || {
+                        iced::clipboard::read(iced::clipboard::Kind::Image).map(move |img_res| {
+                            let data = img_res
+                                .ok()
+                                .map(|arc| clipboard_content_to_read_data(&arc))
+                                .unwrap_or_default();
+                            ShellMessage::Plugin(cb_img(data))
+                        })
+                    },
+                    move |txt_data| Task::done(ShellMessage::Plugin(cb_txt(txt_data))),
+                )
+            })
+        }
+    }
+}
+
+pub(crate) fn resolve_clipboard_text_or_fallback<T>(
+    text_content: Option<std::sync::Arc<iced::clipboard::Content>>,
+    read_image_fallback: impl FnOnce() -> T,
+    deliver_text: impl FnOnce(ClipboardReadData) -> T,
+) -> T {
+    if let Some(arc) = text_content {
+        let data = clipboard_content_to_read_data(&arc);
+        if data.text.as_deref().is_some_and(|s| !s.is_empty()) {
+            return deliver_text(data);
+        }
+    }
+    read_image_fallback()
+}
+
+pub(crate) fn clipboard_content_to_read_data(
+    content: &iced::clipboard::Content,
+) -> ClipboardReadData {
     match content {
         iced::clipboard::Content::Text(s) => ClipboardReadData {
             text: Some(s.clone()),

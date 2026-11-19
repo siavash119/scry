@@ -6,13 +6,36 @@ use bough_core::ExternalOpenRequest;
 
 use crate::profile::ShellProfile;
 
+/// Extracts any `--no-ipc` flags occurring before `--`, returning `(no_ipc, remaining_args)`.
+pub fn strip_no_ipc_args<I, S>(args: I) -> (bool, Vec<String>)
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let raw: Vec<String> = args.into_iter().map(|s| s.as_ref().to_string()).collect();
+    let mut no_ipc = false;
+    let mut rest = Vec::with_capacity(raw.len());
+    let mut idx = 0;
+    while idx < raw.len() {
+        let arg = raw[idx].as_str();
+        if arg == "--" {
+            rest.extend_from_slice(&raw[idx..]);
+            break;
+        } else if arg == "--no-ipc" {
+            no_ipc = true;
+            idx += 1;
+            continue;
+        }
+        rest.push(raw[idx].clone());
+        idx += 1;
+    }
+    (no_ipc, rest)
+}
+
 /// Attempts to forward `request` to an already-running shell instance listening on `socket_path`.
 /// Returns `true` if a live instance accepted the request (so the CLI caller can exit `0`), or `false`
 /// if no live instance is listening (cleaning up any stale socket file left by an unclean exit).
 pub fn send_external_open_if_running(socket_path: &Path, request: &ExternalOpenRequest) -> bool {
-    if request.no_ipc {
-        return false;
-    }
     #[cfg(unix)]
     {
         if !socket_path.exists() {
@@ -50,9 +73,9 @@ pub fn try_send_urls_to_running_instance(socket_path: &Path, request: &ExternalO
 }
 
 /// Attempts to forward `request` to a running instance for `profile`, returning `false` immediately
-/// when `!profile.ipc_enabled` or `request.no_ipc` is set.
+/// when `!profile.ipc_enabled`.
 pub fn try_forward_for_profile(profile: &ShellProfile, request: &ExternalOpenRequest) -> bool {
-    if !profile.ipc_enabled || request.no_ipc {
+    if !profile.ipc_enabled {
         return false;
     }
     send_external_open_if_running(&profile.runtime_socket_path, request)

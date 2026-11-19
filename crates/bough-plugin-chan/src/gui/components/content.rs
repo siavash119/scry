@@ -6,7 +6,7 @@ use crate::gui::components::ViewContext;
 use crate::gui::components::board_view::BoardView;
 use crate::gui::components::container_merged_view::ContainerMergedView;
 use crate::gui::components::thread_view::ThreadView;
-use crate::gui::view_adapter::{
+use crate::gui::iced_view::{
     ChanIcedEvent, ChanIcedView, map_archive_ui_message, map_board_ui_message,
     map_catalog_ui_message, map_post_stream_ui_message,
 };

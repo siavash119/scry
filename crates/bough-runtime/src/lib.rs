@@ -13,7 +13,7 @@ pub mod workspace;
 
 pub use ipc::{
     IpcListener, bind_ipc_listener, bind_ipc_listener_for_profile, send_external_open_if_running,
-    try_forward_for_profile, try_send_urls_to_running_instance,
+    strip_no_ipc_args, try_forward_for_profile, try_send_urls_to_running_instance,
 };
 pub use media::{
     DecodedRgbaBuffer, GifAnimation, GifFrameRgba, MAX_ATLAS_TILE_WIDTH, MAX_SYNC_RGBA_PIXELS,
@@ -24,7 +24,7 @@ pub use player::{ExternalMediaPlayer, open_native_media_player};
 pub use plugin::{
     ClipboardPayload, ClipboardReadData, ClipboardReadKind, ClipboardReadRequest, CrossUrlMode,
     CrossUrlRequest, FocusCycleIntent, FocusTarget, LivePluginTab, OpenPanelInfo, PluginBoxFuture,
-    PluginCore, PluginEvent, PluginHeaderContext, PluginInputEvent, PluginOutcome,
+    PluginCore, PluginEvent, PluginHeaderContext, PluginInputEvent, PluginInputRole, PluginOutcome,
     PluginPanelAction, PluginScreenshotRequest, PluginSnapshot, PluginStateRef,
     PluginSubscriptions, PluginTask, PluginTimerSpec, PluginTopology, PluginUpdateContext,
     PluginWakeupSpec, RenderedScreenshot, RouteInPlaceUpdate, ScrollAlignMode, ScrollIntent,
@@ -32,15 +32,16 @@ pub use plugin::{
 };
 pub use profile::{
     DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, launch_external_url, open_local_folder,
-    persist_file_nonblocking,
+    persist_file_nonblocking, user_home_dir,
 };
 pub use route::{
     PluginHeaderAction, PluginRoute, PluginRouteMeta, PluginSettingsSection, SYSTEM_PLUGIN_ID,
     SettingsStatus,
 };
 pub use router::{
-    DynPluginMessage, NO_UI_FRONTEND_ERROR, RouterHeaderAction, RouterMessage, RuntimeRouter,
-    collect_view_descendants,
+    CliDispatchHost, DynPluginMessage, NO_UI_FRONTEND_ERROR, RouterHeaderAction, RouterMessage,
+    RuntimeCliOutcome, RuntimeRouter, collect_view_descendants, format_runtime_shell_help,
+    resolve_and_dispatch_cli,
 };
 pub use settings_controller::{
     ColorDraftKey, KeybindDraftKey, PendingSettingsReset, PluginSettingsSummary, ProfilePathKind,
@@ -218,16 +219,23 @@ mod tests {
             .await
             .expect("bind egui listener");
 
-        // --no-ipc bypasses forwarding even when listener is active, and skips listener binding
-        let no_ipc_req = ExternalOpenRequest {
-            urls: vec!["note:side_by_side".to_string()],
-            no_ipc: true,
-            ..ExternalOpenRequest::default()
+        // --no-ipc CLI resolution in bough-runtime bypasses forwarding even when listener is active, and skips listener binding
+        let empty_router = RuntimeRouter::new();
+        let RuntimeCliOutcome::GuiLaunch {
+            profile: disabled_prof,
+            request: no_ipc_req,
+        } = resolve_and_dispatch_cli(
+            &empty_router,
+            iced_prof.clone(),
+            &["--no-ipc".to_string(), "note:side_by_side".to_string()],
+        )
+        .expect("resolve --no-ipc cli")
+        else {
+            panic!("expected GuiLaunch for --no-ipc");
         };
-        assert!(!try_forward_for_profile(&iced_prof, &no_ipc_req));
-        let mut disabled_prof = iced_prof.clone();
-        disabled_prof.apply_cli_open_request(&no_ipc_req);
+        assert_eq!(no_ipc_req.urls, vec!["note:side_by_side".to_string()]);
         assert!(!disabled_prof.ipc_enabled);
+        assert!(!try_forward_for_profile(&disabled_prof, &no_ipc_req));
         assert!(
             bind_ipc_listener_for_profile(&disabled_prof)
                 .await

@@ -452,11 +452,11 @@ async fn test_headless_chan_core_url_routing_async_loads_badges_container_and_fe
 
 #[tokio::test]
 async fn test_headless_chan_core_scroll_intents_focus_cycle_and_pending_frame_scroll() {
-    use bough_plugin_chan::core::{QUICK_REPLY_COMMENT_INPUT_ID, QuickReplyMessage};
+    use bough_plugin_chan::core::QuickReplyMessage;
     use bough_plugin_chan::model::command::AppCommand;
     use bough_runtime::{
-        FocusCycleIntent, FocusTarget, PluginInputEvent, ScrollAlignMode, ScrollOp,
-        StreamScrollerKind,
+        FocusCycleIntent, FocusTarget, PluginInputEvent, PluginInputRole, ScrollAlignMode,
+        ScrollOp, StreamScrollerKind,
     };
 
     let mut h = HeadlessChanHarness::new("chan_core_scroll_and_focus");
@@ -697,8 +697,8 @@ async fn test_headless_chan_core_scroll_intents_focus_cycle_and_pending_frame_sc
     );
     assert_eq!(
         qr_out.focus_target,
-        Some(FocusTarget::NamedInput {
-            id: QUICK_REPLY_COMMENT_INPUT_ID.to_string(),
+        Some(FocusTarget::PluginInput {
+            role: PluginInputRole::ComposerBody,
             select_all: false,
         })
     );
@@ -1078,6 +1078,126 @@ async fn test_headless_chan_core_private_tab_isolation_and_purge() {
             std::sync::Arc::new(vec![1, 2, 3]),
         );
 
+    // Open a second private tab in the private window, copy private text on priv_tid,
+    // and verify closing priv_tid purges ChanCore & RuntimeRouter clipboard caches immediately!
+    let add_priv2_fx = h.workspace.modify_tab(
+        priv_win,
+        TabModifyOp::AddTab {
+            parent_id: None,
+            title: "/g/ - #110203755".to_string(),
+            kind: h
+                .workspace
+                .get_tab(priv_tid)
+                .map(|n| n.kind.clone())
+                .expect("priv kind"),
+            force_private: true,
+            select: false,
+        },
+    );
+    let priv_tid2 = add_priv2_fx.affected_tab.expect("priv_tid2");
+    for (_, out) in h.router.reconcile(
+        &h.workspace,
+        &add_priv2_fx,
+        KeyModifiers::EMPTY,
+        &mut h.media,
+        &h.shell_settings,
+        true,
+    ) {
+        h.pump_outcome(out).await;
+    }
+
+    let copy_priv_out = h.router.send_plugin_message::<ChanCore>(
+        &h.workspace,
+        priv_ctx,
+        &mut h.media,
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(bough_plugin_chan::model::command::AppCommand::CopyPostText),
+    );
+    h.router.apply_headless_effects(
+        &h.workspace,
+        priv_ctx,
+        &mut h.media,
+        &h.profile,
+        copy_priv_out,
+    );
+    assert!(
+        h.router
+            .plugin::<ChanCore>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .last_clipboard_payload
+            .is_some()
+    );
+    assert!(h.router.last_clipboard_payload().is_some());
+
+    let close_single_priv_fx = h.workspace.close_tab(priv_tid);
+    assert!(!close_single_priv_fx.all_private_closed);
+    for (_, out) in h.router.reconcile(
+        &h.workspace,
+        &close_single_priv_fx,
+        KeyModifiers::EMPTY,
+        &mut h.media,
+        &h.shell_settings,
+        true,
+    ) {
+        h.pump_outcome(out).await;
+    }
+    assert!(
+        h.router
+            .plugin::<ChanCore>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .last_clipboard_payload
+            .is_none(),
+        "Closing a PrivateTab must clear ChanCore::last_clipboard_payload"
+    );
+    assert!(
+        h.router.last_clipboard_payload().is_none(),
+        "Closing a PrivateTab must clear RuntimeRouter::last_clipboard_payload"
+    );
+
+    // Copy private text again on priv_tid2, then verify AllPrivateClosed purges clipboard caches too
+    let priv_ctx2 = PluginUpdateContext {
+        active_tab: Some(priv_tid2),
+        is_private: true,
+        current_window: Some(priv_win),
+        window_size: Size2D::new(1280.0, 840.0),
+        modifiers: KeyModifiers::EMPTY,
+    };
+    let load_out2 = h.router.send_plugin_message::<ChanCore>(
+        &h.workspace,
+        priv_ctx2,
+        &mut h.media,
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id: priv_tid2,
+            result: Ok(Thread {
+                posts: vec![Post {
+                    no: 110203755,
+                    resto: 0,
+                    com: Some("Second secret private thread".to_string()),
+                    time: 1_700_000_000,
+                    name: "Anonymous".to_string(),
+                    ..Default::default()
+                }],
+            }),
+        },
+    );
+    h.pump_outcome(load_out2).await;
+    let copy_priv2_out = h.router.send_plugin_message::<ChanCore>(
+        &h.workspace,
+        priv_ctx2,
+        &mut h.media,
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(bough_plugin_chan::model::command::AppCommand::CopyPostText),
+    );
+    h.router.apply_headless_effects(
+        &h.workspace,
+        priv_ctx2,
+        &mut h.media,
+        &h.profile,
+        copy_priv2_out,
+    );
+    assert!(h.router.last_clipboard_payload().is_some());
+
     // Verify zero SQLite/JSON archive files were written under storage
     let storage_dir = h
         .router
@@ -1123,6 +1243,18 @@ async fn test_headless_chan_core_private_tab_isolation_and_purge() {
             .expect("lock")
             .contains_key("https://example.invalid/secret.png"),
         "Private in-memory media bytes must be purged on AllPrivateClosed"
+    );
+    assert!(
+        h.router
+            .plugin::<ChanCore>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .last_clipboard_payload
+            .is_none(),
+        "ChanCore::last_clipboard_payload must be purged on AllPrivateClosed"
+    );
+    assert!(
+        h.router.last_clipboard_payload().is_none(),
+        "RuntimeRouter::last_clipboard_payload must be purged on AllPrivateClosed"
     );
 }
 
@@ -1376,6 +1508,802 @@ fn test_headless_cli_subcommands_and_zero_gui_screenshot_diagnostic() {
             res,
             Err(1),
             "CLI screenshot under --no-default-features must exit cleanly with Err(1) diagnostic"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_zero_gui_non_iced_plugin_view_harness_with_chan_and_notes_cores() {
+    use std::any::Any;
+    use std::collections::HashMap;
+
+    use bough_core::{ContainerViewMode, FeedItem, TabId, sort_feed_items_chronologically};
+    use bough_plugin_chan::core::QuickReplyMessage;
+    use bough_plugin_chan::model::command::AppCommand;
+    use bough_plugin_notes::{NOTES_PLUGIN_ID, NoteTabState, NotesCore, NotesMessage, NotesRoute};
+    use bough_runtime::{
+        PluginCore, PluginRouteMeta, PluginSnapshot, PluginTopology, RenderedScreenshot,
+        collect_view_descendants,
+    };
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum MockViewNode {
+        ThreadStream {
+            board: String,
+            thread_no: u64,
+            post_nos: Vec<u64>,
+        },
+        NoteStream {
+            slug: String,
+            paragraphs: Vec<String>,
+        },
+        Placeholder {
+            title: String,
+            display_type: String,
+            canonical_uri: Option<String>,
+        },
+        UnifiedFeed(Vec<FeedItem>),
+        FolderOverview(usize),
+    }
+
+    fn mock_unimplemented_route_placeholder(meta: &PluginRouteMeta) -> MockViewNode {
+        MockViewNode::Placeholder {
+            title: meta.default_title.clone(),
+            display_type: meta.display_type.clone(),
+            canonical_uri: meta.canonical_uri.clone(),
+        }
+    }
+
+    /// Toolkit-free non-Iced frontend `PluginView` surface proving an alternative UI shell (such
+    /// as a future immediate-mode frontend) can host `ChanCore` and `NotesCore` incrementally.
+    trait NonIcedPluginView<C: PluginCore>: Send + 'static {
+        fn view(
+            &self,
+            core: &C,
+            tab_id: TabId,
+            route: &C::Route,
+            snap: PluginSnapshot<'_, C::Route, C::TabState>,
+        ) -> MockViewNode;
+
+        fn supports_custom_container_view(&self, _core: &C) -> bool {
+            false
+        }
+
+        fn view_container(
+            &self,
+            _core: &C,
+            _container_id: TabId,
+            _descendants: &[(TabId, C::Route)],
+            _snap: PluginSnapshot<'_, C::Route, C::TabState>,
+        ) -> Option<MockViewNode> {
+            None
+        }
+
+        fn view_panel(
+            &self,
+            _core: &C,
+            _panel_key: &str,
+            _target_tab: Option<TabId>,
+            _snap: PluginSnapshot<'_, C::Route, C::TabState>,
+        ) -> Option<MockViewNode> {
+            None
+        }
+
+        fn render_screenshot(
+            &mut self,
+            _core: &C,
+            _tab_id: Option<TabId>,
+            _payload: &(dyn Any + Send + Sync),
+            _snap: PluginSnapshot<'_, C::Route, C::TabState>,
+        ) -> Result<RenderedScreenshot, String> {
+            Err("Screenshot rasterizer not implemented for this view".to_string())
+        }
+    }
+
+    trait ErasedNonIcedView: Send {
+        fn supports_custom_container_view(&self, router: &RuntimeRouter) -> bool;
+        fn view_tab(
+            &self,
+            router: &RuntimeRouter,
+            workspace: &ShellWorkspace,
+            media: &MediaStore,
+            tab_id: TabId,
+            route: &bough_runtime::PluginRoute,
+        ) -> MockViewNode;
+        fn view_container(
+            &self,
+            router: &RuntimeRouter,
+            workspace: &ShellWorkspace,
+            media: &MediaStore,
+            container_id: TabId,
+            descendants: &[(TabId, &bough_runtime::PluginRoute)],
+        ) -> Option<MockViewNode>;
+        fn view_panel(
+            &self,
+            router: &RuntimeRouter,
+            workspace: &ShellWorkspace,
+            media: &MediaStore,
+            panel_key: &str,
+            target_tab: Option<TabId>,
+        ) -> Option<MockViewNode>;
+        fn render_screenshot(
+            &mut self,
+            router: &RuntimeRouter,
+            workspace: &ShellWorkspace,
+            media: &MediaStore,
+            tab_id: Option<TabId>,
+            payload: &(dyn Any + Send + Sync),
+        ) -> Result<RenderedScreenshot, String>;
+    }
+
+    struct PairedNonIcedView<C: PluginCore, V: NonIcedPluginView<C>> {
+        plugin_id: &'static str,
+        view: V,
+        _marker: std::marker::PhantomData<fn() -> C>,
+    }
+
+    impl<C: PluginCore, V: NonIcedPluginView<C>> ErasedNonIcedView for PairedNonIcedView<C, V> {
+        fn supports_custom_container_view(&self, router: &RuntimeRouter) -> bool {
+            router
+                .plugin::<C>(self.plugin_id)
+                .is_some_and(|core| self.view.supports_custom_container_view(core))
+        }
+
+        fn view_tab(
+            &self,
+            router: &RuntimeRouter,
+            workspace: &ShellWorkspace,
+            media: &MediaStore,
+            tab_id: TabId,
+            route: &bough_runtime::PluginRoute,
+        ) -> MockViewNode {
+            let (core, tabs) = router
+                .plugin_with_tabs::<C>(self.plugin_id)
+                .expect("registered core");
+            let typed = route.typed::<C::Route>().expect("typed route");
+            let snap = PluginSnapshot {
+                tabs,
+                topology: PluginTopology::new(
+                    workspace,
+                    self.plugin_id,
+                    Some(tab_id),
+                    router.open_panels_for(self.plugin_id),
+                ),
+                media,
+            };
+            self.view.view(core, tab_id, typed, snap)
+        }
+
+        fn view_container(
+            &self,
+            router: &RuntimeRouter,
+            workspace: &ShellWorkspace,
+            media: &MediaStore,
+            container_id: TabId,
+            descendants: &[(TabId, &bough_runtime::PluginRoute)],
+        ) -> Option<MockViewNode> {
+            let (core, tabs) = router.plugin_with_tabs::<C>(self.plugin_id)?;
+            let decoded: Vec<(TabId, C::Route)> = descendants
+                .iter()
+                .filter_map(|(tid, r)| Some((*tid, r.decode_payload::<C::Route>()?)))
+                .collect();
+            let snap = PluginSnapshot {
+                tabs,
+                topology: PluginTopology::new(
+                    workspace,
+                    self.plugin_id,
+                    Some(container_id),
+                    router.open_panels_for(self.plugin_id),
+                ),
+                media,
+            };
+            self.view.view_container(core, container_id, &decoded, snap)
+        }
+
+        fn view_panel(
+            &self,
+            router: &RuntimeRouter,
+            workspace: &ShellWorkspace,
+            media: &MediaStore,
+            panel_key: &str,
+            target_tab: Option<TabId>,
+        ) -> Option<MockViewNode> {
+            let (core, tabs) = router.plugin_with_tabs::<C>(self.plugin_id)?;
+            let snap = PluginSnapshot {
+                tabs,
+                topology: PluginTopology::new(
+                    workspace,
+                    self.plugin_id,
+                    target_tab,
+                    router.open_panels_for(self.plugin_id),
+                ),
+                media,
+            };
+            self.view.view_panel(core, panel_key, target_tab, snap)
+        }
+
+        fn render_screenshot(
+            &mut self,
+            router: &RuntimeRouter,
+            workspace: &ShellWorkspace,
+            media: &MediaStore,
+            tab_id: Option<TabId>,
+            payload: &(dyn Any + Send + Sync),
+        ) -> Result<RenderedScreenshot, String> {
+            let (core, tabs) = router
+                .plugin_with_tabs::<C>(self.plugin_id)
+                .ok_or_else(|| "plugin not found".to_string())?;
+            let snap = PluginSnapshot {
+                tabs,
+                topology: PluginTopology::new(
+                    workspace,
+                    self.plugin_id,
+                    tab_id,
+                    router.open_panels_for(self.plugin_id),
+                ),
+                media,
+            };
+            self.view.render_screenshot(core, tab_id, payload, snap)
+        }
+    }
+
+    struct MinimalMockChanView;
+
+    impl NonIcedPluginView<ChanCore> for MinimalMockChanView {
+        fn view(
+            &self,
+            core: &ChanCore,
+            tab_id: TabId,
+            route: &ChanRoute,
+            snap: PluginSnapshot<'_, ChanRoute, bough_plugin_chan::TabSession>,
+        ) -> MockViewNode {
+            match route {
+                ChanRoute::Thread {
+                    board_code,
+                    thread_no,
+                    ..
+                } => {
+                    let post_nos = snap
+                        .tab(tab_id)
+                        .and_then(|s| s.thread_data())
+                        .map(|t| t.posts.iter().map(|p| p.no).collect())
+                        .unwrap_or_default();
+                    MockViewNode::ThreadStream {
+                        board: board_code.clone(),
+                        thread_no: *thread_no,
+                        post_nos,
+                    }
+                }
+                other => mock_unimplemented_route_placeholder(&core.route_meta(other)),
+            }
+        }
+    }
+
+    struct MinimalMockNotesView;
+
+    impl NonIcedPluginView<NotesCore> for MinimalMockNotesView {
+        fn view(
+            &self,
+            core: &NotesCore,
+            tab_id: TabId,
+            route: &NotesRoute,
+            snap: PluginSnapshot<'_, NotesRoute, NoteTabState>,
+        ) -> MockViewNode {
+            let is_priv = snap.is_tab_private(tab_id);
+            let paragraphs = core
+                .get_note(&route.slug, is_priv)
+                .map(|d| d.paragraphs.clone())
+                .unwrap_or_default();
+            MockViewNode::NoteStream {
+                slug: route.slug.clone(),
+                paragraphs,
+            }
+        }
+    }
+
+    struct MockNonIcedShell {
+        sandbox: TestSandbox,
+        profile: ShellProfile,
+        settings: ShellSettings,
+        workspace: ShellWorkspace,
+        win_id: RuntimeWindowId,
+        media: MediaStore,
+        router: RuntimeRouter,
+        views: HashMap<&'static str, Box<dyn ErasedNonIcedView>>,
+    }
+
+    impl MockNonIcedShell {
+        fn new() -> Self {
+            let sandbox = TestSandbox::new("zero_gui_mock_view_shell");
+            let profile = ShellProfile::sandboxed("bough-mock", "Bough Mock", false, &sandbox);
+            let settings = ShellSettings::default();
+            let mut router = RuntimeRouter::new()
+                .with_plugin(ChanCore::new_plugin())
+                .with_plugin(NotesCore::new());
+            let _ = router.init_all(&profile, &settings);
+
+            let mut views: HashMap<&'static str, Box<dyn ErasedNonIcedView>> = HashMap::new();
+            views.insert(
+                CHAN_PLUGIN_ID,
+                Box::new(PairedNonIcedView::<ChanCore, _> {
+                    plugin_id: CHAN_PLUGIN_ID,
+                    view: MinimalMockChanView,
+                    _marker: std::marker::PhantomData,
+                }),
+            );
+            views.insert(
+                NOTES_PLUGIN_ID,
+                Box::new(PairedNonIcedView::<NotesCore, _> {
+                    plugin_id: NOTES_PLUGIN_ID,
+                    view: MinimalMockNotesView,
+                    _marker: std::marker::PhantomData,
+                }),
+            );
+
+            let win_id = RuntimeWindowId::unique();
+            let mut workspace = ShellWorkspace::new();
+            let tree = router.default_tree(false);
+            let fx = workspace.open_window(win_id, tree, WindowGeometry::default(), true);
+            let mut media = MediaStore::new();
+            let _ = router.reconcile(
+                &workspace,
+                &fx,
+                KeyModifiers::EMPTY,
+                &mut media,
+                &settings,
+                false,
+            );
+
+            Self {
+                sandbox,
+                profile,
+                settings,
+                workspace,
+                win_id,
+                media,
+                router,
+                views,
+            }
+        }
+
+        fn ctx(&self) -> PluginUpdateContext {
+            let active_tab = self
+                .workspace
+                .window(self.win_id)
+                .and_then(|w| w.active_tab_id());
+            let is_private = self
+                .workspace
+                .window(self.win_id)
+                .is_some_and(|w| w.tab_tree().is_private_context(active_tab));
+            PluginUpdateContext {
+                active_tab,
+                is_private,
+                current_window: Some(self.win_id),
+                window_size: Size2D::new(1280.0, 840.0),
+                modifiers: KeyModifiers::EMPTY,
+            }
+        }
+
+        async fn pump(
+            &mut self,
+            plugin_id: &str,
+            outcome: bough_runtime::PluginOutcome<
+                bough_runtime::PluginRoute,
+                bough_runtime::RouterMessage,
+            >,
+        ) {
+            let mut queue = vec![(plugin_id.to_string(), outcome)];
+            while let Some((pid, out)) = queue.pop() {
+                for shot_req in out.screenshot_requests {
+                    let res = if let Some(v) = self.views.get_mut(pid.as_str()) {
+                        v.render_screenshot(
+                            &self.router,
+                            &self.workspace,
+                            &self.media,
+                            shot_req.tab_id,
+                            shot_req.payload.as_ref(),
+                        )
+                    } else {
+                        Err("no view".to_string())
+                    };
+                    let reply = (shot_req.on_complete)(res);
+                    let ctx = self.ctx();
+                    let reply_pid = reply.plugin_id.clone();
+                    let next =
+                        self.router
+                            .update_plugin(&self.workspace, ctx, &mut self.media, reply);
+                    queue.push((reply_pid, next));
+                }
+                let msgs = out.tasks.collect_all().await;
+                for rmsg in msgs {
+                    let next_pid = rmsg.plugin_id.clone();
+                    let ctx = self.ctx();
+                    let next =
+                        self.router
+                            .update_plugin(&self.workspace, ctx, &mut self.media, rmsg);
+                    queue.push((next_pid, next));
+                }
+            }
+        }
+
+        fn render_active_tab(&self) -> MockViewNode {
+            let win = self.workspace.window(self.win_id).expect("window");
+            let tree = win.tab_tree();
+            let active = tree.get_active_tab().expect("active tab");
+            match &active.kind {
+                ShellTabKind::View(route) => self
+                    .views
+                    .get(route.plugin_id.as_str())
+                    .expect("registered view")
+                    .view_tab(&self.router, &self.workspace, &self.media, active.id, route),
+                ShellTabKind::Container => {
+                    let mut descendants = Vec::new();
+                    collect_view_descendants(tree, active.id, &mut descendants);
+                    let hom_pid = descendants
+                        .first()
+                        .map(|(_, r)| r.plugin_id.as_str())
+                        .filter(|first| descendants.iter().all(|(_, r)| r.plugin_id == *first))
+                        .filter(|pid| {
+                            self.views
+                                .get(pid)
+                                .is_some_and(|v| v.supports_custom_container_view(&self.router))
+                        });
+                    let (mut feed_items, _) = self.router.collect_feed_items(
+                        &self.workspace,
+                        tree,
+                        active.id,
+                        &self.media,
+                        &self.settings,
+                        false,
+                    );
+                    let mode = match tree.container_view_mode(active.id) {
+                        ContainerViewMode::PluginMerged if hom_pid.is_some() => {
+                            ContainerViewMode::PluginMerged
+                        }
+                        ContainerViewMode::UnifiedFeed => ContainerViewMode::UnifiedFeed,
+                        ContainerViewMode::FolderOverview => ContainerViewMode::FolderOverview,
+                        _ => {
+                            if hom_pid.is_some() {
+                                ContainerViewMode::PluginMerged
+                            } else if !feed_items.is_empty() {
+                                ContainerViewMode::UnifiedFeed
+                            } else {
+                                ContainerViewMode::FolderOverview
+                            }
+                        }
+                    };
+                    match mode {
+                        ContainerViewMode::PluginMerged => {
+                            if let Some(pid) = hom_pid
+                                && let Some(v) = self.views.get(pid)
+                                && let Some(node) = v.view_container(
+                                    &self.router,
+                                    &self.workspace,
+                                    &self.media,
+                                    active.id,
+                                    &descendants,
+                                )
+                            {
+                                return node;
+                            }
+                            MockViewNode::FolderOverview(descendants.len())
+                        }
+                        ContainerViewMode::UnifiedFeed => {
+                            sort_feed_items_chronologically(&mut feed_items, true);
+                            MockViewNode::UnifiedFeed(feed_items)
+                        }
+                        _ => MockViewNode::FolderOverview(descendants.len()),
+                    }
+                }
+                ShellTabKind::Blank => MockViewNode::FolderOverview(0),
+            }
+        }
+    }
+
+    let mut shell = MockNonIcedShell::new();
+    let _ = (&shell.sandbox, &shell.profile);
+
+    // 1. Homogeneous ChanCore Container with a loaded Thread child:
+    //    `MinimalMockChanView` only ports `ChanRoute::Thread` and omits `view_container`,
+    //    so `Auto` mode falls back cleanly to `UnifiedFeed`!
+    let cont_fx = shell.workspace.modify_tab(
+        shell.win_id,
+        TabModifyOp::AddContainer {
+            parent_id: None,
+            title: "Chan Folder".to_string(),
+            select: false,
+        },
+    );
+    let cont_id = cont_fx.affected_tab.expect("container");
+    let (NavAction::FocusOrOpen {
+        route: thread_route,
+        ..
+    }, _) = shell
+        .router
+        .parse_url(
+            "https://boards.4chan.org/g/thread/110203754",
+            None,
+            false,
+            &shell.settings,
+            false,
+        )
+        .expect("thread url")
+    else {
+        panic!("expected FocusOrOpen");
+    };
+    let th_fx = shell.workspace.modify_tab(
+        shell.win_id,
+        TabModifyOp::AddTab {
+            parent_id: Some(cont_id),
+            title: "/g/ - #110203754".to_string(),
+            kind: ShellTabKind::View(thread_route),
+            force_private: false,
+            select: true,
+        },
+    );
+    let th_tid = th_fx.affected_tab.expect("thread tab");
+    for (pid, out) in shell.router.reconcile(
+        &shell.workspace,
+        &th_fx,
+        KeyModifiers::EMPTY,
+        &mut shell.media,
+        &shell.settings,
+        false,
+    ) {
+        shell.pump(&pid, out).await;
+    }
+
+    let ctx = shell.ctx();
+    let load_out = shell.router.send_plugin_message::<ChanCore>(
+        &shell.workspace,
+        ctx,
+        &mut shell.media,
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id: th_tid,
+            result: Ok(Thread {
+                posts: vec![
+                    Post {
+                        no: 110203754,
+                        resto: 0,
+                        sub: Some("Non-Iced Thread".to_string()),
+                        com: Some("OP rendered without Iced".to_string()),
+                        time: 1_700_000_100,
+                        name: "Anonymous".to_string(),
+                        ..Default::default()
+                    },
+                    Post {
+                        no: 110203755,
+                        resto: 110203754,
+                        com: Some("Reply rendered without Iced".to_string()),
+                        time: 1_700_000_200,
+                        name: "Anonymous".to_string(),
+                        ..Default::default()
+                    },
+                ],
+            }),
+        },
+    );
+    shell.pump(CHAN_PLUGIN_ID, load_out).await;
+
+    assert_eq!(
+        shell.render_active_tab(),
+        MockViewNode::ThreadStream {
+            board: "g".to_string(),
+            thread_no: 110203754,
+            post_nos: vec![110203754, 110203755],
+        }
+    );
+
+    // 2. Default `view_panel` -> `None` and `render_screenshot` -> `Err` handled cleanly by `ChanCore`
+    let ctx = shell.ctx();
+    let qr_out = shell.router.send_plugin_message::<ChanCore>(
+        &shell.workspace,
+        ctx,
+        &mut shell.media,
+        CHAN_PLUGIN_ID,
+        Message::QuickReply(QuickReplyMessage::Open),
+    );
+    shell.pump(CHAN_PLUGIN_ID, qr_out).await;
+    assert_eq!(
+        shell
+            .views
+            .get(CHAN_PLUGIN_ID)
+            .expect("chan view")
+            .view_panel(
+                &shell.router,
+                &shell.workspace,
+                &shell.media,
+                bough_plugin_chan::QUICK_REPLY_PANEL_KEY,
+                Some(th_tid),
+            ),
+        None
+    );
+
+    let ctx = shell.ctx();
+    let shot_turn1 = shell.router.send_plugin_message::<ChanCore>(
+        &shell.workspace,
+        ctx,
+        &mut shell.media,
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::ScreenshotThread),
+    );
+    let yield_msg = shot_turn1
+        .tasks
+        .collect_all()
+        .await
+        .into_iter()
+        .next()
+        .expect("screenshot yield msg");
+    let ctx = shell.ctx();
+    let shot_turn2 =
+        shell
+            .router
+            .update_plugin(&shell.workspace, ctx, &mut shell.media, yield_msg);
+    let shot_req = shot_turn2
+        .screenshot_requests
+        .into_iter()
+        .next()
+        .expect("screenshot request");
+    let shot_res = shell
+        .views
+        .get_mut(CHAN_PLUGIN_ID)
+        .expect("chan view")
+        .render_screenshot(
+            &shell.router,
+            &shell.workspace,
+            &shell.media,
+            shot_req.tab_id,
+            shot_req.payload.as_ref(),
+        );
+    assert!(shot_res.is_err());
+    let ctx = shell.ctx();
+    let _ = shell.router.update_plugin(
+        &shell.workspace,
+        ctx,
+        &mut shell.media,
+        (shot_req.on_complete)(shot_res),
+    );
+    let shot_status = shell
+        .router
+        .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(th_tid))
+        .and_then(|s| s.screenshot_status.clone())
+        .unwrap_or_default();
+    assert!(
+        shot_status.contains("Screenshot rasterizer not implemented"),
+        "ChanCore must record clean screenshot error from default render_screenshot fallback, got: {shot_status}"
+    );
+
+    // 3. Activate homogeneous ChanCore container -> renders UnifiedFeed with 2 FeedItems
+    let sel_cont = shell
+        .workspace
+        .modify_tab(shell.win_id, TabModifyOp::Select(cont_id));
+    for (pid, out) in shell.router.reconcile(
+        &shell.workspace,
+        &sel_cont,
+        KeyModifiers::EMPTY,
+        &mut shell.media,
+        &shell.settings,
+        false,
+    ) {
+        shell.pump(&pid, out).await;
+    }
+    match shell.render_active_tab() {
+        MockViewNode::UnifiedFeed(items) => {
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[0].plugin_id, CHAN_PLUGIN_ID);
+        }
+        other => panic!("Expected UnifiedFeed fallback for homogeneous Chan container, got {other:?}"),
+    }
+
+    // 4. Add NotesCore tab under the same container -> renders NotesCore + interleaves FeedItems
+    let (NavAction::FocusOrOpen {
+        route: note_route, ..
+    }, _) = shell
+        .router
+        .parse_url("note:welcome", None, false, &shell.settings, false)
+        .expect("notes url")
+    else {
+        panic!("expected FocusOrOpen for note:welcome");
+    };
+    let note_fx = shell.workspace.modify_tab(
+        shell.win_id,
+        TabModifyOp::AddTab {
+            parent_id: Some(cont_id),
+            title: "Welcome".to_string(),
+            kind: ShellTabKind::View(note_route),
+            force_private: false,
+            select: true,
+        },
+    );
+    let note_tid = note_fx.affected_tab.expect("note tab");
+    for (pid, out) in shell.router.reconcile(
+        &shell.workspace,
+        &note_fx,
+        KeyModifiers::EMPTY,
+        &mut shell.media,
+        &shell.settings,
+        false,
+    ) {
+        shell.pump(&pid, out).await;
+    }
+    let ctx = shell.ctx();
+    let _ = shell.router.send_plugin_message::<NotesCore>(
+        &shell.workspace,
+        ctx,
+        &mut shell.media,
+        NOTES_PLUGIN_ID,
+        NotesMessage::DraftChanged(note_tid, "Headless note paragraph".to_string()),
+    );
+    let ctx = shell.ctx();
+    let _ = shell.router.send_plugin_message::<NotesCore>(
+        &shell.workspace,
+        ctx,
+        &mut shell.media,
+        NOTES_PLUGIN_ID,
+        NotesMessage::AppendParagraph(note_tid),
+    );
+    match shell.render_active_tab() {
+        MockViewNode::NoteStream { slug, paragraphs } => {
+            assert_eq!(slug, "welcome");
+            assert!(paragraphs.iter().any(|p| p == "Headless note paragraph"));
+        }
+        other => panic!("Expected NoteStream, got {other:?}"),
+    }
+
+    let sel_cont2 = shell
+        .workspace
+        .modify_tab(shell.win_id, TabModifyOp::Select(cont_id));
+    let _ = shell.router.reconcile(
+        &shell.workspace,
+        &sel_cont2,
+        KeyModifiers::EMPTY,
+        &mut shell.media,
+        &shell.settings,
+        false,
+    );
+    match shell.render_active_tab() {
+        MockViewNode::UnifiedFeed(items) => {
+            assert!(items.iter().any(|i| i.plugin_id == CHAN_PLUGIN_ID));
+            assert!(items.iter().any(|i| i.plugin_id == NOTES_PLUGIN_ID));
+        }
+        other => panic!("Expected mixed Chan+Notes UnifiedFeed, got {other:?}"),
+    }
+
+    // 5. Unported Board, Catalog, and Archive routes render mock_unimplemented_route_placeholder
+    for url in ["https://boards.4chan.org/g/", "/g/catalog", "chan://g/archive"] {
+        let (nav, _) = shell
+            .router
+            .parse_url(url, None, false, &shell.settings, false)
+            .unwrap_or_else(|| panic!("claim {url}"));
+        let route = match nav {
+            NavAction::OpenNew { route, .. } | NavAction::FocusOrOpen { route, .. } => route,
+            other => panic!("unexpected nav: {other:?}"),
+        };
+        let ufx = shell.workspace.modify_tab(
+            shell.win_id,
+            TabModifyOp::AddTab {
+                parent_id: None,
+                title: url.to_string(),
+                kind: ShellTabKind::View(route),
+                force_private: false,
+                select: true,
+            },
+        );
+        for (pid, out) in shell.router.reconcile(
+            &shell.workspace,
+            &ufx,
+            KeyModifiers::EMPTY,
+            &mut shell.media,
+            &shell.settings,
+            false,
+        ) {
+            shell.pump(&pid, out).await;
+        }
+        assert!(
+            matches!(shell.render_active_tab(), MockViewNode::Placeholder { .. }),
+            "Unported route {url} must render Placeholder"
         );
     }
 }

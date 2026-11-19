@@ -5,14 +5,14 @@ use bough_iced::{
     Toolbar, ViewEvent, execute_scroll_intents, text_input_style, toolbar_button, toolbar_pill,
 };
 use bough_runtime::{PluginUpdateContext, ScrollIntent};
-use iced::widget::{Id, Space, button, column, container, row, scrollable, text, text_input};
+use iced::widget::{Id, Space, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Task, Widget};
 
 use crate::{
-    NOTES_SCROLLABLE_ID, NoteTabState, NotesCore, NotesMessage, NotesRoute, QUICK_NOTE_PANEL_KEY,
+    NOTES_SCROLLABLE_ID, NoteTabState, NotesCore, NotesMessage, QUICK_NOTE_PANEL_KEY, NotesRoute,
 };
 
-/// Iced UI view adapter for [`NotesCore`], compiled only when the `"iced"` Cargo feature is enabled.
+/// Iced [`PluginView`] implementation for [`NotesCore`], compiled only when the `"iced"` Cargo feature is enabled.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NotesIcedView;
 
@@ -126,9 +126,11 @@ impl PluginView<NotesCore> for NotesIcedView {
                 .style(move |_theme, status| text_input_style(&p, status))
                 .on_input(move |v| ViewEvent::Core(NotesMessage::DraftChanged(tab_id, v)))
                 .on_submit(ViewEvent::Core(NotesMessage::AppendParagraph(tab_id))),
-            button(text("Append").size(13).color(p.text_primary))
-                .padding([8, 14])
-                .on_press(ViewEvent::Core(NotesMessage::AppendParagraph(tab_id))),
+            toolbar_button(
+                "Append",
+                &p,
+                ViewEvent::Core(NotesMessage::AppendParagraph(tab_id)),
+            ),
         ]
         .spacing(8)
         .align_y(Alignment::Center);

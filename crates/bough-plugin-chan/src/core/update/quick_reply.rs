@@ -5,13 +5,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bough_core::PluginTabStore;
 use bough_runtime::{
     ClipboardPayload, ClipboardReadKind, ClipboardReadRequest, CrossUrlMode, CrossUrlRequest,
-    FileDialogRequest, FocusTarget, PluginPanelAction, PluginTask,
+    FileDialogRequest, FocusTarget, PluginInputRole, PluginPanelAction, PluginTask,
 };
 
-use crate::core::message::{
-    DELETE_CONFIRM_PASSWORD_INPUT_ID, Message, QUICK_REPLY_CAPTCHA_INPUT_ID,
-    QUICK_REPLY_CAPTCHA_SOLVER_FOCUS_ID, QUICK_REPLY_COMMENT_INPUT_ID, QuickReplyMessage,
-};
+use crate::core::message::{Message, QuickReplyMessage};
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession, ViewSyncHint};
 use crate::model::session::{
     PostDestination, PostDestinationOption, PostDraft, is_thread_visible,
@@ -90,8 +87,8 @@ impl ChanCore {
             panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
             tab_id,
         });
-        out.focus_target = Some(FocusTarget::NamedInput {
-            id: QUICK_REPLY_COMMENT_INPUT_ID.to_string(),
+        out.focus_target = Some(FocusTarget::PluginInput {
+            role: PluginInputRole::ComposerBody,
             select_all: false,
         });
     }
@@ -604,8 +601,8 @@ impl ChanCore {
                 tab_id,
                 is_private: is_priv,
             });
-            out.focus_target = Some(FocusTarget::NamedInput {
-                id: QUICK_REPLY_COMMENT_INPUT_ID.to_string(),
+            out.focus_target = Some(FocusTarget::PluginInput {
+                role: PluginInputRole::ComposerBody,
                 select_all: false,
             });
             return PluginTask::none();
@@ -637,13 +634,13 @@ impl ChanCore {
             );
         }
 
-        let focus_id = if is_legacy_text {
-            QUICK_REPLY_CAPTCHA_INPUT_ID
+        let role = if is_legacy_text {
+            PluginInputRole::CaptchaAnswer
         } else {
-            QUICK_REPLY_CAPTCHA_SOLVER_FOCUS_ID
+            PluginInputRole::CaptchaChallenge
         };
-        out.focus_target = Some(FocusTarget::NamedInput {
-            id: focus_id.to_string(),
+        out.focus_target = Some(FocusTarget::PluginInput {
+            role,
             select_all: false,
         });
         PluginTask::none()
@@ -796,8 +793,8 @@ impl ChanCore {
                         tab_id: target_id,
                         is_private: is_priv,
                     });
-                    out.focus_target = Some(FocusTarget::NamedInput {
-                        id: QUICK_REPLY_COMMENT_INPUT_ID.to_string(),
+                    out.focus_target = Some(FocusTarget::PluginInput {
+                        role: PluginInputRole::ComposerBody,
                         select_all: false,
                     });
                 }
@@ -814,8 +811,8 @@ impl ChanCore {
                         tab_id: target_id,
                         is_private: is_priv,
                     });
-                    out.focus_target = Some(FocusTarget::NamedInput {
-                        id: QUICK_REPLY_COMMENT_INPUT_ID.to_string(),
+                    out.focus_target = Some(FocusTarget::PluginInput {
+                        role: PluginInputRole::ComposerBody,
                         select_all: false,
                     });
                 }
@@ -861,8 +858,8 @@ impl ChanCore {
                     tab_id: target_id,
                     is_private: is_priv,
                 });
-                out.focus_target = Some(FocusTarget::NamedInput {
-                    id: QUICK_REPLY_COMMENT_INPUT_ID.to_string(),
+                out.focus_target = Some(FocusTarget::PluginInput {
+                    role: PluginInputRole::ComposerBody,
                     select_all: false,
                 });
                 PluginTask::none()
@@ -985,11 +982,12 @@ impl ChanCore {
                 PluginTask::none()
             }
             QuickReplyMessage::PasteClipboardImage => {
-                if let Some(ClipboardPayload::RgbaImage {
-                    width,
-                    height,
-                    ref rgba,
-                }) = self.last_clipboard_payload
+                if self.plugin_ctx.as_ref().is_some_and(|c| c.is_sandboxed)
+                    && let Some(ClipboardPayload::RgbaImage {
+                        width,
+                        height,
+                        ref rgba,
+                    }) = self.last_clipboard_payload
                     && let Ok(png_bytes) = encode_rgba_to_png(width, height, rgba)
                 {
                     let draft = &mut tabs.entry_or_default(target_id, is_priv).draft;
@@ -1014,7 +1012,9 @@ impl ChanCore {
                 PluginTask::none()
             }
             QuickReplyMessage::PasteOrAttachClipboard => {
-                if let Some(ref payload) = self.last_clipboard_payload {
+                if self.plugin_ctx.as_ref().is_some_and(|c| c.is_sandboxed)
+                    && let Some(ref payload) = self.last_clipboard_payload
+                {
                     return match payload {
                         ClipboardPayload::RgbaImage { .. } => self
                             .handle_quick_reply_message_for_tab(
@@ -1370,8 +1370,8 @@ impl ChanCore {
                     actual_has_file,
                     &default_pwd,
                 );
-                out.focus_target = Some(FocusTarget::NamedInput {
-                    id: DELETE_CONFIRM_PASSWORD_INPUT_ID.to_string(),
+                out.focus_target = Some(FocusTarget::PluginInput {
+                    role: PluginInputRole::ConfirmationSecret,
                     select_all: false,
                 });
                 PluginTask::none()

@@ -967,18 +967,32 @@ impl ChanViewCaches {
         }
     }
 
-    pub fn on_tab_stashed(&mut self, tab_id: TabId, _is_private: bool) {
+    fn clear_quick_reply_captcha_cache(&mut self) {
+        if let Ok(mut guard) = self.quick_reply_cache.captcha_handle_cache.lock() {
+            *guard = None;
+        }
+        self.quick_reply_cache = QuickReplyComposerCache::default();
+    }
+
+    pub fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
         self.tabs.remove(&tab_id);
-        self.private_tabs.remove(&tab_id);
+        let was_priv = self.private_tabs.remove(&tab_id) || is_private;
+        if was_priv {
+            self.clear_quick_reply_captcha_cache();
+        }
     }
 
     pub fn on_tab_closed(&mut self, tab_id: TabId) {
         self.tabs.remove(&tab_id);
         self.private_tabs.remove(&tab_id);
+        self.clear_quick_reply_captcha_cache();
     }
 
     pub fn on_tab_reset(&mut self, tab_id: TabId) {
         self.tabs.remove(&tab_id);
+        if self.private_tabs.contains(&tab_id) {
+            self.clear_quick_reply_captcha_cache();
+        }
     }
 
     pub fn on_prune_closed(&mut self, retained_ids: &HashSet<TabId>) {
@@ -991,7 +1005,7 @@ impl ChanViewCaches {
         for id in priv_ids {
             self.tabs.remove(&id);
         }
-        self.quick_reply_cache = QuickReplyComposerCache::default();
+        self.clear_quick_reply_captcha_cache();
     }
 }
 

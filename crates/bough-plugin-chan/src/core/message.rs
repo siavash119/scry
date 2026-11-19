@@ -16,11 +16,6 @@ use crate::model::session::{CatalogSort, MergedPostItem, PostDestination, Thread
 use crate::model::settings::SettingsMessage;
 use crate::model::tab::TabId;
 
-pub const QUICK_REPLY_COMMENT_INPUT_ID: &str = "quick_reply_comment_input";
-pub const QUICK_REPLY_CAPTCHA_INPUT_ID: &str = "quick_reply_captcha_input";
-pub const QUICK_REPLY_CAPTCHA_SOLVER_FOCUS_ID: &str = "quick_reply_captcha_solver_focus";
-pub const DELETE_CONFIRM_PASSWORD_INPUT_ID: &str = "delete_confirm_password_input";
-
 /// Toolkit-free scroll viewport snapshot reported by a scrollable stream view.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StreamViewport {

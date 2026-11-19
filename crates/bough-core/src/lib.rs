@@ -468,7 +468,6 @@ mod tests {
                 private_tab: true,
                 private_window: false,
                 background: false,
-                no_ipc: false,
                 profile_dir: None,
             })
         );
@@ -504,7 +503,6 @@ mod tests {
                 private_tab: false,
                 private_window: false,
                 background: true,
-                no_ipc: false,
                 profile_dir: None,
             })
         );
@@ -692,7 +690,6 @@ mod tests {
                 private_tab: false,
                 private_window: false,
                 background: false,
-                no_ipc: false,
                 profile_dir: Some(std::path::PathBuf::from("/tmp/custom-prof")),
             })
         );

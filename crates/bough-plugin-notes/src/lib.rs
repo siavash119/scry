@@ -26,9 +26,9 @@ use bough_runtime::{
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "iced")]
-mod view_adapter;
+mod iced_view;
 #[cfg(feature = "iced")]
-pub use view_adapter::NotesIcedView;
+pub use self::iced_view::NotesIcedView;
 
 pub const NOTES_PLUGIN_ID: &str = "notes";
 pub const QUICK_NOTE_PANEL_KEY: &str = "quick_note";

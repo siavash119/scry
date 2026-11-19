@@ -29,9 +29,8 @@ use crate::model::settings::AppSettings;
 use crate::model::tab::{ChanRoute, ChildThreadInfo, TabId, TabKind};
 
 pub use message::{
-    ArchiveMessage, BoardMessage, CatalogMessage, DELETE_CONFIRM_PASSWORD_INPUT_ID, Message,
-    PostStreamMessage, QUICK_REPLY_CAPTCHA_INPUT_ID, QUICK_REPLY_CAPTCHA_SOLVER_FOCUS_ID,
-    QUICK_REPLY_COMMENT_INPUT_ID, QuickReplyMessage, StreamViewport,
+    ArchiveMessage, BoardMessage, CatalogMessage, Message, PostStreamMessage, QuickReplyMessage,
+    StreamViewport,
 };
 pub use crate::model::session::{TabSession, is_post_visible, is_thread_visible};
 pub use crate::model::settings::{ChanSettingsState as GenericChanSettingsState, SettingsMessage};
@@ -178,6 +177,11 @@ impl ChanCore {
         } else {
             Vec::new()
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn view_hints_len(&self) -> usize {
+        self.view_hints.lock().map_or(0, |g| g.len())
     }
 
     pub fn is_sandboxed(&self) -> bool {

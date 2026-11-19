@@ -1,4 +1,4 @@
-//! Iced `PluginView<ChanCore>` adapter (`ChanIcedView`), `ChanViewMessage`, UI component event
+//! Iced `PluginView<ChanCore>` implementation (`ChanIcedView`), `ChanViewMessage`, UI component event
 //! mappers, two-phase `scroll_ops` bounds resolution, `ChanViewCaches` hydration, `GifAnimation`
 //! visual ticks, and headless `tiny-skia` `PostScreenshot` rasterization.
 
@@ -13,9 +13,8 @@ use bough_iced::scroll_ops::{
 };
 use bough_iced::{
     AppPalette, CorePluginOutcome, CoreUpdateContext, DockablePanelContent, IntoRegisteredPlugin,
-    MediaCache, PluginCore, PluginEvent, PluginSnapshot, PluginStateRef, PluginView,
-    PluginViewContext, PluginViewUpdateResult, RegisteredPluginBundle,
-    ViewEvent,
+    MediaCache, PluginCore, PluginEvent, PluginInputRole, PluginSnapshot, PluginStateRef,
+    PluginView, PluginViewContext, PluginViewUpdateResult, RegisteredPluginBundle, ViewEvent,
 };
 use bough_runtime::{
     CrossUrlMode, CrossUrlRequest, PluginTopology, RenderedScreenshot as RuntimeRenderedScreenshot,
@@ -30,7 +29,7 @@ use iced::{Element, Subscription, Task};
 use crate::core::screenshot::ChanScreenshotJob;
 use crate::core::{
     ArchiveMessage as CoreArchiveMessage, BoardMessage as CoreBoardMessage, CHAN_PLUGIN_ID,
-    CatalogMessage as CoreCatalogMessage, ChanCore, ChanOutcome, ChanTopology, Message,
+    CatalogMessage, ChanCore, ChanOutcome, ChanTopology, Message,
     PostStreamMessage as CorePostStreamMessage, QUICK_REPLY_PANEL_KEY,
     QuickReplyMessage as CoreQuickReplyMessage, StreamViewport, TabSession, ViewSyncHint,
 };
@@ -42,16 +41,16 @@ use crate::gui::components::archive_view::{
 use crate::gui::components::board_view::{
     BOARD_SCROLLABLE_ID, BoardMessage as UiBoardMessage, board_op_card_id, thread_card_id,
 };
-use crate::gui::components::catalog_view::{
-    CATALOG_SCROLLABLE_ID, CatalogMessage as UiCatalogMessage, catalog_thread_card_id,
-};
+use crate::gui::components::catalog_view::{CATALOG_SCROLLABLE_ID, catalog_thread_card_id};
 use crate::gui::components::container_merged_view::{
     CONTAINER_SCROLLABLE_ID, container_gallery_post_card_id, container_post_body_card_id,
     container_post_card_id,
 };
 use crate::gui::components::content::ContentArea;
 use crate::gui::components::quick_reply::{
-    CachedCaptchaHandles, QuickReplyMessage as UiQuickReplyMessage, QuickReplyPanel,
+    CachedCaptchaHandles, DELETE_CONFIRM_PASSWORD_INPUT_ID, QUICK_REPLY_CAPTCHA_INPUT_ID,
+    QUICK_REPLY_CAPTCHA_SOLVER_FOCUS_ID, QUICK_REPLY_COMMENT_INPUT_ID,
+    QuickReplyMessage as UiQuickReplyMessage, QuickReplyPanel,
 };
 use crate::gui::components::thread_view::{
     THREAD_SCROLLABLE_ID, ThreadViewMode, gallery_post_card_id, post_body_card_id,
@@ -404,35 +403,9 @@ pub fn map_board_ui_message(msg: UiBoardMessage) -> ChanIcedEvent {
     }
 }
 
-/// Maps a [`UiCatalogMessage`] into a [`ChanIcedEvent`].
-pub fn map_catalog_ui_message(msg: UiCatalogMessage) -> ChanIcedEvent {
-    let core_msg = match msg {
-        UiCatalogMessage::OpenThread {
-            board_code,
-            thread_no,
-            title,
-        } => CoreCatalogMessage::OpenThread {
-            board_code,
-            thread_no,
-            title,
-        },
-        UiCatalogMessage::OpenThreadBackground {
-            board_code,
-            thread_no,
-            title,
-        } => CoreCatalogMessage::OpenThreadBackground {
-            board_code,
-            thread_no,
-            title,
-        },
-        UiCatalogMessage::SortChanged(s) => CoreCatalogMessage::SortChanged(s),
-        UiCatalogMessage::FilterChanged(q) => CoreCatalogMessage::FilterChanged(q),
-        UiCatalogMessage::ThreadFocused(i) => CoreCatalogMessage::ThreadFocused(i),
-        UiCatalogMessage::Refresh => CoreCatalogMessage::Refresh,
-        UiCatalogMessage::BackToBoard => CoreCatalogMessage::BackToBoard,
-        UiCatalogMessage::ToggleQuickReply => CoreCatalogMessage::ToggleQuickReply,
-    };
-    ViewEvent::Core(Message::Catalog(core_msg))
+/// Maps a [`CatalogMessage`] into a [`ChanIcedEvent`].
+pub fn map_catalog_ui_message(msg: CatalogMessage) -> ChanIcedEvent {
+    ViewEvent::Core(Message::Catalog(msg))
 }
 
 /// Maps a [`UiArchiveMessage`] into a [`ChanIcedEvent`].
@@ -664,12 +637,14 @@ pub fn map_post_stream_ui_message(msg: UiPostStreamMessage) -> ChanIcedEvent {
 #[derive(Default)]
 pub struct ChanIcedView {
     pub view_caches: ChanViewCaches,
+    has_deferred_hints: bool,
 }
 
 impl ChanIcedView {
     pub fn new() -> Self {
         Self {
             view_caches: ChanViewCaches::new(),
+            has_deferred_hints: false,
         }
     }
 
@@ -769,8 +744,9 @@ impl ChanIcedView {
         &mut self,
         core: &ChanCore,
         tabs: &PluginTabStore<TabSession>,
-        media: &mut MediaCache,
+        mut media: Option<&mut MediaCache>,
     ) {
+        let mut deferred_gif_hints = Vec::new();
         for hint in core.take_view_hints() {
             match hint {
                 ViewSyncHint::EnsureTab { tab_id, is_private } => {
@@ -868,6 +844,9 @@ impl ChanIcedView {
                     }
                 }
                 ViewSyncHint::WarmCaptchaChallenge { tab_id } => {
+                    if tabs.is_tab_private(tab_id) {
+                        let _ = self.view_caches.entry_mut(tab_id, true);
+                    }
                     if let Some(ch) = tabs
                         .get(tab_id)
                         .and_then(|s| s.draft.captcha_challenge.as_ref())
@@ -883,9 +862,17 @@ impl ChanIcedView {
                     }
                 }
                 ViewSyncHint::SyncGif(key) => {
-                    let _ = media.ensure_gif(key);
+                    if let Some(m) = media.as_deref_mut() {
+                        let _ = m.ensure_gif(key);
+                    } else {
+                        deferred_gif_hints.push(ViewSyncHint::SyncGif(key));
+                    }
                 }
             }
+        }
+        self.has_deferred_hints = !deferred_gif_hints.is_empty();
+        for hint in deferred_gif_hints {
+            core.push_view_hint(hint);
         }
     }
 
@@ -1355,6 +1342,114 @@ impl ChanIcedView {
         // so returning (Some(out), Task::none()) delegates hint draining + scroll intents once.
         (Some(out), Task::none())
     }
+
+    fn handle_post_stream_comment_interaction(
+        &mut self,
+        core: &mut ChanCore,
+        ctx: CoreUpdateContext,
+        state: PluginStateRef<'_, ChanRoute, TabSession>,
+        topo: ChanTopology<'_>,
+        path: Vec<u64>,
+        interact: impl FnOnce(
+            &mut crate::gui::app::state::ChanTabViewCache,
+            &mut TabSession,
+            Option<&TabKind>,
+            Vec<u64>,
+        ) -> CommentInteractionOutcome,
+    ) -> PluginViewUpdateResult<ChanCore, ChanViewMessage> {
+        let Some(id) = topo.active_tab else {
+            return (None, Task::none());
+        };
+        let active_kind = ChanCore::tab_kind(topo, id);
+        let is_container = matches!(active_kind, Some(TabKind::Container));
+        let is_private = core.is_tab_private(state.tabs, topo, id);
+        let outcome = {
+            let s = state.tabs.entry_or_default(id, is_private);
+            interact(
+                self.view_caches.entry_mut(id, is_private),
+                s,
+                active_kind.as_ref(),
+                path.clone(),
+            )
+        };
+        match outcome {
+            CommentInteractionOutcome::QuoteClicked(target) => self.dispatch_core_followup(
+                core,
+                ctx,
+                state,
+                Message::PostStream(CorePostStreamMessage::QuoteLeftClicked { path, target }),
+            ),
+            CommentInteractionOutcome::QuoteSecondaryClicked(target) => self.dispatch_core_followup(
+                core,
+                ctx,
+                state,
+                Message::PostStream(CorePostStreamMessage::QuoteRightClicked { target }),
+            ),
+            CommentInteractionOutcome::ScrollDelta(delta) => {
+                let scroller_id = if is_container {
+                    Id::new(CONTAINER_SCROLLABLE_ID)
+                } else {
+                    Id::new(THREAD_SCROLLABLE_ID)
+                };
+                (
+                    None,
+                    scroll_by(
+                        scroller_id,
+                        AbsoluteOffset { x: 0.0, y: delta },
+                        iced::widget::operation::Animation::Instant,
+                    ),
+                )
+            }
+            CommentInteractionOutcome::None => (None, Task::none()),
+        }
+    }
+
+    fn handle_index_comment_interaction(
+        &mut self,
+        core: &ChanCore,
+        state: PluginStateRef<'_, ChanRoute, TabSession>,
+        topo: ChanTopology<'_>,
+        scroller_id_str: &'static str,
+        interact: impl FnOnce(
+            &mut crate::gui::app::state::ChanTabViewCache,
+            &mut TabSession,
+            Option<&TabKind>,
+        ) -> CommentInteractionOutcome,
+    ) -> PluginViewUpdateResult<ChanCore, ChanViewMessage> {
+        let Some(id) = topo.active_tab else {
+            return (None, Task::none());
+        };
+        let active_kind = ChanCore::tab_kind(topo, id);
+        let is_private = core.is_tab_private(state.tabs, topo, id);
+        let outcome = {
+            let s = state.tabs.entry_or_default(id, is_private);
+            interact(
+                self.view_caches.entry_mut(id, is_private),
+                s,
+                active_kind.as_ref(),
+            )
+        };
+        match outcome {
+            CommentInteractionOutcome::QuoteClicked(QuoteTarget::Url(url)) => {
+                let mut out = ChanOutcome::none();
+                out.cross_url_actions.push(CrossUrlRequest {
+                    source_tab: Some(id),
+                    url,
+                    mode: CrossUrlMode::OpenChild,
+                });
+                (Some(out), Task::none())
+            }
+            CommentInteractionOutcome::ScrollDelta(delta) => (
+                None,
+                scroll_by(
+                    Id::new(scroller_id_str),
+                    AbsoluteOffset { x: 0.0, y: delta },
+                    iced::widget::operation::Animation::Instant,
+                ),
+            ),
+            _ => (None, Task::none()),
+        }
+    }
 }
 
 impl PluginView<ChanCore> for ChanIcedView {
@@ -1369,6 +1464,10 @@ impl PluginView<ChanCore> for ChanIcedView {
         ctx: PluginViewContext<'a>,
     ) -> Element<'a, ChanIcedEvent> {
         ContentArea::view_plugin_route(core, self, tab_id, route, snap, ctx)
+    }
+
+    fn supports_custom_container_view(&self, core: &ChanCore) -> bool {
+        core.supports_custom_container()
     }
 
     fn view_container<'a>(
@@ -1437,13 +1536,22 @@ impl PluginView<ChanCore> for ChanIcedView {
     }
 
     fn on_init(&mut self, core: &ChanCore, tabs: &PluginTabStore<TabSession>) {
-        let mut dummy_media = MediaCache::new();
-        self.drain_view_hints(core, tabs, &mut dummy_media);
+        self.drain_view_hints(core, tabs, None);
     }
 
     fn on_settings_changed(&mut self, core: &ChanCore, tabs: &PluginTabStore<TabSession>) {
-        let mut dummy_media = MediaCache::new();
-        self.drain_view_hints(core, tabs, &mut dummy_media);
+        self.drain_view_hints(core, tabs, None);
+    }
+
+    fn sync_before_view(
+        &mut self,
+        core: &ChanCore,
+        tabs: &PluginTabStore<TabSession>,
+        media: &mut MediaCache,
+    ) {
+        if self.has_deferred_hints {
+            self.drain_view_hints(core, tabs, Some(media));
+        }
     }
 
     fn on_core_outcome(
@@ -1453,7 +1561,7 @@ impl PluginView<ChanCore> for ChanIcedView {
         state: PluginStateRef<'_, ChanRoute, TabSession>,
         scroll_intents: &[ScrollIntent],
     ) -> Task<ChanIcedEvent> {
-        self.drain_view_hints(core, state.tabs, state.media);
+        self.drain_view_hints(core, state.tabs, Some(state.media));
         self.translate_scroll_intents(core, state.tabs, state.topology, scroll_intents)
     }
 
@@ -1474,8 +1582,18 @@ impl PluginView<ChanCore> for ChanIcedView {
                 .entry_mut(*tab_id, *is_private)
                 .sync_with_session(session);
         }
-        self.drain_view_hints(core, state.tabs, state.media);
+        self.drain_view_hints(core, state.tabs, Some(state.media));
         self.translate_scroll_intents(core, state.tabs, state.topology, scroll_intents)
+    }
+
+    fn resolve_input_widget_id(&self, role: &PluginInputRole) -> Option<Id> {
+        match role {
+            PluginInputRole::ComposerBody => Some(Id::new(QUICK_REPLY_COMMENT_INPUT_ID)),
+            PluginInputRole::CaptchaAnswer => Some(Id::new(QUICK_REPLY_CAPTCHA_INPUT_ID)),
+            PluginInputRole::CaptchaChallenge => Some(Id::new(QUICK_REPLY_CAPTCHA_SOLVER_FOCUS_ID)),
+            PluginInputRole::ConfirmationSecret => Some(Id::new(DELETE_CONFIRM_PASSWORD_INPUT_ID)),
+            PluginInputRole::Custom(_) => None,
+        }
     }
 
     fn handle_view_message(
@@ -1896,128 +2014,26 @@ impl PluginView<ChanCore> for ChanIcedView {
                 path,
                 post_no,
                 action,
-            } => {
-                let active_id = topo.active_tab;
-                let active_kind = active_id.and_then(|id| ChanCore::tab_kind(topo, id));
-                let is_container = matches!(active_kind, Some(TabKind::Container));
-                if let Some(id) = active_id {
-                    let is_private = core.is_tab_private(state.tabs, topo, id);
-                    let outcome = {
-                        let s = state.tabs.entry_or_default(id, is_private);
-                        self.view_caches.entry_mut(id, is_private).apply_comment_action(
-                            s,
-                            active_kind.as_ref(),
-                            path.clone(),
-                            post_no,
-                            action,
-                        )
-                    };
-                    match outcome {
-                        CommentInteractionOutcome::QuoteClicked(target) => {
-                            return self.dispatch_core_followup(
-                                core,
-                                ctx,
-                                state,
-                                Message::PostStream(CorePostStreamMessage::QuoteLeftClicked {
-                                    path,
-                                    target,
-                                }),
-                            );
-                        }
-                        CommentInteractionOutcome::QuoteSecondaryClicked(target) => {
-                            return self.dispatch_core_followup(
-                                core,
-                                ctx,
-                                state,
-                                Message::PostStream(CorePostStreamMessage::QuoteRightClicked {
-                                    target,
-                                }),
-                            );
-                        }
-                        CommentInteractionOutcome::ScrollDelta(delta) => {
-                            let scroller_id = if is_container {
-                                Id::new(CONTAINER_SCROLLABLE_ID)
-                            } else {
-                                Id::new(THREAD_SCROLLABLE_ID)
-                            };
-                            return (
-                                None,
-                                scroll_by(
-                                    scroller_id,
-                                    AbsoluteOffset { x: 0.0, y: delta },
-                                    iced::widget::operation::Animation::Instant,
-                                ),
-                            );
-                        }
-                        CommentInteractionOutcome::None => {}
-                    }
-                }
-                (None, Task::none())
-            }
+            } => self.handle_post_stream_comment_interaction(
+                core,
+                ctx,
+                state,
+                topo,
+                path,
+                |vc, s, kind, p| vc.apply_comment_action(s, kind, p, post_no, action),
+            ),
             ChanViewMessage::PostStreamCommentBodyEvent {
                 path,
                 post_no,
                 event,
-            } => {
-                let active_id = topo.active_tab;
-                let active_kind = active_id.and_then(|id| ChanCore::tab_kind(topo, id));
-                let is_container = matches!(active_kind, Some(TabKind::Container));
-                if let Some(id) = active_id {
-                    let is_private = core.is_tab_private(state.tabs, topo, id);
-                    let outcome = {
-                        let s = state.tabs.entry_or_default(id, is_private);
-                        self.view_caches
-                            .entry_mut(id, is_private)
-                            .apply_comment_body_event(
-                                s,
-                                active_kind.as_ref(),
-                                path.clone(),
-                                post_no,
-                                event,
-                            )
-                    };
-                    match outcome {
-                        CommentInteractionOutcome::QuoteClicked(target) => {
-                            return self.dispatch_core_followup(
-                                core,
-                                ctx,
-                                state,
-                                Message::PostStream(CorePostStreamMessage::QuoteLeftClicked {
-                                    path,
-                                    target,
-                                }),
-                            );
-                        }
-                        CommentInteractionOutcome::QuoteSecondaryClicked(target) => {
-                            return self.dispatch_core_followup(
-                                core,
-                                ctx,
-                                state,
-                                Message::PostStream(CorePostStreamMessage::QuoteRightClicked {
-                                    target,
-                                }),
-                            );
-                        }
-                        CommentInteractionOutcome::ScrollDelta(delta) => {
-                            let scroller_id = if is_container {
-                                Id::new(CONTAINER_SCROLLABLE_ID)
-                            } else {
-                                Id::new(THREAD_SCROLLABLE_ID)
-                            };
-                            return (
-                                None,
-                                scroll_by(
-                                    scroller_id,
-                                    AbsoluteOffset { x: 0.0, y: delta },
-                                    iced::widget::operation::Animation::Instant,
-                                ),
-                            );
-                        }
-                        CommentInteractionOutcome::None => {}
-                    }
-                }
-                (None, Task::none())
-            }
+            } => self.handle_post_stream_comment_interaction(
+                core,
+                ctx,
+                state,
+                topo,
+                path,
+                |vc, s, kind, p| vc.apply_comment_body_event(s, kind, p, post_no, event),
+            ),
             ChanViewMessage::PostStreamCommentRightClicked {
                 path,
                 post_no,
@@ -2050,172 +2066,46 @@ impl PluginView<ChanCore> for ChanIcedView {
                 path,
                 post_no,
                 action,
-            } => {
-                if let Some(id) = topo.active_tab {
-                    let active_kind = ChanCore::tab_kind(topo, id);
-                    let is_private = core.is_tab_private(state.tabs, topo, id);
-                    let outcome = {
-                        let s = state.tabs.entry_or_default(id, is_private);
-                        self.view_caches.entry_mut(id, is_private).apply_comment_action(
-                            s,
-                            active_kind.as_ref(),
-                            path,
-                            post_no,
-                            action,
-                        )
-                    };
-                    match outcome {
-                        CommentInteractionOutcome::QuoteClicked(QuoteTarget::Url(url)) => {
-                            let mut out = ChanOutcome::none();
-                            out.cross_url_actions.push(CrossUrlRequest {
-                                source_tab: Some(id),
-                                url,
-                                mode: CrossUrlMode::OpenChild,
-                            });
-                            return (Some(out), Task::none());
-                        }
-                        CommentInteractionOutcome::ScrollDelta(delta) => {
-                            return (
-                                None,
-                                scroll_by(
-                                    Id::new(BOARD_SCROLLABLE_ID),
-                                    AbsoluteOffset { x: 0.0, y: delta },
-                                    iced::widget::operation::Animation::Instant,
-                                ),
-                            );
-                        }
-                        _ => {}
-                    }
-                }
-                (None, Task::none())
-            }
+            } => self.handle_index_comment_interaction(
+                core,
+                state,
+                topo,
+                BOARD_SCROLLABLE_ID,
+                |vc, s, kind| vc.apply_comment_action(s, kind, path, post_no, action),
+            ),
             ChanViewMessage::BoardCommentBodyEvent {
                 path,
                 post_no,
                 event,
-            } => {
-                if let Some(id) = topo.active_tab {
-                    let active_kind = ChanCore::tab_kind(topo, id);
-                    let is_private = core.is_tab_private(state.tabs, topo, id);
-                    let outcome = {
-                        let s = state.tabs.entry_or_default(id, is_private);
-                        self.view_caches
-                            .entry_mut(id, is_private)
-                            .apply_comment_body_event(s, active_kind.as_ref(), path, post_no, event)
-                    };
-                    match outcome {
-                        CommentInteractionOutcome::QuoteClicked(QuoteTarget::Url(url)) => {
-                            let mut out = ChanOutcome::none();
-                            out.cross_url_actions.push(CrossUrlRequest {
-                                source_tab: Some(id),
-                                url,
-                                mode: CrossUrlMode::OpenChild,
-                            });
-                            return (Some(out), Task::none());
-                        }
-                        CommentInteractionOutcome::ScrollDelta(delta) => {
-                            return (
-                                None,
-                                scroll_by(
-                                    Id::new(BOARD_SCROLLABLE_ID),
-                                    AbsoluteOffset { x: 0.0, y: delta },
-                                    iced::widget::operation::Animation::Instant,
-                                ),
-                            );
-                        }
-                        _ => {}
-                    }
-                }
-                (None, Task::none())
-            }
+            } => self.handle_index_comment_interaction(
+                core,
+                state,
+                topo,
+                BOARD_SCROLLABLE_ID,
+                |vc, s, kind| vc.apply_comment_body_event(s, kind, path, post_no, event),
+            ),
             ChanViewMessage::ArchiveCommentAction {
                 path,
                 thread_no,
                 action,
-            } => {
-                if let Some(id) = topo.active_tab {
-                    let active_kind = ChanCore::tab_kind(topo, id);
-                    let is_private = core.is_tab_private(state.tabs, topo, id);
-                    let outcome = {
-                        let s = state.tabs.entry_or_default(id, is_private);
-                        self.view_caches.entry_mut(id, is_private).apply_comment_action(
-                            s,
-                            active_kind.as_ref(),
-                            path,
-                            thread_no,
-                            action,
-                        )
-                    };
-                    match outcome {
-                        CommentInteractionOutcome::QuoteClicked(QuoteTarget::Url(url)) => {
-                            let mut out = ChanOutcome::none();
-                            out.cross_url_actions.push(CrossUrlRequest {
-                                source_tab: Some(id),
-                                url,
-                                mode: CrossUrlMode::OpenChild,
-                            });
-                            return (Some(out), Task::none());
-                        }
-                        CommentInteractionOutcome::ScrollDelta(delta) => {
-                            return (
-                                None,
-                                scroll_by(
-                                    Id::new(ARCHIVE_SCROLLABLE_ID),
-                                    AbsoluteOffset { x: 0.0, y: delta },
-                                    iced::widget::operation::Animation::Instant,
-                                ),
-                            );
-                        }
-                        _ => {}
-                    }
-                }
-                (None, Task::none())
-            }
+            } => self.handle_index_comment_interaction(
+                core,
+                state,
+                topo,
+                ARCHIVE_SCROLLABLE_ID,
+                |vc, s, kind| vc.apply_comment_action(s, kind, path, thread_no, action),
+            ),
             ChanViewMessage::ArchiveCommentBodyEvent {
                 path,
                 thread_no,
                 event,
-            } => {
-                if let Some(id) = topo.active_tab {
-                    let active_kind = ChanCore::tab_kind(topo, id);
-                    let is_private = core.is_tab_private(state.tabs, topo, id);
-                    let outcome = {
-                        let s = state.tabs.entry_or_default(id, is_private);
-                        self.view_caches
-                            .entry_mut(id, is_private)
-                            .apply_comment_body_event(
-                                s,
-                                active_kind.as_ref(),
-                                path,
-                                thread_no,
-                                event,
-                            )
-                    };
-                    match outcome {
-                        CommentInteractionOutcome::QuoteClicked(QuoteTarget::Url(url)) => {
-                            let mut out = ChanOutcome::none();
-                            out.cross_url_actions.push(CrossUrlRequest {
-                                source_tab: Some(id),
-                                url,
-                                mode: CrossUrlMode::OpenChild,
-                            });
-                            return (Some(out), Task::none());
-                        }
-                        CommentInteractionOutcome::ScrollDelta(delta) => {
-                            return (
-                                None,
-                                scroll_by(
-                                    Id::new(ARCHIVE_SCROLLABLE_ID),
-                                    AbsoluteOffset { x: 0.0, y: delta },
-                                    iced::widget::operation::Animation::Instant,
-                                ),
-                            );
-                        }
-                        _ => {}
-                    }
-                }
-                (None, Task::none())
-            }
+            } => self.handle_index_comment_interaction(
+                core,
+                state,
+                topo,
+                ARCHIVE_SCROLLABLE_ID,
+                |vc, s, kind| vc.apply_comment_body_event(s, kind, path, thread_no, event),
+            ),
             ChanViewMessage::QuickReplyCommentEditorAction { tab_id, action } => {
                 let Some(target_id) =
                     tab_id.or_else(|| ChanCore::quick_reply_target_tab_id(topo))
@@ -2399,6 +2289,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_minimal_plugin_view_for_chan_core_incremental_porting_and_fallbacks() {
+        use bough_core::ContainerViewMode;
+        use crate::core::QuickReplyMessage;
+        use crate::model::api::Thread;
+        use crate::model::api::post::Post;
+
         let sandbox = TestSandbox::new("minimal_chan_view_porting");
         let profile = ShellProfile::sandboxed("chan-min", "Chan Min", false, &sandbox);
         let thread_route = ChanRoute::Thread {
@@ -2411,6 +2306,38 @@ mod tests {
             .with_core_and_view(ChanCore::new_plugin(), MinimalThreadOnlyChanView)
             .with_initial_typed_tab::<ChanCore>(CHAN_PLUGIN_ID, None, &thread_route);
         let (mut shell, _) = BrowserShell::new(profile, router);
+        let thread_tid = shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("initial thread tab");
+
+        let _ = shell.send_plugin_message::<ChanCore>(
+            CHAN_PLUGIN_ID,
+            Message::ThreadLoaded {
+                tab_id: thread_tid,
+                result: Ok(Thread {
+                    posts: vec![
+                        Post {
+                            no: 110203754,
+                            resto: 0,
+                            sub: Some("Minimal Subject".to_string()),
+                            com: Some("OP body for minimal view".to_string()),
+                            time: 1_700_000_000,
+                            name: "Anonymous".to_string(),
+                            ..Default::default()
+                        },
+                        Post {
+                            no: 110203755,
+                            resto: 110203754,
+                            com: Some("Reply body for unified feed fallback".to_string()),
+                            time: 1_700_000_010,
+                            name: "Anonymous".to_string(),
+                            ..Default::default()
+                        },
+                    ],
+                }),
+            },
+        );
 
         let renderer = <iced::Renderer as Headless>::new(
             iced::advanced::renderer::Settings::default(),
@@ -2428,26 +2355,12 @@ mod tests {
             el.layout(&mut tree, &renderer, &limits);
         }
 
-        // 2. Unported Catalog route renders unimplemented_route_placeholder without panicking
-        let cat_route = ChanRoute::Catalog {
-            board_code: "g".to_string(),
-            site: "4chan".to_string(),
-        };
-        let meta = bough_iced::PluginRouteMeta {
-            canonical_uri: cat_route.canonical_uri(),
-            default_title: cat_route.default_title(),
-            icon: cat_route.default_icon().to_string(),
-            display_type: cat_route.display_type().to_string(),
-        };
-        let encoded_cat =
-            PluginRoute::from_typed(CHAN_PLUGIN_ID, meta, &cat_route).expect("encode");
-        let _ = shell.modify_focused_tab(TabModifyOp::AddTab {
-            parent_id: None,
-            title: "/g/ - Catalog".to_string(),
-            kind: ShellTabKind::View(encoded_cat),
-            force_private: false,
-            select: true,
-        });
+        // 2. view_panel fallback (`None`) when QuickReply opens on Thread tab
+        let _ = shell.send_plugin_message::<ChanCore>(
+            CHAN_PLUGIN_ID,
+            Message::QuickReply(QuickReplyMessage::Open),
+        );
+        assert!(shell.is_tab_panel_open(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, thread_tid));
         {
             let mut el = shell.view();
             let mut tree = Tree::empty();
@@ -2455,18 +2368,161 @@ mod tests {
             el.layout(&mut tree, &renderer, &limits);
         }
 
-        // 3. Container with default `view_container -> None` falls back to shell UnifiedFeed without panicking
-        let cont_fx = shell.modify_focused_tab(TabModifyOp::AddContainer {
+        // 3. render_screenshot fallback (`Err`) handled cleanly by ChanCore
+        let job = {
+            let (core, tabs, ws) = shell
+                .plugin_with_tabs_and_workspace_mut::<ChanCore>(CHAN_PLUGIN_ID)
+                .expect("chan core+tabs");
+            let topo = bough_runtime::PluginTopology::new(
+                ws,
+                CHAN_PLUGIN_ID,
+                Some(thread_tid),
+                &[],
+            );
+            crate::core::ChanScreenshotJob::from_tab_session(
+                core,
+                tabs,
+                topo,
+                thread_tid,
+                crate::model::session::ScreenshotScope::EntireThread,
+            )
+            .expect("build screenshot job")
+        };
+        let _ = shell.send_plugin_message::<ChanCore>(
+            CHAN_PLUGIN_ID,
+            Message::ExecuteScreenshotCapture(Box::new(job)),
+        );
+        let shot_status = shell
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(thread_tid))
+            .and_then(|s| s.screenshot_status.clone())
+            .unwrap_or_default();
+        assert!(
+            shot_status.contains("Screenshot rasterizer not implemented"),
+            "Expected clean capability diagnostic in screenshot_status, got: {shot_status}"
+        );
+
+        // 4. Unported Board, Catalog, and Archive routes render unimplemented_route_placeholder without panicking
+        for unported in [
+            ChanRoute::Board {
+                board_code: "g".to_string(),
+                page: 1,
+                site: "4chan".to_string(),
+            },
+            ChanRoute::Catalog {
+                board_code: "g".to_string(),
+                site: "4chan".to_string(),
+            },
+            ChanRoute::Archive {
+                board_code: Some("g".to_string()),
+            },
+        ] {
+            let meta = bough_iced::PluginRouteMeta {
+                canonical_uri: unported.canonical_uri(),
+                default_title: unported.default_title(),
+                icon: unported.default_icon().to_string(),
+                display_type: unported.display_type().to_string(),
+            };
+            let encoded =
+                PluginRoute::from_typed(CHAN_PLUGIN_ID, meta, &unported).expect("encode");
+            let _ = shell.modify_focused_tab(TabModifyOp::AddTab {
+                parent_id: None,
+                title: unported.default_title(),
+                kind: ShellTabKind::View(encoded),
+                force_private: false,
+                select: true,
+            });
+            let mut el = shell.view();
+            let mut tree = Tree::empty();
+            tree.diff(&mut el);
+            el.layout(&mut tree, &renderer, &limits);
+        }
+
+        // 5. Non-empty homogeneous ChanCore Container under MinimalThreadOnlyChanView (omitting `view_container`)
+        //    must NOT advertise `PluginMerged`, and must resolve to `UnifiedFeed` in `Auto` mode!
+        let (Some(cont_tid), _) = shell.modify_focused_tab(TabModifyOp::AddContainer {
             parent_id: None,
-            title: "Container Fallback".to_string(),
+            title: "Homogeneous Chan Folder".to_string(),
+            select: false,
+        }) else {
+            panic!("expected container tab");
+        };
+        let child_meta = bough_iced::PluginRouteMeta {
+            canonical_uri: thread_route.canonical_uri(),
+            default_title: thread_route.default_title(),
+            icon: thread_route.default_icon().to_string(),
+            display_type: thread_route.display_type().to_string(),
+        };
+        let encoded_thread =
+            PluginRoute::from_typed(CHAN_PLUGIN_ID, child_meta, &thread_route).expect("encode");
+        let (Some(child_tid), _) = shell.modify_focused_tab(TabModifyOp::AddTab {
+            parent_id: Some(cont_tid),
+            title: "/g/ - #110203754".to_string(),
+            kind: ShellTabKind::View(encoded_thread),
+            force_private: false,
             select: true,
-        });
-        assert!(cont_fx.0.is_some());
+        }) else {
+            panic!("expected child thread tab");
+        };
+        let _ = shell.send_plugin_message::<ChanCore>(
+            CHAN_PLUGIN_ID,
+            Message::ThreadLoaded {
+                tab_id: child_tid,
+                result: Ok(Thread {
+                    posts: vec![Post {
+                        no: 110203754,
+                        resto: 0,
+                        sub: Some("Child Thread".to_string()),
+                        com: Some("Child OP projected into UnifiedFeed".to_string()),
+                        time: 1_700_000_000,
+                        name: "Anonymous".to_string(),
+                        ..Default::default()
+                    }],
+                }),
+            },
+        );
+        let _ = shell.modify_focused_tab(TabModifyOp::Select(cont_tid));
+
+        assert!(
+            shell
+                .router()
+                .homogeneous_container_plugin(
+                    shell.focused_tree().expect("tree"),
+                    cont_tid,
+                    shell.settings(),
+                    false,
+                )
+                .is_none(),
+            "MinimalThreadOnlyChanView omits view_container so homogeneous_container_plugin must be None"
+        );
+        assert_eq!(
+            shell.effective_container_view_mode(cont_tid),
+            Some(ContainerViewMode::UnifiedFeed),
+            "Homogeneous ChanCore container under MinimalThreadOnlyChanView must fall back to UnifiedFeed in Auto mode"
+        );
         {
             let mut el = shell.view();
             let mut tree = Tree::empty();
             tree.diff(&mut el);
             el.layout(&mut tree, &renderer, &limits);
         }
+    }
+
+    #[test]
+    fn test_drain_view_hints_defers_sync_gif_until_sync_before_view_provides_real_media_cache() {
+        let core = ChanCore::new_plugin();
+        let tabs = PluginTabStore::new();
+        let mut view = ChanIcedView::new();
+        let gif_key = bough_core::MediaKey::Ephemeral("https://example.invalid/anim.gif".into());
+        core.push_view_hint(ViewSyncHint::SyncGif(gif_key));
+
+        // `on_init` / `on_settings_changed` pass `None` and must retain `SyncGif` instead of dropping it into a dummy MediaCache
+        view.on_init(&core, &tabs);
+        assert_eq!(core.view_hints_len(), 1);
+
+        // `sync_before_view` drains `SyncGif` into the real `MediaCache`
+        let mut real_media = MediaCache::new();
+        view.sync_before_view(&core, &tabs, &mut real_media);
+        assert_eq!(core.view_hints_len(), 0);
     }
 }
