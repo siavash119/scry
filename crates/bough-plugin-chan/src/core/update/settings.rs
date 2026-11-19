@@ -1,0 +1,266 @@
+use bough_core::PluginTabStore;
+use bough_runtime::{
+    CrossUrlMode, CrossUrlRequest, FileDialogRequest, FileDialogSpec, PluginTask, SettingsStatus,
+    open_local_folder,
+};
+
+use crate::core::message::Message;
+use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession};
+use crate::model::settings::{SettingsEdit, SettingsEffect, SettingsMessage};
+
+impl ChanCore {
+    fn set_settings_ok(out: &mut ChanOutcome, msg: impl Into<String>) {
+        out.settings_status = Some(SettingsStatus::Success(msg.into()));
+    }
+
+    fn set_settings_err(out: &mut ChanOutcome, msg: impl Into<String>) {
+        out.settings_status = Some(SettingsStatus::Error(msg.into()));
+    }
+
+    fn apply_settings_effect(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        out: &mut ChanOutcome,
+        effect: SettingsEffect,
+    ) {
+        if self.plugin_ctx.is_some() {
+            for dir in &effect.ensure_dirs {
+                let _ = std::fs::create_dir_all(dir);
+            }
+        }
+        if effect.rebind_archive {
+            self.rebuild_archive();
+        }
+        if effect.rebind_client {
+            self.rebuild_client();
+        }
+        if effect.recompile_filters {
+            self.compiled_filters = self.settings.compile_filters();
+            let tab_ids: Vec<_> = tabs.iter_live().map(|(id, _)| id).collect();
+            for tab_id in tab_ids {
+                self.ensure_focused_item_visible(tabs, topo, tab_id);
+            }
+        }
+        if effect.save_settings {
+            out.save_settings = true;
+        }
+        if effect.save_cookies {
+            let _ = self.cookie_store.save();
+        }
+        match effect.status {
+            Some(Ok(msg)) => Self::set_settings_ok(out, msg),
+            Some(Err(msg)) => Self::set_settings_err(out, msg),
+            None => {}
+        }
+    }
+
+    fn open_directory_in_file_manager(&self, out: &mut ChanOutcome, dir: &std::path::Path) {
+        if self.plugin_ctx.is_some() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if !self.is_sandboxed() {
+            if open_local_folder(dir) {
+                Self::set_settings_ok(out, format!("Opened folder {}", dir.display()));
+            } else {
+                Self::set_settings_err(out, format!("Failed to open folder {}", dir.display()));
+            }
+        } else {
+            Self::set_settings_ok(out, format!("Opened folder {}", dir.display()));
+        }
+    }
+
+    pub(crate) fn handle_settings_message(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        out: &mut ChanOutcome,
+        msg: SettingsMessage,
+    ) -> PluginTask<Message> {
+        let edit = match msg {
+            SettingsMessage::BrowseStorageDirectory => {
+                let start = self.settings.storage_directory.clone();
+                out.file_dialogs.push(FileDialogRequest::new(
+                    FileDialogSpec::directory(
+                        "Select Archives & Database Directory",
+                        Some(start),
+                    ),
+                    |picked| Message::Settings(SettingsMessage::StorageDirectoryPicked(picked)),
+                ));
+                return PluginTask::none();
+            }
+            SettingsMessage::OpenStorageDirectoryInFileManager => {
+                let dir = self.settings.storage_directory.clone();
+                self.open_directory_in_file_manager(out, &dir);
+                return PluginTask::none();
+            }
+            SettingsMessage::BrowseScreenshotsDirectory => {
+                let start = self.settings.screenshots_directory.clone();
+                out.file_dialogs.push(FileDialogRequest::new(
+                    FileDialogSpec::directory("Select Screenshots Directory", Some(start)),
+                    |picked| Message::Settings(SettingsMessage::ScreenshotsDirectoryPicked(picked)),
+                ));
+                return PluginTask::none();
+            }
+            SettingsMessage::OpenScreenshotsDirectoryInFileManager => {
+                let dir = self.settings.screenshots_directory.clone();
+                self.open_directory_in_file_manager(out, &dir);
+                return PluginTask::none();
+            }
+            SettingsMessage::LoginPass => {
+                let token = self.settings_state.pass_token_input.trim().to_string();
+                let pin = self.settings_state.pass_pin_input.trim().to_string();
+                if token.is_empty() || pin.is_empty() {
+                    Self::set_settings_err(out, "Please enter both your 4chan Pass Token and PIN.");
+                    return PluginTask::none();
+                }
+                self.settings_state.is_authenticating_pass = true;
+                let cookie_header = self.cookie_store.cookie_header_value();
+                let ua = self.settings.user_agent.clone();
+                let client = self.client.clone();
+                return PluginTask::perform(
+                    async move {
+                        client
+                            .authenticate_pass(&token, &pin, &ua, cookie_header.as_deref())
+                            .await
+                    },
+                    |res| Message::Settings(SettingsMessage::PassLoginCompleted(res)),
+                );
+            }
+            SettingsMessage::OpenEmailVerificationSignIn => {
+                let signin_url = self.settings.site.signin_url();
+                out.cross_url_actions.push(CrossUrlRequest {
+                    source_tab: topo.active_tab,
+                    url: signin_url.clone(),
+                    mode: CrossUrlMode::ForceExternal,
+                });
+                Self::set_settings_ok(
+                    out,
+                    format!(
+                        "Opened {} — verify your email in browser, then paste '4chan_pass' and click Import Cookies.",
+                        signin_url
+                    ),
+                );
+                return PluginTask::none();
+            }
+            SettingsMessage::SiteNameChanged(v) => SettingsEdit::SiteNameChanged(v),
+            SettingsMessage::SiteApiBaseChanged(v) => SettingsEdit::SiteApiBaseChanged(v),
+            SettingsMessage::SiteImageBaseChanged(v) => SettingsEdit::SiteImageBaseChanged(v),
+            SettingsMessage::SiteStaticBaseChanged(v) => SettingsEdit::SiteStaticBaseChanged(v),
+            SettingsMessage::SiteSysBaseChanged(v) => SettingsEdit::SiteSysBaseChanged(v),
+            SettingsMessage::SaveSiteConfig => SettingsEdit::SaveSiteConfig,
+            SettingsMessage::ResetSiteConfig => SettingsEdit::ResetSiteConfig,
+            SettingsMessage::StorageInputChanged(v) => SettingsEdit::StorageInputChanged(v),
+            SettingsMessage::StorageDirectoryPicked(p) => SettingsEdit::StorageDirectoryPicked(p),
+            SettingsMessage::SaveStorageDirectory => SettingsEdit::SaveStorageDirectory,
+            SettingsMessage::ResetStorageDirectoryToDefault => {
+                SettingsEdit::ResetStorageDirectoryToDefault
+            }
+            SettingsMessage::ToggleAutoArchive => SettingsEdit::ToggleAutoArchive,
+            SettingsMessage::ToggleAutoUpdate => SettingsEdit::ToggleAutoUpdate,
+            SettingsMessage::ToggleScreenshotSaveToArchive => {
+                SettingsEdit::ToggleScreenshotSaveToArchive
+            }
+            SettingsMessage::ToggleScreenshotCopyToClipboard => {
+                SettingsEdit::ToggleScreenshotCopyToClipboard
+            }
+            SettingsMessage::ScreenshotStorageModeSelected(m) => {
+                SettingsEdit::ScreenshotStorageModeSelected(m)
+            }
+            SettingsMessage::ScreenshotsInputChanged(v) => SettingsEdit::ScreenshotsInputChanged(v),
+            SettingsMessage::ScreenshotsDirectoryPicked(p) => {
+                SettingsEdit::ScreenshotsDirectoryPicked(p)
+            }
+            SettingsMessage::SaveScreenshotsDirectory => SettingsEdit::SaveScreenshotsDirectory,
+            SettingsMessage::ResetScreenshotsDirectoryToDefault => {
+                SettingsEdit::ResetScreenshotsDirectoryToDefault
+            }
+            SettingsMessage::ScreenshotThreadTemplateChanged(v) => {
+                SettingsEdit::ScreenshotThreadTemplateChanged(v)
+            }
+            SettingsMessage::ScreenshotContainerTemplateChanged(v) => {
+                SettingsEdit::ScreenshotContainerTemplateChanged(v)
+            }
+            SettingsMessage::ScreenshotTargetSingleChanged(v) => {
+                SettingsEdit::ScreenshotTargetSingleChanged(v)
+            }
+            SettingsMessage::ScreenshotTargetSelectedChanged(v) => {
+                SettingsEdit::ScreenshotTargetSelectedChanged(v)
+            }
+            SettingsMessage::ScreenshotTargetFullChanged(v) => {
+                SettingsEdit::ScreenshotTargetFullChanged(v)
+            }
+            SettingsMessage::SaveScreenshotFilenameConfig => {
+                SettingsEdit::SaveScreenshotFilenameConfig
+            }
+            SettingsMessage::ResetScreenshotFilenameConfig => {
+                SettingsEdit::ResetScreenshotFilenameConfig
+            }
+            SettingsMessage::AutoUpdateIntervalInputChanged(v) => {
+                SettingsEdit::AutoUpdateIntervalInputChanged(v)
+            }
+            SettingsMessage::IncreaseAutoUpdateInterval => {
+                SettingsEdit::IncreaseAutoUpdateInterval
+            }
+            SettingsMessage::DecreaseAutoUpdateInterval => {
+                SettingsEdit::DecreaseAutoUpdateInterval
+            }
+            SettingsMessage::ResetAutoUpdateInterval => SettingsEdit::ResetAutoUpdateInterval,
+            SettingsMessage::IncreaseFontSize => SettingsEdit::IncreaseFontSize,
+            SettingsMessage::DecreaseFontSize => SettingsEdit::DecreaseFontSize,
+            SettingsMessage::ResetFontSize => SettingsEdit::ResetFontSize,
+            SettingsMessage::OpCommentMaxHeightInputChanged(v) => {
+                SettingsEdit::OpCommentMaxHeightInputChanged(v)
+            }
+            SettingsMessage::IncreaseOpCommentMaxHeight => {
+                SettingsEdit::IncreaseOpCommentMaxHeight
+            }
+            SettingsMessage::DecreaseOpCommentMaxHeight => {
+                SettingsEdit::DecreaseOpCommentMaxHeight
+            }
+            SettingsMessage::ResetOpCommentMaxHeight => SettingsEdit::ResetOpCommentMaxHeight,
+            SettingsMessage::PostCardWidthModeSelected(m) => {
+                SettingsEdit::PostCardWidthModeSelected(m)
+            }
+            SettingsMessage::PostCardMaxWidthInputChanged(v) => {
+                SettingsEdit::PostCardMaxWidthInputChanged(v)
+            }
+            SettingsMessage::IncreasePostCardMaxWidth => SettingsEdit::IncreasePostCardMaxWidth,
+            SettingsMessage::DecreasePostCardMaxWidth => SettingsEdit::DecreasePostCardMaxWidth,
+            SettingsMessage::ZeroPostCardMaxWidth => SettingsEdit::ZeroPostCardMaxWidth,
+            SettingsMessage::ResetPostCardMaxWidth => SettingsEdit::ResetPostCardMaxWidth,
+            SettingsMessage::FilterCategorySelected(c) => SettingsEdit::FilterCategorySelected(c),
+            SettingsMessage::UpdatePostFilter {
+                category,
+                filter_text,
+            } => SettingsEdit::UpdatePostFilter {
+                category,
+                filter_text,
+            },
+            SettingsMessage::ClearFilterCategory(c) => SettingsEdit::ClearFilterCategory(c),
+            SettingsMessage::SavePostFilters => SettingsEdit::SavePostFilters,
+            SettingsMessage::PassTokenChanged(v) => SettingsEdit::PassTokenChanged(v),
+            SettingsMessage::PassPinChanged(v) => SettingsEdit::PassPinChanged(v),
+            SettingsMessage::PassLoginCompleted(r) => SettingsEdit::PassLoginCompleted(r),
+            SettingsMessage::RawCookieInputChanged(v) => SettingsEdit::RawCookieInputChanged(v),
+            SettingsMessage::ImportRawCookies => SettingsEdit::ImportRawCookies,
+            SettingsMessage::ClearCookies => SettingsEdit::ClearCookies,
+            SettingsMessage::UserAgentChanged(v) => SettingsEdit::UserAgentChanged(v),
+            SettingsMessage::DefaultNameChanged(v) => SettingsEdit::DefaultNameChanged(v),
+            SettingsMessage::DeletionPasswordChanged(v) => SettingsEdit::DeletionPasswordChanged(v),
+            SettingsMessage::SavePostingDefaults => SettingsEdit::SavePostingDefaults,
+        };
+
+        let default_storage = self.default_storage_directory();
+        let default_screenshots = self.default_screenshots_directory();
+        let effect = self.settings_state.apply_edit(
+            &mut self.settings,
+            &mut self.cookie_store,
+            &default_storage,
+            &default_screenshots,
+            edit,
+        );
+        self.apply_settings_effect(tabs, topo, out, effect);
+        PluginTask::none()
+    }
+}

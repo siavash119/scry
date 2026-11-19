@@ -8,13 +8,42 @@ use rschan::bough_core::{
     TabNode, TabTree,
 };
 use rschan::bough_iced::{
-    BrowserShell, PluginRoute, PluginRouteMeta, PluginTopology, RouterHeaderAction,
-    SearchBarMessage, ShellMessage, ShellProfile, SidebarMessage, ViewRouter,
+    BrowserShell, PluginRoute, PluginRouteMeta, PluginTopology, RouterHeaderAction, RouterMessage,
+    SearchBarMessage, ShellMessage, ShellProfile, SidebarMessage, ViewEvent, ViewRouter,
     key_press_input_from_iced,
 };
 use rschan::gui::app::{
-    CHAN_PLUGIN_ID, ChanPlugin, ChanTopology, Message, QUICK_REPLY_PANEL_KEY, TabSession,
+    CHAN_PLUGIN_ID, ChanIcedEvent, ChanIcedView, ChanPlugin, ChanTopology, ChanViewMessage,
+    Message, QUICK_REPLY_PANEL_KEY, TabSession,
 };
+
+pub trait IntoChanTestEvent {
+    fn into_chan_event(self) -> ChanIcedEvent;
+}
+
+impl IntoChanTestEvent for Message {
+    fn into_chan_event(self) -> ChanIcedEvent {
+        self.into()
+    }
+}
+
+impl IntoChanTestEvent for rschan::core::Message {
+    fn into_chan_event(self) -> ChanIcedEvent {
+        ViewEvent::Core(self)
+    }
+}
+
+impl IntoChanTestEvent for ChanViewMessage {
+    fn into_chan_event(self) -> ChanIcedEvent {
+        ViewEvent::View(self)
+    }
+}
+
+impl IntoChanTestEvent for ChanIcedEvent {
+    fn into_chan_event(self) -> ChanIcedEvent {
+        self
+    }
+}
 use rschan::model::command::AppCommand;
 use rschan::model::settings::TestSandbox;
 use rschan::model::tab::{ChanRoute, TabKind};
@@ -296,22 +325,34 @@ impl TestApp {
         self.tabs_mut().entry_or_default(id, is_priv)
     }
 
+    pub fn chan_view(&self) -> &ChanIcedView {
+        self.shell
+            .plugin_view::<ChanIcedView>(CHAN_PLUGIN_ID)
+            .expect("ChanIcedView registered")
+    }
+
+    pub fn chan_view_mut(&mut self) -> &mut ChanIcedView {
+        self.shell
+            .plugin_view_mut::<ChanIcedView>(CHAN_PLUGIN_ID)
+            .expect("ChanIcedView registered")
+    }
+
     pub fn view_cache(&self, id: TabId) -> &rschan::gui::app::ChanTabViewCache {
-        self.chan().view_caches.get_or_default(id)
+        self.chan_view().view_caches.get_or_default(id)
     }
 
     pub fn view_cache_mut(&mut self, id: TabId) -> &mut rschan::gui::app::ChanTabViewCache {
         let is_priv = self.is_tab_private(id);
-        self.chan_mut().view_caches.entry_mut(id, is_priv)
+        self.chan_view_mut().view_caches.entry_mut(id, is_priv)
     }
 
     pub fn ensure_comment_contents(&mut self, id: TabId) {
         let is_priv = self.is_tab_private(id);
-        let (chan, tabs) = self.chan_with_tabs_mut();
-        let session = tabs.entry_or_default(id, is_priv);
-        chan.view_caches
+        let session = self.tab_mut(id).clone();
+        self.chan_view_mut()
+            .view_caches
             .entry_mut(id, is_priv)
-            .ensure_comment_contents(session);
+            .ensure_comment_contents(&session);
     }
 
     pub fn is_tab_private(&self, id: TabId) -> bool {
@@ -468,9 +509,11 @@ impl TestApp {
             .update(ShellMessage::Sidebar(SidebarMessage::TabSelected(id)))
     }
 
-    pub fn send(&mut self, msg: Message) -> iced::Task<ShellMessage> {
-        self.shell
-            .send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, msg)
+    pub fn send(&mut self, msg: impl IntoChanTestEvent) -> iced::Task<ShellMessage> {
+        self.shell.update(ShellMessage::Plugin(RouterMessage::new(
+            CHAN_PLUGIN_ID,
+            msg.into_chan_event(),
+        )))
     }
 
     pub fn cmd(&mut self, cmd: AppCommand) -> iced::Task<ShellMessage> {

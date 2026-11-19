@@ -1,18 +1,33 @@
 pub mod cli;
+pub mod core;
+#[cfg(feature = "iced")]
 pub mod gui;
 pub mod model;
 
 pub use cli::CHAN_CLI_SUBCOMMAND_SPECS;
-pub use gui::app::{CHAN_PLUGIN_ID, ChanPlugin, Message, TabSession};
+pub use core::{
+    CHAN_PLUGIN_ID, ChanCore, ChanOutcome, ChanTopology, Message, QUICK_REPLY_PANEL_KEY,
+    TabSession,
+};
+
+#[cfg(feature = "iced")]
+pub use gui::view_adapter::{ChanIcedView, ChanViewMessage};
+
+/// Backwards-compatible alias for [`ChanCore`].
+pub type ChanPlugin = ChanCore;
 
 /// CLI subcommands registered by [`ChanPlugin`] for standalone (`rschan <subcommand>`) and
 /// multi-plugin (`bough chan <subcommand>`) dispatch.
 pub const CHAN_CLI_SUBCOMMANDS: &[&str] = &["download", "screenshot", "rescan", "rebuild-db"];
 
+/// Capability diagnostic printed when `screenshot` CLI subcommand is invoked in a zero-GUI build.
+pub const NO_UI_RENDERER_SCREENSHOT_ERROR: &str =
+    "Screenshot capture requires an offscreen UI renderer feature (enable Cargo feature `iced`)";
+
 /// Executes a headless [`ChanPlugin`] CLI subcommand using the isolated plugin directories and
 /// effective theme from `ctx` when `--config` or `--directory` are not explicitly passed.
 pub fn execute_cli_with_context(
-    ctx: &bough_iced::PluginContext,
+    ctx: &bough_runtime::PluginContext,
     subcommand: &str,
     args: &[String],
 ) -> Result<(), i32> {
@@ -99,6 +114,7 @@ pub fn execute_cli_with_context(
                 }
             }
         }
+        #[cfg(feature = "iced")]
         Some(cli::CliCommand::Screenshot { .. }) => {
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -135,6 +151,16 @@ pub fn execute_cli_with_context(
                 }
             }
         }
+        #[cfg(not(feature = "iced"))]
+        Some(cli::CliCommand::Screenshot { .. }) => {
+            let _ = fallback_settings;
+            tracing::error!(
+                error = NO_UI_RENDERER_SCREENSHOT_ERROR,
+                "screenshot failed"
+            );
+            eprintln!("Error: {}", NO_UI_RENDERER_SCREENSHOT_ERROR);
+            Err(1)
+        }
         Some(cli::CliCommand::Rescan { .. }) => {
             cli_args.private = false;
             match cli::run_cli_rescan_with_fallback(cli_args, fallback_settings) {
@@ -165,7 +191,7 @@ pub fn execute_cli_with_context(
 /// resolved `shell.json` theme/overrides from `profile` when `--config` or `--directory` are not
 /// explicitly passed.
 pub fn execute_plugin_cli(
-    profile: &bough_iced::ShellProfile,
+    profile: &bough_runtime::ShellProfile,
     subcommand: &str,
     args: &[String],
 ) -> Result<(), i32> {
@@ -213,7 +239,9 @@ mod architecture_tests {
         let ws_root = workspace_root(&manifest_dir);
         let mut files = Vec::new();
         collect_rs_files(&manifest_dir.join("src/model"), &mut files);
+        collect_rs_files(&manifest_dir.join("src/core"), &mut files);
         collect_rs_files(&ws_root.join("crates/bough-core/src"), &mut files);
+        collect_rs_files(&ws_root.join("crates/bough-runtime/src"), &mut files);
         files.push(manifest_dir.join("src/cli.rs"));
 
         for file in files {
@@ -223,6 +251,11 @@ mod architecture_tests {
             assert!(
                 !non_test.contains("crate::gui"),
                 "{} must not depend on crate::gui",
+                file.display()
+            );
+            assert!(
+                !non_test.contains("bough_iced"),
+                "{} must not depend on bough_iced",
                 file.display()
             );
             assert!(

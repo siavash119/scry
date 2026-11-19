@@ -1,0 +1,339 @@
+//! Toolkit-free domain and controller messages for [`crate::core::ChanCore`].
+
+use std::path::PathBuf;
+
+use bough_core::MediaKey;
+use bough_runtime::{ClipboardPayload, GifAnimation};
+
+use crate::core::screenshot::{ChanScreenshotJob, RenderedScreenshot};
+use crate::model::api::catalog::CatalogResponse;
+use crate::model::api::index::IndexPage;
+use crate::model::api::post::QuoteTarget;
+use crate::model::api::{CaptchaChallenge, PostSubmissionOutcome, Thread};
+use crate::model::command::AppCommand;
+use crate::model::db::{ArchivedThreadRecord, ScanReport};
+use crate::model::session::{CatalogSort, MergedPostItem, PostDestination, ThreadViewMode};
+use crate::model::settings::SettingsMessage;
+use crate::model::tab::TabId;
+
+pub const QUICK_REPLY_COMMENT_INPUT_ID: &str = "quick_reply_comment_input";
+pub const QUICK_REPLY_CAPTCHA_INPUT_ID: &str = "quick_reply_captcha_input";
+pub const QUICK_REPLY_CAPTCHA_SOLVER_FOCUS_ID: &str = "quick_reply_captcha_solver_focus";
+pub const DELETE_CONFIRM_PASSWORD_INPUT_ID: &str = "delete_confirm_password_input";
+
+/// Toolkit-free scroll viewport snapshot reported by a scrollable stream view.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StreamViewport {
+    pub scroll_y: f32,
+    pub viewport_y: f32,
+    pub viewport_width: f32,
+    pub viewport_height: f32,
+    pub content_height: f32,
+}
+
+#[derive(Debug, Clone)]
+pub enum BoardMessage {
+    OpenThread {
+        board_code: String,
+        thread_no: u64,
+        title: String,
+    },
+    OpenThreadBackground {
+        board_code: String,
+        thread_no: u64,
+        title: String,
+    },
+    OpenCatalog(String),
+    OpenArchive(String),
+    FilterChanged(String),
+    NextPage,
+    PrevPage,
+    Refresh,
+    ThreadFocused(usize),
+    ReplyFocused {
+        thread_idx: usize,
+        path: Vec<u64>,
+    },
+    ToggleExpandMedia(u64),
+    ToggleExpandComment(u64),
+    Scrolled(StreamViewport),
+    ToggleQuickReply,
+    QuotePost {
+        thread_no: u64,
+        post_no: u64,
+    },
+    TogglePostYou(u64),
+    OpenDeletePost {
+        thread_no: u64,
+        post_no: u64,
+    },
+    QuickReply(QuickReplyMessage),
+}
+
+#[derive(Debug, Clone)]
+pub enum CatalogMessage {
+    OpenThread {
+        board_code: String,
+        thread_no: u64,
+        title: String,
+    },
+    OpenThreadBackground {
+        board_code: String,
+        thread_no: u64,
+        title: String,
+    },
+    SortChanged(CatalogSort),
+    FilterChanged(String),
+    ThreadFocused(usize),
+    Refresh,
+    BackToBoard,
+    ToggleQuickReply,
+}
+
+#[derive(Debug, Clone)]
+pub enum ArchiveMessage {
+    OpenThread {
+        board_code: String,
+        thread_no: u64,
+        title: String,
+    },
+    OpenThreadBackground {
+        board_code: String,
+        thread_no: u64,
+        title: String,
+    },
+    DeleteThread {
+        board_code: String,
+        thread_no: u64,
+    },
+    FilterChanged(String),
+    BoardSelected(String),
+    ToggleBoardPicker,
+    CloseBoardPicker,
+    ToggleFullMediaOnly,
+    RescanArchive,
+    RebuildDatabase,
+    ThreadFocused(usize),
+    ToggleExpandMedia(u64),
+    ToggleZoomMedia(u64),
+    ToggleExpandComment(u64),
+    Scrolled(StreamViewport),
+}
+
+#[derive(Debug, Clone)]
+pub enum PostStreamMessage {
+    ViewModeChanged(ThreadViewMode),
+    FilterChanged(String),
+    Refresh,
+    ToggleAutoUpdate,
+    BackToBoard,
+    ToggleExpandMedia(Vec<u64>),
+    ToggleZoomMedia(Vec<u64>),
+    PlayVideo(String),
+    StopVideo,
+    CloseOverlay,
+    BacklinkClicked(u64),
+    PostFocused(usize),
+    NestedPostFocused(Vec<u64>),
+    Scrolled(StreamViewport),
+    JumpToNewPosts,
+    JumpToNextYouReply,
+    RequestLoadGif(MediaKey),
+    QuoteLeftClicked {
+        path: Vec<u64>,
+        target: QuoteTarget,
+    },
+    QuoteRightClicked {
+        target: QuoteTarget,
+    },
+    OpenMediaExternal(u64),
+    SelectPostAndSwitchView {
+        post_no: u64,
+        mode: ThreadViewMode,
+    },
+    OpenThread {
+        board_code: String,
+        thread_no: u64,
+        post_no: u64,
+    },
+    ToggleQuickReply,
+    QuotePost(u64),
+    QuotePostInThread {
+        board_code: String,
+        thread_no: u64,
+        post_no: u64,
+    },
+    TogglePostYou(u64),
+    OpenDeletePost(u64),
+    ToggleSelectPost(u64),
+    ClearSelectedPosts,
+    ScreenshotSelectedPosts,
+    ScreenshotThread,
+    QuickReply(QuickReplyMessage),
+}
+
+#[derive(Debug, Clone)]
+pub enum QuickReplyMessage {
+    Open,
+    ToggleOpen,
+    Close,
+    ToggleKeepOpen,
+    DestinationChanged(PostDestination),
+    TogglePreviewMode,
+    SetPreviewMode(bool),
+    ToggleShowSubject,
+    NameChanged(String),
+    OptionsChanged(String),
+    ToggleSage,
+    SubjectChanged(String),
+    CommentChanged(String),
+    AppendCommentNewline,
+    QuotePost(u64),
+    QuotePostWithContext {
+        board_code: String,
+        thread_no: u64,
+        post_no: u64,
+    },
+    FilePathChanged(String),
+    BrowseFile,
+    FilePicked(Option<PathBuf>),
+    PasteClipboardImage,
+    PasteOrAttachClipboard,
+    ClipboardTextCheckedForPaste(Option<String>),
+    ClipboardPngPicked(Vec<u8>),
+    ClearAttachment,
+    ToggleSpoiler(bool),
+    ToggleRandomizeFilename(bool),
+    LoadCaptcha,
+    SetCaptchaFocus(bool),
+    ToggleCaptchaFocus,
+    CaptchaPrevTask,
+    CaptchaNextTask,
+    CaptchaMoveFocus {
+        dx: i32,
+        dy: i32,
+    },
+    CaptchaActivateFocused,
+    CaptchaLoaded {
+        tab_id: TabId,
+        result: Result<CaptchaChallenge, String>,
+    },
+    CaptchaSliderChanged(f32),
+    CaptchaResponseChanged(String),
+    CaptchaTaskItemClicked {
+        task_idx: usize,
+        item_idx: usize,
+    },
+    Submit,
+    PostSubmitted {
+        tab_id: TabId,
+        is_new_thread: bool,
+        password: String,
+        subject: String,
+        comment: String,
+        result: Result<PostSubmissionOutcome, String>,
+    },
+    OpenDeleteConfirm {
+        post_no: u64,
+        board_code: String,
+        has_file: bool,
+    },
+    DeletePasswordChanged(String),
+    ConfirmDelete {
+        image_only: bool,
+    },
+    CancelDelete,
+    DeleteCompleted {
+        tab_id: TabId,
+        board_code: String,
+        post_no: u64,
+        image_only: bool,
+        result: Result<(), String>,
+    },
+    ToggleYouPost {
+        post_no: u64,
+        board_code: String,
+        thread_no: u64,
+    },
+    OpenEmailVerificationSignIn,
+    OpenBlockedFaq,
+    PasteEmailVerificationFromClipboard,
+    ImportEmailVerificationText(String),
+    OpenAuthSettings,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    RefreshCurrentTab,
+    AutoUpdateTick,
+    MediaDownloadTick,
+    Noop,
+    Settings(SettingsMessage),
+    GifLoaded {
+        key: MediaKey,
+        animation: Result<GifAnimation, String>,
+    },
+    ThreadAutoUpdated {
+        tab_id: TabId,
+        board_code: String,
+        thread_no: u64,
+        result: Result<Thread, String>,
+    },
+    ExecuteScreenshotCapture(Box<ChanScreenshotJob>),
+    ScreenshotCompleted {
+        tab_id: TabId,
+        filename: String,
+        copy_to_clipboard: bool,
+        result: Result<RenderedScreenshot, String>,
+    },
+    ExpireScreenshotStatus(TabId),
+    CommandTriggered(AppCommand),
+    Board(BoardMessage),
+    Catalog(CatalogMessage),
+    Archive(ArchiveMessage),
+    PostStream(PostStreamMessage),
+    QuickReply(QuickReplyMessage),
+    QuickReplyForTab(TabId, QuickReplyMessage),
+    BoardLoaded {
+        tab_id: TabId,
+        result: Result<IndexPage, String>,
+    },
+    ThreadLoaded {
+        tab_id: TabId,
+        result: Result<Thread, String>,
+    },
+    MergedLoaded {
+        tab_id: TabId,
+        result: Result<Vec<MergedPostItem>, String>,
+    },
+    CatalogLoaded {
+        tab_id: TabId,
+        result: Result<CatalogResponse, String>,
+    },
+    ArchiveThreadsLoaded {
+        tab_id: TabId,
+        result: Result<(Vec<ArchivedThreadRecord>, Vec<String>), String>,
+    },
+    ArchiveRescanComplete {
+        tab_id: TabId,
+        result: Result<(ScanReport, Vec<ArchivedThreadRecord>, Vec<String>), String>,
+    },
+    OpenArchive {
+        board_code: Option<String>,
+    },
+    CatalogSortChanged(CatalogSort),
+    OpenCatalog {
+        board_code: String,
+    },
+    OriginalMediaDownloaded {
+        tab_id: TabId,
+        post_no: u64,
+        result: Result<MediaKey, String>,
+    },
+    CopyMediaReady {
+        tab_id: TabId,
+        post_no: u64,
+        result: Result<MediaKey, String>,
+        clipboard_payload: Option<ClipboardPayload>,
+    },
+}
