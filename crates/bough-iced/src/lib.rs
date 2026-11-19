@@ -69,8 +69,8 @@ pub use plugin::{
     CorePluginSnapshot, CorePluginStateRef, CoreUpdateContext, CrossUrlMode, CrossUrlRequest,
     FileDialogKind, FileDialogRequest, FileDialogSpec, FocusCycleIntent, FocusTarget,
     LivePluginTab, OpenPanelInfo, PluginBoxFuture, PluginCore, PluginEvent, PluginHeaderAction,
-    PluginHeaderContext, PluginInputEvent, PluginOutcome, PluginPanelAction, PluginRoute,
-    PluginRouteMeta, PluginScreenshotRequest, PluginSettingsSection, PluginSnapshot,
+    PluginHeaderContext, PluginInputEvent, PluginInputRole, PluginOutcome, PluginPanelAction,
+    PluginRoute, PluginRouteMeta, PluginScreenshotRequest, PluginSettingsSection, PluginSnapshot,
     PluginStateRef, PluginSubscriptions, PluginTask, PluginTimerSpec, PluginTopology,
     PluginUpdateContext, PluginView, PluginViewContext, PluginViewUpdateResult, PluginWakeupSpec,
     RegisteredPluginTypes,
@@ -6545,5 +6545,213 @@ mod tests {
                 .copied(),
             Some(1)
         );
+    }
+
+    #[test]
+    fn test_clipboard_read_production_no_short_circuit_and_text_or_image_fallback() {
+        use std::sync::Arc;
+
+        #[derive(Debug, Clone)]
+        enum ClipMsg {
+            WriteText(String),
+            WriteRgba(u32, u32, Vec<u8>),
+            Read(ClipboardReadKind),
+            Delivered(ClipboardReadData),
+        }
+
+        #[derive(Default)]
+        struct ClipCore {
+            delivered: Option<ClipboardReadData>,
+        }
+
+        impl PluginCore for ClipCore {
+            type Route = String;
+            type Settings = ();
+            type Message = ClipMsg;
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                "clip"
+            }
+
+            fn name(&self) -> &'static str {
+                "Clip"
+            }
+
+            fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("clip://{route}")),
+                    default_title: route.clone(),
+                    icon: "📋".to_string(),
+                    display_type: "Clip".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                let slug = input.strip_prefix("clip://")?;
+                Some((
+                    NavAction::FocusOrOpen {
+                        route: slug.to_string(),
+                        title: slug.to_string(),
+                        focus: true,
+                    },
+                    PluginTask::none(),
+                ))
+            }
+
+            fn update(
+                &mut self,
+                _ctx: CoreUpdateContext,
+                _state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
+                msg: Self::Message,
+            ) -> CorePluginOutcome<Self::Route, Self::Message> {
+                match msg {
+                    ClipMsg::WriteText(s) => {
+                        CorePluginOutcome::none().with_clipboard(ClipboardPayload::Text(s))
+                    }
+                    ClipMsg::WriteRgba(w, h, rgba) => CorePluginOutcome::none().with_clipboard(
+                        ClipboardPayload::RgbaImage {
+                            width: w,
+                            height: h,
+                            rgba: Arc::new(rgba),
+                        },
+                    ),
+                    ClipMsg::Read(kind) => CorePluginOutcome::none()
+                        .with_clipboard_read(ClipboardReadRequest::new(kind, ClipMsg::Delivered)),
+                    ClipMsg::Delivered(data) => {
+                        self.delivered = Some(data);
+                        CorePluginOutcome::none()
+                    }
+                }
+            }
+        }
+
+        struct ClipView;
+        impl PluginView<ClipCore> for ClipView {
+            type ViewMessage = ();
+
+            fn view<'a>(
+                &'a self,
+                core: &'a ClipCore,
+                _tab_id: TabId,
+                route: &String,
+                _snap: PluginSnapshot<'a, String, ()>,
+                ctx: PluginViewContext<'a>,
+            ) -> Element<'a, ViewEvent<ClipMsg>> {
+                unimplemented_route_placeholder(&core.route_meta(route), &ctx.palette)
+            }
+        }
+
+        // 1. Production (`!is_sandboxed`, rooted safely in TestSandbox) MUST NOT short-circuit to
+        //    stale `last_clipboard_content` — it must schedule a real OS clipboard Task!
+        let prod_sandbox = TestSandbox::new("clip_prod_no_short_circuit");
+        let prod_profile = ShellProfile::multi_plugin("clip-prod", "Clip Prod")
+            .with_profile_dir(&prod_sandbox)
+            .with_ipc_enabled(false);
+        assert!(!prod_profile.is_sandboxed);
+        let prod_router = ViewRouter::new()
+            .with_plugin(ViewPlugin::new(ClipCore::default(), ClipView))
+            .with_initial_typed_tab::<ClipCore>("clip", None, &"main".to_string());
+        let (mut prod_shell, _) = BrowserShell::new(prod_profile, prod_router);
+        let _ = prod_shell.send_plugin_message::<ClipCore>(
+            "clip",
+            ClipMsg::WriteText("stale in-app copy".to_string()),
+        );
+        assert!(prod_shell.last_clipboard_content().is_some());
+
+        let read_task = prod_shell
+            .send_plugin_message::<ClipCore>("clip", ClipMsg::Read(ClipboardReadKind::TextOrImage));
+        assert!(
+            prod_shell
+                .plugin::<ClipCore>("clip")
+                .expect("clip")
+                .delivered
+                .is_none(),
+            "Non-sandboxed production shell must NOT short-circuit ClipboardReadRequest via last_clipboard_content"
+        );
+        assert!(
+            read_task.units() > 0,
+            "Non-sandboxed production shell must return an async OS clipboard read Task"
+        );
+
+        // 2. Sandboxed (`is_sandboxed == true`) resolves synchronously from `last_clipboard_content`
+        let sb_sandbox = TestSandbox::new("clip_sandboxed_cached");
+        let sb_profile = ShellProfile::sandboxed("clip-sb", "Clip SB", false, &sb_sandbox);
+        assert!(sb_profile.is_sandboxed);
+        let sb_router = ViewRouter::new()
+            .with_plugin(ViewPlugin::new(ClipCore::default(), ClipView))
+            .with_initial_typed_tab::<ClipCore>("clip", None, &"main".to_string());
+        let (mut sb_shell, _) = BrowserShell::new(sb_profile, sb_router);
+        let _ = sb_shell
+            .send_plugin_message::<ClipCore>("clip", ClipMsg::WriteText("sandbox text".to_string()));
+        let _ = sb_shell
+            .send_plugin_message::<ClipCore>("clip", ClipMsg::Read(ClipboardReadKind::TextOrImage));
+        assert_eq!(
+            sb_shell
+                .plugin::<ClipCore>("clip")
+                .and_then(|c| c.delivered.clone()),
+            Some(ClipboardReadData {
+                text: Some("sandbox text".to_string()),
+                image_png: None,
+            })
+        );
+
+        // Sandboxed image write + TextOrImage read delivers valid PNG bytes
+        let rgba_2x2 = vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+        ];
+        let _ =
+            sb_shell.send_plugin_message::<ClipCore>("clip", ClipMsg::WriteRgba(2, 2, rgba_2x2));
+        let _ = sb_shell
+            .send_plugin_message::<ClipCore>("clip", ClipMsg::Read(ClipboardReadKind::TextOrImage));
+        let img_data = sb_shell
+            .plugin::<ClipCore>("clip")
+            .and_then(|c| c.delivered.clone())
+            .expect("delivered image");
+        assert!(img_data.text.is_none());
+        let decoded = image::load_from_memory(&img_data.image_png.expect("png bytes"))
+            .expect("decode png")
+            .to_rgba8();
+        assert_eq!(decoded.dimensions(), (2, 2));
+
+        // 3. `ClipboardReadKind::TextOrImage` two-step Text -> Image fallback:
+        //    - Non-empty Text delivers immediately without invoking image fallback
+        let non_empty_txt = crate::shell::resolve_clipboard_text_or_fallback(
+            Some(Arc::new(iced::clipboard::Content::Text(
+                "os text".to_string(),
+            ))),
+            || panic!("must not fall back to image when non-empty text is present"),
+            |d| d,
+        );
+        assert_eq!(non_empty_txt.text.as_deref(), Some("os text"));
+        assert!(non_empty_txt.image_png.is_none());
+
+        //    - `None` or empty Text (`Some("")`) falls back to reading `Kind::Image` and encoding RGBA -> PNG
+        let iced_img = crate::plugin::clipboard_payload_to_iced(ClipboardPayload::RgbaImage {
+            width: 2,
+            height: 2,
+            rgba: Arc::new(vec![10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 1, 2, 3, 255]),
+        })
+        .expect("iced clipboard image");
+        for empty_case in [
+            None,
+            Some(Arc::new(iced::clipboard::Content::Text(String::new()))),
+        ] {
+            let fallback_out = crate::shell::resolve_clipboard_text_or_fallback(
+                empty_case,
+                || crate::shell::clipboard_content_to_read_data(&iced_img),
+                |_| panic!("must not deliver empty text as primary payload"),
+            );
+            assert!(fallback_out.text.is_none());
+            let png = fallback_out.image_png.expect("encoded fallback png");
+            let img = image::load_from_memory(&png).expect("valid png").to_rgba8();
+            assert_eq!(img.dimensions(), (2, 2));
+            assert_eq!(img.get_pixel(0, 0).0, [10, 20, 30, 255]);
+        }
     }
 }

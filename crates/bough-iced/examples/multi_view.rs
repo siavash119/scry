@@ -25,14 +25,14 @@ use bough_iced::{
     RegisteredPluginBundle, SelectableBodyStyle, ShellProfile, Toolbar,
     UniversalCard, ViewEvent, ViewRouter, VirtualStreamConfig, VirtualStreamController,
     VirtualStreamMessage, VirtualStreamOutcome, VirtualStreamUpdateParams, execute_scroll_intents,
-    text_input_style, universal_card_action_button, universal_card_pill,
+    text_input_style, toolbar_button, universal_card_action_button, universal_card_pill,
 };
 use bough_runtime::{
     CrossUrlMode, PluginCore, PluginEvent, PluginOutcome, PluginRouteMeta, PluginSnapshot,
     PluginStateRef, PluginTask, PluginUpdateContext, ScrollAlignMode, ScrollIntent, ScrollOp,
     ScrollSlot, SearchStatus, StreamScrollerKind,
 };
-use iced::widget::{Space, button, column, container, row, scrollable, text, text_input};
+use iced::widget::{Space, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Task, Widget};
 use serde::{Deserialize, Serialize};
 
@@ -475,18 +475,21 @@ impl PluginView<NotesCore> for NotesIcedView {
                 for (target_slug, target_title) in &doc.links {
                     let s1 = target_slug.clone();
                     let t1 = target_title.clone();
-                    let in_place_btn = button(text(format!("→ {}", target_title)).size(12))
-                        .padding([4, 8])
-                        .on_press(ViewEvent::Core(NotesMessage::NavigateInPlace(s1, t1)));
+                    let in_place_btn = toolbar_button(
+                        format!("→ {}", target_title),
+                        &p,
+                        ViewEvent::Core(NotesMessage::NavigateInPlace(s1, t1)),
+                    );
 
                     let s2 = target_slug.clone();
                     let t2 = target_title.clone();
-                    let child_btn =
-                        button(text(format!("↳ {} (Child Tab)", target_title)).size(12))
-                            .padding([4, 8])
-                            .on_press(ViewEvent::Core(NotesMessage::OpenChildTab(s2, t2)));
+                    let child_btn = toolbar_button(
+                        format!("↳ {} (Child Tab)", target_title),
+                        &p,
+                        ViewEvent::Core(NotesMessage::OpenChildTab(s2, t2)),
+                    );
 
-                    links_row = links_row.push(in_place_btn.boxed()).push(child_btn.boxed());
+                    links_row = links_row.push(in_place_btn).push(child_btn);
                 }
                 body_col = body_col.push(Space::new().height(Length::Fixed(6.0)).boxed());
                 body_col = body_col.push(links_row.boxed());
@@ -501,9 +504,11 @@ impl PluginView<NotesCore> for NotesIcedView {
             .size(13)
             .width(Length::Fill)
             .style(move |_theme, status| text_input_style(&p, status));
-        let add_btn = button(text("+ Append").size(12))
-            .padding([6, 12])
-            .on_press(ViewEvent::Core(NotesMessage::AppendLine(tab_id)));
+        let add_btn = toolbar_button(
+            "+ Append",
+            &p,
+            ViewEvent::Core(NotesMessage::AppendLine(tab_id)),
+        );
 
         body_col = body_col.push(
             row![input, add_btn]

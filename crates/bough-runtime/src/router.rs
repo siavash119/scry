@@ -8,12 +8,13 @@ use std::io::Cursor;
 use std::path::Path;
 
 use bough_core::{
-    CompiledKeybinds, CompiledPluginKeybinds, FeedItem, KeyModifiers, KeybindCollision, NavAction,
-    ParsedShellCli, PluginCliSubcommand, PluginKeybindSpec, PluginTabStore, ShellCommand,
-    ShellSettings, ShellTabKind, Size2D, TabBadge, TabId, TabTree, WorkspaceEffects,
-    format_shell_help, parse_shell_cli_args, strip_profile_dir_args,
+    CompiledKeybinds, CompiledPluginKeybinds, ExternalOpenRequest, FeedItem, KeyModifiers,
+    KeybindCollision, NavAction, ParsedShellCli, PluginCliSubcommand, PluginKeybindSpec,
+    PluginTabStore, ShellCommand, ShellSettings, ShellTabKind, Size2D, TabBadge, TabId, TabTree,
+    WorkspaceEffects, format_shell_help, parse_shell_cli_args, strip_profile_dir_args,
 };
 
+use crate::ipc::strip_no_ipc_args;
 use crate::media::MediaStore;
 use crate::plugin::{
     ClipboardPayload, ClipboardReadData, ClipboardReadKind, OpenPanelInfo, PluginCore, PluginEvent,
@@ -30,6 +31,124 @@ use crate::workspace::{RuntimeWindowId, ShellWorkspace};
 /// Capability diagnostic returned when a zero-GUI build is invoked without a headless CLI subcommand.
 pub const NO_UI_FRONTEND_ERROR: &str =
     "No UI frontend feature is enabled (compile with Cargo feature `iced`)";
+
+/// Router capability interface shared by [`RuntimeRouter`] and UI frontend routers (`ViewRouter`)
+/// so flag stripping (`--profile-dir`, `--no-ipc`), `--help` formatting, and plugin CLI subcommand
+/// execution live in a single canonical implementation in `bough-runtime`.
+pub trait CliDispatchHost {
+    fn cli_subcommand_specs(&self) -> Vec<(&'static str, &'static [PluginCliSubcommand])>;
+    fn execute_plugin_cli(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        plugin_id: &str,
+        subcommand: &str,
+        args: &[String],
+    ) -> Result<(), i32>;
+}
+
+/// Outcome of [`resolve_and_dispatch_cli`] shared across GUI shells and headless builds.
+#[derive(Debug, Clone)]
+pub enum RuntimeCliOutcome {
+    Help(String),
+    SubcommandExecuted,
+    GuiLaunch {
+        profile: Box<ShellProfile>,
+        request: ExternalOpenRequest,
+    },
+}
+
+/// Formats full CLI help text including runtime IPC flags (`--no-ipc`).
+pub fn format_runtime_shell_help<H: CliDispatchHost + ?Sized>(
+    host: &H,
+    profile: &ShellProfile,
+) -> String {
+    let specs = host.cli_subcommand_specs();
+    let base = format_shell_help(
+        &profile.app_id,
+        &profile.app_name,
+        profile.is_standalone,
+        &specs,
+    );
+    base.replacen(
+        "    --profile-dir <DIR>",
+        "    --no-ipc                  Disable single-instance IPC socket forwarding and binding\n    --profile-dir <DIR>",
+        1,
+    )
+}
+
+/// Shared CLI argument resolver and subcommand dispatcher used by both `BrowserShell::run` and
+/// `RuntimeRouter::run_headless`.
+pub fn resolve_and_dispatch_cli<H: CliDispatchHost + ?Sized>(
+    host: &H,
+    mut profile: ShellProfile,
+    raw_args: &[String],
+) -> Result<RuntimeCliOutcome, (i32, String)> {
+    let (no_ipc, after_no_ipc) = strip_no_ipc_args(raw_args);
+    if no_ipc {
+        profile = profile.with_ipc_enabled(false);
+    }
+    let (profile_dir_opt, stripped_args) = match strip_profile_dir_args(&after_no_ipc) {
+        Ok(pair) => pair,
+        Err(err) => {
+            return Err((
+                1,
+                format!("Error: {err}\n{}", format_runtime_shell_help(host, &profile)),
+            ));
+        }
+    };
+    if let Some(ref dir) = profile_dir_opt {
+        profile = profile.with_profile_dir(dir);
+    }
+
+    let specs = host.cli_subcommand_specs();
+    let subcommand_names: Vec<(&str, Vec<&str>)> = specs
+        .iter()
+        .map(|(pid, list)| (*pid, list.iter().map(|s| s.name).collect()))
+        .collect();
+    let subcommand_slices: Vec<(&str, &[&str])> = subcommand_names
+        .iter()
+        .map(|(pid, v)| (*pid, v.as_slice()))
+        .collect();
+    let standalone_plugin = if profile.is_standalone {
+        subcommand_slices.first().copied()
+    } else {
+        None
+    };
+
+    match parse_shell_cli_args(&stripped_args, standalone_plugin, &subcommand_slices) {
+        Ok(ParsedShellCli::Help) => {
+            Ok(RuntimeCliOutcome::Help(format_runtime_shell_help(host, &profile)))
+        }
+        Ok(ParsedShellCli::PluginSubcommand {
+            plugin_id,
+            subcommand,
+            args,
+        }) => {
+            let settings = SettingsController::load(profile);
+            host.execute_plugin_cli(
+                settings.profile(),
+                &settings,
+                &plugin_id,
+                &subcommand,
+                &args,
+            )
+            .map(|()| RuntimeCliOutcome::SubcommandExecuted)
+            .map_err(|code| (code, String::new()))
+        }
+        Ok(ParsedShellCli::GuiLaunch(mut ext_req)) => {
+            ext_req.profile_dir = profile_dir_opt;
+            Ok(RuntimeCliOutcome::GuiLaunch {
+                profile: Box::new(profile),
+                request: ext_req,
+            })
+        }
+        Err(err) => Err((
+            1,
+            format!("Error: {err}\n{}", format_runtime_shell_help(host, &profile)),
+        )),
+    }
+}
 
 /// Type-erased cloneable message payload carried by [`RouterMessage`].
 pub trait DynPluginMessage: std::fmt::Debug + Send + 'static {
@@ -129,6 +248,7 @@ trait ErasedPluginCore: Send + 'static {
     fn sync_live_private_tabs(&mut self, live_private_ids: &HashSet<TabId>);
     fn stash_tab(&mut self, tab_id: TabId, is_private: bool);
     fn remove_tab(&mut self, tab_id: TabId);
+    fn notify_private_tab_closed(&mut self, tab_id: TabId);
     fn prune_closed(&mut self, retained_closed_ids: &HashSet<TabId>);
     fn purge_all_private(
         &mut self,
@@ -581,12 +701,20 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
     }
 
     fn stash_tab(&mut self, tab_id: TabId, is_private: bool) {
-        self.tabs.stash_tab(tab_id, is_private);
+        let eff_priv = is_private || self.tabs.is_tab_private(tab_id);
+        self.tabs.stash_tab(tab_id, eff_priv);
+        self.core.on_tab_closed(tab_id, eff_priv);
     }
 
     fn remove_tab(&mut self, tab_id: TabId) {
+        let was_priv = self.tabs.is_tab_private(tab_id);
         self.tabs.remove(tab_id);
         self.last_routes.remove(&tab_id);
+        self.core.on_tab_closed(tab_id, was_priv);
+    }
+
+    fn notify_private_tab_closed(&mut self, tab_id: TabId) {
+        self.core.on_tab_closed(tab_id, true);
     }
 
     fn prune_closed(&mut self, retained_closed_ids: &HashSet<TabId>) {
@@ -981,13 +1109,7 @@ impl RuntimeRouter {
     }
 
     pub fn format_help(&self, profile: &ShellProfile) -> String {
-        let specs = self.cli_subcommand_specs();
-        format_shell_help(
-            &profile.app_id,
-            &profile.app_name,
-            profile.is_standalone,
-            &specs,
-        )
+        format_runtime_shell_help(self, profile)
     }
 
     pub fn execute_plugin_cli(
@@ -1005,68 +1127,27 @@ impl RuntimeRouter {
         entry.plugin.execute_cli(&ctx, subcommand, args)
     }
 
-    /// Parses and executes headless CLI flags (`--help`, `--profile-dir`) and plugin subcommands
-    /// without requiring any GUI toolkit crate.
+    /// Parses and executes headless CLI flags (`--help`, `--profile-dir`, `--no-ipc`) and plugin
+    /// subcommands without requiring any GUI toolkit crate.
     ///
     /// Returns `Ok(Some(help_text))` for `--help`, `Ok(None)` when a plugin subcommand succeeded,
     /// or `Err((exit_code, formatted_error))` on invalid arguments, subcommand failure, or when
     /// a GUI launch is requested in a headless build.
     pub fn dispatch_headless_cli_args(
         &self,
-        mut profile: ShellProfile,
+        profile: ShellProfile,
         raw_args: &[String],
     ) -> Result<Option<String>, (i32, String)> {
-        let (profile_dir_opt, stripped_args) = match strip_profile_dir_args(raw_args) {
-            Ok(pair) => pair,
-            Err(err) => {
-                return Err((1, format!("Error: {err}\n{}", self.format_help(&profile))));
-            }
-        };
-        if let Some(ref dir) = profile_dir_opt {
-            profile = profile.with_profile_dir(dir);
-        }
-
-        let specs = self.cli_subcommand_specs();
-        let subcommand_names: Vec<(&str, Vec<&str>)> = specs
-            .iter()
-            .map(|(pid, list)| (*pid, list.iter().map(|s| s.name).collect()))
-            .collect();
-        let subcommand_slices: Vec<(&str, &[&str])> = subcommand_names
-            .iter()
-            .map(|(pid, v)| (*pid, v.as_slice()))
-            .collect();
-        let standalone_plugin = if profile.is_standalone {
-            subcommand_slices.first().copied()
-        } else {
-            None
-        };
-
-        match parse_shell_cli_args(&stripped_args, standalone_plugin, &subcommand_slices) {
-            Ok(ParsedShellCli::Help) => Ok(Some(self.format_help(&profile))),
-            Ok(ParsedShellCli::PluginSubcommand {
-                plugin_id,
-                subcommand,
-                args,
-            }) => {
-                let settings = SettingsController::load(profile);
-                self.execute_plugin_cli(
-                    settings.profile(),
-                    &settings,
-                    &plugin_id,
-                    &subcommand,
-                    &args,
-                )
-                .map(|()| None)
-                .map_err(|code| (code, String::new()))
-            }
-            Ok(ParsedShellCli::GuiLaunch(_)) => Err((
+        match resolve_and_dispatch_cli(self, profile, raw_args)? {
+            RuntimeCliOutcome::Help(help) => Ok(Some(help)),
+            RuntimeCliOutcome::SubcommandExecuted => Ok(None),
+            RuntimeCliOutcome::GuiLaunch { profile, .. } => Err((
                 1,
                 format!(
                     "Error: {NO_UI_FRONTEND_ERROR}\n{}",
                     self.format_help(&profile)
                 ),
             )),
-            Err(err) => Err((1, format!("Error: {err}\n{}", self.format_help(&profile)))),
         }
     }
 
@@ -1574,10 +1655,16 @@ impl RuntimeRouter {
         };
 
         for (tid, maybe_route, is_priv) in &fx.stashed_tabs {
+            if *is_priv {
+                self.last_clipboard_payload = None;
+            }
             if let Some(r) = maybe_route {
-                if let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == r.plugin_id)
-                {
-                    entry.plugin.stash_tab(*tid, *is_priv);
+                for entry in &mut self.entries {
+                    if entry.plugin.id() == r.plugin_id {
+                        entry.plugin.stash_tab(*tid, *is_priv);
+                    } else if *is_priv {
+                        entry.plugin.notify_private_tab_closed(*tid);
+                    }
                 }
             } else {
                 for entry in &mut self.entries {
@@ -1626,6 +1713,7 @@ impl RuntimeRouter {
         }
 
         if fx.all_private_closed {
+            self.last_clipboard_payload = None;
             media.clear_private();
             let ctx = make_ctx(None);
             for entry in &mut self.entries {
@@ -2012,6 +2100,23 @@ impl RuntimeRouter {
             );
         }
         all
+    }
+}
+
+impl CliDispatchHost for RuntimeRouter {
+    fn cli_subcommand_specs(&self) -> Vec<(&'static str, &'static [PluginCliSubcommand])> {
+        self.cli_subcommand_specs()
+    }
+
+    fn execute_plugin_cli(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        plugin_id: &str,
+        subcommand: &str,
+        args: &[String],
+    ) -> Result<(), i32> {
+        self.execute_plugin_cli(profile, shell_settings, plugin_id, subcommand, args)
     }
 }
 

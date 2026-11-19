@@ -9,7 +9,7 @@ pub use crate::core::{
 pub use crate::gui::components::chan_settings::{
     ChanSettingsState, ChanSettingsView, SettingsMessage,
 };
-pub use crate::gui::view_adapter::{ChanIcedEvent, ChanIcedView, ChanViewMessage};
+pub use crate::gui::iced_view::{ChanIcedEvent, ChanIcedView, ChanViewMessage};
 pub use message::Message;
 pub use state::{ChanTabViewCache, ChanViewCaches, TabSession, is_post_visible, is_thread_visible};
 

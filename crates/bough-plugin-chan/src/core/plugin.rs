@@ -654,7 +654,9 @@ impl PluginCore for ChanCore {
                 };
                 PluginOutcome::from_task(task)
             }
-            PluginEvent::TabRestored { .. } | PluginEvent::AllPrivateClosed => {
+            PluginEvent::TabRestored { .. } => PluginOutcome::none(),
+            PluginEvent::AllPrivateClosed => {
+                self.last_clipboard_payload = None;
                 PluginOutcome::none()
             }
             PluginEvent::ContainerActivated {
@@ -812,6 +814,12 @@ impl PluginCore for ChanCore {
                 let task = self.handle_command(tabs, state.media, topo, &mut out, cmd);
                 Some(out.with_task(task))
             }
+        }
+    }
+
+    fn on_tab_closed(&mut self, _tab_id: TabId, is_private: bool) {
+        if is_private {
+            self.last_clipboard_payload = None;
         }
     }
 

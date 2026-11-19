@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 pub use bough_runtime::{
     DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, launch_external_url, open_local_folder,
-    persist_file_nonblocking,
+    persist_file_nonblocking, user_home_dir,
 };
 
 fn existing_ancestor_dir(path: &Path) -> Option<PathBuf> {
@@ -11,7 +11,7 @@ fn existing_ancestor_dir(path: &Path) -> Option<PathBuf> {
             return Some(anc.to_path_buf());
         }
     }
-    dirs::home_dir()
+    user_home_dir()
 }
 
 /// Opens a native desktop file-save dialog via `rfd`.
@@ -56,7 +56,7 @@ pub async fn pick_open_file(
         if let Some(dir) = candidate {
             dialog = dialog.set_directory(dir);
         }
-    } else if let Some(home) = dirs::home_dir() {
+    } else if let Some(home) = user_home_dir() {
         dialog = dialog.set_directory(home);
     }
     dialog.pick_file().await.map(|h| h.path().to_path_buf())
@@ -103,7 +103,7 @@ pub async fn execute_file_dialog_spec(spec: bough_runtime::FileDialogSpec) -> Op
                 && let Some(dir) = existing_ancestor_dir(sp)
             {
                 dialog = dialog.set_directory(dir);
-            } else if let Some(home) = dirs::home_dir() {
+            } else if let Some(home) = user_home_dir() {
                 dialog = dialog.set_directory(home);
             }
             dialog.pick_folder().await.map(|h| h.path().to_path_buf())
@@ -125,7 +125,7 @@ pub async fn execute_file_dialog_spec(spec: bough_runtime::FileDialogSpec) -> Op
                 if let Some(dir) = candidate {
                     dialog = dialog.set_directory(dir);
                 }
-            } else if let Some(home) = dirs::home_dir() {
+            } else if let Some(home) = user_home_dir() {
                 dialog = dialog.set_directory(home);
             }
             dialog.pick_file().await.map(|h| h.path().to_path_buf())
@@ -147,7 +147,7 @@ pub async fn execute_file_dialog_spec(spec: bough_runtime::FileDialogSpec) -> Op
                 {
                     dialog = dialog.set_file_name(fname);
                 }
-            } else if let Some(home) = dirs::home_dir() {
+            } else if let Some(home) = user_home_dir() {
                 dialog = dialog.set_directory(home);
             }
             dialog.save_file().await.map(|h| h.path().to_path_buf())

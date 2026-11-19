@@ -19,13 +19,14 @@ pub use bough_runtime::{
     ClipboardPayload, ClipboardReadData, ClipboardReadKind, ClipboardReadRequest, CrossUrlMode,
     CrossUrlRequest, FileDialogKind, FileDialogRequest, FileDialogSpec, FocusCycleIntent,
     FocusTarget, LivePluginTab, OpenPanelInfo, PluginBoxFuture, PluginCore, PluginEvent,
-    PluginHeaderAction, PluginHeaderContext, PluginInputEvent, PluginPanelAction, PluginRoute,
-    PluginRouteMeta, PluginScreenshotRequest, PluginSettingsSection, PluginSubscriptions,
-    PluginTask, PluginTimerSpec, PluginTopology, PluginWakeupSpec, RenderedScreenshot,
-    RouteInPlaceUpdate, SYSTEM_PLUGIN_ID, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot,
-    SettingsBadgeSpec, SettingsButtonKind, SettingsButtonSpec, SettingsCardSpec,
-    SettingsChoiceOption, SettingsControlSpec, SettingsInlineInput, SettingsInputField,
-    SettingsPathRowData, SettingsSectionSpec, SettingsStatus, SettingsTone, StreamScrollerKind,
+    PluginHeaderAction, PluginHeaderContext, PluginInputEvent, PluginInputRole, PluginPanelAction,
+    PluginRoute, PluginRouteMeta, PluginScreenshotRequest, PluginSettingsSection,
+    PluginSubscriptions, PluginTask, PluginTimerSpec, PluginTopology, PluginWakeupSpec,
+    RenderedScreenshot, RouteInPlaceUpdate, SYSTEM_PLUGIN_ID, ScrollAlignMode, ScrollIntent,
+    ScrollOp, ScrollSlot, SettingsBadgeSpec, SettingsButtonKind, SettingsButtonSpec,
+    SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec, SettingsInlineInput,
+    SettingsInputField, SettingsPathRowData, SettingsSectionSpec, SettingsStatus, SettingsTone,
+    StreamScrollerKind,
 };
 
 /// Toolkit-free update context alias for [`PluginCore`].
@@ -203,8 +204,8 @@ pub trait PluginView<C: PluginCore>: Any + Send + 'static {
         ctx: PluginViewContext<'a>,
     ) -> Element<'a, ViewEvent<C::Message, Self::ViewMessage>>;
 
-    fn supports_custom_container_view(&self, core: &C) -> bool {
-        core.supports_custom_container()
+    fn supports_custom_container_view(&self, _core: &C) -> bool {
+        false
     }
 
     fn view_container<'a>(
@@ -246,6 +247,14 @@ pub trait PluginView<C: PluginCore>: Any + Send + 'static {
 
     fn on_settings_changed(&mut self, _core: &C, _tabs: &PluginTabStore<C::TabState>) {}
 
+    fn sync_before_view(
+        &mut self,
+        _core: &C,
+        _tabs: &PluginTabStore<C::TabState>,
+        _media: &mut MediaCache,
+    ) {
+    }
+
     fn on_core_event(
         &mut self,
         core: &C,
@@ -284,6 +293,10 @@ pub trait PluginView<C: PluginCore>: Any + Send + 'static {
         _snap: PluginSnapshot<'_, C::Route, C::TabState>,
     ) -> Subscription<ViewEvent<C::Message, Self::ViewMessage>> {
         Subscription::none()
+    }
+
+    fn resolve_input_widget_id(&self, _role: &PluginInputRole) -> Option<iced::widget::Id> {
+        None
     }
 
     fn on_tab_stashed(&mut self, _tab_id: TabId, _is_private: bool) {}

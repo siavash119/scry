@@ -5,21 +5,22 @@ use std::sync::Arc;
 use bough_core::{
     CompiledKeybinds, CompiledPluginKeybinds, FeedItem, KeybindCollision, NavAction,
     PluginCliSubcommand, PluginKeybindSpec, PluginTabStore, ShellCommand, ShellSettings,
-    ShellTabKind, TabBadge, TabId, TabTree, WorkspaceEffects, format_shell_help,
+    ShellTabKind, TabBadge, TabId, TabTree, WorkspaceEffects,
 };
 use iced::widget::{container, text};
 use iced::{Element, Length, Subscription, Task, Widget};
 
 pub use bough_runtime::{
-    DynPluginMessage, RouterHeaderAction, RouterMessage, collect_view_descendants,
+    CliDispatchHost, DynPluginMessage, RouterHeaderAction, RouterMessage, collect_view_descendants,
+    format_runtime_shell_help,
 };
 
 use crate::dockable_panel::{DockablePanelContent, DockablePanelId, DockablePanelState};
 use crate::media::MediaCache;
 use crate::plugin::{
     CorePluginOutcome, CorePluginSnapshot, CorePluginStateRef, OpenPanelInfo, PluginCore,
-    PluginEvent, PluginHeaderAction, PluginHeaderContext, PluginInputEvent, PluginOutcome,
-    PluginRoute, PluginSettingsSection, PluginSnapshot, PluginStateRef, PluginTask,
+    PluginEvent, PluginHeaderAction, PluginHeaderContext, PluginInputEvent, PluginInputRole,
+    PluginOutcome, PluginRoute, PluginSettingsSection, PluginSnapshot, PluginStateRef, PluginTask,
     PluginTopology, PluginUpdateContext, PluginView, PluginViewContext, RegisteredPluginTypes,
     RenderedScreenshot, RouteInPlaceUpdate, SYSTEM_PLUGIN_ID, ViewEvent,
     clipboard_payload_to_iced,
@@ -186,6 +187,7 @@ trait ErasedViewPlugin: Send + 'static {
     fn sync_live_private_tabs(&mut self, live_private_ids: &HashSet<TabId>);
     fn stash_tab(&mut self, tab_id: TabId, is_private: bool);
     fn remove_tab(&mut self, tab_id: TabId);
+    fn notify_private_tab_closed(&mut self, tab_id: TabId);
     fn prune_closed(&mut self, retained_closed_ids: &HashSet<TabId>);
     fn purge_all_private(
         &mut self,
@@ -310,6 +312,12 @@ trait ErasedViewPlugin: Send + 'static {
         None
     }
 
+    fn sync_before_view(&mut self, _media: &mut MediaCache) {}
+
+    fn resolve_input_widget_id(&self, _role: &PluginInputRole) -> Option<iced::widget::Id> {
+        None
+    }
+
     fn render_screenshot_erased(
         &mut self,
         _workspace: &ShellWorkspace,
@@ -338,7 +346,7 @@ trait ErasedViewPlugin: Send + 'static {
 }
 
 // =========================================================================
-// Paired `(PluginCore, PluginView)` Adapter
+// Paired `(PluginCore, PluginView)` Slot Wrapper
 // =========================================================================
 
 struct PairedPluginWrapper<C: PluginCore, V: PluginView<C>> {
@@ -867,14 +875,23 @@ impl<C: PluginCore, V: PluginView<C>> ErasedViewPlugin for PairedPluginWrapper<C
     }
 
     fn stash_tab(&mut self, tab_id: TabId, is_private: bool) {
-        self.tabs.stash_tab(tab_id, is_private);
-        self.view.on_tab_stashed(tab_id, is_private);
+        let eff_priv = is_private || self.tabs.is_tab_private(tab_id);
+        self.tabs.stash_tab(tab_id, eff_priv);
+        self.core.on_tab_closed(tab_id, eff_priv);
+        self.view.on_tab_stashed(tab_id, eff_priv);
     }
 
     fn remove_tab(&mut self, tab_id: TabId) {
+        let was_priv = self.tabs.is_tab_private(tab_id);
         self.tabs.remove(tab_id);
         self.last_routes.remove(&tab_id);
+        self.core.on_tab_closed(tab_id, was_priv);
         self.view.on_tab_closed(tab_id);
+    }
+
+    fn notify_private_tab_closed(&mut self, tab_id: TabId) {
+        self.core.on_tab_closed(tab_id, true);
+        self.view.on_tab_stashed(tab_id, true);
     }
 
     fn prune_closed(&mut self, retained_closed_ids: &HashSet<TabId>) {
@@ -1373,6 +1390,14 @@ impl<C: PluginCore, V: PluginView<C>> ErasedViewPlugin for PairedPluginWrapper<C
         None
     }
 
+    fn sync_before_view(&mut self, media: &mut MediaCache) {
+        self.view.sync_before_view(&self.core, &self.tabs, media);
+    }
+
+    fn resolve_input_widget_id(&self, role: &PluginInputRole) -> Option<iced::widget::Id> {
+        self.view.resolve_input_widget_id(role)
+    }
+
     fn render_screenshot_erased(
         &mut self,
         workspace: &ShellWorkspace,
@@ -1454,6 +1479,23 @@ impl<C: PluginCore, V: PluginView<C>> ErasedViewPlugin for PairedPluginWrapper<C
 struct PluginEntry {
     plugin: Box<dyn ErasedViewPlugin>,
     compiled_keybinds: CompiledPluginKeybinds,
+}
+
+impl CliDispatchHost for ViewRouter {
+    fn cli_subcommand_specs(&self) -> Vec<(&'static str, &'static [PluginCliSubcommand])> {
+        self.cli_subcommand_specs()
+    }
+
+    fn execute_plugin_cli(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        plugin_id: &str,
+        subcommand: &str,
+        args: &[String],
+    ) -> Result<(), i32> {
+        self.execute_plugin_cli(profile, shell_settings, plugin_id, subcommand, args)
+    }
 }
 
 /// Dynamic multi-plugin dispatcher owned by [`crate::shell::BrowserShell`].
@@ -1650,6 +1692,23 @@ impl ViewRouter {
             .build_settings_path_browse_event(section_id, label)
     }
 
+    pub fn sync_before_view(&mut self, media: &mut MediaCache) {
+        for entry in &mut self.entries {
+            entry.plugin.sync_before_view(media);
+        }
+    }
+
+    pub(crate) fn resolve_plugin_input_id(
+        &self,
+        plugin_id: &str,
+        role: &PluginInputRole,
+    ) -> Option<iced::widget::Id> {
+        self.entries
+            .iter()
+            .find(|e| e.plugin.id() == plugin_id)
+            .and_then(|e| e.plugin.resolve_input_widget_id(role))
+    }
+
     pub(crate) fn render_plugin_screenshot(
         &mut self,
         plugin_id: &str,
@@ -1679,13 +1738,7 @@ impl ViewRouter {
     }
 
     pub fn format_help(&self, profile: &ShellProfile) -> String {
-        let specs = self.cli_subcommand_specs();
-        format_shell_help(
-            &profile.app_id,
-            &profile.app_name,
-            profile.is_standalone,
-            &specs,
-        )
+        format_runtime_shell_help(self, profile)
     }
 
     pub fn execute_plugin_cli(
@@ -2249,9 +2302,12 @@ impl ViewRouter {
 
         for (tid, maybe_route, is_priv) in &fx.stashed_tabs {
             if let Some(r) = maybe_route {
-                if let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == r.plugin_id)
-                {
-                    entry.plugin.stash_tab(*tid, *is_priv);
+                for entry in &mut self.entries {
+                    if entry.plugin.id() == r.plugin_id {
+                        entry.plugin.stash_tab(*tid, *is_priv);
+                    } else if *is_priv {
+                        entry.plugin.notify_private_tab_closed(*tid);
+                    }
                 }
             } else {
                 for entry in &mut self.entries {

@@ -7520,17 +7520,137 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
     assert!(app.chan_view().view_caches.contains_tab(priv_1));
     assert!(app.chan_view().view_caches.contains_tab(priv_2));
 
+    // Populate private clipboard & CAPTCHA GPU handle cache on priv_1
+    let _ = app.select_tab(priv_1);
+    let _ = app.send(Message::CommandTriggered(
+        rschan::model::command::AppCommand::CopyPostText,
+    ));
+    assert!(app.last_clipboard_content().is_some());
+    assert!(app.chan().last_clipboard_payload.is_some());
+    let mut one_px_png = Vec::new();
+    {
+        let img = image::RgbaImage::from_pixel(1, 1, image::Rgba([9, 9, 9, 255]));
+        img.write_to(&mut std::io::Cursor::new(&mut one_px_png), image::ImageFormat::Png)
+            .expect("encode 1x1 png");
+    }
+    let sample_captcha = rschan::model::api::CaptchaChallenge {
+        challenge: "priv-chal-1".to_string(),
+        ttl: 120,
+        img_width: 1,
+        img_height: 1,
+        img_png_bytes: one_px_png.clone(),
+        ..Default::default()
+    };
+    let _ = app.send(Message::QuickReply(
+        rschan::gui::components::quick_reply::QuickReplyMessage::Open,
+    ));
+    let _ = app.send(Message::QuickReply(
+        rschan::gui::components::quick_reply::QuickReplyMessage::CaptchaLoaded {
+            tab_id: priv_1,
+            result: Ok(sample_captcha),
+        },
+    ));
+    let _ = app.view();
+    assert!(
+        app.chan_view()
+            .view_caches
+            .quick_reply_cache
+            .captcha_handle_cache
+            .lock()
+            .expect("lock")
+            .is_some(),
+        "Private CAPTCHA challenge should populate captcha_handle_cache while open"
+    );
+
     let _ = app.close_tab_by_id(priv_1);
     assert!(
         !app.chan_view().view_caches.contains_tab(priv_1),
         "Closing PrivateTab priv_1 must immediately purge its presentation cache while priv_2 remains open"
     );
+    assert!(
+        app.last_clipboard_content().is_none() && app.chan().last_clipboard_payload.is_none(),
+        "Closing PrivateTab priv_1 must immediately purge cached clipboard state"
+    );
+    assert!(
+        app.chan_view()
+            .view_caches
+            .quick_reply_cache
+            .captcha_handle_cache
+            .lock()
+            .expect("lock")
+            .is_none(),
+        "Closing PrivateTab priv_1 must immediately purge CAPTCHA GPU handles from quick_reply_cache"
+    );
     assert!(app.chan_view().view_caches.contains_tab(priv_2));
 
+    // Populate private clipboard & CAPTCHA handles inside a PrivateWindow, then close it (AllPrivateClosed)
     let _ = app.close_tab_by_id(priv_2);
     assert!(
         !app.chan_view().view_caches.contains_tab(priv_2),
         "Closing last PrivateTab must purge all private presentation caches"
+    );
+    let _ = app.shell_cmd(ShellCommand::NewPrivateWindow);
+    let priv_win = app.focused_window_id().expect("priv win");
+    let pw_tab = app.add_private_tab(
+        None,
+        "/g/ - #903",
+        TabKind::thread("g", 903, "Secret Win", "4chan"),
+    );
+    let _ = app.select_tab(pw_tab);
+    let _ = app.send(Message::ThreadLoaded {
+        tab_id: pw_tab,
+        result: Ok(Thread {
+            posts: vec![Post {
+                no: 903,
+                resto: 0,
+                com: Some("Private window body".to_string()),
+                ..Default::default()
+            }],
+        }),
+    });
+    let _ = app.send(Message::CommandTriggered(
+        rschan::model::command::AppCommand::CopyPostText,
+    ));
+    let _ = app.send(Message::QuickReply(
+        rschan::gui::components::quick_reply::QuickReplyMessage::Open,
+    ));
+    let _ = app.send(Message::QuickReply(
+        rschan::gui::components::quick_reply::QuickReplyMessage::CaptchaLoaded {
+            tab_id: pw_tab,
+            result: Ok(rschan::model::api::CaptchaChallenge {
+                challenge: "priv-chal-2".to_string(),
+                ttl: 120,
+                img_width: 1,
+                img_height: 1,
+                img_png_bytes: one_px_png,
+                ..Default::default()
+            }),
+        },
+    ));
+    assert!(app.last_clipboard_content().is_some());
+    assert!(
+        app.chan_view()
+            .view_caches
+            .quick_reply_cache
+            .captcha_handle_cache
+            .lock()
+            .expect("lock")
+            .is_some()
+    );
+    let _ = app.update(rschan::bough_iced::ShellMessage::WindowClosed(priv_win));
+    assert!(
+        app.last_clipboard_content().is_none() && app.chan().last_clipboard_payload.is_none(),
+        "AllPrivateClosed must purge BrowserShell & ChanCore clipboard caches"
+    );
+    assert!(
+        app.chan_view()
+            .view_caches
+            .quick_reply_cache
+            .captcha_handle_cache
+            .lock()
+            .expect("lock")
+            .is_none(),
+        "AllPrivateClosed must purge CAPTCHA GPU handles from quick_reply_cache"
     );
 }
 

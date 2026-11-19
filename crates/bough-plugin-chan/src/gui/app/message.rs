@@ -11,7 +11,7 @@ use crate::gui::components::catalog_view::CatalogMessage;
 use crate::gui::components::chan_settings::SettingsMessage;
 use crate::gui::components::container_merged_view::MergedPostItem;
 use crate::gui::components::quick_reply::QuickReplyMessage;
-use crate::gui::view_adapter::{
+use crate::gui::iced_view::{
     ChanIcedEvent, ChanViewMessage, map_archive_ui_message, map_board_ui_message,
     map_catalog_ui_message, map_post_stream_ui_message, map_quick_reply_ui_message,
 };

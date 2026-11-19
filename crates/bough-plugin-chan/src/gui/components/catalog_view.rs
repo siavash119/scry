@@ -16,25 +16,7 @@ pub fn catalog_thread_card_id(thread_no: u64) -> iced::widget::Id {
     iced::widget::Id::from(format!("catalog_thread_{}", thread_no))
 }
 
-#[derive(Debug, Clone)]
-pub enum CatalogMessage {
-    OpenThread {
-        board_code: String,
-        thread_no: u64,
-        title: String,
-    },
-    OpenThreadBackground {
-        board_code: String,
-        thread_no: u64,
-        title: String,
-    },
-    SortChanged(CatalogSort),
-    FilterChanged(String),
-    ThreadFocused(usize),
-    Refresh,
-    BackToBoard,
-    ToggleQuickReply,
-}
+pub use crate::core::CatalogMessage;
 
 pub struct CatalogView;
 

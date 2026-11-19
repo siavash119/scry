@@ -701,11 +701,24 @@ pub struct FocusCycleIntent {
     pub reverse: bool,
 }
 
-/// Toolkit-free named input focus or unfocus intent.
+/// Semantic, toolkit-neutral input role within a plugin surface.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PluginInputRole {
+    ComposerBody,
+    CaptchaAnswer,
+    CaptchaChallenge,
+    ConfirmationSecret,
+    Custom(&'static str),
+}
+
+/// Toolkit-free semantic input focus or unfocus intent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FocusTarget {
     FilterPostsInput(TabId),
-    NamedInput { id: String, select_all: bool },
+    PluginInput {
+        role: PluginInputRole,
+        select_all: bool,
+    },
     Unfocus,
 }
 
@@ -1375,6 +1388,8 @@ pub trait PluginCore: Any + Send + 'static {
     ) -> PluginSubscriptions<Self::Message> {
         PluginSubscriptions::none()
     }
+
+    fn on_tab_closed(&mut self, _tab_id: TabId, _is_private: bool) {}
 
     fn cli_subcommands(&self) -> &'static [PluginCliSubcommand] {
         &[]

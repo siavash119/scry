@@ -11,7 +11,7 @@ pub use core::{
 };
 
 #[cfg(feature = "iced")]
-pub use gui::view_adapter::{ChanIcedView, ChanViewMessage};
+pub use gui::iced_view::{ChanIcedView, ChanViewMessage};
 
 /// Backwards-compatible alias for [`ChanCore`].
 pub type ChanPlugin = ChanCore;
@@ -326,6 +326,13 @@ mod architecture_tests {
         let rschan_toml =
             std::fs::read_to_string(ws_root.join("Cargo.toml")).expect("read root Cargo.toml");
         assert!(rschan_toml.contains("default = [\"iced\"]"));
+
+        let iced_toml = std::fs::read_to_string(ws_root.join("crates/bough-iced/Cargo.toml"))
+            .expect("read bough-iced Cargo.toml");
+        assert!(
+            !iced_toml.contains("dirs"),
+            "bough-iced/Cargo.toml must not depend directly on `dirs` (directory resolution lives in bough-runtime)"
+        );
     }
 
     #[test]

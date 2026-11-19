@@ -502,7 +502,6 @@ version = "0.1.0"
 dependencies = [
  "bough-core",
  "bough-runtime",
- "dirs",
  "iced",
  "image",
  "rfd",
@@ -519,6 +518,7 @@ version = "0.1.0"
 dependencies = [
  "bough-core",
  "bough-iced",
+ "bough-plugin-notes",
  "bough-runtime",
  "chrono",
  "dirs",

@@ -191,13 +191,10 @@ impl ShellProfile {
         self
     }
 
-    /// Applies CLI flags from `request` (such as `--profile-dir` and `--no-ipc`) onto this profile.
+    /// Applies CLI flags from `request` (such as `--profile-dir`) onto this profile.
     pub fn apply_cli_open_request(&mut self, request: &ExternalOpenRequest) {
         if let Some(ref dir) = request.profile_dir {
             *self = self.clone().with_profile_dir(dir);
-        }
-        if request.no_ipc {
-            self.ipc_enabled = false;
         }
     }
 
@@ -319,6 +316,11 @@ impl PluginContext {
             Some(candidate.to_path_buf())
         }
     }
+}
+
+/// Returns the OS-resolved user home directory (`dirs::home_dir()`).
+pub fn user_home_dir() -> Option<PathBuf> {
+    dirs::home_dir()
 }
 
 fn resolve_os_dirs(app_id: &str, toolkit_id: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {

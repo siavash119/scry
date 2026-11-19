@@ -7,7 +7,6 @@ license.workspace = true
 [dependencies]
 bough-core = { path = "../bough-core" }
 bough-runtime = { path = "../bough-runtime" }
-dirs.workspace = true
 iced.workspace = true
 image.workspace = true
 rfd.workspace = true
