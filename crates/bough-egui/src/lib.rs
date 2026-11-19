@@ -44,7 +44,10 @@ pub use plugin::{
     unimplemented_route_placeholder,
 };
 pub use router::{IntoRegisteredPlugin, RegisteredPluginBundle, ViewRouter};
-pub use screenshot::render_egui_offscreen_to_png;
+pub use screenshot::{
+    NO_WGPU_SCREENSHOT_ERROR, OffscreenRenderOptions, is_offscreen_wgpu_available,
+    render_egui_offscreen_to_png, render_egui_offscreen_with_options,
+};
 pub use scroll_ops::{
     DEFAULT_SCROLL_INSET, ExpandedMediaPlacement, ScrollAlignmentMode, WidgetPlacement,
     compute_expanded_media_scroll_delta, compute_expanded_media_scroll_delta_with_inset,
