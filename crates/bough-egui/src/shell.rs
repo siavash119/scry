@@ -503,6 +503,10 @@ impl BrowserShell {
         &self.recorded_external_urls
     }
 
+    pub fn sandbox_clipboard(&self) -> Option<&ClipboardPayload> {
+        self.sandbox_clipboard.as_ref()
+    }
+
     pub fn is_panel_open(&self, plugin_id: &str, panel_key: &str) -> bool {
         self.dockable_panels
             .iter()
