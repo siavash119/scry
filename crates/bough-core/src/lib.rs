@@ -47,7 +47,9 @@ pub use keybind::{
     is_editing_chord_blocked_in_input, parse_action_with_compiled, parse_keybind_sequence_csv,
     parse_plugin_sequence_csv, parse_shell_chord_csv,
 };
-pub use palette::{CustomColors, PluginThemeOverride, ThemePreset, resolve_theme_colors};
+pub use palette::{
+    CustomColors, PluginThemeOverride, ThemePreset, parse_hex_rgba, resolve_theme_colors,
+};
 pub use profile::{
     DEFAULT_SETTINGS_WINDOW_HEIGHT, DEFAULT_SETTINGS_WINDOW_WIDTH, DockablePanelPrefs,
     ExternalOpenRequest, ImageScalingMode, MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH,
@@ -796,6 +798,9 @@ mod tests {
             CustomColors::normalize_hex_color("#aabbccdd"),
             Some("#aabbccdd".to_string())
         );
+        assert_eq!(parse_hex_rgba("#1A2B3C"), Some([0x1a, 0x2b, 0x3c, 0xff]));
+        assert_eq!(parse_hex_rgba("aabbcc80"), Some([0xaa, 0xbb, 0xcc, 0x80]));
+        assert_eq!(parse_hex_rgba("#123"), None);
         assert!(CustomColors::normalize_hex_color("#123").is_none());
         assert!(CustomColors::normalize_hex_color("#zzzzzz").is_none());
     }

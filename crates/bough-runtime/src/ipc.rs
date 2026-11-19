@@ -54,20 +54,51 @@ where
     Ok((toolkit, rest))
 }
 
-/// Resolves an explicit UI toolkit override from CLI `--toolkit <iced|egui>` (highest precedence)
-/// or `env_toolkit` (`BOUGH_TOOLKIT`), returning `Ok(None)` when neither is specified.
-pub fn peek_cli_toolkit(
-    raw_args: &[String],
-    env_toolkit: Option<&str>,
-) -> Result<Option<String>, String> {
+/// Resolves an explicit UI toolkit override from CLI `--toolkit <iced|egui>`, returning
+/// `Ok(None)` when not specified.
+pub fn peek_cli_toolkit(raw_args: &[String]) -> Result<Option<String>, String> {
     let (cli_tk, _) = strip_toolkit_args(raw_args)?;
-    if let Some(tk) = cli_tk {
-        return Ok(Some(tk));
+    Ok(cli_tk)
+}
+
+/// Resolves the UI toolkit (`Some("iced")`, `Some("egui")`, or `None` for headless zero-GUI
+/// builds) from CLI `--toolkit <iced|egui>` and compiled Cargo frontend features.
+pub fn resolve_launch_toolkit(
+    raw_args: &[String],
+    has_iced: bool,
+    has_egui: bool,
+) -> Result<Option<&'static str>, String> {
+    match peek_cli_toolkit(raw_args)?.as_deref() {
+        Some("egui") => {
+            if has_egui {
+                Ok(Some("egui"))
+            } else {
+                Err(
+                    "Toolkit 'egui' is not compiled into this binary (enable Cargo feature `egui` or `egui-glow`)"
+                        .to_string(),
+                )
+            }
+        }
+        Some("iced") => {
+            if has_iced {
+                Ok(Some("iced"))
+            } else {
+                Err(
+                    "Toolkit 'iced' is not compiled into this binary (enable Cargo feature `iced`)"
+                        .to_string(),
+                )
+            }
+        }
+        _ => {
+            if has_iced {
+                Ok(Some("iced"))
+            } else if has_egui {
+                Ok(Some("egui"))
+            } else {
+                Ok(None)
+            }
+        }
     }
-    if let Some(env_val) = env_toolkit.map(str::trim).filter(|s| !s.is_empty()) {
-        return parse_normalized_toolkit(env_val).map(Some);
-    }
-    Ok(None)
 }
 
 /// Extracts any `--no-ipc` flags occurring before `--`, returning `(no_ipc, remaining_args)`.

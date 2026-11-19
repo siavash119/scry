@@ -136,3 +136,228 @@ fn test_multi_plugin_egui_shell_notes_cross_link_to_chan_dockable_pin_detach_and
     shell.open_settings_tab(Some("appearance"));
     shell.run_headless_frame(&ctx, egui::RawInput::default());
 }
+
+#[test]
+fn test_middle_click_autoscroll_on_notes_and_folder_overview_cancels_on_any_key_press() {
+    use bough_plugin_notes::NotesEguiView;
+
+    let sandbox = TestSandbox::new("egui_autoscroll_notes_folder_any_key");
+    let profile = ShellProfile::sandboxed("bough-egui-autoscroll", "Bough", false, &sandbox);
+    let router = ViewRouter::new()
+        .with_plugin(ChanPlugin::new_plugin())
+        .with_plugin(NotesPlugin::new());
+    let mut shell = BrowserShell::new(profile, router);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 500.0));
+
+    let base_raw = |time: f64| egui::RawInput {
+        screen_rect: Some(screen),
+        time: Some(time),
+        predicted_dt: 0.05,
+        ..Default::default()
+    };
+
+    shell.run_headless_frame(&ctx, base_raw(0.0));
+    shell.submit_url("notes://welcome");
+    shell.run_headless_frame(&ctx, base_raw(0.05));
+    let welcome_tid = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("welcome tab");
+
+    // Append 30 paragraphs so NotesEguiView scrollable overflows viewport height
+    for idx in 0..30 {
+        shell.send_plugin_message::<NotesPlugin>(
+            NOTES_PLUGIN_ID,
+            NotesMessage::DraftChanged(
+                welcome_tid,
+                format!("Scrollable note paragraph #{idx} with tall enough text."),
+            ),
+        );
+        shell.send_plugin_message::<NotesPlugin>(
+            NOTES_PLUGIN_ID,
+            NotesMessage::AppendParagraph(welcome_tid),
+        );
+    }
+    shell.run_headless_frame(&ctx, base_raw(0.10));
+
+    // Middle-click inside NotesEguiView content pane -> activates MiddleClickAutoScroll
+    let anchor = egui::pos2(700.0, 220.0);
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(0.15),
+            predicted_dt: 0.05,
+            events: vec![
+                egui::Event::PointerMoved(anchor),
+                egui::Event::PointerButton {
+                    pos: anchor,
+                    button: egui::PointerButton::Middle,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    assert!(
+        shell
+            .router()
+            .plugin_view::<NotesEguiView>(NOTES_PLUGIN_ID)
+            .and_then(|v| v.autoscroll_origin(welcome_tid))
+            .is_some(),
+        "Middle-click in NotesEguiView must activate MiddleClickAutoScroll"
+    );
+
+    // Deflect pointer downward -> velocity auto-scroll advances vertical scroll offset
+    let deflected = egui::pos2(700.0, 380.0);
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(0.25),
+            predicted_dt: 0.10,
+            events: vec![
+                egui::Event::PointerButton {
+                    pos: anchor,
+                    button: egui::PointerButton::Middle,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(deflected),
+            ],
+            ..Default::default()
+        },
+    );
+    shell.run_headless_frame(&ctx, base_raw(0.35));
+    let notes_scroll_y = shell
+        .router()
+        .plugin_view::<NotesEguiView>(NOTES_PLUGIN_ID)
+        .and_then(|v| v.scroll_y(welcome_tid))
+        .unwrap_or(0.0);
+    assert!(
+        notes_scroll_y > 10.0,
+        "NotesEguiView MiddleClickAutoScroll must advance scroll_y (got {notes_scroll_y})"
+    );
+
+    // Press a non-Escape key (`Key::M`) -> keeps `welcome_tid` open and cancels MiddleClickAutoScroll immediately!
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(0.40),
+            predicted_dt: 0.05,
+            events: vec![egui::Event::Key {
+                key: egui::Key::M,
+                physical_key: Some(egui::Key::M),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        shell.focused_tree().and_then(|t| t.active_tab_id),
+        Some(welcome_tid)
+    );
+    assert!(
+        shell
+            .router()
+            .plugin_view::<NotesEguiView>(NOTES_PLUGIN_ID)
+            .and_then(|v| v.autoscroll_origin(welcome_tid))
+            .is_none(),
+        "Pressing ANY key (not only Escape) must cancel NotesEguiView MiddleClickAutoScroll"
+    );
+
+    // Now test FolderOverview MiddleClickAutoScroll + non-Escape key cancellation!
+    let wid = shell.workspace().focused_id().expect("wid");
+    shell.execute_shell_command(Some(wid), ShellCommand::NewContainer);
+    let cont_tid = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("container tid");
+    shell.execute_shell_command(Some(wid), ShellCommand::CloseOverlay);
+
+    // Add 25 Blank child tabs under `cont_tid` so Auto resolves to `FolderOverview` and overflows vertically
+    for _ in 0..25 {
+        shell.execute_shell_command(Some(wid), ShellCommand::NewTab);
+        shell.execute_shell_command(Some(wid), ShellCommand::SwitchParentTab);
+    }
+    assert_eq!(
+        shell.focused_tree().and_then(|t| t.active_tab_id),
+        Some(cont_tid)
+    );
+    shell.run_headless_frame(&ctx, base_raw(0.45));
+
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(0.50),
+            predicted_dt: 0.05,
+            events: vec![
+                egui::Event::PointerMoved(anchor),
+                egui::Event::PointerButton {
+                    pos: anchor,
+                    button: egui::PointerButton::Middle,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    assert!(
+        shell.folder_overview_autoscroll_origin(cont_tid).is_some(),
+        "Middle-click in FolderOverview must activate MiddleClickAutoScroll"
+    );
+
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(0.60),
+            predicted_dt: 0.10,
+            events: vec![
+                egui::Event::PointerButton {
+                    pos: anchor,
+                    button: egui::PointerButton::Middle,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerMoved(deflected),
+            ],
+            ..Default::default()
+        },
+    );
+    shell.run_headless_frame(&ctx, base_raw(0.70));
+    let folder_scroll_y = shell.folder_overview_scroll_y(cont_tid).unwrap_or(0.0);
+    assert!(
+        folder_scroll_y > 10.0,
+        "FolderOverview MiddleClickAutoScroll must advance scroll_y (got {folder_scroll_y})"
+    );
+
+    // Press non-Escape key (`Key::Space`) -> cancels FolderOverview MiddleClickAutoScroll!
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(0.75),
+            predicted_dt: 0.05,
+            events: vec![egui::Event::Key {
+                key: egui::Key::Space,
+                physical_key: Some(egui::Key::Space),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    assert!(
+        shell.folder_overview_autoscroll_origin(cont_tid).is_none(),
+        "Pressing ANY key must cancel FolderOverview MiddleClickAutoScroll"
+    );
+}

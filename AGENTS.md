@@ -44,8 +44,8 @@ cargo run --no-default-features --features egui -- https://boards.4chan.org/g/
 cargo run --no-default-features --features egui-glow -- https://boards.4chan.org/g/
 cargo run --features egui -- --toolkit egui https://boards.4chan.org/g/
 cargo run -p bough --features egui -- --toolkit egui https://boards.4chan.org/g/ note:welcome
-cargo test --test ui_thread_and_posts test_benchmark_autoscroll_1200_posts_400_images_100_scrolls -- --nocapture
-cargo test --no-default-features --features egui --test egui_chan_reading_views test_benchmark_autoscroll_1200_posts_400_images_100_scrolls -- --nocapture
+cargo test --test ui_thread_and_posts test_fast_auto_scroll_on_large_thread_never_exceeds_single_redraw_invalidation -- --nocapture
+cargo test --no-default-features --features egui --test egui_chan_reading_views test_egui_autoscroll_1200_post_400_image_100_scroll_benchmark -- --nocapture
 
 # Multi-plugin bough CLI (`bough <plugin_id> <subcommand>`) & GUI/IPC URL open (`--no-ipc` for side-by-side runs)
 cargo run -p bough -- chan download https://boards.4chan.org/g/thread/110203754

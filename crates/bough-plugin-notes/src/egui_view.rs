@@ -2,10 +2,10 @@ use std::collections::{HashMap, HashSet};
 
 use bough_core::TabId;
 use bough_egui::{
-    AppPalette, EguiPanelMeta, EguiViewContext, IntoRegisteredPlugin, PluginSnapshot, PluginView,
-    RegisteredPluginBundle, ScrollIntent, contrast_text_on_highlight,
+    AppPalette, EguiPanelMeta, EguiViewContext, IntoRegisteredPlugin, MiddleClickAutoScroll,
+    PluginSnapshot, PluginView, RegisteredPluginBundle, ScrollIntent, contrast_text_on_highlight,
 };
-use bough_runtime::{ MediaStore, ScrollOp};
+use bough_runtime::{MediaStore, ScrollOp};
 use egui::{
     Align, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Stroke, TextEdit,
 };
@@ -16,11 +16,24 @@ use crate::{NoteTabState, NotesCore, NotesMessage, NotesRoute, QUICK_NOTE_PANEL_
 #[derive(Debug, Default)]
 pub struct NotesEguiView {
     pending_scrolls: HashMap<TabId, ScrollOp>,
+    scroll_states: HashMap<TabId, (f32, MiddleClickAutoScroll)>,
 }
 
 impl NotesEguiView {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Returns the vertical scroll offset (`scroll_y`) of `tab_id`'s note scroll area, if rendered.
+    pub fn scroll_y(&self, tab_id: TabId) -> Option<f32> {
+        self.scroll_states.get(&tab_id).map(|(y, _)| *y)
+    }
+
+    /// Returns the active middle-click auto-scroll origin for `tab_id`, if active.
+    pub fn autoscroll_origin(&self, tab_id: TabId) -> Option<egui::Pos2> {
+        self.scroll_states
+            .get(&tab_id)
+            .and_then(|(_, auto)| auto.origin())
     }
 }
 
@@ -111,7 +124,8 @@ impl PluginView<NotesCore> for NotesEguiView {
             }
         }
 
-        scroll_area.show(ui, |ui| {
+        let (scroll_y, autoscroll) = self.scroll_states.entry(tab_id).or_default();
+        autoscroll.show_scroll_area(ui, scroll_area, pending_op.is_some(), scroll_y, &p, |ui| {
             if let Some(ScrollOp::ScrollBy(dy)) = pending_op {
                 ui.scroll_with_delta(egui::vec2(0.0, -dy));
             }
@@ -286,23 +300,39 @@ impl PluginView<NotesCore> for NotesEguiView {
     }
 
     fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
+        if let Some((_, auto)) = self.scroll_states.get_mut(&intent.tab_id) {
+            auto.cancel();
+        }
         self.pending_scrolls
             .insert(intent.tab_id, intent.op.clone());
     }
 
+    fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
+        if is_private {
+            self.pending_scrolls.remove(&tab_id);
+            self.scroll_states.remove(&tab_id);
+        } else if let Some((_, auto)) = self.scroll_states.get_mut(&tab_id) {
+            auto.cancel();
+        }
+    }
+
     fn on_tab_closed(&mut self, tab_id: TabId) {
         self.pending_scrolls.remove(&tab_id);
+        self.scroll_states.remove(&tab_id);
     }
 
     fn on_tab_reset(&mut self, tab_id: TabId) {
         self.pending_scrolls.remove(&tab_id);
+        self.scroll_states.remove(&tab_id);
     }
 
     fn on_prune_closed(&mut self, retained_ids: &HashSet<TabId>) {
         self.pending_scrolls.retain(|tid, _| retained_ids.contains(tid));
+        self.scroll_states.retain(|tid, _| retained_ids.contains(tid));
     }
 
     fn on_all_private_closed(&mut self) {
         self.pending_scrolls.clear();
+        self.scroll_states.clear();
     }
 }

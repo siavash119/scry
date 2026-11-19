@@ -52,11 +52,29 @@ pub struct CardSlotRects {
     pub media_rect: Option<Rect>,
 }
 
+fn any_key_pressed_flag_id() -> Id {
+    Id::unique("bough_egui_any_key_pressed_this_frame")
+}
+
+/// Clears the per-frame flag tracking whether `BrowserShell::intercept_raw_input` observed a key press.
+pub(crate) fn clear_any_key_pressed_this_frame(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(any_key_pressed_flag_id(), false));
+}
+
+/// Marks that a key press occurred on this frame even if a global/plugin shortcut consumed it.
+pub(crate) fn mark_any_key_pressed_this_frame(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(any_key_pressed_flag_id(), true));
+}
+
+fn was_any_key_pressed_this_frame(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(any_key_pressed_flag_id()).unwrap_or(false))
+}
+
 /// Reusable middle-click velocity auto-scroll controller for `egui::ScrollArea::vertical()` streams.
 ///
 /// Yields automatically to child background-open clicks (`was_middle_press_consumed`), paints a
 /// themed 4-way origin indicator on `Order::Foreground`, advances `scroll_y` smoothly each frame,
-/// and cancels on click, wheel scroll, or `Escape`.
+/// and cancels on click, wheel scroll, or any key press.
 #[derive(Debug, Clone, Default)]
 pub struct MiddleClickAutoScroll {
     origin: Option<Pos2>,
@@ -91,13 +109,19 @@ impl MiddleClickAutoScroll {
         self.cancelled_this_frame = false;
         let orig = self.origin?;
 
-        let should_cancel = ctx.input(|i| {
-            i.pointer.button_pressed(PointerButton::Primary)
-                || i.pointer.button_pressed(PointerButton::Middle)
-                || i.pointer.button_pressed(PointerButton::Secondary)
-                || i.smooth_scroll_delta.y.abs() > 0.1
-                || i.key_pressed(egui::Key::Escape)
-        });
+        let any_key = was_any_key_pressed_this_frame(ctx)
+            || ctx.input(|i| {
+                i.events
+                    .iter()
+                    .any(|ev| matches!(ev, egui::Event::Key { pressed: true, .. }))
+            });
+        let should_cancel = any_key
+            || ctx.input(|i| {
+                i.pointer.button_pressed(PointerButton::Primary)
+                    || i.pointer.button_pressed(PointerButton::Middle)
+                    || i.pointer.button_pressed(PointerButton::Secondary)
+                    || i.smooth_scroll_delta.y.abs() > 0.1
+            });
         if should_cancel {
             self.cancel();
             return None;
@@ -155,6 +179,29 @@ impl MiddleClickAutoScroll {
             paint_autoscroll_origin_indicator(ctx, orig, palette);
             ctx.request_repaint();
         }
+    }
+
+    /// Hosts a vertical [`ScrollArea`] with [`MiddleClickAutoScroll`] velocity stepping, child
+    /// middle-click yielding, `current_scroll_y` tracking, and 4-way origin indicator painting.
+    pub fn show_scroll_area<R>(
+        &mut self,
+        ui: &mut Ui,
+        mut scroll_area: ScrollArea,
+        has_explicit_scroll_override: bool,
+        current_scroll_y: &mut f32,
+        palette: &AppPalette,
+        add_contents: impl FnOnce(&mut Ui) -> R,
+    ) -> egui::scroll_area::ScrollAreaOutput<R> {
+        reset_card_interaction_flags(ui.ctx());
+        if has_explicit_scroll_override {
+            self.cancel();
+        } else if let Some(next_y) = self.pre_scroll_step(ui.ctx(), *current_scroll_y) {
+            scroll_area = scroll_area.vertical_scroll_offset(next_y);
+        }
+        let out = scroll_area.show(ui, add_contents);
+        *current_scroll_y = out.state.clamped_offset().y.max(0.0);
+        self.post_scroll_area(ui, out.inner_rect, palette);
+        out
     }
 }
 

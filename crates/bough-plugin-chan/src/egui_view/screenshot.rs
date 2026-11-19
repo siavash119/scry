@@ -9,14 +9,9 @@ use bough_egui::{
 };
 use bough_runtime::{MediaStore, SharedPrivateBytes};
 
-use crate::core::screenshot::{
-    ChanScreenshotJob, RenderedScreenshot, resolve_screenshot_output_path,
-};
+use crate::core::screenshot::{ChanScreenshotJob, RenderedScreenshot};
 use crate::egui_view::thread_view::render_posts_unvirtualized;
-use crate::model::api::ChanClient;
-use crate::model::archive_store::ArchiveStore;
-use crate::model::session::{ScreenshotPlan, TabSession};
-use crate::model::settings::PostCardWidthMode;
+use crate::model::session::ScreenshotPlan;
 use crate::model::tab::{ChanRoute, TabKind};
 
 fn collect_shape_texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
@@ -135,44 +130,7 @@ pub fn render_chan_screenshot_job(
 pub fn chan_screenshot_job_from_cli_request(
     prep: &crate::cli::PreparedScreenshotInput,
 ) -> Result<ChanScreenshotJob, String> {
-    let render_width = prep.width as f32;
-    let font_scale = prep.settings.post_font_scale;
-    let op_time = prep.thread.op().map(|op| op.time).unwrap_or(0);
-
-    let (session, tab_kind, plan) = TabSession::from_cli_screenshot_request_with_config(
-        &prep.board,
-        prep.thread_no,
-        prep.thread.clone(),
-        &prep.posts,
-        prep.mode,
-        prep.expand_images,
-        render_width,
-        &prep.settings.screenshot_filename_config,
-    )?;
-
-    let save_dest = Some(prep.output.clone().unwrap_or_else(|| {
-        resolve_screenshot_output_path(&prep.settings, &plan, op_time)
-    }));
-
-    Ok(ChanScreenshotJob {
-        tab_id: 0,
-        tab_kind,
-        plan,
-        session,
-        compiled_filters: Vec::new(),
-        client: ChanClient::with_fixtures(prep.settings.site.clone()),
-        archive: Some(ArchiveStore::new(&prep.storage_dir)),
-        render_width,
-        render_height: 900.0,
-        font_scale,
-        op_comment_max_height: 0.0,
-        post_card_width_mode: PostCardWidthMode::Expand,
-        post_card_max_width: render_width,
-        crop_to_content_width: false,
-        effective_theme: prep.effective_theme.clone(),
-        save_dest,
-        copy_to_clipboard: prep.clipboard,
-    })
+    ChanScreenshotJob::from_cli_request(prep)
 }
 
 /// Renders a standalone [`crate::model::api::Thread`] screenshot offscreen via `bough-egui` (`wgpu`)
@@ -195,30 +153,17 @@ pub async fn execute_cli_screenshot_with_context_options(
     fallback_settings: Option<crate::model::settings::AppSettings>,
     skip_system_clipboard: bool,
 ) -> Result<crate::cli::ScreenshotSummary, String> {
-    let mut prep = crate::cli::prepare_cli_screenshot_with_fallback(args, fallback_settings).await?;
-    if let Some(theme) = effective_theme {
-        prep.effective_theme = theme;
-    }
-    let job = chan_screenshot_job_from_cli_request(&prep)?;
-    let post_count = job.plan.post_nos.len();
-    let raw = render_chan_screenshot_job(&job)?;
-    let rendered = job.persist_rendered(raw)?;
-    let output_path = rendered
-        .saved_path
-        .ok_or_else(|| "Screenshot destination path missing".to_string())?;
-
-    if prep.clipboard && !skip_system_clipboard {
-        copy_png_to_system_clipboard(&rendered.png_bytes)?;
-    }
-
-    Ok(crate::cli::ScreenshotSummary {
-        board: prep.board,
-        thread_no: prep.thread_no,
-        post_count,
-        width: rendered.width,
-        height: rendered.height,
-        output_path,
-    })
+    crate::core::screenshot::execute_cli_screenshot_with_renderer(
+        args,
+        effective_theme,
+        fallback_settings,
+        skip_system_clipboard,
+        |job| {
+            let raw = render_chan_screenshot_job(&job)?;
+            job.persist_rendered(raw)
+        },
+    )
+    .await
 }
 
 /// Executes the CLI `screenshot` command via `bough-egui` with an optional theme override and fallback settings.
@@ -244,34 +189,4 @@ pub async fn execute_cli_screenshot(
     args: crate::cli::CliArgs,
 ) -> Result<crate::cli::ScreenshotSummary, String> {
     execute_cli_screenshot_with_theme(args, None).await
-}
-
-fn copy_png_to_system_clipboard(png_bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
-    let candidates: &[(&str, &[&str])] = &[
-        ("wl-copy", &["--type", "image/png"]),
-        ("xclip", &["-selection", "clipboard", "-t", "image/png", "-i"]),
-    ];
-
-    for (bin, args) in candidates {
-        if let Ok(mut child) = Command::new(bin)
-            .args(*args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(png_bytes);
-            }
-            if let Ok(status) = child.wait()
-                && status.success()
-            {
-                return Ok(());
-            }
-        }
-    }
-    Err("No compatible clipboard utility (wl-copy or xclip) succeeded".to_string())
 }

@@ -23,7 +23,16 @@ use crate::theme::{AppPalette, EguiTextMeasurer};
 use crate::universal_card::{
     UniversalCard, universal_card_action_button, universal_card_clickable_pill, universal_card_pill,
 };
-use crate::virtual_stream::{CardSlotRects, compute_egui_stream_geometry_key};
+use crate::virtual_stream::{
+    CardSlotRects, MiddleClickAutoScroll, compute_egui_stream_geometry_key,
+};
+
+/// Per-container scroll offset and middle-click auto-scroll state for `FolderOverview`.
+#[derive(Debug, Clone, Default)]
+pub struct FolderOverviewState {
+    pub scroll_y: f32,
+    pub autoscroll: MiddleClickAutoScroll,
+}
 
 /// Stable outer card [`egui::Id`] for item `index` inside a `Container`'s `UnifiedFeed`.
 pub fn unified_feed_card_id(container_id: TabId, index: usize) -> Id {
@@ -379,7 +388,16 @@ pub fn ui_container_tab(
                     return;
                 }
             }
-            render_folder_overview(shell, ui, wid, container_id, &folder_title, &child_rows, &p);
+            render_folder_overview(
+                shell,
+                ui,
+                wid,
+                container_id,
+                view_ctx.is_private,
+                &folder_title,
+                &child_rows,
+                &p,
+            );
         }
         ContainerViewMode::UnifiedFeed => {
             let newest_first = shell.settings.unified_feed_newest_first;
@@ -396,7 +414,16 @@ pub fn ui_container_tab(
             );
         }
         ContainerViewMode::FolderOverview | ContainerViewMode::Auto => {
-            render_folder_overview(shell, ui, wid, container_id, &folder_title, &child_rows, &p);
+            render_folder_overview(
+                shell,
+                ui,
+                wid,
+                container_id,
+                view_ctx.is_private,
+                &folder_title,
+                &child_rows,
+                &p,
+            );
         }
     }
 }
@@ -865,11 +892,13 @@ fn open_new_child_tab_in_container(
     shell.commit(fx);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_folder_overview(
     shell: &mut BrowserShell,
     ui: &mut egui::Ui,
     wid: RuntimeWindowId,
     container_id: TabId,
+    is_private: bool,
     folder_title: &str,
     child_rows: &[(TabId, String, String, Option<String>)],
     p: &AppPalette,
@@ -878,10 +907,19 @@ fn render_folder_overview(
     let mut close_child: Option<TabId> = None;
     let mut add_child = false;
 
-    ScrollArea::vertical()
+    let fo_state = shell
+        .folder_overviews
+        .entry_or_default(container_id, is_private);
+    let scroll_area = ScrollArea::vertical()
         .id_salt(("bough_folder_overview", container_id))
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
+        .auto_shrink([false, false]);
+    fo_state.autoscroll.show_scroll_area(
+        ui,
+        scroll_area,
+        false,
+        &mut fo_state.scroll_y,
+        p,
+        |ui| {
             Frame::NONE
                 .inner_margin(Margin::symmetric(20, 16))
                 .show(ui, |ui| {
