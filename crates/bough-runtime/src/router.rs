@@ -14,7 +14,7 @@ use bough_core::{
     WorkspaceEffects, format_shell_help, parse_shell_cli_args, strip_profile_dir_args,
 };
 
-use crate::ipc::strip_no_ipc_args;
+use crate::ipc::{strip_no_ipc_args, strip_toolkit_args};
 use crate::media::MediaStore;
 use crate::plugin::{
     ClipboardPayload, ClipboardReadData, ClipboardReadKind, OpenPanelInfo, PluginCore, PluginEvent,
@@ -72,7 +72,7 @@ pub fn format_runtime_shell_help<H: CliDispatchHost + ?Sized>(
     );
     base.replacen(
         "    --profile-dir <DIR>",
-        "    --no-ipc                  Disable single-instance IPC socket forwarding and binding\n    --profile-dir <DIR>",
+        "    --toolkit <iced|egui>     Select UI frontend toolkit at launch\n    --no-ipc                  Disable single-instance IPC socket forwarding and binding\n    --profile-dir <DIR>",
         1,
     )
 }
@@ -88,7 +88,19 @@ pub fn resolve_and_dispatch_cli<H: CliDispatchHost + ?Sized>(
     if no_ipc {
         profile = profile.with_ipc_enabled(false);
     }
-    let (profile_dir_opt, stripped_args) = match strip_profile_dir_args(&after_no_ipc) {
+    let (toolkit_opt, after_toolkit) = match strip_toolkit_args(&after_no_ipc) {
+        Ok(pair) => pair,
+        Err(err) => {
+            return Err((
+                1,
+                format!("Error: {err}\n{}", format_runtime_shell_help(host, &profile)),
+            ));
+        }
+    };
+    if let Some(tk) = toolkit_opt {
+        profile = profile.with_toolkit_id(tk);
+    }
+    let (profile_dir_opt, stripped_args) = match strip_profile_dir_args(&after_toolkit) {
         Ok(pair) => pair,
         Err(err) => {
             return Err((

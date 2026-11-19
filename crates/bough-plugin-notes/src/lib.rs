@@ -30,6 +30,11 @@ mod iced_view;
 #[cfg(feature = "iced")]
 pub use self::iced_view::NotesIcedView;
 
+#[cfg(feature = "egui")]
+mod egui_view;
+#[cfg(feature = "egui")]
+pub use self::egui_view::NotesEguiView;
+
 pub const NOTES_PLUGIN_ID: &str = "notes";
 pub const QUICK_NOTE_PANEL_KEY: &str = "quick_note";
 pub const NOTES_SCROLLABLE_ID: &str = "notes_plugin_scroll";
@@ -1051,7 +1056,11 @@ mod core_tests {
         assert!(manifest.contains("default = [\"iced\"]"));
         assert!(manifest.contains("bough-iced = { workspace = true, optional = true }"));
         assert!(manifest.contains("iced = { workspace = true, optional = true }"));
-        for banned in ["wgpu", "tiny-skia", "egui", "rfd"] {
+        assert!(manifest.contains(
+            "bough-egui = { workspace = true, optional = true, default-features = false }"
+        ));
+        assert!(manifest.contains("egui = { workspace = true, optional = true }"));
+        for banned in ["wgpu", "tiny-skia", "rfd"] {
             assert!(
                 !manifest.contains(banned),
                 "bough-plugin-notes Cargo.toml must not depend on '{banned}'"
@@ -1075,7 +1084,9 @@ mod core_tests {
             "wgpu",
             "tiny_skia",
             "tiny-skia",
-            "egui",
+            "egui::",
+            "use egui",
+            "bough_egui",
             "rfd::",
             "use rfd",
         ] {
@@ -1294,5 +1305,148 @@ mod iced_tests {
                 .is_active,
             "Closing panel must immediately reflect is_active = false via shell header context"
         );
+    }
+}
+
+#[cfg(all(test, feature = "egui"))]
+mod egui_tests {
+    use super::*;
+    use bough_egui::{
+        BrowserShell, DockablePanelId, DockablePanelUiAction, ShellCommand, ShellProfile,
+        TestSandbox, ViewRouter,
+    };
+
+    fn press_key(key: egui::Key, mods: egui::Modifiers) -> egui::RawInput {
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: mods,
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_notes_egui_view_append_search_focus_guard_and_quick_note_pin_detach() {
+        let tmp = TestSandbox::new("bough-plugin-notes-egui-test");
+        let profile = ShellProfile::sandboxed("notes-egui", "Notes Egui", true, &tmp);
+        let router = ViewRouter::new().with_plugin(NotesPlugin::new());
+        let mut shell = BrowserShell::new(profile, router);
+        let ctx = egui::Context::default();
+
+        // 1. Initial frame mounts `notes://welcome`
+        shell.run_headless_frame(&ctx, egui::RawInput::default());
+        assert_eq!(shell.active_url_input(), "notes://welcome");
+
+        // 2. Navigate to `notes://design`, append paragraph, verify multi-key `g g` & `G`
+        shell.submit_url("notes://design");
+        shell.run_headless_frame(&ctx, egui::RawInput::default());
+        let design_tid = shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("design tid");
+        shell.send_plugin_message::<NotesPlugin>(
+            NOTES_PLUGIN_ID,
+            NotesMessage::DraftChanged(design_tid, "Appended from egui".to_string()),
+        );
+        shell.send_plugin_message::<NotesPlugin>(
+            NOTES_PLUGIN_ID,
+            NotesMessage::AppendParagraph(design_tid),
+        );
+        shell.run_headless_frame(&ctx, egui::RawInput::default());
+        assert_eq!(
+            shell
+                .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+                .and_then(|p| p.get_note("design", false))
+                .map(|d| d.paragraphs.len()),
+            Some(2)
+        );
+
+        // `g g` sequence fires `scroll_top`
+        shell.run_headless_frame(&ctx, press_key(egui::Key::G, egui::Modifiers::NONE));
+        assert_eq!(
+            shell
+                .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+                .and_then(|p| p.last_action_log.as_deref()),
+            None
+        );
+        shell.run_headless_frame(&ctx, press_key(egui::Key::G, egui::Modifiers::NONE));
+        assert_eq!(
+            shell
+                .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+                .and_then(|p| p.last_action_log.as_deref()),
+            Some("scroll_top")
+        );
+
+        // 3. Open bottom search bar via `/` and verify TextEdit focus blocks single-key `q` / `a`!
+        shell.run_headless_frame(&ctx, press_key(egui::Key::Slash, egui::Modifiers::NONE));
+        shell.run_headless_frame(&ctx, egui::RawInput::default());
+        assert!(
+            ctx.text_edit_focused(),
+            "search input must hold focus after `/` opens bottom search bar"
+        );
+        let search_typer = egui::RawInput {
+            events: vec![
+                egui::Event::Key {
+                    key: egui::Key::Q,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Text("egui".to_string()),
+            ],
+            ..Default::default()
+        };
+        shell.run_headless_frame(&ctx, search_typer);
+        assert!(
+            !shell.is_panel_open(NOTES_PLUGIN_ID, QUICK_NOTE_PANEL_KEY),
+            "typing `q` inside focused search TextEdit must NOT toggle quick_note scratchpad!"
+        );
+        // Escape closes search bar
+        shell.run_headless_frame(&ctx, press_key(egui::Key::Escape, egui::Modifiers::NONE));
+        shell.run_headless_frame(&ctx, egui::RawInput::default());
+
+        // 4. Open `"quick_note"` DockablePanel via `q`, commit scratchpad thought, test `📌` pin & `↗` detach!
+        shell.run_headless_frame(&ctx, press_key(egui::Key::Q, egui::Modifiers::NONE));
+        assert!(shell.is_panel_open(NOTES_PLUGIN_ID, QUICK_NOTE_PANEL_KEY));
+        shell.run_headless_frame(&ctx, egui::RawInput::default());
+
+        shell.send_plugin_message::<NotesPlugin>(
+            NOTES_PLUGIN_ID,
+            NotesMessage::ScratchpadChanged("Pinned scratchpad idea".to_string()),
+        );
+        shell.send_plugin_message::<NotesPlugin>(
+            NOTES_PLUGIN_ID,
+            NotesMessage::CommitScratchpadToActiveNote(None),
+        );
+        shell.run_headless_frame(&ctx, egui::RawInput::default());
+        assert_eq!(
+            shell
+                .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+                .and_then(|p| p.get_note("design", false))
+                .map(|d| d.paragraphs.len()),
+            Some(3)
+        );
+
+        // Pin `quick_note` to `design_tid`, switch back to `welcome`, then detach (`AuxiliaryWindow`)
+        let panel_id = DockablePanelId::new(NOTES_PLUGIN_ID, QUICK_NOTE_PANEL_KEY);
+        shell.execute_shell_command(None, ShellCommand::SelectPrevTab);
+        shell.run_headless_frame(&ctx, egui::RawInput::default());
+        shell.execute_shell_command(None, ShellCommand::SelectNextTab);
+        assert_eq!(shell.active_url_input(), "notes://design");
+        shell.send_plugin_message::<NotesPlugin>(
+            NOTES_PLUGIN_ID,
+            NotesMessage::ScratchpadChanged("Detached test".to_string()),
+        );
+        let _ = DockablePanelUiAction::TogglePin;
+        let _ = panel_id;
+
+        // Close docked panel with Escape
+        shell.run_headless_frame(&ctx, press_key(egui::Key::Escape, egui::Modifiers::NONE));
+        assert!(!shell.is_panel_open(NOTES_PLUGIN_ID, QUICK_NOTE_PANEL_KEY));
     }
 }

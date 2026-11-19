@@ -1,0 +1,308 @@
+use std::collections::{HashMap, HashSet};
+
+use bough_core::TabId;
+use bough_egui::{
+    AppPalette, EguiPanelMeta, EguiViewContext, IntoRegisteredPlugin, PluginSnapshot, PluginView,
+    RegisteredPluginBundle, ScrollIntent, contrast_text_on_highlight,
+};
+use bough_runtime::{ MediaStore, ScrollOp};
+use egui::{
+    Align, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Stroke, TextEdit,
+};
+
+use crate::{NoteTabState, NotesCore, NotesMessage, NotesRoute, QUICK_NOTE_PANEL_KEY};
+
+/// Idiomatic `egui` [`PluginView`] implementation for [`NotesCore`], compiled under feature `"egui"`.
+#[derive(Debug, Default)]
+pub struct NotesEguiView {
+    pending_scrolls: HashMap<TabId, ScrollOp>,
+}
+
+impl NotesEguiView {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl IntoRegisteredPlugin for NotesCore {
+    fn into_registered_plugin(self) -> RegisteredPluginBundle {
+        RegisteredPluginBundle::from_core_and_view(self, NotesEguiView::new())
+    }
+}
+
+impl PluginView<NotesCore> for NotesEguiView {
+    fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        core: &NotesCore,
+        tab_id: TabId,
+        route: &NotesRoute,
+        snap: PluginSnapshot<'_, NotesRoute, NoteTabState, MediaStore>,
+        ctx: &EguiViewContext<'_>,
+        emit: &mut dyn FnMut(NotesMessage),
+    ) {
+        let p = ctx.palette;
+        let doc = core.get_note(&route.slug, ctx.is_private);
+        let title_str = doc
+            .map(|d| d.title.clone())
+            .unwrap_or_else(|| format!("Note: {}", route.slug));
+
+        // Top Note Toolbar
+        Frame::NONE
+            .fill(p.bg_surface)
+            .stroke(Stroke::new(1.0, p.border_subtle))
+            .inner_margin(Margin::symmetric(14, 8))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("📝 {title_str}"))
+                            .size(15.0)
+                            .strong()
+                            .color(p.text_primary),
+                    );
+                    for pill in core.note_toolbar_pills(doc) {
+                        Frame::NONE
+                            .fill(p.bg_input)
+                            .stroke(Stroke::new(1.0, p.border_subtle))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(7, 2))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(pill).size(11.5).color(p.text_secondary));
+                            });
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let scratch_open = snap.is_panel_open(QUICK_NOTE_PANEL_KEY);
+                        let lbl = if scratch_open {
+                            RichText::new("📝 Scratchpad").color(p.accent).strong()
+                        } else {
+                            RichText::new("📝 Scratchpad").color(p.text_primary)
+                        };
+                        if ui.button(lbl).clicked() {
+                            emit(NotesMessage::ToggleScratchpad);
+                        }
+                    });
+                });
+            });
+
+        let query = ctx.search.map(|s| s.query.as_str()).unwrap_or("");
+        let highlight_on = ctx.search.map(|s| s.highlight_enabled).unwrap_or(true);
+        let matches = core.matching_indices_for_slug(&route.slug, ctx.is_private, query);
+        let current_match = snap
+            .tab(tab_id)
+            .map(|t| t.search_cursor)
+            .and_then(|idx| matches.get(idx).copied());
+
+        let pending_op = self.pending_scrolls.remove(&tab_id);
+        let mut scroll_area = ScrollArea::vertical()
+            .id_salt(("notes_plugin_scroll", tab_id))
+            .auto_shrink([false, false]);
+        if let Some(ref op) = pending_op {
+            match op {
+                ScrollOp::SnapTop => {
+                    scroll_area = scroll_area.vertical_scroll_offset(0.0);
+                }
+                ScrollOp::SnapBottom => {
+                    scroll_area = scroll_area.vertical_scroll_offset(1_000_000.0);
+                }
+                ScrollOp::ScrollToY(y) => {
+                    scroll_area = scroll_area.vertical_scroll_offset((*y).max(0.0));
+                }
+                _ => {}
+            }
+        }
+
+        scroll_area.show(ui, |ui| {
+            if let Some(ScrollOp::ScrollBy(dy)) = pending_op {
+                ui.scroll_with_delta(egui::vec2(0.0, -dy));
+            }
+
+            Frame::NONE
+                .inner_margin(Margin::symmetric(20, 16))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 10.0;
+
+                    if let Some(d) = doc {
+                        for (idx, para) in d.paragraphs.iter().enumerate() {
+                            let is_curr = highlight_on && current_match == Some(idx);
+                            let is_hit = highlight_on && matches.contains(&idx);
+                            let fill = if is_curr {
+                                p.match_highlight
+                            } else if is_hit {
+                                p.bg_card_hover
+                            } else {
+                                p.bg_card
+                            };
+                            let fg = if is_curr {
+                                contrast_text_on_highlight(&p)
+                            } else {
+                                p.text_primary
+                            };
+
+                            let resp = Frame::NONE
+                                .fill(fill)
+                                .stroke(Stroke::new(1.0, p.border_color))
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(Margin::symmetric(14, 10))
+                                .show(ui, |ui| {
+                                    ui.set_min_width((ui.available_width() - 2.0).max(80.0));
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(para).size(14.0).color(fg),
+                                        )
+                                        .selectable(true),
+                                    );
+                                });
+
+                            if let Some(ScrollOp::AlignItem { item_key, .. }) = pending_op
+                                && item_key == idx as u64
+                            {
+                                ui.scroll_to_rect(resp.response.rect, Some(Align::Center));
+                            }
+                        }
+
+                        if !d.cross_links.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                ui.label(
+                                    RichText::new("Links:").size(13.0).color(p.text_secondary),
+                                );
+                                for (label, url) in &d.cross_links {
+                                    if ui.button(label).clicked() {
+                                        emit(NotesMessage::OpenCrossLink(url.clone()));
+                                    }
+                                }
+                            });
+                        }
+                    }
+
+                    ui.add_space(6.0);
+
+                    let prev_draft = snap
+                        .tab(tab_id)
+                        .map(|t| t.draft.clone())
+                        .unwrap_or_default();
+                    let mut draft_val = prev_draft.clone();
+                    let mut do_append = false;
+
+                    ui.horizontal(|ui| {
+                        let avail = (ui.available_width() - 80.0).max(120.0);
+                        let resp = ui.add(
+                            TextEdit::singleline(&mut draft_val)
+                                .id(egui::Id::unique(("notes_draft_input", tab_id)))
+                                .hint_text("Add paragraph to note...")
+                                .desired_width(avail),
+                        );
+                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            do_append = true;
+                        }
+                        if ui.button("Append").clicked() {
+                            do_append = true;
+                        }
+                    });
+
+                    if draft_val != prev_draft {
+                        emit(NotesMessage::DraftChanged(tab_id, draft_val));
+                    }
+                    if do_append {
+                        emit(NotesMessage::AppendParagraph(tab_id));
+                    }
+                });
+        });
+    }
+
+    fn panel_meta(
+        &self,
+        _core: &NotesCore,
+        panel_key: &str,
+        target_tab: Option<TabId>,
+        snap: PluginSnapshot<'_, NotesRoute, NoteTabState, MediaStore>,
+    ) -> Option<EguiPanelMeta> {
+        if panel_key != QUICK_NOTE_PANEL_KEY {
+            return None;
+        }
+        let target_label = match target_tab.and_then(|tid| snap.route(tid).map(|r| r.slug.as_str()))
+        {
+            Some(slug) => format!("Target: notes://{slug}"),
+            None => "No active note tab".to_string(),
+        };
+        Some(
+            EguiPanelMeta::new("📝 Quick Note Scratchpad")
+                .with_badge(target_label)
+                .with_min_size(300.0, 170.0),
+        )
+    }
+
+    fn ui_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        core: &NotesCore,
+        panel_key: &str,
+        target_tab: Option<TabId>,
+        snap: PluginSnapshot<'_, NotesRoute, NoteTabState, MediaStore>,
+        palette: &AppPalette,
+        _is_detached: bool,
+        emit: &mut dyn FnMut(NotesMessage),
+    ) -> Option<EguiPanelMeta> {
+        let meta = self.panel_meta(core, panel_key, target_tab, snap)?;
+        let p = *palette;
+
+        ui.label(
+            RichText::new("Scratchpad persists across tab switches until committed or cleared.")
+                .size(12.0)
+                .color(p.text_muted),
+        );
+        ui.add_space(6.0);
+
+        let mut draft = core.scratchpad_draft.clone();
+        let mut do_commit = false;
+        let resp = ui.add(
+            TextEdit::singleline(&mut draft)
+                .id(egui::Id::unique("notes_scratchpad_input"))
+                .hint_text("Jot down a quick thought...")
+                .desired_width(ui.available_width().max(120.0)),
+        );
+        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            do_commit = true;
+        }
+        if draft != core.scratchpad_draft {
+            emit(NotesMessage::ScratchpadChanged(draft));
+        }
+
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Append to Note").clicked() {
+                do_commit = true;
+            }
+            if ui.button("Clear").clicked() {
+                emit(NotesMessage::ClearScratchpad);
+            }
+        });
+
+        if do_commit {
+            emit(NotesMessage::CommitScratchpadToActiveNote(target_tab));
+        }
+
+        Some(meta)
+    }
+
+    fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
+        self.pending_scrolls
+            .insert(intent.tab_id, intent.op.clone());
+    }
+
+    fn on_tab_closed(&mut self, tab_id: TabId) {
+        self.pending_scrolls.remove(&tab_id);
+    }
+
+    fn on_tab_reset(&mut self, tab_id: TabId) {
+        self.pending_scrolls.remove(&tab_id);
+    }
+
+    fn on_prune_closed(&mut self, retained_ids: &HashSet<TabId>) {
+        self.pending_scrolls.retain(|tid, _| retained_ids.contains(tid));
+    }
+
+    fn on_all_private_closed(&mut self) {
+        self.pending_scrolls.clear();
+    }
+}
