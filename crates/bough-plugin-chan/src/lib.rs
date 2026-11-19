@@ -372,6 +372,7 @@ mod architecture_tests {
         let ws_root = workspace_root(&manifest_dir);
         let mut files = Vec::new();
         collect_rs_files(&manifest_dir.join("src/gui/components"), &mut files);
+        collect_rs_files(&manifest_dir.join("src/egui_view"), &mut files);
         collect_rs_files(&ws_root.join("crates/bough-iced/src"), &mut files);
         collect_rs_files(&ws_root.join("crates/bough-egui/src"), &mut files);
 
