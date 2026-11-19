@@ -75,8 +75,16 @@ A portable snapshot combining global shell preferences and every registered plug
 _Avoid_: ProfileDump, ConfigBackup
 
 **ViewPlugin**:
-A self-contained site or domain module registered with `ViewRouter` that claims matching URL patterns and owns strongly-typed routes, tab state, messages, scoped keybindings, isolated settings, optional `AuxiliaryWindow`s, optional `FeedItem` projections, and view rendering.
+A self-contained site or domain module registered with `ViewRouter` that pairs a toolkit-independent `PluginCore` with a `PluginView` for the active browser shell frontend.
 _Avoid_: TabApplet, SubApp, HostDelegate
+
+**PluginCore**:
+The toolkit-independent heart of a plugin that claims matching URL patterns and owns routes, per-tab state, isolated settings and declarative settings sections, scoped keybindings, background work, optional `FeedItem` projections, and headless command-line operations.
+_Avoid_: HeadlessPlugin, PluginModel, DomainController
+
+**PluginView**:
+The user-interface rendering surface for a `PluginCore` that translates read-only tab and plugin state into native views, `DockablePanel` content, and optional offscreen captures for a specific browser shell frontend, owning any transient presentation caches.
+_Avoid_: ViewAdapter, RendererBridge, ToolkitSkin
 
 **PluginContext**:
 The isolated runtime environment supplied by `BrowserShell` to each `ViewPlugin`, providing plugin-scoped configuration, data, and cache storage paths along with standalone versus multi-plugin launch awareness.
