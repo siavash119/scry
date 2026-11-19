@@ -1,22 +1,95 @@
-//! Local `file://` and RAM-only `private://` image/GIF/WebP loaders and trilinear mipmap helpers.
+//! Local `file://` and RAM-only `private://` image/GIF/WebP loaders, trilinear mipmap helpers,
+//! per-`PrivateTab` texture eviction, and interactive [`CardMedia`] (`Thumbnail ↔ Fit ↔ 1:1`).
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, RwLock};
 
-use bough_core::MediaKey;
-use bough_runtime::SharedPrivateBytes;
+use bough_core::{
+    CardMediaSpec, ImageScalingMode, MediaExpansionMode, MediaKey, TabId, clamp_stream_item_key,
+};
+use bough_runtime::{MediaStore, SharedPrivateBytes};
+use egui::{
+    Align, CornerRadius, Frame, Id, Image, Layout, Margin, PointerButton, Pos2, Rect, RichText,
+    ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2,
+};
+
+pub use bough_core::{
+    HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, MIN_SIDE_BY_SIDE_TEXT_WIDTH,
+    compute_fitted_expanded_image_dims, compute_thumbnail_pixel_dims, is_expanded_image_oversized,
+    min_side_by_side_text_width, should_push_down_expanded_media,
+};
+pub use bough_runtime::{ExternalMediaPlayer, open_native_media_player};
+
+use crate::theme::AppPalette;
+use crate::universal_card::mark_card_pointer_consumed;
+
+/// Shared registry mapping each live `PrivateTab` [`TabId`] to the ephemeral [`MediaKey`]s it has
+/// loaded or rendered, enabling deterministic `ctx.forget_image` eviction when an individual
+/// `PrivateTab` closes even while other private tabs remain open.
+pub type SharedTabPrivateMedia = Arc<RwLock<HashMap<TabId, HashSet<MediaKey>>>>;
+
+fn active_private_tab_id_slot() -> Id {
+    Id::unique("bough_egui_active_private_tab_id")
+}
+
+fn shared_tab_private_media_slot() -> Id {
+    Id::unique("bough_egui_shared_tab_private_media")
+}
+
+/// Sets (or clears) the `PrivateTab` [`TabId`] currently rendering into `ctx` so image loads
+/// automatically associate `private://` URIs with that tab.
+pub fn set_active_private_rendering_tab(ctx: &egui::Context, tab_id: Option<TabId>) {
+    let slot = active_private_tab_id_slot();
+    ctx.data_mut(|d| {
+        if let Some(tid) = tab_id {
+            d.insert_temp(slot, tid);
+        } else {
+            d.remove_temp::<TabId>(slot);
+        }
+    });
+}
+
+/// Reads the `PrivateTab` [`TabId`] currently rendering into `ctx`, if any.
+pub fn active_private_rendering_tab(ctx: &egui::Context) -> Option<TabId> {
+    let slot = active_private_tab_id_slot();
+    ctx.data(|d| d.get_temp::<TabId>(slot))
+}
+
+/// Records that `tab_id` has referenced ephemeral `key` on `ctx`.
+pub fn record_tab_private_media(ctx: &egui::Context, tab_id: TabId, key: &MediaKey) {
+    if !key.is_ephemeral() {
+        return;
+    }
+    let map_slot = shared_tab_private_media_slot();
+    let maybe_map = ctx.data(|d| d.get_temp::<SharedTabPrivateMedia>(map_slot));
+    if let Some(map_arc) = maybe_map
+        && let Ok(mut guard) = map_arc.write()
+    {
+        guard.entry(tab_id).or_default().insert(key.clone());
+    }
+}
 
 /// Custom [`egui::load::BytesLoader`] serving `private://` URIs exclusively from RAM-backed
 /// [`SharedPrivateBytes`] so `PrivateTab` and `PrivateWindow` media never touch disk or direct HTTP.
 pub struct PrivateMediaBytesLoader {
     private_bytes: SharedPrivateBytes,
+    tab_media: SharedTabPrivateMedia,
     slice_cache: RwLock<HashMap<String, Arc<[u8]>>>,
 }
 
 impl PrivateMediaBytesLoader {
     pub fn new(private_bytes: SharedPrivateBytes) -> Self {
+        Self::with_tab_registry(private_bytes, Arc::new(RwLock::new(HashMap::new())))
+    }
+
+    pub fn with_tab_registry(
+        private_bytes: SharedPrivateBytes,
+        tab_media: SharedTabPrivateMedia,
+    ) -> Self {
         Self {
             private_bytes,
+            tab_media,
             slice_cache: RwLock::new(HashMap::new()),
         }
     }
@@ -27,10 +100,18 @@ impl egui::load::BytesLoader for PrivateMediaBytesLoader {
         egui::generate_loader_id!(PrivateMediaBytesLoader)
     }
 
-    fn load(&self, _ctx: &egui::Context, uri: &str) -> egui::load::BytesLoadResult {
+    fn load(&self, ctx: &egui::Context, uri: &str) -> egui::load::BytesLoadResult {
         let Some(ephem_key) = uri.strip_prefix("private://") else {
             return Err(egui::load::LoadError::NotSupported);
         };
+        if let Some(tid) = active_private_rendering_tab(ctx)
+            && let Ok(mut guard) = self.tab_media.write()
+        {
+            guard
+                .entry(tid)
+                .or_default()
+                .insert(MediaKey::ephemeral(ephem_key));
+        }
         if let Ok(guard) = self.slice_cache.read()
             && let Some(cached) = guard.get(ephem_key)
         {
@@ -95,8 +176,20 @@ pub fn trilinear_mipmap_texture_options() -> egui::TextureOptions {
 /// Installs `egui_extras` local image/GIF/WebP loaders (with zero HTTP support) plus
 /// [`PrivateMediaBytesLoader`] once per [`egui::Context`].
 pub fn install_bough_image_loaders(ctx: &egui::Context, private_bytes: SharedPrivateBytes) {
-    let flag_id = egui::Id::unique("bough_egui_loaders_installed");
+    let default_reg: SharedTabPrivateMedia = Arc::new(RwLock::new(HashMap::new()));
+    install_bough_image_loaders_with_registry(ctx, private_bytes, default_reg);
+}
+
+/// Installs `egui_extras` local loaders plus [`PrivateMediaBytesLoader`] wired to `tab_media`.
+pub fn install_bough_image_loaders_with_registry(
+    ctx: &egui::Context,
+    private_bytes: SharedPrivateBytes,
+    tab_media: SharedTabPrivateMedia,
+) {
+    let flag_id = Id::unique("bough_egui_loaders_installed");
+    let map_slot = shared_tab_private_media_slot();
     let already = ctx.data_mut(|d| {
+        d.insert_temp(map_slot, Arc::clone(&tab_media));
         let v = d.get_temp::<bool>(flag_id).unwrap_or(false);
         if !v {
             d.insert_temp(flag_id, true);
@@ -105,7 +198,10 @@ pub fn install_bough_image_loaders(ctx: &egui::Context, private_bytes: SharedPri
     });
     if !already {
         egui_extras::install_image_loaders(ctx);
-        ctx.add_bytes_loader(Arc::new(PrivateMediaBytesLoader::new(private_bytes)));
+        ctx.add_bytes_loader(Arc::new(PrivateMediaBytesLoader::with_tab_registry(
+            private_bytes,
+            tab_media,
+        )));
     }
 }
 
@@ -114,5 +210,575 @@ pub fn forget_private_media_keys(ctx: &egui::Context, purged_keys: &HashSet<Medi
     for key in purged_keys {
         let uri = media_key_to_uri(key);
         ctx.forget_image(&uri);
+    }
+}
+
+/// Kind of attachment rendered inside [`CardMedia`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum CardMediaKind {
+    #[default]
+    StaticImage,
+    AnimatedGif,
+    Video {
+        badge_label: String,
+    },
+}
+
+/// Immediate-mode layout and interaction result returned by [`CardMedia::show`].
+#[derive(Debug, Clone, Copy)]
+pub struct CardMediaResponse {
+    pub rect: Rect,
+    pub zoom_button_rect: Option<Rect>,
+    pub hscroll_active: bool,
+    pub toggle_expand_clicked: bool,
+    pub toggle_zoom_clicked: bool,
+    pub secondary_clicked: bool,
+}
+
+impl Default for CardMediaResponse {
+    fn default() -> Self {
+        Self {
+            rect: Rect::NOTHING,
+            zoom_button_rect: None,
+            hscroll_active: false,
+            toggle_expand_clicked: false,
+            toggle_zoom_clicked: false,
+            secondary_clicked: false,
+        }
+    }
+}
+
+/// Interactive media widget builder for [`crate::universal_card::UniversalCard`], rendering
+/// hardware-mipmapped local `file://` and RAM-only `private://` images/GIFs/WebPs across
+/// `Thumbnail ↔ Fit ↔ FullResolution` (`1:1`) zoom modes with media-scoped horizontal scrolling.
+#[derive(Debug, Clone)]
+pub struct CardMedia {
+    id_hash: u64,
+    tab_id: Option<TabId>,
+    thumbnail_key: Option<MediaKey>,
+    full_key: Option<MediaKey>,
+    thumbnail_dims: Option<(u32, u32)>,
+    natural_dims: Option<(u32, u32)>,
+    kind: CardMediaKind,
+    expansion_mode: MediaExpansionMode,
+    max_thumbnail_box: f32,
+    max_inner_width: f32,
+    max_expanded_height: f32,
+    col_gap: f32,
+    font_scale: f32,
+    extra_min_text_width: f32,
+    image_scaling_mode: ImageScalingMode,
+    for_screenshot: bool,
+}
+
+/// Alias of [`CardMedia`] for explicit toolkit naming.
+pub type EguiCardMedia = CardMedia;
+
+impl CardMedia {
+    pub fn new(id_salt: impl Hash) -> Self {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        id_salt.hash(&mut h);
+        Self {
+            id_hash: h.finish(),
+            tab_id: None,
+            thumbnail_key: None,
+            full_key: None,
+            thumbnail_dims: None,
+            natural_dims: None,
+            kind: CardMediaKind::StaticImage,
+            expansion_mode: MediaExpansionMode::Thumbnail,
+            max_thumbnail_box: 125.0,
+            max_inner_width: 700.0,
+            max_expanded_height: 560.0,
+            col_gap: 12.0,
+            font_scale: 1.0,
+            extra_min_text_width: 0.0,
+            image_scaling_mode: ImageScalingMode::default(),
+            for_screenshot: false,
+        }
+    }
+
+    pub fn for_item(item_key: u64) -> Self {
+        Self::new(("vs_egui_media", clamp_stream_item_key(item_key)))
+    }
+
+    pub fn tab_id(mut self, tab_id: Option<TabId>) -> Self {
+        self.tab_id = tab_id;
+        self
+    }
+
+    pub fn thumbnail(mut self, key: impl Into<MediaKey>) -> Self {
+        self.thumbnail_key = Some(key.into());
+        self
+    }
+
+    pub fn thumbnail_maybe(mut self, key: Option<MediaKey>) -> Self {
+        self.thumbnail_key = key;
+        self
+    }
+
+    pub fn full_media(mut self, key: impl Into<MediaKey>) -> Self {
+        self.full_key = Some(key.into());
+        self
+    }
+
+    pub fn full_media_maybe(mut self, key: Option<MediaKey>) -> Self {
+        self.full_key = key;
+        self
+    }
+
+    pub fn thumbnail_dims(mut self, dims: Option<(u32, u32)>) -> Self {
+        self.thumbnail_dims = dims.filter(|&(w, h)| w > 0 && h > 0);
+        self
+    }
+
+    pub fn natural_dims(mut self, dims: Option<(u32, u32)>) -> Self {
+        self.natural_dims = dims.filter(|&(w, h)| w > 0 && h > 0);
+        self
+    }
+
+    pub fn kind(mut self, kind: CardMediaKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    pub fn expansion_mode(mut self, mode: MediaExpansionMode) -> Self {
+        self.expansion_mode = mode;
+        self
+    }
+
+    pub fn max_thumbnail_box(mut self, max_box: f32) -> Self {
+        self.max_thumbnail_box = max_box.max(35.0);
+        self
+    }
+
+    pub fn layout_bounds(mut self, max_inner_width: f32, max_expanded_height: f32) -> Self {
+        self.max_inner_width = max_inner_width.max(120.0);
+        self.max_expanded_height = max_expanded_height.max(200.0);
+        self
+    }
+
+    pub fn col_gap(mut self, col_gap: f32) -> Self {
+        self.col_gap = col_gap.max(0.0);
+        self
+    }
+
+    pub fn font_scale(mut self, font_scale: f32) -> Self {
+        self.font_scale = font_scale.clamp(0.5, 3.0);
+        self
+    }
+
+    pub fn extra_min_text_width(mut self, extra: f32) -> Self {
+        self.extra_min_text_width = extra.max(0.0);
+        self
+    }
+
+    pub fn image_scaling_mode(mut self, mode: ImageScalingMode) -> Self {
+        self.image_scaling_mode = mode;
+        self
+    }
+
+    pub fn for_screenshot(mut self, for_screenshot: bool) -> Self {
+        self.for_screenshot = for_screenshot;
+        self
+    }
+
+    /// Resolves natural `(width, height)` from explicit metadata or `MediaStore` header probing.
+    pub fn resolve_natural_dims(&self, store: &MediaStore) -> Option<(u32, u32)> {
+        if let Some(dims) = self.natural_dims {
+            return Some(dims);
+        }
+        if let Some(ref fk) = self.full_key
+            && let Some(dims) = store.resolve_full_dimensions(fk.clone())
+        {
+            return Some(dims);
+        }
+        if let Some(ref tk) = self.thumbnail_key
+            && let Some(dims) = store.resolve_full_dimensions(tk.clone())
+        {
+            return Some(dims);
+        }
+        self.thumbnail_dims
+    }
+
+    fn is_static_full_ready(&self, store: &MediaStore) -> bool {
+        matches!(self.kind, CardMediaKind::StaticImage)
+            && self
+                .full_key
+                .as_ref()
+                .is_some_and(|fk| store.is_media_available(fk.clone()))
+    }
+
+    /// Computes the declarative [`CardMediaSpec`] matching [`Self::show`] so [`bough_core::UniversalCardSpec`]
+    /// natural `Tight` width and height estimates stay synchronized.
+    pub fn resolve_spec(&self, store: &MediaStore) -> CardMediaSpec {
+        let (tn_w, tn_h) = match self.thumbnail_dims {
+            Some((w, h)) => (Some(w), Some(h)),
+            None => (None, None),
+        };
+        let resolved_nat = self.resolve_natural_dims(store);
+        let (orig_w, orig_h) = match resolved_nat {
+            Some((w, h)) => (Some(w), Some(h)),
+            None => (None, None),
+        };
+
+        if matches!(self.kind, CardMediaKind::Video { .. }) {
+            CardMediaSpec::Thumbnail {
+                tn_w,
+                tn_h,
+                orig_w,
+                orig_h,
+                max_box: self.max_thumbnail_box,
+                extra_height: 24.0,
+            }
+        } else if self.is_static_full_ready(store) && self.expansion_mode.is_full_resolution() {
+            let (ow, oh) = resolved_nat.unwrap_or((125, 125));
+            CardMediaSpec::FullResImage {
+                orig_w: ow,
+                orig_h: oh,
+                scrollbar_allowance: HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE,
+            }
+        } else if self.expansion_mode.is_expanded() {
+            let (ow, oh) = resolved_nat.unwrap_or((125, 125));
+            CardMediaSpec::ExpandedImage {
+                orig_w: ow,
+                orig_h: oh,
+                max_expanded_height: self.max_expanded_height,
+            }
+        } else {
+            CardMediaSpec::Thumbnail {
+                tn_w,
+                tn_h,
+                orig_w,
+                orig_h,
+                max_box: self.max_thumbnail_box,
+                extra_height: 0.0,
+            }
+        }
+    }
+
+    /// Returns `true` when this media slot should stack vertically above the card's text column
+    /// rather than side-by-side on the left.
+    pub fn should_push_down(&self, store: &MediaStore) -> bool {
+        let is_video = matches!(self.kind, CardMediaKind::Video { .. });
+        if is_video || !self.expansion_mode.is_expanded() {
+            return false;
+        }
+        let (ow, oh) = self.resolve_natural_dims(store).unwrap_or((125, 125));
+        let avail_w = self.max_inner_width.max(120.0);
+        if self.is_static_full_ready(store) && self.expansion_mode.is_full_resolution() {
+            if (ow as f32) > avail_w + 0.5 {
+                true
+            } else {
+                should_push_down_expanded_media(
+                    self.max_inner_width,
+                    ow as f32,
+                    self.col_gap,
+                    self.font_scale,
+                    self.extra_min_text_width,
+                )
+            }
+        } else {
+            let (ew, _) = compute_fitted_expanded_image_dims(
+                ow,
+                oh,
+                self.max_inner_width,
+                self.max_expanded_height,
+            );
+            should_push_down_expanded_media(
+                self.max_inner_width,
+                ew,
+                self.col_gap,
+                self.font_scale,
+                self.extra_min_text_width,
+            )
+        }
+    }
+
+    /// Renders the media widget in `ui` and returns [`CardMediaResponse`].
+    pub fn show(self, ui: &mut Ui, store: &MediaStore, palette: &AppPalette) -> CardMediaResponse {
+        let p = *palette;
+        let effective_tid = self.tab_id.or_else(|| active_private_rendering_tab(ui.ctx()));
+        if let Some(tid) = effective_tid {
+            if let Some(ref tk) = self.thumbnail_key {
+                record_tab_private_media(ui.ctx(), tid, tk);
+            }
+            if let Some(ref fk) = self.full_key {
+                record_tab_private_media(ui.ctx(), tid, fk);
+            }
+        }
+
+        let resolved_dims = self.resolve_natural_dims(store);
+        let (tn_w, tn_h) = match self.thumbnail_dims {
+            Some((w, h)) => (Some(w), Some(h)),
+            None => (None, None),
+        };
+        let (orig_w, orig_h) = match resolved_dims {
+            Some((w, h)) => (Some(w), Some(h)),
+            None => (None, None),
+        };
+        let (thumb_px_w, thumb_px_h) =
+            compute_thumbnail_pixel_dims(tn_w, tn_h, orig_w, orig_h, self.max_thumbnail_box);
+
+        let tex_opts = trilinear_mipmap_texture_options();
+        let avail_w = self.max_inner_width.max(120.0);
+        let avail_h = self.max_expanded_height.max(200.0);
+        let (ow, oh) = resolved_dims.unwrap_or((125, 125));
+        let is_expanded = self.expansion_mode.is_expanded();
+        let shift_held = ui.input(|i| i.modifiers.shift);
+
+        let mut out = CardMediaResponse::default();
+
+        match &self.kind {
+            CardMediaKind::Video { badge_label } => {
+                let outer = ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    let thumb_resp = if let Some(ref tk) = self.thumbnail_key
+                        && store.is_media_available(tk.clone())
+                    {
+                        let uri = media_key_to_uri(tk);
+                        ui.add(
+                            Image::from_uri(uri)
+                                .texture_options(tex_opts)
+                                .fit_to_exact_size(Vec2::new(thumb_px_w, thumb_px_h))
+                                .corner_radius(CornerRadius::same(4))
+                                .sense(Sense::click()),
+                        )
+                    } else {
+                        render_media_placeholder(ui, thumb_px_w, thumb_px_h, "▶ Video", &p)
+                    };
+                    handle_media_click_response(ui.ctx(), &thumb_resp, false, false, &mut out);
+
+                    let lbl = if badge_label.is_empty() {
+                        "▶ VIDEO"
+                    } else {
+                        badge_label.as_str()
+                    };
+                    Frame::NONE
+                        .fill(p.accent)
+                        .corner_radius(CornerRadius::same(3))
+                        .inner_margin(Margin::symmetric(6, 2))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(lbl).size(11.0).color(p.text_primary));
+                        });
+                });
+                out.rect = outer.response.rect;
+            }
+            CardMediaKind::AnimatedGif | CardMediaKind::StaticImage if is_expanded => {
+                let full_ready = self
+                    .full_key
+                    .as_ref()
+                    .is_some_and(|fk| store.is_media_available(fk.clone()));
+                let chosen_key = if full_ready {
+                    self.full_key.as_ref()
+                } else {
+                    self.thumbnail_key
+                        .as_ref()
+                        .filter(|tk| store.is_media_available((*tk).clone()))
+                };
+                let is_thumb_fallback = !full_ready;
+                let is_static_full_ready =
+                    matches!(self.kind, CardMediaKind::StaticImage) && !is_thumb_fallback;
+                let is_oversized =
+                    is_static_full_ready && is_expanded_image_oversized(ow, oh, avail_w, avail_h);
+                let is_full_res = is_static_full_ready && self.expansion_mode.is_full_resolution();
+
+                let (disp_w, disp_h) = if is_full_res {
+                    ((ow.max(1)) as f32, (oh.max(1)) as f32)
+                } else {
+                    compute_fitted_expanded_image_dims(ow, oh, avail_w, avail_h)
+                };
+
+                let show_zoom_btn = (is_oversized || is_full_res) && !self.for_screenshot;
+                let can_shift_zoom = is_oversized || is_full_res;
+
+                if let Some(key) = chosen_key {
+                    let uri = media_key_to_uri(key);
+                    let mut img_resp_opt: Option<egui::Response> = None;
+                    let slot_rect = if is_full_res && disp_w > avail_w + 0.5 {
+                        out.hscroll_active = true;
+                        let sa_out = ScrollArea::horizontal()
+                            .id_salt(("bough_egui_media_hscroll", self.id_hash))
+                            .max_width(avail_w)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                let r = ui.add(
+                                    Image::from_uri(uri)
+                                        .texture_options(tex_opts)
+                                        .fit_to_exact_size(Vec2::new(disp_w, disp_h))
+                                        .sense(Sense::click()),
+                                );
+                                img_resp_opt = Some(r);
+                            });
+                        sa_out.inner_rect
+                    } else {
+                        let r = ui.add(
+                            Image::from_uri(uri)
+                                .texture_options(tex_opts)
+                                .fit_to_exact_size(Vec2::new(disp_w, disp_h))
+                                .corner_radius(CornerRadius::same(4))
+                                .sense(Sense::click()),
+                        );
+                        let rect = r.rect;
+                        img_resp_opt = Some(r);
+                        rect
+                    };
+
+                    out.rect = slot_rect;
+
+                    if show_zoom_btn {
+                        let zoom_label = if is_full_res { "[Fit]" } else { "[1:1]" };
+                        let btn_size = Vec2::new(40.0, 22.0);
+                        let btn_min = Pos2::new(
+                            (slot_rect.max.x - btn_size.x - 6.0).max(slot_rect.min.x),
+                            slot_rect.min.y + 6.0,
+                        );
+                        let btn_rect = Rect::from_min_size(btn_min, btn_size);
+                        out.zoom_button_rect = Some(btn_rect);
+
+                        let mut overlay_ui = ui.new_child(
+                            UiBuilder::new()
+                                .id_salt(("bough_egui_media_zoom_btn", self.id_hash))
+                                .max_rect(btn_rect)
+                                .layout(Layout::centered_and_justified(
+                                    egui::Direction::LeftToRight,
+                                )),
+                        );
+                        let btn = egui::Button::new(
+                            RichText::new(zoom_label).size(11.0).color(p.text_primary),
+                        )
+                        .fill(p.bg_surface)
+                        .stroke(Stroke::new(1.0, p.border_color))
+                        .corner_radius(CornerRadius::same(4));
+                        let z_resp = overlay_ui.add(btn);
+                        if z_resp.clicked()
+                            || (ui.rect_contains_pointer(btn_rect)
+                                && ui
+                                    .ctx()
+                                    .input(|i| i.pointer.button_clicked(PointerButton::Primary)))
+                        {
+                            out.toggle_zoom_clicked = true;
+                            mark_card_pointer_consumed(ui.ctx());
+                        } else if z_resp.hovered()
+                            && ui.ctx().input(|i| {
+                                i.pointer.button_pressed(PointerButton::Primary)
+                                    || i.pointer.button_down(PointerButton::Primary)
+                            })
+                        {
+                            mark_card_pointer_consumed(ui.ctx());
+                        }
+                    }
+
+                    if !out.toggle_zoom_clicked
+                        && let Some(ref img_resp) = img_resp_opt
+                    {
+                        let pointer_on_zoom_btn = out.zoom_button_rect.is_some_and(|zr| {
+                            ui.ctx()
+                                .input(|i| i.pointer.interact_pos().is_some_and(|pt| zr.contains(pt)))
+                        });
+                        if !pointer_on_zoom_btn {
+                            handle_media_click_response(
+                                ui.ctx(),
+                                img_resp,
+                                shift_held,
+                                can_shift_zoom,
+                                &mut out,
+                            );
+                        }
+                    }
+                } else {
+                    let ph = render_media_placeholder(
+                        ui,
+                        disp_w.min(avail_w),
+                        disp_h.min(avail_h),
+                        "📷 Loading...",
+                        &p,
+                    );
+                    out.rect = ph.rect;
+                    handle_media_click_response(ui.ctx(), &ph, shift_held, can_shift_zoom, &mut out);
+                }
+            }
+            CardMediaKind::AnimatedGif | CardMediaKind::StaticImage => {
+                let can_shift_zoom = matches!(self.kind, CardMediaKind::StaticImage);
+                let resp = if let Some(ref tk) = self.thumbnail_key
+                    && store.is_media_available(tk.clone())
+                {
+                    let uri = media_key_to_uri(tk);
+                    ui.add(
+                        Image::from_uri(uri)
+                            .texture_options(tex_opts)
+                            .fit_to_exact_size(Vec2::new(thumb_px_w, thumb_px_h))
+                            .corner_radius(CornerRadius::same(4))
+                            .sense(Sense::click()),
+                    )
+                } else {
+                    render_media_placeholder(ui, thumb_px_w, thumb_px_h, "📷 Loading...", &p)
+                };
+                out.rect = resp.rect;
+                handle_media_click_response(ui.ctx(), &resp, shift_held, can_shift_zoom, &mut out);
+            }
+        }
+
+        if out.rect.width() > 0.0 && ui.rect_contains_pointer(out.rect) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+
+        out
+    }
+}
+
+fn render_media_placeholder(
+    ui: &mut Ui,
+    w: f32,
+    h: f32,
+    label: &str,
+    p: &AppPalette,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let painter = ui.painter_at(rect);
+    painter.rect(
+        rect,
+        CornerRadius::same(4),
+        p.bg_input,
+        Stroke::new(1.0, p.border_subtle),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(11.0),
+        p.text_muted,
+    );
+    let _ = Align::Center;
+    resp
+}
+
+fn handle_media_click_response(
+    ctx: &egui::Context,
+    resp: &egui::Response,
+    shift_held: bool,
+    can_shift_zoom: bool,
+    out: &mut CardMediaResponse,
+) {
+    if resp.clicked() {
+        mark_card_pointer_consumed(ctx);
+        if shift_held && can_shift_zoom {
+            out.toggle_zoom_clicked = true;
+        } else {
+            out.toggle_expand_clicked = true;
+        }
+    } else if resp.secondary_clicked() {
+        mark_card_pointer_consumed(ctx);
+        out.secondary_clicked = true;
+    } else if resp.hovered()
+        && ctx.input(|i| {
+            i.pointer.button_pressed(PointerButton::Primary)
+                || i.pointer.button_released(PointerButton::Primary)
+                || i.pointer.button_pressed(PointerButton::Secondary)
+                || i.pointer.button_released(PointerButton::Secondary)
+        })
+    {
+        mark_card_pointer_consumed(ctx);
     }
 }

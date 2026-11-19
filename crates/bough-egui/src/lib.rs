@@ -13,6 +13,8 @@ pub mod settings_view;
 pub mod shell;
 pub mod sidebar;
 pub mod theme;
+pub mod universal_card;
+pub mod virtual_stream;
 
 pub use bough_core::{
     DomainKey, DomainKeyCode, DomainNamedKey, KeyModifiers, KeyPressInput, ShellCommand, TabId,
@@ -28,8 +30,14 @@ pub use bough_runtime::{
 pub use dockable_panel::{DockablePanelId, DockablePanelState, DockablePanelUiAction};
 pub use input::{focus_and_select_all_text_edit, key_press_input_from_egui, modifiers_from_egui, unfocus_all};
 pub use media::{
-    PrivateMediaBytesLoader, forget_private_media_keys, install_bough_image_loaders,
-    media_key_to_uri, trilinear_mipmap_texture_options,
+    CardMedia, CardMediaKind, CardMediaResponse, EguiCardMedia, ExternalMediaPlayer,
+    HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, MIN_SIDE_BY_SIDE_TEXT_WIDTH, PrivateMediaBytesLoader,
+    SharedTabPrivateMedia, active_private_rendering_tab, compute_fitted_expanded_image_dims,
+    compute_thumbnail_pixel_dims, forget_private_media_keys, install_bough_image_loaders,
+    install_bough_image_loaders_with_registry, is_expanded_image_oversized, media_key_to_uri,
+    min_side_by_side_text_width, open_native_media_player, record_tab_private_media,
+    set_active_private_rendering_tab, should_push_down_expanded_media,
+    trilinear_mipmap_texture_options,
 };
 pub use plugin::{
     EguiPanelMeta, EguiViewContext, PlaceholderPluginView, PluginView, ViewPlugin,
@@ -42,12 +50,35 @@ pub use scroll_ops::{
     compute_expanded_media_scroll_delta, compute_expanded_media_scroll_delta_with_inset,
     compute_placement_scroll_delta, compute_placement_scroll_delta_with_inset,
 };
-pub use shell::{BrowserShell, EguiWindowChrome, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH};
+pub use settings_view::{
+    PathRowInteraction, SETTINGS_ROW_STACK_BREAKPOINT, SETTINGS_STATUS_FOOTER_HEIGHT,
+    SETTINGS_TOP_NAV_BREAKPOINT, render_settings_section_spec, ui_settings_badge_spec,
+    ui_settings_button, ui_settings_button_spec, ui_settings_card, ui_settings_danger_button,
+    ui_settings_disabled_button, ui_settings_path_row_controls, ui_settings_pill,
+    ui_settings_reset_chip, ui_settings_row, ui_settings_surface, ui_settings_toggle_button,
+    ui_settings_toggle_row,
+};
+pub use shell::{
+    BrowserShell, EguiWindowChrome, KeybindRecordingState, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH,
+};
 pub use sidebar::{sidebar_rename_input_id, sidebar_tab_row_rect, sidebar_url_input_id};
 pub use theme::{
     AppPalette, CustomColorsExt, DARK_PALETTE, EguiPalette, EguiTextMeasurer, LIGHT_PALETTE,
     apply_palette_to_style, color32_to_hex, contrast_text_on_color, contrast_text_on_highlight,
     hex_to_color32, palette_to_visuals, resolve_palette, text_selection_color,
+};
+pub use universal_card::{
+    CardMediaSpec, CardOuterWidth, CardPadding, CardWidthMode, CollapsibleBodyResponse,
+    DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL, DEFAULT_COLLAPSIBLE_EXPAND_LABEL, HeaderItemSpec,
+    UniversalCard, UniversalCardResponse, UniversalCardSpec, WrappedPillsSpec,
+    card_padding_to_margin, card_rect_by_id, compute_egui_card_geometry, compute_egui_card_width,
+    mark_card_pointer_consumed, mark_middle_press_consumed, reset_card_interaction_flags,
+    resolve_card_outer_width, show_collapsible_body, universal_card_action_button,
+    universal_card_clickable_pill, universal_card_pill, was_card_pointer_consumed,
+    was_middle_press_consumed,
+};
+pub use virtual_stream::{
+    CardSlotRects, EguiVirtualStreamState, MiddleClickAutoScroll, compute_egui_stream_geometry_key,
 };
 
 #[cfg(test)]
@@ -571,5 +602,1565 @@ mod tests {
             "demo://via-egui-ipc",
             "iced IPC traffic must never cross into bough-egui"
         );
+    }
+
+    #[test]
+    fn test_universal_card_width_modes_collapsible_body_and_recursive_nested_cards() {
+        use std::borrow::Cow;
+
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0));
+
+        let short_spec = UniversalCardSpec {
+            header_items: vec![HeaderItemSpec {
+                label: Cow::Borrowed("#100"),
+                font_size: 12.0,
+                horizontal_padding: 8.0,
+            }],
+            body_text: Some(Cow::Borrowed("Short body.")),
+            ..UniversalCardSpec::default()
+        };
+        let wide_spec = UniversalCardSpec {
+            header_items: vec![HeaderItemSpec {
+                label: Cow::Borrowed("#101"),
+                font_size: 12.0,
+                horizontal_padding: 8.0,
+            }],
+            body_text: Some(Cow::Borrowed(
+                "A much longer single-line paragraph that stretches natural Tight card width considerably wider across the stream.",
+            )),
+            ..UniversalCardSpec::default()
+        };
+
+        let mut short_w = 0.0;
+        let mut wide_w = 0.0;
+        let mut fixed_w = 0.0;
+        let mut expand_w = 0.0;
+        let mut collapsed_card_h = 0.0;
+        let mut expanded_card_h = 0.0;
+        let mut parent_clicked = false;
+        let mut child_clicked = false;
+        let mut child_rect = egui::Rect::NOTHING;
+
+        let render_pass = |ctx: &egui::Context,
+                           raw: egui::RawInput,
+                           body_expanded: bool,
+                           short_w: &mut f32,
+                           wide_w: &mut f32,
+                           fixed_w: &mut f32,
+                           expand_w: &mut f32,
+                           card_h_out: &mut f32,
+                           parent_clicked: &mut bool,
+                           child_clicked: &mut bool,
+                           child_rect_out: &mut egui::Rect| {
+            let mut out = ctx.run_ui(raw, |ui| {
+                reset_card_interaction_flags(ui.ctx());
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let r_short = UniversalCard::new(0, &DARK_PALETTE)
+                        .width_mode(CardWidthMode::Tight, 760.0, Some(&short_spec))
+                        .header_left(|ui| universal_card_pill(ui, "#100", &DARK_PALETTE))
+                        .body(|ui| {
+                            ui.label("Short body.");
+                        })
+                        .show(ui);
+                    *short_w = r_short.card_rect.width();
+
+                    let r_wide = UniversalCard::new(1, &DARK_PALETTE)
+                        .width_mode(CardWidthMode::Tight, 760.0, Some(&wide_spec))
+                        .matched(true)
+                        .header_left(|ui| universal_card_pill(ui, "#101", &DARK_PALETTE))
+                        .body(|ui| {
+                            ui.label("A much longer single-line paragraph that stretches natural Tight card width considerably wider across the stream.");
+                        })
+                        .show(ui);
+                    *wide_w = r_wide.card_rect.width();
+
+                    let r_fixed = UniversalCard::new(2, &DARK_PALETTE)
+                        .width_mode(CardWidthMode::Fixed, 520.0, None)
+                        .focused(true)
+                        .body(|ui| {
+                            ui.label("Fixed width card.");
+                        })
+                        .show(ui);
+                    *fixed_w = r_fixed.card_rect.width();
+
+                    let tall_lines = (0..18)
+                        .map(|i| format!("Line {i}: collapsible content row inside UniversalCard"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let r_parent = UniversalCard::new(3, &DARK_PALETTE)
+                        .width_mode(CardWidthMode::Expand, 0.0, None)
+                        .sense_click(true)
+                        .semantic_border(Some((DARK_PALETTE.accent_orange, 2.0)))
+                        .header_right(|ui| {
+                            let _ = universal_card_action_button(ui, "Open →", true, &DARK_PALETTE);
+                        })
+                        .collapsible_body(
+                            egui::Id::unique("tall_body_card_3"),
+                            64.0,
+                            body_expanded,
+                            |ui| {
+                                ui.label(&tall_lines);
+                            },
+                        )
+                        .extra_children(|ui| {
+                            let r_child = UniversalCard::new(0, &DARK_PALETTE)
+                                .compact(true)
+                                .sense_click(true)
+                                .header_left(|ui| {
+                                    universal_card_pill(ui, "Nested Reply", &DARK_PALETTE);
+                                })
+                                .body(|ui| {
+                                    ui.label("Inline nested child card.");
+                                })
+                                .show(ui);
+                            *child_rect_out = r_child.card_rect;
+                            if r_child.clicked {
+                                *child_clicked = true;
+                            }
+                        })
+                        .show(ui);
+                    *expand_w = r_parent.card_rect.width();
+                    *card_h_out = r_parent.card_rect.height();
+                    if r_parent.clicked {
+                        *parent_clicked = true;
+                    }
+                });
+            });
+            out.textures_delta.clear();
+        };
+
+        render_pass(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            false,
+            &mut short_w,
+            &mut wide_w,
+            &mut fixed_w,
+            &mut expand_w,
+            &mut collapsed_card_h,
+            &mut parent_clicked,
+            &mut child_clicked,
+            &mut child_rect,
+        );
+
+        assert!(
+            short_w < wide_w && wide_w <= 760.5,
+            "Tight mode must shrink short card ({short_w}) narrower than wide card ({wide_w}) within max_card_width"
+        );
+        assert!(
+            (fixed_w - 520.0).abs() <= 1.5,
+            "Fixed mode must lay out at 520px (got {fixed_w})"
+        );
+        assert!(
+            expand_w > 1100.0,
+            "Expand mode must fill available stream width (got {expand_w})"
+        );
+
+        // Expand collapsible body first so nested child card settles at its expanded position
+        render_pass(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            true,
+            &mut short_w,
+            &mut wide_w,
+            &mut fixed_w,
+            &mut expand_w,
+            &mut expanded_card_h,
+            &mut parent_clicked,
+            &mut child_clicked,
+            &mut child_rect,
+        );
+
+        // Now click the nested child card at its settled rect!
+        let click_pos = child_rect.center();
+        render_pass(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(click_pos),
+                    egui::Event::PointerButton {
+                        pos: click_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            true,
+            &mut short_w,
+            &mut wide_w,
+            &mut fixed_w,
+            &mut expand_w,
+            &mut expanded_card_h,
+            &mut parent_clicked,
+            &mut child_clicked,
+            &mut child_rect,
+        );
+        render_pass(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(click_pos),
+                    egui::Event::PointerButton {
+                        pos: click_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            true,
+            &mut short_w,
+            &mut wide_w,
+            &mut fixed_w,
+            &mut expand_w,
+            &mut expanded_card_h,
+            &mut parent_clicked,
+            &mut child_clicked,
+            &mut child_rect,
+        );
+
+        assert!(
+            expanded_card_h > collapsed_card_h + 120.0,
+            "Expanding tall collapsible body must grow card height ({collapsed_card_h} -> {expanded_card_h})"
+        );
+        assert!(
+            child_clicked && !parent_clicked,
+            "Clicking nested child UniversalCard must fire child click without bubbling to parent card"
+        );
+    }
+
+    #[test]
+    fn test_card_media_mipmaps_zoom_hscroll_zero_http_and_per_private_tab_eviction() {
+        use bough_core::{MediaExpansionMode, MediaKey};
+        use image::{ImageFormat, Rgba, RgbaImage};
+        use std::io::Cursor;
+
+        // 1. Hardware trilinear mipmap TextureOptions verification
+        let opts = trilinear_mipmap_texture_options();
+        assert_eq!(opts.magnification, egui::TextureFilter::Linear);
+        assert_eq!(opts.minification, egui::TextureFilter::Linear);
+        assert_eq!(opts.mipmap_mode, Some(egui::TextureFilter::Linear));
+
+        let encode_png = |w: u32, h: u32, color: [u8; 4]| -> Vec<u8> {
+            let mut bytes = Vec::new();
+            image::DynamicImage::ImageRgba8(RgbaImage::from_pixel(w, h, Rgba(color)))
+                .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+                .expect("encode png");
+            bytes
+        };
+
+        // 2. Zero HTTP loader + Thumbnail <-> Fit <-> 1:1 media-scoped horizontal ScrollArea
+        struct MediaDemoView;
+        impl PluginView<DemoCore> for MediaDemoView {
+            fn ui(
+                &mut self,
+                ui: &mut egui::Ui,
+                _core: &DemoCore,
+                tab_id: TabId,
+                route: &DemoRoute,
+                snap: PluginSnapshot<'_, DemoRoute, ()>,
+                ctx: &EguiViewContext<'_>,
+                _emit: &mut dyn FnMut(DemoMsg),
+            ) {
+                let ephem = MediaKey::ephemeral(format!("{}/pic.png", route.slug));
+                let _ = CardMedia::for_item(1)
+                    .tab_id(Some(tab_id))
+                    .thumbnail(ephem.clone())
+                    .full_media(ephem)
+                    .natural_dims(Some((64, 64)))
+                    .show(ui, snap.media, &ctx.palette);
+            }
+        }
+
+        let sandbox = TestSandbox::new("egui_card_media_zoom_and_priv_evict");
+        let thumb_path = sandbox.path().join("thumb_100x80.png");
+        let full_path = sandbox.path().join("full_1400x900.png");
+        std::fs::write(&thumb_path, encode_png(100, 80, [80, 120, 200, 255])).expect("write thumb");
+        std::fs::write(&full_path, encode_png(1400, 900, [40, 180, 120, 255])).expect("write full");
+
+        let profile = ShellProfile::sandboxed("demo-media", "Demo Media", true, &sandbox);
+        let router = ViewRouter::new().with_core_and_view(DemoCore::default(), MediaDemoView);
+        let mut shell = BrowserShell::new(profile, router);
+        let ctx = egui::Context::default();
+        shell.install_loaders(&ctx);
+
+        // Remote HTTP URIs must NEVER be supported by egui loaders (all network I/O stays in ChanClient)
+        assert!(
+            matches!(
+                ctx.try_load_bytes("https://example.com/remote.png"),
+                Err(
+                    egui::load::LoadError::NoMatchingBytesLoader
+                        | egui::load::LoadError::NotSupported
+                )
+            ),
+            "egui_extras http loader must remain strictly disabled"
+        );
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0));
+        let thumb_key = MediaKey::disk(&thumb_path);
+        let full_key = MediaKey::disk(&full_path);
+
+        let mut mode = MediaExpansionMode::Thumbnail;
+
+        let step_media_card =
+            |events: Vec<egui::Event>, mode: &mut MediaExpansionMode| -> (f32, CardMediaResponse) {
+                let cur_mode = *mode;
+                let store = shell.media_store();
+                let mut card_w = 0.0;
+                let mut media_resp = CardMediaResponse::default();
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        reset_card_interaction_flags(ui.ctx());
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            let inner_max_w = 600.0;
+                            let max_exp_h = 500.0;
+                            let cm = CardMedia::for_item(42)
+                                .thumbnail(thumb_key.clone())
+                                .full_media(full_key.clone())
+                                .thumbnail_dims(Some((100, 80)))
+                                .natural_dims(Some((1400, 900)))
+                                .expansion_mode(cur_mode)
+                                .layout_bounds(inner_max_w, max_exp_h);
+                            let push_down = cm.should_push_down(store);
+                            let c_resp = UniversalCard::new(0, &DARK_PALETTE)
+                                .width_mode(CardWidthMode::Fixed, 632.0, None)
+                                .media(push_down, |ui| {
+                                    media_resp = cm.show(ui, store, &DARK_PALETTE);
+                                })
+                                .body(|ui| {
+                                    ui.label("Post body alongside or beneath media.");
+                                })
+                                .show(ui);
+                            card_w = c_resp.card_rect.width();
+                        });
+                    },
+                );
+                out.textures_delta.clear();
+                let mut next_mode = cur_mode;
+                if media_resp.toggle_zoom_clicked {
+                    next_mode = match cur_mode {
+                        MediaExpansionMode::FullResolution => MediaExpansionMode::Fit,
+                        _ => MediaExpansionMode::FullResolution,
+                    };
+                } else if media_resp.toggle_expand_clicked {
+                    next_mode = if cur_mode.is_expanded() {
+                        MediaExpansionMode::Thumbnail
+                    } else {
+                        MediaExpansionMode::Fit
+                    };
+                }
+                *mode = next_mode;
+                (card_w, media_resp)
+            };
+
+        // Initial Thumbnail pass
+        let (_, last_media_resp) = step_media_card(Vec::new(), &mut mode);
+        assert_eq!(mode, MediaExpansionMode::Thumbnail);
+        assert!(!last_media_resp.hscroll_active);
+        assert!(last_media_resp.rect.width() <= 130.0);
+
+        // Left-click thumbnail -> expands to Fit
+        let thumb_center = last_media_resp.rect.center();
+        let _ = step_media_card(
+            vec![
+                egui::Event::PointerMoved(thumb_center),
+                egui::Event::PointerButton {
+                    pos: thumb_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut mode,
+        );
+        let _ = step_media_card(
+            vec![
+                egui::Event::PointerMoved(thumb_center),
+                egui::Event::PointerButton {
+                    pos: thumb_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut mode,
+        );
+        assert_eq!(mode, MediaExpansionMode::Fit);
+
+        // Settle Fit layout -> `[1:1]` button must appear because 1400x900 > 600x500
+        let (_, fit_resp) = step_media_card(Vec::new(), &mut mode);
+        let zoom_btn_rect = fit_resp
+            .zoom_button_rect
+            .expect("[1:1] zoom button rect on oversized Fit image");
+
+        // Click `[1:1]` overlay button -> switches to FullResolution with media-scoped horizontal ScrollArea!
+        let zoom_center = zoom_btn_rect.center();
+        let _ = step_media_card(
+            vec![
+                egui::Event::PointerMoved(zoom_center),
+                egui::Event::PointerButton {
+                    pos: zoom_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut mode,
+        );
+        let _ = step_media_card(
+            vec![
+                egui::Event::PointerMoved(zoom_center),
+                egui::Event::PointerButton {
+                    pos: zoom_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut mode,
+        );
+        assert_eq!(mode, MediaExpansionMode::FullResolution);
+
+        // Render FullResolution frame -> hscroll_active is true AND outer UniversalCard stays <= 632px!
+        let (last_card_w, full_resp) = step_media_card(Vec::new(), &mut mode);
+        assert!(full_resp.hscroll_active);
+        assert!(
+            last_card_w <= 634.0,
+            "1:1 horizontal ScrollArea must stay scoped to media slot without stretching card width (got {last_card_w})"
+        );
+
+        // Left-click 1:1 image (away from [Fit] button) -> collapses back to Thumbnail!
+        let img_left_pt = egui::pos2(full_resp.rect.min.x + 24.0, full_resp.rect.min.y + 40.0);
+        let _ = step_media_card(
+            vec![
+                egui::Event::PointerMoved(img_left_pt),
+                egui::Event::PointerButton {
+                    pos: img_left_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut mode,
+        );
+        let _ = step_media_card(
+            vec![
+                egui::Event::PointerMoved(img_left_pt),
+                egui::Event::PointerButton {
+                    pos: img_left_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut mode,
+        );
+        assert_eq!(mode, MediaExpansionMode::Thumbnail);
+
+        // 3. Individual PrivateTab close evicts ONLY that tab's private:// texture while another PrivateTab stays open!
+        let key_a = MediaKey::ephemeral("priv_a/pic.png");
+        let key_b = MediaKey::ephemeral("priv_b/pic.png");
+        shell
+            .media_store_mut()
+            .store_private_bytes(&key_a, encode_png(16, 16, [220, 30, 60, 255]));
+        shell
+            .media_store_mut()
+            .store_private_bytes(&key_b, encode_png(16, 16, [30, 160, 220, 255]));
+
+        shell.handle_external_open(bough_core::ExternalOpenRequest {
+            urls: vec!["demo://priv_a".to_string()],
+            private_tab: true,
+            ..Default::default()
+        });
+        let priv_tid_a = shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("priv_a tab");
+        shell.run_headless_frame(&ctx, egui::RawInput::default());
+
+        shell.handle_external_open(bough_core::ExternalOpenRequest {
+            urls: vec!["demo://priv_b".to_string()],
+            private_tab: true,
+            ..Default::default()
+        });
+        let priv_tid_b = shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("priv_b tab");
+        shell.run_headless_frame(&ctx, egui::RawInput::default());
+
+        assert!(ctx.try_load_bytes("private://priv_a/pic.png").is_ok());
+        assert!(ctx.try_load_bytes("private://priv_b/pic.png").is_ok());
+
+        // Close ONLY priv_tid_a (priv_tid_b is still open, so all_private_closed == false!)
+        shell.close_tab_by_id(priv_tid_a);
+        shell.run_headless_frame(&ctx, egui::RawInput::default());
+
+        assert!(!shell.media_store().has_private_bytes(&key_a));
+        assert!(
+            ctx.try_load_bytes("private://priv_a/pic.png").is_err(),
+            "closing PrivateTab A must immediately evict private://priv_a/pic.png even while PrivateTab B stays open"
+        );
+        assert!(
+            ctx.try_load_bytes("private://priv_b/pic.png").is_ok(),
+            "PrivateTab B's private://priv_b/pic.png must remain intact while PrivateTab B is still open"
+        );
+
+        // Close priv_tid_b -> triggers AllPrivateClosed -> evicts private://priv_b/pic.png too!
+        shell.close_tab_by_id(priv_tid_b);
+        shell.run_headless_frame(&ctx, egui::RawInput::default());
+        assert!(!shell.media_store().has_private_bytes(&key_b));
+        assert!(ctx.try_load_bytes("private://priv_b/pic.png").is_err());
+    }
+
+    #[test]
+    fn test_virtualized_unified_feed_340_items_navigation_autoscroll_search_and_private_purge() {
+        use bough_core::{ContainerViewMode, FeedItem, TabModifyOp};
+
+        #[derive(Default)]
+        struct FeedProducerCore {
+            id_str: &'static str,
+            name_str: &'static str,
+            scheme: &'static str,
+            count: usize,
+        }
+
+        impl PluginCore for FeedProducerCore {
+            type Route = DemoRoute;
+            type Settings = ();
+            type Message = ();
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                self.id_str
+            }
+
+            fn name(&self) -> &'static str {
+                self.name_str
+            }
+
+            fn settings(&self) {}
+
+            fn apply_settings(&mut self, _: (), _: &mut PluginTabStore<()>) {}
+
+            fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("{}://{}", self.scheme, route.slug)),
+                    default_title: format!("{}: {}", self.name_str, route.slug),
+                    icon: "📰".to_string(),
+                    display_type: self.name_str.to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active_route: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                let prefix = format!("{}://", self.scheme);
+                let slug = input.strip_prefix(&prefix)?;
+                Some((
+                    NavAction::FocusOrOpen {
+                        route: DemoRoute {
+                            slug: slug.to_string(),
+                        },
+                        title: format!("{}: {slug}", self.name_str),
+                        focus: true,
+                    },
+                    PluginTask::none(),
+                ))
+            }
+
+            fn feed_items(
+                &self,
+                tab_id: TabId,
+                route: &Self::Route,
+                _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+            ) -> Vec<FeedItem> {
+                if !route.slug.contains("stream") {
+                    return Vec::new();
+                }
+                (0..self.count)
+                    .map(|i| {
+                        let global_n = if self.id_str == "alpha_feed" {
+                            i * 2
+                        } else {
+                            i * 2 + 1
+                        };
+                        let marker = if global_n == 210 {
+                            " needle-210"
+                        } else {
+                            ""
+                        };
+                        FeedItem {
+                            plugin_id: self.id_str.to_string(),
+                            plugin_badge: format!("[{}]", self.name_str),
+                            source_tab_id: tab_id,
+                            source_label: route.slug.clone(),
+                            id: format!("{}-{global_n}", self.id_str),
+                            author: Some(format!("Author {global_n}")),
+                            title: Some(format!("Item #{global_n}")),
+                            body_summary: format!(
+                                "Cross-plugin virtualized feed summary #{global_n}{marker} with multi-word content."
+                            ),
+                            timestamp_unix: 1_700_000_000 + (340 - global_n) as i64,
+                            timestamp_display: format!("{}m ago", global_n + 1),
+                            thumbnail_path: None,
+                            target_url: format!("{}://item-{global_n}", self.scheme),
+                            is_unread: global_n % 5 == 0,
+                            is_highlighted: global_n % 17 == 0,
+                        }
+                    })
+                    .collect()
+            }
+
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: (),
+            ) -> PluginOutcome<Self::Route, ()> {
+                PluginOutcome::none()
+            }
+
+            fn init(
+                &mut self,
+                _ctx: &PluginContext,
+                _settings: (),
+                _tabs: &mut PluginTabStore<()>,
+            ) -> PluginTask<()> {
+                PluginTask::none()
+            }
+        }
+
+        let sandbox = TestSandbox::new("egui_virtual_unified_feed_340");
+        let profile = ShellProfile::sandboxed("bough-feed", "Bough Feed", false, &sandbox);
+        let router = ViewRouter::new()
+            .with_core_only(FeedProducerCore {
+                id_str: "alpha_feed",
+                name_str: "Alpha",
+                scheme: "alpha",
+                count: 170,
+            })
+            .with_core_only(FeedProducerCore {
+                id_str: "beta_feed",
+                name_str: "Beta",
+                scheme: "beta",
+                count: 170,
+            });
+        let mut shell = BrowserShell::new(profile, router);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0));
+        let base_input = || egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.038,
+            ..Default::default()
+        };
+
+        shell.run_headless_frame(&ctx, base_input());
+        let wid = shell.workspace().focused_id().expect("wid");
+
+        // Create a Container tab and open two cross-plugin child tabs inside it (170 + 170 = 340 FeedItems!)
+        let add_fx = shell.workspace.modify_tab(
+            wid,
+            TabModifyOp::AddContainer {
+                parent_id: None,
+                title: "Cross Feed".to_string(),
+                select: true,
+            },
+        );
+        let cid = add_fx.affected_tab.expect("container id");
+        shell.commit(add_fx);
+
+        for child_url in ["alpha://stream", "beta://stream"] {
+            let sel_fx = shell.workspace.modify_tab(wid, TabModifyOp::Select(cid));
+            shell.commit(sel_fx);
+            shell.submit_url(child_url);
+        }
+
+        // Select the Container tab in UnifiedFeed mode
+        let mut mode_fx = shell.workspace.modify_tab(wid, TabModifyOp::Select(cid));
+        mode_fx.merge(shell.workspace.modify_tab(
+            wid,
+            TabModifyOp::SetContainerViewMode {
+                tab_id: cid,
+                mode: ContainerViewMode::UnifiedFeed,
+            },
+        ));
+        shell.commit(mode_fx);
+
+        // Render two frames so VirtualList measures initial visible rows
+        shell.run_headless_frame(&ctx, base_input());
+        shell.run_headless_frame(&ctx, base_input());
+
+        // 1. Verify VirtualList mounts only visible + overscan rows (<< 340!)
+        let mounted = shell
+            .unified_feed_mounted_range(cid)
+            .expect("mounted range");
+        assert!(
+            !mounted.is_empty() && mounted.len() < 50,
+            "VirtualList must mount only visible + overscan slice out of 340 items, got {mounted:?}"
+        );
+        assert_eq!(shell.unified_feed_focused_idx(cid), Some(0));
+
+        // 2. Stream keyboard navigation: `j`, `j`, `k`
+        let send_key = |shell: &mut BrowserShell, ctx: &egui::Context, key: egui::Key, shift: bool| {
+            shell.run_headless_frame(
+                ctx,
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers {
+                            shift,
+                            ..egui::Modifiers::NONE
+                        },
+                    }],
+                    ..Default::default()
+                },
+            );
+            shell.run_headless_frame(ctx, base_input());
+        };
+
+        send_key(&mut shell, &ctx, egui::Key::J, false);
+        assert_eq!(shell.unified_feed_focused_idx(cid), Some(1));
+        send_key(&mut shell, &ctx, egui::Key::J, false);
+        assert_eq!(shell.unified_feed_focused_idx(cid), Some(2));
+        send_key(&mut shell, &ctx, egui::Key::K, false);
+        assert_eq!(shell.unified_feed_focused_idx(cid), Some(1));
+
+        // `G` jumps to bottom (index 339), `g g` multi-key chord jumps back to top (index 0)
+        send_key(&mut shell, &ctx, egui::Key::G, true);
+        assert_eq!(shell.unified_feed_focused_idx(cid), Some(339));
+        assert!(
+            shell.unified_feed_scroll_y(cid).unwrap_or(0.0) > 5_000.0,
+            "G must scroll stream to bottom"
+        );
+
+        send_key(&mut shell, &ctx, egui::Key::G, false);
+        send_key(&mut shell, &ctx, egui::Key::G, false);
+        assert_eq!(shell.unified_feed_focused_idx(cid), Some(0));
+        assert!(shell.unified_feed_scroll_y(cid).unwrap_or(999.0) <= 1.0);
+
+        // 3. `Enter` opens focused item #0 (`alpha://item-0`) as a focused child tab
+        send_key(&mut shell, &ctx, egui::Key::Enter, false);
+        assert_eq!(shell.active_url_input(), "alpha://item-0");
+
+        // Switch back to Container `cid` and middle-click item #1 card -> opens in BACKGROUND without auto-scroll!
+        let back_fx = shell.workspace.modify_tab(wid, TabModifyOp::Select(cid));
+        shell.commit(back_fx);
+        shell.run_headless_frame(&ctx, base_input());
+
+        let card1_rect =
+            card_rect_by_id(&ctx, crate::default_views::unified_feed_card_id(cid, 1))
+                .expect("card 1 rect");
+        let mid_pt = egui::pos2(card1_rect.min.x + 80.0, card1_rect.center().y);
+        let tab_count_before = shell.focused_tree().expect("tree").nodes.len();
+
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(mid_pt),
+                    egui::Event::PointerButton {
+                        pos: mid_pt,
+                        button: egui::PointerButton::Middle,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(mid_pt),
+                    egui::Event::PointerButton {
+                        pos: mid_pt,
+                        button: egui::PointerButton::Middle,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(
+            shell.focused_tree().and_then(|t| t.active_tab_id),
+            Some(cid),
+            "middle-clicking FeedItem card must keep Container tab active (background open)"
+        );
+        assert_eq!(
+            shell.focused_tree().expect("tree").nodes.len(),
+            tab_count_before + 1,
+            "middle-clicking FeedItem card must open background child tab"
+        );
+        assert!(
+            shell.unified_feed_autoscroll_origin(cid).is_none(),
+            "middle-click auto-scroll must yield to child background-open clicks!"
+        );
+
+        // 4. Middle-click empty stream margin -> activates velocity auto-scroll, paints indicator, & clamps focus!
+        let empty_stream_pt = egui::pos2(card1_rect.min.x - 8.0, 220.0);
+        let out_anchor = shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.038,
+                events: vec![
+                    egui::Event::PointerMoved(empty_stream_pt),
+                    egui::Event::PointerButton {
+                        pos: empty_stream_pt,
+                        button: egui::PointerButton::Middle,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: empty_stream_pt,
+                        button: egui::PointerButton::Middle,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        assert!(
+            shell.unified_feed_autoscroll_origin(cid).is_some(),
+            "middle-clicking empty stream space must anchor velocity auto-scroll"
+        );
+        assert!(
+            !out_anchor.shapes.is_empty(),
+            "active auto-scroll must paint foreground origin indicator shapes"
+        );
+
+        // Deflect pointer downward (`+360px`) for 8 frames -> velocity auto-scroll advances scroll_y & clamps focus!
+        let deflect_pt = egui::pos2(empty_stream_pt.x, empty_stream_pt.y + 360.0);
+        for _ in 1..=8 {
+            shell.run_headless_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    predicted_dt: 0.05,
+                    events: vec![egui::Event::PointerMoved(deflect_pt)],
+                    ..Default::default()
+                },
+            );
+        }
+        let scrolled_y = shell.unified_feed_scroll_y(cid).unwrap_or(0.0);
+        assert!(
+            scrolled_y > 600.0,
+            "middle-click velocity auto-scroll must advance scroll_y (got {scrolled_y})"
+        );
+        assert!(
+            shell.unified_feed_focused_idx(cid).unwrap_or(0) > 2,
+            "user/auto scrolling must symmetrically clamp focused_idx into visible viewport"
+        );
+
+        // Escape cancels active middle-click auto-scroll!
+        send_key(&mut shell, &ctx, egui::Key::Escape, false);
+        assert!(shell.unified_feed_autoscroll_origin(cid).is_none());
+
+        // 5. In-page search (`Ctrl+f` / `/`) finds `needle-210` and scrolls item 210 into view!
+        shell.execute_shell_command(Some(wid), ShellCommand::OpenSearch);
+        shell.run_headless_frame(&ctx, base_input());
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::Text("needle-210".to_string()),
+                    egui::Event::Key {
+                        key: egui::Key::Enter,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        shell.run_headless_frame(&ctx, base_input());
+        shell.run_headless_frame(&ctx, base_input());
+
+        assert_eq!(
+            shell.unified_feed_focused_idx(cid),
+            Some(210),
+            "in-page search Enter must focus matching FeedItem #210"
+        );
+
+        // 6. Private Container tab UnifiedFeed state is purged immediately on close!
+        shell.execute_shell_command(Some(wid), ShellCommand::NewPrivateWindow);
+        let priv_wid = shell.workspace().focused_id().expect("priv wid");
+        let priv_add = shell.workspace.modify_tab(
+            priv_wid,
+            TabModifyOp::AddContainer {
+                parent_id: None,
+                title: "Priv Feed".to_string(),
+                select: true,
+            },
+        );
+        let priv_cid = priv_add.affected_tab.expect("priv cid");
+        shell.commit(priv_add);
+        shell.submit_url("alpha://priv-stream");
+        let priv_sel = shell
+            .workspace
+            .modify_tab(priv_wid, TabModifyOp::Select(priv_cid));
+        shell.commit(priv_sel);
+        let priv_mode = shell.workspace.modify_tab(
+            priv_wid,
+            TabModifyOp::SetContainerViewMode {
+                tab_id: priv_cid,
+                mode: ContainerViewMode::UnifiedFeed,
+            },
+        );
+        shell.commit(priv_mode);
+        shell.run_headless_frame(&ctx, base_input());
+        assert!(shell.has_unified_feed_state(priv_cid));
+
+        let close_priv = shell.workspace.close_window(priv_wid);
+        shell.commit(close_priv);
+        shell.run_headless_frame(&ctx, base_input());
+        assert!(
+            !shell.has_unified_feed_state(priv_cid),
+            "closing PrivateWindow/PrivateTab must purge UnifiedFeed VirtualStream state"
+        );
+    }
+
+    #[test]
+    fn test_settings_window_and_tab_appearance_live_keybind_capture_plugins_and_bundle_roundtrip() {
+        use bough_core::{ImageScalingMode, STREAM_ACTION_BOTTOM, STREAM_ACTION_TOP};
+        use bough_runtime::{KeybindDraftKey, PendingSettingsReset};
+
+        struct StubSettingsCore {
+            id_str: &'static str,
+            name_str: &'static str,
+            scheme: &'static str,
+        }
+
+        impl PluginCore for StubSettingsCore {
+            type Route = DemoRoute;
+            type Settings = ();
+            type Message = ();
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                self.id_str
+            }
+
+            fn name(&self) -> &'static str {
+                self.name_str
+            }
+
+            fn apply_settings(&mut self, _: (), _: &mut PluginTabStore<()>) {}
+
+            fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("{}://{}", self.scheme, route.slug)),
+                    default_title: format!("{}: {}", self.name_str, route.slug),
+                    icon: "⚙".to_string(),
+                    display_type: self.name_str.to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active_route: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                let prefix = format!("{}://", self.scheme);
+                let slug = input.strip_prefix(&prefix)?;
+                Some((
+                    NavAction::FocusOrOpen {
+                        route: DemoRoute {
+                            slug: slug.to_string(),
+                        },
+                        title: format!("{}: {slug}", self.name_str),
+                        focus: true,
+                    },
+                    PluginTask::none(),
+                ))
+            }
+
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: (),
+            ) -> PluginOutcome<Self::Route, ()> {
+                PluginOutcome::none()
+            }
+
+            fn init(
+                &mut self,
+                _ctx: &PluginContext,
+                _settings: (),
+                _tabs: &mut PluginTabStore<()>,
+            ) -> PluginTask<()> {
+                PluginTask::none()
+            }
+        }
+
+        let sandbox = TestSandbox::new("egui-settings-full");
+        let profile =
+            ShellProfile::sandboxed("bough", "Bough", false, &sandbox).with_toolkit_id("egui");
+
+        let router = ViewRouter::new()
+            .with_core_only(StubSettingsCore {
+                id_str: "alpha",
+                name_str: "Alpha Board",
+                scheme: "alpha",
+            })
+            .with_core_only(StubSettingsCore {
+                id_str: "beta",
+                name_str: "Beta Notes",
+                scheme: "beta",
+            });
+
+        let mut shell = BrowserShell::new(profile, router);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 860.0));
+        let base_input = || egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+
+        // Open both SettingsWindow (`Ctrl+,` / `OpenSettings`) and `bough://settings` (`SettingsTab`)
+        shell.open_settings(Some("appearance"));
+        shell.open_settings_tab(Some("appearance"));
+        shell.run_headless_frame(&ctx, base_input());
+        assert!(shell.settings().is_window_open());
+
+        // 1. Appearance: Custom hex color, preset loader, ImageScalingMode, & PluginThemeOverride
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::SetGlobalTheme("custom".to_string()),
+            true,
+        ));
+        shell.run_headless_frame(&ctx, base_input());
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::SetCustomColorField {
+                field: "accent".to_string(),
+                value: "#ff3366".to_string(),
+            },
+            true,
+        ));
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::SetImageScalingMode(ImageScalingMode::DirectGpu),
+            true,
+        ));
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::SetPluginThemeOverride {
+                plugin_id: "alpha".to_string(),
+                theme: Some("custom".to_string()),
+            },
+            false,
+        ));
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::SetPluginCustomColorField {
+                plugin_id: "alpha".to_string(),
+                field: "bg_base".to_string(),
+                value: "#112233".to_string(),
+            },
+            false,
+        ));
+        shell.run_headless_frame(&ctx, base_input());
+
+        assert_eq!(
+            shell.global_palette().accent,
+            egui::Color32::from_rgb(0xff, 0x33, 0x66)
+        );
+        assert_eq!(
+            shell.settings().image_scaling_mode,
+            ImageScalingMode::DirectGpu
+        );
+        assert_eq!(
+            shell.settings().content_colors(Some("alpha")).bg_base,
+            "#112233"
+        );
+
+        // 2. Keybindings: Live chord capture (`Ctrl+w` on `new_tab` strips `Ctrl+w` from `close_active_tab`!)
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::SelectSection("keybindings".to_string()),
+            true,
+        ));
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::SelectSection("keybindings".to_string()),
+            false,
+        ));
+        shell.run_headless_frame(&ctx, base_input());
+
+        shell.begin_keybind_recording(KeybindDraftKey::Shell("new_tab".to_string()), true);
+        assert!(shell.active_keybind_recording().is_some());
+
+        let ctrl_mods = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::Key {
+                    key: egui::Key::W,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: ctrl_mods,
+                }],
+                ..Default::default()
+            },
+        );
+        // Commit recording with Enter
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+        );
+        assert!(shell.active_keybind_recording().is_none());
+        assert_eq!(
+            shell
+                .settings()
+                .shell_keybinds
+                .get("new_tab")
+                .map(Vec::as_slice),
+            Some(["Ctrl+w".to_string()].as_slice())
+        );
+        let close_tab_seqs = shell
+            .settings()
+            .shell_keybinds
+            .get("close_active_tab")
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            !close_tab_seqs
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case("Ctrl+w")),
+            "live chord capture must strip conflicting Ctrl+w from close_active_tab"
+        );
+
+        // Multi-chord live capture (`g m` on `bottom` must NOT strip `g g` from `top`!)
+        shell.begin_keybind_recording(
+            KeybindDraftKey::Stream(STREAM_ACTION_BOTTOM.to_string()),
+            true,
+        );
+        for key in [egui::Key::G, egui::Key::M, egui::Key::Enter] {
+            shell.run_headless_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+            );
+        }
+        assert_eq!(
+            shell
+                .settings()
+                .stream_keybinds
+                .get(STREAM_ACTION_BOTTOM)
+                .map(Vec::as_slice),
+            Some(["g m".to_string()].as_slice())
+        );
+        assert!(
+            !shell
+                .settings()
+                .stream_keybinds
+                .contains_key(STREAM_ACTION_TOP),
+            "recording multi-chord `g m` must preserve default `g g` on `top` without false prefix stripping"
+        );
+
+        // Escape cancels live chord capture without mutating binding
+        shell.begin_keybind_recording(KeybindDraftKey::Shell("open_search".to_string()), true);
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::Key {
+                    key: egui::Key::P,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: ctrl_mods,
+                }],
+                ..Default::default()
+            },
+        );
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+        );
+        assert!(shell.active_keybind_recording().is_none());
+        assert!(!shell.settings().shell_keybinds.contains_key("open_search"));
+
+        // 3. Plugins: enable/disable and priority reordering
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::SelectSection("plugins".to_string()),
+            false,
+        ));
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::TogglePluginEnabled {
+                plugin_id: "beta".to_string(),
+                enabled: false,
+            },
+            false,
+        ));
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::MovePluginPriority {
+                plugin_id: "beta".to_string(),
+                up: true,
+            },
+            false,
+        ));
+        shell.run_headless_frame(&ctx, base_input());
+        assert!(
+            shell
+                .settings()
+                .disabled_plugins
+                .iter()
+                .any(|p| p == "beta")
+        );
+        assert_eq!(
+            shell.settings().plugin_order.first().map(String::as_str),
+            Some("beta")
+        );
+
+        // 4. Backup & SettingsBundle export -> mutate -> import -> factory reset
+        let bundle_path = std::path::Path::new(&sandbox).join("exported-bundle.json");
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::SelectSection("backup".to_string()),
+            false,
+        ));
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::BackupPathChanged(bundle_path.to_string_lossy().into_owned()),
+            false,
+        ));
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::ExportAllSettings,
+            false,
+        ));
+        shell.run_headless_frame(&ctx, base_input());
+        assert!(
+            bundle_path.is_file(),
+            "SettingsBundle export must write JSON inside sandbox"
+        );
+
+        // Mutate settings away from exported snapshot
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::SetGlobalTheme("light".to_string()),
+            false,
+        ));
+        assert_eq!(shell.settings().theme, "light");
+
+        // Import exported bundle and verify full restore
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::ImportAllSettings,
+            false,
+        ));
+        shell.run_headless_frame(&ctx, base_input());
+        assert_eq!(shell.settings().theme, "custom");
+        assert_eq!(
+            shell.global_palette().accent,
+            egui::Color32::from_rgb(0xff, 0x33, 0x66)
+        );
+        assert_eq!(
+            shell.settings().image_scaling_mode,
+            ImageScalingMode::DirectGpu
+        );
+
+        // Two-step factory reset (`RequestResetAllSettings` -> `ConfirmPendingReset`)
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::RequestResetAllSettings,
+            false,
+        ));
+        shell.run_headless_frame(&ctx, base_input());
+        assert_eq!(
+            shell.settings().pending_reset(),
+            Some(&PendingSettingsReset::AllSettings)
+        );
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::ConfirmPendingReset,
+            false,
+        ));
+        shell.run_headless_frame(&ctx, base_input());
+        assert!(shell.settings().pending_reset().is_none());
+        assert_eq!(shell.settings().theme, "dark");
+        assert_eq!(
+            shell.settings().image_scaling_mode,
+            ImageScalingMode::default()
+        );
+        assert!(
+            !shell
+                .settings()
+                .disabled_plugins
+                .iter()
+                .any(|p| p == "beta")
+        );
+    }
+
+    #[test]
+    fn test_declarative_settings_section_spec_all_10_control_variants() {
+        use bough_runtime::{
+            SettingsBadgeSpec, SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption,
+            SettingsControlSpec, SettingsInlineInput, SettingsInputField, SettingsPathRowData,
+            SettingsSectionSpec, SettingsTone,
+        };
+
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum SpecMsg {
+            Toggled(bool),
+            StepDec,
+            StepInc,
+            StepInline(String),
+            StepChip,
+            StepReset,
+            TextChanged(String),
+            TextSubmitted,
+            TextTrailing,
+            TextReset,
+            RowFieldA(String),
+            RowFieldB(String),
+            RowTrailing,
+            ChoicePicked(&'static str),
+            ChoiceReset,
+            PathDraft(String),
+            PathSave,
+            PathPicked(Option<std::path::PathBuf>),
+            PathOpen,
+            PathReset,
+            AreaChanged(String),
+            AreaReset,
+            CalloutBtn,
+            BtnPrimary,
+            BtnDanger,
+            CardReset,
+        }
+
+        let path_row = SettingsPathRowData::new(
+            "Archive Folder",
+            "/path/to/archive",
+            "/tmp/draft-archive",
+            "/tmp/active-archive",
+            SpecMsg::PathDraft,
+        )
+        .with_description("Sandbox-safe folder picker row.")
+        .with_browse_dialog(FileDialogRequest::pick_directory(
+            "Pick Archive Folder",
+            None,
+            SpecMsg::PathPicked,
+        ))
+        .with_save(SpecMsg::PathSave)
+        .with_open_folder(SpecMsg::PathOpen)
+        .with_reset(Some(SpecMsg::PathReset));
+
+        let spec = SettingsSectionSpec::new(vec![
+            SettingsCardSpec::new(
+                "All Ten Declarative Controls",
+                vec![
+                    SettingsControlSpec::toggle(
+                        "Auto Refresh",
+                        Some("Background polling toggle.".to_string()),
+                        false,
+                        SpecMsg::Toggled,
+                    ),
+                    SettingsControlSpec::Stepper {
+                        label: "Card Width".to_string(),
+                        description: Some("Stepper with inline input and chips.".to_string()),
+                        value_display: "640px".to_string(),
+                        inline_input: Some(
+                            SettingsInlineInput::new("640", "0", 60.0, SpecMsg::StepInline)
+                                .with_submit(SpecMsg::StepChip),
+                        ),
+                        decrement_label: "−40".to_string(),
+                        on_decrement: Some(SpecMsg::StepDec),
+                        increment_label: "+40".to_string(),
+                        on_increment: Some(SpecMsg::StepInc),
+                        extra_chips: vec![SettingsButtonSpec::chip("0px", SpecMsg::StepChip)],
+                        reset: Some(SettingsButtonSpec::chip("Reset", SpecMsg::StepReset)),
+                    },
+                    SettingsControlSpec::TextInput {
+                        label: "API Token".to_string(),
+                        description: Some("Password input with trailing button.".to_string()),
+                        value: "secret".to_string(),
+                        placeholder: "Enter token...".to_string(),
+                        is_password: true,
+                        input_width: Some(200.0),
+                        on_input: std::sync::Arc::new(SpecMsg::TextChanged),
+                        on_submit: Some(SpecMsg::TextSubmitted),
+                        trailing_button: Some(SettingsButtonSpec::secondary(
+                            "Verify",
+                            SpecMsg::TextTrailing,
+                        )),
+                        reset: Some(SettingsButtonSpec::chip("Reset", SpecMsg::TextReset)),
+                    },
+                    SettingsControlSpec::InputRow {
+                        fields: vec![
+                            SettingsInputField::new("Anon", "Name", SpecMsg::RowFieldA)
+                                .with_label("Name")
+                                .with_portion(2),
+                            SettingsInputField::new("1234", "PIN", SpecMsg::RowFieldB)
+                                .with_label("PIN")
+                                .password(true)
+                                .with_portion(1),
+                        ],
+                        trailing_buttons: vec![SettingsButtonSpec::primary(
+                            "Apply Row",
+                            SpecMsg::RowTrailing,
+                        )],
+                    },
+                    SettingsControlSpec::SegmentedChoices {
+                        label: Some("Filter Category".to_string()),
+                        description: Some("Segmented choices with rule count badges.".to_string()),
+                        options: vec![
+                            SettingsChoiceOption::new(
+                                "subject",
+                                "Subject",
+                                true,
+                                SpecMsg::ChoicePicked("subject"),
+                            )
+                            .with_badge("3"),
+                            SettingsChoiceOption::new(
+                                "comment",
+                                "Comment",
+                                false,
+                                SpecMsg::ChoicePicked("comment"),
+                            )
+                            .with_badge("12"),
+                        ],
+                        trailing_badges: vec![SettingsBadgeSpec::new(
+                            "15 Active Rules",
+                            SettingsTone::Info,
+                        )],
+                        reset: Some(SettingsButtonSpec::chip("Reset", SpecMsg::ChoiceReset)),
+                    },
+                    SettingsControlSpec::PathRow(path_row),
+                    SettingsControlSpec::TextArea {
+                        id: "filter_rules_editor".to_string(),
+                        label: Some("Filter Rules".to_string()),
+                        description: Some("One rule per line.".to_string()),
+                        summary_badge: Some("3 active".to_string()),
+                        value: "/spam/i\n/bot/i".to_string(),
+                        placeholder: "# Enter 4chan X rules...".to_string(),
+                        min_height: 96.0,
+                        on_change: std::sync::Arc::new(SpecMsg::AreaChanged),
+                        header_reset: Some(SettingsButtonSpec::chip("Clear", SpecMsg::AreaReset)),
+                        footer_caption: Some("Supports /regex/i;boards:g;op:only".to_string()),
+                    },
+                    SettingsControlSpec::StatusBadges {
+                        badges: vec![
+                            SettingsBadgeSpec::new("✓ Verified", SettingsTone::Success),
+                            SettingsBadgeSpec::new("⚠ Rate Limited", SettingsTone::Warning),
+                            SettingsBadgeSpec::muted("Idle"),
+                        ],
+                    },
+                    SettingsControlSpec::InfoCallout {
+                        text: "Preview: g_110203754.png".to_string(),
+                        tone: SettingsTone::Info,
+                        trailing_button: Some(SettingsButtonSpec::secondary(
+                            "Copy Preview",
+                            SpecMsg::CalloutBtn,
+                        )),
+                    },
+                    SettingsControlSpec::ButtonRow {
+                        label: Some("Danger Zone".to_string()),
+                        description: Some("Action buttons row.".to_string()),
+                        buttons: vec![
+                            SettingsButtonSpec::primary("Save All", SpecMsg::BtnPrimary),
+                            SettingsButtonSpec::disabled("Unavailable"),
+                            SettingsButtonSpec::danger("Purge Cache", SpecMsg::BtnDanger),
+                        ],
+                    },
+                ],
+            )
+            .with_subtitle("Verifies 100% SettingsControlSpec<M> coverage.")
+            .with_reset("Reset Card", SpecMsg::CardReset),
+        ]);
+
+        let ctx = egui::Context::default();
+        let mut msgs = Vec::new();
+        let mut dialogs = Vec::new();
+
+        // Render at both wide (`780px`) and narrow (`380px` < `SETTINGS_ROW_STACK_BREAKPOINT`) widths!
+        for width in [780.0_f32, 380.0_f32] {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 1600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        crate::render_settings_section_spec(
+                            ui,
+                            &spec,
+                            ui.available_width(),
+                            &DARK_PALETTE,
+                            &mut msgs,
+                            &mut dialogs,
+                        );
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            assert!(
+                out.shapes.len() >= 15,
+                "all 10 SettingsControlSpec variants must render rich shapes at width {width}"
+            );
+        }
     }
 }
