@@ -1,6 +1,6 @@
 //! Bottom in-page search bar (`egui::Panel::bottom`, opened via `Ctrl+f` or `/`).
 
-use bough_core::matching_feed_item_indices;
+use bough_core::{matching_feed_item_indices, sort_feed_items_chronologically};
 use bough_runtime::{PluginEvent, RuntimeWindowId, SearchStatus};
 use egui::{Align, Id, Layout, RichText, TextEdit};
 
@@ -207,7 +207,7 @@ fn compute_window_search_status(
         .get(&active_id)
         .is_some_and(|n| n.is_container())
     {
-        let (items, _) = shell.router.collect_feed_items(
+        let (mut items, _) = shell.router.collect_feed_items(
             &shell.workspace,
             win.tab_tree(),
             active_id,
@@ -215,10 +215,15 @@ fn compute_window_search_status(
             &shell.settings,
             shell.settings.profile().is_standalone,
         );
+        sort_feed_items_chronologically(&mut items, shell.settings.unified_feed_newest_first);
         let hits = matching_feed_item_indices(&items, query);
+        let cur_idx = shell
+            .unified_feed_focused_idx(active_id)
+            .and_then(|f| hits.iter().position(|&i| i == f))
+            .or((!hits.is_empty()).then_some(0));
         return SearchStatus {
             match_count: hits.len(),
-            current_match_idx: (!hits.is_empty()).then_some(0),
+            current_match_idx: cur_idx,
         };
     }
     SearchStatus::default()

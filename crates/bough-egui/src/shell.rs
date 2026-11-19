@@ -8,19 +8,25 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use bough_core::{
-    ContainerViewMode, DockablePanelPrefs, ExternalOpenRequest, HistoryDirection, HistoryPruneOp,
-    KeyModifiers, KeyPressInput, KeySequenceState, MediaKey, NavAction, SequenceMatchOutcome,
+    ContainerViewMode, DockablePanelPrefs, DomainKey, DomainKeyCode, DomainNamedKey,
+    ExternalOpenRequest, FeedItem, HistoryDirection, HistoryPruneOp, KeyModifiers, KeyPressInput,
+    KeySequenceState, KeybindChord, KeybindSequence, MediaExpansionMode, MediaKey, NavAction,
+    PluginTabStore, STREAM_ACTION_ACTIVATE, STREAM_ACTION_BOTTOM, STREAM_ACTION_NEXT,
+    STREAM_ACTION_PREV, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA, SequenceMatchOutcome,
     ShellCommand, ShellTabKind, Size2D, SubtreeDropPos, TabId, TabModifyOp, TabStep, TabTree,
-    TreeArrange, WindowGeometry, WorkspaceEffects,
+    TreeArrange, WindowGeometry, WorkspaceEffects, extract_candidate_chords,
+    matching_feed_item_indices, sort_feed_items_chronologically,
 };
 use bough_runtime::{
     ClipboardPayload, ClipboardReadData, ClipboardReadKind, CrossUrlMode, CrossUrlRequest,
-    FileDialogKind, FileDialogSpec, FocusCycleIntent, FocusTarget, MediaStore, OpenPanelInfo,
-    PluginCore, PluginEvent, PluginHeaderContext, PluginInputEvent, PluginOutcome,
-    PluginPanelAction, PluginRoute, PluginTask, PluginUpdateContext, RouterMessage,
-    RuntimeCliOutcome, RuntimeWindowId, SYSTEM_PLUGIN_ID, SettingsController, SettingsEvent,
-    SettingsOutcome, SettingsPickerKind, ShellProfile, ShellWorkspace, TabSearchState,
-    bind_ipc_listener_for_profile, resolve_and_dispatch_cli, try_forward_for_profile,
+    FileDialogKind, FileDialogRequest, FileDialogSpec, FocusCycleIntent, FocusTarget,
+    KeybindDraftKey, MediaStore, OpenPanelInfo, PluginCore, PluginEvent, PluginHeaderContext,
+    PluginInputEvent, PluginOutcome, PluginPanelAction, PluginRoute, PluginTask,
+    PluginUpdateContext, RouterMessage, RuntimeCliOutcome, RuntimeWindowId, SYSTEM_PLUGIN_ID,
+    ScrollAlignMode, ScrollOp, ScrollSlot, SettingsController, SettingsEvent, SettingsOutcome,
+    SettingsPickerKind, ShellProfile, ShellSettingsMessage, ShellWorkspace, TabSearchState,
+    UNIFIED_FEED_KEYBIND_SCOPE, bind_ipc_listener_for_profile, resolve_and_dispatch_cli,
+    try_forward_for_profile,
 };
 use egui::{CentralPanel, CornerRadius, Frame, Margin, Stroke, Vec2};
 
@@ -29,10 +35,14 @@ use crate::dockable_panel::{
     show_docked_panel_window,
 };
 use crate::input::{key_press_input_from_egui, modifiers_from_egui, unfocus_all};
-use crate::media::{forget_private_media_keys, install_bough_image_loaders};
+use crate::media::{
+    SharedTabPrivateMedia, forget_private_media_keys, install_bough_image_loaders_with_registry,
+    set_active_private_rendering_tab,
+};
 use crate::plugin::{EguiPanelMeta, EguiViewContext};
 use crate::router::ViewRouter;
 use crate::theme::{AppPalette, CustomColorsExt, palette_to_visuals};
+use crate::virtual_stream::EguiVirtualStreamState;
 
 pub const MIN_SIDEBAR_WIDTH: f32 = 140.0;
 pub const MAX_SIDEBAR_WIDTH: f32 = 700.0;
@@ -96,6 +106,14 @@ impl EguiWindowChrome {
     }
 }
 
+/// Active live keyboard chord-sequence capture state in `SettingsWindow` or `bough://settings`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeybindRecordingState {
+    pub target: KeybindDraftKey,
+    pub steps: Vec<KeybindChord>,
+    pub from_window: bool,
+}
+
 /// Active sidebar tab drag-and-drop operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TabDragState {
@@ -112,8 +130,10 @@ pub struct BrowserShell {
     pub(crate) media: MediaStore,
     pub(crate) chrome: HashMap<RuntimeWindowId, EguiWindowChrome>,
     pub(crate) search_states: HashMap<TabId, TabSearchState>,
+    pub(crate) unified_feeds: PluginTabStore<EguiVirtualStreamState<()>>,
     pub(crate) dockable_panels: HashMap<DockablePanelId, DockablePanelState>,
     pub(crate) drag_state: Option<TabDragState>,
+    pub(crate) recording_keybind: Option<KeybindRecordingState>,
     pub(crate) current_modifiers: KeyModifiers,
     pub(crate) key_seq_state: KeySequenceState,
     pub(crate) sandbox_clipboard: Option<ClipboardPayload>,
@@ -122,6 +142,7 @@ pub struct BrowserShell {
     pub(crate) pending_focus_cycle: Option<FocusCycleIntent>,
     pub(crate) pending_plugin_focus: Vec<(String, FocusTarget)>,
     pub(crate) pending_purged_private_keys: HashSet<MediaKey>,
+    pub(crate) tab_private_media: SharedTabPrivateMedia,
     async_tx: tokio::sync::mpsc::UnboundedSender<AsyncShellEvent>,
     async_rx: tokio::sync::mpsc::UnboundedReceiver<AsyncShellEvent>,
     repaint_ctx: Arc<Mutex<Option<egui::Context>>>,
@@ -333,8 +354,10 @@ impl BrowserShell {
             media: MediaStore::new(),
             chrome: HashMap::new(),
             search_states: HashMap::new(),
+            unified_feeds: PluginTabStore::new(),
             dockable_panels: HashMap::new(),
             drag_state: None,
+            recording_keybind: None,
             current_modifiers: KeyModifiers::EMPTY,
             key_seq_state: KeySequenceState::default(),
             sandbox_clipboard: None,
@@ -343,6 +366,7 @@ impl BrowserShell {
             pending_focus_cycle: None,
             pending_plugin_focus: Vec::new(),
             pending_purged_private_keys: HashSet::new(),
+            tab_private_media: Arc::new(std::sync::RwLock::new(HashMap::new())),
             async_tx,
             async_rx,
             repaint_ctx: Arc::new(Mutex::new(None)),
@@ -360,7 +384,11 @@ impl BrowserShell {
     /// Installs `egui_extras` local image loaders and `PrivateMediaBytesLoader` onto `ctx`,
     /// and registers `ctx` for background task repaint wakeups.
     pub fn install_loaders(&mut self, ctx: &egui::Context) {
-        install_bough_image_loaders(ctx, self.media.private_bytes().clone());
+        install_bough_image_loaders_with_registry(
+            ctx,
+            self.media.private_bytes().clone(),
+            Arc::clone(&self.tab_private_media),
+        );
         if let Ok(mut guard) = self.repaint_ctx.lock() {
             *guard = Some(ctx.clone());
         }
@@ -555,6 +583,177 @@ impl BrowserShell {
             .focused_id()
             .map(|w| self.sidebar_palette_for_window(w))
             .unwrap_or_else(|| self.global_palette())
+    }
+
+    /// Returns the focused item index of a live `Container` `UnifiedFeed` stream, if present.
+    pub fn unified_feed_focused_idx(&self, container_id: TabId) -> Option<usize> {
+        self.unified_feeds
+            .get(container_id)
+            .map(EguiVirtualStreamState::focused_idx)
+    }
+
+    /// Returns the vertical scroll offset (`scroll_y`) of a live `Container` `UnifiedFeed` stream, if present.
+    pub fn unified_feed_scroll_y(&self, container_id: TabId) -> Option<f32> {
+        self.unified_feeds
+            .get(container_id)
+            .map(|uf| uf.stream.scroll_y)
+    }
+
+    /// Returns the most recently mounted item index range of a live `Container` `UnifiedFeed` `VirtualList`.
+    pub fn unified_feed_mounted_range(&self, container_id: TabId) -> Option<std::ops::Range<usize>> {
+        self.unified_feeds
+            .get(container_id)
+            .map(|uf| uf.last_mounted_range.clone())
+    }
+
+    /// Returns the active middle-click auto-scroll origin for `container_id`, if active.
+    pub fn unified_feed_autoscroll_origin(&self, container_id: TabId) -> Option<egui::Pos2> {
+        self.unified_feeds
+            .get(container_id)
+            .and_then(|uf| uf.autoscroll.origin())
+    }
+
+    /// Returns `true` if `container_id` currently retains any live or stashed `UnifiedFeed` state in memory.
+    pub fn has_unified_feed_state(&self, container_id: TabId) -> bool {
+        self.unified_feeds.contains_live(container_id)
+            || self.unified_feeds.contains_stashed(container_id)
+    }
+
+    /// Returns the [`MediaExpansionMode`] for `item_key` in a live `Container` `UnifiedFeed` stream.
+    pub fn unified_feed_media_expansion_mode(
+        &self,
+        container_id: TabId,
+        item_key: u64,
+    ) -> Option<MediaExpansionMode> {
+        self.unified_feeds
+            .get(container_id)
+            .map(|uf| uf.stream.root_media_expansion_mode(item_key))
+    }
+
+    fn collect_sorted_unified_feed_items(
+        &self,
+        tree: &TabTree<PluginRoute>,
+        container_id: TabId,
+    ) -> Vec<FeedItem> {
+        let (mut items, _) = self.router.collect_feed_items(
+            &self.workspace,
+            tree,
+            container_id,
+            &self.media,
+            &self.settings,
+            self.settings.profile().is_standalone,
+        );
+        sort_feed_items_chronologically(&mut items, self.settings.unified_feed_newest_first);
+        items
+    }
+
+    fn active_unified_feed_container(&self, window_id: Option<RuntimeWindowId>) -> Option<TabId> {
+        let wid = window_id
+            .filter(|w| self.workspace.contains_window(*w))
+            .or_else(|| self.workspace.focused_id())?;
+        let win = self.workspace.window(wid)?;
+        let tree = win.tab_tree();
+        let active_id = tree.active_tab_id?;
+        let node = tree.nodes.get(&active_id)?;
+        if !node.is_container() {
+            return None;
+        }
+        let is_standalone = self.settings.profile().is_standalone;
+        let can_merge = self
+            .router
+            .homogeneous_container_plugin(tree, active_id, &self.settings, is_standalone)
+            .is_some_and(|(pid, _)| self.router.supports_custom_container_view(pid));
+        let (items, _) = self.router.collect_feed_items(
+            &self.workspace,
+            tree,
+            active_id,
+            &self.media,
+            &self.settings,
+            is_standalone,
+        );
+        let resolved = crate::default_views::resolve_container_view_mode(
+            node.container_view_mode,
+            can_merge,
+            !items.is_empty(),
+        );
+        (resolved == ContainerViewMode::UnifiedFeed).then_some(active_id)
+    }
+
+    fn handle_unified_feed_stream_action(&mut self, container_id: TabId, action_id: &str) {
+        let Some(wid) = self.workspace.window_containing_tab(container_id) else {
+            return;
+        };
+        let Some((feed_items, is_priv)) = self.workspace.window(wid).map(|win| {
+            let tree = win.tab_tree();
+            let priv_flag = tree.is_private_window
+                || tree.nodes.get(&container_id).is_some_and(|n| n.is_private);
+            (
+                self.collect_sorted_unified_feed_items(tree, container_id),
+                priv_flag,
+            )
+        }) else {
+            return;
+        };
+
+        let len = feed_items.len();
+        if len == 0 {
+            return;
+        }
+
+        if action_id == STREAM_ACTION_ACTIVATE {
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            uf.stream.clamp_focus_index(len);
+            if let Some(item) = feed_items.get(uf.focused_idx()) {
+                self.handle_cross_url_request(CrossUrlRequest {
+                    source_tab: Some(item.source_tab_id),
+                    url: item.target_url.clone(),
+                    mode: CrossUrlMode::OpenChild,
+                });
+            }
+            return;
+        }
+
+        if action_id == STREAM_ACTION_ZOOM_MEDIA {
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            uf.stream.clamp_focus_index(len);
+            let idx = uf.focused_idx();
+            if let Some(item) = feed_items
+                .get(idx)
+                .filter(|it| it.thumbnail_path.is_some())
+            {
+                let item_key = item.stable_u64_key();
+                let mode = uf.stream.toggle_media_zoom(item_key, None);
+                uf.virtual_list.reset();
+                uf.queue_scroll_op(ScrollOp::AlignItem {
+                    item_key,
+                    sub_path: None,
+                    slot: ScrollSlot::Media,
+                    mode: ScrollAlignMode::ExpandedMedia {
+                        is_expanded: mode.is_expanded(),
+                        is_selected: true,
+                    },
+                });
+            }
+            return;
+        }
+
+        let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+        uf.stream.clamp_focus_index(len);
+        let maybe_target = match action_id {
+            STREAM_ACTION_NEXT => uf.stream.navigate_next(len, None),
+            STREAM_ACTION_PREV => uf.stream.navigate_prev(len, None),
+            STREAM_ACTION_TOP => uf.stream.navigate_top(len),
+            STREAM_ACTION_BOTTOM => uf.stream.navigate_bottom(len),
+            _ => None,
+        };
+        if let Some(target) = maybe_target {
+            uf.queue_stream_scroll_target(target, |idx, _| {
+                let ikey = feed_items
+                    .get(idx)
+                    .map_or(idx as u64, FeedItem::stable_u64_key);
+                (ikey, None)
+            });
+        }
     }
 
     pub fn send_plugin_message<C: PluginCore>(&mut self, plugin_id: &str, msg: C::Message) {
@@ -958,27 +1157,76 @@ impl BrowserShell {
                     .insert(*wid, EguiWindowChrome::for_tree(win.tab_tree()));
             }
         }
+        let live_private_tabs = self.workspace.all_private_live_tab_ids();
+        let mut per_tab_evicted: HashSet<MediaKey> = HashSet::new();
         for (tid, _, is_priv) in &fx.stashed_tabs {
             self.search_states.remove(tid);
+            self.unified_feeds.stash_tab(*tid, *is_priv);
             for ch in self.chrome.values_mut() {
                 ch.clear_tab_ephemeral(*tid);
             }
             if *is_priv {
                 self.sandbox_clipboard = None;
+                if !fx.all_private_closed
+                    && let Ok(mut guard) = self.tab_private_media.write()
+                    && let Some(closed_keys) = guard.remove(tid)
+                {
+                    guard.retain(|other_tid, _| live_private_tabs.contains(other_tid));
+                    for key in closed_keys {
+                        let still_used = guard.values().any(|set| set.contains(&key));
+                        if !still_used {
+                            if let MediaKey::Ephemeral(ref ephem) = key
+                                && let Ok(mut pbytes) = self.media.private_bytes().write()
+                            {
+                                pbytes.remove(ephem);
+                            }
+                            self.media.invalidate_key(key.clone());
+                            per_tab_evicted.insert(key);
+                        }
+                    }
+                }
             }
             if self.drag_state.is_some_and(|d| d.dragged_tab == *tid) {
                 self.drag_state = None;
             }
         }
+        if !per_tab_evicted.is_empty() {
+            if let Ok(guard) = self.repaint_ctx.lock()
+                && let Some(ref ctx) = *guard
+            {
+                forget_private_media_keys(ctx, &per_tab_evicted);
+            }
+            self.pending_purged_private_keys.extend(per_tab_evicted);
+        }
         for tid in &fx.discarded_tabs {
             self.search_states.remove(tid);
+            self.unified_feeds.remove(*tid);
             for ch in self.chrome.values_mut() {
                 ch.clear_tab_ephemeral(*tid);
             }
         }
+        for (wid, tid, _, is_priv) in &fx.restored_tabs {
+            if self
+                .workspace
+                .window(*wid)
+                .and_then(|w| w.tab_tree().nodes.get(tid))
+                .is_some_and(|n| n.is_container())
+            {
+                let _ = self.unified_feeds.restore_tab(*tid, *is_priv);
+            }
+        }
+        if fx.closed_history_changed || !fx.stashed_tabs.is_empty() || !fx.discarded_tabs.is_empty()
+        {
+            self.unified_feeds
+                .prune_closed(&self.workspace.retained_closed_tab_ids());
+        }
 
         if fx.all_private_closed {
             self.sandbox_clipboard = None;
+            self.unified_feeds.purge_all_private();
+            if let Ok(mut guard) = self.tab_private_media.write() {
+                guard.clear();
+            }
             let purged = self.media.clear_private();
             if let Ok(guard) = self.repaint_ctx.lock()
                 && let Some(ref ctx) = *guard
@@ -1317,6 +1565,9 @@ impl BrowserShell {
         }
 
         if out.close_window {
+            if self.recording_keybind.as_ref().is_some_and(|r| r.from_window) {
+                self.recording_keybind = None;
+            }
             self.settings.mark_window_closed();
         }
 
@@ -1324,6 +1575,9 @@ impl BrowserShell {
             && let Some(wid) = self.workspace.focused_id()
             && let Some(active_id) = self.workspace.window(wid).and_then(|w| w.active_tab_id())
         {
+            if self.recording_keybind.as_ref().is_some_and(|r| !r.from_window) {
+                self.recording_keybind = None;
+            }
             let route = PluginRoute::settings(Some(&sec));
             let fx = self.workspace.modify_tab(
                 wid,
@@ -1669,12 +1923,88 @@ impl BrowserShell {
     }
 
     pub fn open_settings(&mut self, section: Option<&str>) {
+        if section.is_some() {
+            self.recording_keybind = None;
+        }
         self.settings.mark_window_open(section);
     }
 
     pub fn apply_settings_event(&mut self, ev: SettingsEvent) {
         let out = self.settings.handle(ev, &mut self.router);
         self.apply_settings_outcome(out);
+    }
+
+    /// Starts live keyboard chord/sequence capture for `target` in `SettingsWindow` (`from_window == true`)
+    /// or `bough://settings` (`from_window == false`).
+    pub fn begin_keybind_recording(&mut self, target: KeybindDraftKey, from_window: bool) {
+        self.pending_unfocus = true;
+        self.recording_keybind = Some(KeybindRecordingState {
+            target,
+            steps: Vec::new(),
+            from_window,
+        });
+    }
+
+    /// Returns the active live keybind recording session, if any.
+    pub fn active_keybind_recording(&self) -> Option<&KeybindRecordingState> {
+        self.recording_keybind.as_ref()
+    }
+
+    /// Cancels active live keybind recording without modifying stored keybindings.
+    pub fn cancel_keybind_recording(&mut self) -> bool {
+        self.recording_keybind.take().is_some()
+    }
+
+    /// Commits any captured chords from the active live keybind recording session (stripping
+    /// conflicting bindings in the same scope) and exits recording mode.
+    pub fn finish_keybind_recording(&mut self) -> bool {
+        let Some(rec) = self.recording_keybind.take() else {
+            return false;
+        };
+        if rec.steps.is_empty() {
+            return true;
+        }
+        let formatted = KeybindSequence { steps: rec.steps }.format_display();
+        let msg = match rec.target {
+            KeybindDraftKey::Shell(action_name) => ShellSettingsMessage::SetShellKeybind {
+                action_name,
+                raw_csv: formatted,
+            },
+            KeybindDraftKey::Stream(action_id) => ShellSettingsMessage::SetStreamKeybind {
+                action_id,
+                raw_csv: formatted,
+            },
+            KeybindDraftKey::Plugin {
+                plugin_id,
+                action_id,
+            } => ShellSettingsMessage::SetPluginKeybind {
+                plugin_id,
+                action_id,
+                raw_csv: formatted,
+            },
+        };
+        self.apply_settings_event(SettingsEvent::ui(msg, rec.from_window));
+        true
+    }
+
+    pub(crate) fn trigger_plugin_file_dialog(
+        &mut self,
+        dialog_req: FileDialogRequest<RouterMessage>,
+    ) {
+        if self.settings.profile().is_sandboxed {
+            let rmsg = (dialog_req.on_picked)(None);
+            let pid = rmsg.plugin_id.clone();
+            let ctx = self.make_plugin_update_ctx(None);
+            let out = self
+                .router
+                .update_plugin(&self.workspace, ctx, &mut self.media, rmsg);
+            self.apply_plugin_outcome(Some(&pid), out);
+        } else {
+            let on_picked = dialog_req.on_picked;
+            self.spawn_os_file_dialog(dialog_req.spec, move |picked| {
+                AsyncShellEvent::Plugin(on_picked(picked))
+            });
+        }
     }
 
     pub fn open_settings_tab(&mut self, section: Option<&str>) {
@@ -2401,31 +2731,58 @@ impl BrowserShell {
         let Some(active_id) = self.focused_tree().and_then(|t| t.active_tab_id) else {
             return;
         };
-        let Some(pid) = self
-            .focused_tree()
-            .and_then(|t| self.active_plugin_for_tree(t))
-            .map(str::to_string)
-        else {
-            return;
-        };
         let q = self
             .search_states
             .get(&active_id)
             .map(|s| s.query.clone())
             .unwrap_or_default();
-        let ctx = self.make_plugin_update_ctx(None);
-        let out = self.router.dispatch_event(
-            &self.workspace,
-            &pid,
-            ctx,
-            &mut self.media,
-            PluginEvent::SearchStep {
-                tab_id: active_id,
-                forward,
-                query: q,
-            },
-        );
-        self.apply_plugin_outcome(Some(&pid), out);
+        if let Some(pid) = self
+            .focused_tree()
+            .and_then(|t| self.active_plugin_for_tree(t))
+            .map(str::to_string)
+        {
+            let ctx = self.make_plugin_update_ctx(None);
+            let out = self.router.dispatch_event(
+                &self.workspace,
+                &pid,
+                ctx,
+                &mut self.media,
+                PluginEvent::SearchStep {
+                    tab_id: active_id,
+                    forward,
+                    query: q,
+                },
+            );
+            self.apply_plugin_outcome(Some(&pid), out);
+            return;
+        }
+        if self.active_unified_feed_container(None) == Some(active_id)
+            && !q.trim().is_empty()
+            && let Some(wid) = self.workspace.focused_id()
+            && let Some((feed_items, is_priv)) = self.workspace.window(wid).map(|win| {
+                let tree = win.tab_tree();
+                let priv_flag = tree.is_private_window
+                    || tree.nodes.get(&active_id).is_some_and(|n| n.is_private);
+                (
+                    self.collect_sorted_unified_feed_items(tree, active_id),
+                    priv_flag,
+                )
+            })
+        {
+            let hits = matching_feed_item_indices(&feed_items, &q);
+            if !hits.is_empty() {
+                let uf = self.unified_feeds.entry_or_default(active_id, is_priv);
+                uf.stream.clamp_focus_index(feed_items.len());
+                if let Some(target) = uf.stream.step_search_match(&hits, forward) {
+                    uf.queue_stream_scroll_target(target, |idx, _| {
+                        let ikey = feed_items
+                            .get(idx)
+                            .map_or(idx as u64, FeedItem::stable_u64_key);
+                        (ikey, None)
+                    });
+                }
+            }
+        }
     }
 
     pub(crate) fn close_search(&mut self, wid: RuntimeWindowId) {
@@ -2471,6 +2828,14 @@ impl BrowserShell {
             return;
         }
         let target_wid = current_window.or_else(|| self.workspace.focused_id());
+        if let Some(active_id) = target_wid
+            .and_then(|w| self.workspace.window(w))
+            .and_then(|w| w.active_tab_id())
+            && let Some(uf) = self.unified_feeds.get_mut(active_id)
+            && uf.autoscroll.cancel()
+        {
+            return;
+        }
         if let Some(wid) = target_wid
             && let Some(ch) = self.chrome.get_mut(&wid)
         {
@@ -2713,6 +3078,29 @@ impl BrowserShell {
             SequenceMatchOutcome::None => {}
         }
 
+        // 2b. Built-in Container UnifiedFeed scoped stream navigation (`ShellSettings::stream_keybinds`)
+        if let Some(container_id) = self.active_unified_feed_container(window_id) {
+            let eff_wid = window_id.or_else(|| self.workspace.focused_id());
+            let has_modal_overlay = eff_wid.and_then(|w| self.chrome.get(&w)).is_some_and(|ch| {
+                ch.renaming_tab.is_some() || ch.context_menu_tab.is_some() || ch.is_history_open
+            });
+            if !has_modal_overlay {
+                match self.settings.compiled_stream_keybinds().match_input(
+                    UNIFIED_FEED_KEYBIND_SCOPE,
+                    &input,
+                    is_input_focused,
+                    &mut self.key_seq_state,
+                ) {
+                    SequenceMatchOutcome::Matched(action_id) => {
+                        self.handle_unified_feed_stream_action(container_id, &action_id);
+                        return true;
+                    }
+                    SequenceMatchOutcome::PendingPrefix => return true,
+                    SequenceMatchOutcome::None => {}
+                }
+            }
+        }
+
         // 3. Scoped active plugin keybinds (single-key & multi-key sequences)
         if let Some(ref pid) = active_pid
             && let Some(compiled) = self.router.compiled_keybinds_for(pid)
@@ -2807,6 +3195,7 @@ impl BrowserShell {
 
         let mut kept_events = Vec::with_capacity(raw_input.events.len());
         let mut suppress_next_text_for_consumed_key = false;
+        let mut suppress_next_text_unconditionally = false;
 
         for ev in raw_input.events.drain(..) {
             match ev {
@@ -2817,6 +3206,39 @@ impl BrowserShell {
                     ..
                 } => {
                     let kp = key_press_input_from_egui(key, modifiers);
+                    if self.recording_keybind.is_some() {
+                        let is_plain_escape = !kp.ctrl
+                            && !kp.alt
+                            && !kp.shift
+                            && !kp.command
+                            && (kp.code == DomainKeyCode::Escape
+                                || matches!(kp.key, DomainKey::Named(DomainNamedKey::Escape)));
+                        let is_plain_enter = !kp.ctrl
+                            && !kp.alt
+                            && !kp.shift
+                            && !kp.command
+                            && (kp.code == DomainKeyCode::Enter
+                                || matches!(kp.key, DomainKey::Named(DomainNamedKey::Enter)));
+                        if is_plain_escape {
+                            self.cancel_keybind_recording();
+                        } else if is_plain_enter
+                            && self
+                                .recording_keybind
+                                .as_ref()
+                                .is_some_and(|r| !r.steps.is_empty())
+                        {
+                            self.finish_keybind_recording();
+                        } else if let Some(chord) = extract_candidate_chords(&kp).into_iter().next()
+                            && let Some(ref mut rec) = self.recording_keybind
+                        {
+                            rec.steps.push(chord);
+                        }
+                        suppress_next_text_for_consumed_key = true;
+                        suppress_next_text_unconditionally = true;
+                        continue;
+                    }
+
+                    suppress_next_text_unconditionally = false;
                     let consumed = self.handle_key_pressed(focused_wid, kp, is_input_focused);
                     if consumed {
                         suppress_next_text_for_consumed_key = true;
@@ -2825,9 +3247,11 @@ impl BrowserShell {
                         kept_events.push(ev);
                     }
                 }
-                egui::Event::Text(_) if suppress_next_text_for_consumed_key && !is_input_focused => {
-                    // Consumed shortcut (such as `/` opening search or `q` opening scratchpad) must not
-                    // also inject its printable character into the newly focused TextEdit on this frame!
+                egui::Event::Text(_)
+                    if suppress_next_text_unconditionally
+                        || (suppress_next_text_for_consumed_key && !is_input_focused) =>
+                {
+                    // Consumed shortcut or live-recorded chord must not inject printable text.
                 }
                 egui::Event::PointerButton {
                     button: egui::PointerButton::Extra1,
@@ -3128,6 +3552,8 @@ impl BrowserShell {
                     return;
                 }
 
+                let ctx_for_priv = ui.ctx().clone();
+                set_active_private_rendering_tab(&ctx_for_priv, is_private.then_some(active_id));
                 let mut out_msgs = Vec::new();
                 self.router.ui_plugin_tab(
                     ui,
@@ -3138,6 +3564,7 @@ impl BrowserShell {
                     &view_ctx,
                     &mut out_msgs,
                 );
+                set_active_private_rendering_tab(&ctx_for_priv, None);
                 for rmsg in out_msgs {
                     let pid = rmsg.plugin_id.clone();
                     let uctx = self.make_plugin_update_ctx(Some(wid));
@@ -3385,9 +3812,17 @@ impl BrowserShell {
             .with_inner_size([w, h])
             .with_min_inner_size([560.0, 420.0]);
         let mut close_req = false;
+        let mut resized_to: Option<(f32, f32)> = None;
         ctx.show_viewport_immediate(vp_id, builder, |vp_ui, _class| {
             if vp_ui.ctx().input(|i| i.viewport().close_requested()) {
                 close_req = true;
+            }
+            if let Some(inner_rect) = vp_ui.ctx().input(|i| i.viewport().inner_rect) {
+                let iw = inner_rect.width();
+                let ih = inner_rect.height();
+                if iw >= 560.0 && ih >= 420.0 && ((iw - w).abs() > 1.0 || (ih - h).abs() > 1.0) {
+                    resized_to = Some((iw, ih));
+                }
             }
             let mut style = (*vp_ui.ctx().global_style()).clone();
             style.visuals = palette_to_visuals(&global_p);
@@ -3399,7 +3834,13 @@ impl BrowserShell {
                     crate::settings_view::ui_settings_surface(self, ui, &sec, true, &global_p);
                 });
         });
+        if let Some((nw, nh)) = resized_to {
+            self.settings.on_settings_window_resized(nw, nh);
+        }
         if close_req {
+            if self.recording_keybind.as_ref().is_some_and(|r| r.from_window) {
+                self.recording_keybind = None;
+            }
             self.settings.mark_window_closed();
         }
     }
