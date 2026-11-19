@@ -1,0 +1,905 @@
+//! `Board` Index view (`/{board}/` pages): OP `PostCard`s, collapsible tall OP comments,
+//! omitted-post summaries, indented preview replies, pagination, and `MiddleClickAutoScroll`.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+
+use bough_core::{CardMediaSpec, CardPadding, CardWidthMode, MediaExpansionMode, TabId};
+use bough_egui::{
+    EguiViewContext, PluginSnapshot, UniversalCard, compute_egui_card_width,
+    contrast_text_on_color, mark_card_pointer_consumed, mark_middle_press_consumed,
+    reset_card_interaction_flags,
+};
+use bough_runtime::{MediaStore, ScrollOp};
+use egui::{
+    Align, CornerRadius, CursorIcon, Frame, Id, Margin, RichText, ScrollArea, Stroke, Ui,
+};
+
+use crate::core::{BoardMessage, ChanCore, Message, StreamViewport, TabSession, is_thread_visible};
+use crate::egui_view::media::{
+    EguiPostMediaConfig, configure_egui_post_media, format_post_file_info,
+    render_country_flag_badge, show_egui_post_media,
+};
+use crate::egui_view::post_card::{
+    build_post_card_tight_spec, push_comment_interaction_message, render_status_pill,
+};
+use crate::egui_view::rich_comment::render_selectable_rich_comment;
+use crate::egui_view::state::ChanEguiTabCache;
+use crate::egui_view::{
+    egui_board_thread_card_id, egui_nested_post_card_id, egui_post_comment_id, ui_chan_toolbar,
+    ui_toolbar_button, ui_toolbar_disabled_button, ui_toolbar_filter_input, ui_toolbar_pill,
+    ui_toolbar_refresh_button, ui_toolbar_toggle_button,
+};
+use crate::model::api::post::Post;
+use crate::model::tab::{ChanRoute, TabKind};
+
+#[allow(clippy::too_many_arguments)]
+pub fn ui_board_view(
+    ui: &mut Ui,
+    tab_cache: &mut ChanEguiTabCache,
+    core: &ChanCore,
+    tab_id: TabId,
+    route: &ChanRoute,
+    board_code: &str,
+    page: u32,
+    snap: PluginSnapshot<'_, ChanRoute, TabSession, MediaStore>,
+    ctx: &EguiViewContext<'_>,
+    out_messages: &mut Vec<Message>,
+) {
+    let p = ctx.palette;
+    let session = snap.tab(tab_id).unwrap_or(&core.default_state);
+    let archive = core.archive_for_tab(snap.tabs, snap.topology(), tab_id);
+    let tab_kind = TabKind::View(route.clone());
+    let font_scale = core.settings.post_font_scale;
+    let scale = font_scale.clamp(0.5, 3.0);
+    let width_mode = core.settings.post_card_width_mode;
+    let max_card_width = core.settings.effective_post_card_max_width();
+    let op_max_h_setting = core.settings.effective_op_comment_max_height();
+
+    tab_cache.sync_session_frame_checks(session, &tab_kind, &core.compiled_filters);
+
+    // 1. Top Toolbar
+    ui_chan_toolbar(ui, &p, |left_ui, right_ui| {
+        left_ui.label(
+            RichText::new(format!("/{board_code}/ - Board Index"))
+                .size(14.0)
+                .strong()
+                .color(p.text_primary),
+        );
+        ui_toolbar_pill(left_ui, &format!("Page {page}"), &p);
+
+        if ui_toolbar_button(left_ui, "📋 Catalog", &p).clicked() {
+            out_messages.push(Message::Board(BoardMessage::OpenCatalog(
+                board_code.to_string(),
+            )));
+        }
+        if ui_toolbar_button(left_ui, "💾 Archive", &p).clicked() {
+            out_messages.push(Message::Board(BoardMessage::OpenArchive(
+                board_code.to_string(),
+            )));
+        }
+        if ui_toolbar_toggle_button(left_ui, "✏ New Thread", session.draft.is_open, &p).clicked() {
+            out_messages.push(Message::Board(BoardMessage::ToggleQuickReply));
+        }
+
+        // Right controls (right-to-left)
+        if ui_toolbar_refresh_button(right_ui, core.is_refreshing, &p).clicked() {
+            out_messages.push(Message::Board(BoardMessage::Refresh));
+        }
+        if ui_toolbar_button(right_ui, "Next ▶", &p).clicked() {
+            out_messages.push(Message::Board(BoardMessage::NextPage));
+        }
+        if page > 1 {
+            if ui_toolbar_button(right_ui, "◀ Prev", &p).clicked() {
+                out_messages.push(Message::Board(BoardMessage::PrevPage));
+            }
+        } else {
+            ui_toolbar_disabled_button(right_ui, "◀ Prev", &p);
+        }
+        if let Some(next_filter) =
+            ui_toolbar_filter_input(right_ui, tab_id, &session.search_filter, &p)
+        {
+            out_messages.push(Message::Board(BoardMessage::FilterChanged(next_filter)));
+        }
+    });
+
+    let highlight_matches: BTreeSet<usize> = if session.in_page_search_highlight
+        && !session.in_page_search_query.trim().is_empty()
+    {
+        session
+            .matching_visible_post_indices(board_code, &core.compiled_filters)
+            .into_iter()
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+
+    reset_card_interaction_flags(ui.ctx());
+    let vp_rect_pre = ui.available_rect_before_wrap();
+    let vp_h = vp_rect_pre.height().max(200.0);
+
+    let mut override_y = tab_cache
+        .board_autoscroll
+        .pre_scroll_step(ui.ctx(), tab_cache.board_scroll_y);
+    let mut align_thread_no: Option<(u64, Option<Vec<u64>>)> = None;
+    for op in std::mem::take(&mut tab_cache.pending_board_ops) {
+        match op {
+            ScrollOp::SnapTop => override_y = Some(0.0),
+            ScrollOp::SnapBottom => override_y = Some(1_000_000.0),
+            ScrollOp::ScrollToY(y) => override_y = Some(y.max(0.0)),
+            ScrollOp::ScrollBy(dy) => {
+                override_y = Some((tab_cache.board_scroll_y + dy).max(0.0));
+            }
+            ScrollOp::AlignItem {
+                item_key, sub_path, ..
+            } => {
+                align_thread_no = Some((item_key, sub_path));
+            }
+        }
+    }
+
+    let mut sa = ScrollArea::vertical()
+        .id_salt(("chan_egui_board_scroll", tab_id, page))
+        .auto_shrink([false, false]);
+    if let Some(y) = override_y {
+        sa = sa.vertical_scroll_offset(y);
+    }
+
+    let sa_out = sa.show(ui, |ui| {
+        Frame::NONE.inner_margin(Margin::same(12)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 12.0;
+
+            let Some(index_page) = session.board_data() else {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(24.0);
+                    ui.label(
+                        RichText::new("Loading board index...")
+                            .size(14.0)
+                            .color(p.text_muted),
+                    );
+                });
+                return;
+            };
+
+            let avail_stream_w = ui.available_width().max(240.0);
+
+            for (idx, thread) in index_page.threads.iter().enumerate() {
+                if !is_thread_visible(
+                    thread,
+                    board_code,
+                    &session.search_filter,
+                    &core.compiled_filters,
+                ) {
+                    continue;
+                }
+                let Some(op) = thread.op() else {
+                    continue;
+                };
+
+                let is_focused = idx == session.focused_idx;
+                let is_root_focused = is_focused && session.focused_nested_path().is_none();
+                let is_matched = highlight_matches.contains(&idx);
+                let thread_no = op.no;
+                let open_title = format!("/{board_code}/ - {}", op.tab_title(36));
+                let is_you = session.is_you_post(op.no);
+                let quotes_you = session.quotes_you_post(op);
+                let is_comment_expanded = session.is_comment_expanded(op.no);
+                let op_path = vec![op.no];
+                let is_media_expanded = session.is_media_path_expanded(&op_path);
+                let media_mode = if is_media_expanded {
+                    MediaExpansionMode::Fit
+                } else {
+                    MediaExpansionMode::Thumbnail
+                };
+
+                let max_op_outer_w = match width_mode {
+                    CardWidthMode::Expand => avail_stream_w,
+                    CardWidthMode::Fixed | CardWidthMode::Tight => {
+                        if max_card_width > 0.0 {
+                            avail_stream_w.min(max_card_width.max(200.0))
+                        } else {
+                            avail_stream_w
+                        }
+                    }
+                };
+                let max_op_exp_h = (vp_h - 140.0).max(200.0);
+
+                let file_info_str = format_post_file_info(op);
+                let configured_media = configure_egui_post_media(EguiPostMediaConfig {
+                    tab_id: Some(tab_id),
+                    client: &core.client,
+                    archive,
+                    board_code,
+                    thread_no: op.no,
+                    post: op,
+                    current_path: &op_path,
+                    expansion_mode: media_mode,
+                    max_thumbnail_box: 175.0,
+                    max_inner_width: (max_op_outer_w - 24.0).max(160.0),
+                    max_expanded_height: max_op_exp_h,
+                    col_gap: 12.0,
+                    font_scale: scale,
+                    extra_min_text_width: 0.0,
+                    image_scaling_mode: ctx.image_scaling_mode,
+                    for_screenshot: false,
+                });
+                let media_spec = configured_media
+                    .as_ref()
+                    .map_or(CardMediaSpec::None, |m| m.resolve_spec(snap.media));
+                let should_push_down = configured_media
+                    .as_ref()
+                    .is_some_and(|m| m.should_push_down(snap.media));
+
+                let replies_count = op.replies.unwrap_or(thread.replies().len() as u32);
+                let images_count = op.images.unwrap_or(0);
+                let stats_label = format!("💬 {replies_count}  🖼 {images_count}");
+
+                let delete_confirm_opt = session
+                    .delete_confirm
+                    .as_ref()
+                    .filter(|dc| dc.post_no == op.no);
+
+                let padding = CardPadding {
+                    top: 12.0,
+                    right: 12.0,
+                    bottom: 12.0,
+                    left: 12.0,
+                };
+                let body_cap = if op_max_h_setting > 0.0 && op_max_h_setting.is_finite() {
+                    Some((op_max_h_setting * scale).round())
+                } else {
+                    None
+                };
+
+                let explicit_outer_w = match width_mode {
+                    CardWidthMode::Expand => Some(avail_stream_w),
+                    CardWidthMode::Fixed => Some(max_op_outer_w),
+                    CardWidthMode::Tight => {
+                        let clean_com = op.clean_com();
+                        let trailing = vec![stats_label.clone()];
+                        let right = vec!["Open Thread →".to_string()];
+                        let min_inner = if !thread.replies().is_empty() {
+                            380.0
+                        } else {
+                            0.0
+                        };
+                        let spec = build_post_card_tight_spec(
+                            op,
+                            scale,
+                            false,
+                            padding,
+                            "#",
+                            false,
+                            true,
+                            is_you,
+                            quotes_you,
+                            is_matched,
+                            false,
+                            false,
+                            false,
+                            &[],
+                            &trailing,
+                            &right,
+                            file_info_str.as_deref(),
+                            delete_confirm_opt.is_some(),
+                            media_spec,
+                            0,
+                            clean_com.as_deref(),
+                            body_cap,
+                            is_comment_expanded,
+                            min_inner,
+                        );
+                        Some(
+                            compute_egui_card_width(ui.ctx(), &spec, avail_stream_w, max_card_width)
+                                .min(avail_stream_w),
+                        )
+                    }
+                };
+
+                let semantic_border = if is_you {
+                    Some((p.accent_green, 2.0))
+                } else if quotes_you {
+                    Some((p.accent_orange, 2.0))
+                } else {
+                    None
+                };
+
+                let msg_cell: RefCell<Vec<Message>> = RefCell::new(Vec::new());
+                let reply_rects: RefCell<Vec<(Vec<u64>, egui::Rect)>> = RefCell::new(Vec::new());
+
+                let resp = {
+                    let msg_ref = &msg_cell;
+                    let rrects_ref = &reply_rects;
+                    let comment_cache = &tab_cache.rich_comments;
+                    let s_body = (13.0 * scale).round();
+                    let s_meta = (12.0 * scale).round();
+                    let board_owned = board_code.to_string();
+                    let board_owned_right = board_code.to_string();
+                    let open_title_right = open_title.clone();
+
+                    let mut card = UniversalCard::new(idx, &p)
+                        .id(egui_board_thread_card_id(tab_id, op.no))
+                        .padding(padding)
+                        .outer_width(explicit_outer_w)
+                        .font_scale(scale)
+                        .focused(is_root_focused)
+                        .matched(is_matched)
+                        .semantic_border(semantic_border)
+                        .background_override(Some(p.bg_card))
+                        .sense_click(true)
+                        .sense_middle_click(true);
+
+                    let stats_owned = stats_label;
+                    card = card.header_left(move |ui| {
+                        let num_col = if is_root_focused {
+                            p.accent
+                        } else {
+                            p.text_muted
+                        };
+                        let num_btn = egui::Button::new(
+                            RichText::new(format!("#{}", op.no))
+                                .size(s_body)
+                                .color(num_col),
+                        )
+                        .fill(egui::Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE);
+                        let nresp = ui.add(num_btn);
+                        if nresp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if nresp.clicked() {
+                            mark_card_pointer_consumed(ui.ctx());
+                            if let Ok(mut g) = msg_ref.try_borrow_mut() {
+                                g.push(Message::Board(BoardMessage::QuotePost {
+                                    thread_no: op.no,
+                                    post_no: op.no,
+                                }));
+                            }
+                        }
+
+                        if is_you {
+                            let btn = egui::Button::new(
+                                RichText::new("(You)").size(10.0).color(p.text_primary),
+                            )
+                            .fill(p.accent_green)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(3));
+                            if ui.add(btn).clicked() {
+                                mark_card_pointer_consumed(ui.ctx());
+                                if let Ok(mut g) = msg_ref.try_borrow_mut() {
+                                    g.push(Message::Board(BoardMessage::TogglePostYou(op.no)));
+                                }
+                            }
+                        } else if quotes_you {
+                            render_status_pill(
+                                ui,
+                                "↩ (You)",
+                                p.accent_orange,
+                                contrast_text_on_color(&p, p.accent_orange),
+                            );
+                        }
+
+                        if op.is_sticky() {
+                            render_status_pill(ui, "📌 Sticky", p.accent_green, p.text_primary);
+                        }
+
+                        if let Some(ref code) = op.country {
+                            render_country_flag_badge(
+                                ui,
+                                Some(tab_id),
+                                &core.client,
+                                archive,
+                                snap.media,
+                                code,
+                                op.country_name.as_deref(),
+                                scale,
+                                &p,
+                            );
+                        }
+
+                        ui.label(
+                            RichText::new(op.clean_name())
+                                .size(s_body)
+                                .color(p.text_secondary),
+                        );
+                        if let Some(ref trip) = op.trip {
+                            ui.label(RichText::new(trip).size(s_body).color(p.accent_green));
+                        }
+                        if let Some(ref now) = op.now {
+                            ui.label(RichText::new(now).size(s_meta).color(p.text_muted));
+                        }
+                        ui.label(RichText::new(stats_owned).size(11.0).color(p.text_muted));
+                    });
+
+                    card = card.header_right(move |ui| {
+                        let open_btn = egui::Button::new(
+                            RichText::new("Open Thread →")
+                                .size(12.0)
+                                .color(p.text_primary),
+                        )
+                        .fill(p.bg_input)
+                        .stroke(Stroke::new(1.0, p.border_color))
+                        .corner_radius(CornerRadius::same(4));
+                        let oresp = ui.add(open_btn);
+                        if oresp.clicked() {
+                            mark_card_pointer_consumed(ui.ctx());
+                            if let Ok(mut g) = msg_ref.try_borrow_mut() {
+                                g.push(Message::Board(BoardMessage::OpenThread {
+                                    board_code: board_owned_right.clone(),
+                                    thread_no,
+                                    title: open_title_right.clone(),
+                                }));
+                            }
+                        } else if oresp.middle_clicked() {
+                            mark_middle_press_consumed(ui.ctx());
+                            if let Ok(mut g) = msg_ref.try_borrow_mut() {
+                                g.push(Message::Board(BoardMessage::OpenThreadBackground {
+                                    board_code: board_owned_right,
+                                    thread_no,
+                                    title: open_title_right,
+                                }));
+                            }
+                        }
+
+                        if is_you && !op.is_deleted() {
+                            let del_btn = egui::Button::new(
+                                RichText::new("🗑").size(11.0).color(p.text_muted),
+                            )
+                            .fill(egui::Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE);
+                            if ui.add(del_btn).clicked() {
+                                mark_card_pointer_consumed(ui.ctx());
+                                if let Ok(mut g) = msg_ref.try_borrow_mut() {
+                                    g.push(Message::Board(BoardMessage::OpenDeletePost {
+                                        thread_no: op.no,
+                                        post_no: op.no,
+                                    }));
+                                }
+                            }
+                        }
+                    });
+
+                    if let Some(confirm) = delete_confirm_opt {
+                        card = card.push_sub_header(move |ui| {
+                            let mut tmp = Vec::new();
+                            super::quick_reply::render_delete_confirmation_bar(
+                                ui, confirm, &p, &mut tmp,
+                            );
+                            if !tmp.is_empty()
+                                && let Ok(mut g) = msg_ref.try_borrow_mut()
+                            {
+                                g.extend(tmp);
+                            }
+                        });
+                    }
+
+                    if let Some(finfo) = file_info_str {
+                        card = card.push_sub_header(move |ui| {
+                            ui.label(
+                                RichText::new(finfo)
+                                    .size((11.0 * scale).round())
+                                    .color(p.text_muted),
+                            );
+                        });
+                    }
+
+                    if let Some(cm) = configured_media {
+                        card = card.media(should_push_down, move |ui| {
+                            let m_resp = show_egui_post_media(ui, cm, snap.media, &p);
+                            if m_resp.toggle_expand_clicked
+                                && let Ok(mut g) = msg_ref.try_borrow_mut()
+                            {
+                                g.push(Message::Board(BoardMessage::ToggleExpandMedia(op.no)));
+                            }
+                        });
+                    }
+
+                    if let Some(sub) = op.clean_sub().filter(|s| !s.is_empty()) {
+                        card = card.heading(sub, None);
+                    }
+
+                    if let Some(raw_com) = op.com.as_deref() {
+                        let path_for_com = op_path.clone();
+                        let com_id = egui_post_comment_id(tab_id, &path_for_com);
+                        let cap_px = body_cap.unwrap_or(f32::INFINITY);
+                        card = card.collapsible_body_with_labels(
+                            Id::unique(("chan_egui_board_op_body", tab_id, op.no)),
+                            cap_px,
+                            is_comment_expanded,
+                            ("▼ Show Full Post", "▲ Collapse Post"),
+                            move |ui| {
+                                if let Some(act) = render_selectable_rich_comment(
+                                    ui,
+                                    Some(com_id),
+                                    Some(comment_cache),
+                                    raw_com,
+                                    false,
+                                    &session.you_posts,
+                                    session.body_pool_clear_epoch,
+                                    &path_for_com,
+                                    13.0,
+                                    scale,
+                                    &p,
+                                    true,
+                                ) && let Ok(mut g) = msg_ref.try_borrow_mut()
+                                {
+                                    push_comment_interaction_message(act, &mut g);
+                                }
+                            },
+                        );
+                    }
+
+                    let omitted_posts = op.omitted_posts.unwrap_or(0);
+                    let omitted_images = op.omitted_images.unwrap_or(0);
+                    let has_extra = omitted_posts > 0 || !thread.replies().is_empty();
+                    if has_extra {
+                        let open_title_omitted = open_title.clone();
+                        card = card.extra_children(move |ui| {
+                            ui.spacing_mut().item_spacing.y = 8.0;
+                            if omitted_posts > 0 {
+                                let omitted_str = if omitted_images > 0 {
+                                    format!(
+                                        "… {omitted_posts} posts and {omitted_images} images omitted. Click to view."
+                                    )
+                                } else {
+                                    format!("… {omitted_posts} posts omitted. Click to view.")
+                                };
+                                let btn = egui::Button::new(
+                                    RichText::new(omitted_str).size(11.0).color(p.text_muted),
+                                )
+                                .fill(egui::Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE);
+                                let o_resp = ui.add(btn);
+                                if o_resp.clicked() {
+                                    mark_card_pointer_consumed(ui.ctx());
+                                    if let Ok(mut g) = msg_ref.try_borrow_mut() {
+                                        g.push(Message::Board(BoardMessage::OpenThread {
+                                            board_code: board_owned.clone(),
+                                            thread_no,
+                                            title: open_title_omitted,
+                                        }));
+                                    }
+                                }
+                            }
+
+                            for reply in thread.replies() {
+                                let mut tmp_msgs = Vec::new();
+                                let r_rect = render_board_preview_reply(
+                                    ui,
+                                    tab_id,
+                                    core,
+                                    session,
+                                    archive,
+                                    snap.media,
+                                    comment_cache,
+                                    &board_owned,
+                                    op.no,
+                                    idx,
+                                    reply,
+                                    ctx,
+                                    &mut tmp_msgs,
+                                );
+                                if let Ok(mut rr) = rrects_ref.try_borrow_mut() {
+                                    rr.push((vec![op.no, reply.no], r_rect));
+                                }
+                                if !tmp_msgs.is_empty()
+                                    && let Ok(mut g) = msg_ref.try_borrow_mut()
+                                {
+                                    g.extend(tmp_msgs);
+                                }
+                            }
+                        });
+                    }
+
+                    card.show(ui)
+                };
+
+                out_messages.extend(msg_cell.into_inner());
+                if resp.body_toggle_clicked {
+                    out_messages.push(Message::Board(BoardMessage::ToggleExpandComment(op.no)));
+                }
+                if resp.clicked {
+                    out_messages.push(Message::Board(BoardMessage::ThreadFocused(idx)));
+                }
+                if resp.middle_clicked {
+                    out_messages.push(Message::Board(BoardMessage::OpenThreadBackground {
+                        board_code: board_code.to_string(),
+                        thread_no,
+                        title: open_title,
+                    }));
+                }
+
+                if let Some((target_key, ref sub_path)) = align_thread_no
+                    && target_key == op.no
+                {
+                    let target_rect = sub_path
+                        .as_ref()
+                        .and_then(|sp| {
+                            reply_rects
+                                .borrow()
+                                .iter()
+                                .find(|(p_vec, _)| p_vec == sp)
+                                .map(|(_, r)| *r)
+                        })
+                        .unwrap_or(resp.card_rect);
+                    ui.scroll_to_rect(target_rect, Some(Align::Center));
+                }
+            }
+        });
+    });
+
+    let actual_vp = sa_out.inner_rect;
+    let actual_scroll_y = sa_out.state.clamped_offset().y.max(0.0);
+    let actual_content_h = sa_out.content_size.y.max(actual_vp.height());
+    tab_cache.board_scroll_y = actual_scroll_y;
+
+    if (session.scroll_y - actual_scroll_y).abs() >= 1.0
+        || (session.viewport_height - actual_vp.height()).abs() >= 1.0
+    {
+        out_messages.push(Message::Board(BoardMessage::Scrolled(StreamViewport {
+            scroll_y: actual_scroll_y,
+            viewport_y: actual_vp.min.y,
+            viewport_width: actual_vp.width(),
+            viewport_height: actual_vp.height(),
+            content_height: actual_content_h,
+        })));
+    }
+
+    tab_cache
+        .board_autoscroll
+        .post_scroll_area(ui, actual_vp, &p);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_board_preview_reply(
+    ui: &mut Ui,
+    tab_id: TabId,
+    core: &ChanCore,
+    session: &TabSession,
+    archive: Option<&crate::model::archive_store::ArchiveStore>,
+    media_store: &MediaStore,
+    comment_cache: &RefCell<
+        std::collections::HashMap<
+            crate::egui_view::state::RichCommentCacheKey,
+            crate::egui_view::state::CachedRichComment,
+        >,
+    >,
+    board_code: &str,
+    thread_no: u64,
+    thread_idx: usize,
+    reply: &Post,
+    ctx: &EguiViewContext<'_>,
+    out_messages: &mut Vec<Message>,
+) -> egui::Rect {
+    let p = ctx.palette;
+    let scale = core.settings.post_font_scale.clamp(0.5, 3.0);
+    let s_body = (11.0 * scale).round();
+    let s_meta = (10.0 * scale).round();
+    let width_mode = core.settings.post_card_width_mode;
+    let max_card_width = core.settings.effective_post_card_max_width();
+
+    let reply_card_path = vec![thread_no, reply.no];
+    let reply_media_path = vec![reply.no];
+    let is_reply_focused = session.focused_nested_path() == Some(reply_card_path.as_slice());
+    let is_media_expanded = session.is_media_path_expanded(&reply_media_path);
+    let media_mode = if is_media_expanded {
+        MediaExpansionMode::Fit
+    } else {
+        MediaExpansionMode::Thumbnail
+    };
+    let is_you = session.is_you_post(reply.no);
+    let quotes_you = session.quotes_you_post(reply);
+
+    let mut rect_out = egui::Rect::NOTHING;
+    ui.horizontal_top(|ui| {
+        ui.add_space(28.0);
+        let avail_w = ui.available_width().max(160.0);
+        let max_outer_w = match width_mode {
+            CardWidthMode::Expand => avail_w,
+            CardWidthMode::Fixed | CardWidthMode::Tight => {
+                if max_card_width > 0.0 {
+                    avail_w.min(max_card_width.max(200.0))
+                } else {
+                    avail_w
+                }
+            }
+        };
+        let max_exp_h = (ctx.window_size.y - 200.0).max(200.0);
+
+        let file_info_str = format_post_file_info(reply);
+        let configured_media = configure_egui_post_media(EguiPostMediaConfig {
+            tab_id: Some(tab_id),
+            client: &core.client,
+            archive,
+            board_code,
+            thread_no,
+            post: reply,
+            current_path: &reply_media_path,
+            expansion_mode: media_mode,
+            max_thumbnail_box: 90.0,
+            max_inner_width: (max_outer_w - 20.0).max(140.0),
+            max_expanded_height: max_exp_h,
+            col_gap: 10.0,
+            font_scale: scale,
+            extra_min_text_width: 0.0,
+            image_scaling_mode: ctx.image_scaling_mode,
+            for_screenshot: false,
+        });
+        let media_spec = configured_media
+            .as_ref()
+            .map_or(CardMediaSpec::None, |m| m.resolve_spec(media_store));
+        let should_push_down = configured_media
+            .as_ref()
+            .is_some_and(|m| m.should_push_down(media_store));
+
+        let padding = CardPadding {
+            top: 8.0,
+            right: 10.0,
+            bottom: 8.0,
+            left: 10.0,
+        };
+        let explicit_outer_w = match width_mode {
+            CardWidthMode::Expand => Some(avail_w),
+            CardWidthMode::Fixed => Some(max_outer_w),
+            CardWidthMode::Tight => {
+                let clean_com = reply.clean_com();
+                let spec = build_post_card_tight_spec(
+                    reply,
+                    scale,
+                    true,
+                    padding,
+                    "↳ #",
+                    false,
+                    false,
+                    is_you,
+                    quotes_you,
+                    false,
+                    false,
+                    false,
+                    false,
+                    &[],
+                    &[],
+                    &[],
+                    file_info_str.as_deref(),
+                    false,
+                    media_spec,
+                    0,
+                    clean_com.as_deref(),
+                    None,
+                    false,
+                    0.0,
+                );
+                Some(compute_egui_card_width(ui.ctx(), &spec, avail_w, max_outer_w).min(avail_w))
+            }
+        };
+
+        let msg_cell: RefCell<Vec<Message>> = RefCell::new(Vec::new());
+        let resp = {
+            let msg_ref = &msg_cell;
+            let mut card = UniversalCard::new(0, &p)
+                .id(egui_nested_post_card_id(tab_id, &reply_card_path))
+                .compact(true)
+                .padding(padding)
+                .outer_width(explicit_outer_w)
+                .font_scale(scale)
+                .focused(is_reply_focused)
+                .background_override(Some(p.bg_input))
+                .sense_click(true);
+
+            card = card.header_left(move |ui| {
+                let num_btn = egui::Button::new(
+                    RichText::new(format!("↳ #{}", reply.no))
+                        .size(s_body)
+                        .color(if is_reply_focused {
+                            p.accent
+                        } else {
+                            p.text_muted
+                        }),
+                )
+                .fill(egui::Color32::TRANSPARENT)
+                .stroke(Stroke::NONE);
+                if ui.add(num_btn).clicked() {
+                    mark_card_pointer_consumed(ui.ctx());
+                    if let Ok(mut g) = msg_ref.try_borrow_mut() {
+                        g.push(Message::Board(BoardMessage::QuotePost {
+                            thread_no,
+                            post_no: reply.no,
+                        }));
+                    }
+                }
+                if is_you {
+                    render_status_pill(ui, "(You)", p.accent_green, p.text_primary);
+                } else if quotes_you {
+                    render_status_pill(
+                        ui,
+                        "↩ (You)",
+                        p.accent_orange,
+                        contrast_text_on_color(&p, p.accent_orange),
+                    );
+                }
+                if let Some(ref code) = reply.country {
+                    render_country_flag_badge(
+                        ui,
+                        Some(tab_id),
+                        &core.client,
+                        archive,
+                        media_store,
+                        code,
+                        reply.country_name.as_deref(),
+                        scale,
+                        &p,
+                    );
+                }
+                ui.label(
+                    RichText::new(reply.clean_name())
+                        .size(s_body)
+                        .color(p.text_secondary),
+                );
+                if let Some(ref trip) = reply.trip {
+                    ui.label(RichText::new(trip).size(s_body).color(p.accent_green));
+                }
+                if let Some(ref now) = reply.now {
+                    ui.label(RichText::new(now).size(s_meta).color(p.text_muted));
+                }
+            });
+
+            if let Some(finfo) = file_info_str {
+                card = card.push_sub_header(move |ui| {
+                    ui.label(
+                        RichText::new(finfo)
+                            .size((10.0 * scale).round())
+                            .color(p.text_muted),
+                    );
+                });
+            }
+
+            if let Some(cm) = configured_media {
+                card = card.media(should_push_down, move |ui| {
+                    let m_resp = show_egui_post_media(ui, cm, media_store, &p);
+                    if m_resp.toggle_expand_clicked
+                        && let Ok(mut g) = msg_ref.try_borrow_mut()
+                    {
+                        g.push(Message::Board(BoardMessage::ToggleExpandMedia(reply.no)));
+                    }
+                });
+            }
+
+            if let Some(raw_com) = reply.com.as_deref() {
+                let path_for_com = reply_media_path;
+                let com_id = egui_post_comment_id(tab_id, &path_for_com);
+                card = card.body(move |ui| {
+                    if let Some(act) = render_selectable_rich_comment(
+                        ui,
+                        Some(com_id),
+                        Some(comment_cache),
+                        raw_com,
+                        false,
+                        &session.you_posts,
+                        session.body_pool_clear_epoch,
+                        &path_for_com,
+                        11.0,
+                        scale,
+                        &p,
+                        true,
+                    ) && let Ok(mut g) = msg_ref.try_borrow_mut()
+                    {
+                        push_comment_interaction_message(act, &mut g);
+                    }
+                });
+            }
+
+            card.show(ui)
+        };
+
+        out_messages.extend(msg_cell.into_inner());
+        if resp.clicked {
+            out_messages.push(Message::Board(BoardMessage::ReplyFocused {
+                thread_idx,
+                path: reply_card_path,
+            }));
+        }
+        rect_out = resp.card_rect;
+    });
+
+    rect_out
+}
