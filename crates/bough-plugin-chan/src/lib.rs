@@ -26,7 +26,7 @@ pub const CHAN_CLI_SUBCOMMANDS: &[&str] = &["download", "screenshot", "rescan", 
 
 /// Capability diagnostic printed when `screenshot` CLI subcommand is invoked in a zero-GUI build.
 pub const NO_UI_RENDERER_SCREENSHOT_ERROR: &str =
-    "Screenshot capture requires an offscreen UI renderer feature (enable Cargo feature `iced`)";
+    "Screenshot capture requires an offscreen UI renderer feature (enable Cargo feature `iced` or `egui`)";
 
 /// Executes a headless [`ChanPlugin`] CLI subcommand using the isolated plugin directories and
 /// effective theme from `ctx` when `--config` or `--directory` are not explicitly passed.
@@ -118,7 +118,7 @@ pub fn execute_cli_with_context(
                 }
             }
         }
-        #[cfg(feature = "iced")]
+        #[cfg(any(feature = "iced", feature = "egui"))]
         Some(cli::CliCommand::Screenshot { .. }) => {
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -130,14 +130,54 @@ pub fn execute_cli_with_context(
                 })?;
             cli_args.private = false;
             let theme = Some(ctx.effective_theme.clone());
-            match rt.block_on(
-                gui::screenshot::execute_cli_screenshot_with_context_options(
-                    cli_args,
-                    theme,
-                    fallback_settings,
-                    ctx.is_sandboxed,
-                ),
-            ) {
+            let tk = ctx.toolkit_id.trim();
+
+            let use_egui = tk.eq_ignore_ascii_case("egui")
+                || (!tk.eq_ignore_ascii_case("iced") && !cfg!(feature = "iced"));
+
+            let shot_res = if use_egui {
+                #[cfg(feature = "egui")]
+                {
+                    rt.block_on(
+                        egui_view::screenshot::execute_cli_screenshot_with_context_options(
+                            cli_args,
+                            theme,
+                            fallback_settings,
+                            ctx.is_sandboxed,
+                        ),
+                    )
+                }
+                #[cfg(not(feature = "egui"))]
+                {
+                    let _ = (cli_args, theme, fallback_settings);
+                    Err(
+                        "Toolkit 'egui' is not compiled into this binary (enable Cargo feature `egui`)"
+                            .to_string(),
+                    )
+                }
+            } else {
+                #[cfg(feature = "iced")]
+                {
+                    rt.block_on(
+                        gui::screenshot::execute_cli_screenshot_with_context_options(
+                            cli_args,
+                            theme,
+                            fallback_settings,
+                            ctx.is_sandboxed,
+                        ),
+                    )
+                }
+                #[cfg(not(feature = "iced"))]
+                {
+                    let _ = (cli_args, theme, fallback_settings);
+                    Err(
+                        "Toolkit 'iced' is not compiled into this binary (enable Cargo feature `iced`)"
+                            .to_string(),
+                    )
+                }
+            };
+
+            match shot_res {
                 Ok(summary) => {
                     println!(
                         "Screenshot saved: {} ({}x{} px, {} posts)",
@@ -155,7 +195,7 @@ pub fn execute_cli_with_context(
                 }
             }
         }
-        #[cfg(not(feature = "iced"))]
+        #[cfg(not(any(feature = "iced", feature = "egui")))]
         Some(cli::CliCommand::Screenshot { .. }) => {
             let _ = fallback_settings;
             tracing::error!(
@@ -340,6 +380,199 @@ mod architecture_tests {
             !iced_toml.contains("dirs"),
             "bough-iced/Cargo.toml must not depend directly on `dirs` (directory resolution lives in bough-runtime)"
         );
+    }
+
+    #[test]
+    fn test_cross_toolkit_zero_contamination_and_zero_http_image_loader_guards() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let ws_root = workspace_root(&manifest_dir);
+
+        // 1. Verify 8-crate Cargo workspace membership
+        let root_toml =
+            std::fs::read_to_string(ws_root.join("Cargo.toml")).expect("read root Cargo.toml");
+        for expected_member in [
+            "\".\"",
+            "\"crates/bough-core\"",
+            "\"crates/bough-runtime\"",
+            "\"crates/bough-iced\"",
+            "\"crates/bough-egui\"",
+            "\"crates/bough-plugin-notes\"",
+            "\"crates/bough-plugin-chan\"",
+            "\"crates/bough\"",
+        ] {
+            assert!(
+                root_toml.contains(expected_member),
+                "Workspace Cargo.toml missing expected member {expected_member}"
+            );
+        }
+
+        // 2. Zero `iced` crate dependencies or source imports in `bough-egui` and in non-`iced`
+        //    modules of `bough-plugin-chan` and `bough-plugin-notes`
+        let egui_toml = std::fs::read_to_string(ws_root.join("crates/bough-egui/Cargo.toml"))
+            .expect("read bough-egui Cargo.toml");
+        for banned_dep in [
+            "iced",
+            "bough-iced",
+            "tiny-skia",
+            "tiny_skia",
+            "cosmic-text",
+            "cosmic_text",
+        ] {
+            assert!(
+                !egui_toml.contains(banned_dep),
+                "bough-egui/Cargo.toml must have zero `{banned_dep}` dependencies"
+            );
+        }
+
+        let mut non_iced_rs = Vec::new();
+        collect_rs_files(&ws_root.join("crates/bough-egui/src"), &mut non_iced_rs);
+        collect_rs_files(&manifest_dir.join("src/model"), &mut non_iced_rs);
+        collect_rs_files(&manifest_dir.join("src/core"), &mut non_iced_rs);
+        collect_rs_files(&manifest_dir.join("src/egui_view"), &mut non_iced_rs);
+        non_iced_rs.push(manifest_dir.join("src/cli.rs"));
+        non_iced_rs.push(ws_root.join("crates/bough-plugin-notes/src/egui_view.rs"));
+
+        for file in &non_iced_rs {
+            let content = std::fs::read_to_string(file)
+                .unwrap_or_else(|e| panic!("failed to read {}: {}", file.display(), e));
+            let non_test = strip_cfg_test_module(&content);
+            for banned in [
+                "bough_iced",
+                "iced::",
+                "use iced",
+                "crate::gui",
+                "crate::iced_view",
+                "tiny_skia",
+                "tiny-skia",
+            ] {
+                assert!(
+                    !non_test.contains(banned),
+                    "{} must have zero Iced imports or references ('{}')",
+                    file.display(),
+                    banned
+                );
+            }
+        }
+
+        // Also check `bough-plugin-notes/src/lib.rs` (excluding its 2-line `#[cfg(feature = "iced")]` module export)
+        let notes_lib_raw =
+            std::fs::read_to_string(ws_root.join("crates/bough-plugin-notes/src/lib.rs"))
+                .expect("read bough-plugin-notes/src/lib.rs");
+        let notes_lib_non_test = strip_cfg_test_module(&notes_lib_raw);
+        for banned in ["bough_iced", "iced::", "use iced", "tiny_skia", "tiny-skia"] {
+            assert!(
+                !notes_lib_non_test.contains(banned),
+                "bough-plugin-notes/src/lib.rs must have zero direct Iced imports ('{banned}')"
+            );
+        }
+
+        // Verify `egui` and `egui-glow` Cargo feature tables never pull `iced` or `bough-iced`
+        for rel in [
+            "crates/bough-plugin-notes/Cargo.toml",
+            "crates/bough-plugin-chan/Cargo.toml",
+            "crates/bough/Cargo.toml",
+            "Cargo.toml",
+        ] {
+            let toml_raw = std::fs::read_to_string(ws_root.join(rel))
+                .unwrap_or_else(|e| panic!("read {rel}: {e}"));
+            let features_sec = toml_raw
+                .split("[features]")
+                .nth(1)
+                .and_then(|s| s.split("\n[").next())
+                .unwrap_or("");
+            for line in features_sec.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("egui ") || trimmed.starts_with("egui-glow ") {
+                    assert!(
+                        !trimmed.contains("iced"),
+                        "{rel} feature `{trimmed}` must never pull `iced` or `bough-iced`"
+                    );
+                }
+            }
+        }
+
+        // 3. Zero `egui` crate dependencies or source imports in `bough-core`, `bough-runtime`,
+        //    `bough-iced`, and `iced`-only plugin view modules
+        for rel in [
+            "crates/bough-core/Cargo.toml",
+            "crates/bough-runtime/Cargo.toml",
+            "crates/bough-iced/Cargo.toml",
+        ] {
+            let toml_raw = std::fs::read_to_string(ws_root.join(rel))
+                .unwrap_or_else(|e| panic!("read {rel}: {e}"));
+            for banned_dep in [
+                "egui",
+                "eframe",
+                "bough-egui",
+                "egui_extras",
+                "egui_virtual_list",
+                "egui-wgpu",
+            ] {
+                assert!(
+                    !toml_raw.contains(banned_dep),
+                    "{rel} must have zero `{banned_dep}` dependencies"
+                );
+            }
+        }
+
+        let mut zero_egui_rs = Vec::new();
+        collect_rs_files(&ws_root.join("crates/bough-core/src"), &mut zero_egui_rs);
+        collect_rs_files(&ws_root.join("crates/bough-runtime/src"), &mut zero_egui_rs);
+        collect_rs_files(&ws_root.join("crates/bough-iced/src"), &mut zero_egui_rs);
+        collect_rs_files(&manifest_dir.join("src/gui"), &mut zero_egui_rs);
+        zero_egui_rs.push(ws_root.join("crates/bough-plugin-notes/src/iced_view.rs"));
+
+        for file in &zero_egui_rs {
+            let content = std::fs::read_to_string(file)
+                .unwrap_or_else(|e| panic!("failed to read {}: {}", file.display(), e));
+            let non_test = strip_cfg_test_module(&content);
+            for banned in [
+                "bough_egui",
+                "egui::",
+                "use egui",
+                "eframe::",
+                "use eframe",
+                "egui_extras",
+                "egui_virtual_list",
+                "egui_wgpu",
+                "crate::egui_view",
+            ] {
+                assert!(
+                    !non_test.contains(banned),
+                    "{} must have zero egui imports or references ('{}')",
+                    file.display(),
+                    banned
+                );
+            }
+        }
+
+        // 4. Zero `http` image-loader feature in `bough-egui` (`egui_extras` must never fetch remote URLs)
+        let egui_extras_ws_line = root_toml
+            .lines()
+            .find(|l| l.trim_start().starts_with("egui_extras"))
+            .expect("workspace egui_extras dependency line");
+        assert!(
+            egui_extras_ws_line.contains("default-features = false"),
+            "workspace egui_extras must disable default features: {egui_extras_ws_line}"
+        );
+        for banned_http in ["\"http\"", "\"all_loaders\"", "ehttp"] {
+            assert!(
+                !egui_extras_ws_line.contains(banned_http) && !egui_toml.contains(banned_http),
+                "egui_extras / bough-egui must never enable `{banned_http}` HTTP loader"
+            );
+        }
+
+        let cargo_lock =
+            std::fs::read_to_string(ws_root.join("Cargo.lock")).expect("read Cargo.lock");
+        if let Some(egui_extras_pkg) = cargo_lock
+            .split("[[package]]")
+            .find(|block| block.contains("name = \"egui_extras\""))
+        {
+            assert!(
+                !egui_extras_pkg.contains("ehttp"),
+                "Cargo.lock egui_extras package must have zero `ehttp` HTTP dependency: {egui_extras_pkg}"
+            );
+        }
     }
 
     #[test]

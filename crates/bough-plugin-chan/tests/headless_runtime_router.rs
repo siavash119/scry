@@ -1493,7 +1493,7 @@ fn test_headless_cli_subcommands_and_zero_gui_screenshot_diagnostic() {
     // Verify sandbox root was used rather than live OS directories
     assert!(h.sandbox.join("data").exists() || h.profile.is_sandboxed);
 
-    #[cfg(not(feature = "iced"))]
+    #[cfg(not(any(feature = "iced", feature = "egui")))]
     {
         assert!(
             bough_plugin_chan::NO_UI_RENDERER_SCREENSHOT_ERROR

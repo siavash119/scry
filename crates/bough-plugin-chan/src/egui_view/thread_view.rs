@@ -993,8 +993,7 @@ pub(crate) fn render_single_gallery_card(
 
 /// Renders target `job.plan.post_nos` unvirtualized with `for_screenshot = true` (`PostCard`
 /// vertical stream or `Gallery` wrapping grid) and returns the laid-out maximum outer card width
-/// for `job.crop_to_content_width` cropping in Ticket `05` (`egui_view/screenshot.rs`).
-#[allow(dead_code)]
+/// for `job.crop_to_content_width` cropping in `egui_view/screenshot.rs`.
 pub(crate) fn render_posts_unvirtualized(
     ui: &mut Ui,
     job: &ChanScreenshotJob,
@@ -1085,7 +1084,9 @@ pub(crate) fn render_posts_unvirtualized(
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             let inner_avail = (job.render_width - 24.0).max(200.0);
-            ui.set_min_width(inner_avail);
+            if !job.crop_to_content_width {
+                ui.set_min_width(inner_avail);
+            }
             ui.set_max_width(inner_avail);
             ui.spacing_mut().item_spacing.y = 12.0;
 

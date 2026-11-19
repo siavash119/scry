@@ -492,12 +492,12 @@ impl PluginView<ChanCore> for ChanEguiView {
     fn render_screenshot(
         &mut self,
         payload: &(dyn Any + Send + Sync),
-        _private_bytes: &SharedPrivateBytes,
+        private_bytes: &SharedPrivateBytes,
     ) -> Result<RenderedScreenshot, String> {
         let Some(job) = payload.downcast_ref::<ChanScreenshotJob>() else {
             return Err("Invalid screenshot payload for ChanEguiView".to_string());
         };
-        screenshot::render_chan_screenshot_job(job)
+        screenshot::render_chan_screenshot_job_with_private_bytes(job, Some(private_bytes))
     }
 
     fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
