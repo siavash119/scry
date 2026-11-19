@@ -2,6 +2,7 @@
 members = [
     ".",
     "crates/bough-core",
+    "crates/bough-runtime",
     "crates/bough-iced",
     "crates/bough-plugin-notes",
     "crates/bough-plugin-chan",
@@ -16,6 +17,7 @@ license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 bough-core = { path = "crates/bough-core" }
+bough-runtime = { path = "crates/bough-runtime" }
 bough-iced = { path = "crates/bough-iced" }
 bough-plugin-notes = { path = "crates/bough-plugin-notes" }
 bough-plugin-chan = { path = "crates/bough-plugin-chan" }
@@ -37,6 +39,7 @@ license.workspace = true
 
 [dependencies]
 bough-core.workspace = true
+bough-runtime.workspace = true
 bough-iced.workspace = true
 bough-plugin-chan.workspace = true
 iced.workspace = true

@@ -8,33 +8,10 @@ use iced::{Element, Length, Rectangle, Size, Vector};
 
 use crate::theme::AppPalette;
 
-/// Default collapsed toggle label (`"▼ Show Full"`).
-pub const DEFAULT_COLLAPSIBLE_EXPAND_LABEL: &str = "▼ Show Full";
-/// Default expanded toggle label (`"▲ Collapse"`).
-pub const DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL: &str = "▲ Collapse";
-
-/// Computes `(overflows, visible_content_height, total_container_height)` for a [`CollapsibleContainer`].
-pub fn compute_collapsible_metrics(
-    full_content_height: f32,
-    button_height: f32,
-    max_height: f32,
-    spacing: f32,
-    is_expanded: bool,
-) -> (bool, f32, f32) {
-    let overflows =
-        max_height.is_finite() && max_height > 0.0 && full_content_height > max_height + 0.5;
-    if !overflows {
-        (false, full_content_height, full_content_height)
-    } else {
-        let visible_h = if is_expanded {
-            full_content_height
-        } else {
-            full_content_height.min(max_height)
-        };
-        let total_h = visible_h + spacing.max(0.0) + button_height;
-        (true, visible_h, total_h)
-    }
-}
+pub use bough_core::{
+    CollapsibleMetrics, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL, DEFAULT_COLLAPSIBLE_EXPAND_LABEL,
+    compute_collapsible_metrics,
+};
 
 /// Builds a standard themed expand/collapse toggle button for [`CollapsibleContainer`].
 pub fn collapsible_toggle_button<'a, Message: Clone + 'a>(

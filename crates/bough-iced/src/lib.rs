@@ -23,6 +23,7 @@ pub mod virtual_stream;
 pub mod workspace;
 
 pub use bough_core::*;
+pub use bough_runtime;
 pub use collapsible::{
     CollapsibleContainer, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL, DEFAULT_COLLAPSIBLE_EXPAND_LABEL,
     collapsible_toggle_button, compute_collapsible_metrics,
@@ -44,17 +45,23 @@ pub use input_capture::{
     FocusKeyboardCapturer, FocusSelectAllRecorder, capture_focused_keyboard, focus_and_select_all,
     focus_and_select_all_operation, key_press_input_from_iced,
 };
-pub use ipc::{ipc_listener_subscription, send_external_open_if_running};
+pub use ipc::{
+    IpcListener, bind_ipc_listener, bind_ipc_listener_for_profile, ipc_listener_subscription,
+    send_external_open_if_running, try_forward_for_profile, try_send_urls_to_running_instance,
+};
 pub use media::{
-    AspectFittedImage, BuiltCardMedia, CardMedia, CardMediaKind, ExternalMediaPlayer, GifAnimation,
-    GifFrame, HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, MAX_ATLAS_TILE_WIDTH, MAX_SYNC_RGBA_PIXELS,
-    MIN_SIDE_BY_SIDE_TEXT_WIDTH, MediaCache, MediaCacheEpoch, RenderedImageTile,
-    SharedPrivateBytes, TiledPhysicalImage, aspect_fitted_image, compute_aspect_fitted_size,
-    compute_fitted_expanded_image_dims, compute_thumbnail_pixel_dims, fallback_transparent_handle,
-    handle_pixel_dimensions, is_expanded_image_oversized, load_image_handle_from_bytes,
+    AspectFittedImage, BuiltCardMedia, CardMedia, CardMediaKind, DecodedRgbaBuffer,
+    ExternalMediaPlayer, GifAnimation, GifFrame, GifFrameRgba,
+    HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, MAX_ATLAS_TILE_WIDTH, MAX_SYNC_RGBA_PIXELS,
+    MIN_SIDE_BY_SIDE_TEXT_WIDTH, MediaCache, MediaCacheEpoch, MediaStore, RenderedImageTile,
+    RgbaTile, SharedPrivateBytes, TiledPhysicalImage, TiledRgbaImage, aspect_fitted_image,
+    cap_rgba_buffer, compute_aspect_fitted_size, compute_fitted_expanded_image_dims,
+    compute_thumbnail_pixel_dims, fallback_transparent_handle, handle_pixel_dimensions,
+    is_expanded_image_oversized, load_capped_rgba_from_bytes, load_image_handle_from_bytes,
     load_image_handle_from_path, min_side_by_side_text_width, open_native_media_player,
     resolve_effective_intrinsic_size, rgba_image_handle_capped, should_push_down_expanded_media,
-    stream_media_hscroll_id, stream_media_id, stream_media_zoom_id, try_load_image_handle_from_path,
+    slice_rgba_into_sync_tiles, stream_media_hscroll_id, stream_media_id, stream_media_zoom_id,
+    try_load_capped_rgba_from_path, try_load_image_handle_from_path,
 };
 pub use page_layout::PageLayout;
 pub use plugin::{
@@ -65,9 +72,9 @@ pub use plugin::{
     ViewPlugin,
 };
 pub use profile::{
-    PluginContext, ShellProfile, launch_external_url, open_local_folder, persist_file_nonblocking,
-    pick_directory, pick_open_file, pick_open_settings_file, pick_save_file,
-    pick_save_settings_file,
+    DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, launch_external_url, open_local_folder,
+    persist_file_nonblocking, pick_directory, pick_open_file, pick_open_settings_file,
+    pick_save_file, pick_save_settings_file,
 };
 pub use router::{
     DynPluginMessage, RouterHeaderAction, RouterMessage, ViewRouter, collect_view_descendants,
@@ -93,7 +100,9 @@ pub use selectable_text::{
     read_only_body_key_binding, scan_url_spans, url_at_char_col,
 };
 pub use settings_controller::{
-    ProfilePathKind, SettingsController, SettingsEvent, SettingsOutcome, SettingsSurface,
+    ColorDraftKey, KeybindDraftKey, ProfilePathKind, SettingsAsyncFuture, SettingsController,
+    SettingsControllerIcedExt, SettingsEvent, SettingsOutcome, SettingsPickerKind,
+    SettingsPluginHost, SettingsSurface, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
 };
 pub use settings_form::{
     SETTINGS_ROW_STACK_BREAKPOINT, SettingsPathRowSpec, settings_card, settings_danger_button,
@@ -125,7 +134,8 @@ pub use toolbar::{
     toolbar_toggle_button_style,
 };
 pub use universal_card::{
-    CardMediaSpec, HeaderItemSpec, UniversalCard, UniversalCardSpec, WrappedPillsSpec,
+    CardMediaSpec, HeaderItemSpec, IcedTextMeasurer, UniversalCard, UniversalCardSpec,
+    WrappedPillsSpec, card_padding_from_iced, card_padding_to_iced,
     compute_universal_card_geometry, compute_universal_card_width, measure_exact_text_height,
     measure_exact_text_size, universal_card_action_button, universal_card_clickable_pill,
     universal_card_pill,
@@ -138,7 +148,7 @@ pub use virtual_stream::{
     compute_stream_geometry_key, mount_virtual_stream_slice, push_virtual_plan_items,
     should_emit_stream_scroll,
 };
-pub use workspace::{ShellWorkspace, WindowChrome};
+pub use workspace::{RuntimeWindowId, ShellWorkspace, WindowChrome};
 
 #[cfg(test)]
 mod tests {

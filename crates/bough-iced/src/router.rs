@@ -22,7 +22,7 @@ use crate::search_bar::SearchStatus;
 use crate::settings_view::PluginSettingsSummary;
 use crate::sidebar::{SidebarActionSpec, SidebarHeaderButton};
 use crate::theme::AppPalette;
-use crate::workspace::ShellWorkspace;
+use crate::workspace::{RuntimeWindowId, ShellWorkspace};
 
 /// Type-erased cloneable message payload carried by [`RouterMessage`].
 pub trait DynPluginMessage: std::fmt::Debug + Send + 'static {
@@ -1611,14 +1611,14 @@ impl ViewRouter {
     pub fn reconcile(
         &mut self,
         workspace: &ShellWorkspace,
-        fx: &WorkspaceEffects<iced::window::Id, PluginRoute>,
+        fx: &WorkspaceEffects<RuntimeWindowId, PluginRoute>,
         modifiers: iced::keyboard::Modifiers,
         media: &mut MediaCache,
         shell_settings: &ShellSettings,
         is_standalone: bool,
     ) -> Vec<(String, PluginOutcome<PluginRoute, RouterMessage>)> {
         let mut outcomes: Vec<(String, PluginOutcome<PluginRoute, RouterMessage>)> = Vec::new();
-        let make_ctx = |wid_opt: Option<iced::window::Id>| -> PluginUpdateContext {
+        let make_ctx = |wid_opt: Option<RuntimeWindowId>| -> PluginUpdateContext {
             let eff_wid = wid_opt
                 .filter(|w| workspace.contains_window(*w))
                 .or_else(|| workspace.focused_id());
@@ -1858,7 +1858,7 @@ impl ViewRouter {
     pub fn activate_window_current_tab(
         &mut self,
         workspace: &ShellWorkspace,
-        wid: iced::window::Id,
+        wid: RuntimeWindowId,
         ctx: PluginUpdateContext,
         media: &mut MediaCache,
         shell_settings: &ShellSettings,

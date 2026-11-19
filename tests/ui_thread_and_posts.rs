@@ -5523,8 +5523,8 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
     )
     .expect("tiny-skia headless renderer");
 
-    let mut base_app = create_test_app();
-    let palette = base_app.shell.settings_mut().global_palette();
+    let base_app = create_test_app();
+    let palette = base_app.global_palette();
 
     let count_blue_accent_pixels = |rgba: &[u8]| -> usize {
         rgba.as_chunks::<4>()

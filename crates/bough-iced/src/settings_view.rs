@@ -1,9 +1,8 @@
 use std::collections::HashMap;
 
 use bough_core::{
-    CustomColors, ImageScalingMode, KeybindCollision, PluginKeybindSpec, ShellCommand,
-    ShellSettings, ThemePreset, default_shell_keybinds, default_stream_keybind_specs,
-    parse_keybind_sequence_csv,
+    CustomColors, ImageScalingMode, KeybindCollision, ShellCommand, ShellSettings, ThemePreset,
+    default_shell_keybinds, default_stream_keybind_specs, parse_keybind_sequence_csv,
 };
 use iced::widget::{Space, button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Size, Widget};
@@ -36,47 +35,11 @@ pub fn settings_image_scaling_button_id(mode: ImageScalingMode) -> iced::widget:
     iced::widget::Id::from(format!("bough_settings_image_scaling_{}", mode.id()))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum ColorDraftKey {
-    Global(String),
-    Plugin { plugin_id: String, field: String },
-}
-
-pub(crate) const UNIFIED_FEED_KEYBIND_SCOPE: &str = "__unified_feed__";
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum KeybindDraftKey {
-    Shell(String),
-    Stream(String),
-    Plugin {
-        plugin_id: String,
-        action_id: String,
-    },
-}
-
-#[derive(Debug, Clone)]
-pub struct PluginSettingsSummary {
-    pub plugin_id: String,
-    pub plugin_name: String,
-    pub description: String,
-    pub enabled: bool,
-    pub sections: Vec<(String, String)>,
-    pub keybind_specs: Vec<PluginKeybindSpec>,
-}
-
-/// Typed status outcome for Settings operations (alias of [`SettingsStatus`]).
-pub type SettingsBackupStatus = SettingsStatus;
-
-/// Active two-step confirmation target in `SettingsWindow` or `SettingsTab`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PendingSettingsReset {
-    AllSettings,
-    PluginSettings {
-        plugin_id: String,
-        plugin_name: String,
-    },
-    AllKeybindings,
-}
+pub use bough_runtime::{
+    ColorDraftKey, KeybindDraftKey, PendingSettingsReset, PluginSettingsSummary,
+    SettingsBackupStatus, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
+    ordered_settings_sections,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SettingsBackupUiState<'a> {
@@ -107,98 +70,6 @@ pub(crate) struct SettingsViewContext<'a> {
     pub collisions: &'a [KeybindCollision],
 }
 
-#[derive(Debug, Clone)]
-pub(crate) enum ShellSettingsMessage {
-    SelectSection(String),
-    CloseSettingsWindow,
-    DismissSettingsStatus,
-    SetGlobalTheme(String),
-    LoadPresetIntoGlobalCustom(String),
-    SetCustomColorField {
-        field: String,
-        value: String,
-    },
-    ToggleKeepSidebarGlobal(bool),
-    SetImageScalingMode(ImageScalingMode),
-    SetPluginThemeOverride {
-        plugin_id: String,
-        theme: Option<String>,
-    },
-    LoadPresetIntoPluginCustom {
-        plugin_id: String,
-        preset_id: String,
-    },
-    SetPluginCustomColorField {
-        plugin_id: String,
-        field: String,
-        value: String,
-    },
-    FilterKeybindsChanged(String),
-    SetShellKeybind {
-        action_name: String,
-        raw_csv: String,
-    },
-    ResetShellKeybind(String),
-    ResetAllShellKeybinds,
-    SetStreamKeybind {
-        action_id: String,
-        raw_csv: String,
-    },
-    ResetStreamKeybind(String),
-    ResetAllStreamKeybinds,
-    SetPluginKeybind {
-        plugin_id: String,
-        action_id: String,
-        raw_csv: String,
-    },
-    ResetPluginKeybind {
-        plugin_id: String,
-        action_id: String,
-    },
-    ResetAllPluginKeybinds(String),
-    RequestResetAllKeybindings,
-    SetFallbackBrowser(String),
-    ClearClosedHistory,
-    TogglePluginEnabled {
-        plugin_id: String,
-        enabled: bool,
-    },
-    MovePluginPriority {
-        plugin_id: String,
-        up: bool,
-    },
-    BackupPathChanged(String),
-    BrowseSettingsBackupFile,
-    OpenBackupFolder,
-    ResetSettingsBackupPath,
-    BrowseExportSettingsFile,
-    BrowseImportSettingsFile,
-    ExportAllSettings,
-    ImportAllSettings,
-    ProfileConfigDirChanged(String),
-    SaveProfileConfigDir,
-    BrowseProfileConfigDir,
-    OpenProfileConfigFolder,
-    ResetProfileConfigDir,
-    ProfileDataDirChanged(String),
-    SaveProfileDataDir,
-    BrowseProfileDataDir,
-    OpenProfileDataFolder,
-    ResetProfileDataDir,
-    ProfileSessionFileChanged(String),
-    SaveProfileSessionFile,
-    BrowseProfileSessionFile,
-    OpenProfileSessionFolder,
-    ResetProfileSessionFile,
-    RequestResetPluginSettings {
-        plugin_id: String,
-        plugin_name: String,
-    },
-    RequestResetAllSettings,
-    CancelPendingReset,
-    ConfirmPendingReset,
-}
-
 /// Computes the available detail-pane size inside `SettingsWindow` / `SettingsTab` after
 /// accounting for either the `210px` left rail (`>= 680px`) or the compact top section bar (`< 680px`)
 /// plus the persistent bottom status footer.
@@ -214,31 +85,6 @@ pub fn settings_detail_pane_size(surface_size: Size) -> Size {
             (surface_size.height - 52.0 - SETTINGS_STATUS_FOOTER_HEIGHT).max(240.0),
         )
     }
-}
-
-/// Returns the ordered list of left-rail section identifiers for keyboard section cycling.
-pub fn ordered_settings_sections(
-    is_standalone: bool,
-    plugins: &[PluginSettingsSummary],
-) -> Vec<String> {
-    let mut out = vec![
-        "appearance".to_string(),
-        "keybindings".to_string(),
-        "privacy".to_string(),
-    ];
-    if !is_standalone {
-        out.push("plugins".to_string());
-    }
-    out.push("backup".to_string());
-    for plug in plugins {
-        if !plug.enabled || plug.sections.is_empty() {
-            continue;
-        }
-        for (sec_id, _) in &plug.sections {
-            out.push(format!("{}:{}", plug.plugin_id, sec_id));
-        }
-    }
-    out
 }
 
 pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(

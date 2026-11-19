@@ -1,29 +1,28 @@
-//! Domain-neutral image decoding, `iced_wgpu`-safe synchronous RGBA handle capping,
-//! zero-letterbox `AspectFittedImage` widget, animated GIF playback, private-aware `MediaCache`,
-//! and sandbox-safe `ExternalMediaPlayer`.
+//! Iced `MediaCache` GPU/RGBA handle adapter around `bough_runtime::MediaStore`,
+//! zero-letterbox `AspectFittedImage` widget, animated GIF handles, `CardMedia`,
+//! and re-exported `ExternalMediaPlayer`.
 
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs::File;
-use std::io::{BufReader, Cursor};
+use std::collections::{HashMap, HashSet};
+#[cfg(test)]
+use std::io::Cursor;
 use std::path::Path;
-use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use bough_core::{ImageScalingMode, MediaExpansionMode, MediaKey};
 use iced::Length;
-use image::AnimationDecoder;
-use image::codecs::gif::GifDecoder;
 
-/// Maximum RGBA pixel count (`width * height`) kept strictly below `iced_wgpu`'s `MAX_SYNC_SIZE`
-/// (`2 * 1024 * 1024` bytes = `524_288` RGBA pixels) so texture uploads run synchronously on the
-/// main thread and never trigger background staging-belt `Surface::configure` resize timeouts.
-pub const MAX_SYNC_RGBA_PIXELS: u32 = 512_000;
-
-/// Maximum pixel width (`2048`px) per [`RenderedImageTile`] in [`ImageScalingMode::TiledCpu`] so
-/// every tile fits inside a single `iced_wgpu` `2048x2048` texture-atlas layer without GPU slicing.
-pub const MAX_ATLAS_TILE_WIDTH: u32 = 2048;
+pub use bough_core::{
+    HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, MIN_SIDE_BY_SIDE_TEXT_WIDTH,
+    compute_fitted_expanded_image_dims, compute_thumbnail_pixel_dims, is_expanded_image_oversized,
+    min_side_by_side_text_width, should_push_down_expanded_media,
+};
+pub use bough_runtime::{
+    DecodedRgbaBuffer, ExternalMediaPlayer, GifFrameRgba, MAX_ATLAS_TILE_WIDTH,
+    MAX_SYNC_RGBA_PIXELS, MediaCacheEpoch, MediaStore, RgbaTile, SharedPrivateBytes,
+    TiledRgbaImage, cap_rgba_buffer, load_capped_rgba_from_bytes, open_native_media_player,
+    slice_rgba_into_sync_tiles, try_load_capped_rgba_from_path,
+};
 
 const MAX_CACHED_IMAGE_HANDLES: usize = 2048;
 const MAX_CACHED_FULL_IMAGES: usize = 128;
@@ -48,68 +47,34 @@ pub struct TiledPhysicalImage {
     pub tiles: Vec<RenderedImageTile>,
 }
 
-fn slice_rgba_into_sync_tiles(img: &image::RgbaImage) -> TiledPhysicalImage {
-    let phys_w = img.width().max(1);
-    let phys_h = img.height().max(1);
-    if phys_w <= MAX_ATLAS_TILE_WIDTH
-        && u64::from(phys_w).saturating_mul(u64::from(phys_h)) <= u64::from(MAX_SYNC_RGBA_PIXELS)
-    {
-        return TiledPhysicalImage {
-            physical_width: phys_w,
-            physical_height: phys_h,
-            tiles: vec![RenderedImageTile {
-                x: 0,
-                y: 0,
-                width: phys_w,
-                height: phys_h,
-                handle: iced::widget::image::Handle::from_rgba(
-                    phys_w,
-                    phys_h,
-                    img.as_raw().clone(),
-                ),
-            }],
-        };
-    }
-
-    let mut tiles = Vec::new();
-    let mut x = 0u32;
-    while x < phys_w {
-        let col_w = (phys_w - x).clamp(1, MAX_ATLAS_TILE_WIDTH);
-        let max_row_h = (MAX_SYNC_RGBA_PIXELS / col_w).max(1);
-        let mut y = 0u32;
-        while y < phys_h {
-            let row_h = (phys_h - y).clamp(1, max_row_h);
-            let sub = image::imageops::crop_imm(img, x, y, col_w, row_h).to_image();
-            tiles.push(RenderedImageTile {
-                x,
-                y,
-                width: col_w,
-                height: row_h,
-                handle: iced::widget::image::Handle::from_rgba(col_w, row_h, sub.into_raw()),
-            });
-            y = y.saturating_add(row_h);
-        }
-        x = x.saturating_add(col_w);
-    }
-
+fn tiled_rgba_to_physical(tiled: &TiledRgbaImage) -> TiledPhysicalImage {
     TiledPhysicalImage {
-        physical_width: phys_w,
-        physical_height: phys_h,
-        tiles,
+        physical_width: tiled.physical_width,
+        physical_height: tiled.physical_height,
+        tiles: tiled
+            .tiles
+            .iter()
+            .map(|tile| RenderedImageTile {
+                x: tile.x,
+                y: tile.y,
+                width: tile.width,
+                height: tile.height,
+                handle: iced::widget::image::Handle::from_rgba(
+                    tile.width,
+                    tile.height,
+                    (*tile.rgba).clone(),
+                ),
+            })
+            .collect(),
     }
 }
 
 type ClickCallback<'a, Message> = Box<dyn Fn() -> Message + 'a>;
-type PrivateBytesMap = HashMap<String, Arc<Vec<u8>>>;
 type TiledRenderKey = (MediaKey, u32, u32);
 type DirectGpuEntry = (
     iced::widget::image::Handle,
     Option<iced::advanced::image::Allocation>,
 );
-type PendingGpuAllocList = Vec<(MediaKey, MediaCacheEpoch, iced::widget::image::Handle)>;
-
-/// Thread-safe shared map of ephemeral in-memory media bytes for private tabs/windows.
-pub type SharedPrivateBytes = Arc<RwLock<PrivateBytesMap>>;
 
 fn fallback_transparent_handle_ref() -> &'static iced::widget::image::Handle {
     static FALLBACK: OnceLock<iced::widget::image::Handle> = OnceLock::new();
@@ -137,67 +102,34 @@ pub fn handle_pixel_dimensions(handle: &iced::widget::image::Handle) -> Option<(
 pub fn rgba_image_handle_capped(
     width: u32,
     height: u32,
-    mut rgba: Vec<u8>,
+    rgba: Vec<u8>,
 ) -> iced::widget::image::Handle {
-    if width == 0 || height == 0 {
-        return fallback_transparent_handle();
-    }
-    let Some(expected_len) = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|px| px.checked_mul(4))
-    else {
-        return fallback_transparent_handle();
-    };
-    if rgba.len() < expected_len {
-        return fallback_transparent_handle();
-    }
-    if rgba.len() > expected_len {
-        rgba.truncate(expected_len);
-    }
-
-    let total_pixels = u64::from(width).saturating_mul(u64::from(height));
-    if total_pixels <= u64::from(MAX_SYNC_RGBA_PIXELS) {
-        return iced::widget::image::Handle::from_rgba(width, height, rgba);
-    }
-
-    let Some(img) = image::RgbaImage::from_raw(width, height, rgba) else {
-        return fallback_transparent_handle();
-    };
-    let scale = (f64::from(MAX_SYNC_RGBA_PIXELS) / (total_pixels as f64)).sqrt();
-    let mut new_w = ((f64::from(width) * scale).floor() as u32).max(1);
-    let mut new_h = ((f64::from(height) * scale).floor() as u32).max(1);
-    if u64::from(new_w) * u64::from(new_h) > u64::from(MAX_SYNC_RGBA_PIXELS) {
-        if new_w >= new_h {
-            new_w = (MAX_SYNC_RGBA_PIXELS / new_h).max(1);
-        } else {
-            new_h = (MAX_SYNC_RGBA_PIXELS / new_w).max(1);
+    match cap_rgba_buffer(width, height, rgba) {
+        Some(capped) => {
+            iced::widget::image::Handle::from_rgba(capped.width, capped.height, (*capped.rgba).clone())
         }
+        None => fallback_transparent_handle(),
     }
-    let resized =
-        image::imageops::resize(&img, new_w, new_h, image::imageops::FilterType::Triangle);
-    iced::widget::image::Handle::from_rgba(resized.width(), resized.height(), resized.into_raw())
 }
 
 /// Decodes encoded image bytes (`PNG`, `JPEG`, `GIF`, `WebP`) in memory and caps the resulting
 /// RGBA handle via [`rgba_image_handle_capped`].
 pub fn load_image_handle_from_bytes(bytes: &[u8]) -> Option<iced::widget::image::Handle> {
-    let dyn_img = image::load_from_memory(bytes).ok()?;
-    let rgba = dyn_img.into_rgba8();
-    Some(rgba_image_handle_capped(
-        rgba.width(),
-        rgba.height(),
-        rgba.into_raw(),
+    let capped = load_capped_rgba_from_bytes(bytes)?;
+    Some(iced::widget::image::Handle::from_rgba(
+        capped.width,
+        capped.height,
+        (*capped.rgba).clone(),
     ))
 }
 
 /// Attempts to decode an image file on disk into a size-capped RGBA [`iced::widget::image::Handle`].
 pub fn try_load_image_handle_from_path(path: &Path) -> Option<iced::widget::image::Handle> {
-    let dyn_img = image::open(path).ok()?;
-    let rgba = dyn_img.into_rgba8();
-    Some(rgba_image_handle_capped(
-        rgba.width(),
-        rgba.height(),
-        rgba.into_raw(),
+    let capped = try_load_capped_rgba_from_path(path)?;
+    Some(iced::widget::image::Handle::from_rgba(
+        capped.width,
+        capped.height,
+        (*capped.rgba).clone(),
     ))
 }
 
@@ -215,90 +147,8 @@ pub fn compute_aspect_fitted_size(
     max_w: f32,
     max_h: Option<f32>,
 ) -> iced::Size {
-    let (nat_w, nat_h) = if intrinsic_w > 0 && intrinsic_h > 0 {
-        (intrinsic_w as f32, intrinsic_h as f32)
-    } else {
-        (100.0, 100.0)
-    };
-    let eff_max_w = max_w.max(1.0);
-    let scale_w = eff_max_w / nat_w;
-    let scale = match max_h {
-        Some(mh) => scale_w.min(mh.max(1.0) / nat_h),
-        None => scale_w,
-    }
-    .clamp(0.0, 1.0);
-
-    iced::Size::new(
-        (nat_w * scale).round().max(1.0),
-        (nat_h * scale).round().max(1.0),
-    )
-}
-
-/// Computes pixel `(width, height)` for a card thumbnail scaled so its longer side equals `max_box`
-/// (preserving aspect ratio with shorter side clamped to `>= 35.0`px), falling back from
-/// `(tn_w, tn_h)` to `(orig_w, orig_h)` to `(125, 125)`.
-pub fn compute_thumbnail_pixel_dims(
-    tn_w: Option<u32>,
-    tn_h: Option<u32>,
-    orig_w: Option<u32>,
-    orig_h: Option<u32>,
-    max_box: f32,
-) -> (f32, f32) {
-    let eff_box = max_box.max(35.0);
-    let (w, h) = match (tn_w, tn_h, orig_w, orig_h) {
-        (Some(tw), Some(th), _, _) if tw > 0 && th > 0 => (tw as f32, th as f32),
-        (_, _, Some(ow), Some(oh)) if ow > 0 && oh > 0 => (ow as f32, oh as f32),
-        _ => (125.0, 125.0),
-    };
-    if w >= h {
-        let scale = eff_box / w;
-        (eff_box.round(), (h * scale).round().max(35.0))
-    } else {
-        let scale = eff_box / h;
-        ((w * scale).round().max(35.0), eff_box.round())
-    }
-}
-
-/// Computes fitted `(width, height)` for an inline-expanded card image within `(avail_w, avail_h)`
-/// without upscaling beyond `1.0x`.
-pub fn compute_fitted_expanded_image_dims(
-    orig_w: u32,
-    orig_h: u32,
-    avail_w: f32,
-    avail_h: f32,
-) -> (f32, f32) {
-    let wf = (orig_w.max(1)) as f32;
-    let hf = (orig_h.max(1)) as f32;
-    let max_w = avail_w.max(120.0);
-    let max_h = avail_h.max(200.0);
-    let scale = (max_w / wf).min(max_h / hf).clamp(0.0, 1.0);
-    ((wf * scale).round().max(1.0), (hf * scale).round().max(1.0))
-}
-
-/// Base minimum horizontal width (`300.0`px at `1.0x` font scale) required to keep card body text
-/// side-by-side to the right of an inline-expanded image.
-pub const MIN_SIDE_BY_SIDE_TEXT_WIDTH: f32 = 300.0;
-
-/// Embedded horizontal scrollbar height allowance (`12.0`px = `8.0`px rail + `4.0`px spacing)
-/// added below `1:1` full-resolution images wider than the card's inner width.
-pub const HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE: f32 = 12.0;
-
-/// Effective minimum horizontal width required to keep card body text side-by-side next to an
-/// inline-expanded image, scaling upward when `font_scale > 1.0` and never shrinking below `300.0`px.
-pub fn min_side_by_side_text_width(font_scale: f32) -> f32 {
-    MIN_SIDE_BY_SIDE_TEXT_WIDTH * font_scale.clamp(0.5, 3.0).max(1.0)
-}
-
-/// Returns `true` when an image of natural dimensions `(orig_w, orig_h)` exceeds `(avail_w, avail_h)`
-/// and therefore downscales in `Fit` mode (eligible for `Fit ↔ 1:1` full-resolution zoom).
-pub fn is_expanded_image_oversized(
-    orig_w: u32,
-    orig_h: u32,
-    avail_w: f32,
-    avail_h: f32,
-) -> bool {
-    let (fw, fh) = compute_fitted_expanded_image_dims(orig_w, orig_h, avail_w, avail_h);
-    (orig_w as f32) > fw + 0.5 || (orig_h as f32) > fh + 0.5
+    let sz = bough_core::compute_aspect_fitted_size_2d(intrinsic_w, intrinsic_h, max_w, max_h);
+    iced::Size::new(sz.width, sz.height)
 }
 
 /// Canonical widget [`iced::widget::Id`] for a stream item's inline media slot so
@@ -328,19 +178,6 @@ pub fn stream_media_hscroll_id(item_key: u64) -> iced::widget::Id {
     ))
 }
 
-/// Returns `true` when an inline-expanded image of width `expanded_w` should stack vertically above
-/// the card's text column rather than squeezing side-by-side text below readable minimum width.
-pub fn should_push_down_expanded_media(
-    avail_content_w: f32,
-    expanded_w: f32,
-    col_gap: f32,
-    font_scale: f32,
-    extra_min_text_w: f32,
-) -> bool {
-    let min_text_w = min_side_by_side_text_width(font_scale).max(extra_min_text_w);
-    avail_content_w - expanded_w - col_gap < min_text_w
-}
-
 /// Reconciles actual decoded GPU texture dimensions (`tex_size`) with optional known full-image
 /// metadata (`natural_size`) and temporary thumbnail-placeholder status (`is_thumbnail_fallback`).
 pub fn resolve_effective_intrinsic_size(
@@ -348,30 +185,11 @@ pub fn resolve_effective_intrinsic_size(
     natural_size: Option<(u32, u32)>,
     is_thumbnail_fallback: bool,
 ) -> (u32, u32) {
-    match tex_size {
-        Some(ts) if ts.width > 1 || ts.height > 1 => {
-            let tex_w = ts.width.max(1);
-            let tex_h = ts.height.max(1);
-            let tex_ar = (tex_w as f32) / (tex_h as f32);
-            if let Some((ow, oh)) = natural_size.filter(|&(w, h)| w > 0 && h > 0) {
-                let orig_ar = (ow as f32) / (oh as f32);
-                let rel_ar_diff = (orig_ar - tex_ar).abs() / tex_ar.max(0.001);
-                if is_thumbnail_fallback && rel_ar_diff > 0.10 {
-                    (tex_w, tex_h)
-                } else if rel_ar_diff <= 0.05 {
-                    (ow, oh)
-                } else {
-                    let adjusted_h = ((ow as f32) / tex_ar).round().max(1.0) as u32;
-                    (ow, adjusted_h)
-                }
-            } else {
-                (tex_w, tex_h)
-            }
-        }
-        _ => natural_size
-            .filter(|&(w, h)| w > 0 && h > 0)
-            .unwrap_or((100, 100)),
-    }
+    bough_core::resolve_effective_intrinsic_dims(
+        tex_size.map(|ts| (ts.width, ts.height)),
+        natural_size,
+        is_thumbnail_fallback,
+    )
 }
 
 /// Inline image widget that resolves exact `(width, height)` dynamically during layout from
@@ -754,55 +572,30 @@ impl std::fmt::Debug for GifAnimation {
     }
 }
 
-impl GifAnimation {
-    fn from_raw_frames(raw_frames: Vec<image::Frame>) -> Result<Self, String> {
-        let mut frames = Vec::with_capacity(raw_frames.len());
-        let mut total_duration = Duration::ZERO;
-
-        for frame in raw_frames {
-            let delay_ratio = frame.delay().numer_denom_ms();
-            let delay_ms = if delay_ratio.1 == 0 || delay_ratio.0 == 0 {
-                100
-            } else {
-                u64::from(delay_ratio.0) / u64::from(delay_ratio.1)
-            };
-            let delay = Duration::from_millis(delay_ms.max(20));
-            total_duration += delay;
-
-            let buffer = frame.into_buffer();
-            let handle = rgba_image_handle_capped(buffer.width(), buffer.height(), buffer.into_raw());
-            frames.push(GifFrame { handle, delay });
-        }
-
-        if frames.is_empty() {
-            return Err("No frames found in GIF".to_string());
-        }
-
-        Ok(Self {
+impl From<bough_runtime::GifAnimation> for GifAnimation {
+    fn from(raw: bough_runtime::GifAnimation) -> Self {
+        let frames = raw
+            .frames
+            .iter()
+            .map(|f| GifFrame {
+                handle: iced::widget::image::Handle::from_rgba(f.width, f.height, (*f.rgba).clone()),
+                delay: f.delay,
+            })
+            .collect();
+        Self {
             frames,
-            total_duration,
-        })
+            total_duration: raw.total_duration,
+        }
     }
+}
 
+impl GifAnimation {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
-        let cursor = Cursor::new(bytes);
-        let decoder = GifDecoder::new(cursor).map_err(|e| e.to_string())?;
-        let raw_frames = decoder
-            .into_frames()
-            .collect_frames()
-            .map_err(|e| e.to_string())?;
-        Self::from_raw_frames(raw_frames)
+        bough_runtime::GifAnimation::from_bytes(bytes).map(Self::from)
     }
 
     pub fn load_from_file(path: &Path) -> Result<Self, String> {
-        let file = File::open(path).map_err(|e| e.to_string())?;
-        let reader = BufReader::new(file);
-        let decoder = GifDecoder::new(reader).map_err(|e| e.to_string())?;
-        let raw_frames = decoder
-            .into_frames()
-            .collect_frames()
-            .map_err(|e| e.to_string())?;
-        Self::from_raw_frames(raw_frames)
+        bough_runtime::GifAnimation::load_from_file(path).map(Self::from)
     }
 
     pub fn frame_count(&self) -> usize {
@@ -865,547 +658,70 @@ fn build_completion_stream(
     )
 }
 
-/// Monotonic generation token pairing `global_epoch` (incremented on `clear_private` and `clear_all`)
-/// with per-key `key_epoch` (incremented on `evict_cached_key`, `store_private_bytes`, and `invalidate_handle`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct MediaCacheEpoch {
-    pub global: u64,
-    pub key: u64,
-}
-
 #[derive(Default)]
-struct EpochTracker {
-    global_epoch: u64,
-    key_epochs: HashMap<MediaKey, u64>,
+struct IcedMediaHandles {
+    handles: RwLock<HashMap<MediaKey, (MediaCacheEpoch, iced::widget::image::Handle)>>,
+    tiled_renders: RwLock<HashMap<TiledRenderKey, (MediaCacheEpoch, Arc<TiledPhysicalImage>)>>,
+    direct_gpu_handles: RwLock<HashMap<MediaKey, (MediaCacheEpoch, DirectGpuEntry)>>,
 }
 
-impl EpochTracker {
-    fn snapshot(&self, key: &MediaKey) -> MediaCacheEpoch {
-        MediaCacheEpoch {
-            global: self.global_epoch,
-            key: self.key_epochs.get(key).copied().unwrap_or(0),
+impl IcedMediaHandles {
+    fn evict_key(&self, key: &MediaKey) {
+        if let Ok(mut h) = self.handles.write() {
+            h.remove(key);
+        }
+        if let Ok(mut t) = self.tiled_renders.write() {
+            t.retain(|(k, _, _), _| k != key);
+        }
+        if let Ok(mut d) = self.direct_gpu_handles.write() {
+            d.remove(key);
         }
     }
 
-    fn matches(&self, key: &MediaKey, expected: MediaCacheEpoch) -> bool {
-        self.global_epoch == expected.global
-            && self.key_epochs.get(key).copied().unwrap_or(0) == expected.key
-    }
-
-    fn bump_key(&mut self, key: &MediaKey) {
-        let next = self
-            .key_epochs
-            .get(key)
-            .copied()
-            .unwrap_or(0)
-            .wrapping_add(1);
-        if self.key_epochs.len() >= MAX_CACHED_IMAGE_HANDLES * 2
-            && !self.key_epochs.contains_key(key)
-        {
-            self.global_epoch = self.global_epoch.wrapping_add(1);
-            self.key_epochs.clear();
+    fn purge_private(&self, purged_keys: &HashSet<MediaKey>) {
+        if let Ok(mut h) = self.handles.write() {
+            h.retain(|k, _| !k.is_ephemeral() && !purged_keys.contains(k));
         }
-        self.key_epochs.insert(key.clone(), next);
-    }
-
-    fn bump_global(&mut self) {
-        self.global_epoch = self.global_epoch.wrapping_add(1);
-    }
-}
-
-const RESIZE_SETTLE_DEBOUNCE: Duration = Duration::from_millis(35);
-
-struct PendingTiledJob {
-    phys_w: u32,
-    phys_h: u32,
-    epoch: MediaCacheEpoch,
-    ready_at: Instant,
-}
-
-enum WorkerJob {
-    Tiled(MediaKey, PendingTiledJob),
-    DirectGpu(MediaKey, MediaCacheEpoch),
-}
-
-#[derive(Default)]
-struct WorkerQueue {
-    tiled_order: VecDeque<MediaKey>,
-    tiled_jobs: HashMap<MediaKey, PendingTiledJob>,
-    direct_gpu_order: VecDeque<MediaKey>,
-    direct_gpu_jobs: HashMap<MediaKey, MediaCacheEpoch>,
-    active_tiled_keys: HashSet<MediaKey>,
-    active_jobs: usize,
-    shutdown: bool,
-}
-
-impl WorkerQueue {
-    fn is_idle(&self) -> bool {
-        self.tiled_jobs.is_empty() && self.direct_gpu_jobs.is_empty() && self.active_jobs == 0
-    }
-
-    fn enqueue_direct_gpu(&mut self, key: MediaKey, epoch: MediaCacheEpoch) {
-        if self.direct_gpu_jobs.insert(key.clone(), epoch).is_none() {
-            self.direct_gpu_order.push_back(key);
+        if let Ok(mut t) = self.tiled_renders.write() {
+            t.retain(|(k, _, _), _| !k.is_ephemeral() && !purged_keys.contains(k));
+        }
+        if let Ok(mut d) = self.direct_gpu_handles.write() {
+            d.retain(|k, _| !k.is_ephemeral() && !purged_keys.contains(k));
         }
     }
 
-    fn enqueue_tiled(
-        &mut self,
-        key: MediaKey,
-        phys_w: u32,
-        phys_h: u32,
-        epoch: MediaCacheEpoch,
-        has_prior_tiled: bool,
-    ) {
-        let now = Instant::now();
-        if let Some(existing) = self.tiled_jobs.get_mut(&key) {
-            if existing.phys_w == phys_w
-                && existing.phys_h == phys_h
-                && existing.epoch == epoch
-            {
-                return;
-            }
-            existing.phys_w = phys_w;
-            existing.phys_h = phys_h;
-            existing.epoch = epoch;
-            existing.ready_at = now + RESIZE_SETTLE_DEBOUNCE;
-            return;
+    fn clear_all(&self) {
+        if let Ok(mut h) = self.handles.write() {
+            h.clear();
         }
-        let was_resize = has_prior_tiled || self.active_tiled_keys.contains(&key);
-        let ready_at = if was_resize {
-            now + RESIZE_SETTLE_DEBOUNCE
-        } else {
-            now
-        };
-        self.tiled_jobs.insert(
-            key.clone(),
-            PendingTiledJob {
-                phys_w,
-                phys_h,
-                epoch,
-                ready_at,
-            },
-        );
-        self.tiled_order.push_back(key);
-    }
-
-    fn remove_key(&mut self, key: &MediaKey) {
-        self.tiled_jobs.remove(key);
-        self.tiled_order.retain(|k| k != key);
-        self.direct_gpu_jobs.remove(key);
-        self.direct_gpu_order.retain(|k| k != key);
-    }
-
-    fn purge_private(&mut self, purged_keys: &HashSet<MediaKey>) {
-        self.tiled_jobs
-            .retain(|k, _| !k.is_ephemeral() && !purged_keys.contains(k));
-        self.tiled_order
-            .retain(|k| !k.is_ephemeral() && !purged_keys.contains(k));
-        self.direct_gpu_jobs
-            .retain(|k, _| !k.is_ephemeral() && !purged_keys.contains(k));
-        self.direct_gpu_order
-            .retain(|k| !k.is_ephemeral() && !purged_keys.contains(k));
-    }
-
-    fn clear_all(&mut self) {
-        self.tiled_jobs.clear();
-        self.tiled_order.clear();
-        self.direct_gpu_jobs.clear();
-        self.direct_gpu_order.clear();
-    }
-
-    fn pop_ready_job(&mut self, now: Instant) -> Option<WorkerJob> {
-        while let Some(key) = self.direct_gpu_order.pop_front() {
-            if let Some(epoch) = self.direct_gpu_jobs.remove(&key) {
-                self.active_jobs = self.active_jobs.saturating_add(1);
-                return Some(WorkerJob::DirectGpu(key, epoch));
-            }
+        if let Ok(mut t) = self.tiled_renders.write() {
+            t.clear();
         }
-        let len = self.tiled_order.len();
-        for _ in 0..len {
-            let key = self.tiled_order.pop_front()?;
-            let Some(job) = self.tiled_jobs.remove(&key) else {
-                continue;
-            };
-            if job.ready_at <= now {
-                self.active_jobs = self.active_jobs.saturating_add(1);
-                self.active_tiled_keys.insert(key.clone());
-                return Some(WorkerJob::Tiled(key, job));
-            }
-            self.tiled_jobs.insert(key.clone(), job);
-            self.tiled_order.push_back(key);
-        }
-        None
-    }
-
-    fn next_wait_duration(&self, now: Instant) -> Option<Duration> {
-        if !self.direct_gpu_jobs.is_empty() {
-            return Some(Duration::ZERO);
-        }
-        self.tiled_jobs
-            .values()
-            .map(|j| j.ready_at.saturating_duration_since(now))
-            .min()
-    }
-}
-
-struct MediaCacheShared {
-    epochs: RwLock<EpochTracker>,
-    private_bytes: SharedPrivateBytes,
-    handles: RwLock<HashMap<MediaKey, iced::widget::image::Handle>>,
-    full_dimensions: RwLock<HashMap<MediaKey, (u32, u32)>>,
-    full_images: RwLock<HashMap<MediaKey, Arc<image::RgbaImage>>>,
-    direct_gpu_handles: RwLock<HashMap<MediaKey, DirectGpuEntry>>,
-    pending_gpu_allocations: Mutex<PendingGpuAllocList>,
-    tiled_renders: RwLock<HashMap<TiledRenderKey, Arc<TiledPhysicalImage>>>,
-    queue: Mutex<WorkerQueue>,
-    condvar: Condvar,
-    idle_condvar: Condvar,
-    completion_notify: Arc<tokio::sync::Notify>,
-}
-
-impl MediaCacheShared {
-    fn new(private_bytes: SharedPrivateBytes) -> Self {
-        Self {
-            epochs: RwLock::new(EpochTracker::default()),
-            private_bytes,
-            handles: RwLock::new(HashMap::new()),
-            full_dimensions: RwLock::new(HashMap::new()),
-            full_images: RwLock::new(HashMap::new()),
-            direct_gpu_handles: RwLock::new(HashMap::new()),
-            pending_gpu_allocations: Mutex::new(Vec::new()),
-            tiled_renders: RwLock::new(HashMap::new()),
-            queue: Mutex::new(WorkerQueue::default()),
-            condvar: Condvar::new(),
-            idle_condvar: Condvar::new(),
-            completion_notify: Arc::new(tokio::sync::Notify::new()),
-        }
-    }
-
-    fn has_private_bytes(&self, key: &MediaKey) -> bool {
-        let Some(ephemeral_key) = key.as_ephemeral_key() else {
-            return false;
-        };
-        self.private_bytes
-            .read()
-            .ok()
-            .is_some_and(|guard| guard.contains_key(ephemeral_key))
-    }
-
-    fn is_epoch_valid_under_lock(
-        &self,
-        ep: &EpochTracker,
-        key: &MediaKey,
-        expected: MediaCacheEpoch,
-    ) -> bool {
-        ep.matches(key, expected) && (!key.is_ephemeral() || self.has_private_bytes(key))
-    }
-
-    fn evict_key_caches_under_epoch_write(&self, key: &MediaKey) {
-        if let Ok(mut h_guard) = self.handles.write() {
-            h_guard.remove(key);
-        }
-        if let Ok(mut dim_guard) = self.full_dimensions.write() {
-            dim_guard.remove(key);
-        }
-        if let Ok(mut f_guard) = self.full_images.write() {
-            f_guard.remove(key);
-        }
-        if let Ok(mut d_guard) = self.direct_gpu_handles.write() {
-            d_guard.remove(key);
-        }
-        if let Ok(mut p_guard) = self.pending_gpu_allocations.lock() {
-            p_guard.retain(|(k, _, _)| k != key);
-        }
-        if let Ok(mut t_guard) = self.tiled_renders.write() {
-            t_guard.retain(|(k, _, _), _| k != key);
-        }
-        if let Ok(mut q) = self.queue.lock() {
-            q.remove_key(key);
-            if q.is_idle() {
-                self.idle_condvar.notify_all();
-            }
-        }
-    }
-
-    fn decode_or_get_full_image(
-        &self,
-        key: &MediaKey,
-        expected_epoch: MediaCacheEpoch,
-    ) -> Option<Arc<image::RgbaImage>> {
-        if let Ok(ep) = self.epochs.read() {
-            if !self.is_epoch_valid_under_lock(&ep, key, expected_epoch) {
-                return None;
-            }
-            if let Ok(guard) = self.full_images.read()
-                && let Some(existing) = guard.get(key)
-            {
-                return Some(Arc::clone(existing));
-            }
-        } else {
-            return None;
-        }
-
-        let decoded = match key {
-            MediaKey::Ephemeral(ephem) => self
-                .private_bytes
-                .read()
-                .ok()
-                .and_then(|g| g.get(ephem).cloned())
-                .and_then(|bytes| image::load_from_memory(&bytes).ok()),
-            MediaKey::Disk(path) => image::open(path).ok(),
-        }?;
-        let rgba = decoded.into_rgba8();
-        if rgba.width() == 0 || rgba.height() == 0 {
-            return None;
-        }
-        let dims = (rgba.width(), rgba.height());
-        let needs_capped = self
-            .handles
-            .read()
-            .ok()
-            .is_some_and(|g| !g.contains_key(key));
-        let capped_opt = needs_capped
-            .then(|| rgba_image_handle_capped(dims.0, dims.1, rgba.as_raw().clone()));
-        let shared = Arc::new(rgba);
-
-        let Ok(ep) = self.epochs.read() else {
-            return None;
-        };
-        if !self.is_epoch_valid_under_lock(&ep, key, expected_epoch) {
-            return None;
-        }
-
-        if let Ok(mut dim_guard) = self.full_dimensions.write() {
-            if dim_guard.len() >= MAX_CACHED_IMAGE_HANDLES {
-                dim_guard.clear();
-            }
-            dim_guard.insert(key.clone(), dims);
-        }
-        if let Some(capped) = capped_opt
-            && let Ok(mut h_guard) = self.handles.write()
-        {
-            if h_guard.len() >= MAX_CACHED_IMAGE_HANDLES {
-                h_guard.clear();
-            }
-            h_guard.insert(key.clone(), capped);
-        }
-        if let Ok(mut f_guard) = self.full_images.write() {
-            if f_guard.len() >= MAX_CACHED_FULL_IMAGES {
-                f_guard.clear();
-            }
-            f_guard.insert(key.clone(), Arc::clone(&shared));
-        }
-        Some(shared)
-    }
-
-    fn process_tiled_job(
-        &self,
-        key: MediaKey,
-        phys_w: u32,
-        phys_h: u32,
-        expected_epoch: MediaCacheEpoch,
-    ) {
-        let cache_key = (key.clone(), phys_w, phys_h);
-        if self
-            .tiled_renders
-            .read()
-            .ok()
-            .is_some_and(|g| g.contains_key(&cache_key))
-        {
-            return;
-        }
-        let Some(src) = self.decode_or_get_full_image(&key, expected_epoch) else {
-            return;
-        };
-        let tiled = if src.width() == phys_w && src.height() == phys_h {
-            slice_rgba_into_sync_tiles(&src)
-        } else {
-            let resampled = image::imageops::resize(
-                &*src,
-                phys_w,
-                phys_h,
-                image::imageops::FilterType::CatmullRom,
-            );
-            slice_rgba_into_sync_tiles(&resampled)
-        };
-        let shared = Arc::new(tiled);
-        let inserted = if let Ok(ep) = self.epochs.read() {
-            if self.is_epoch_valid_under_lock(&ep, &key, expected_epoch) {
-                if let Ok(mut guard) = self.tiled_renders.write() {
-                    if guard.len() >= MAX_CACHED_TILED_RENDERS {
-                        guard.clear();
-                    }
-                    guard.insert(cache_key, shared);
-                }
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if inserted {
-            self.completion_notify.notify_one();
-        }
-    }
-
-    fn process_direct_gpu_job(&self, key: MediaKey, expected_epoch: MediaCacheEpoch) {
-        if self
-            .direct_gpu_handles
-            .read()
-            .ok()
-            .is_some_and(|g| g.contains_key(&key))
-        {
-            return;
-        }
-        let Some(src) = self.decode_or_get_full_image(&key, expected_epoch) else {
-            return;
-        };
-        let handle =
-            iced::widget::image::Handle::from_rgba(src.width(), src.height(), src.as_raw().clone());
-        let queued = if let Ok(ep) = self.epochs.read() {
-            if self.is_epoch_valid_under_lock(&ep, &key, expected_epoch) {
-                if let Ok(mut pending) = self.pending_gpu_allocations.lock() {
-                    pending.retain(|(k, _, _)| k != &key);
-                    pending.push((key, expected_epoch, handle));
-                }
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if queued {
-            self.completion_notify.notify_one();
+        if let Ok(mut d) = self.direct_gpu_handles.write() {
+            d.clear();
         }
     }
 }
 
-struct MediaWorkerOwner {
-    shared: Arc<MediaCacheShared>,
-    join_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
-}
-
-impl MediaWorkerOwner {
-    fn new(private_bytes: SharedPrivateBytes) -> Self {
-        Self {
-            shared: Arc::new(MediaCacheShared::new(private_bytes)),
-            join_handle: Mutex::new(None),
-        }
-    }
-
-    fn ensure_spawned(&self) {
-        let Ok(mut jh_guard) = self.join_handle.lock() else {
-            return;
-        };
-        if jh_guard.is_some() {
-            return;
-        }
-        let shared = Arc::clone(&self.shared);
-        if let Ok(handle) = std::thread::Builder::new()
-            .name("bough-media-worker".to_string())
-            .spawn(move || Self::worker_loop(shared))
-        {
-            *jh_guard = Some(handle);
-        }
-    }
-
-    fn worker_loop(shared: Arc<MediaCacheShared>) {
-        loop {
-            let job_item = {
-                let Ok(mut q) = shared.queue.lock() else {
-                    return;
-                };
-                loop {
-                    if q.shutdown {
-                        return;
-                    }
-                    let now = Instant::now();
-                    if let Some(ready) = q.pop_ready_job(now) {
-                        break ready;
-                    }
-                    if let Some(wait_dur) = q.next_wait_duration(now) {
-                        match shared.condvar.wait_timeout(q, wait_dur) {
-                            Ok((next_q, _)) => q = next_q,
-                            Err(_) => return,
-                        }
-                    } else {
-                        shared.idle_condvar.notify_all();
-                        match shared.condvar.wait(q) {
-                            Ok(next_q) => q = next_q,
-                            Err(_) => return,
-                        }
-                    }
-                }
-            };
-
-            let tiled_key_to_clear = match job_item {
-                WorkerJob::Tiled(key, job) => {
-                    shared.process_tiled_job(key.clone(), job.phys_w, job.phys_h, job.epoch);
-                    Some(key)
-                }
-                WorkerJob::DirectGpu(key, epoch) => {
-                    shared.process_direct_gpu_job(key, epoch);
-                    None
-                }
-            };
-
-            if let Ok(mut q) = shared.queue.lock() {
-                q.active_jobs = q.active_jobs.saturating_sub(1);
-                if let Some(ref tk) = tiled_key_to_clear {
-                    q.active_tiled_keys.remove(tk);
-                }
-                if q.is_idle() {
-                    shared.idle_condvar.notify_all();
-                }
-            }
-        }
-    }
-}
-
-impl Drop for MediaWorkerOwner {
-    fn drop(&mut self) {
-        if let Ok(mut q) = self.shared.queue.lock() {
-            q.shutdown = true;
-            q.clear_all();
-        }
-        self.shared.condvar.notify_all();
-        self.shared.idle_condvar.notify_all();
-        if let Ok(mut jh_guard) = self.join_handle.lock()
-            && let Some(jh) = jh_guard.take()
-            && jh.thread().id() != std::thread::current().id()
-        {
-            let _ = jh.join();
-        }
-    }
-}
-
-/// Shared image handle, full-resolution static source + physical tile cache, animated GIF, and
-/// ephemeral private-browsing byte cache.
+/// Iced image handle, physical tile handle, `DirectGpu` allocation, and animated GIF cache
+/// backed by [`bough_runtime::MediaStore`].
 #[derive(Clone)]
 pub struct MediaCache {
-    owner: Arc<MediaWorkerOwner>,
-    progressive_async: Arc<AtomicBool>,
+    store: MediaStore,
+    gpu: Arc<IcedMediaHandles>,
     gifs: HashMap<MediaKey, GifAnimation>,
     private_gif_keys: HashSet<MediaKey>,
-    animation_start: Instant,
 }
 
 impl std::fmt::Debug for MediaCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let s = &self.owner.shared;
-        let priv_len = s.private_bytes.read().ok().map(|g| g.len()).unwrap_or(0);
-        let handle_len = s.handles.read().ok().map(|g| g.len()).unwrap_or(0);
-        let full_len = s.full_images.read().ok().map(|g| g.len()).unwrap_or(0);
+        let handle_len = self.gpu.handles.read().ok().map(|g| g.len()).unwrap_or(0);
         f.debug_struct("MediaCache")
-            .field("private_bytes_len", &priv_len)
+            .field("store", &self.store)
             .field("cached_handles_len", &handle_len)
-            .field("full_images_len", &full_len)
             .field("progressive_async", &self.is_progressive_async())
             .field("gifs_len", &self.gifs.len())
-            .field("elapsed", &self.animation_start.elapsed())
+            .field("elapsed", &self.elapsed())
             .finish()
     }
 }
@@ -1418,52 +734,67 @@ impl Default for MediaCache {
 
 impl MediaCache {
     pub fn new() -> Self {
-        Self::with_shared_private_bytes(Arc::new(RwLock::new(HashMap::new())))
+        Self::from_store(MediaStore::new())
     }
 
     pub fn with_shared_private_bytes(private_bytes: SharedPrivateBytes) -> Self {
+        Self::from_store(MediaStore::with_shared_private_bytes(private_bytes))
+    }
+
+    pub fn from_store(store: MediaStore) -> Self {
         Self {
-            owner: Arc::new(MediaWorkerOwner::new(private_bytes)),
-            progressive_async: Arc::new(AtomicBool::new(false)),
+            store,
+            gpu: Arc::new(IcedMediaHandles::default()),
             gifs: HashMap::new(),
             private_gif_keys: HashSet::new(),
-            animation_start: Instant::now(),
         }
+    }
+
+    /// Accesses the underlying toolkit-free [`MediaStore`].
+    pub fn store(&self) -> &MediaStore {
+        &self.store
+    }
+
+    /// Mutably accesses the underlying toolkit-free [`MediaStore`].
+    pub fn store_mut(&mut self) -> &mut MediaStore {
+        &mut self.store
     }
 
     fn shallow_static_clone(&self) -> Self {
         Self {
-            owner: Arc::clone(&self.owner),
-            progressive_async: Arc::clone(&self.progressive_async),
+            store: self.store.shallow_static_clone(),
+            gpu: Arc::clone(&self.gpu),
             gifs: HashMap::new(),
             private_gif_keys: HashSet::new(),
-            animation_start: self.animation_start,
         }
     }
 
     /// Returns `true` when non-blocking progressive background decoding and tile resampling are enabled.
     pub fn is_progressive_async(&self) -> bool {
-        self.progressive_async.load(Ordering::Acquire)
+        self.store.is_progressive_async()
     }
 
     /// Enables or disables progressive background decoding and tile resampling on this [`MediaCache`].
     pub fn set_progressive_async(&self, enabled: bool) {
-        self.progressive_async.store(enabled, Ordering::Release);
+        self.store.set_progressive_async(enabled);
     }
 
     /// Returns a shallow clone sharing all decoded caches with `progressive_async` forced to `false`
     /// for single-pass synchronous offscreen captures.
     pub fn without_progressive_async(&self) -> Self {
-        let mut cloned = self.shallow_static_clone();
-        cloned.progressive_async = Arc::new(AtomicBool::new(false));
-        cloned
+        Self {
+            store: self.store.without_progressive_async(),
+            gpu: Arc::clone(&self.gpu),
+            gifs: HashMap::new(),
+            private_gif_keys: HashSet::new(),
+        }
     }
 
     /// Event-driven zero-polling [`iced::Subscription`] that emits `()` whenever a background
     /// media decode or physical tile resample finishes.
     pub fn completion_subscription(&self) -> iced::Subscription<()> {
         iced::Subscription::run_with(
-            NotifySubscriptionData(Arc::clone(&self.owner.shared.completion_notify)),
+            NotifySubscriptionData(self.store.completion_notify()),
             build_completion_stream,
         )
     }
@@ -1471,86 +802,52 @@ impl MediaCache {
     /// Blocks up to `timeout` until all queued and active background media decode/resample jobs
     /// have completed, returning `true` if idle before `timeout` elapsed.
     pub fn wait_for_background_idle(&self, timeout: Duration) -> bool {
-        let has_worker = self
-            .owner
-            .join_handle
-            .lock()
-            .ok()
-            .is_some_and(|g| g.is_some());
-        if !has_worker {
-            return true;
-        }
-        let s = &self.owner.shared;
-        let deadline = Instant::now() + timeout;
-        let Ok(mut q) = s.queue.lock() else {
-            return false;
-        };
-        while !q.is_idle() && !q.shutdown {
-            let now = Instant::now();
-            let Some(remaining) = deadline.checked_duration_since(now) else {
-                return false;
-            };
-            match s.idle_condvar.wait_timeout(q, remaining) {
-                Ok((next_q, timeout_res)) => {
-                    q = next_q;
-                    if timeout_res.timed_out() && !q.is_idle() {
-                        return false;
-                    }
-                }
-                Err(_) => return false,
-            }
-        }
-        true
+        self.store.wait_for_background_idle(timeout)
     }
 
-    /// Returns `true` if a [`TiledPhysicalImage`] at `(physical_w, physical_h)` is cached for `key`.
+    /// Returns `true` if a [`TiledPhysicalImage`] / [`TiledRgbaImage`] at `(physical_w, physical_h)`
+    /// is cached for `key`.
     pub fn has_cached_tiled_render(
         &self,
         key: &MediaKey,
         physical_w: u32,
         physical_h: u32,
     ) -> bool {
-        let k = (key.clone(), physical_w.max(1), physical_h.max(1));
-        self.owner
-            .shared
-            .tiled_renders
-            .read()
-            .ok()
-            .is_some_and(|g| g.contains_key(&k))
+        self.store
+            .has_cached_tiled_render(key, physical_w, physical_h)
     }
 
     /// Returns the number of cached [`TiledPhysicalImage`] sizes currently stored for `key`.
     pub fn cached_tiled_render_count_for(&self, key: &MediaKey) -> usize {
-        self.owner
-            .shared
-            .tiled_renders
-            .read()
-            .ok()
-            .map(|g| g.keys().filter(|(k, _, _)| k == key).count())
-            .unwrap_or(0)
+        self.store.cached_tiled_render_count_for(key)
     }
 
     /// Returns `true` if a ready [`ImageScalingMode::DirectGpu`] handle is cached for `key`.
     pub fn has_cached_direct_gpu_handle(&self, key: &MediaKey) -> bool {
-        self.owner
-            .shared
+        self.gpu
             .direct_gpu_handles
             .read()
             .ok()
-            .is_some_and(|g| g.contains_key(key))
+            .and_then(|g| g.get(key).map(|(ep, _)| *ep))
+            .is_some_and(|ep| self.store.is_epoch_valid(key, ep))
     }
 
     /// Drains full-resolution RGBA handles decoded on the background worker awaiting GPU pre-allocation.
     pub fn drain_pending_gpu_allocations(
         &self,
     ) -> Vec<(MediaKey, MediaCacheEpoch, iced::widget::image::Handle)> {
-        self.owner
-            .shared
-            .pending_gpu_allocations
-            .lock()
-            .ok()
-            .map(|mut g| std::mem::take(&mut *g))
-            .unwrap_or_default()
+        self.store
+            .drain_pending_gpu_decodes()
+            .into_iter()
+            .map(|(key, epoch, img)| {
+                let handle = iced::widget::image::Handle::from_rgba(
+                    img.width(),
+                    img.height(),
+                    img.as_raw().clone(),
+                );
+                (key, epoch, handle)
+            })
+            .collect()
     }
 
     /// Commits a pre-allocated (or headless fallback) [`ImageScalingMode::DirectGpu`] handle if `epoch`
@@ -1562,15 +859,13 @@ impl MediaCache {
         handle: iced::widget::image::Handle,
         allocation: Option<iced::advanced::image::Allocation>,
     ) {
-        let s = &self.owner.shared;
-        if let Ok(ep) = s.epochs.read()
-            && s.is_epoch_valid_under_lock(&ep, &key, epoch)
-            && let Ok(mut guard) = s.direct_gpu_handles.write()
+        if self.store.is_epoch_valid(&key, epoch)
+            && let Ok(mut guard) = self.gpu.direct_gpu_handles.write()
         {
             if guard.len() >= MAX_CACHED_FULL_IMAGES {
                 guard.clear();
             }
-            guard.insert(key, (handle, allocation));
+            guard.insert(key, (epoch, (handle, allocation)));
         }
     }
 
@@ -1579,34 +874,18 @@ impl MediaCache {
         key: impl Into<MediaKey>,
     ) -> Option<iced::widget::image::Handle> {
         let key = key.into();
-        if let Ok(guard) = self.owner.shared.direct_gpu_handles.read()
-            && let Some((existing, _)) = guard.get(&key)
+        if let Ok(guard) = self.gpu.direct_gpu_handles.read()
+            && let Some((ep, (existing, _))) = guard.get(&key)
+            && self.store.is_epoch_valid(&key, *ep)
         {
             return Some(existing.clone());
         }
-        let epoch = self.current_epoch_for(&key)?;
-        if self
-            .owner
-            .shared
-            .pending_gpu_allocations
-            .lock()
-            .ok()
-            .is_some_and(|g| g.iter().any(|(k, ep, _)| k == &key && *ep == epoch))
-        {
-            return None;
-        }
-        self.owner.ensure_spawned();
-        if let Ok(mut q) = self.owner.shared.queue.lock()
-            && !q.shutdown
-        {
-            q.enqueue_direct_gpu(key, epoch);
-            self.owner.shared.condvar.notify_one();
-        }
+        self.store.enqueue_direct_gpu_decode(key);
         None
     }
 
     pub fn private_bytes(&self) -> &SharedPrivateBytes {
-        &self.owner.shared.private_bytes
+        self.store.private_bytes()
     }
 
     pub fn gifs(&self) -> &HashMap<MediaKey, GifAnimation> {
@@ -1618,17 +897,35 @@ impl MediaCache {
     }
 
     pub fn animation_start(&self) -> Instant {
-        self.animation_start
+        self.store.animation_start()
     }
 
     pub fn elapsed(&self) -> Duration {
-        self.animation_start.elapsed()
+        self.store.elapsed()
     }
 
     fn peek_cached_handle(&self, key: &MediaKey) -> Option<iced::widget::image::Handle> {
-        let guard = self.owner.shared.handles.read().ok()?;
-        let existing = guard.get(key)?;
-        handle_pixel_dimensions(existing).is_some().then(|| existing.clone())
+        if let Ok(guard) = self.gpu.handles.read()
+            && let Some((ep, existing)) = guard.get(key)
+            && self.store.is_epoch_valid(key, *ep)
+        {
+            return handle_pixel_dimensions(existing).is_some().then(|| existing.clone());
+        }
+        let (ep, preview) = self.store.peek_preview_buffer(key)?;
+        let handle = iced::widget::image::Handle::from_rgba(
+            preview.width,
+            preview.height,
+            (*preview.rgba).clone(),
+        );
+        if self.store.is_epoch_valid(key, ep)
+            && let Ok(mut guard) = self.gpu.handles.write()
+        {
+            if guard.len() >= MAX_CACHED_IMAGE_HANDLES {
+                guard.clear();
+            }
+            guard.insert(key.clone(), (ep, handle.clone()));
+        }
+        handle_pixel_dimensions(&handle).is_some().then_some(handle)
     }
 
     pub fn peek_or_enqueue_tiled_cpu(
@@ -1641,142 +938,39 @@ impl MediaCache {
         let phys_w = target_physical_w.max(1);
         let phys_h = target_physical_h.max(1);
         let cache_key = (key.clone(), phys_w, phys_h);
-        let has_prior_tiled = if let Ok(guard) = self.owner.shared.tiled_renders.read() {
-            if let Some(existing) = guard.get(&cache_key) {
-                return Some(Arc::clone(existing));
-            }
-            guard.keys().any(|(k, _, _)| k == &key)
-        } else {
-            false
-        };
-
-        let epoch = self.current_epoch_for(&key)?;
-        self.owner.ensure_spawned();
-        if let Ok(mut q) = self.owner.shared.queue.lock()
-            && !q.shutdown
+        if let Ok(guard) = self.gpu.tiled_renders.read()
+            && let Some((ep, existing)) = guard.get(&cache_key)
+            && self.store.is_epoch_valid(&key, *ep)
         {
-            q.enqueue_tiled(key, phys_w, phys_h, epoch, has_prior_tiled);
-            self.owner.shared.condvar.notify_one();
+            return Some(Arc::clone(existing));
         }
-        None
+
+        let (epoch, rgba_tiled) = self
+            .store
+            .peek_or_enqueue_tiled_rgba_with_epoch(&key, phys_w, phys_h)?;
+        let shared = Arc::new(tiled_rgba_to_physical(&rgba_tiled));
+        if self.store.is_epoch_valid(&key, epoch)
+            && let Ok(mut guard) = self.gpu.tiled_renders.write()
+        {
+            if guard.len() >= MAX_CACHED_TILED_RENDERS {
+                guard.clear();
+            }
+            guard.insert(cache_key, (epoch, Arc::clone(&shared)));
+        }
+        Some(shared)
     }
 
     /// Stores ephemeral in-memory media bytes for an [`MediaKey::Ephemeral`] key without touching
     /// disk, invalidating any stale cached handle or full-resolution buffers for that key.
     pub fn store_private_bytes(&self, key: &MediaKey, bytes: impl Into<Arc<Vec<u8>>>) {
-        let Some(ephemeral_key) = key.as_ephemeral_key() else {
-            return;
-        };
-        let s = &self.owner.shared;
-        if let Ok(mut ep) = s.epochs.write() {
-            ep.bump_key(key);
-            if let Ok(mut guard) = s.private_bytes.write() {
-                guard.insert(ephemeral_key.to_string(), bytes.into());
-            }
-            s.evict_key_caches_under_epoch_write(key);
-        }
-    }
-
-    fn evict_cached_key(&self, key: &MediaKey) {
-        let s = &self.owner.shared;
-        if let Ok(mut ep) = s.epochs.write() {
-            ep.bump_key(key);
-            s.evict_key_caches_under_epoch_write(key);
-        }
-    }
-
-    fn cache_probed_dimensions(
-        &self,
-        key: &MediaKey,
-        dims: (u32, u32),
-        expected_epoch: MediaCacheEpoch,
-    ) {
-        if dims.0 == 0 || dims.1 == 0 {
-            return;
-        }
-        let s = &self.owner.shared;
-        if let Ok(ep) = s.epochs.read()
-            && s.is_epoch_valid_under_lock(&ep, key, expected_epoch)
-            && let Ok(mut guard) = s.full_dimensions.write()
-        {
-            if guard.len() >= MAX_CACHED_IMAGE_HANDLES {
-                guard.clear();
-            }
-            guard.insert(key.clone(), dims);
-        }
-    }
-
-    fn current_epoch_for(&self, key: &MediaKey) -> Option<MediaCacheEpoch> {
-        let s = &self.owner.shared;
-        let ep = s.epochs.read().ok()?;
-        (!key.is_ephemeral() || s.has_private_bytes(key)).then(|| ep.snapshot(key))
-    }
-
-    fn probe_header_dimensions(&self, key: &MediaKey) -> Option<(u32, u32)> {
-        let s = &self.owner.shared;
-        if let Ok(guard) = s.full_dimensions.read()
-            && let Some(&dims) = guard.get(key)
-        {
-            return (dims.0 > 1 || dims.1 > 1).then_some(dims);
-        }
-        let epoch = self.current_epoch_for(key)?;
-        if let Ok(guard) = s.full_images.read()
-            && let Some(img) = guard.get(key)
-        {
-            let dims = (img.width(), img.height());
-            self.cache_probed_dimensions(key, dims, epoch);
-            return (dims.0 > 1 || dims.1 > 1).then_some(dims);
-        }
-
-        let probed = match key {
-            MediaKey::Disk(path) => {
-                if let Ok(dims) = image::image_dimensions(path) {
-                    Some(dims)
-                } else if let Ok(file) = File::open(path) {
-                    let reader = BufReader::new(file);
-                    if let Some(dims) = image::ImageReader::new(reader)
-                        .with_guessed_format()
-                        .ok()
-                        .and_then(|r| r.into_dimensions().ok())
-                    {
-                        Some(dims)
-                    } else {
-                        s.decode_or_get_full_image(key, epoch)
-                            .map(|img| (img.width(), img.height()))
-                    }
-                } else {
-                    None
-                }
-            }
-            MediaKey::Ephemeral(_) => {
-                let bytes = self.get_private_bytes(key)?;
-                if let Some(dims) = image::ImageReader::new(Cursor::new(bytes.as_slice()))
-                    .with_guessed_format()
-                    .ok()
-                    .and_then(|r| r.into_dimensions().ok())
-                {
-                    Some(dims)
-                } else {
-                    s.decode_or_get_full_image(key, epoch)
-                        .map(|img| (img.width(), img.height()))
-                }
-            }
-        }?;
-
-        self.cache_probed_dimensions(key, probed, epoch);
-        (probed.0 > 1 || probed.1 > 1).then_some(probed)
-    }
-
-    fn resolve_full_image_ref(&self, key: &MediaKey) -> Option<Arc<image::RgbaImage>> {
-        let epoch = self.current_epoch_for(key)?;
-        self.owner.shared.decode_or_get_full_image(key, epoch)
+        self.store.store_private_bytes(key, bytes);
+        self.gpu.evict_key(key);
     }
 
     /// Resolves the true uncapped `(width, height)` of a static image in [`MediaCache`] via
     /// lightweight header probing (without decoding multi-megapixel RGBA buffers).
     pub fn resolve_full_dimensions(&self, key: impl Into<MediaKey>) -> Option<(u32, u32)> {
-        let key = key.into();
-        self.probe_header_dimensions(&key)
+        self.store.resolve_full_dimensions(key)
     }
 
     /// Returns `true` if `key` refers to an available image with valid `(width, height)` dimensions
@@ -1786,7 +980,7 @@ impl MediaCache {
         if self.peek_cached_handle(&key).is_some() {
             return true;
         }
-        self.probe_header_dimensions(&key).is_some()
+        self.store.is_media_available(key)
     }
 
     /// Resolves an uncapped full-resolution RGBA [`iced::widget::image::Handle`] for
@@ -1796,28 +990,24 @@ impl MediaCache {
         key: impl Into<MediaKey>,
     ) -> iced::widget::image::Handle {
         let key = key.into();
-        if let Ok(guard) = self.owner.shared.direct_gpu_handles.read()
-            && let Some((existing, _)) = guard.get(&key)
+        if let Ok(guard) = self.gpu.direct_gpu_handles.read()
+            && let Some((ep, (existing, _))) = guard.get(&key)
+            && self.store.is_epoch_valid(&key, *ep)
         {
             return existing.clone();
         }
-        let Some(epoch) = self.current_epoch_for(&key) else {
-            return fallback_transparent_handle();
-        };
-        let Some(img) = self.owner.shared.decode_or_get_full_image(&key, epoch) else {
+        let Some((epoch, img)) = self.store.resolve_full_image_with_epoch(&key) else {
             return fallback_transparent_handle();
         };
         let handle =
             iced::widget::image::Handle::from_rgba(img.width(), img.height(), img.as_raw().clone());
-        let s = &self.owner.shared;
-        if let Ok(ep) = s.epochs.read()
-            && s.is_epoch_valid_under_lock(&ep, &key, epoch)
-            && let Ok(mut guard) = s.direct_gpu_handles.write()
+        if self.store.is_epoch_valid(&key, epoch)
+            && let Ok(mut guard) = self.gpu.direct_gpu_handles.write()
         {
             if guard.len() >= MAX_CACHED_FULL_IMAGES {
                 guard.clear();
             }
-            guard.insert(key, (handle.clone(), None));
+            guard.insert(key, (epoch, (handle.clone(), None)));
         }
         handle
     }
@@ -1835,30 +1025,24 @@ impl MediaCache {
         let phys_w = target_physical_w.max(1);
         let phys_h = target_physical_h.max(1);
         let cache_key = (key.clone(), phys_w, phys_h);
-        if let Ok(guard) = self.owner.shared.tiled_renders.read()
-            && let Some(existing) = guard.get(&cache_key)
+        if let Ok(guard) = self.gpu.tiled_renders.read()
+            && let Some((ep, existing)) = guard.get(&cache_key)
+            && self.store.is_epoch_valid(&key, *ep)
         {
             return Some(Arc::clone(existing));
         }
 
-        let src = self.resolve_full_image_ref(&key)?;
-        let tiled = if src.width() == phys_w && src.height() == phys_h {
-            slice_rgba_into_sync_tiles(&src)
-        } else {
-            let resampled = image::imageops::resize(
-                &*src,
-                phys_w,
-                phys_h,
-                image::imageops::FilterType::CatmullRom,
-            );
-            slice_rgba_into_sync_tiles(&resampled)
-        };
-        let shared = Arc::new(tiled);
-        if let Ok(mut guard) = self.owner.shared.tiled_renders.write() {
+        let (epoch, rgba_tiled) = self
+            .store
+            .resolve_tiled_rgba_with_epoch(&key, phys_w, phys_h)?;
+        let shared = Arc::new(tiled_rgba_to_physical(&rgba_tiled));
+        if self.store.is_epoch_valid(&key, epoch)
+            && let Ok(mut guard) = self.gpu.tiled_renders.write()
+        {
             if guard.len() >= MAX_CACHED_TILED_RENDERS {
                 guard.clear();
             }
-            guard.insert(cache_key, Arc::clone(&shared));
+            guard.insert(cache_key, (epoch, Arc::clone(&shared)));
         }
         Some(shared)
     }
@@ -1866,80 +1050,35 @@ impl MediaCache {
     /// Returns `true` if `key` has any cached full-resolution pixels, [`TiledPhysicalImage`] tiles,
     /// or [`ImageScalingMode::DirectGpu`] handles in memory.
     pub fn has_cached_full_media(&self, key: &MediaKey) -> bool {
-        let s = &self.owner.shared;
-        let in_full = s
-            .full_images
-            .read()
-            .ok()
-            .is_some_and(|g| g.contains_key(key));
-        let in_direct = s
-            .direct_gpu_handles
-            .read()
-            .ok()
-            .is_some_and(|g| g.contains_key(key));
-        let in_tiled = s
-            .tiled_renders
-            .read()
-            .ok()
-            .is_some_and(|g| g.keys().any(|(k, _, _)| k == key));
-        in_full || in_direct || in_tiled
+        self.store.has_cached_full_media(key) || self.has_cached_direct_gpu_handle(key)
     }
 
     pub fn get_private_bytes(&self, key: &MediaKey) -> Option<Arc<Vec<u8>>> {
-        let ephemeral_key = key.as_ephemeral_key()?;
-        self.owner
-            .shared
-            .private_bytes
-            .read()
-            .ok()?
-            .get(ephemeral_key)
-            .cloned()
+        self.store.get_private_bytes(key)
     }
 
     pub fn has_private_bytes(&self, key: &MediaKey) -> bool {
-        let Some(ephemeral_key) = key.as_ephemeral_key() else {
-            return false;
-        };
-        self.owner
-            .shared
-            .private_bytes
-            .read()
-            .ok()
-            .is_some_and(|guard| guard.contains_key(ephemeral_key))
+        self.store.has_private_bytes(key)
     }
 
     /// Resolves a decoded, size-capped RGBA [`iced::widget::image::Handle`] for `key`, checking
     /// the handle cache first, then `private_bytes` for [`MediaKey::Ephemeral`] or disk for [`MediaKey::Disk`].
     pub fn resolve_handle_ref(&self, key: &MediaKey) -> iced::widget::image::Handle {
-        if let Ok(guard) = self.owner.shared.handles.read()
-            && let Some(existing) = guard.get(key)
-        {
-            return existing.clone();
+        if let Some(existing) = self.peek_cached_handle(key) {
+            return existing;
         }
-        let Some(epoch) = self.current_epoch_for(key) else {
+        let Some((epoch, buf)) = self.store.resolve_preview_buffer_with_epoch(key) else {
             return fallback_transparent_handle();
         };
-
-        let decoded = match key {
-            MediaKey::Ephemeral(_) => self
-                .get_private_bytes(key)
-                .and_then(|bytes| load_image_handle_from_bytes(&bytes)),
-            MediaKey::Disk(path) => try_load_image_handle_from_path(path),
-        };
-
-        let Some(handle) = decoded else {
-            return fallback_transparent_handle();
-        };
-
-        let s = &self.owner.shared;
-        if let Ok(ep) = s.epochs.read()
-            && s.is_epoch_valid_under_lock(&ep, key, epoch)
-            && let Ok(mut guard) = s.handles.write()
+        let handle =
+            iced::widget::image::Handle::from_rgba(buf.width, buf.height, (*buf.rgba).clone());
+        if self.store.is_epoch_valid(key, epoch)
+            && let Ok(mut guard) = self.gpu.handles.write()
         {
             if guard.len() >= MAX_CACHED_IMAGE_HANDLES {
                 guard.clear();
             }
-            guard.insert(key.clone(), handle.clone());
+            guard.insert(key.clone(), (epoch, handle.clone()));
         }
         handle
     }
@@ -1951,7 +1090,8 @@ impl MediaCache {
 
     pub fn invalidate_handle(&self, key: impl Into<MediaKey>) {
         let key = key.into();
-        self.evict_cached_key(&key);
+        self.store.invalidate_key(key.clone());
+        self.gpu.evict_key(&key);
     }
 
     pub fn get_gif(&self, key: impl Into<MediaKey>) -> Option<&GifAnimation> {
@@ -1977,20 +1117,12 @@ impl MediaCache {
     pub fn ensure_gif(&mut self, key: impl Into<MediaKey>) -> Option<&GifAnimation> {
         let key = key.into();
         if !self.gifs.contains_key(&key) {
-            let loaded = match &key {
-                MediaKey::Ephemeral(_) => self
-                    .get_private_bytes(&key)
-                    .and_then(|bytes| GifAnimation::from_bytes(&bytes).ok())
-                    .map(|anim| (anim, true)),
-                MediaKey::Disk(path) => GifAnimation::load_from_file(path)
-                    .ok()
-                    .map(|anim| (anim, false)),
-            };
-            if let Some((anim, is_priv)) = loaded {
+            let is_priv = key.is_ephemeral();
+            if let Some(raw) = self.store.ensure_gif(key.clone()).cloned() {
                 if is_priv {
                     self.private_gif_keys.insert(key.clone());
                 }
-                self.gifs.insert(key.clone(), anim);
+                self.gifs.insert(key.clone(), GifAnimation::from(raw));
             }
         }
         self.gifs.get(&key)
@@ -2007,169 +1139,19 @@ impl MediaCache {
     /// source buffers, [`TiledPhysicalImage`] tiles, [`ImageScalingMode::DirectGpu`] handles, and
     /// any private GIF animations while preserving non-private cached media.
     pub fn clear_private(&mut self) {
-        let s = &self.owner.shared;
-        let mut purged_keys: HashSet<MediaKey> = std::mem::take(&mut self.private_gif_keys);
-        if let Ok(mut ep) = s.epochs.write() {
-            ep.bump_global();
-            if let Ok(mut guard) = s.private_bytes.write() {
-                for (k, _) in guard.drain() {
-                    purged_keys.insert(MediaKey::Ephemeral(k));
-                }
-            }
-            ep.key_epochs
-                .retain(|key, _| !key.is_ephemeral() && !purged_keys.contains(key));
-            if let Ok(mut h_guard) = s.handles.write() {
-                h_guard.retain(|key, _| !key.is_ephemeral() && !purged_keys.contains(key));
-            }
-            if let Ok(mut dim_guard) = s.full_dimensions.write() {
-                dim_guard.retain(|key, _| !key.is_ephemeral() && !purged_keys.contains(key));
-            }
-            if let Ok(mut f_guard) = s.full_images.write() {
-                f_guard.retain(|key, _| !key.is_ephemeral() && !purged_keys.contains(key));
-            }
-            if let Ok(mut d_guard) = s.direct_gpu_handles.write() {
-                d_guard.retain(|key, _| !key.is_ephemeral() && !purged_keys.contains(key));
-            }
-            if let Ok(mut p_guard) = s.pending_gpu_allocations.lock() {
-                p_guard.retain(|(key, _, _)| !key.is_ephemeral() && !purged_keys.contains(key));
-            }
-            if let Ok(mut t_guard) = s.tiled_renders.write() {
-                t_guard.retain(|(key, _, _), _| !key.is_ephemeral() && !purged_keys.contains(key));
-            }
-            if let Ok(mut q) = s.queue.lock() {
-                q.purge_private(&purged_keys);
-                if q.is_idle() {
-                    s.idle_condvar.notify_all();
-                }
-            }
-        }
+        let mut purged_keys = self.store.clear_private();
+        purged_keys.extend(std::mem::take(&mut self.private_gif_keys));
+        self.gpu.purge_private(&purged_keys);
         self.gifs
             .retain(|key, _| !key.is_ephemeral() && !purged_keys.contains(key));
     }
 
     pub fn clear_all(&mut self) {
-        let s = &self.owner.shared;
-        if let Ok(mut ep) = s.epochs.write() {
-            ep.bump_global();
-            ep.key_epochs.clear();
-            if let Ok(mut guard) = s.private_bytes.write() {
-                guard.clear();
-            }
-            if let Ok(mut h_guard) = s.handles.write() {
-                h_guard.clear();
-            }
-            if let Ok(mut dim_guard) = s.full_dimensions.write() {
-                dim_guard.clear();
-            }
-            if let Ok(mut f_guard) = s.full_images.write() {
-                f_guard.clear();
-            }
-            if let Ok(mut d_guard) = s.direct_gpu_handles.write() {
-                d_guard.clear();
-            }
-            if let Ok(mut p_guard) = s.pending_gpu_allocations.lock() {
-                p_guard.clear();
-            }
-            if let Ok(mut t_guard) = s.tiled_renders.write() {
-                t_guard.clear();
-            }
-            if let Ok(mut q) = s.queue.lock() {
-                q.clear_all();
-                if q.is_idle() {
-                    s.idle_condvar.notify_all();
-                }
-            }
-        }
+        self.store.clear_all();
+        self.gpu.clear_all();
         self.gifs.clear();
         self.private_gif_keys.clear();
     }
-}
-
-/// Launcher for opening video, audio, or external media targets in the user's native OS player,
-/// honoring sandboxed test isolation (`is_sandboxed == true`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ExternalMediaPlayer {
-    custom_command: Option<String>,
-}
-
-impl ExternalMediaPlayer {
-    pub fn new() -> Self {
-        Self {
-            custom_command: None,
-        }
-    }
-
-    pub fn with_command(command: impl Into<String>) -> Self {
-        let trimmed = command.into().trim().to_string();
-        Self {
-            custom_command: (!trimmed.is_empty()).then_some(trimmed),
-        }
-    }
-
-    pub fn play(&self, path_or_url: &str, is_sandboxed: bool) -> Result<(), String> {
-        let target = path_or_url.trim();
-        if target.is_empty() {
-            return Err("Media path or URL must not be empty".to_string());
-        }
-        if is_sandboxed {
-            return Ok(());
-        }
-        if let Some(ref custom) = self.custom_command {
-            let mut parts = custom.split_whitespace();
-            if let Some(program) = parts.next() {
-                let extra_args: Vec<&str> = parts.collect();
-                return Command::new(program)
-                    .args(&extra_args)
-                    .arg(target)
-                    .spawn()
-                    .map(|_| ())
-                    .map_err(|e| format!("Failed to launch media player '{program}': {e}"));
-            }
-        }
-        open_native_media_player(target, false)
-    }
-}
-
-/// Opens `path_or_url` in the platform's default external media player, returning `Ok(())`
-/// without spawning any external process when `is_sandboxed` is `true`.
-pub fn open_native_media_player(path_or_url: &str, is_sandboxed: bool) -> Result<(), String> {
-    let target = path_or_url.trim();
-    if target.is_empty() {
-        return Err("Media path or URL must not be empty".to_string());
-    }
-    if is_sandboxed {
-        return Ok(());
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        Command::new("cmd")
-            .args(["/C", "start", "", target])
-            .spawn()
-            .map_err(|e| format!("Failed to open media in native player: {e}"))?;
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open")
-            .arg(target)
-            .spawn()
-            .map_err(|e| format!("Failed to open media in native player: {e}"))?;
-    }
-
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        if Command::new("xdg-open").arg(target).spawn().is_err()
-            && Command::new("gio").args(["open", target]).spawn().is_err()
-        {
-            Command::new("mpv")
-                .arg(target)
-                .spawn()
-                .map_err(|e| format!("Failed to open media in native player: {e}"))?;
-        }
-    }
-
-    Ok(())
 }
 
 /// Kind of attachment rendered inside [`CardMedia`].

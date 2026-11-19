@@ -1,0 +1,924 @@
+//! Toolkit-independent `UniversalCardSpec`, `CardMediaSpec`, `CollapsibleMetrics`,
+//! `TextMeasurer` shaping hook, and deterministic width/height card geometry math.
+
+use std::borrow::Cow;
+
+use serde::{Deserialize, Serialize};
+
+use crate::virtual_stream::CardWidthMode;
+
+/// Default collapsed toggle label (`"▼ Show Full"`).
+pub const DEFAULT_COLLAPSIBLE_EXPAND_LABEL: &str = "▼ Show Full";
+/// Default expanded toggle label (`"▲ Collapse"`).
+pub const DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL: &str = "▲ Collapse";
+
+/// Base minimum horizontal width (`300.0`px at `1.0x` font scale) required to keep card body text
+/// side-by-side to the right of an inline-expanded image.
+pub const MIN_SIDE_BY_SIDE_TEXT_WIDTH: f32 = 300.0;
+
+/// Embedded horizontal scrollbar height allowance (`12.0`px = `8.0`px rail + `4.0`px spacing)
+/// added below `1:1` full-resolution images wider than the card's inner width.
+pub const HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE: f32 = 12.0;
+
+/// Toolkit-free 2D floating-point size (`width × height`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Size2D {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Size2D {
+    pub const ZERO: Self = Self {
+        width: 0.0,
+        height: 0.0,
+    };
+
+    pub const fn new(width: f32, height: f32) -> Self {
+        Self { width, height }
+    }
+}
+
+/// Toolkit-free four-edge padding (`top`, `right`, `bottom`, `left`) for [`UniversalCardSpec`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct CardPadding {
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub left: f32,
+}
+
+impl CardPadding {
+    pub const fn new(top: f32, right: f32, bottom: f32, left: f32) -> Self {
+        Self {
+            top,
+            right,
+            bottom,
+            left,
+        }
+    }
+}
+
+impl From<f32> for CardPadding {
+    fn from(p: f32) -> Self {
+        Self {
+            top: p,
+            right: p,
+            bottom: p,
+            left: p,
+        }
+    }
+}
+
+impl From<u16> for CardPadding {
+    fn from(p: u16) -> Self {
+        Self::from(f32::from(p))
+    }
+}
+
+impl From<[f32; 2]> for CardPadding {
+    fn from([v, h]: [f32; 2]) -> Self {
+        Self {
+            top: v,
+            right: h,
+            bottom: v,
+            left: h,
+        }
+    }
+}
+
+impl From<[u16; 2]> for CardPadding {
+    fn from([v, h]: [u16; 2]) -> Self {
+        Self::from([f32::from(v), f32::from(h)])
+    }
+}
+
+impl From<[f32; 4]> for CardPadding {
+    fn from([top, right, bottom, left]: [f32; 4]) -> Self {
+        Self {
+            top,
+            right,
+            bottom,
+            left,
+        }
+    }
+}
+
+/// Outer horizontal sizing result returned by [`compute_universal_card_geometry`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CardOuterWidth {
+    Fill,
+    Fixed(f32),
+}
+
+/// Computed overflow state and visible/total heights for a collapsible card body container.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CollapsibleMetrics {
+    pub overflows: bool,
+    pub visible_body_height: f32,
+    pub total_widget_height: f32,
+}
+
+impl CollapsibleMetrics {
+    pub fn compute(
+        full_content_height: f32,
+        button_height: f32,
+        max_height: f32,
+        spacing: f32,
+        is_expanded: bool,
+    ) -> Self {
+        let (overflows, visible_body_height, total_widget_height) = compute_collapsible_metrics(
+            full_content_height,
+            button_height,
+            max_height,
+            spacing,
+            is_expanded,
+        );
+        Self {
+            overflows,
+            visible_body_height,
+            total_widget_height,
+        }
+    }
+}
+
+/// Computes `(overflows, visible_content_height, total_container_height)` for a collapsible body.
+pub fn compute_collapsible_metrics(
+    full_content_height: f32,
+    button_height: f32,
+    max_height: f32,
+    spacing: f32,
+    is_expanded: bool,
+) -> (bool, f32, f32) {
+    let overflows =
+        max_height.is_finite() && max_height > 0.0 && full_content_height > max_height + 0.5;
+    if !overflows {
+        (false, full_content_height, full_content_height)
+    } else {
+        let visible_h = if is_expanded {
+            full_content_height
+        } else {
+            full_content_height.min(max_height)
+        };
+        let total_h = visible_h + spacing.max(0.0) + button_height;
+        (true, visible_h, total_h)
+    }
+}
+
+/// Computes the exact fitted `(width, height)` for an image of `(intrinsic_w, intrinsic_h)`
+/// constrained within `max_w` and optional `max_h` without upscaling beyond `1.0x`.
+pub fn compute_aspect_fitted_size_2d(
+    intrinsic_w: u32,
+    intrinsic_h: u32,
+    max_w: f32,
+    max_h: Option<f32>,
+) -> Size2D {
+    let (nat_w, nat_h) = if intrinsic_w > 0 && intrinsic_h > 0 {
+        (intrinsic_w as f32, intrinsic_h as f32)
+    } else {
+        (100.0, 100.0)
+    };
+    let eff_max_w = max_w.max(1.0);
+    let scale_w = eff_max_w / nat_w;
+    let scale = match max_h {
+        Some(mh) => scale_w.min(mh.max(1.0) / nat_h),
+        None => scale_w,
+    }
+    .clamp(0.0, 1.0);
+
+    Size2D::new(
+        (nat_w * scale).round().max(1.0),
+        (nat_h * scale).round().max(1.0),
+    )
+}
+
+/// Computes pixel `(width, height)` for a card thumbnail scaled so its longer side equals `max_box`
+/// (preserving aspect ratio with shorter side clamped to `>= 35.0`px), falling back from
+/// `(tn_w, tn_h)` to `(orig_w, orig_h)` to `(125, 125)`.
+pub fn compute_thumbnail_pixel_dims(
+    tn_w: Option<u32>,
+    tn_h: Option<u32>,
+    orig_w: Option<u32>,
+    orig_h: Option<u32>,
+    max_box: f32,
+) -> (f32, f32) {
+    let eff_box = max_box.max(35.0);
+    let (w, h) = match (tn_w, tn_h, orig_w, orig_h) {
+        (Some(tw), Some(th), _, _) if tw > 0 && th > 0 => (tw as f32, th as f32),
+        (_, _, Some(ow), Some(oh)) if ow > 0 && oh > 0 => (ow as f32, oh as f32),
+        _ => (125.0, 125.0),
+    };
+    if w >= h {
+        let scale = eff_box / w;
+        (eff_box.round(), (h * scale).round().max(35.0))
+    } else {
+        let scale = eff_box / h;
+        ((w * scale).round().max(35.0), eff_box.round())
+    }
+}
+
+/// Computes fitted `(width, height)` for an inline-expanded card image within `(avail_w, avail_h)`
+/// without upscaling beyond `1.0x`.
+pub fn compute_fitted_expanded_image_dims(
+    orig_w: u32,
+    orig_h: u32,
+    avail_w: f32,
+    avail_h: f32,
+) -> (f32, f32) {
+    let wf = (orig_w.max(1)) as f32;
+    let hf = (orig_h.max(1)) as f32;
+    let max_w = avail_w.max(120.0);
+    let max_h = avail_h.max(200.0);
+    let scale = (max_w / wf).min(max_h / hf).clamp(0.0, 1.0);
+    ((wf * scale).round().max(1.0), (hf * scale).round().max(1.0))
+}
+
+/// Effective minimum horizontal width required to keep card body text side-by-side next to an
+/// inline-expanded image, scaling upward when `font_scale > 1.0` and never shrinking below `300.0`px.
+pub fn min_side_by_side_text_width(font_scale: f32) -> f32 {
+    MIN_SIDE_BY_SIDE_TEXT_WIDTH * font_scale.clamp(0.5, 3.0).max(1.0)
+}
+
+/// Returns `true` when an image of natural dimensions `(orig_w, orig_h)` exceeds `(avail_w, avail_h)`
+/// and therefore downscales in `Fit` mode (eligible for `Fit ↔ 1:1` full-resolution zoom).
+pub fn is_expanded_image_oversized(
+    orig_w: u32,
+    orig_h: u32,
+    avail_w: f32,
+    avail_h: f32,
+) -> bool {
+    let (fw, fh) = compute_fitted_expanded_image_dims(orig_w, orig_h, avail_w, avail_h);
+    (orig_w as f32) > fw + 0.5 || (orig_h as f32) > fh + 0.5
+}
+
+/// Returns `true` when an inline-expanded image of width `expanded_w` should stack vertically above
+/// the card's text column rather than squeezing side-by-side text below readable minimum width.
+pub fn should_push_down_expanded_media(
+    avail_content_w: f32,
+    expanded_w: f32,
+    col_gap: f32,
+    font_scale: f32,
+    extra_min_text_w: f32,
+) -> bool {
+    let min_text_w = min_side_by_side_text_width(font_scale).max(extra_min_text_w);
+    avail_content_w - expanded_w - col_gap < min_text_w
+}
+
+/// Reconciles actual decoded GPU texture dimensions (`tex_size`) with optional known full-image
+/// metadata (`natural_size`) and temporary thumbnail-placeholder status (`is_thumbnail_fallback`).
+pub fn resolve_effective_intrinsic_dims(
+    tex_size: Option<(u32, u32)>,
+    natural_size: Option<(u32, u32)>,
+    is_thumbnail_fallback: bool,
+) -> (u32, u32) {
+    match tex_size {
+        Some((tw, th)) if tw > 1 || th > 1 => {
+            let tex_w = tw.max(1);
+            let tex_h = th.max(1);
+            let tex_ar = (tex_w as f32) / (tex_h as f32);
+            if let Some((ow, oh)) = natural_size.filter(|&(w, h)| w > 0 && h > 0) {
+                let orig_ar = (ow as f32) / (oh as f32);
+                let rel_ar_diff = (orig_ar - tex_ar).abs() / tex_ar.max(0.001);
+                if is_thumbnail_fallback && rel_ar_diff > 0.10 {
+                    (tex_w, tex_h)
+                } else if rel_ar_diff <= 0.05 {
+                    (ow, oh)
+                } else {
+                    let adjusted_h = ((ow as f32) / tex_ar).round().max(1.0) as u32;
+                    (ow, adjusted_h)
+                }
+            } else {
+                (tex_w, tex_h)
+            }
+        }
+        _ => natural_size
+            .filter(|&(w, h)| w > 0 && h > 0)
+            .unwrap_or((100, 100)),
+    }
+}
+
+/// Optional UI-toolkit paragraph shaper hook used by [`compute_universal_card_width`] and
+/// [`compute_universal_card_geometry`] when exact font shaping is available.
+pub trait TextMeasurer {
+    fn measure_text(&self, text: &str, font_size: f32, max_width: f32) -> Size2D;
+}
+
+fn measure_or_estimate_text(
+    text_str: &str,
+    font_size: f32,
+    max_width: f32,
+    char_width_factor: f32,
+    measurer: Option<&dyn TextMeasurer>,
+) -> Size2D {
+    if let Some(m) = measurer {
+        return m.measure_text(text_str, font_size, max_width);
+    }
+    let line_h = font_size * 1.3;
+    if text_str.is_empty() {
+        return Size2D::new(0.0, line_h);
+    }
+    let glyph_w = (font_size * char_width_factor).max(1.0);
+    if !max_width.is_finite() {
+        let mut max_line_chars = 0usize;
+        let mut lines = 0usize;
+        for line in text_str.split('\n') {
+            max_line_chars = max_line_chars.max(line.chars().count());
+            lines += 1;
+        }
+        return Size2D::new(
+            (max_line_chars as f32) * glyph_w,
+            (lines.max(1) as f32) * line_h,
+        );
+    }
+
+    let eff_max = max_width.max(1.0);
+    let approx_chars_per_line = (eff_max / glyph_w).max(12.0) as usize;
+    let mut max_line_w = 0.0f32;
+    let mut total_lines = 0usize;
+    for line in text_str.split('\n') {
+        let char_count = line.chars().count();
+        if char_count == 0 {
+            total_lines += 1;
+        } else {
+            let line_raw_w = (char_count as f32) * glyph_w;
+            max_line_w = max_line_w.max(line_raw_w.min(eff_max));
+            total_lines += char_count.div_ceil(approx_chars_per_line);
+        }
+    }
+    Size2D::new(max_line_w, (total_lines.max(1) as f32) * line_h)
+}
+
+/// Declarative measurement descriptor for a single pill, badge, metadata label, or action button
+/// inside a `UniversalCard` header row.
+#[derive(Debug, Clone)]
+pub struct HeaderItemSpec<'a> {
+    pub label: Cow<'a, str>,
+    pub font_size: f32,
+    pub horizontal_padding: f32,
+}
+
+/// Declarative media geometry descriptor for [`UniversalCardSpec`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum CardMediaSpec {
+    #[default]
+    None,
+    Fixed {
+        width: f32,
+        height: f32,
+    },
+    Thumbnail {
+        tn_w: Option<u32>,
+        tn_h: Option<u32>,
+        orig_w: Option<u32>,
+        orig_h: Option<u32>,
+        max_box: f32,
+        extra_height: f32,
+    },
+    ExpandedImage {
+        orig_w: u32,
+        orig_h: u32,
+        max_expanded_height: f32,
+    },
+    FullResImage {
+        orig_w: u32,
+        orig_h: u32,
+        scrollbar_allowance: f32,
+    },
+}
+
+/// Declarative wrapped-pill row descriptor (e.g. reply backlinks or tag chips) for [`UniversalCardSpec`].
+#[derive(Debug, Clone)]
+pub struct WrappedPillsSpec<'a> {
+    pub prefix_label: Option<Cow<'a, str>>,
+    pub sample_label: Cow<'a, str>,
+    pub pill_count: usize,
+    pub font_size: f32,
+    pub pill_horizontal_padding: f32,
+}
+
+/// Declarative geometry specification paired with `UniversalCard` so callers across any UI
+/// frontend or headless test harness share identical [`CardWidthMode`] natural `Tight` width
+/// sizing and zero-drift virtualization height estimation.
+#[derive(Debug, Clone)]
+pub struct UniversalCardSpec<'a> {
+    pub font_scale: f32,
+    pub is_compact: bool,
+    pub padding: CardPadding,
+    pub header_items: Vec<HeaderItemSpec<'a>>,
+    pub right_header_items: Vec<HeaderItemSpec<'a>>,
+    pub is_matched: bool,
+    pub sub_header_texts: Vec<Cow<'a, str>>,
+    pub extra_header_height: f32,
+    pub media: CardMediaSpec,
+    pub heading_text: Option<Cow<'a, str>>,
+    pub wrapped_pills: Option<WrappedPillsSpec<'a>>,
+    pub body_text: Option<Cow<'a, str>>,
+    pub body_max_collapsed_height: Option<f32>,
+    pub is_body_expanded: bool,
+    pub footer_min_width: f32,
+    pub footer_height: f32,
+    pub extra_children_height: f32,
+    pub min_inner_width: f32,
+}
+
+impl<'a> Default for UniversalCardSpec<'a> {
+    fn default() -> Self {
+        Self {
+            font_scale: 1.0,
+            is_compact: false,
+            padding: CardPadding {
+                top: 10.0,
+                right: 14.0,
+                bottom: 10.0,
+                left: 14.0,
+            },
+            header_items: Vec::new(),
+            right_header_items: Vec::new(),
+            is_matched: false,
+            sub_header_texts: Vec::new(),
+            extra_header_height: 0.0,
+            media: CardMediaSpec::None,
+            heading_text: None,
+            wrapped_pills: None,
+            body_text: None,
+            body_max_collapsed_height: None,
+            is_body_expanded: false,
+            footer_min_width: 0.0,
+            footer_height: 0.0,
+            extra_children_height: 0.0,
+            min_inner_width: 0.0,
+        }
+    }
+}
+
+fn resolve_media_dims(
+    media: CardMediaSpec,
+    max_inner_w: f32,
+    col_gap: f32,
+    font_scale: f32,
+    min_inner_w: f32,
+) -> (bool, f32, f32, bool) {
+    match media {
+        CardMediaSpec::None => (false, 0.0, 0.0, false),
+        CardMediaSpec::Fixed { width, height } => {
+            (true, width.max(0.0), height.max(0.0), false)
+        }
+        CardMediaSpec::Thumbnail {
+            tn_w,
+            tn_h,
+            orig_w,
+            orig_h,
+            max_box,
+            extra_height,
+        } => {
+            let (tw, th) = compute_thumbnail_pixel_dims(tn_w, tn_h, orig_w, orig_h, max_box);
+            (true, tw, th + extra_height.max(0.0), false)
+        }
+        CardMediaSpec::ExpandedImage {
+            orig_w,
+            orig_h,
+            max_expanded_height,
+        } => {
+            let (ew, eh) =
+                compute_fitted_expanded_image_dims(orig_w, orig_h, max_inner_w, max_expanded_height);
+            let push_down = should_push_down_expanded_media(
+                max_inner_w,
+                ew,
+                col_gap,
+                font_scale,
+                min_inner_w,
+            );
+            (true, ew, eh, push_down)
+        }
+        CardMediaSpec::FullResImage {
+            orig_w,
+            orig_h,
+            scrollbar_allowance,
+        } => {
+            let nat_w = (orig_w.max(1)) as f32;
+            let nat_h = (orig_h.max(1)) as f32;
+            if nat_w > max_inner_w + 0.5 {
+                (
+                    true,
+                    max_inner_w,
+                    nat_h + scrollbar_allowance.max(0.0),
+                    true,
+                )
+            } else {
+                let push_down = should_push_down_expanded_media(
+                    max_inner_w,
+                    nat_w,
+                    col_gap,
+                    font_scale,
+                    min_inner_w,
+                );
+                (true, nat_w, nat_h, push_down)
+            }
+        }
+    }
+}
+
+/// Computes the natural outer pixel width for a `UniversalCard` under [`CardWidthMode::Tight`],
+/// using `measurer` when provided and deterministic character-width math otherwise.
+pub fn compute_universal_card_width(
+    spec: &UniversalCardSpec<'_>,
+    avail_stream_w: f32,
+    max_card_width: f32,
+    measurer: Option<&dyn TextMeasurer>,
+) -> f32 {
+    let scale = spec.font_scale.clamp(0.5, 3.0);
+    let s_body = ((if spec.is_compact { 11.0 } else { 13.0 }) * scale).round();
+    let s_sub = ((if spec.is_compact { 13.0 } else { 15.0 }) * scale).round();
+    let h_pad = (spec.padding.left + spec.padding.right).max(0.0);
+    let col_gap = if spec.is_compact { 10.0 } else { 12.0 };
+
+    let eff_cap = if max_card_width > 0.0 {
+        avail_stream_w.min(max_card_width.max(220.0))
+    } else {
+        avail_stream_w
+    }
+    .max(160.0);
+    let max_inner_w = (eff_cap - h_pad).max(120.0);
+
+    // 1. Header single-line natural width
+    let mut header_w = 0.0f32;
+    let mut header_count = 0usize;
+    for item in &spec.header_items {
+        let w = measure_or_estimate_text(&item.label, item.font_size, f32::INFINITY, 0.55, measurer)
+            .width
+            .ceil()
+            + item.horizontal_padding;
+        header_w += w;
+        header_count += 1;
+    }
+    if spec.is_matched {
+        let w = measure_or_estimate_text("MATCH", 10.0, f32::INFINITY, 0.55, measurer)
+            .width
+            .ceil()
+            + 10.0;
+        header_w += w;
+        header_count += 1;
+    }
+    if header_count > 1 {
+        header_w += ((header_count - 1) as f32) * 8.0;
+    }
+
+    let mut right_w = 0.0f32;
+    for (i, item) in spec.right_header_items.iter().enumerate() {
+        if i > 0 {
+            right_w += 8.0;
+        }
+        right_w += measure_or_estimate_text(
+            &item.label,
+            item.font_size,
+            f32::INFINITY,
+            0.55,
+            measurer,
+        )
+        .width
+        .ceil()
+            + item.horizontal_padding;
+    }
+    if right_w > 0.0 {
+        header_w = if header_w > 0.0 {
+            header_w + 8.0 + right_w
+        } else {
+            right_w
+        };
+    }
+
+    let mut sub_header_max_w = 0.0f32;
+    for sub in &spec.sub_header_texts {
+        if !sub.is_empty() {
+            let sw = measure_or_estimate_text(sub, 11.0 * scale, max_inner_w, 0.55, measurer)
+                .width
+                .ceil()
+                + 4.0;
+            sub_header_max_w = sub_header_max_w.max(sw);
+        }
+    }
+
+    // 2. Media + right-hand column natural width
+    let (has_media, media_w, _, push_down) = resolve_media_dims(
+        spec.media,
+        max_inner_w,
+        col_gap,
+        scale,
+        spec.footer_min_width,
+    );
+    let max_right_w = if has_media && !push_down {
+        (max_inner_w - media_w - col_gap).max(80.0)
+    } else {
+        max_inner_w
+    };
+
+    let mut right_nat_w = spec.footer_min_width.min(max_right_w);
+    if let Some(ref heading) = spec.heading_text
+        && !heading.is_empty()
+    {
+        let hw = measure_or_estimate_text(heading, s_sub, max_right_w, 0.55, measurer)
+            .width
+            .ceil();
+        right_nat_w = right_nat_w.max(hw);
+    }
+    if let Some(ref pills) = spec.wrapped_pills
+        && pills.pill_count > 0
+    {
+        let prefix_w = pills.prefix_label.as_deref().map_or(0.0, |lbl| {
+            measure_or_estimate_text(lbl, pills.font_size, max_right_w, 0.55, measurer)
+                .width
+                .ceil()
+                + 6.0
+        });
+        let single_pill_w = measure_or_estimate_text(
+            &pills.sample_label,
+            pills.font_size,
+            max_right_w,
+            0.55,
+            measurer,
+        )
+        .width
+        .ceil()
+            + pills.pill_horizontal_padding;
+        let pills_w = prefix_w
+            + (pills.pill_count as f32) * single_pill_w
+            + (pills.pill_count.saturating_sub(1) as f32) * 6.0;
+        right_nat_w = right_nat_w.max(pills_w.min(max_right_w));
+    }
+    if let Some(ref body) = spec.body_text
+        && !body.is_empty()
+    {
+        let sz = measure_or_estimate_text(body, s_body, max_right_w, 0.54, measurer);
+        right_nat_w = right_nat_w.max((sz.width.ceil() + 6.0).min(max_right_w));
+        if let Some(cap_h) = spec.body_max_collapsed_height
+            && cap_h.is_finite()
+            && cap_h > 0.0
+            && sz.height > cap_h + 0.5
+        {
+            let btn_w = measure_or_estimate_text(
+                DEFAULT_COLLAPSIBLE_EXPAND_LABEL,
+                (11.0 * scale).round(),
+                max_right_w,
+                0.55,
+                measurer,
+            )
+            .width
+            .ceil()
+                + 16.0;
+            right_nat_w = right_nat_w.max(btn_w.min(max_right_w));
+        }
+    }
+
+    let body_zone_w = if has_media {
+        if push_down {
+            media_w.max(right_nat_w)
+        } else if right_nat_w > 0.0 {
+            media_w + col_gap + right_nat_w
+        } else {
+            media_w
+        }
+    } else {
+        right_nat_w
+    };
+
+    let min_outer = 220.0_f32.min(eff_cap);
+    let stream_cap = avail_stream_w.max(eff_cap).max(min_outer);
+    let body_outer = (sub_header_max_w.max(body_zone_w) + h_pad)
+        .ceil()
+        .clamp(min_outer, eff_cap);
+    let header_and_children_outer = ((header_w + 4.0).max(spec.min_inner_width) + h_pad)
+        .ceil()
+        .clamp(min_outer, stream_cap);
+    body_outer.max(header_and_children_outer)
+}
+
+/// Computes `(CardOuterWidth, outer_width_px, outer_height_px)` for a `UniversalCard` from its
+/// paired [`UniversalCardSpec`], using exact shaped text dimensions when `exact_shaping == true`
+/// and `Some(measurer)` is provided, and deterministic character-width math otherwise.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_universal_card_geometry(
+    spec: &UniversalCardSpec<'_>,
+    mode: CardWidthMode,
+    max_card_width: f32,
+    viewport_width: f32,
+    _viewport_height: f32,
+    horizontal_stream_padding: f32,
+    exact_shaping: bool,
+    measurer: Option<&dyn TextMeasurer>,
+) -> (CardOuterWidth, f32, f32) {
+    let active_measurer = if exact_shaping { measurer } else { None };
+    let scale = spec.font_scale.clamp(0.5, 3.0);
+    let s_body = ((if spec.is_compact { 11.0 } else { 13.0 }) * scale).round();
+    let s_sub = ((if spec.is_compact { 13.0 } else { 15.0 }) * scale).round();
+    let line_h = s_body * 1.3;
+    let sub_line_h = s_sub * 1.3;
+
+    let h_pad = (spec.padding.left + spec.padding.right).max(0.0);
+    let v_pad = (spec.padding.top + spec.padding.bottom).max(0.0);
+    let header_body_gap = if spec.is_compact { 6.0 } else { 8.0 };
+    let col_gap = if spec.is_compact { 10.0 } else { 12.0 };
+    let right_spacing = if spec.is_compact { 4.0 } else { 6.0 };
+
+    let avail_stream_w = (viewport_width - horizontal_stream_padding.max(0.0)).max(200.0);
+    let eff_max_w = if matches!(mode, CardWidthMode::Expand) || max_card_width <= 0.0 {
+        avail_stream_w
+    } else {
+        avail_stream_w.min(max_card_width.max(200.0))
+    };
+
+    let (width_len, card_outer_w) = match mode {
+        CardWidthMode::Expand => (CardOuterWidth::Fill, avail_stream_w),
+        CardWidthMode::Fixed => {
+            if max_card_width > 0.0 {
+                (CardOuterWidth::Fixed(eff_max_w), eff_max_w)
+            } else {
+                (CardOuterWidth::Fill, avail_stream_w)
+            }
+        }
+        CardWidthMode::Tight => {
+            let w = if exact_shaping {
+                compute_universal_card_width(spec, avail_stream_w, max_card_width, active_measurer)
+            } else {
+                eff_max_w
+            };
+            (CardOuterWidth::Fixed(w), w)
+        }
+    };
+
+    let max_inner_w = (eff_max_w - h_pad).max(120.0);
+    let inner_width = (card_outer_w - h_pad).max(120.0);
+
+    // 1. Header zone height
+    let has_tall_right_buttons = spec
+        .right_header_items
+        .iter()
+        .any(|it| it.horizontal_padding >= 12.0 || it.font_size >= 12.0);
+    let has_pills = spec.is_matched
+        || !spec.right_header_items.is_empty()
+        || spec
+            .header_items
+            .iter()
+            .any(|it| it.horizontal_padding > 0.0);
+    let base_header_h = line_h.max(if has_tall_right_buttons {
+        23.6
+    } else if has_pills {
+        19.0
+    } else {
+        17.0
+    });
+
+    let mut top_header_h = base_header_h;
+    for sub in &spec.sub_header_texts {
+        if !sub.is_empty() {
+            let sh = if let Some(m) = active_measurer {
+                m.measure_text(sub, 11.0 * scale, inner_width)
+                    .height
+                    .max(15.0)
+            } else {
+                16.0
+            };
+            top_header_h += 2.0 + sh;
+        }
+    }
+    if spec.extra_header_height > 0.0 {
+        top_header_h += 2.0 + spec.extra_header_height;
+    }
+
+    // 2. Media + right column height
+    let (has_media, media_w, media_h, push_down) = resolve_media_dims(
+        spec.media,
+        max_inner_w,
+        col_gap,
+        scale,
+        spec.footer_min_width,
+    );
+    let right_col_w = if has_media && !push_down {
+        (inner_width - media_w - col_gap).max(40.0)
+    } else {
+        inner_width
+    };
+
+    let mut right_items = 0usize;
+    let mut right_h = 0.0f32;
+
+    if let Some(ref heading) = spec.heading_text
+        && !heading.is_empty()
+    {
+        let hh = if let Some(m) = active_measurer {
+            m.measure_text(heading, s_sub, right_col_w)
+                .height
+                .max(sub_line_h)
+        } else {
+            let approx_chars = (right_col_w / (s_sub * 0.55)).max(12.0);
+            let lines = ((heading.chars().count() as f32) / approx_chars)
+                .ceil()
+                .max(1.0);
+            lines * sub_line_h
+        };
+        right_h += hh;
+        right_items += 1;
+    }
+
+    if let Some(ref pills) = spec.wrapped_pills
+        && pills.pill_count > 0
+    {
+        let (prefix_w, pill_w, pill_h) = if let Some(m) = active_measurer {
+            let pw = pills.prefix_label.as_deref().map_or(0.0, |lbl| {
+                m.measure_text(lbl, pills.font_size, right_col_w).width
+            });
+            let sz = m.measure_text(&pills.sample_label, pills.font_size, right_col_w);
+            (pw, sz.width + pills.pill_horizontal_padding, sz.height + 2.0)
+        } else {
+            (45.0, 58.0, 16.3)
+        };
+        let mut row_x = prefix_w;
+        let mut rows = 1usize;
+        for _ in 0..pills.pill_count {
+            if row_x > 0.0 && row_x + 6.0 + pill_w > right_col_w {
+                rows += 1;
+                row_x = pill_w;
+            } else {
+                row_x = if row_x > 0.0 {
+                    row_x + 6.0 + pill_w
+                } else {
+                    pill_w
+                };
+            }
+        }
+        let rows_f = rows as f32;
+        right_h += rows_f * pill_h + (rows_f - 1.0).max(0.0) * 4.0;
+        right_items += 1;
+    }
+
+    if let Some(ref body) = spec.body_text
+        && !body.is_empty()
+    {
+        let raw_body_h = if let Some(m) = active_measurer {
+            m.measure_text(body, s_body, right_col_w)
+                .height
+                .max(line_h)
+        } else {
+            let approx_chars = (right_col_w / (s_body * 0.54)).max(12.0) as usize;
+            let mut total_lines = 0usize;
+            for line in body.split('\n') {
+                let len = line.len();
+                total_lines += if len == 0 {
+                    1
+                } else {
+                    len.div_ceil(approx_chars)
+                };
+            }
+            (total_lines.max(1) as f32) * line_h
+        };
+        let eff_body_h = if let Some(cap_h) = spec.body_max_collapsed_height
+            && cap_h.is_finite()
+            && cap_h > 0.0
+            && raw_body_h > cap_h + 0.5
+        {
+            let toggle_h = (11.0 * scale).round() * 1.3 + 12.0;
+            let visible_h = if spec.is_body_expanded {
+                raw_body_h
+            } else {
+                cap_h
+            };
+            visible_h + toggle_h
+        } else {
+            raw_body_h
+        };
+        right_h += eff_body_h;
+        right_items += 1;
+    }
+
+    if spec.footer_height > 0.0 {
+        right_h += spec.footer_height;
+        right_items += 1;
+    }
+
+    if right_items > 1 {
+        right_h += ((right_items - 1) as f32) * right_spacing;
+    }
+
+    let body_zone_h = if has_media {
+        if push_down {
+            if right_items > 0 {
+                media_h + header_body_gap + right_h
+            } else {
+                media_h
+            }
+        } else {
+            media_h.max(right_h)
+        }
+    } else {
+        right_h
+    };
+
+    let mut inner_h = top_header_h;
+    if has_media || right_items > 0 {
+        inner_h += header_body_gap + body_zone_h;
+    }
+    if spec.extra_children_height > 0.0 {
+        inner_h += 12.0 + spec.extra_children_height;
+    }
+
+    let outer_h = (v_pad + inner_h).max(24.0);
+    (width_len, card_outer_w, outer_h)
+}

@@ -287,6 +287,7 @@ mod architecture_tests {
         let mut files = Vec::new();
         collect_rs_files(&ws_root.join("src"), &mut files);
         collect_rs_files(&ws_root.join("crates/bough-core/src"), &mut files);
+        collect_rs_files(&ws_root.join("crates/bough-runtime/src"), &mut files);
         collect_rs_files(&ws_root.join("crates/bough-iced/src"), &mut files);
         collect_rs_files(&ws_root.join("crates/bough-plugin-notes/src"), &mut files);
         collect_rs_files(&ws_root.join("crates/bough-plugin-chan/src"), &mut files);
