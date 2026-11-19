@@ -6,6 +6,70 @@ use bough_core::ExternalOpenRequest;
 
 use crate::profile::ShellProfile;
 
+fn parse_normalized_toolkit(raw: &str) -> Result<String, String> {
+    let norm = raw.trim().to_ascii_lowercase();
+    if matches!(norm.as_str(), "iced" | "egui") {
+        Ok(norm)
+    } else {
+        Err(format!(
+            "Invalid value '{raw}' for --toolkit (expected 'iced' or 'egui')"
+        ))
+    }
+}
+
+/// Extracts any `--toolkit <iced|egui>` or `--toolkit=<iced|egui>` flags occurring before `--`,
+/// returning `Ok((toolkit_opt, remaining_args))` or a descriptive validation error.
+pub fn strip_toolkit_args<I, S>(args: I) -> Result<(Option<String>, Vec<String>), String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let raw: Vec<String> = args.into_iter().map(|s| s.as_ref().to_string()).collect();
+    let mut toolkit: Option<String> = None;
+    let mut rest = Vec::with_capacity(raw.len());
+    let mut idx = 0;
+    while idx < raw.len() {
+        let arg = raw[idx].as_str();
+        if arg == "--" {
+            rest.extend_from_slice(&raw[idx..]);
+            break;
+        } else if arg == "--toolkit" {
+            let Some(val) = raw.get(idx + 1) else {
+                return Err("Missing value for --toolkit <iced|egui>".to_string());
+            };
+            toolkit = Some(parse_normalized_toolkit(val)?);
+            idx += 2;
+            continue;
+        } else if let Some(val) = arg.strip_prefix("--toolkit=") {
+            if val.trim().is_empty() {
+                return Err("Missing value for --toolkit <iced|egui>".to_string());
+            }
+            toolkit = Some(parse_normalized_toolkit(val)?);
+            idx += 1;
+            continue;
+        }
+        rest.push(raw[idx].clone());
+        idx += 1;
+    }
+    Ok((toolkit, rest))
+}
+
+/// Resolves an explicit UI toolkit override from CLI `--toolkit <iced|egui>` (highest precedence)
+/// or `env_toolkit` (`BOUGH_TOOLKIT`), returning `Ok(None)` when neither is specified.
+pub fn peek_cli_toolkit(
+    raw_args: &[String],
+    env_toolkit: Option<&str>,
+) -> Result<Option<String>, String> {
+    let (cli_tk, _) = strip_toolkit_args(raw_args)?;
+    if let Some(tk) = cli_tk {
+        return Ok(Some(tk));
+    }
+    if let Some(env_val) = env_toolkit.map(str::trim).filter(|s| !s.is_empty()) {
+        return parse_normalized_toolkit(env_val).map(Some);
+    }
+    Ok(None)
+}
+
 /// Extracts any `--no-ipc` flags occurring before `--`, returning `(no_ipc, remaining_args)`.
 pub fn strip_no_ipc_args<I, S>(args: I) -> (bool, Vec<String>)
 where

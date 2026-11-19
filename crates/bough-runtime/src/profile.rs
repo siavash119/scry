@@ -266,6 +266,7 @@ impl ShellProfile {
         PluginContext {
             plugin_id: plugin_id.to_string(),
             app_id: self.app_id.clone(),
+            toolkit_id: self.toolkit_id.clone(),
             is_standalone: self.is_standalone,
             is_sandboxed: self.is_sandboxed,
             config_file: self
@@ -285,6 +286,7 @@ impl ShellProfile {
 pub struct PluginContext {
     pub plugin_id: String,
     pub app_id: String,
+    pub toolkit_id: String,
     pub is_standalone: bool,
     pub is_sandboxed: bool,
     pub config_file: PathBuf,

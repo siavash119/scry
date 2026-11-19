@@ -8,13 +8,17 @@ description = "Imageboard and local SQLite archive ViewPlugin for Bough (4chan &
 [features]
 default = ["iced"]
 iced = ["dep:bough-iced", "dep:iced"]
+egui = ["dep:bough-egui", "dep:egui", "dep:egui_virtual_list"]
 
 [dependencies]
 bough-core.workspace = true
+bough-egui = { workspace = true, optional = true, default-features = false }
 bough-iced = { workspace = true, optional = true }
 bough-runtime.workspace = true
 chrono = "0.4"
 dirs.workspace = true
+egui = { workspace = true, optional = true }
+egui_virtual_list = { workspace = true, optional = true }
 httpdate = "1.0.3"
 iced = { workspace = true, optional = true }
 image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg", "webp"] }

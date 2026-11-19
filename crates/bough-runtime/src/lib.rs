@@ -12,8 +12,9 @@ pub mod settings_spec;
 pub mod workspace;
 
 pub use ipc::{
-    IpcListener, bind_ipc_listener, bind_ipc_listener_for_profile, send_external_open_if_running,
-    strip_no_ipc_args, try_forward_for_profile, try_send_urls_to_running_instance,
+    IpcListener, bind_ipc_listener, bind_ipc_listener_for_profile, peek_cli_toolkit,
+    send_external_open_if_running, strip_no_ipc_args, strip_toolkit_args, try_forward_for_profile,
+    try_send_urls_to_running_instance,
 };
 pub use media::{
     DecodedRgbaBuffer, GifAnimation, GifFrameRgba, MAX_ATLAS_TILE_WIDTH, MAX_SYNC_RGBA_PIXELS,
@@ -95,7 +96,9 @@ mod tests {
                         "bough_iced",
                         "wgpu",
                         "tiny_skia",
-                        "egui",
+                        "egui::",
+                        "use egui",
+                        "bough_egui",
                         "rfd::",
                     ] {
                         assert!(
@@ -1833,5 +1836,76 @@ mod tests {
             .expect_err("GUI launch without frontend feature must error cleanly");
         assert_eq!(gui_err.0, 1);
         assert!(gui_err.1.contains(NO_UI_FRONTEND_ERROR));
+    }
+
+    #[test]
+    fn test_cli_toolkit_flag_stripping_env_fallback_socket_scoping_and_plugin_context() {
+        let sandbox = TestSandbox::new("cli_toolkit_resolution");
+        let base_prof = ShellProfile::multi_plugin("bough", "Bough").with_profile_dir(sandbox.path());
+        let empty_router = RuntimeRouter::new();
+
+        // 1. peek_cli_toolkit precedence: CLI --toolkit > env BOUGH_TOOLKIT > None
+        assert_eq!(
+            peek_cli_toolkit(&["note:welcome".to_string()], None).expect("no flag or env"),
+            None
+        );
+        assert_eq!(
+            peek_cli_toolkit(&["note:welcome".to_string()], Some("EGUI")).expect("env fallback"),
+            Some("egui".to_string())
+        );
+        assert_eq!(
+            peek_cli_toolkit(
+                &["--toolkit".to_string(), "iced".to_string(), "note:welcome".to_string()],
+                Some("egui")
+            )
+            .expect("cli overrides env"),
+            Some("iced".to_string())
+        );
+        assert_eq!(
+            peek_cli_toolkit(&["--toolkit=Egui".to_string()], None).expect("equals syntax"),
+            Some("egui".to_string())
+        );
+        assert!(
+            peek_cli_toolkit(&["--toolkit".to_string(), "gtk".to_string()], None).is_err(),
+            "unknown toolkit must return Err"
+        );
+        assert!(
+            peek_cli_toolkit(&["--toolkit".to_string()], None).is_err(),
+            "missing value for --toolkit must return Err"
+        );
+        // `--` stops option stripping
+        assert_eq!(
+            strip_toolkit_args(["--", "--toolkit", "egui"]).expect("after --"),
+            (None, vec!["--".to_string(), "--toolkit".to_string(), "egui".to_string()])
+        );
+
+        // 2. resolve_and_dispatch_cli scopes socket to <app>-egui.sock & propagates toolkit_id to PluginContext
+        let RuntimeCliOutcome::GuiLaunch { profile, request } = resolve_and_dispatch_cli(
+            &empty_router,
+            base_prof.clone(),
+            &["--toolkit".to_string(), "egui".to_string(), "note:welcome".to_string()],
+        )
+        .expect("resolve --toolkit egui") else {
+            panic!("expected GuiLaunch");
+        };
+        assert_eq!(profile.toolkit_id, "egui");
+        assert_eq!(
+            profile.runtime_socket_path,
+            sandbox.path().join("run").join("bough").join("bough-egui.sock")
+        );
+        assert_eq!(request.urls, vec!["note:welcome".to_string()]);
+        let pctx = profile.plugin_context("chan");
+        assert_eq!(pctx.toolkit_id, "egui");
+
+        // Help output documents `--toolkit <iced|egui>`
+        let RuntimeCliOutcome::Help(help) = resolve_and_dispatch_cli(
+            &empty_router,
+            base_prof,
+            &["--help".to_string()],
+        )
+        .expect("help") else {
+            panic!("expected Help");
+        };
+        assert!(help.contains("--toolkit <iced|egui>"));
     }
 }

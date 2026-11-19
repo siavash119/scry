@@ -1,5 +1,7 @@
 pub mod cli;
 pub mod core;
+#[cfg(feature = "egui")]
+pub mod egui_view;
 #[cfg(feature = "iced")]
 pub mod gui;
 pub mod model;
@@ -10,6 +12,8 @@ pub use core::{
     TabSession,
 };
 
+#[cfg(feature = "egui")]
+pub use egui_view::ChanEguiView;
 #[cfg(feature = "iced")]
 pub use gui::iced_view::{ChanIcedView, ChanViewMessage};
 
@@ -263,7 +267,10 @@ mod architecture_tests {
                 "wgpu",
                 "tiny_skia",
                 "tiny-skia",
-                "egui",
+                "crate::egui_view",
+                "bough_egui",
+                "egui::",
+                "use egui",
                 "rfd::",
                 "use rfd",
             ] {
@@ -366,6 +373,7 @@ mod architecture_tests {
         let mut files = Vec::new();
         collect_rs_files(&manifest_dir.join("src/gui/components"), &mut files);
         collect_rs_files(&ws_root.join("crates/bough-iced/src"), &mut files);
+        collect_rs_files(&ws_root.join("crates/bough-egui/src"), &mut files);
 
         for file in files {
             let content = std::fs::read_to_string(&file)
@@ -391,11 +399,12 @@ mod architecture_tests {
             "crates/bough-core/src",
             "crates/bough-runtime/src",
             "crates/bough-iced/src",
+            "crates/bough-egui/src",
             "crates/bough-plugin-notes/src",
             "crates/bough-plugin-chan/src",
             "crates/bough/src",
         ];
-        assert_eq!(crate_src_dirs.len(), 7);
+        assert_eq!(crate_src_dirs.len(), 8);
         let mut files = Vec::new();
         for rel in crate_src_dirs {
             let dir = ws_root.join(rel);
@@ -424,5 +433,25 @@ mod architecture_tests {
                 file.display()
             );
         }
+    }
+
+    #[cfg(feature = "egui")]
+    #[test]
+    fn test_chan_egui_view_mounts_chan_core_and_renders_route_fallbacks() {
+        let sandbox = bough_core::TestSandbox::new("chan_egui_mount_test");
+        let profile =
+            bough_egui::ShellProfile::sandboxed("rschan-egui", "rschan", true, &sandbox);
+        let router = bough_egui::ViewRouter::new().with_plugin(crate::ChanPlugin::new_plugin());
+        let mut shell = bough_egui::BrowserShell::new(profile, router);
+        let ctx = egui::Context::default();
+
+        shell.run_headless_frame(&ctx, egui::RawInput::default());
+        shell.submit_url("/g/");
+        shell.run_headless_frame(&ctx, egui::RawInput::default());
+        assert!(shell.active_url_input().contains("/g/"));
+
+        shell.submit_url("/g/catalog");
+        shell.run_headless_frame(&ctx, egui::RawInput::default());
+        assert!(shell.active_url_input().contains("catalog"));
     }
 }
