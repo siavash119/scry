@@ -1485,10 +1485,11 @@ fn build_stream_post_universal_card_spec_inner<'a>(
 
     let media = post_media_spec_from_metadata(post, max_thumb_box, max_exp_h, media_mode);
 
-    let heading_text = post
-        .clean_sub()
-        .filter(|s| !s.is_empty())
-        .map(Cow::Owned);
+    let heading_text = if exact_shaping {
+        post.clean_sub().filter(|s| !s.is_empty()).map(Cow::Owned)
+    } else {
+        post.sub.as_deref().filter(|s| !s.is_empty()).map(Cow::Borrowed)
+    };
 
     let wrapped_pills = stream_index
         .replies_map
@@ -1528,11 +1529,15 @@ fn build_stream_post_universal_card_spec_inner<'a>(
         None
     };
 
-    let nested_children_count = session
-        .nested_quotes
-        .iter()
-        .filter(|(path, _)| path.first().copied() == Some(post.no))
-        .count();
+    let nested_children_count = if session.nested_quotes.is_empty() {
+        0
+    } else {
+        session
+            .nested_quotes
+            .iter()
+            .filter(|(path, _)| path.first().copied() == Some(post.no))
+            .count()
+    };
     let extra_children_height = if nested_children_count > 0 {
         (nested_children_count as f32) * 165.0
     } else {
@@ -1574,10 +1579,14 @@ pub fn layout_geometry_key_with_card_width(
 ) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     is_container.hash(&mut hasher);
+    session.stream_fingerprint().hash(&mut hasher);
     session.stream.expansion_state_hash().hash(&mut hasher);
     session.nested_quotes.hash(&mut hasher);
     session.you_posts.len().hash(&mut hasher);
     session.in_page_search_highlight.hash(&mut hasher);
+    if session.in_page_search_highlight {
+        session.in_page_search_query.trim().hash(&mut hasher);
+    }
     if let Some(ref dc) = session.delete_confirm {
         dc.post_no.hash(&mut hasher);
         dc.error.hash(&mut hasher);

@@ -959,12 +959,23 @@ impl ChanPlugin {
                     let (realign_nav, view_mode) = {
                         let state = tabs.entry_or_default(id, is_private);
                         let new_y = viewport.absolute_offset().y;
+                        let new_content_h = if viewport.content.height > 0.0 {
+                            viewport.content.height
+                        } else {
+                            state
+                                .measured_layout_cache
+                                .read()
+                                .ok()
+                                .map(|g| g.total_content_height)
+                                .filter(|&h| h > 0.0)
+                                .unwrap_or(state.content_height)
+                        };
                         if state.pending_scroll_realign.is_none()
                             && state.stream.is_within_scroll_deadband(
                                 new_y,
-                                viewport.content.height,
                                 viewport.bounds.width,
                                 viewport.bounds.height,
+                                new_content_h,
                             )
                         {
                             return Task::none();
@@ -976,7 +987,7 @@ impl ChanPlugin {
                         state.viewport_y = viewport.bounds.y;
                         state.viewport_height = viewport.bounds.height;
                         state.viewport_width = viewport.bounds.width;
-                        state.content_height = viewport.content.height;
+                        state.content_height = new_content_h;
                         let inserted = state.ensure_comment_contents_for_scroll();
                         let nav = state.take_pending_scroll_realign_nav().filter(|_| inserted);
                         if !suppress_clamp

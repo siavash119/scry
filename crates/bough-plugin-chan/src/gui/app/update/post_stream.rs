@@ -331,13 +331,23 @@ impl ChanPlugin {
                     let (realign_nav, view_mode, changed) = {
                         let state = tabs.entry_or_default(id, is_private);
                         let new_y = viewport.absolute_offset().y;
-                        let new_content_h = viewport.content.height;
+                        let new_content_h = if viewport.content.height > 0.0 {
+                            viewport.content.height
+                        } else {
+                            state
+                                .measured_layout_cache
+                                .read()
+                                .ok()
+                                .map(|g| g.total_content_height)
+                                .filter(|&h| h > 0.0)
+                                .unwrap_or(state.content_height)
+                        };
                         let y_unchanged = (state.scroll_y - new_y).abs() < 0.5;
                         let within_deadband = state.stream.is_within_scroll_deadband(
                             new_y,
-                            new_content_h,
                             viewport.bounds.width,
                             viewport.bounds.height,
+                            new_content_h,
                         );
                         let suppress_clamp =
                             std::mem::take(&mut state.suppress_next_scroll_focus_clamp);

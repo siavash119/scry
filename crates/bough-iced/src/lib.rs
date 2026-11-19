@@ -48,8 +48,8 @@ pub use ipc::{ipc_listener_subscription, send_external_open_if_running};
 pub use media::{
     AspectFittedImage, BuiltCardMedia, CardMedia, CardMediaKind, ExternalMediaPlayer, GifAnimation,
     GifFrame, HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, MAX_ATLAS_TILE_WIDTH, MAX_SYNC_RGBA_PIXELS,
-    MIN_SIDE_BY_SIDE_TEXT_WIDTH, MediaCache, RenderedImageTile, SharedPrivateBytes,
-    TiledPhysicalImage, aspect_fitted_image, compute_aspect_fitted_size,
+    MIN_SIDE_BY_SIDE_TEXT_WIDTH, MediaCache, MediaCacheEpoch, RenderedImageTile,
+    SharedPrivateBytes, TiledPhysicalImage, aspect_fitted_image, compute_aspect_fitted_size,
     compute_fitted_expanded_image_dims, compute_thumbnail_pixel_dims, fallback_transparent_handle,
     handle_pixel_dimensions, is_expanded_image_oversized, load_image_handle_from_bytes,
     load_image_handle_from_path, min_side_by_side_text_width, open_native_media_player,
@@ -132,9 +132,11 @@ pub use universal_card::{
 };
 pub use virtual_stream::{
     BOTTOM_SPACER_KEY, KeyedVirtualColumn, MIDDLE_SPACER_KEY, MeasuredLayoutCache, PLACEHOLDER_KEY,
-    StreamCardIdFn, StreamMediaIdFn, TOP_SPACER_KEY, VirtualSliceMountSpec, VirtualStreamConfig,
-    VirtualStreamController, VirtualStreamMessage, VirtualStreamOutcome, VirtualStreamUpdateParams,
+    STREAM_SCROLL_EMIT_DEADBAND, StreamCardIdFn, StreamMediaIdFn, StreamScrollFilter,
+    TOP_SPACER_KEY, VirtualSliceMountSpec, VirtualStreamConfig, VirtualStreamController,
+    VirtualStreamMessage, VirtualStreamOutcome, VirtualStreamUpdateParams,
     compute_stream_geometry_key, mount_virtual_stream_slice, push_virtual_plan_items,
+    should_emit_stream_scroll,
 };
 pub use workspace::{ShellWorkspace, WindowChrome};
 
@@ -5399,5 +5401,243 @@ mod tests {
             Some(alpha_tid),
             "Clicking source badge pill in UnifiedFeed must focus source_tab_id"
         );
+    }
+
+    #[tokio::test]
+    async fn test_browser_shell_progressive_direct_gpu_allocation_and_private_epoch_rejection() {
+        use image::{ImageFormat, Rgba, RgbaImage};
+        use std::borrow::Cow;
+        use std::io::Cursor;
+        use std::time::Duration;
+
+        let mut renderer = <iced::Renderer as Headless>::new(
+            renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        .expect("tiny-skia headless renderer");
+
+        let encode_png = |w: u32, h: u32, rgba: [u8; 4]| -> Vec<u8> {
+            let img = RgbaImage::from_pixel(w, h, Rgba(rgba));
+            let mut out = Vec::new();
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+                .expect("encode png");
+            out
+        };
+
+        #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        struct ProgImgRoute {
+            is_priv: bool,
+        }
+        struct ProgImgPlugin {
+            pub_thumb: MediaKey,
+            pub_full: MediaKey,
+            priv_full: MediaKey,
+        }
+        impl ViewPlugin for ProgImgPlugin {
+            type Route = ProgImgRoute;
+            type Settings = ();
+            type Message = ();
+            type TabState = ();
+            fn id(&self) -> &'static str {
+                "progimg"
+            }
+            fn name(&self) -> &'static str {
+                "ProgImg"
+            }
+            fn parse_url(
+                &mut self,
+                raw: &str,
+                _active: Option<&Self::Route>,
+                _priv: bool,
+            ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+                match raw.trim() {
+                    "progimg://pub" => Some((
+                        NavAction::FocusOrOpen {
+                            title: "Public".to_string(),
+                            route: ProgImgRoute { is_priv: false },
+                            focus: true,
+                        },
+                        Task::none(),
+                    )),
+                    "progimg://priv" => Some((
+                        NavAction::FocusOrOpen {
+                            title: "Private".to_string(),
+                            route: ProgImgRoute { is_priv: true },
+                            focus: true,
+                        },
+                        Task::none(),
+                    )),
+                    _ => None,
+                }
+            }
+            fn route_meta(&self, r: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(if r.is_priv {
+                        "progimg://priv".to_string()
+                    } else {
+                        "progimg://pub".to_string()
+                    }),
+                    default_title: "ProgImg".to_string(),
+                    icon: "🖼".to_string(),
+                    display_type: "ProgImg".to_string(),
+                }
+            }
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                PluginOutcome::none()
+            }
+            fn view<'a>(
+                &'a self,
+                _tab_id: TabId,
+                route: &Self::Route,
+                snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+                ctx: PluginViewContext<'a>,
+            ) -> Element<'a, Self::Message> {
+                let mut cm = CardMedia::for_item(1)
+                    .expanded(true)
+                    .view_context(&ctx)
+                    .layout_bounds(600.0, 400.0);
+                if route.is_priv {
+                    cm = cm.full_media(self.priv_full.clone());
+                } else {
+                    cm = cm
+                        .thumbnail(self.pub_thumb.clone())
+                        .full_media(self.pub_full.clone());
+                }
+                let built = cm.build(snap.media, &ctx.palette);
+                UniversalCard::new(0, &ctx.palette)
+                    .push_header_item(iced::widget::text(Cow::Borrowed("Card")).size(13).boxed())
+                    .card_media(built)
+                    .into_element()
+            }
+        }
+
+        let sandbox = TestSandbox::new("bough_iced_prog_direct_gpu_shell");
+        let pub_thumb_path = sandbox.join("pub_thumb.png");
+        let pub_full_path = sandbox.join("pub_full.png");
+        std::fs::write(&pub_thumb_path, encode_png(100, 100, [200, 30, 30, 255]))
+            .expect("write pub thumb");
+        std::fs::write(&pub_full_path, encode_png(1600, 1200, [20, 200, 80, 255]))
+            .expect("write pub full");
+        let pub_thumb_key = MediaKey::from(pub_thumb_path.as_path());
+        let pub_full_key = MediaKey::from(pub_full_path.as_path());
+        let priv_full_key = MediaKey::ephemeral("priv_direct_gpu.png");
+
+        let profile = ShellProfile::sandboxed("bough-prog-gpu", "Prog GPU", false, &sandbox);
+        let make_router = || {
+            ViewRouter::new().with_plugin(ProgImgPlugin {
+                pub_thumb: pub_thumb_key.clone(),
+                pub_full: pub_full_key.clone(),
+                priv_full: priv_full_key.clone(),
+            })
+        };
+
+        // BrowserShell::boot_daemon enables progressive media by default; BrowserShell::new defaults false
+        let (daemon_shell, _) = BrowserShell::boot_daemon(profile.clone(), make_router(), None);
+        assert!(daemon_shell.media_cache().is_progressive_async());
+        drop(daemon_shell);
+
+        let (mut shell, _) = BrowserShell::new(profile, make_router());
+        assert!(!shell.media_cache().is_progressive_async());
+        let subs_before = iced::advanced::subscription::into_recipes(shell.subscription()).len();
+        shell.set_progressive_media(true);
+        assert!(shell.media_cache().is_progressive_async());
+        let subs_after = iced::advanced::subscription::into_recipes(shell.subscription()).len();
+        assert_eq!(
+            subs_after,
+            subs_before + 1,
+            "BrowserShell::subscription must attach MediaCache::completion_subscription when progressive media is enabled"
+        );
+
+        let _ = shell.apply_settings(|sc, _| {
+            sc.set_image_scaling_mode(ImageScalingMode::DirectGpu);
+            SettingsOutcome::none()
+        });
+        let main_wid = shell.focused_window_id().expect("main window id");
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+            "progimg://pub".to_string(),
+        )));
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
+
+        let render_win = |shell: &BrowserShell, wid: iced::window::Id, renderer: &mut iced::Renderer| {
+            let mut root = shell.view_window(wid);
+            let mut tree = Tree::empty();
+            tree.diff(&mut root);
+            root.layout(
+                &mut tree,
+                renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(960.0, 640.0)),
+            );
+            let vp = iced::Rectangle::with_size(Size::new(960.0, 640.0));
+            <iced::Renderer as iced::advanced::Renderer>::reset(renderer, vp);
+            root.draw(
+                &tree,
+                renderer,
+                &iced::Theme::Dark,
+                &iced::advanced::renderer::Style {
+                    text_color: iced::Color::WHITE,
+                },
+                iced::advanced::Layout::new(tree.size),
+                iced::mouse::Cursor::Unavailable,
+                &vp,
+            );
+            let _ = renderer.screenshot(Size::new(960, 640), 1.0, iced::Color::BLACK);
+        };
+
+        // Frame 1 on public DirectGpu tab: returns immediately without blocking or populating direct_gpu_handles
+        render_win(&shell, main_wid, &mut renderer);
+        assert!(!shell.media_cache().has_cached_direct_gpu_handle(&pub_full_key));
+
+        // Wait for background worker decode -> pending_gpu_allocations populated -> simulate DirectGpuAllocated
+        assert!(shell.media_cache().wait_for_background_idle(Duration::from_secs(5)));
+        let pending = shell.media_cache().drain_pending_gpu_allocations();
+        assert_eq!(pending.len(), 1);
+        let (p_key, p_epoch, p_handle) = pending.into_iter().next().expect("pending gpu alloc");
+        assert_eq!(p_key, pub_full_key);
+        let _ = shell.update(ShellMessage::DirectGpuAllocated {
+            key: p_key,
+            epoch: p_epoch,
+            handle: p_handle,
+            result: Err(iced::advanced::image::Error::Unsupported),
+        });
+        assert!(shell.media_cache().has_cached_direct_gpu_handle(&pub_full_key));
+
+        // PrivateWindow: stale DirectGpuAllocated arriving AFTER PrivateWindow closes is rejected!
+        let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::NewPrivateWindow));
+        let priv_wid = shell.focused_window_id().expect("priv window id");
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+            "progimg://priv".to_string(),
+        )));
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
+        shell
+            .media_cache()
+            .store_private_bytes(&priv_full_key, encode_png(1400, 1000, [180, 20, 160, 255]));
+
+        render_win(&shell, priv_wid, &mut renderer);
+        assert!(shell.media_cache().wait_for_background_idle(Duration::from_secs(5)));
+        let priv_pending = shell.media_cache().drain_pending_gpu_allocations();
+        assert_eq!(priv_pending.len(), 1);
+        let (priv_k, stale_epoch, priv_h) =
+            priv_pending.into_iter().next().expect("priv pending alloc");
+
+        // Close PrivateWindow BEFORE DirectGpuAllocated arrives!
+        let _ = shell.update(ShellMessage::WindowClosed(priv_wid));
+        assert!(!shell.media_cache().has_private_bytes(&priv_full_key));
+
+        // Deliver late in-flight DirectGpuAllocated -> must be dropped by epoch guard!
+        let _ = shell.update(ShellMessage::DirectGpuAllocated {
+            key: priv_k,
+            epoch: stale_epoch,
+            handle: priv_h,
+            result: Err(iced::advanced::image::Error::Unsupported),
+        });
+        assert!(!shell.media_cache().has_cached_direct_gpu_handle(&priv_full_key));
+        assert!(!shell.media_cache().has_cached_full_media(&priv_full_key));
     }
 }

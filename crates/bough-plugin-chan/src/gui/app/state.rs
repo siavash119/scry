@@ -10,7 +10,8 @@ use bough_iced::{
 };
 
 use crate::gui::components::post_card::{
-    estimate_post_card_height, layout_geometry_key_with_card_width, stream_item_cache_key,
+    compute_stream_post_card_geometry, estimate_post_card_height,
+    layout_geometry_key_with_card_width, stream_item_cache_key,
 };
 use crate::gui::components::rich_comment::chan_body_highlighter;
 use crate::model::api::index::IndexPage;
@@ -553,27 +554,67 @@ impl TabSession {
         width_mode: PostCardWidthMode,
         max_card_width: f32,
     ) -> bool {
+        let is_container = matches!(tab_kind, TabKind::Container);
+        let vw = if self.inner.viewport_width > 120.0 {
+            self.inner.viewport_width
+        } else {
+            900.0
+        };
+        let vh = if self.inner.viewport_height > 120.0 {
+            self.inner.viewport_height
+        } else {
+            700.0
+        };
+        let expected_key = layout_geometry_key_with_card_width(
+            &self.inner,
+            vw,
+            vh,
+            is_container,
+            font_scale,
+            width_mode,
+            max_card_width,
+        );
         let cache = Arc::clone(&self.measured_layout_cache);
+        let new_est: std::cell::RefCell<Vec<(u64, f32)>> = std::cell::RefCell::new(Vec::new());
         let changed = self.inner.clamp_focus_to_viewport_with_estimator(
             tab_kind,
             filters,
-            |model_session, item, is_container, stream_index| {
-                estimate_post_card_height(
+            |model_session, item, item_is_container, stream_index| {
+                let cache_key =
+                    stream_item_cache_key(item_is_container, item.board_code, item.post.no);
+                if let Ok(guard) = cache.read()
+                    && let Some(h) = guard.get_any_height(expected_key, cache_key)
+                {
+                    return h;
+                }
+                let (_, h) = compute_stream_post_card_geometry(
                     model_session,
-                    &cache,
                     item,
                     stream_index,
                     crate::gui::components::post_card::StreamPostGeometryParams {
-                        is_container,
+                        is_container: item_is_container,
                         font_scale,
-                        viewport_width: model_session.viewport_width,
-                        viewport_height: model_session.viewport_height,
+                        viewport_width: vw,
+                        viewport_height: vh,
                         width_mode,
                         max_card_width,
                     },
-                )
+                    false,
+                    false,
+                );
+                new_est.borrow_mut().push((cache_key, h));
+                h
             },
         );
+        let new_est = new_est.into_inner();
+        if !new_est.is_empty()
+            && let Ok(mut guard) = self.measured_layout_cache.write()
+        {
+            guard.ensure_key(expected_key);
+            for (k, h) in new_est {
+                guard.estimated_heights.insert(k, h);
+            }
+        }
         if changed {
             let _ = self.sync_body_pool();
         }

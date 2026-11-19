@@ -5,9 +5,10 @@ use std::sync::Arc;
 use bough_core::clamp_stream_item_key;
 use bough_iced::{
     CardMediaSpec, HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, KeyedVirtualColumn, PLACEHOLDER_KEY,
-    PageLayout, Toolbar, UniversalCardSpec, VirtualSliceMountSpec, compute_stream_geometry_key,
-    compute_universal_card_geometry, measure_exact_text_size, mount_virtual_stream_slice,
-    toolbar_button, toolbar_button_style, toolbar_toggle_button_style,
+    PageLayout, StreamScrollFilter, Toolbar, UniversalCardSpec, VirtualSliceMountSpec,
+    compute_stream_geometry_key, compute_universal_card_geometry, measure_exact_text_size,
+    mount_virtual_stream_slice, should_emit_stream_scroll, toolbar_button, toolbar_button_style,
+    toolbar_toggle_button_style,
 };
 use iced::widget::{Row, Space, button, column, container, mouse_area, row, scrollable, text};
 use iced::{Alignment, Element, Length, Widget};
@@ -40,6 +41,9 @@ fn archive_geometry_key(ctx: ViewContext<'_, '_>, selected_board: Option<&str>) 
     ctx.tab_state.archive_full_media_only().hash(&mut hasher);
     vstream.expansion_state_hash().hash(&mut hasher);
     ctx.tab_state.in_page_search_highlight.hash(&mut hasher);
+    if ctx.tab_state.in_page_search_highlight {
+        ctx.tab_state.in_page_search_query.trim().hash(&mut hasher);
+    }
     (ctx.op_comment_max_height.max(0.0).round() as u32).hash(&mut hasher);
     compute_stream_geometry_key(
         ctx.viewport_width,
@@ -644,26 +648,15 @@ impl ArchiveView {
             }
         }
 
-        let prev_scroll_y = ctx.tab_state.scroll_y;
-        let prev_vp_h = ctx.tab_state.viewport_height;
-        let prev_vp_w = ctx.tab_state.viewport_width;
+        let scroll_filter = StreamScrollFilter::from_stream(vstream);
         let scroller = scrollable(thread_list.into_element())
             .id(iced::widget::Id::new(ARCHIVE_SCROLLABLE_ID))
             .auto_scroll(true)
             .width(Length::Fill)
             .height(Length::Fill)
             .on_scroll(move |scroll| {
-                let vp = scroll.viewport;
-                let new_y = vp.absolute_offset().y;
-                if scroll.origin.is_none()
-                    || (prev_scroll_y - new_y).abs() >= 0.5
-                    || (prev_vp_h - vp.bounds.height).abs() >= 0.5
-                    || (prev_vp_w - vp.bounds.width).abs() >= 0.5
-                {
-                    Some(ArchiveMessage::Scrolled(vp))
-                } else {
-                    None
-                }
+                should_emit_stream_scroll(scroll_filter, scroll)
+                    .then_some(ArchiveMessage::Scrolled(scroll.viewport))
             });
 
         let page = PageLayout::view(toolbar_container, scroller.boxed(), palette);
