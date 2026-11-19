@@ -39,7 +39,8 @@ pub use route::{
     SettingsStatus,
 };
 pub use router::{
-    DynPluginMessage, RouterHeaderAction, RouterMessage, RuntimeRouter, collect_view_descendants,
+    DynPluginMessage, NO_UI_FRONTEND_ERROR, RouterHeaderAction, RouterMessage, RuntimeRouter,
+    collect_view_descendants,
 };
 pub use settings_controller::{
     ColorDraftKey, KeybindDraftKey, PendingSettingsReset, PluginSettingsSummary, ProfilePathKind,
@@ -1719,5 +1720,110 @@ mod tests {
         assert_eq!(plug.rules_text, "/spam/i\n/ads/i");
         assert_eq!(plug.cookies_cleared, 1);
         assert_eq!(plug.card_resets, 1);
+    }
+
+    #[test]
+    fn test_runtime_router_headless_cli_dispatch_help_subcommands_and_no_ui_frontend_diagnostic() {
+        use bough_core::{NavAction, PluginCliSubcommand};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static PING_SUBS: &[PluginCliSubcommand] = &[PluginCliSubcommand {
+            name: "ping",
+            args_synopsis: "[target]",
+            summary: "Run headless ping subcommand",
+        }];
+
+        struct CliCore {
+            runs: Arc<AtomicUsize>,
+        }
+
+        impl PluginCore for CliCore {
+            type Route = String;
+            type Settings = ();
+            type Message = ();
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                "cli_plug"
+            }
+
+            fn name(&self) -> &'static str {
+                "CLI Plugin"
+            }
+
+            fn route_meta(&self, r: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("cli://{r}")),
+                    default_title: r.clone(),
+                    icon: "🔧".to_string(),
+                    display_type: "CLI".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                _input: &str,
+                _active: Option<&Self::Route>,
+                _priv: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                None
+            }
+
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                PluginOutcome::none()
+            }
+
+            fn cli_subcommands(&self) -> &'static [PluginCliSubcommand] {
+                PING_SUBS
+            }
+
+            fn execute_cli(
+                &self,
+                _ctx: &PluginContext,
+                subcommand: &str,
+                args: &[String],
+            ) -> Result<(), i32> {
+                if subcommand == "ping" && args == ["ok"] {
+                    self.runs.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                } else {
+                    Err(2)
+                }
+            }
+        }
+
+        let sandbox = TestSandbox::new("headless_cli_dispatch");
+        let runs = Arc::new(AtomicUsize::new(0));
+        let router = RuntimeRouter::new().with_plugin(CliCore {
+            runs: Arc::clone(&runs),
+        });
+        let standalone_profile =
+            ShellProfile::sandboxed("rschan-headless", "rschan", true, sandbox.path());
+
+        let help = router
+            .dispatch_headless_cli_args(standalone_profile.clone(), &["--help".to_string()])
+            .expect("help succeeds")
+            .expect("help text");
+        assert!(help.contains("--no-ipc"));
+        assert!(help.contains("rschan-headless ping [target]"));
+
+        let sub_ok = router.dispatch_headless_cli_args(
+            standalone_profile.clone(),
+            &["ping".to_string(), "ok".to_string()],
+        );
+        assert_eq!(sub_ok, Ok(None));
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+        let gui_err = router
+            .dispatch_headless_cli_args(standalone_profile, &["--no-ipc".to_string()])
+            .expect_err("GUI launch without frontend feature must error cleanly");
+        assert_eq!(gui_err.0, 1);
+        assert!(gui_err.1.contains(NO_UI_FRONTEND_ERROR));
     }
 }

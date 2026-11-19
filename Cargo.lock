@@ -480,9 +480,11 @@ dependencies = [
 name = "bough"
 version = "0.1.0"
 dependencies = [
+ "bough-core",
  "bough-iced",
  "bough-plugin-chan",
  "bough-plugin-notes",
+ "bough-runtime",
  "iced",
 ]
 

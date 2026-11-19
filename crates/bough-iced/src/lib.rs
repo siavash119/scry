@@ -78,7 +78,7 @@ pub use plugin::{
     ScrollOp, ScrollSlot, SettingsBadgeSpec, SettingsButtonKind, SettingsButtonSpec,
     SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec, SettingsInlineInput,
     SettingsInputField, SettingsPathRowData, SettingsSectionSpec, SettingsStatus, SettingsTone,
-    StreamScrollerKind, ViewEvent, ViewPlugin, clipboard_payload_to_iced, modifiers_to_core,
+    StreamScrollerKind, ViewEvent, clipboard_payload_to_iced, modifiers_to_core,
     unimplemented_route_placeholder,
 };
 pub use profile::{
@@ -88,7 +88,7 @@ pub use profile::{
 };
 pub use router::{
     DynPluginMessage, IntoRegisteredPlugin, PairedPlugin, RegisteredPluginBundle,
-    RouterHeaderAction, RouterMessage, ViewRouter, collect_view_descendants,
+    RouterHeaderAction, RouterMessage, ViewPlugin, ViewRouter, collect_view_descendants,
 };
 pub use scroll_ops::{
     DEFAULT_SCROLL_INSET, ExpandedMediaPlacement, ScrollAlignmentMode, WidgetPlacement,
@@ -260,7 +260,10 @@ mod tests {
         panel_closed_count: usize,
     }
 
-    impl ViewPlugin for DummyNotesPlugin {
+    #[derive(Default)]
+    struct DummyNotesView;
+
+    impl PluginCore for DummyNotesPlugin {
         type Route = DummyNoteRoute;
         type Settings = ();
         type Message = DummyMsg;
@@ -288,7 +291,7 @@ mod tests {
             input: &str,
             _active_route: Option<&Self::Route>,
             _is_private: bool,
-        ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+        ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
             let slug = input.strip_prefix("note://")?;
             let route = DummyNoteRoute {
                 slug: slug.to_string(),
@@ -299,25 +302,25 @@ mod tests {
                     route,
                     focus: true,
                 },
-                Task::none(),
+                PluginTask::none(),
             ))
         }
 
         fn update(
             &mut self,
-            ctx: PluginUpdateContext,
-            _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+            ctx: CoreUpdateContext,
+            _state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
             msg: Self::Message,
-        ) -> PluginOutcome<Self::Route, Self::Message> {
+        ) -> CorePluginOutcome<Self::Route, Self::Message> {
             match msg {
-                DummyMsg::OpenLink(slug) => PluginOutcome::none().with_nav(
+                DummyMsg::OpenLink(slug) => CorePluginOutcome::none().with_nav(
                     ctx.active_tab,
                     NavAction::ReplaceActive {
                         route: DummyNoteRoute { slug: slug.clone() },
                         title: format!("Note: {}", slug),
                     },
                 ),
-                DummyMsg::ToggleScratch => PluginOutcome::none().with_panel_action(
+                DummyMsg::ToggleScratch => CorePluginOutcome::none().with_panel_action(
                     PluginPanelAction::Toggle {
                         panel_key: "scratch".to_string(),
                     },
@@ -327,48 +330,70 @@ mod tests {
 
         fn on_event(
             &mut self,
-            _ctx: PluginUpdateContext,
-            _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+            _ctx: CoreUpdateContext,
+            _state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
             event: PluginEvent<Self::Route>,
-        ) -> PluginOutcome<Self::Route, Self::Message> {
+        ) -> CorePluginOutcome<Self::Route, Self::Message> {
             if let PluginEvent::PanelClosed { panel_key, .. } = event
                 && panel_key == "scratch"
             {
                 self.panel_closed_count += 1;
             }
-            PluginOutcome::none()
-        }
-
-        fn view<'a>(
-            &'a self,
-            _tab_id: TabId,
-            route: &Self::Route,
-            _snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
-            ctx: PluginViewContext<'a>,
-        ) -> Element<'a, Self::Message> {
-            iced::widget::text(format!("Note: {}", route.slug))
-                .color(ctx.palette.text_primary)
-                .boxed()
+            CorePluginOutcome::none()
         }
 
         fn is_panel_active(
             &self,
             panel_key: &str,
             _target_tab: Option<TabId>,
-            _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+            _snap: CorePluginSnapshot<'_, Self::Route, Self::TabState>,
         ) -> bool {
             panel_key == "scratch"
         }
 
+        fn search_status(
+            &self,
+            _tab_id: TabId,
+            query: &str,
+            _snap: CorePluginSnapshot<'_, Self::Route, Self::TabState>,
+        ) -> SearchStatus {
+            if query.eq_ignore_ascii_case("rust") {
+                SearchStatus {
+                    match_count: 3,
+                    current_match_idx: Some(0),
+                }
+            } else {
+                SearchStatus::default()
+            }
+        }
+    }
+
+    impl PluginView<DummyNotesPlugin> for DummyNotesView {
+        type ViewMessage = ();
+
+        fn view<'a>(
+            &'a self,
+            _core: &'a DummyNotesPlugin,
+            _tab_id: TabId,
+            route: &DummyNoteRoute,
+            _snap: PluginSnapshot<'a, DummyNoteRoute, String>,
+            ctx: PluginViewContext<'a>,
+        ) -> Element<'a, ViewEvent<DummyMsg>> {
+            iced::widget::text(format!("Note: {}", route.slug))
+                .color(ctx.palette.text_primary)
+                .boxed()
+        }
+
         fn view_panel<'a>(
             &'a self,
+            _core: &'a DummyNotesPlugin,
             panel_key: &str,
             _target_tab: Option<TabId>,
-            _snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+            _snap: PluginSnapshot<'a, DummyNoteRoute, String>,
             _window_size: iced::Size,
             _is_detached: bool,
             palette: AppPalette,
-        ) -> Option<DockablePanelContent<'a, Self::Message>> {
+        ) -> Option<DockablePanelContent<'a, ViewEvent<DummyMsg>>> {
             if panel_key == "scratch" {
                 Some(DockablePanelContent::new(
                     "Scratchpad",
@@ -378,22 +403,6 @@ mod tests {
                 ))
             } else {
                 None
-            }
-        }
-
-        fn search_status(
-            &self,
-            _tab_id: TabId,
-            query: &str,
-            _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
-        ) -> SearchStatus {
-            if query.eq_ignore_ascii_case("rust") {
-                SearchStatus {
-                    match_count: 3,
-                    current_match_idx: Some(0),
-                }
-            } else {
-                SearchStatus::default()
             }
         }
     }
@@ -409,7 +418,7 @@ mod tests {
         ));
         let profile = ShellProfile::sandboxed("bough-test", "Bough Test", false, &tmp);
         let router = ViewRouter::new()
-            .with_plugin(DummyNotesPlugin::default())
+            .with_plugin((DummyNotesPlugin::default(), DummyNotesView))
             .with_initial_typed_tab::<DummyNotesPlugin>(
                 "notes",
                 None,
@@ -1020,10 +1029,14 @@ mod tests {
         struct MediaFeedPlugin {
             entries: Vec<MediaFeedEntry>,
             width_mode: CardWidthMode,
+            pending_stream: std::sync::Mutex<Vec<(TabId, VirtualStreamMessage<()>)>>,
+        }
+
+        struct MediaFeedView {
             fallback: VirtualStreamController<()>,
         }
 
-        impl ViewPlugin for MediaFeedPlugin {
+        impl PluginCore for MediaFeedPlugin {
             type Route = MediaFeedRoute;
             type Settings = ();
             type Message = MediaFeedMsg;
@@ -1051,7 +1064,7 @@ mod tests {
                 input: &str,
                 _active_route: Option<&Self::Route>,
                 _is_private: bool,
-            ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
                 (input == "mediafeed://all").then(|| {
                     (
                         NavAction::FocusOrOpen {
@@ -1059,76 +1072,96 @@ mod tests {
                             route: MediaFeedRoute,
                             focus: true,
                         },
-                        Task::none(),
+                        PluginTask::none(),
                     )
                 })
             }
 
             fn on_event(
                 &mut self,
-                _ctx: PluginUpdateContext,
-                mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _ctx: CoreUpdateContext,
+                mut state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
                 event: PluginEvent<Self::Route>,
-            ) -> PluginOutcome<Self::Route, Self::Message> {
+            ) -> CorePluginOutcome<Self::Route, Self::Message> {
                 if let PluginEvent::SessionTreeLoaded(tabs) = event {
                     for (tid, _, _, is_priv) in tabs {
                         let _ = state.tab_or_default(tid, is_priv);
                     }
                 }
-                PluginOutcome::none()
+                CorePluginOutcome::none()
             }
 
             fn update(
                 &mut self,
-                _ctx: PluginUpdateContext,
-                mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _ctx: CoreUpdateContext,
+                _state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
                 msg: Self::Message,
-            ) -> PluginOutcome<Self::Route, Self::Message> {
+            ) -> CorePluginOutcome<Self::Route, Self::Message> {
                 match msg {
                     MediaFeedMsg::SetWidthMode(mode) => {
                         self.width_mode = mode;
-                        PluginOutcome::none()
                     }
                     MediaFeedMsg::Stream(tid, smsg) => {
-                        let is_priv = state.is_tab_private(tid);
-                        let ctrl = state.tab_or_default(tid, is_priv);
-                        let est = vec![180.0; self.entries.len()];
-                        let card_id_fn =
-                            |idx: usize, _: Option<&()>| iced::widget::Id::from(format!("mf_card_{idx}"));
-                        let (_, task) = ctrl.update(
-                            smsg,
-                            VirtualStreamUpdateParams::new("mediafeed_scroller", &est, &card_id_fn),
-                            move |m| MediaFeedMsg::Stream(tid, m),
-                        );
-                        PluginOutcome::from_task(task)
+                        self.pending_stream.lock().unwrap().push((tid, smsg));
                     }
                 }
+                CorePluginOutcome::none()
+            }
+        }
+
+        impl PluginView<MediaFeedPlugin> for MediaFeedView {
+            type ViewMessage = ();
+
+            fn on_core_outcome(
+                &mut self,
+                core: &MediaFeedPlugin,
+                _ctx: CoreUpdateContext,
+                mut state: PluginStateRef<'_, MediaFeedRoute, VirtualStreamController<()>>,
+                _scroll_intents: &[ScrollIntent],
+            ) -> Task<ViewEvent<MediaFeedMsg>> {
+                let pending: Vec<_> = std::mem::take(&mut *core.pending_stream.lock().unwrap());
+                let mut tasks = Vec::new();
+                let est = vec![180.0; core.entries.len()];
+                let card_id_fn =
+                    |idx: usize, _: Option<&()>| iced::widget::Id::from(format!("mf_card_{idx}"));
+                for (tid, smsg) in pending {
+                    let is_priv = state.is_tab_private(tid);
+                    let ctrl = state.tab_or_default(tid, is_priv);
+                    let (_, task) = ctrl.update(
+                        smsg,
+                        VirtualStreamUpdateParams::new("mediafeed_scroller", &est, &card_id_fn),
+                        move |m| ViewEvent::Core(MediaFeedMsg::Stream(tid, m)),
+                    );
+                    tasks.push(task);
+                }
+                Task::batch(tasks)
             }
 
             fn view<'a>(
                 &'a self,
+                core: &'a MediaFeedPlugin,
                 tab_id: TabId,
-                _route: &Self::Route,
-                snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+                _route: &MediaFeedRoute,
+                snap: PluginSnapshot<'a, MediaFeedRoute, VirtualStreamController<()>>,
                 ctx: PluginViewContext<'a>,
-            ) -> Element<'a, Self::Message> {
+            ) -> Element<'a, ViewEvent<MediaFeedMsg>> {
                 let p = ctx.palette;
                 let ctrl = snap.tab(tab_id).unwrap_or(&self.fallback);
                 let vp_h = ctrl.stream.viewport_height.max(240.0);
                 let max_exp_h = (vp_h * 0.82).max(200.0);
 
                 let mut cfg = VirtualStreamConfig::new("mediafeed_scroller");
-                cfg.width_mode = self.width_mode;
+                cfg.width_mode = core.width_mode;
                 cfg.max_card_width = 680.0;
 
                 ctrl.view_cards(
-                    self.entries.len(),
+                    core.entries.len(),
                     Some(ctrl.focused_idx()),
                     cfg,
                     |idx| {
-                        let e = &self.entries[idx];
+                        let e = &core.entries[idx];
                         let is_exp = ctrl.stream.is_root_media_expanded(e.key);
-                        let media_spec = CardMedia::<Self::Message>::for_item(e.key)
+                        let media_spec = CardMedia::<ViewEvent<MediaFeedMsg>>::for_item(e.key)
                             .thumbnail(e.thumb_key.clone())
                             .full_media(e.full_key.clone())
                             .thumbnail_dims(Some(e.tn_dims))
@@ -1151,7 +1184,7 @@ mod tests {
                         )
                     },
                     |idx, width_len, outer_w| {
-                        let e = &self.entries[idx];
+                        let e = &core.entries[idx];
                         let is_exp = ctrl.stream.is_root_media_expanded(e.key);
                         let inner_w = (outer_w - 28.0).max(160.0);
                         let built_media = CardMedia::for_item(e.key)
@@ -1161,14 +1194,14 @@ mod tests {
                             .natural_dims(Some(e.orig_dims))
                             .expanded(is_exp)
                             .layout_bounds(inner_w, max_exp_h)
-                            .on_toggle(MediaFeedMsg::Stream(
+                            .on_toggle(ViewEvent::Core(MediaFeedMsg::Stream(
                                 tab_id,
                                 VirtualStreamMessage::ToggleMedia {
                                     index: idx,
                                     item_key: e.key,
                                     sub_key: None,
                                 },
-                            ))
+                            )))
                             .build(snap.media, &p);
 
                         let card = UniversalCard::new(idx, &p)
@@ -1191,7 +1224,7 @@ mod tests {
                             .into_element();
                         (e.key, card)
                     },
-                    move |m| MediaFeedMsg::Stream(tab_id, m),
+                    move |m| ViewEvent::Core(MediaFeedMsg::Stream(tab_id, m)),
                 )
             }
         }
@@ -1242,11 +1275,16 @@ mod tests {
 
         let profile = ShellProfile::sandboxed("bough-media-test", "Media Test", true, &tmp);
         let router = ViewRouter::new()
-            .with_plugin(MediaFeedPlugin {
-                entries: entries.clone(),
-                width_mode: CardWidthMode::Expand,
-                fallback: VirtualStreamController::new(),
-            })
+            .with_plugin((
+                MediaFeedPlugin {
+                    entries: entries.clone(),
+                    width_mode: CardWidthMode::Expand,
+                    pending_stream: std::sync::Mutex::new(Vec::new()),
+                },
+                MediaFeedView {
+                    fallback: VirtualStreamController::new(),
+                },
+            ))
             .with_initial_typed_tab::<MediaFeedPlugin>("mediafeed", None, &MediaFeedRoute);
         let (mut shell, _) = BrowserShell::new(profile, router);
         let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::ToggleSidebar));
@@ -1579,12 +1617,16 @@ mod tests {
         struct LongFeedPlugin {
             bodies: Vec<(u64, String)>,
             hidden_clicks: usize,
+            pending_stream: std::sync::Mutex<Vec<(TabId, VirtualStreamMessage<()>)>>,
+        }
+
+        struct LongFeedView {
             fallback: VirtualStreamController<()>,
         }
 
         const COLLAPSED_CAP: f32 = 110.0;
 
-        impl ViewPlugin for LongFeedPlugin {
+        impl PluginCore for LongFeedPlugin {
             type Route = LongFeedRoute;
             type Settings = ();
             type Message = LongFeedMsg;
@@ -1612,7 +1654,7 @@ mod tests {
                 input: &str,
                 _active_route: Option<&Self::Route>,
                 _is_private: bool,
-            ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
                 (input == "longfeed://all").then(|| {
                     (
                         NavAction::FocusOrOpen {
@@ -1620,56 +1662,76 @@ mod tests {
                             route: LongFeedRoute,
                             focus: true,
                         },
-                        Task::none(),
+                        PluginTask::none(),
                     )
                 })
             }
 
             fn update(
                 &mut self,
-                _ctx: PluginUpdateContext,
-                mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _ctx: CoreUpdateContext,
+                _state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
                 msg: Self::Message,
-            ) -> PluginOutcome<Self::Route, Self::Message> {
+            ) -> CorePluginOutcome<Self::Route, Self::Message> {
                 match msg {
                     LongFeedMsg::HiddenBottomClicked => {
                         self.hidden_clicks += 1;
-                        PluginOutcome::none()
                     }
                     LongFeedMsg::Stream(tid, smsg) => {
-                        let is_priv = state.is_tab_private(tid);
-                        let ctrl = state.tab_or_default(tid, is_priv);
-                        let est = vec![160.0; self.bodies.len()];
-                        let card_id_fn =
-                            |idx: usize, _: Option<&()>| iced::widget::Id::from(format!("lf_card_{idx}"));
-                        let (_, task) = ctrl.update(
-                            smsg,
-                            VirtualStreamUpdateParams::new("longfeed_scroller", &est, &card_id_fn),
-                            move |m| LongFeedMsg::Stream(tid, m),
-                        );
-                        PluginOutcome::from_task(task)
+                        self.pending_stream.lock().unwrap().push((tid, smsg));
                     }
                 }
+                CorePluginOutcome::none()
+            }
+        }
+
+        impl PluginView<LongFeedPlugin> for LongFeedView {
+            type ViewMessage = ();
+
+            fn on_core_outcome(
+                &mut self,
+                core: &LongFeedPlugin,
+                _ctx: CoreUpdateContext,
+                mut state: PluginStateRef<'_, LongFeedRoute, VirtualStreamController<()>>,
+                _scroll_intents: &[ScrollIntent],
+            ) -> Task<ViewEvent<LongFeedMsg>> {
+                let pending: Vec<_> = std::mem::take(&mut *core.pending_stream.lock().unwrap());
+                let mut tasks = Vec::new();
+                let est = vec![160.0; core.bodies.len()];
+                let card_id_fn =
+                    |idx: usize, _: Option<&()>| iced::widget::Id::from(format!("lf_card_{idx}"));
+                for (tid, smsg) in pending {
+                    let is_priv = state.is_tab_private(tid);
+                    let ctrl = state.tab_or_default(tid, is_priv);
+                    let (_, task) = ctrl.update(
+                        smsg,
+                        VirtualStreamUpdateParams::new("longfeed_scroller", &est, &card_id_fn),
+                        move |m| ViewEvent::Core(LongFeedMsg::Stream(tid, m)),
+                    );
+                    tasks.push(task);
+                }
+                Task::batch(tasks)
             }
 
             fn view<'a>(
                 &'a self,
+                core: &'a LongFeedPlugin,
                 tab_id: TabId,
-                _route: &Self::Route,
-                snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+                _route: &LongFeedRoute,
+                snap: PluginSnapshot<'a, LongFeedRoute, VirtualStreamController<()>>,
                 ctx: PluginViewContext<'a>,
-            ) -> Element<'a, Self::Message> {
+            ) -> Element<'a, ViewEvent<LongFeedMsg>> {
                 let p = ctx.palette;
                 let ctrl = snap.tab(tab_id).unwrap_or(&self.fallback);
                 let mut cfg = VirtualStreamConfig::new("longfeed_scroller");
                 cfg.width_mode = CardWidthMode::Expand;
 
                 ctrl.view_cards(
-                    self.bodies.len(),
+                    core.bodies.len(),
                     Some(ctrl.focused_idx()),
                     cfg,
                     |idx| {
-                        let (key, ref body) = self.bodies[idx];
+                        let (key, ref body) = core.bodies[idx];
                         let is_exp = ctrl.stream.is_root_body_expanded(key);
                         (
                             key,
@@ -1687,9 +1749,9 @@ mod tests {
                         )
                     },
                     |idx, width_len, _outer_w| {
-                        let (key, ref body) = self.bodies[idx];
+                        let (key, ref body) = core.bodies[idx];
                         let is_exp = ctrl.stream.is_root_body_expanded(key);
-                        let body_el: Element<'_, Self::Message> = if idx == 0 {
+                        let body_el: Element<'_, ViewEvent<LongFeedMsg>> = if idx == 0 {
                             iced::widget::column![
                                 iced::widget::text(body.clone()).size(13).color(p.text_primary),
                                 iced::widget::container(
@@ -1697,7 +1759,7 @@ mod tests {
                                         iced::widget::text("Hidden Bottom Action").size(12)
                                     )
                                     .padding([4, 8])
-                                    .on_press(LongFeedMsg::HiddenBottomClicked)
+                                    .on_press(ViewEvent::Core(LongFeedMsg::HiddenBottomClicked))
                                 )
                                 .id("lf_hidden_btn_0")
                             ]
@@ -1725,19 +1787,19 @@ mod tests {
                                 body_el,
                                 COLLAPSED_CAP,
                                 is_exp,
-                                LongFeedMsg::Stream(
+                                ViewEvent::Core(LongFeedMsg::Stream(
                                     tab_id,
                                     VirtualStreamMessage::ToggleBody {
                                         index: idx,
                                         item_key: key,
                                         sub_key: None,
                                     },
-                                ),
+                                )),
                             )
                             .into_element();
                         (key, card)
                     },
-                    move |m| LongFeedMsg::Stream(tab_id, m),
+                    move |m| ViewEvent::Core(LongFeedMsg::Stream(tab_id, m)),
                 )
             }
         }
@@ -1763,11 +1825,16 @@ mod tests {
         ));
         let profile = ShellProfile::sandboxed("bough-collapse-test", "Collapse Test", true, &tmp);
         let router = ViewRouter::new()
-            .with_plugin(LongFeedPlugin {
-                bodies: bodies.clone(),
-                hidden_clicks: 0,
-                fallback: VirtualStreamController::new(),
-            })
+            .with_plugin((
+                LongFeedPlugin {
+                    bodies: bodies.clone(),
+                    hidden_clicks: 0,
+                    pending_stream: std::sync::Mutex::new(Vec::new()),
+                },
+                LongFeedView {
+                    fallback: VirtualStreamController::new(),
+                },
+            ))
             .with_initial_typed_tab::<LongFeedPlugin>("longfeed", None, &LongFeedRoute);
         let (mut shell, _) = BrowserShell::new(profile, router);
         let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::ToggleSidebar));
@@ -2091,10 +2158,14 @@ mod tests {
             highlighter: Arc<dyn BodyLineHighlighter>,
             clicked_urls: Vec<String>,
             clicked_tags: Vec<String>,
+            pending_iced_tasks: std::sync::Mutex<Vec<Task<ViewEvent<ResearchMsg>>>>,
+        }
+
+        struct ResearchView {
             fallback: VirtualStreamController<()>,
         }
 
-        impl ViewPlugin for ResearchPlugin {
+        impl PluginCore for ResearchPlugin {
             type Route = ResearchRoute;
             type Settings = ();
             type Message = ResearchMsg;
@@ -2122,7 +2193,7 @@ mod tests {
                 input: &str,
                 _active_route: Option<&Self::Route>,
                 _is_private: bool,
-            ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
                 (input == "research://stream").then(|| {
                     (
                         NavAction::FocusOrOpen {
@@ -2130,17 +2201,17 @@ mod tests {
                             route: ResearchRoute,
                             focus: true,
                         },
-                        Task::none(),
+                        PluginTask::none(),
                     )
                 })
             }
 
             fn on_event(
                 &mut self,
-                _ctx: PluginUpdateContext,
-                mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _ctx: CoreUpdateContext,
+                mut state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
                 event: PluginEvent<Self::Route>,
-            ) -> PluginOutcome<Self::Route, Self::Message> {
+            ) -> CorePluginOutcome<Self::Route, Self::Message> {
                 if let PluginEvent::SessionTreeLoaded(tabs) = event {
                     let items_ref = &self.items;
                     for (tid, _, _, is_priv) in tabs {
@@ -2153,15 +2224,15 @@ mod tests {
                         });
                     }
                 }
-                PluginOutcome::none()
+                CorePluginOutcome::none()
             }
 
             fn update(
                 &mut self,
-                _ctx: PluginUpdateContext,
-                mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _ctx: CoreUpdateContext,
+                mut state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
                 msg: Self::Message,
-            ) -> PluginOutcome<Self::Route, Self::Message> {
+            ) -> CorePluginOutcome<Self::Route, Self::Message> {
                 match msg {
                     ResearchMsg::ReplaceFirstCardBody(tid, new_body) => {
                         if let Some(first) = self.items.first_mut() {
@@ -2171,7 +2242,7 @@ mod tests {
                                 ctrl.body_pool.replace_entry(key, None, &new_body);
                             }
                         }
-                        PluginOutcome::none()
+                        CorePluginOutcome::none()
                     }
                     ResearchMsg::Stream(tid, smsg) => {
                         let is_priv = state.is_tab_private(tid);
@@ -2192,7 +2263,7 @@ mod tests {
                                     .get(idx)
                                     .map(|(k, b)| (*k, Cow::Borrowed(b.as_str())))
                             },
-                            move |m| ResearchMsg::Stream(tid, m),
+                            move |m| ViewEvent::Core(ResearchMsg::Stream(tid, m)),
                         );
                         match outcome {
                             VirtualStreamOutcome::LinkClicked(url) => {
@@ -2206,29 +2277,45 @@ mod tests {
                             }
                             _ => {}
                         }
-                        PluginOutcome::from_task(task)
+                        self.pending_iced_tasks.lock().unwrap().push(task);
+                        CorePluginOutcome::none()
                     }
                 }
+            }
+        }
+
+        impl PluginView<ResearchPlugin> for ResearchView {
+            type ViewMessage = ();
+
+            fn on_core_outcome(
+                &mut self,
+                core: &ResearchPlugin,
+                _ctx: CoreUpdateContext,
+                _state: PluginStateRef<'_, ResearchRoute, VirtualStreamController<()>>,
+                _scroll_intents: &[ScrollIntent],
+            ) -> Task<ViewEvent<ResearchMsg>> {
+                Task::batch(std::mem::take(&mut *core.pending_iced_tasks.lock().unwrap()))
             }
 
             fn view<'a>(
                 &'a self,
+                core: &'a ResearchPlugin,
                 tab_id: TabId,
-                _route: &Self::Route,
-                snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+                _route: &ResearchRoute,
+                snap: PluginSnapshot<'a, ResearchRoute, VirtualStreamController<()>>,
                 ctx: PluginViewContext<'a>,
-            ) -> Element<'a, Self::Message> {
+            ) -> Element<'a, ViewEvent<ResearchMsg>> {
                 let p = ctx.palette;
                 let ctrl = snap.tab(tab_id).unwrap_or(&self.fallback);
                 let mut cfg = VirtualStreamConfig::new("research_scroller");
                 cfg.width_mode = CardWidthMode::Expand;
 
                 ctrl.view_cards(
-                    self.items.len(),
+                    core.items.len(),
                     Some(ctrl.focused_idx()),
                     cfg,
                     |idx| {
-                        let (key, ref body) = self.items[idx];
+                        let (key, ref body) = core.items[idx];
                         (
                             key,
                             UniversalCardSpec {
@@ -2243,14 +2330,14 @@ mod tests {
                         )
                     },
                     |idx, width_len, _outer_w| {
-                        let (key, ref body) = self.items[idx];
+                        let (key, ref body) = core.items[idx];
                         let body_el = iced::widget::container(ctrl.selectable_body(
                             idx,
                             key,
                             None,
                             body,
                             SelectableBodyStyle::new(&p, 1.0, 13.0),
-                            move |m| ResearchMsg::Stream(tab_id, m),
+                            move |m| ViewEvent::Core(ResearchMsg::Stream(tab_id, m)),
                         ))
                         .id(format!("rs_body_{idx}"))
                         .boxed();
@@ -2269,7 +2356,7 @@ mod tests {
                             .into_element();
                         (key, card)
                     },
-                    move |m| ResearchMsg::Stream(tab_id, m),
+                    move |m| ViewEvent::Core(ResearchMsg::Stream(tab_id, m)),
                 )
             }
         }
@@ -2295,13 +2382,18 @@ mod tests {
         ));
         let profile = ShellProfile::sandboxed("bough-body-test", "Body Test", true, &tmp);
         let router = ViewRouter::new()
-            .with_plugin(ResearchPlugin {
-                items: items.clone(),
-                highlighter: Arc::new(TagAndUrlHighlighter),
-                clicked_urls: Vec::new(),
-                clicked_tags: Vec::new(),
-                fallback: VirtualStreamController::new(),
-            })
+            .with_plugin((
+                ResearchPlugin {
+                    items: items.clone(),
+                    highlighter: Arc::new(TagAndUrlHighlighter),
+                    clicked_urls: Vec::new(),
+                    clicked_tags: Vec::new(),
+                    pending_iced_tasks: std::sync::Mutex::new(Vec::new()),
+                },
+                ResearchView {
+                    fallback: VirtualStreamController::new(),
+                },
+            ))
             .with_initial_typed_tab::<ResearchPlugin>("research", None, &ResearchRoute);
         let (mut shell, _) = BrowserShell::new(profile, router);
         let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::ToggleSidebar));
@@ -2717,7 +2809,9 @@ mod tests {
             observed: Arc<Mutex<(f32, ImageScalingMode)>>,
         }
 
-        impl ViewPlugin for ProbePlugin {
+        struct ProbeView;
+
+        impl PluginCore for ProbePlugin {
             type Route = ProbeRoute;
             type Settings = ();
             type Message = ();
@@ -2734,7 +2828,7 @@ mod tests {
                 raw: &str,
                 _active_route: Option<&Self::Route>,
                 _is_private: bool,
-            ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
                 raw.trim().eq_ignore_ascii_case("probe://view").then(|| {
                     (
                         NavAction::FocusOrOpen {
@@ -2742,7 +2836,7 @@ mod tests {
                             route: ProbeRoute,
                             focus: true,
                         },
-                        Task::none(),
+                        PluginTask::none(),
                     )
                 })
             }
@@ -2756,20 +2850,26 @@ mod tests {
             }
             fn update(
                 &mut self,
-                _ctx: PluginUpdateContext,
-                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _ctx: CoreUpdateContext,
+                _state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
                 _msg: Self::Message,
-            ) -> PluginOutcome<Self::Route, Self::Message> {
-                PluginOutcome::none()
+            ) -> CorePluginOutcome<Self::Route, Self::Message> {
+                CorePluginOutcome::none()
             }
+        }
+
+        impl PluginView<ProbePlugin> for ProbeView {
+            type ViewMessage = ();
+
             fn view<'a>(
                 &'a self,
+                core: &'a ProbePlugin,
                 _tab_id: TabId,
-                _route: &Self::Route,
-                _snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+                _route: &ProbeRoute,
+                _snap: PluginSnapshot<'a, ProbeRoute, ()>,
                 ctx: PluginViewContext<'a>,
-            ) -> Element<'a, Self::Message> {
-                if let Ok(mut g) = self.observed.lock() {
+            ) -> Element<'a, ViewEvent<()>> {
+                if let Ok(mut g) = core.observed.lock() {
                     *g = (ctx.scale_factor, ctx.image_scaling_mode);
                 }
                 iced::widget::text(format!("sf={:.2}", ctx.scale_factor)).boxed()
@@ -2784,9 +2884,12 @@ mod tests {
         let observed = Arc::new(Mutex::new((0.0_f32, ImageScalingMode::DirectGpu)));
         let profile = ShellProfile::sandboxed("bough-scaling-test", "Scaling Test", false, &sandbox);
         let router = ViewRouter::new()
-            .with_plugin(ProbePlugin {
-                observed: Arc::clone(&observed),
-            })
+            .with_plugin((
+                ProbePlugin {
+                    observed: Arc::clone(&observed),
+                },
+                ProbeView,
+            ))
             .with_initial_typed_tab::<ProbePlugin>("probe", None, &ProbeRoute);
 
         let (mut shell, _) = BrowserShell::new(profile.clone(), router);
@@ -3151,7 +3254,8 @@ mod tests {
         struct PrivImgPlugin {
             key: MediaKey,
         }
-        impl ViewPlugin for PrivImgPlugin {
+        struct PrivImgView;
+        impl PluginCore for PrivImgPlugin {
             type Route = PrivImgRoute;
             type Settings = ();
             type Message = ();
@@ -3167,7 +3271,7 @@ mod tests {
                 raw: &str,
                 _active: Option<&Self::Route>,
                 _priv: bool,
-            ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
                 raw.trim().eq_ignore_ascii_case("privimg://test").then(|| {
                     (
                         NavAction::FocusOrOpen {
@@ -3175,7 +3279,7 @@ mod tests {
                             route: PrivImgRoute,
                             focus: true,
                         },
-                        Task::none(),
+                        PluginTask::none(),
                     )
                 })
             }
@@ -3189,21 +3293,25 @@ mod tests {
             }
             fn update(
                 &mut self,
-                _ctx: PluginUpdateContext,
-                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _ctx: CoreUpdateContext,
+                _state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
                 _msg: Self::Message,
-            ) -> PluginOutcome<Self::Route, Self::Message> {
-                PluginOutcome::none()
+            ) -> CorePluginOutcome<Self::Route, Self::Message> {
+                CorePluginOutcome::none()
             }
+        }
+        impl PluginView<PrivImgPlugin> for PrivImgView {
+            type ViewMessage = ();
             fn view<'a>(
                 &'a self,
+                core: &'a PrivImgPlugin,
                 _tab_id: TabId,
-                _route: &Self::Route,
-                snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+                _route: &PrivImgRoute,
+                snap: PluginSnapshot<'a, PrivImgRoute, ()>,
                 ctx: PluginViewContext<'a>,
-            ) -> Element<'a, Self::Message> {
+            ) -> Element<'a, ViewEvent<()>> {
                 let built = CardMedia::for_item(1)
-                    .full_media(self.key.clone())
+                    .full_media(core.key.clone())
                     .natural_dims(Some((3000, 1200)))
                     .expanded(true)
                     .view_context(&ctx)
@@ -3219,9 +3327,12 @@ mod tests {
         let sandbox = TestSandbox::new("bough_iced_private_fullres_purge");
         let ephem_key = MediaKey::ephemeral("secret_fullres_photo.png");
         let profile = ShellProfile::sandboxed("bough-priv-purge", "Priv Purge", false, &sandbox);
-        let router = ViewRouter::new().with_plugin(PrivImgPlugin {
-            key: ephem_key.clone(),
-        });
+        let router = ViewRouter::new().with_plugin((
+            PrivImgPlugin {
+                key: ephem_key.clone(),
+            },
+            PrivImgView,
+        ));
         let (mut shell, _) = BrowserShell::new(profile, router);
         let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::NewPrivateWindow));
         let priv_wid = shell.focused_window_id().expect("private window id");
@@ -3322,6 +3433,10 @@ mod tests {
 
         struct ZoomGalleryPlugin {
             entries: Vec<ZoomGalleryEntry>,
+            pending_iced_tasks: std::sync::Mutex<Vec<Task<ViewEvent<ZoomGalleryMsg>>>>,
+        }
+
+        struct ZoomGalleryView {
             fallback: VirtualStreamController<()>,
         }
 
@@ -3334,7 +3449,7 @@ mod tests {
                 max_exp_h: f32,
             ) -> UniversalCardSpec<'a> {
                 let mode = ctrl.stream.root_media_expansion_mode(entry.key);
-                let media_spec = CardMedia::<ZoomGalleryMsg>::for_item(entry.key)
+                let media_spec = CardMedia::<ViewEvent<ZoomGalleryMsg>>::for_item(entry.key)
                     .thumbnail(entry.thumb_key.clone())
                     .full_media(entry.full_key.clone())
                     .thumbnail_dims(Some(entry.tn_dims))
@@ -3355,7 +3470,7 @@ mod tests {
             }
         }
 
-        impl ViewPlugin for ZoomGalleryPlugin {
+        impl PluginCore for ZoomGalleryPlugin {
             type Route = ZoomGalleryRoute;
             type Settings = ();
             type Message = ZoomGalleryMsg;
@@ -3383,7 +3498,7 @@ mod tests {
                 raw: &str,
                 _active: Option<&Self::Route>,
                 _priv: bool,
-            ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
                 raw.trim().eq_ignore_ascii_case("zoomgallery://all").then(|| {
                     (
                         NavAction::FocusOrOpen {
@@ -3391,18 +3506,18 @@ mod tests {
                             route: ZoomGalleryRoute,
                             focus: true,
                         },
-                        Task::none(),
+                        PluginTask::none(),
                     )
                 })
             }
             fn on_event(
                 &mut self,
-                ctx: PluginUpdateContext,
-                mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                ctx: CoreUpdateContext,
+                mut state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
                 event: PluginEvent<Self::Route>,
-            ) -> PluginOutcome<Self::Route, Self::Message> {
+            ) -> CorePluginOutcome<Self::Route, Self::Message> {
                 let Some(tid) = ctx.active_tab else {
-                    return PluginOutcome::none();
+                    return CorePluginOutcome::none();
                 };
                 if let PluginEvent::KeybindAction(action_id) = event {
                     let is_priv = state.is_tab_private(tid);
@@ -3410,7 +3525,7 @@ mod tests {
                     let len = self.entries.len();
                     let scroller = "zg_scroller";
                     let card_id_fn = |idx: usize, _: Option<&()>| iced::widget::Id::from(format!("zg_card_{idx}"));
-                    let map_fn = move |m| ZoomGalleryMsg::Stream(tid, m);
+                    let map_fn = move |m| ViewEvent::Core(ZoomGalleryMsg::Stream(tid, m));
                     let task = match action_id.as_str() {
                         STREAM_ACTION_NEXT => ctrl.step_next(len, None, scroller, card_id_fn, map_fn),
                         STREAM_ACTION_PREV => ctrl.step_prev(len, None, scroller, card_id_fn, map_fn),
@@ -3452,16 +3567,16 @@ mod tests {
                         }
                         _ => Task::none(),
                     };
-                    return PluginOutcome::from_task(task);
+                    self.pending_iced_tasks.lock().unwrap().push(task);
                 }
-                PluginOutcome::none()
+                CorePluginOutcome::none()
             }
             fn update(
                 &mut self,
-                _ctx: PluginUpdateContext,
-                mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _ctx: CoreUpdateContext,
+                mut state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
                 msg: Self::Message,
-            ) -> PluginOutcome<Self::Route, Self::Message> {
+            ) -> CorePluginOutcome<Self::Route, Self::Message> {
                 match msg {
                     ZoomGalleryMsg::Stream(tid, smsg) => {
                         let is_priv = state.is_tab_private(tid);
@@ -3472,19 +3587,36 @@ mod tests {
                         let (_, task) = ctrl.update(
                             smsg,
                             VirtualStreamUpdateParams::new("zg_scroller", &est, &card_id_fn),
-                            move |m| ZoomGalleryMsg::Stream(tid, m),
+                            move |m| ViewEvent::Core(ZoomGalleryMsg::Stream(tid, m)),
                         );
-                        PluginOutcome::from_task(task)
+                        self.pending_iced_tasks.lock().unwrap().push(task);
+                        CorePluginOutcome::none()
                     }
                 }
             }
+        }
+
+        impl PluginView<ZoomGalleryPlugin> for ZoomGalleryView {
+            type ViewMessage = ();
+
+            fn on_core_outcome(
+                &mut self,
+                core: &ZoomGalleryPlugin,
+                _ctx: CoreUpdateContext,
+                _state: PluginStateRef<'_, ZoomGalleryRoute, VirtualStreamController<()>>,
+                _scroll_intents: &[ScrollIntent],
+            ) -> Task<ViewEvent<ZoomGalleryMsg>> {
+                Task::batch(std::mem::take(&mut *core.pending_iced_tasks.lock().unwrap()))
+            }
+
             fn view<'a>(
                 &'a self,
+                core: &'a ZoomGalleryPlugin,
                 tab_id: TabId,
-                _route: &Self::Route,
-                snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+                _route: &ZoomGalleryRoute,
+                snap: PluginSnapshot<'a, ZoomGalleryRoute, VirtualStreamController<()>>,
                 ctx: PluginViewContext<'a>,
-            ) -> Element<'a, Self::Message> {
+            ) -> Element<'a, ViewEvent<ZoomGalleryMsg>> {
                 let p = ctx.palette;
                 let ctrl = snap.tab(tab_id).unwrap_or(&self.fallback);
                 let vp_w = ctrl.stream.viewport_width.max(320.0);
@@ -3496,25 +3628,25 @@ mod tests {
                 cfg.width_mode = CardWidthMode::Expand;
 
                 ctrl.view_cards(
-                    self.entries.len(),
+                    core.entries.len(),
                     Some(ctrl.focused_idx()),
                     cfg,
                     |idx| {
-                        let e = &self.entries[idx];
+                        let e = &core.entries[idx];
                         (
                             e.key,
-                            Self::card_spec(e, ctrl, snap.media, est_inner_w, max_exp_h),
+                            ZoomGalleryPlugin::card_spec(e, ctrl, snap.media, est_inner_w, max_exp_h),
                         )
                     },
                     |idx, width_len, outer_w| {
-                        let e = &self.entries[idx];
+                        let e = &core.entries[idx];
                         let inner_w = (outer_w - 28.0).max(160.0);
                         let built_media = CardMedia::for_stream_item(
                             &ctrl.stream,
                             idx,
                             e.key,
                             None,
-                            |m| ZoomGalleryMsg::Stream(tab_id, m),
+                            |m| ViewEvent::Core(ZoomGalleryMsg::Stream(tab_id, m)),
                         )
                         .thumbnail(e.thumb_key.clone())
                         .full_media(e.full_key.clone())
@@ -3544,7 +3676,7 @@ mod tests {
                             .into_element();
                         (e.key, card)
                     },
-                    move |m| ZoomGalleryMsg::Stream(tab_id, m),
+                    move |m| ViewEvent::Core(ZoomGalleryMsg::Stream(tab_id, m)),
                 )
             }
         }
@@ -3583,10 +3715,15 @@ mod tests {
         let sandbox = TestSandbox::new("bough_iced_zoom_and_hscroll");
         let profile = ShellProfile::sandboxed("bough-zoom-test", "Zoom Test", true, &sandbox);
         let router = ViewRouter::new()
-            .with_plugin(ZoomGalleryPlugin {
-                entries: entries.clone(),
-                fallback: VirtualStreamController::new(),
-            })
+            .with_plugin((
+                ZoomGalleryPlugin {
+                    entries: entries.clone(),
+                    pending_iced_tasks: std::sync::Mutex::new(Vec::new()),
+                },
+                ZoomGalleryView {
+                    fallback: VirtualStreamController::new(),
+                },
+            ))
             .with_initial_typed_tab::<ZoomGalleryPlugin>("zoomgallery", None, &ZoomGalleryRoute);
         let (mut shell, _) = BrowserShell::new(profile, router);
         let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::ToggleSidebar));
@@ -4273,6 +4410,10 @@ mod tests {
         }
 
         struct NestedFeedPlugin {
+            pending_iced_tasks: std::sync::Mutex<Vec<Task<ViewEvent<NestedFeedMsg>>>>,
+        }
+
+        struct NestedFeedView {
             fallback: VirtualStreamController<SubPath>,
         }
 
@@ -4303,7 +4444,7 @@ mod tests {
             }
         }
 
-        impl ViewPlugin for NestedFeedPlugin {
+        impl PluginCore for NestedFeedPlugin {
             type Route = NestedFeedRoute;
             type Settings = ();
             type Message = NestedFeedMsg;
@@ -4323,7 +4464,7 @@ mod tests {
                 raw: &str,
                 _active_route: Option<&Self::Route>,
                 _is_private: bool,
-            ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
                 raw.trim().eq_ignore_ascii_case("nestedfeed://main").then(|| {
                     (
                         NavAction::FocusOrOpen {
@@ -4331,7 +4472,7 @@ mod tests {
                             route: NestedFeedRoute,
                             focus: true,
                         },
-                        Task::none(),
+                        PluginTask::none(),
                     )
                 })
             }
@@ -4345,10 +4486,10 @@ mod tests {
             }
             fn on_event(
                 &mut self,
-                ctx: PluginUpdateContext,
-                mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                ctx: CoreUpdateContext,
+                mut state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
                 event: PluginEvent<Self::Route>,
-            ) -> PluginOutcome<Self::Route, Self::Message> {
+            ) -> CorePluginOutcome<Self::Route, Self::Message> {
                 if let PluginEvent::KeybindAction(action_id) = event
                     && let Some(tid) = ctx.active_tab
                 {
@@ -4361,27 +4502,27 @@ mod tests {
                             Some(&subs_fn),
                             "nf_scroller",
                             Self::card_id,
-                            move |m| NestedFeedMsg::Stream(tid, m),
+                            move |m| ViewEvent::Core(NestedFeedMsg::Stream(tid, m)),
                         ),
                         STREAM_ACTION_PREV => ctrl.step_prev(
                             20,
                             Some(&subs_fn),
                             "nf_scroller",
                             Self::card_id,
-                            move |m| NestedFeedMsg::Stream(tid, m),
+                            move |m| ViewEvent::Core(NestedFeedMsg::Stream(tid, m)),
                         ),
                         _ => Task::none(),
                     };
-                    return PluginOutcome::from_task(task);
+                    self.pending_iced_tasks.lock().unwrap().push(task);
                 }
-                PluginOutcome::none()
+                CorePluginOutcome::none()
             }
             fn update(
                 &mut self,
-                _ctx: PluginUpdateContext,
-                mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _ctx: CoreUpdateContext,
+                mut state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
                 msg: Self::Message,
-            ) -> PluginOutcome<Self::Route, Self::Message> {
+            ) -> CorePluginOutcome<Self::Route, Self::Message> {
                 match msg {
                     NestedFeedMsg::Stream(tid, smsg) => {
                         let is_priv = state.is_tab_private(tid);
@@ -4392,19 +4533,36 @@ mod tests {
                             smsg,
                             VirtualStreamUpdateParams::new("nf_scroller", &heights, &Self::card_id)
                                 .with_body_id(&Self::body_id),
-                            move |m| NestedFeedMsg::Stream(tid, m),
+                            move |m| ViewEvent::Core(NestedFeedMsg::Stream(tid, m)),
                         );
-                        PluginOutcome::from_task(task)
+                        self.pending_iced_tasks.lock().unwrap().push(task);
+                        CorePluginOutcome::none()
                     }
                 }
             }
+        }
+
+        impl PluginView<NestedFeedPlugin> for NestedFeedView {
+            type ViewMessage = ();
+
+            fn on_core_outcome(
+                &mut self,
+                core: &NestedFeedPlugin,
+                _ctx: CoreUpdateContext,
+                _state: PluginStateRef<'_, NestedFeedRoute, VirtualStreamController<SubPath>>,
+                _scroll_intents: &[ScrollIntent],
+            ) -> Task<ViewEvent<NestedFeedMsg>> {
+                Task::batch(std::mem::take(&mut *core.pending_iced_tasks.lock().unwrap()))
+            }
+
             fn view<'a>(
                 &'a self,
+                _core: &'a NestedFeedPlugin,
                 tab_id: TabId,
-                _route: &Self::Route,
-                snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+                _route: &NestedFeedRoute,
+                snap: PluginSnapshot<'a, NestedFeedRoute, VirtualStreamController<SubPath>>,
                 ctx: PluginViewContext<'a>,
-            ) -> Element<'a, Self::Message> {
+            ) -> Element<'a, ViewEvent<NestedFeedMsg>> {
                 let p = ctx.palette;
                 let ctrl = snap.tab(tab_id).unwrap_or(&self.fallback);
                 let mut cfg = VirtualStreamConfig::new("nf_scroller").focused(Some(ctrl.focused_idx()));
@@ -4421,8 +4579,8 @@ mod tests {
                         let is_root_focused =
                             ctrl.stream.focused_idx == i && ctrl.stream.sub_focus.is_none();
                         let mut card = UniversalCard::new(i, &p)
-                            .id(Self::card_id(i, None))
-                            .body_id(Self::body_id(i, None))
+                            .id(NestedFeedPlugin::card_id(i, None))
+                            .body_id(NestedFeedPlugin::body_id(i, None))
                             .width(width_len)
                             .focused(is_root_focused)
                             .push_header_item(
@@ -4434,11 +4592,11 @@ mod tests {
                                     .height(Length::Fixed(100.0))
                                     .boxed(),
                             );
-                        for sub in Self::sub_paths_for(i) {
+                        for sub in NestedFeedPlugin::sub_paths_for(i) {
                             let is_sub_focused = ctrl.stream.focused_idx == i
                                 && ctrl.stream.sub_focus.as_ref() == Some(&sub);
                             let sub_card = UniversalCard::new(1, &p)
-                                .id(Self::card_id(i, Some(&sub)))
+                                .id(NestedFeedPlugin::card_id(i, Some(&sub)))
                                 .compact(true)
                                 .focused(is_sub_focused)
                                 .push_header_item(
@@ -4457,7 +4615,7 @@ mod tests {
                         }
                         card.into_element()
                     },
-                    move |m| NestedFeedMsg::Stream(tab_id, m),
+                    move |m| ViewEvent::Core(NestedFeedMsg::Stream(tab_id, m)),
                 )
             }
         }
@@ -4470,9 +4628,14 @@ mod tests {
         let profile =
             ShellProfile::sandboxed("bough-subkey-test", "SubKey Test", true, &sandbox);
         let router = ViewRouter::new()
-            .with_plugin(NestedFeedPlugin {
-                fallback: VirtualStreamController::new(),
-            })
+            .with_plugin((
+                NestedFeedPlugin {
+                    pending_iced_tasks: std::sync::Mutex::new(Vec::new()),
+                },
+                NestedFeedView {
+                    fallback: VirtualStreamController::new(),
+                },
+            ))
             .with_initial_typed_tab::<NestedFeedPlugin>("nestedfeed", None, &NestedFeedRoute);
 
         let (mut shell, _) = BrowserShell::new(profile, router);
@@ -4700,6 +4863,10 @@ mod tests {
 
         struct AlignBodyPlugin {
             resolved_ids: Arc<Mutex<Vec<iced::widget::Id>>>,
+            pending_iced_tasks: std::sync::Mutex<Vec<Task<ViewEvent<AlignBodyMsg>>>>,
+        }
+
+        struct AlignBodyView {
             fallback: VirtualStreamController<Vec<u64>>,
         }
 
@@ -4713,7 +4880,7 @@ mod tests {
             }
         }
 
-        impl ViewPlugin for AlignBodyPlugin {
+        impl PluginCore for AlignBodyPlugin {
             type Route = AlignBodyRoute;
             type Settings = ();
             type Message = AlignBodyMsg;
@@ -4741,7 +4908,7 @@ mod tests {
                 input: &str,
                 _active_route: Option<&Self::Route>,
                 _is_private: bool,
-            ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
                 (input == "alignbody://feed").then(|| {
                     (
                         NavAction::FocusOrOpen {
@@ -4749,17 +4916,17 @@ mod tests {
                             route: AlignBodyRoute,
                             focus: true,
                         },
-                        Task::none(),
+                        PluginTask::none(),
                     )
                 })
             }
 
             fn update(
                 &mut self,
-                _ctx: PluginUpdateContext,
-                mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _ctx: CoreUpdateContext,
+                mut state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
                 msg: Self::Message,
-            ) -> PluginOutcome<Self::Route, Self::Message> {
+            ) -> CorePluginOutcome<Self::Route, Self::Message> {
                 match msg {
                     AlignBodyMsg::StartAlignBody(tid, idx) => {
                         let is_priv = state.is_tab_private(tid);
@@ -4790,9 +4957,10 @@ mod tests {
                             "ab_scroller",
                             card_fn,
                             body_fn,
-                            move |m| AlignBodyMsg::Stream(tid, m),
+                            move |m| ViewEvent::Core(AlignBodyMsg::Stream(tid, m)),
                         );
-                        PluginOutcome::from_task(task)
+                        self.pending_iced_tasks.lock().unwrap().push(task);
+                        CorePluginOutcome::none()
                     }
                     AlignBodyMsg::Stream(tid, smsg) => {
                         let is_priv = state.is_tab_private(tid);
@@ -4819,20 +4987,36 @@ mod tests {
                             smsg,
                             VirtualStreamUpdateParams::new("ab_scroller", &heights, &card_fn)
                                 .with_body_id(&body_fn),
-                            move |m| AlignBodyMsg::Stream(tid, m),
+                            move |m| ViewEvent::Core(AlignBodyMsg::Stream(tid, m)),
                         );
-                        PluginOutcome::from_task(task)
+                        self.pending_iced_tasks.lock().unwrap().push(task);
+                        CorePluginOutcome::none()
                     }
                 }
+            }
+        }
+
+        impl PluginView<AlignBodyPlugin> for AlignBodyView {
+            type ViewMessage = ();
+
+            fn on_core_outcome(
+                &mut self,
+                core: &AlignBodyPlugin,
+                _ctx: CoreUpdateContext,
+                _state: PluginStateRef<'_, AlignBodyRoute, VirtualStreamController<Vec<u64>>>,
+                _scroll_intents: &[ScrollIntent],
+            ) -> Task<ViewEvent<AlignBodyMsg>> {
+                Task::batch(std::mem::take(&mut *core.pending_iced_tasks.lock().unwrap()))
             }
 
             fn view<'a>(
                 &'a self,
+                _core: &'a AlignBodyPlugin,
                 tab_id: TabId,
-                _route: &Self::Route,
-                snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+                _route: &AlignBodyRoute,
+                snap: PluginSnapshot<'a, AlignBodyRoute, VirtualStreamController<Vec<u64>>>,
                 ctx: PluginViewContext<'a>,
-            ) -> Element<'a, Self::Message> {
+            ) -> Element<'a, ViewEvent<AlignBodyMsg>> {
                 let p = ctx.palette;
                 let ctrl = snap.tab(tab_id).unwrap_or(&self.fallback);
                 let mut cfg =
@@ -4848,8 +5032,8 @@ mod tests {
                     },
                     |i, width_len, _| {
                         let mut card = UniversalCard::new(i, &p)
-                            .id(Self::card_id(i, None))
-                            .body_id(Self::body_id(i, None))
+                            .id(AlignBodyPlugin::card_id(i, None))
+                            .body_id(AlignBodyPlugin::body_id(i, None))
                             .width(width_len)
                             .focused(ctrl.stream.focused_idx == i)
                             .push_header_item(
@@ -4871,7 +5055,7 @@ mod tests {
                         }
                         card.into_element()
                     },
-                    move |m| AlignBodyMsg::Stream(tab_id, m),
+                    move |m| ViewEvent::Core(AlignBodyMsg::Stream(tab_id, m)),
                 )
             }
         }
@@ -4885,10 +5069,15 @@ mod tests {
             ShellProfile::sandboxed("bough-align-body-test", "AlignBody Test", true, &sandbox);
         let resolved_ids: Arc<Mutex<Vec<iced::widget::Id>>> = Arc::new(Mutex::new(Vec::new()));
         let router = ViewRouter::new()
-            .with_plugin(AlignBodyPlugin {
-                resolved_ids: Arc::clone(&resolved_ids),
-                fallback: VirtualStreamController::new(),
-            })
+            .with_plugin((
+                AlignBodyPlugin {
+                    resolved_ids: Arc::clone(&resolved_ids),
+                    pending_iced_tasks: std::sync::Mutex::new(Vec::new()),
+                },
+                AlignBodyView {
+                    fallback: VirtualStreamController::new(),
+                },
+            ))
             .with_initial_typed_tab::<AlignBodyPlugin>("alignbody", None, &AlignBodyRoute);
 
         let (mut shell, _) = BrowserShell::new(profile, router);
@@ -5056,7 +5245,9 @@ mod tests {
             thumb: Option<MediaKey>,
         }
 
-        impl ViewPlugin for FeedSrcPlugin {
+        struct FeedSrcView;
+
+        impl PluginCore for FeedSrcPlugin {
             type Route = FeedSrcRoute;
             type Settings = ();
             type Message = ();
@@ -5084,7 +5275,7 @@ mod tests {
                 input: &str,
                 _active_route: Option<&Self::Route>,
                 _is_private: bool,
-            ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
                 let prefix = format!("{}://", self.id);
                 input.strip_prefix(&prefix).map(|slug| {
                     (
@@ -5093,7 +5284,7 @@ mod tests {
                             route: FeedSrcRoute(slug.to_string()),
                             focus: true,
                         },
-                        Task::none(),
+                        PluginTask::none(),
                     )
                 })
             }
@@ -5102,7 +5293,7 @@ mod tests {
                 &self,
                 tab_id: TabId,
                 route: &Self::Route,
-                _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+                _snap: CorePluginSnapshot<'_, Self::Route, Self::TabState>,
             ) -> Vec<FeedItem> {
                 vec![FeedItem {
                     id: format!("{}-1", self.id),
@@ -5125,21 +5316,26 @@ mod tests {
 
             fn update(
                 &mut self,
-                _ctx: PluginUpdateContext,
-                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _ctx: CoreUpdateContext,
+                _state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
                 _msg: Self::Message,
-            ) -> PluginOutcome<Self::Route, Self::Message> {
-                PluginOutcome::none()
+            ) -> CorePluginOutcome<Self::Route, Self::Message> {
+                CorePluginOutcome::none()
             }
+        }
+
+        impl PluginView<FeedSrcPlugin> for FeedSrcView {
+            type ViewMessage = ();
 
             fn view<'a>(
                 &'a self,
+                core: &'a FeedSrcPlugin,
                 _tab_id: TabId,
-                _route: &Self::Route,
-                _snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+                _route: &FeedSrcRoute,
+                _snap: PluginSnapshot<'a, FeedSrcRoute, ()>,
                 _ctx: PluginViewContext<'a>,
-            ) -> Element<'a, Self::Message> {
-                iced::widget::text(self.id).boxed()
+            ) -> Element<'a, ViewEvent<()>> {
+                iced::widget::text(core.id).boxed()
             }
         }
 
@@ -5157,16 +5353,22 @@ mod tests {
 
         let profile = ShellProfile::sandboxed("bough-uf-comp", "UF Comp", false, &sandbox);
         let router = ViewRouter::new()
-            .with_plugin(FeedSrcPlugin {
-                id: "alpha",
-                badge: "🅰",
-                thumb: Some(MediaKey::disk(&thumb_path)),
-            })
-            .with_plugin(FeedSrcPlugin {
-                id: "beta",
-                badge: "🅱",
-                thumb: None,
-            });
+            .with_plugin((
+                FeedSrcPlugin {
+                    id: "alpha",
+                    badge: "🅰",
+                    thumb: Some(MediaKey::disk(&thumb_path)),
+                },
+                FeedSrcView,
+            ))
+            .with_plugin((
+                FeedSrcPlugin {
+                    id: "beta",
+                    badge: "🅱",
+                    thumb: None,
+                },
+                FeedSrcView,
+            ));
 
         let (mut shell, _) = BrowserShell::new(profile, router);
         let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::ToggleSidebar));
@@ -5456,7 +5658,8 @@ mod tests {
             pub_full: MediaKey,
             priv_full: MediaKey,
         }
-        impl ViewPlugin for ProgImgPlugin {
+        struct ProgImgView;
+        impl PluginCore for ProgImgPlugin {
             type Route = ProgImgRoute;
             type Settings = ();
             type Message = ();
@@ -5472,7 +5675,7 @@ mod tests {
                 raw: &str,
                 _active: Option<&Self::Route>,
                 _priv: bool,
-            ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
                 match raw.trim() {
                     "progimg://pub" => Some((
                         NavAction::FocusOrOpen {
@@ -5480,7 +5683,7 @@ mod tests {
                             route: ProgImgRoute { is_priv: false },
                             focus: true,
                         },
-                        Task::none(),
+                        PluginTask::none(),
                     )),
                     "progimg://priv" => Some((
                         NavAction::FocusOrOpen {
@@ -5488,7 +5691,7 @@ mod tests {
                             route: ProgImgRoute { is_priv: true },
                             focus: true,
                         },
-                        Task::none(),
+                        PluginTask::none(),
                     )),
                     _ => None,
                 }
@@ -5507,29 +5710,33 @@ mod tests {
             }
             fn update(
                 &mut self,
-                _ctx: PluginUpdateContext,
-                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _ctx: CoreUpdateContext,
+                _state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
                 _msg: Self::Message,
-            ) -> PluginOutcome<Self::Route, Self::Message> {
-                PluginOutcome::none()
+            ) -> CorePluginOutcome<Self::Route, Self::Message> {
+                CorePluginOutcome::none()
             }
+        }
+        impl PluginView<ProgImgPlugin> for ProgImgView {
+            type ViewMessage = ();
             fn view<'a>(
                 &'a self,
+                core: &'a ProgImgPlugin,
                 _tab_id: TabId,
-                route: &Self::Route,
-                snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+                route: &ProgImgRoute,
+                snap: PluginSnapshot<'a, ProgImgRoute, ()>,
                 ctx: PluginViewContext<'a>,
-            ) -> Element<'a, Self::Message> {
+            ) -> Element<'a, ViewEvent<()>> {
                 let mut cm = CardMedia::for_item(1)
                     .expanded(true)
                     .view_context(&ctx)
                     .layout_bounds(600.0, 400.0);
                 if route.is_priv {
-                    cm = cm.full_media(self.priv_full.clone());
+                    cm = cm.full_media(core.priv_full.clone());
                 } else {
                     cm = cm
-                        .thumbnail(self.pub_thumb.clone())
-                        .full_media(self.pub_full.clone());
+                        .thumbnail(core.pub_thumb.clone())
+                        .full_media(core.pub_full.clone());
                 }
                 let built = cm.build(snap.media, &ctx.palette);
                 UniversalCard::new(0, &ctx.palette)
@@ -5552,11 +5759,14 @@ mod tests {
 
         let profile = ShellProfile::sandboxed("bough-prog-gpu", "Prog GPU", false, &sandbox);
         let make_router = || {
-            ViewRouter::new().with_plugin(ProgImgPlugin {
-                pub_thumb: pub_thumb_key.clone(),
-                pub_full: pub_full_key.clone(),
-                priv_full: priv_full_key.clone(),
-            })
+            ViewRouter::new().with_plugin((
+                ProgImgPlugin {
+                    pub_thumb: pub_thumb_key.clone(),
+                    pub_full: pub_full_key.clone(),
+                    priv_full: priv_full_key.clone(),
+                },
+                ProgImgView,
+            ))
         };
 
         // BrowserShell::boot_daemon enables progressive media by default; BrowserShell::new defaults false
@@ -5685,12 +5895,6 @@ mod tests {
         #[derive(Default)]
         struct MockCore {
             last_shot: Option<Result<(u32, u32), String>>,
-        }
-
-        impl RegisteredPluginTypes for MockCore {
-            type Route = MockRoute;
-            type Message = MockMsg;
-            type TabState = String;
         }
 
         impl PluginCore for MockCore {
@@ -5965,12 +6169,6 @@ mod tests {
             picked_dirs: Vec<Option<PathBuf>>,
         }
 
-        impl RegisteredPluginTypes for SpecCore {
-            type Route = String;
-            type Message = SpecMsg;
-            type TabState = ();
-        }
-
         impl PluginCore for SpecCore {
             type Route = String;
             type Settings = ();
@@ -6238,6 +6436,114 @@ mod tests {
                 .expect("spec_plug")
                 .picked_dirs,
             vec![None]
+        );
+    }
+
+    #[test]
+    fn test_view_plugin_is_clean_core_and_view_pair_with_zero_legacy_shim() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let plugin_src = std::fs::read_to_string(manifest_dir.join("src/plugin.rs"))
+            .expect("read bough-iced/src/plugin.rs");
+        let router_src = std::fs::read_to_string(manifest_dir.join("src/router.rs"))
+            .expect("read bough-iced/src/router.rs");
+
+        assert!(
+            !plugin_src.contains("pub trait ViewPlugin"),
+            "Legacy monolithic `pub trait ViewPlugin` must be contracted"
+        );
+        assert!(
+            !router_src.contains("from_legacy") && !router_src.contains("struct PluginWrapper"),
+            "Legacy `from_legacy` / `PluginWrapper` scaffolding must be removed from ViewRouter"
+        );
+
+        #[derive(Default)]
+        struct CleanCore;
+        impl PluginCore for CleanCore {
+            type Route = String;
+            type Settings = ();
+            type Message = ();
+            type TabState = u32;
+
+            fn id(&self) -> &'static str {
+                "clean"
+            }
+
+            fn name(&self) -> &'static str {
+                "Clean Pair"
+            }
+
+            fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("clean://{route}")),
+                    default_title: format!("Clean: {route}"),
+                    icon: "✨".to_string(),
+                    display_type: "Clean".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                let slug = input.strip_prefix("clean://")?;
+                Some((
+                    NavAction::FocusOrOpen {
+                        route: slug.to_string(),
+                        title: format!("Clean: {slug}"),
+                        focus: true,
+                    },
+                    PluginTask::none(),
+                ))
+            }
+
+            fn update(
+                &mut self,
+                _ctx: CoreUpdateContext,
+                state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: Self::Message,
+            ) -> CorePluginOutcome<Self::Route, Self::Message> {
+                if let Some(tid) = state.topology.active_tab {
+                    *state.tabs.entry_or_default(tid, false) += 1;
+                }
+                CorePluginOutcome::none()
+            }
+        }
+
+        struct CleanView;
+        impl PluginView<CleanCore> for CleanView {
+            type ViewMessage = ();
+
+            fn view<'a>(
+                &'a self,
+                core: &'a CleanCore,
+                _tab_id: TabId,
+                route: &String,
+                _snap: PluginSnapshot<'a, String, u32>,
+                ctx: PluginViewContext<'a>,
+            ) -> Element<'a, ViewEvent<()>> {
+                unimplemented_route_placeholder(&core.route_meta(route), &ctx.palette)
+            }
+        }
+
+        let sandbox = TestSandbox::new("clean_view_plugin_pair");
+        let profile = ShellProfile::sandboxed("clean-app", "Clean App", false, &sandbox);
+        let router = ViewRouter::new()
+            .with_plugin(ViewPlugin::new(CleanCore, CleanView))
+            .with_initial_typed_tab::<CleanCore>("clean", None, &"home".to_string());
+        let (mut shell, _) = BrowserShell::new(profile, router);
+        let tid = shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("initial clean tab");
+        let _ = shell.send_plugin_message::<CleanCore>("clean", ());
+        assert_eq!(
+            shell
+                .plugin_tabs::<CleanCore>("clean")
+                .and_then(|s| s.get(tid))
+                .copied(),
+            Some(1)
         );
     }
 }

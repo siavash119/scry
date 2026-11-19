@@ -5,12 +5,20 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["chan", "notes"]
+default = ["iced", "chan", "notes"]
+iced = [
+    "dep:bough-iced",
+    "dep:iced",
+    "bough-plugin-chan?/iced",
+    "bough-plugin-notes?/iced",
+]
 chan = ["dep:bough-plugin-chan"]
 notes = ["dep:bough-plugin-notes"]
 
 [dependencies]
-bough-iced.workspace = true
+bough-core.workspace = true
+bough-runtime.workspace = true
+bough-iced = { workspace = true, optional = true }
 bough-plugin-chan = { workspace = true, optional = true }
 bough-plugin-notes = { workspace = true, optional = true }
-iced.workspace = true
+iced = { workspace = true, optional = true }

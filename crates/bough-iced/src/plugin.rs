@@ -1,8 +1,7 @@
 use std::any::Any;
 
 use bough_core::{
-    FeedItem, KeyModifiers, NavAction, PluginCliSubcommand, PluginKeybindSpec, PluginTabStore,
-    ShellCommand, Size2D, TabBadge, TabId,
+    KeyModifiers, NavAction, PluginTabStore, ShellCommand, Size2D, TabBadge, TabId,
 };
 use iced::widget::{column, container, text};
 use iced::{Alignment, Border, Element, Length, Subscription, Task, Widget};
@@ -11,9 +10,8 @@ use serde::de::DeserializeOwned;
 
 use crate::dockable_panel::DockablePanelContent;
 use crate::media::MediaCache;
-use crate::profile::PluginContext;
 use crate::scroll_ops::MaybeSend;
-use crate::search_bar::{SearchStatus, TabSearchState};
+use crate::search_bar::TabSearchState;
 use crate::theme::AppPalette;
 use crate::workspace::RuntimeWindowId;
 
@@ -39,9 +37,9 @@ pub type CorePluginSnapshot<'a, R, S> = bough_runtime::PluginSnapshot<'a, R, S>;
 /// Toolkit-free mutable state reference alias (`MediaStore`) for [`PluginCore`].
 pub type CorePluginStateRef<'a, R, S> = bough_runtime::PluginStateRef<'a, R, S>;
 
-/// Iced snapshot carrying `&'a MediaCache` for [`PluginView`] and legacy [`ViewPlugin`].
+/// Iced snapshot carrying `&'a MediaCache` for [`PluginView`].
 pub type PluginSnapshot<'a, R, S> = bough_runtime::PluginSnapshot<'a, R, S, MediaCache>;
-/// Iced mutable state handle carrying `&'a mut MediaCache` for [`PluginView`] and legacy [`ViewPlugin`].
+/// Iced mutable state handle carrying `&'a mut MediaCache` for [`PluginView`].
 pub type PluginStateRef<'a, R, S> = bough_runtime::PluginStateRef<'a, R, S, MediaCache>;
 
 /// Converts `iced::keyboard::Modifiers` into toolkit-free [`KeyModifiers`].
@@ -82,8 +80,7 @@ pub fn clipboard_payload_to_iced(payload: ClipboardPayload) -> Option<iced::clip
     }
 }
 
-/// Read-only context supplied to [`PluginView::view`], [`PluginView::view_container`],
-/// [`ViewPlugin::view`], and [`ViewPlugin::view_container`].
+/// Read-only context supplied to [`PluginView::view`] and [`PluginView::view_container`].
 #[derive(Debug, Clone, Copy)]
 pub struct PluginViewContext<'a> {
     pub is_private: bool,
@@ -96,7 +93,7 @@ pub struct PluginViewContext<'a> {
     pub modifiers: iced::keyboard::Modifiers,
 }
 
-/// Context supplied to legacy [`ViewPlugin::update`], [`ViewPlugin::on_event`], and [`ViewPlugin::on_input`].
+/// Iced update context bridging window geometry and keyboard modifiers into [`CoreUpdateContext`].
 #[derive(Debug, Clone, Copy)]
 pub struct PluginUpdateContext {
     pub active_tab: Option<TabId>,
@@ -297,8 +294,7 @@ pub trait PluginView<C: PluginCore>: Any + Send + 'static {
 }
 
 /// Associated route, message, and tab-state descriptor enabling typed `ViewRouter` / `BrowserShell`
-/// accessors (`plugin_tabs::<P>`, `send_plugin_message::<P>`, `encode_route::<P>`) across both
-/// `(PluginCore, PluginView)` pairs and legacy [`ViewPlugin`] implementations.
+/// accessors (`plugin_tabs::<P>`, `send_plugin_message::<P>`, `encode_route::<P>`) for any [`PluginCore`].
 pub trait RegisteredPluginTypes: Any + Send + 'static {
     type Route: Serialize
         + DeserializeOwned
@@ -312,13 +308,13 @@ pub trait RegisteredPluginTypes: Any + Send + 'static {
     type TabState: Default + Send + 'static;
 }
 
-impl<P: ViewPlugin> RegisteredPluginTypes for P {
-    type Route = P::Route;
-    type Message = P::Message;
-    type TabState = P::TabState;
+impl<C: PluginCore> RegisteredPluginTypes for C {
+    type Route = C::Route;
+    type Message = C::Message;
+    type TabState = C::TabState;
 }
 
-/// Declarative side-effect bundle returned by [`ViewPlugin`] and mapped `(PluginCore, PluginView)` updates.
+/// Declarative Iced side-effect bundle produced by mapped `(PluginCore, PluginView)` updates.
 pub struct PluginOutcome<R, M> {
     pub task: Task<M>,
     pub focus_cycle: Option<FocusCycleIntent>,
@@ -499,214 +495,4 @@ impl<R, M> PluginOutcome<R, M> {
         self.clipboard_write = Some(content);
         self
     }
-}
-
-/// Legacy monolithic Iced plugin trait retained during incremental migration to `(PluginCore, PluginView)`.
-pub trait ViewPlugin: Any + Send + 'static {
-    type Route: Serialize
-        + DeserializeOwned
-        + Clone
-        + PartialEq
-        + std::fmt::Debug
-        + Send
-        + Sync
-        + 'static;
-    type Settings: Serialize
-        + DeserializeOwned
-        + Default
-        + Clone
-        + PartialEq
-        + std::fmt::Debug
-        + Send
-        + Sync
-        + 'static;
-    type Message: Clone + std::fmt::Debug + Send + 'static;
-    type TabState: Default + Send + 'static;
-
-    fn id(&self) -> &'static str;
-
-    fn name(&self) -> &'static str;
-
-    fn description(&self) -> &'static str {
-        ""
-    }
-
-    fn init(
-        &mut self,
-        _ctx: &PluginContext,
-        _settings: Self::Settings,
-        _tabs: &mut PluginTabStore<Self::TabState>,
-    ) -> Task<Self::Message> {
-        Task::none()
-    }
-
-    fn settings(&self) -> Self::Settings {
-        Self::Settings::default()
-    }
-
-    fn export_settings(&self) -> Self::Settings {
-        self.settings()
-    }
-
-    fn apply_settings(
-        &mut self,
-        _settings: Self::Settings,
-        _tabs: &mut PluginTabStore<Self::TabState>,
-    ) {
-    }
-
-    fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta;
-
-    #[allow(clippy::type_complexity)]
-    fn parse_url(
-        &mut self,
-        input: &str,
-        active_route: Option<&Self::Route>,
-        is_private: bool,
-    ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)>;
-
-    fn routes_match(&self, a: &Self::Route, b: &Self::Route) -> bool {
-        a == b
-    }
-
-    fn standalone_default_tabs(&self) -> Vec<(String, Self::Route)> {
-        Vec::new()
-    }
-
-    fn sidebar_header_actions(&self, _ctx: PluginHeaderContext<'_>) -> Vec<PluginHeaderAction> {
-        Vec::new()
-    }
-
-    fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
-        Vec::new()
-    }
-
-    fn update(
-        &mut self,
-        ctx: PluginUpdateContext,
-        state: PluginStateRef<'_, Self::Route, Self::TabState>,
-        msg: Self::Message,
-    ) -> PluginOutcome<Self::Route, Self::Message>;
-
-    fn on_event(
-        &mut self,
-        _ctx: PluginUpdateContext,
-        _state: PluginStateRef<'_, Self::Route, Self::TabState>,
-        _event: PluginEvent<Self::Route>,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        PluginOutcome::none()
-    }
-
-    fn on_input(
-        &mut self,
-        _ctx: PluginUpdateContext,
-        _state: PluginStateRef<'_, Self::Route, Self::TabState>,
-        _input: PluginInputEvent,
-    ) -> Option<PluginOutcome<Self::Route, Self::Message>> {
-        None
-    }
-
-    fn view<'a>(
-        &'a self,
-        tab_id: TabId,
-        route: &Self::Route,
-        snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
-        ctx: PluginViewContext<'a>,
-    ) -> Element<'a, Self::Message>;
-
-    fn supports_custom_container(&self) -> bool {
-        false
-    }
-
-    fn view_container<'a>(
-        &'a self,
-        _container_id: TabId,
-        _descendants: &[(TabId, Self::Route)],
-        _snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
-        _ctx: PluginViewContext<'a>,
-    ) -> Option<Element<'a, Self::Message>> {
-        None
-    }
-
-    fn feed_items(
-        &self,
-        _tab_id: TabId,
-        _route: &Self::Route,
-        _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
-    ) -> Vec<FeedItem> {
-        Vec::new()
-    }
-
-    fn is_panel_active(
-        &self,
-        _panel_key: &str,
-        _target_tab: Option<TabId>,
-        _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
-    ) -> bool {
-        true
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn view_panel<'a>(
-        &'a self,
-        _panel_key: &str,
-        _target_tab: Option<TabId>,
-        _snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
-        _window_size: iced::Size,
-        _is_detached: bool,
-        _palette: AppPalette,
-    ) -> Option<DockablePanelContent<'a, Self::Message>> {
-        None
-    }
-
-    fn search_status(
-        &self,
-        _tab_id: TabId,
-        _query: &str,
-        _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
-    ) -> SearchStatus {
-        SearchStatus::default()
-    }
-
-    fn settings_sections(&self) -> Vec<PluginSettingsSection> {
-        Vec::new()
-    }
-
-    fn settings_section_spec(&self, _section_id: &str) -> Option<SettingsSectionSpec<Self::Message>> {
-        None
-    }
-
-    fn view_settings_section<'a>(
-        &'a self,
-        _section_id: &str,
-        _viewport_size: iced::Size,
-        _palette: AppPalette,
-    ) -> Element<'a, Self::Message> {
-        iced::widget::Space::new().boxed()
-    }
-
-    fn subscription(
-        &self,
-        _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
-    ) -> Subscription<Self::Message> {
-        Subscription::none()
-    }
-
-    fn cli_subcommands(&self) -> &'static [PluginCliSubcommand] {
-        &[]
-    }
-
-    fn execute_cli(
-        &self,
-        _ctx: &PluginContext,
-        _subcommand: &str,
-        _args: &[String],
-    ) -> Result<(), i32> {
-        Err(1)
-    }
-
-    fn on_tab_stashed(&mut self, _tab_id: TabId, _is_private: bool) {}
-    fn on_tab_closed(&mut self, _tab_id: TabId) {}
-    fn on_tab_reset(&mut self, _tab_id: TabId) {}
-    fn on_prune_closed(&mut self, _retained_live_or_closed_ids: &std::collections::HashSet<TabId>) {}
 }

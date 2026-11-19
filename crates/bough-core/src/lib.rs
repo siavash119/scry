@@ -99,6 +99,32 @@ mod tests {
 
     #[test]
     fn test_bough_core_has_zero_iced_dependencies() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let manifest =
+            std::fs::read_to_string(manifest_dir.join("Cargo.toml")).expect("read Cargo.toml");
+        let deps_section = manifest
+            .split("[dependencies]")
+            .nth(1)
+            .unwrap_or("")
+            .split("\n[")
+            .next()
+            .unwrap_or("");
+        for line in deps_section
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            let dep_name = line
+                .split(['=', '.'])
+                .next()
+                .unwrap_or("")
+                .trim();
+            assert!(
+                matches!(dep_name, "serde" | "serde_json"),
+                "bough-core [dependencies] must contain only serde and serde_json, found '{dep_name}'"
+            );
+        }
+
         fn check_dir(dir: &Path) {
             let entries = std::fs::read_dir(dir).expect("read src dir");
             for entry in entries.flatten() {
@@ -117,8 +143,10 @@ mod tests {
                         "use tokio",
                         "wgpu",
                         "tiny_skia",
+                        "tiny-skia",
                         "egui",
                         "rfd::",
+                        "use rfd",
                     ] {
                         assert!(
                             !prod.contains(forbidden),
@@ -130,7 +158,7 @@ mod tests {
             }
         }
 
-        check_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("src").as_path());
+        check_dir(manifest_dir.join("src").as_path());
     }
 
     #[test]

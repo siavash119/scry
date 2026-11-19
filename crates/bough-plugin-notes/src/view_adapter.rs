@@ -1,7 +1,7 @@
 use bough_core::TabId;
 use bough_iced::{
     AppPalette, DockablePanelContent, IntoRegisteredPlugin, PageLayout, PluginSnapshot,
-    PluginStateRef, PluginView, PluginViewContext, RegisteredPluginBundle, RegisteredPluginTypes,
+    PluginStateRef, PluginView, PluginViewContext, RegisteredPluginBundle,
     Toolbar, ViewEvent, execute_scroll_intents, text_input_style, toolbar_button, toolbar_pill,
 };
 use bough_runtime::{PluginUpdateContext, ScrollIntent};
@@ -20,12 +20,6 @@ impl NotesIcedView {
     pub fn new() -> Self {
         Self
     }
-}
-
-impl RegisteredPluginTypes for NotesCore {
-    type Route = NotesRoute;
-    type Message = NotesMessage;
-    type TabState = NoteTabState;
 }
 
 impl IntoRegisteredPlugin for NotesCore {

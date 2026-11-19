@@ -1334,6 +1334,15 @@ pub trait PluginCore: Any + Send + 'static {
         Vec::new()
     }
 
+    fn has_feed_items(
+        &self,
+        tab_id: TabId,
+        route: &Self::Route,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> bool {
+        !self.feed_items(tab_id, route, snap).is_empty()
+    }
+
     fn is_panel_active(
         &self,
         _panel_key: &str,
