@@ -17,6 +17,7 @@ pub type EphemeralMediaBytes = Arc<RwLock<HashMap<String, Arc<Vec<u8>>>>>;
 struct DownloadTracker {
     active_count: AtomicUsize,
     media_updated: AtomicBool,
+    media_notify: Arc<tokio::sync::Notify>,
     in_flight: Mutex<HashSet<MediaKey>>,
 }
 
@@ -229,6 +230,12 @@ impl ChanClient {
             s.invalidate_negative_caches();
         }
         self.tracker.media_updated.store(true, Ordering::Release);
+        self.tracker.media_notify.notify_waiters();
+    }
+
+    /// Returns the shared `Notify` signaled whenever background media downloads complete.
+    pub fn media_notify(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.tracker.media_notify)
     }
 
     /// Resets the media-updated notification flag and returns its previous state.
@@ -1228,6 +1235,7 @@ impl ChanClient {
                     s.invalidate_negative_caches();
                 }
                 self.tracker.media_updated.store(true, Ordering::Release);
+                self.tracker.media_notify.notify_waiters();
             }
         }
         let _guard = DownloadGuard {

@@ -14,10 +14,10 @@ use rschan::bough_core::{
 };
 use rschan::bough_iced::{
     BrowserShell, DARK_PALETTE, DOCKABLE_COLLAPSED_HEIGHT, DefaultViewMessage,
-    DockablePanelAction, DockablePanelId, PendingSettingsReset, PluginRoute, ProfilePathKind,
-    RouterHeaderAction, SETTINGS_DETAIL_PANE_ID, SETTINGS_STATUS_FOOTER_ID, SearchBarMessage,
-    SettingsOutcome, ShellMessage, ShellProfile, SidebarMessage, ViewPlugin, ViewRouter,
-    send_external_open_if_running,
+    DockablePanelAction, DockablePanelId, PendingSettingsReset, PluginCore, PluginRoute,
+    ProfilePathKind, RouterHeaderAction, SETTINGS_DETAIL_PANE_ID, SETTINGS_STATUS_FOOTER_ID,
+    SearchBarMessage, SettingsOutcome, ShellMessage, ShellProfile, SidebarMessage, ViewPlugin,
+    ViewRouter, send_external_open_if_running,
 };
 use rschan::gui::app::QUICK_REPLY_PANEL_KEY;
 use rschan::gui::components::chan_settings::SettingsMessage;
@@ -155,7 +155,7 @@ async fn test_standalone_rschan_browser_shell_tabs_keybinds_stash_and_settings()
     };
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::gui::app::Message::ThreadLoaded {
+        rschan::Message::ThreadLoaded {
             tab_id: thread_tab_id,
             result: Ok(sample_thread),
         },
@@ -536,7 +536,7 @@ async fn test_three_mode_container_homogeneous_merged_and_heterogeneous_unified_
 
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::gui::app::Message::ThreadLoaded {
+        rschan::Message::ThreadLoaded {
             tab_id: t1_id,
             result: Ok(Thread {
                 posts: vec![Post {
@@ -554,7 +554,7 @@ async fn test_three_mode_container_homogeneous_merged_and_heterogeneous_unified_
     );
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::gui::app::Message::ThreadLoaded {
+        rschan::Message::ThreadLoaded {
             tab_id: t2_id,
             result: Ok(Thread {
                 posts: vec![Post {
@@ -1475,7 +1475,7 @@ async fn test_code_review_regressions_ipc_socket_storage_dir_window_dims_keybind
     // Hydrate `chan_tid` via `ThreadLoaded` (as async background fetch does) and verify thumbnail preview!
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::gui::app::Message::ThreadLoaded {
+        rschan::Message::ThreadLoaded {
             tab_id: chan_tid,
             result: Ok(mock_thread),
         },
@@ -1563,7 +1563,7 @@ async fn test_settings_window_5_chan_sections_scrollable_responsive_top_bar_and_
     // 2. Plugin settings status notifications route cleanly into unified SettingsController footer
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::gui::app::Message::Settings(SettingsMessage::SaveScreenshotsDirectory),
+        rschan::Message::Settings(SettingsMessage::SaveScreenshotsDirectory),
     );
     assert!(
         shell.settings_status().is_some_and(|s| {
@@ -1574,7 +1574,7 @@ async fn test_settings_window_5_chan_sections_scrollable_responsive_top_bar_and_
 
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::gui::app::Message::Settings(SettingsMessage::ResetStorageDirectoryToDefault),
+        rschan::Message::Settings(SettingsMessage::ResetStorageDirectoryToDefault),
     );
     assert!(
         shell.settings_status().is_some_and(|s| {
@@ -2368,7 +2368,7 @@ async fn test_settings_zero_collisions_shell_close_overlay_editable_profile_path
 
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::gui::app::Message::Settings(SettingsMessage::SaveStorageDirectory),
+        rschan::Message::Settings(SettingsMessage::SaveStorageDirectory),
     );
     assert!(
         shell
@@ -2512,7 +2512,7 @@ async fn test_plugin_tab_store_route_replacement_undo_restore_and_private_purge_
         .expect("chan tab");
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::gui::app::Message::ThreadLoaded {
+        rschan::Message::ThreadLoaded {
             tab_id: chan_tab_id,
             result: Ok(Thread {
                 posts: vec![
@@ -3198,7 +3198,7 @@ async fn test_universal_settings_path_row_text_inputs_picked_paths_and_headless_
     // 3. Editable text_input drafts + picked-path updates for ChanPlugin Storage & Screenshots directories
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::gui::app::Message::Settings(SettingsMessage::StorageInputChanged(
+        rschan::Message::Settings(SettingsMessage::StorageInputChanged(
             "/tmp/draft_chan_storage".to_string(),
         )),
     );
@@ -3214,7 +3214,7 @@ async fn test_universal_settings_path_row_text_inputs_picked_paths_and_headless_
     let picked_chan_storage = sandbox.path().join("picked_chan_storage");
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::gui::app::Message::Settings(SettingsMessage::StorageDirectoryPicked(Some(
+        rschan::Message::Settings(SettingsMessage::StorageDirectoryPicked(Some(
             picked_chan_storage.clone(),
         ))),
     );
@@ -3234,7 +3234,7 @@ async fn test_universal_settings_path_row_text_inputs_picked_paths_and_headless_
 
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::gui::app::Message::Settings(SettingsMessage::ScreenshotsInputChanged(
+        rschan::Message::Settings(SettingsMessage::ScreenshotsInputChanged(
             "/tmp/draft_chan_shots".to_string(),
         )),
     );
@@ -3250,7 +3250,7 @@ async fn test_universal_settings_path_row_text_inputs_picked_paths_and_headless_
     let picked_chan_shots = sandbox.path().join("picked_chan_shots");
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::gui::app::Message::Settings(SettingsMessage::ScreenshotsDirectoryPicked(Some(
+        rschan::Message::Settings(SettingsMessage::ScreenshotsDirectoryPicked(Some(
             picked_chan_shots.clone(),
         ))),
     );
@@ -3531,7 +3531,7 @@ fn test_portable_chan_json_and_cli_gui_directory_parity() {
     // 1. Trigger a ChanPlugin settings save with default (uncustomized) paths
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::gui::app::Message::Settings(SettingsMessage::IncreaseFontSize),
+        rschan::Message::Settings(SettingsMessage::IncreaseFontSize),
     );
 
     let ctx = shell.profile().plugin_context(CHAN_PLUGIN_ID);
@@ -4523,8 +4523,8 @@ async fn test_dockable_panel_docked_drag_persistence_private_close_cross_plugin_
 #[tokio::test]
 async fn test_per_tab_quick_reply_concurrent_detached_cascade_tab_close_stash_and_route_reset() {
     use rschan::bough_core::TabModifyOp;
-    use rschan::gui::app::message::Message as ChanMsg;
-    use rschan::gui::components::quick_reply::QuickReplyMessage;
+    use rschan::Message as ChanMsg;
+    use rschan::core::QuickReplyMessage;
 
     let tmp = TestSandbox::new("per_tab_qr_concurrent_cascade");
     let mut shell = create_multi_plugin_shell(&tmp);
@@ -4928,11 +4928,9 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
     //    targets `filter_posts_input_id(Some(chan_tab_id))` and selects all existing filter text.
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::gui::app::Message::Board(
-            rschan::gui::components::board_view::BoardMessage::FilterChanged(
-                "thinkpad".to_string(),
-            ),
-        ),
+        rschan::Message::Board(rschan::core::BoardMessage::FilterChanged(
+            "thinkpad".to_string(),
+        )),
     );
     assert_eq!(
         shell
@@ -4970,9 +4968,9 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
     // Plain `f` while unfocused also selects all filter text across Thread/Catalog/Archive/Board:
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::gui::app::Message::Board(
-            rschan::gui::components::board_view::BoardMessage::FilterChanged("gentoo".to_string()),
-        ),
+        rschan::Message::Board(rschan::core::BoardMessage::FilterChanged(
+            "gentoo".to_string(),
+        )),
     );
     let _ = shell.update(ShellMessage::KeyPressed {
         window_id: Some(win1_id),
@@ -5006,11 +5004,9 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
                 board_code: "g".to_string(),
                 site: "4chan".to_string(),
             },
-            rschan::gui::app::Message::Catalog(
-                rschan::gui::components::catalog_view::CatalogMessage::FilterChanged(
-                    "openbsd".to_string(),
-                ),
-            ),
+            rschan::Message::Catalog(rschan::core::CatalogMessage::FilterChanged(
+                "openbsd".to_string(),
+            )),
         ),
         (
             "/g/ - No.100",
@@ -5020,22 +5016,18 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
                 title: String::new(),
                 site: "4chan".to_string(),
             },
-            rschan::gui::app::Message::PostStream(
-                rschan::gui::components::PostStreamMessage::FilterChanged(
-                    "plan9".to_string(),
-                ),
-            ),
+            rschan::Message::PostStream(rschan::core::PostStreamMessage::FilterChanged(
+                "plan9".to_string(),
+            )),
         ),
         (
             "Archive (/g/)",
             ChanRoute::Archive {
                 board_code: Some("g".to_string()),
             },
-            rschan::gui::app::Message::Archive(
-                rschan::gui::components::archive_view::ArchiveMessage::FilterChanged(
-                    "unix".to_string(),
-                ),
-            ),
+            rschan::Message::Archive(rschan::core::ArchiveMessage::FilterChanged(
+                "unix".to_string(),
+            )),
         ),
     ] {
         let meta = shell
@@ -5282,11 +5274,9 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
     });
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::gui::app::Message::PostStream(
-            rschan::gui::components::PostStreamMessage::FilterChanged(
-                "freebsd".to_string(),
-            ),
-        ),
+        rschan::Message::PostStream(rschan::core::PostStreamMessage::FilterChanged(
+            "freebsd".to_string(),
+        )),
     );
     let _ = recorder.take();
     let _ = shell.update(ShellMessage::KeyPressed {
@@ -6408,7 +6398,7 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
     };
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::gui::app::Message::ThreadLoaded {
+        rschan::Message::ThreadLoaded {
             tab_id: chan_tab_id,
             result: Ok(sample_thread.clone()),
         },
@@ -6437,7 +6427,7 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
         .expect("hom_child_id");
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::gui::app::Message::ThreadLoaded {
+        rschan::Message::ThreadLoaded {
             tab_id: hom_child_id,
             result: Ok(sample_thread),
         },

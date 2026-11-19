@@ -1764,11 +1764,11 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
         false,
     );
     assert!(app.last_clipboard_content().is_some());
-    match &app.chan().last_clipboard_content {
-        Some(iced::clipboard::Content::Text(txt)) => {
+    match &app.chan().last_clipboard_payload {
+        Some(rschan::bough_runtime::ClipboardPayload::Text(txt)) => {
             assert_eq!(txt, "Root post cleaned comment\nsecond line");
         }
-        other => panic!("Expected Content::Text, got {:?}", other),
+        other => panic!("Expected ClipboardPayload::Text, got {:?}", other),
     }
 
     // 2. Focus nested reply [500, 505] and press 'y' -> copies nested reply text
@@ -1779,11 +1779,14 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
         &Modifiers::empty(),
         false,
     );
-    match &app.chan().last_clipboard_content {
-        Some(iced::clipboard::Content::Text(txt)) => {
+    match &app.chan().last_clipboard_payload {
+        Some(rschan::bough_runtime::ClipboardPayload::Text(txt)) => {
             assert_eq!(txt, ">>500 Nested reply comment text");
         }
-        other => panic!("Expected Content::Text for nested reply, got {:?}", other),
+        other => panic!(
+            "Expected ClipboardPayload::Text for nested reply, got {:?}",
+            other
+        ),
     }
 
     // 3. Return focus to root post 500 and press 'p' -> copies original media (2x2 PNG) to clipboard
@@ -1794,16 +1797,23 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
         &Modifiers::empty(),
         false,
     );
-    match &app.chan().last_clipboard_content {
-        Some(iced::clipboard::Content::Image(img)) => {
-            assert_eq!(img.size, iced::Size::new(2, 2));
-            assert_eq!(img.rgba.len(), 2 * 2 * 4);
+    match &app.chan().last_clipboard_payload {
+        Some(rschan::bough_runtime::ClipboardPayload::RgbaImage {
+            width,
+            height,
+            rgba,
+        }) => {
+            assert_eq!((*width, *height), (2, 2));
+            assert_eq!(rgba.len(), 2 * 2 * 4);
         }
-        other => panic!("Expected Content::Image for original PNG media, got {:?}", other),
+        other => panic!(
+            "Expected ClipboardPayload::RgbaImage for original PNG media, got {:?}",
+            other
+        ),
     }
 
     // 4. Reconfigure keybinds via SettingsController ("copy_post_text" -> "Ctrl+y", "copy_post_media" -> "Ctrl+p")
-    app.chan_mut().last_clipboard_content = None;
+    app.chan_mut().last_clipboard_payload = None;
     let _ = app.apply_settings(|ctrl, router| {
         ctrl.set_plugin_keybind(CHAN_PLUGIN_ID, "copy_post_text", "Ctrl+y", router);
         ctrl.set_plugin_keybind(CHAN_PLUGIN_ID, "copy_post_media", "Ctrl+p", router);
@@ -1817,7 +1827,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
         &Modifiers::empty(),
         false,
     );
-    assert!(app.chan().last_clipboard_content.is_none());
+    assert!(app.chan().last_clipboard_payload.is_none());
 
     // Ctrl+y triggers CopyPostText
     let _ = app.press_iced_key(
@@ -1827,8 +1837,8 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
         false,
     );
     assert!(matches!(
-        &app.chan().last_clipboard_content,
-        Some(iced::clipboard::Content::Text(t)) if t == "Root post cleaned comment\nsecond line"
+        &app.chan().last_clipboard_payload,
+        Some(rschan::bough_runtime::ClipboardPayload::Text(t)) if t == "Root post cleaned comment\nsecond line"
     ));
 
     // Ctrl+p triggers CopyPostMedia
@@ -1839,8 +1849,8 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
         false,
     );
     assert!(matches!(
-        &app.chan().last_clipboard_content,
-        Some(iced::clipboard::Content::Image(img)) if img.size == iced::Size::new(2, 2)
+        &app.chan().last_clipboard_payload,
+        Some(rschan::bough_runtime::ClipboardPayload::RgbaImage { width: 2, height: 2, .. })
     ));
 }
 
@@ -2912,7 +2922,7 @@ fn test_quick_reply_comment_minimum_height_and_resize_floor() {
 
     let _ = app.send(Message::QuickReply(QuickReplyMessage::Open));
     assert!(
-        app.chan().view_caches.quick_reply_cache.comment_height()
+        app.chan_view().view_caches.quick_reply_cache.comment_height()
             >= QUICK_REPLY_COMMENT_MIN_HEIGHT,
         "Comment editor height must always be at least QUICK_REPLY_COMMENT_MIN_HEIGHT"
     );
@@ -3314,8 +3324,8 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     let decoded_single = image::load_from_memory(&single_bytes).unwrap();
     assert!(decoded_single.width() > 200 && decoded_single.height() > 50);
     assert!(matches!(
-        &app.chan().last_clipboard_content,
-        Some(iced::clipboard::Content::Image(_))
+        &app.chan().last_clipboard_payload,
+        Some(rschan::bough_runtime::ClipboardPayload::RgbaImage { .. })
     ));
     assert!(matches!(
         app.last_clipboard_content(),
@@ -7418,7 +7428,7 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
         }),
     });
     let _ = app.send(Message::QuickReply(QuickReplyMessage::QuotePost(100)));
-    assert!(app.chan().view_caches.contains_tab(pub_tab));
+    assert!(app.chan_view().view_caches.contains_tab(pub_tab));
     assert!(app.view_cache(pub_tab).comment_contents.contains_key(&[100]));
     assert_eq!(
         app.view_cache(pub_tab)
@@ -7462,7 +7472,7 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
     assert!(app.view_cache(pub_thread_2).comment_contents.contains_key(&[200]));
     let _ = app.close_tab_by_id(pub_thread_2);
     assert!(
-        !app.chan().view_caches.contains_tab(pub_thread_2),
+        !app.chan_view().view_caches.contains_tab(pub_thread_2),
         "Closing a tab must immediately drop its transient widget/layout presentation cache"
     );
     let _ = app.shell_cmd(ShellCommand::ReopenClosedTab);
@@ -7507,19 +7517,19 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
             }],
         }),
     });
-    assert!(app.chan().view_caches.contains_tab(priv_1));
-    assert!(app.chan().view_caches.contains_tab(priv_2));
+    assert!(app.chan_view().view_caches.contains_tab(priv_1));
+    assert!(app.chan_view().view_caches.contains_tab(priv_2));
 
     let _ = app.close_tab_by_id(priv_1);
     assert!(
-        !app.chan().view_caches.contains_tab(priv_1),
+        !app.chan_view().view_caches.contains_tab(priv_1),
         "Closing PrivateTab priv_1 must immediately purge its presentation cache while priv_2 remains open"
     );
-    assert!(app.chan().view_caches.contains_tab(priv_2));
+    assert!(app.chan_view().view_caches.contains_tab(priv_2));
 
     let _ = app.close_tab_by_id(priv_2);
     assert!(
-        !app.chan().view_caches.contains_tab(priv_2),
+        !app.chan_view().view_caches.contains_tab(priv_2),
         "Closing last PrivateTab must purge all private presentation caches"
     );
 }

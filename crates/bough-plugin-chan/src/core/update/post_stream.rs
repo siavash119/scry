@@ -1,0 +1,747 @@
+use std::time::Duration;
+
+use bough_core::{MediaKey, NavAction, PluginTabStore, TabBadge};
+use bough_runtime::{
+    CrossUrlMode, CrossUrlRequest, GifAnimation, MediaStore, PluginTask, ScrollAlignMode,
+    ScrollIntent, ScrollOp, ScrollSlot, StreamScrollerKind, open_native_media_player,
+};
+
+use crate::core::geometry::clamp_focus_to_viewport_headless;
+use crate::core::message::{Message, PostStreamMessage, QuickReplyMessage};
+use crate::core::screenshot::ChanScreenshotJob;
+use crate::core::tasks::download_thread_post_original;
+use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession, ViewSyncHint};
+use crate::model::api::Thread;
+use crate::model::api::post::QuoteTarget;
+use crate::model::command::AppCommand;
+use crate::model::session::{NavTarget, ScreenshotScope};
+use crate::model::tab::{ChanRoute, TabId, TabKind};
+
+pub(crate) fn build_chan_badge(unread: usize, unread_you: usize, is_dead: bool) -> TabBadge {
+    let effective_you = if unread > 0 { unread_you } else { 0 };
+    TabBadge {
+        primary_count: unread,
+        highlight_count: effective_you,
+        highlight_label: (effective_you > 0).then(|| "(You)".to_string()),
+        alert_label: is_dead.then(|| "404".to_string()),
+    }
+}
+
+impl ChanCore {
+    pub(crate) fn sync_tab_unread_badges(
+        &self,
+        tabs: &PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        out: &mut ChanOutcome,
+        tab_id: TabId,
+    ) {
+        let Some(state) = tabs.get(tab_id) else {
+            return;
+        };
+        let effective_dead = Self::is_tab_dead(topo, tab_id) || state.is_dead();
+        let badge = build_chan_badge(state.unread_count, state.unread_you_count, effective_dead);
+        out.badge_updates.push((tab_id, badge));
+    }
+
+    pub(crate) fn apply_thread_fetch_result(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        out: &mut ChanOutcome,
+        tab_id: TabId,
+        result: Result<Thread, String>,
+        is_auto_update: bool,
+    ) -> PluginTask<Message> {
+        if !is_auto_update {
+            self.is_refreshing = false;
+        }
+        let is_private = self.is_tab_private(tabs, topo, tab_id);
+        match result {
+            Ok(remote_thread) => {
+                if let Some(TabKind::View(ChanRoute::Thread {
+                    board_code,
+                    thread_no,
+                    ..
+                })) = Self::tab_kind(topo, tab_id)
+                    && let Some(store) = self.archive_for_tab(tabs, topo, tab_id)
+                {
+                    for post in &remote_thread.posts {
+                        if post.has_file() {
+                            let _ = store.resolve_thread_thumbnail(&board_code, thread_no, post);
+                        }
+                    }
+                }
+                self.load_you_posts_for_tab(tabs, topo, out, tab_id);
+                let is_active = topo.active_tab == Some(tab_id);
+                let node_unread = Self::tab_unread_count(topo, tab_id);
+
+                let (target_post, is_initial_load) = {
+                    let state = tabs.entry_or_default(tab_id, is_private);
+                    let (_is_dead, _unread, target_post, is_initial_load) =
+                        state.apply_loaded_thread(remote_thread, is_active, node_unread);
+                    (target_post, is_initial_load)
+                };
+                self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
+
+                let mut affected_containers = Vec::new();
+                for (cid, state) in tabs.iter_live_mut() {
+                    if state.merged_container_thread_ids().contains(&tab_id) {
+                        state.clear_merged_container_thread_ids();
+                        affected_containers.push(cid);
+                    }
+                }
+                if let Some(active_cid) = topo
+                    .active_tab
+                    .filter(|cid| affected_containers.contains(cid))
+                {
+                    let _ = self.rebuild_container_merged_posts(tabs, topo, out, active_cid);
+                }
+
+                self.sync_tab_unread_badges(tabs, topo, out, tab_id);
+
+                if !is_auto_update
+                    && let Some(item_no) = target_post
+                {
+                    if let Some(state) = tabs.get_mut(tab_id) {
+                        state.set_pending_scroll_realign_nav(Some(NavTarget::FocusCard {
+                            item_no,
+                            nested_path: None,
+                            is_down: false,
+                        }));
+                    }
+                    out.scroll_intents.push(ScrollIntent {
+                        tab_id,
+                        scroller: StreamScrollerKind::Thread,
+                        op: ScrollOp::AlignItem {
+                            item_key: item_no,
+                            sub_path: None,
+                            slot: ScrollSlot::Card,
+                            mode: ScrollAlignMode::FocusStep { is_down: false },
+                        },
+                    });
+                    return PluginTask::none();
+                }
+
+                self.ensure_focused_item_visible(tabs, topo, tab_id);
+
+                if !is_auto_update && is_initial_load {
+                    out.scroll_intents.push(ScrollIntent {
+                        tab_id,
+                        scroller: StreamScrollerKind::Thread,
+                        op: ScrollOp::ScrollToY(0.0),
+                    });
+                }
+            }
+            Err(err_msg) => {
+                let fallback_kind = Self::tab_kind(topo, tab_id);
+                let became_404 = {
+                    let state = tabs.entry_or_default(tab_id, is_private);
+                    state.set_is_auto_updating(false);
+                    state.reset_refresh_timer();
+                    if err_msg.contains("404") || err_msg.contains("Not Found") {
+                        state.mark_dead();
+                        if !is_private
+                            && state.thread_data().is_none()
+                            && let Some(TabKind::View(ChanRoute::Thread {
+                                board_code,
+                                thread_no,
+                                ..
+                            })) = fallback_kind.as_ref()
+                            && let Some(cached_thread) =
+                                self.archive.load_thread(board_code, *thread_no)
+                        {
+                            self.client.download_thread_media(
+                                Some(&self.archive),
+                                board_code,
+                                &cached_thread,
+                            );
+                            state.set_thread_data(Some(cached_thread));
+                            self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if became_404 {
+                    self.sync_tab_unread_badges(tabs, topo, out, tab_id);
+                }
+            }
+        }
+        PluginTask::none()
+    }
+
+    pub fn update_thread_unread_count(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        out: &mut ChanOutcome,
+        tab_id: TabId,
+    ) {
+        let node_unread = Self::tab_unread_count(topo, tab_id);
+        if let Some(state) = tabs.get_mut(tab_id) {
+            if state.unread_count == 0 && node_unread > 0 {
+                state.unread_count = node_unread;
+            }
+            let _ = state.update_unread_count();
+        } else {
+            return;
+        }
+        self.sync_tab_unread_badges(tabs, topo, out, tab_id);
+    }
+
+    pub fn update_container_unread_counts(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        out: &mut ChanOutcome,
+        container_id: TabId,
+    ) {
+        let child_threads = Self::collect_child_threads(topo, container_id);
+        let any_child_unread = child_threads.iter().any(|child_info| {
+            let child_id = child_info.tab_id;
+            let node_unread = Self::tab_unread_count(topo, child_id) > 0
+                || Self::tab_unread_you_count(topo, child_id) > 0;
+            let state_unread = tabs
+                .get(child_id)
+                .is_some_and(|s| s.unread_count > 0 || s.unread_you_count > 0);
+            node_unread || state_unread
+        });
+        if !any_child_unread {
+            return;
+        }
+
+        let Some(progress) = tabs
+            .get(container_id)
+            .and_then(|s| s.compute_container_unread_progress())
+        else {
+            return;
+        };
+
+        for child_info in child_threads {
+            let key = (child_info.board_code.clone(), child_info.thread_no);
+            let child_id = child_info.tab_id;
+            let child_node_unread = Self::tab_unread_count(topo, child_id);
+            let child_node_you = Self::tab_unread_you_count(topo, child_id);
+            let child_is_dead = Self::is_tab_dead(topo, child_id)
+                || tabs.get(child_id).is_some_and(|s| s.is_dead());
+            let container_remaining = progress
+                .remaining_in_container
+                .get(&key)
+                .copied()
+                .unwrap_or(0);
+            let max_seen_post_no = progress.max_seen_per_thread.get(&key).copied();
+
+            if let Some(child_state) = tabs.get_mut(child_id) {
+                let new_unread = child_state.reconcile_child_unread(
+                    child_node_unread,
+                    max_seen_post_no,
+                    container_remaining,
+                    progress.is_at_bottom,
+                );
+                let new_you = child_state.unread_you_count;
+                out.badge_updates
+                    .push((child_id, build_chan_badge(new_unread, new_you, child_is_dead)));
+            } else if max_seen_post_no.is_some() {
+                let capped = child_node_unread.min(container_remaining);
+                let new_you = if capped == 0 { 0 } else { child_node_you };
+                out.badge_updates
+                    .push((child_id, build_chan_badge(capped, new_you, child_is_dead)));
+            } else if progress.is_at_bottom {
+                out.badge_updates
+                    .push((child_id, build_chan_badge(0, 0, child_is_dead)));
+            }
+        }
+    }
+
+    pub(crate) fn handle_post_stream_message(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        media: &mut MediaStore,
+        topo: ChanTopology<'_>,
+        out: &mut ChanOutcome,
+        msg: PostStreamMessage,
+    ) -> PluginTask<Message> {
+        let active_id = topo.active_tab;
+        let active_kind = active_id.and_then(|id| Self::tab_kind(topo, id));
+        let is_container = matches!(active_kind, Some(TabKind::Container));
+
+        match msg {
+            PostStreamMessage::ViewModeChanged(mode) => {
+                if let Some(id) = active_id {
+                    let board_code = match &active_kind {
+                        Some(TabKind::View(ChanRoute::Thread { board_code, .. })) => {
+                            board_code.as_str()
+                        }
+                        _ => "",
+                    };
+                    let is_private = self.is_tab_private(tabs, topo, id);
+                    let state = tabs.entry_or_default(id, is_private);
+                    state.apply_view_mode(mode, board_code, &self.compiled_filters);
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::FilterChanged(q) => {
+                if let Some(id) = active_id {
+                    let board_code = match &active_kind {
+                        Some(TabKind::View(ChanRoute::Thread { board_code, .. })) => {
+                            board_code.as_str()
+                        }
+                        _ => "",
+                    };
+                    let is_private = self.is_tab_private(tabs, topo, id);
+                    let state = tabs.entry_or_default(id, is_private);
+                    state.apply_search_filter(q, board_code, &self.compiled_filters);
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::PostFocused(idx) => {
+                if let Some(id) = active_id {
+                    let is_private = self.is_tab_private(tabs, topo, id);
+                    {
+                        let state = tabs.entry_or_default(id, is_private);
+                        state.focused_idx = idx;
+                        state.set_focused_nested_path(None);
+                    }
+                    self.push_view_hint(ViewSyncHint::EnsurePostAt {
+                        tab_id: id,
+                        is_private,
+                        idx,
+                    });
+                    if is_container {
+                        self.update_container_unread_counts(tabs, topo, out, id);
+                    } else {
+                        self.update_thread_unread_count(tabs, topo, out, id);
+                    }
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::NestedPostFocused(path) => {
+                if let Some(id) = active_id {
+                    let is_private = self.is_tab_private(tabs, topo, id);
+                    if let Some(&post_no) = path.last() {
+                        self.push_view_hint(ViewSyncHint::EnsureNestedPath {
+                            tab_id: id,
+                            is_private,
+                            path: path.clone(),
+                            post_no,
+                        });
+                    }
+                    let state = tabs.entry_or_default(id, is_private);
+                    state.set_focused_nested_path(Some(path));
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::Scrolled(vp) => {
+                if let Some(id) = active_id {
+                    let font_scale = self.settings.post_font_scale;
+                    let is_private = self.is_tab_private(tabs, topo, id);
+                    let (realign_nav, view_mode, changed) = {
+                        let state = tabs.entry_or_default(id, is_private);
+                        let new_y = vp.scroll_y;
+                        let new_content_h = if vp.content_height > 0.0 {
+                            vp.content_height
+                        } else {
+                            state.content_height
+                        };
+                        let y_unchanged = (state.scroll_y - new_y).abs() < 0.5;
+                        let within_deadband = state.stream.is_within_scroll_deadband(
+                            new_y,
+                            vp.viewport_width,
+                            vp.viewport_height,
+                            new_content_h,
+                        );
+                        let suppress_clamp =
+                            std::mem::take(&mut state.suppress_next_scroll_focus_clamp);
+                        state.scroll_y = new_y;
+                        state.viewport_y = vp.viewport_y;
+                        state.viewport_height = vp.viewport_height;
+                        state.viewport_width = vp.viewport_width;
+                        state.content_height = new_content_h;
+                        if within_deadband && state.pending_scroll_realign.is_none() {
+                            (None, state.view_mode, false)
+                        } else {
+                            let nav = state
+                                .take_pending_scroll_realign_nav()
+                                .filter(|_| !suppress_clamp);
+                            if !suppress_clamp
+                                && !y_unchanged
+                                && nav.is_none()
+                                && state.pending_scroll_realign.is_none()
+                                && let Some(ref kind) = active_kind
+                            {
+                                clamp_focus_to_viewport_headless(
+                                    state,
+                                    kind,
+                                    &self.compiled_filters,
+                                    font_scale,
+                                    self.settings.post_card_width_mode,
+                                    self.settings.effective_post_card_max_width(),
+                                );
+                            }
+                            (nav, state.view_mode, true)
+                        }
+                    };
+                    if !changed {
+                        return PluginTask::none();
+                    }
+                    self.push_view_hint(ViewSyncHint::EnsureTab {
+                        tab_id: id,
+                        is_private,
+                    });
+                    if is_container {
+                        self.update_container_unread_counts(tabs, topo, out, id);
+                    } else {
+                        self.update_thread_unread_count(tabs, topo, out, id);
+                    }
+                    if let (Some(kind), Some(nav)) = (active_kind, realign_nav) {
+                        return self.scroll_to_nav_target(tabs, topo, out, &kind, view_mode, nav);
+                    }
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::JumpToNewPosts => self.update_inner(
+                tabs,
+                media,
+                topo,
+                out,
+                Message::CommandTriggered(AppCommand::JumpToNewPosts),
+            ),
+            PostStreamMessage::JumpToNextYouReply => self.update_inner(
+                tabs,
+                media,
+                topo,
+                out,
+                Message::CommandTriggered(AppCommand::NavigateNextYouReply),
+            ),
+            PostStreamMessage::Refresh => self.manual_refresh_active_tab(tabs, topo, out),
+            PostStreamMessage::ToggleAutoUpdate => {
+                if let Some(id) = active_id
+                    && matches!(active_kind, Some(TabKind::View(ChanRoute::Thread { .. })))
+                {
+                    let global_default = self.settings.auto_update_threads;
+                    let is_private = self.is_tab_private(tabs, topo, id);
+                    let state = tabs.entry_or_default(id, is_private);
+                    state.toggle_auto_update(global_default);
+                } else {
+                    self.settings.auto_update_threads = !self.settings.auto_update_threads;
+                    out.save_settings = true;
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::BackToBoard => {
+                if let Some(TabKind::View(ChanRoute::Thread { board_code, .. })) = active_kind {
+                    let clean_board = board_code.trim_matches('/').to_lowercase();
+                    out.nav_actions.push((
+                        None,
+                        NavAction::FocusOrOpen {
+                            route: ChanRoute::Board {
+                                board_code: clean_board.clone(),
+                                page: 1,
+                                site: self.settings.site.name.clone(),
+                            },
+                            title: format!("/{}/ - Board", clean_board),
+                            focus: true,
+                        },
+                    ));
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::ToggleExpandMedia(path) => {
+                if let (Some(id), Some(kind)) = (active_id, active_kind) {
+                    return self.toggle_media_at_path(tabs, topo, id, &kind, path, false);
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::ToggleZoomMedia(path) => {
+                if let (Some(id), Some(kind)) = (active_id, active_kind) {
+                    return self.toggle_media_zoom_at_path(tabs, topo, id, &kind, path, false);
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::RequestLoadGif(key) => {
+                if media.get_gif(&key).is_none() {
+                    let priv_bytes = self.client.get_private_media(&key);
+                    return PluginTask::perform(
+                        async move {
+                            let anim = match &key {
+                                MediaKey::Ephemeral(_) => match priv_bytes {
+                                    Some(bytes) => GifAnimation::from_bytes(&bytes),
+                                    None => Err("Missing private GIF bytes".to_string()),
+                                },
+                                MediaKey::Disk(path) => GifAnimation::load_from_file(path),
+                            };
+                            (key, anim)
+                        },
+                        |(key, animation)| Message::GifLoaded { key, animation },
+                    );
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::PlayVideo(url) => {
+                let _ = self.media_player.play(&url, self.is_sandboxed());
+                PluginTask::none()
+            }
+            PostStreamMessage::StopVideo => PluginTask::none(),
+            PostStreamMessage::OpenMediaExternal(post_no) => {
+                if let (Some(id), Some(kind)) = (active_id, active_kind) {
+                    let is_sandboxed = self.is_sandboxed();
+                    let is_private = self.is_tab_private(tabs, topo, id);
+                    let post_ctx = tabs
+                        .entry_or_default(id, is_private)
+                        .post_with_context_by_no(&kind, post_no)
+                        .filter(|(p, _, _)| p.has_file());
+                    if let Some((post, thread_no, board_code)) = post_ctx {
+                        let store = self.archive_for_tab(tabs, topo, id);
+                        if let Some(target) =
+                            self.client
+                                .resolve_thread_media(store, &board_code, thread_no, &post)
+                        {
+                            if let Some(disk_path) = target.as_disk_path() {
+                                let _ = open_native_media_player(
+                                    &disk_path.to_string_lossy(),
+                                    is_sandboxed,
+                                );
+                            }
+                        } else {
+                            let client = self.client.clone();
+                            let store_cloned = store.cloned();
+                            let op_time = self.op_time_for_tab(tabs, id, post.time);
+                            return PluginTask::perform(
+                                download_thread_post_original(
+                                    client,
+                                    store_cloned,
+                                    board_code,
+                                    thread_no,
+                                    op_time,
+                                    post,
+                                ),
+                                move |(p_no, result)| {
+                                    if let Ok(key) = &result
+                                        && let Some(disk_path) = key.as_disk_path()
+                                    {
+                                        let _ = open_native_media_player(
+                                            &disk_path.to_string_lossy(),
+                                            is_sandboxed,
+                                        );
+                                    }
+                                    Message::OriginalMediaDownloaded {
+                                        tab_id: id,
+                                        post_no: p_no,
+                                        result,
+                                    }
+                                },
+                            );
+                        }
+                    }
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::SelectPostAndSwitchView { post_no, mode } => {
+                if let Some(id) = active_id {
+                    let is_private = self.is_tab_private(tabs, topo, id);
+                    let state = tabs.entry_or_default(id, is_private);
+                    state.view_mode = mode;
+                    if state.jump_to_local_post(post_no).is_some() {
+                        state.pending_scroll_target = Some(post_no);
+                    }
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::CloseOverlay => {
+                if let Some(id) = active_id
+                    && let Some(state) = tabs.get_mut(id)
+                {
+                    state.stream.clear_expanded_media();
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::BacklinkClicked(_) => PluginTask::none(),
+            PostStreamMessage::OpenThread {
+                board_code,
+                thread_no,
+                post_no,
+            } => self.open_cross_thread_tab(topo, out, board_code, thread_no, Some(post_no)),
+            PostStreamMessage::QuoteLeftClicked { path, target } => match target {
+                QuoteTarget::Local(quoted_no) => {
+                    if let Some(id) = active_id {
+                        let is_private = self.is_tab_private(tabs, topo, id);
+                        let state = tabs.entry_or_default(id, is_private);
+                        state.toggle_quote_at_path(path, quoted_no);
+                        self.push_view_hint(ViewSyncHint::EnsureTab {
+                            tab_id: id,
+                            is_private,
+                        });
+                    }
+                    PluginTask::none()
+                }
+                QuoteTarget::CrossThread {
+                    board_code,
+                    thread_no,
+                    post_no,
+                } => self.open_cross_thread_tab(topo, out, board_code, thread_no, post_no),
+                QuoteTarget::CrossBoard(board_code) => {
+                    self.open_cross_board_tab(topo, out, board_code)
+                }
+                QuoteTarget::Url(url) => {
+                    out.cross_url_actions.push(CrossUrlRequest {
+                        source_tab: active_id,
+                        url,
+                        mode: CrossUrlMode::OpenChild,
+                    });
+                    PluginTask::none()
+                }
+            },
+            PostStreamMessage::QuoteRightClicked { target } => match target {
+                QuoteTarget::Local(quoted_no) => {
+                    if let Some(id) = active_id {
+                        let is_private = self.is_tab_private(tabs, topo, id);
+                        let nav_opt = {
+                            let state = tabs.entry_or_default(id, is_private);
+                            state.jump_to_local_post(quoted_no).map(|_| {
+                                (
+                                    NavTarget::FocusCard {
+                                        item_no: quoted_no,
+                                        nested_path: None,
+                                        is_down: false,
+                                    },
+                                    state.view_mode,
+                                )
+                            })
+                        };
+                        if let (Some(kind), Some((nav, view_mode))) = (active_kind, nav_opt) {
+                            return self.scroll_to_nav_target(tabs, topo, out, &kind, view_mode, nav);
+                        }
+                    }
+                    PluginTask::none()
+                }
+                QuoteTarget::CrossThread {
+                    board_code,
+                    thread_no,
+                    post_no,
+                } => self.open_cross_thread_tab(topo, out, board_code, thread_no, post_no),
+                QuoteTarget::CrossBoard(board_code) => {
+                    self.open_cross_board_tab(topo, out, board_code)
+                }
+                QuoteTarget::Url(url) => {
+                    out.cross_url_actions.push(CrossUrlRequest {
+                        source_tab: active_id,
+                        url,
+                        mode: CrossUrlMode::OpenChild,
+                    });
+                    PluginTask::none()
+                }
+            },
+            PostStreamMessage::ToggleQuickReply => self.update_inner(
+                tabs,
+                media,
+                topo,
+                out,
+                Message::CommandTriggered(AppCommand::ToggleQuickReply),
+            ),
+            PostStreamMessage::QuotePost(post_no) => self.handle_quick_reply_message(
+                tabs,
+                topo,
+                out,
+                QuickReplyMessage::QuotePost(post_no),
+            ),
+            PostStreamMessage::QuotePostInThread {
+                board_code,
+                thread_no,
+                post_no,
+            } => self.handle_quick_reply_message(
+                tabs,
+                topo,
+                out,
+                QuickReplyMessage::QuotePostWithContext {
+                    board_code,
+                    thread_no,
+                    post_no,
+                },
+            ),
+            PostStreamMessage::TogglePostYou(post_no) => {
+                if let Some(id) = active_id {
+                    self.toggle_post_you_on_tab(tabs, topo, out, id, post_no);
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::OpenDeletePost(post_no) => self.handle_quick_reply_message(
+                tabs,
+                topo,
+                out,
+                QuickReplyMessage::OpenDeleteConfirm {
+                    post_no,
+                    board_code: String::new(),
+                    has_file: false,
+                },
+            ),
+            PostStreamMessage::QuickReply(qr_msg) => {
+                self.handle_quick_reply_message(tabs, topo, out, qr_msg)
+            }
+            PostStreamMessage::ToggleSelectPost(post_no) => {
+                if let Some(id) = active_id {
+                    let is_private = self.is_tab_private(tabs, topo, id);
+                    let state = tabs.entry_or_default(id, is_private);
+                    state.toggle_post_selection(post_no);
+                    if let Some(ref kind) = active_kind {
+                        state.ensure_focused_visible(kind, &self.compiled_filters);
+                    }
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::ClearSelectedPosts => {
+                if let Some(id) = active_id {
+                    let is_private = self.is_tab_private(tabs, topo, id);
+                    let state = tabs.entry_or_default(id, is_private);
+                    state.clear_post_selection();
+                    if let Some(ref kind) = active_kind {
+                        state.ensure_focused_visible(kind, &self.compiled_filters);
+                    }
+                }
+                PluginTask::none()
+            }
+            PostStreamMessage::ScreenshotSelectedPosts => {
+                self.trigger_active_screenshot(tabs, topo, ScreenshotScope::SelectedOrFocused)
+            }
+            PostStreamMessage::ScreenshotThread => {
+                self.trigger_active_screenshot(tabs, topo, ScreenshotScope::EntireThread)
+            }
+        }
+    }
+
+    pub(crate) fn trigger_active_screenshot(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        scope: ScreenshotScope,
+    ) -> PluginTask<Message> {
+        let Some(active_id) = topo.active_tab else {
+            return PluginTask::none();
+        };
+        match ChanScreenshotJob::from_tab_session(self, tabs, topo, active_id, scope) {
+            Ok(job) => {
+                if let Some(state) = tabs.get_mut(job.tab_id) {
+                    state.set_screenshot_in_progress_status(
+                        "⏳ Capturing screenshot...".to_string(),
+                    );
+                }
+                PluginTask::future(async move {
+                    tokio::task::yield_now().await;
+                    Message::ExecuteScreenshotCapture(Box::new(job))
+                })
+            }
+            Err(err) => {
+                if let Some(state) = tabs.get_mut(active_id) {
+                    state.set_screenshot_status(Some(format!("⚠ {}", err)));
+                }
+                PluginTask::perform(
+                    async move {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        active_id
+                    },
+                    Message::ExpireScreenshotStatus,
+                )
+            }
+        }
+    }
+}

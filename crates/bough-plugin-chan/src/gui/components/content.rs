@@ -1,25 +1,30 @@
-use iced::widget::{responsive, text, Space};
+use iced::widget::{Space, responsive, text};
 use iced::{Element, Widget};
 
-use crate::gui::app::{ChanPlugin, Message, TabSession};
+use crate::core::{ChanCore, TabSession};
+use crate::gui::components::ViewContext;
 use crate::gui::components::board_view::BoardView;
 use crate::gui::components::container_merged_view::ContainerMergedView;
 use crate::gui::components::thread_view::ThreadView;
-use crate::gui::components::ViewContext;
+use crate::gui::view_adapter::{
+    ChanIcedEvent, ChanIcedView, map_archive_ui_message, map_board_ui_message,
+    map_catalog_ui_message, map_post_stream_ui_message,
+};
 use crate::model::tab::{ChanRoute, TabId};
 
 pub struct ContentArea;
 
 impl ContentArea {
     pub fn view_plugin_route<'a>(
-        plugin: &'a ChanPlugin,
+        plugin: &'a ChanCore,
+        view: &'a ChanIcedView,
         tab_id: TabId,
         route: &ChanRoute,
         snap: bough_iced::PluginSnapshot<'a, ChanRoute, TabSession>,
         plugin_ctx: bough_iced::PluginViewContext<'a>,
-    ) -> Element<'a, Message> {
+    ) -> Element<'a, ChanIcedEvent> {
         let tab_state = snap.tab(tab_id).unwrap_or(&plugin.default_state);
-        let view_cache = plugin.view_caches.get_or_default(tab_id);
+        let view_cache = view.view_caches.get_or_default(tab_id);
         let is_refreshing = plugin.is_refreshing;
         let auto_update_threads = plugin.settings.auto_update_threads;
         let auto_update_interval_secs = plugin.settings.effective_auto_update_interval_secs();
@@ -106,7 +111,7 @@ impl ContentArea {
             match &route_cloned {
                 ChanRoute::Board { page, .. } => {
                     BoardView::view(node_board_code, *page as usize, ctx)
-                        .map(Message::Board)
+                        .map(map_board_ui_message)
                         .boxed()
                 }
                 ChanRoute::Thread { thread_no, .. } => {
@@ -131,7 +136,7 @@ impl ContentArea {
                         is_dead,
                         ctx,
                     )
-                    .map(Message::PostStream)
+                    .map(map_post_stream_ui_message)
                     .boxed()
                 }
                 ChanRoute::Catalog { .. } => {
@@ -142,12 +147,12 @@ impl ContentArea {
                         visible_threads,
                         ctx,
                     )
-                    .map(Message::Catalog)
+                    .map(map_catalog_ui_message)
                     .boxed()
                 }
                 ChanRoute::Archive { .. } => {
                     crate::gui::components::archive_view::ArchiveView::view(archive_board, ctx)
-                        .map(Message::Archive)
+                        .map(map_archive_ui_message)
                         .boxed()
                 }
                 ChanRoute::Custom { url, title } => {
@@ -166,15 +171,16 @@ impl ContentArea {
     }
 
     pub fn view_plugin_container<'a>(
-        plugin: &'a ChanPlugin,
+        plugin: &'a ChanCore,
+        view: &'a ChanIcedView,
         container_id: TabId,
         container_title: &'a str,
         child_thread_count: usize,
         snap: bough_iced::PluginSnapshot<'a, ChanRoute, TabSession>,
         plugin_ctx: bough_iced::PluginViewContext<'a>,
-    ) -> Element<'a, Message> {
+    ) -> Element<'a, ChanIcedEvent> {
         let tab_state = snap.tab(container_id).unwrap_or(&plugin.default_state);
-        let view_cache = plugin.view_caches.get_or_default(container_id);
+        let view_cache = view.view_caches.get_or_default(container_id);
         let is_refreshing = plugin.is_refreshing;
         let font_scale = plugin.settings.post_font_scale;
         let op_comment_max_height = plugin.settings.effective_op_comment_max_height();
@@ -232,7 +238,7 @@ impl ContentArea {
             };
 
             ContainerMergedView::view(container_title, child_thread_count, ctx)
-                .map(Message::PostStream)
+                .map(map_post_stream_ui_message)
                 .boxed()
         });
 
