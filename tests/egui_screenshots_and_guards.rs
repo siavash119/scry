@@ -1043,8 +1043,27 @@ fn test_all_8_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwrap_
         }
     }
 
-    // 4. Zero `http` image-loader feature in `bough-egui`
+    // 4. Zero `http` image-loader feature in `bough-egui` & complete `eframe` desktop features
     let root_toml = std::fs::read_to_string(ws_root.join("Cargo.toml")).expect("root Cargo.toml");
+    let eframe_line = root_toml
+        .lines()
+        .find(|l| l.trim_start().starts_with("eframe ="))
+        .expect("eframe line");
+    assert!(eframe_line.contains("default-features = false"));
+    for req_feat in [
+        "\"accesskit\"",
+        "\"clipboard\"",
+        "\"default_fonts\"",
+        "\"links\"",
+        "\"system_fonts\"",
+        "\"wayland\"",
+        "\"x11\"",
+    ] {
+        assert!(
+            eframe_line.contains(req_feat),
+            "workspace eframe must enable `{req_feat}`: {eframe_line}"
+        );
+    }
     let egui_extras_line = root_toml
         .lines()
         .find(|l| l.trim_start().starts_with("egui_extras"))
@@ -1053,4 +1072,27 @@ fn test_all_8_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwrap_
     for banned_http in ["\"http\"", "\"all_loaders\"", "ehttp"] {
         assert!(!egui_extras_line.contains(banned_http) && !egui_toml.contains(banned_http));
     }
+
+    // 5. Toolkit-free CLI screenshot job & OS clipboard helpers live in `core/screenshot.rs` (not duplicated in `gui/` or `egui_view/`)
+    for view_shot_rel in [
+        "crates/bough-plugin-chan/src/gui/screenshot.rs",
+        "crates/bough-plugin-chan/src/egui_view/screenshot.rs",
+    ] {
+        let shot_src = std::fs::read_to_string(ws_root.join(view_shot_rel)).expect("read shot rs");
+        let prod_shot = strip_cfg_test_module(&shot_src);
+        assert!(
+            !prod_shot.contains("wl-copy") && !prod_shot.contains("xclip"),
+            "{view_shot_rel} must delegate system clipboard PNG copy to core::screenshot"
+        );
+        assert!(
+            !prod_shot.contains("from_cli_screenshot_request_with_config"),
+            "{view_shot_rel} must delegate CLI screenshot job construction to ChanScreenshotJob::from_cli_request"
+        );
+    }
+    let egui_theme_src =
+        std::fs::read_to_string(ws_root.join("crates/bough-egui/src/theme.rs")).expect("theme rs");
+    assert!(
+        !egui_theme_src.contains("from_str_radix"),
+        "bough-egui/src/theme.rs must parse hex colors via bough_core::parse_hex_rgba"
+    );
 }

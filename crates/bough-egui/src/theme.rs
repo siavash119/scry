@@ -80,20 +80,11 @@ impl Default for AppPalette {
 
 /// Parses a `#rrggbb` or `#rrggbbaa` hex string into an [`egui::Color32`].
 pub fn hex_to_color32(hex: &str) -> Option<Color32> {
-    let clean = hex.trim().trim_start_matches('#');
-    if clean.len() == 6 && clean.is_ascii() {
-        let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
-        let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
-        let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
+    let [r, g, b, a] = bough_core::parse_hex_rgba(hex)?;
+    if a == 255 {
         Some(Color32::from_rgb(r, g, b))
-    } else if clean.len() == 8 && clean.is_ascii() {
-        let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
-        let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
-        let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
-        let a = u8::from_str_radix(&clean[6..8], 16).ok()?;
-        Some(Color32::from_rgba_unmultiplied(r, g, b, a))
     } else {
-        None
+        Some(Color32::from_rgba_unmultiplied(r, g, b, a))
     }
 }
 

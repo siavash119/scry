@@ -25,7 +25,7 @@ bough-plugin-notes = { path = "crates/bough-plugin-notes", default-features = fa
 bough-plugin-chan = { path = "crates/bough-plugin-chan", default-features = false }
 iced = { git = "https://github.com/iced-rs/iced", branch = "master", features = ["image", "tokio", "svg", "advanced", "advanced-shaping"] }
 egui = { version = "0.37.0", default-features = false, features = ["bytemuck", "default_fonts"] }
-eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "default_fonts", "wayland", "x11"] }
+eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "x11"] }
 egui_extras = { version = "0.37.0", default-features = false, features = ["file", "image", "gif", "webp"] }
 egui_virtual_list = "0.13.0"
 egui-wgpu = { version = "0.37.0", default-features = false }

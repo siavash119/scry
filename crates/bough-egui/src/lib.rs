@@ -2166,4 +2166,395 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn test_viewport_resize_sync_sidebar_drag_persist_and_detached_panel_geometry_sync() {
+        use bough_core::ShellSettings;
+        use bough_runtime::PluginPanelAction;
+
+        #[derive(Default)]
+        struct ResizePanelProbeCore {
+            resize_events: Vec<(Option<TabId>, f32, f32)>,
+        }
+
+        impl PluginCore for ResizePanelProbeCore {
+            type Route = DemoRoute;
+            type Settings = ();
+            type Message = bool;
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                "probe"
+            }
+
+            fn name(&self) -> &'static str {
+                "Resize & Panel Probe"
+            }
+
+            fn apply_settings(&mut self, _: (), _: &mut PluginTabStore<()>) {}
+
+            fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("probe://{}", route.slug)),
+                    default_title: format!("Probe: {}", route.slug),
+                    icon: "📐".to_string(),
+                    display_type: "Probe".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active_route: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                let slug = input.strip_prefix("probe://")?;
+                Some((
+                    NavAction::FocusOrOpen {
+                        route: DemoRoute {
+                            slug: slug.to_string(),
+                        },
+                        title: format!("Probe: {slug}"),
+                        focus: true,
+                    },
+                    PluginTask::none(),
+                ))
+            }
+
+            fn standalone_default_tabs(&self) -> Vec<(String, Self::Route)> {
+                vec![(
+                    "Probe Home".to_string(),
+                    DemoRoute {
+                        slug: "home".to_string(),
+                    },
+                )]
+            }
+
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                open_detached: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                let mut out = PluginOutcome::none();
+                if open_detached {
+                    out.panel_actions.push(PluginPanelAction::Open {
+                        panel_key: "inspector".to_string(),
+                        pin_to_tab: None,
+                    });
+                    out.panel_actions.push(PluginPanelAction::SetDetached {
+                        panel_key: "inspector".to_string(),
+                        tab_id: None,
+                        detached: true,
+                    });
+                }
+                out
+            }
+
+            fn on_event(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                event: PluginEvent<Self::Route>,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                if let PluginEvent::WindowResized {
+                    active_tab,
+                    content_width,
+                    content_height,
+                } = event
+                {
+                    self.resize_events
+                        .push((active_tab, content_width, content_height));
+                }
+                PluginOutcome::none()
+            }
+
+            fn is_panel_active(
+                &self,
+                panel_key: &str,
+                _target_tab: Option<TabId>,
+                _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+            ) -> bool {
+                panel_key == "inspector"
+            }
+
+            fn init(
+                &mut self,
+                _ctx: &PluginContext,
+                _settings: (),
+                _tabs: &mut PluginTabStore<()>,
+            ) -> PluginTask<bool> {
+                PluginTask::none()
+            }
+        }
+
+        struct ResizePanelProbeView;
+
+        impl PluginView<ResizePanelProbeCore> for ResizePanelProbeView {
+            fn ui(
+                &mut self,
+                ui: &mut egui::Ui,
+                _core: &ResizePanelProbeCore,
+                _tab_id: TabId,
+                route: &DemoRoute,
+                _snap: PluginSnapshot<'_, DemoRoute, (), bough_runtime::MediaStore>,
+                _ctx: &EguiViewContext<'_>,
+                _emit: &mut dyn FnMut(bool),
+            ) {
+                ui.label(format!("Probe view: {}", route.slug));
+            }
+
+            fn panel_meta(
+                &self,
+                _core: &ResizePanelProbeCore,
+                panel_key: &str,
+                _target_tab: Option<TabId>,
+                _snap: PluginSnapshot<'_, DemoRoute, (), bough_runtime::MediaStore>,
+            ) -> Option<EguiPanelMeta> {
+                (panel_key == "inspector").then(|| {
+                    EguiPanelMeta::new("Inspector Panel").with_min_size(240.0, 160.0)
+                })
+            }
+
+            fn ui_panel(
+                &mut self,
+                ui: &mut egui::Ui,
+                core: &ResizePanelProbeCore,
+                panel_key: &str,
+                target_tab: Option<TabId>,
+                snap: PluginSnapshot<'_, DemoRoute, (), bough_runtime::MediaStore>,
+                _palette: &AppPalette,
+                _is_detached: bool,
+                _emit: &mut dyn FnMut(bool),
+            ) -> Option<EguiPanelMeta> {
+                let meta = self.panel_meta(core, panel_key, target_tab, snap)?;
+                ui.label("Detached inspector body");
+                Some(meta)
+            }
+        }
+
+        let sandbox = TestSandbox::new("egui_resize_sidebar_detached_geom");
+        let profile = ShellProfile::sandboxed("probe-app", "Probe App", true, &sandbox);
+        let router = ViewRouter::new().with_core_and_view(
+            ResizePanelProbeCore::default(),
+            ResizePanelProbeView,
+        );
+        let mut shell = BrowserShell::new(profile, router);
+        let ctx = egui::Context::default();
+
+        // 1. Primary window resize: 1280x840 -> 1440x920 updates ShellWorkspace, persists shell.json, & notifies plugin
+        let primary_wid = shell.workspace().focused_id().expect("primary wid");
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 840.0),
+                )),
+                ..Default::default()
+            },
+        );
+        let initial_resizes = shell
+            .plugin::<ResizePanelProbeCore>("probe")
+            .expect("probe")
+            .resize_events
+            .len();
+
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1440.0, 920.0),
+                )),
+                ..Default::default()
+            },
+        );
+        let p_geom = shell
+            .workspace()
+            .window(primary_wid)
+            .expect("primary win")
+            .geometry;
+        assert!((p_geom.width - 1440.0).abs() < 1.0 && (p_geom.height - 920.0).abs() < 1.0);
+
+        let disk_settings_1: ShellSettings = serde_json::from_str(
+            &std::fs::read_to_string(shell.profile().shell_settings_path())
+                .expect("read shell.json after resize"),
+        )
+        .expect("parse shell.json");
+        assert!((disk_settings_1.window_width - 1440.0).abs() < 1.0);
+        assert!((disk_settings_1.window_height - 920.0).abs() < 1.0);
+
+        let probe_events = &shell
+            .plugin::<ResizePanelProbeCore>("probe")
+            .expect("probe")
+            .resize_events;
+        assert!(
+            probe_events.len() > initial_resizes,
+            "ViewRouter::notify_window_resized must fire when primary content pane dimensions change"
+        );
+        let (_, last_cw, last_ch) = *probe_events.last().expect("last resize event");
+        assert!((last_cw - (1440.0 - 250.0)).abs() < 4.0);
+        assert!((last_ch - 920.0).abs() < 4.0);
+
+        // 2. Drag sidebar resize handle from x=250 to x=340 and release -> persists sidebar_width to shell.json!
+        let screen_1440 = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 920.0));
+        let handle_start = egui::pos2(250.0, 400.0);
+        let handle_end = egui::pos2(340.0, 400.0);
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen_1440),
+                events: vec![
+                    egui::Event::PointerMoved(handle_start),
+                    egui::Event::PointerButton {
+                        pos: handle_start,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen_1440),
+                events: vec![egui::Event::PointerMoved(handle_end)],
+                ..Default::default()
+            },
+        );
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen_1440),
+                events: vec![egui::Event::PointerButton {
+                    pos: handle_end,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+        );
+        // Run one settled frame after pointer release
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen_1440),
+                ..Default::default()
+            },
+        );
+
+        let disk_settings_sb: ShellSettings = serde_json::from_str(
+            &std::fs::read_to_string(shell.profile().shell_settings_path())
+                .expect("read shell.json after sidebar resize"),
+        )
+        .expect("parse shell.json");
+        assert!(
+            (disk_settings_sb.sidebar_width - 340.0).abs() < 6.0,
+            "Sidebar drag release must persist updated sidebar_width to shell.json, got {}",
+            disk_settings_sb.sidebar_width
+        );
+
+        // 3. Secondary BrowserShell window viewport resize sync
+        shell.execute_shell_command(Some(primary_wid), ShellCommand::NewWindow);
+        let sec_wid = shell.workspace().focused_id().expect("sec wid");
+        assert_ne!(sec_wid, primary_wid);
+        let sec_vp_id = shell.viewport_id_for_window(sec_wid);
+
+        let mut sec_raw = egui::RawInput {
+            screen_rect: Some(screen_1440),
+            ..Default::default()
+        };
+        sec_raw.viewports.insert(
+            sec_vp_id,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(80.0, 60.0),
+                    egui::vec2(1020.0, 680.0),
+                )),
+                ..Default::default()
+            },
+        );
+        shell.run_headless_frame(&ctx, sec_raw);
+        let sec_geom = shell
+            .workspace()
+            .window(sec_wid)
+            .expect("sec win")
+            .geometry;
+        assert!((sec_geom.width - 1020.0).abs() < 1.0 && (sec_geom.height - 680.0).abs() < 1.0);
+
+        // 4. Detached AuxiliaryWindow DockablePanel: initial size only on spawn + OS move/resize persisted to shell.json
+        shell.send_plugin_message::<ResizePanelProbeCore>("probe", true);
+        let panel_id = DockablePanelId::new("probe", "inspector");
+        let panel_vp_id = panel_id.viewport_id();
+
+        // Frame 1 spawns the detached viewport
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen_1440),
+                ..Default::default()
+            },
+        );
+
+        // Frame 2 simulates OS move/resize of the detached panel viewport (`inner_rect` + `outer_rect`)
+        let mut panel_raw = egui::RawInput {
+            screen_rect: Some(screen_1440),
+            ..Default::default()
+        };
+        panel_raw.viewports.insert(
+            panel_vp_id,
+            egui::ViewportInfo {
+                inner_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(220.0, 140.0),
+                    egui::vec2(560.0, 460.0),
+                )),
+                outer_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(210.0, 110.0),
+                    egui::vec2(580.0, 490.0),
+                )),
+                ..Default::default()
+            },
+        );
+        shell.run_headless_frame(&ctx, panel_raw);
+
+        // Frame 3 (no new resize): builder must NOT re-emit stale InnerSize/OuterPosition commands
+        let out_settled = shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen_1440),
+                ..Default::default()
+            },
+        );
+        if let Some(vp_out) = out_settled.viewport_output.get(&panel_vp_id) {
+            assert!(
+                !vp_out
+                    .commands
+                    .iter()
+                    .any(|c| matches!(
+                        c,
+                        egui::ViewportCommand::InnerSize(_) | egui::ViewportCommand::OuterPosition(_)
+                    )),
+                "Steady-state detached panel frames must not emit stale InnerSize/OuterPosition commands: {:?}",
+                vp_out.commands
+            );
+        }
+
+        let disk_settings_panel: ShellSettings = serde_json::from_str(
+            &std::fs::read_to_string(shell.profile().shell_settings_path())
+                .expect("read shell.json after detached panel move/resize"),
+        )
+        .expect("parse shell.json");
+        let prefs = disk_settings_panel
+            .dockable_panels
+            .get(&panel_id.prefs_key())
+            .expect("persisted probe:inspector prefs");
+        assert!((prefs.width - 560.0).abs() < 1.0);
+        assert!((prefs.height - 460.0).abs() < 1.0);
+        assert_eq!(prefs.detached_x, Some(210.0));
+        assert_eq!(prefs.detached_y, Some(110.0));
+    }
 }

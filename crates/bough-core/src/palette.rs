@@ -414,6 +414,30 @@ pub fn resolve_theme_colors(theme: &str, custom: Option<&CustomColors>) -> Custo
     ThemePreset::Dark.colors()
 }
 
+/// Parses a 6- or 8-digit hex color string (`"#rrggbb"`, `"rrggbb"`, `"#rrggbbaa"`) into `[r, g, b, a]`.
+pub fn parse_hex_rgba(raw: &str) -> Option<[u8; 4]> {
+    let clean = raw.trim().trim_start_matches('#');
+    if !clean.is_ascii() {
+        return None;
+    }
+    match clean.len() {
+        6 => {
+            let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
+            Some([r, g, b, 255])
+        }
+        8 => {
+            let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
+            let a = u8::from_str_radix(&clean[6..8], 16).ok()?;
+            Some([r, g, b, a])
+        }
+        _ => None,
+    }
+}
+
 /// Optional per-plugin palette preference overriding the global shell theme when viewing a plugin's tabs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginThemeOverride {

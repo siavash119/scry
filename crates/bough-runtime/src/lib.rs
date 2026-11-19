@@ -13,8 +13,8 @@ pub mod workspace;
 
 pub use ipc::{
     IpcListener, bind_ipc_listener, bind_ipc_listener_for_profile, peek_cli_toolkit,
-    send_external_open_if_running, strip_no_ipc_args, strip_toolkit_args, try_forward_for_profile,
-    try_send_urls_to_running_instance,
+    resolve_launch_toolkit, send_external_open_if_running, strip_no_ipc_args, strip_toolkit_args,
+    try_forward_for_profile, try_send_urls_to_running_instance,
 };
 pub use media::{
     DecodedRgbaBuffer, GifAnimation, GifFrameRgba, MAX_ATLAS_TILE_WIDTH, MAX_SYNC_RGBA_PIXELS,
@@ -1839,38 +1839,35 @@ mod tests {
     }
 
     #[test]
-    fn test_cli_toolkit_flag_stripping_env_fallback_socket_scoping_and_plugin_context() {
+    fn test_cli_toolkit_flag_stripping_launch_resolution_socket_scoping_and_plugin_context() {
         let sandbox = TestSandbox::new("cli_toolkit_resolution");
         let base_prof = ShellProfile::multi_plugin("bough", "Bough").with_profile_dir(sandbox.path());
         let empty_router = RuntimeRouter::new();
 
-        // 1. peek_cli_toolkit precedence: CLI --toolkit > env BOUGH_TOOLKIT > None
+        // 1. peek_cli_toolkit is strictly CLI-flag driven (no BOUGH_TOOLKIT env var)
         assert_eq!(
-            peek_cli_toolkit(&["note:welcome".to_string()], None).expect("no flag or env"),
+            peek_cli_toolkit(&["note:welcome".to_string()]).expect("no flag"),
             None
         );
         assert_eq!(
-            peek_cli_toolkit(&["note:welcome".to_string()], Some("EGUI")).expect("env fallback"),
-            Some("egui".to_string())
-        );
-        assert_eq!(
-            peek_cli_toolkit(
-                &["--toolkit".to_string(), "iced".to_string(), "note:welcome".to_string()],
-                Some("egui")
-            )
-            .expect("cli overrides env"),
+            peek_cli_toolkit(&[
+                "--toolkit".to_string(),
+                "iced".to_string(),
+                "note:welcome".to_string()
+            ])
+            .expect("cli flag"),
             Some("iced".to_string())
         );
         assert_eq!(
-            peek_cli_toolkit(&["--toolkit=Egui".to_string()], None).expect("equals syntax"),
+            peek_cli_toolkit(&["--toolkit=Egui".to_string()]).expect("equals syntax"),
             Some("egui".to_string())
         );
         assert!(
-            peek_cli_toolkit(&["--toolkit".to_string(), "gtk".to_string()], None).is_err(),
+            peek_cli_toolkit(&["--toolkit".to_string(), "gtk".to_string()]).is_err(),
             "unknown toolkit must return Err"
         );
         assert!(
-            peek_cli_toolkit(&["--toolkit".to_string()], None).is_err(),
+            peek_cli_toolkit(&["--toolkit".to_string()]).is_err(),
             "missing value for --toolkit must return Err"
         );
         // `--` stops option stripping
@@ -1878,6 +1875,50 @@ mod tests {
             strip_toolkit_args(["--", "--toolkit", "egui"]).expect("after --"),
             (None, vec!["--".to_string(), "--toolkit".to_string(), "egui".to_string()])
         );
+
+        // Shared launcher helper `resolve_launch_toolkit`
+        assert_eq!(
+            resolve_launch_toolkit(&[], true, true).expect("dual default"),
+            Some("iced")
+        );
+        assert_eq!(
+            resolve_launch_toolkit(&[], false, true).expect("egui-only default"),
+            Some("egui")
+        );
+        assert_eq!(
+            resolve_launch_toolkit(&[], false, false).expect("headless default"),
+            None
+        );
+        assert_eq!(
+            resolve_launch_toolkit(&["--toolkit=egui".to_string()], true, true)
+                .expect("explicit egui"),
+            Some("egui")
+        );
+        assert!(
+            resolve_launch_toolkit(&["--toolkit=egui".to_string()], true, false).is_err(),
+            "uncompiled egui feature must return clear error"
+        );
+        assert!(
+            resolve_launch_toolkit(&["--toolkit=iced".to_string()], false, true).is_err(),
+            "uncompiled iced feature must return clear error"
+        );
+
+        // Guard: zero `BOUGH_TOOLKIT` env var reads in runtime or launcher crates
+        let ws_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("ws root");
+        for rel in [
+            "src/main.rs",
+            "crates/bough/src/main.rs",
+            "crates/bough-runtime/src/ipc.rs",
+        ] {
+            let src = std::fs::read_to_string(ws_root.join(rel)).expect("read file");
+            assert!(
+                !src.contains("BOUGH_TOOLKIT"),
+                "{rel} must not read unrequested BOUGH_TOOLKIT env var"
+            );
+        }
 
         // 2. resolve_and_dispatch_cli scopes socket to <app>-egui.sock & propagates toolkit_id to PluginContext
         let RuntimeCliOutcome::GuiLaunch { profile, request } = resolve_and_dispatch_cli(

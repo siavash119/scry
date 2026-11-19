@@ -1384,5 +1384,555 @@ fn test_post_card_inline_delete_confirmation_bar_buttons_toggle_and_shortcuts() 
     );
 }
 
+#[test]
+fn test_quick_reply_trilinear_mipmap_textures_and_custom_site_signin_label() {
+    use rschan::model::api::CaptchaChallenge;
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_qr_mipmaps_and_custom_signin");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let frame_input = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    // Configure custom ChanSite sys_base
+    for msg in [
+        SettingsMessage::SiteSysBaseChanged("https://sys.customboard.example".to_string()),
+        SettingsMessage::SaveSiteConfig,
+    ] {
+        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, Message::Settings(msg));
+    }
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/750");
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(Thread {
+                posts: vec![Post {
+                    no: 750,
+                    resto: 0,
+                    com: Some("OP 750".to_string()),
+                    ..Default::default()
+                }],
+            }),
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+
+    // Open Quick Reply (`q`), attach clipboard PNG + CAPTCHA, then trigger email verification error
+    press_key(&mut shell, &ctx, screen, egui::Key::Q, egui::Modifiers::NONE);
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(
+            tab_id,
+            QuickReplyMessage::ClipboardPngPicked(make_solid_png_bytes(8, 8, [40, 180, 90, 255])),
+        ),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(tab_id, QuickReplyMessage::SetPreviewMode(true)),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(
+            tab_id,
+            QuickReplyMessage::CaptchaLoaded {
+                tab_id,
+                result: Ok(CaptchaChallenge {
+                    challenge: "chal_mipmap_check".to_string(),
+                    ttl: 120,
+                    cd: 5,
+                    img_width: 180,
+                    img_height: 60,
+                    img_png_bytes: make_solid_png_bytes(180, 60, [20, 20, 20, 255]),
+                    bg_width: 260,
+                    bg_png_bytes: Some(make_solid_png_bytes(260, 60, [220, 220, 220, 255])),
+                    ..Default::default()
+                }),
+            },
+        ),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(
+            tab_id,
+            QuickReplyMessage::PostSubmitted {
+                tab_id,
+                is_new_thread: false,
+                password: "pw".to_string(),
+                subject: String::new(),
+                comment: ">>750".to_string(),
+                result: Err(
+                    "Posting from this IP range requires you to verify your email address."
+                        .to_string(),
+                ),
+            },
+        ),
+    );
+
+    let out = shell.run_headless_frame(&ctx, frame_input());
+    assert!(
+        contains_rendered_substr(&out, "🌐 1. Open sys.customboard.example/signin"),
+        "Sign-in button must derive host from ChanSite::signin_url(), got texts: {:?}",
+        rendered_texts(&out)
+    );
+    assert!(
+        !contains_rendered_substr(&out, "sys.4chan.org/signin"),
+        "Sign-in button must not hardcode sys.4chan.org/signin when ChanSite is customized"
+    );
+
+    // Inspect allocated `chan_qr_` textures in `ctx.tex_manager()` for trilinear mipmapping
+    let expected_opts = bough_egui::trilinear_mipmap_texture_options();
+    let tex_mgr = ctx.tex_manager();
+    let reader = tex_mgr.read();
+    let qr_textures: Vec<_> = reader
+        .allocated()
+        .filter(|(_, meta)| meta.name.starts_with("chan_qr_"))
+        .collect();
+    assert!(
+        qr_textures.len() >= 3,
+        "Expected clipboard preview + fg + bg CAPTCHA textures allocated (got {})",
+        qr_textures.len()
+    );
+    for (_, meta) in qr_textures {
+        assert_eq!(
+            meta.options, expected_opts,
+            "QuickReply texture '{}' must use trilinear_mipmap_texture_options()",
+            meta.name
+        );
+    }
+}
+
+#[test]
+fn test_multi_viewport_keyboard_routing_secondary_window_settings_and_detached_quick_reply() {
+    use bough_core::ShellCommand;
+    use rschan::model::command::AppCommand;
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_multi_viewport_key_routing");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let frame_input = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let primary_wid = shell.workspace().focused_id().expect("primary wid");
+    let op_tim = 1_710_770_000_111_u64;
+    let store = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .archive
+        .clone();
+    let op_time = 1_710_770_000_u64;
+    let thread_dir = store.thread_dir("g", op_time, 770);
+    store
+        .write_media_file(
+            &thread_dir.join(format!("{op_tim}.png")),
+            &make_solid_png_bytes(16, 16, [200, 80, 40, 255]),
+        )
+        .expect("write media");
+    let thread = Thread {
+        posts: vec![Post {
+            no: 770,
+            resto: 0,
+            time: op_time,
+            com: Some("OP 770".to_string()),
+            tim: Some(op_tim),
+            filename: Some("clip".to_string()),
+            ext: Some(".png".to_string()),
+            fsize: Some(1024),
+            w: Some(16),
+            h: Some(16),
+            tn_w: Some(16),
+            tn_h: Some(16),
+            ..Default::default()
+        }],
+    };
+    store.save_thread("g", 770, &thread).expect("save thread");
+    let g_tid = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/770");
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id: g_tid,
+            result: Ok(thread),
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+
+    // Copy post media to populate clipboard with an RGBA image, then open & detach QuickReply for g_tid
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::CopyPostMedia),
+    );
+    shell
+        .router_mut()
+        .plugin_mut::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan mut")
+        .last_clipboard_payload = None;
+
+    press_key(&mut shell, &ctx, screen, egui::Key::Q, egui::Modifiers::NONE);
+    press_key(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::D,
+        egui::Modifiers {
+            alt: true,
+            ..Default::default()
+        },
+    );
+    let panel_id = DockablePanelId::for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, g_tid);
+    let panel_vp = panel_id.viewport_id();
+    assert!(
+        shell
+            .plugin_header_context(CHAN_PLUGIN_ID)
+            .is_panel_detached(QUICK_REPLY_PANEL_KEY)
+    );
+
+    // Switch primary_wid to a different tab (`/a/`) so g_tid is NOT the active tab in primary_wid!
+    let a_tid = open_url_and_settle(&mut shell, &ctx, screen, "/a/");
+    assert_ne!(a_tid, g_tid);
+
+    // Open a secondary BrowserShell window (`sec_wid`)
+    shell.execute_shell_command(Some(primary_wid), ShellCommand::NewWindow);
+    let sec_wid = shell.workspace().focused_id().expect("sec wid");
+    assert_ne!(sec_wid, primary_wid);
+    let sec_vp = shell.viewport_id_for_window(sec_wid);
+
+    // 1. Focus primary_wid via WindowFocused(true) on ROOT, then focus sec_wid via WindowFocused(true) on sec_vp!
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            viewport_id: egui::ViewportId::ROOT,
+            screen_rect: Some(screen),
+            events: vec![egui::Event::WindowFocused(true)],
+            ..Default::default()
+        },
+    );
+    assert_eq!(shell.workspace().focused_id(), Some(primary_wid));
+
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            viewport_id: sec_vp,
+            screen_rect: Some(screen),
+            events: vec![egui::Event::WindowFocused(true)],
+            ..Default::default()
+        },
+    );
+    assert_eq!(shell.workspace().focused_id(), Some(sec_wid));
+
+    // Focus primary_wid again, then send Ctrl+t with `viewport_id: sec_vp` -> adds tab in `sec_wid`, NOT `primary_wid`!
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            viewport_id: egui::ViewportId::ROOT,
+            screen_rect: Some(screen),
+            events: vec![egui::Event::WindowFocused(true)],
+            ..Default::default()
+        },
+    );
+    let primary_tab_count_before = shell
+        .workspace()
+        .window(primary_wid)
+        .expect("primary")
+        .tab_tree()
+        .nodes
+        .len();
+    let sec_tab_count_before = shell
+        .workspace()
+        .window(sec_wid)
+        .expect("sec")
+        .tab_tree()
+        .nodes
+        .len();
+
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            viewport_id: sec_vp,
+            screen_rect: Some(screen),
+            events: vec![egui::Event::Key {
+                key: egui::Key::T,
+                physical_key: Some(egui::Key::T),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        },
+    );
+    assert_eq!(shell.workspace().focused_id(), Some(sec_wid));
+    assert_eq!(
+        shell
+            .workspace()
+            .window(primary_wid)
+            .expect("primary")
+            .tab_tree()
+            .nodes
+            .len(),
+        primary_tab_count_before
+    );
+    assert_eq!(
+        shell
+            .workspace()
+            .window(sec_wid)
+            .expect("sec")
+            .tab_tree()
+            .nodes
+            .len(),
+        sec_tab_count_before + 1
+    );
+
+    // 2. SettingsWindow viewport: background tab shortcuts (Ctrl+t, x) must NOT fire, and Escape closes SettingsWindow!
+    bough_egui::unfocus_all(&ctx);
+    shell.open_settings(Some("appearance"));
+    assert!(shell.settings().is_window_open());
+    let settings_vp = BrowserShell::settings_viewport_id();
+    let sec_tabs_with_settings = shell
+        .workspace()
+        .window(sec_wid)
+        .expect("sec")
+        .tab_tree()
+        .nodes
+        .len();
+
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            viewport_id: settings_vp,
+            screen_rect: Some(screen),
+            events: vec![
+                egui::Event::Key {
+                    key: egui::Key::T,
+                    physical_key: Some(egui::Key::T),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers {
+                        ctrl: true,
+                        ..Default::default()
+                    },
+                },
+                egui::Event::Key {
+                    key: egui::Key::X,
+                    physical_key: Some(egui::Key::X),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    assert!(shell.settings().is_window_open());
+    assert_eq!(
+        shell
+            .workspace()
+            .window(sec_wid)
+            .expect("sec")
+            .tab_tree()
+            .nodes
+            .len(),
+        sec_tabs_with_settings,
+        "Keys pressed inside SettingsWindow must never trigger background browser tab shortcuts"
+    );
+
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            viewport_id: settings_vp,
+            screen_rect: Some(screen),
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    assert!(
+        !shell.settings().is_window_open(),
+        "Escape inside SettingsWindow must close SettingsWindow"
+    );
+    assert!(
+        shell.is_panel_open(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY),
+        "Closing SettingsWindow via Escape must leave detached QuickReplyPanel open"
+    );
+
+    // 3. Detached QuickReplyPanel (`panel_vp` for `g_tid`) while `sec_wid` is focused and `primary_wid` is on `a_tid`:
+    //    - Ctrl+v attaches clipboard PNG onto `g_tid`
+    //    - Tab cycles focus without firing background tab commands
+    //    - Ctrl+Enter submits `g_tid`'s draft
+    //    - Alt+d docks `panel_id`, and Escape closes `panel_id`!
+    bough_egui::unfocus_all(&ctx);
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            viewport_id: panel_vp,
+            screen_rect: Some(screen),
+            events: vec![egui::Event::Key {
+                key: egui::Key::V,
+                physical_key: Some(egui::Key::V),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        },
+    );
+    assert!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(g_tid))
+            .is_some_and(|s| s.draft.clipboard_image_png.is_some()),
+        "Ctrl+v inside detached QuickReplyPanel must attach clipboard image onto owning g_tid"
+    );
+
+    // Tab focus cycle inside detached panel
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            viewport_id: panel_vp,
+            screen_rect: Some(screen),
+            events: vec![egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: Some(egui::Key::Tab),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    assert!(
+        ctx.memory(|m| m.focused().is_some()),
+        "Tab inside detached QuickReplyPanel must cycle widget focus"
+    );
+
+    // Ctrl+Enter submits g_tid's draft end-to-end via FixtureTransport -> records (You) post on thread #770!
+    assert!(store.get_user_posts_for_thread("g", 770).is_empty());
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(g_tid, QuickReplyMessage::ToggleKeepOpen),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(
+            g_tid,
+            QuickReplyMessage::CommentChanged("Detached submit test".to_string()),
+        ),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(
+            g_tid,
+            QuickReplyMessage::CaptchaLoaded {
+                tab_id: g_tid,
+                result: Ok(rschan::model::api::CaptchaChallenge {
+                    challenge: "noop".to_string(),
+                    ..Default::default()
+                }),
+            },
+        ),
+    );
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            viewport_id: panel_vp,
+            screen_rect: Some(screen),
+            events: vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: Some(egui::Key::Enter),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers {
+                    ctrl: true,
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        },
+    );
+    for _ in 0..8 {
+        if !store.get_user_posts_for_thread("g", 770).is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        shell.run_headless_frame(&ctx, frame_input());
+    }
+    assert!(
+        !store.get_user_posts_for_thread("g", 770).is_empty(),
+        "Ctrl+Enter inside detached QuickReplyPanel must submit g_tid's draft onto thread #770"
+    );
+
+    // Alt+d inside detached QuickReplyPanel toggles detach off (docks back into browser window)
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            viewport_id: panel_vp,
+            screen_rect: Some(screen),
+            events: vec![egui::Event::Key {
+                key: egui::Key::D,
+                physical_key: Some(egui::Key::D),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers {
+                    alt: true,
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        },
+    );
+    assert!(
+        !shell
+            .settings()
+            .dockable_panels
+            .get("chan:quick_reply")
+            .is_some_and(|p| p.detached),
+        "Alt+d inside detached QuickReplyPanel must dock the panel back"
+    );
+
+    // Re-detach panel_id and press Escape (while input unfocused) inside panel_vp -> closes panel_id!
+    shell.handle_dockable_panel_ui_action(
+        Some(primary_wid),
+        &panel_id,
+        bough_egui::DockablePanelUiAction::ToggleDetach,
+    );
+    assert!(shell.is_panel_open(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY));
+    bough_egui::unfocus_all(&ctx);
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            viewport_id: panel_vp,
+            screen_rect: Some(screen),
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    assert!(
+        !shell.is_panel_open(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY),
+        "Escape inside detached QuickReplyPanel (when input unfocused) must close that panel"
+    );
+}
+
 
 

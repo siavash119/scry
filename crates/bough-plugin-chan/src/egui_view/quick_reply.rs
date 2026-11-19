@@ -12,7 +12,7 @@ use bough_runtime::{ClipboardPayload, MediaStore, PluginInputRole};
 use egui::{
     Align, Color32, ColorImage, ComboBox, CornerRadius, CursorIcon, Frame, Id, Image, Layout,
     Margin, Pos2, Rect, RichText, ScrollArea, Sense, Slider, Stroke, StrokeKind, TextEdit,
-    TextureHandle, TextureOptions, Ui, Vec2,
+    TextureHandle, Ui, Vec2,
 };
 
 use crate::core::message::QuickReplyMessage;
@@ -620,10 +620,19 @@ pub(crate) fn render_quick_reply_panel(
                                 .size(11.0)
                                 .color(p.accent),
                             );
+                            let signin_url = core.settings.site.signin_url();
+                            let signin_display = signin_url
+                                .strip_prefix("https://")
+                                .or_else(|| signin_url.strip_prefix("http://"))
+                                .unwrap_or(&signin_url);
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
-                                if ui_toolbar_button(ui, "🌐 1. Open sys.4chan.org/signin", &p)
-                                    .clicked()
+                                if ui_toolbar_button(
+                                    ui,
+                                    &format!("🌐 1. Open {signin_display}"),
+                                    &p,
+                                )
+                                .clicked()
                                 {
                                     emit_qr(
                                         out_messages,
@@ -711,7 +720,7 @@ fn load_png_bytes_to_texture(
         rgba.height().max(1) as usize,
     ];
     let color_img = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-    Some(ctx.load_texture(name, color_img, TextureOptions::LINEAR))
+    Some(ctx.load_texture(name, color_img, trilinear_mipmap_texture_options()))
 }
 
 fn insert_text_into_comment(

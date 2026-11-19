@@ -179,4 +179,114 @@ impl ChanScreenshotJob {
             saved_path,
         })
     }
+
+    /// Constructs a toolkit-free [`ChanScreenshotJob`] from a prepared CLI screenshot request.
+    pub fn from_cli_request(prep: &crate::cli::PreparedScreenshotInput) -> Result<Self, String> {
+        let render_width = prep.width as f32;
+        let font_scale = prep.settings.post_font_scale;
+        let op_time = prep.thread.op().map(|op| op.time).unwrap_or(0);
+
+        let (session, tab_kind, plan) = TabSession::from_cli_screenshot_request_with_config(
+            &prep.board,
+            prep.thread_no,
+            prep.thread.clone(),
+            &prep.posts,
+            prep.mode,
+            prep.expand_images,
+            render_width,
+            &prep.settings.screenshot_filename_config,
+        )?;
+
+        let save_dest = Some(prep.output.clone().unwrap_or_else(|| {
+            resolve_screenshot_output_path(&prep.settings, &plan, op_time)
+        }));
+
+        Ok(Self {
+            tab_id: 0,
+            tab_kind,
+            plan,
+            session,
+            compiled_filters: Vec::new(),
+            client: ChanClient::with_fixtures(prep.settings.site.clone()),
+            archive: Some(ArchiveStore::new(&prep.storage_dir)),
+            render_width,
+            render_height: 900.0,
+            font_scale,
+            op_comment_max_height: 0.0,
+            post_card_width_mode: PostCardWidthMode::Expand,
+            post_card_max_width: render_width,
+            crop_to_content_width: false,
+            effective_theme: prep.effective_theme.clone(),
+            save_dest,
+            copy_to_clipboard: prep.clipboard,
+        })
+    }
+}
+
+/// Copies encoded PNG bytes to the OS clipboard from headless CLI using standard system utilities
+/// (`wl-copy` on Wayland, `xclip` on X11).
+pub fn copy_png_to_system_clipboard(png_bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let candidates: &[(&str, &[&str])] = &[
+        ("wl-copy", &["--type", "image/png"]),
+        ("xclip", &["-selection", "clipboard", "-t", "image/png", "-i"]),
+    ];
+
+    for (bin, args) in candidates {
+        if let Ok(mut child) = Command::new(bin)
+            .args(*args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(png_bytes);
+            }
+            if let Ok(status) = child.wait()
+                && status.success()
+            {
+                return Ok(());
+            }
+        }
+    }
+    Err("No compatible clipboard utility (wl-copy or xclip) succeeded".to_string())
+}
+
+/// Shared toolkit-free CLI `screenshot` pipeline preparing `ArchiveStore` thread/media inputs,
+/// delegating rasterization + atomic persistence to `render_fn`, and copying PNG bytes to the
+/// system clipboard when requested.
+pub async fn execute_cli_screenshot_with_renderer(
+    args: crate::cli::CliArgs,
+    effective_theme: Option<CustomColors>,
+    fallback_settings: Option<AppSettings>,
+    skip_system_clipboard: bool,
+    render_fn: impl FnOnce(ChanScreenshotJob) -> Result<RenderedScreenshot, String>,
+) -> Result<crate::cli::ScreenshotSummary, String> {
+    let mut prep =
+        crate::cli::prepare_cli_screenshot_with_fallback(args, fallback_settings).await?;
+    if let Some(theme) = effective_theme {
+        prep.effective_theme = theme;
+    }
+    let job = ChanScreenshotJob::from_cli_request(&prep)?;
+    let post_count = job.plan.post_nos.len();
+    let rendered = render_fn(job)?;
+    let output_path = rendered
+        .saved_path
+        .ok_or_else(|| "Screenshot destination path missing".to_string())?;
+
+    if prep.clipboard && !skip_system_clipboard {
+        copy_png_to_system_clipboard(&rendered.png_bytes)?;
+    }
+
+    Ok(crate::cli::ScreenshotSummary {
+        board: prep.board,
+        thread_no: prep.thread_no,
+        post_count,
+        width: rendered.width,
+        height: rendered.height,
+        output_path,
+    })
 }

@@ -77,20 +77,11 @@ impl Default for AppPalette {
 
 /// Parses a hex color string like `"#ffffff"` or `"ffffff"` into an `iced::Color`.
 pub fn hex_to_color(hex: &str) -> Option<Color> {
-    let clean = hex.trim().trim_start_matches('#');
-    if clean.len() == 6 && clean.is_ascii() {
-        let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
-        let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
-        let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
+    let [r, g, b, a] = bough_core::parse_hex_rgba(hex)?;
+    if a == 255 {
         Some(Color::from_rgb8(r, g, b))
-    } else if clean.len() == 8 && clean.is_ascii() {
-        let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
-        let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
-        let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
-        let a = u8::from_str_radix(&clean[6..8], 16).ok()?;
-        Some(Color::from_rgba8(r, g, b, a as f32 / 255.0))
     } else {
-        None
+        Some(Color::from_rgba8(r, g, b, a as f32 / 255.0))
     }
 }
 
