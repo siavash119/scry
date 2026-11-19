@@ -65,27 +65,38 @@ pub use media::{
 };
 pub use page_layout::PageLayout;
 pub use plugin::{
-    CrossUrlMode, CrossUrlRequest, LivePluginTab, OpenPanelInfo, PluginEvent, PluginHeaderAction,
+    ClipboardPayload, ClipboardReadData, ClipboardReadKind, ClipboardReadRequest, CorePluginOutcome,
+    CorePluginSnapshot, CorePluginStateRef, CoreUpdateContext, CrossUrlMode, CrossUrlRequest,
+    FileDialogKind, FileDialogRequest, FileDialogSpec, FocusCycleIntent, FocusTarget,
+    LivePluginTab, OpenPanelInfo, PluginBoxFuture, PluginCore, PluginEvent, PluginHeaderAction,
     PluginHeaderContext, PluginInputEvent, PluginOutcome, PluginPanelAction, PluginRoute,
-    PluginRouteMeta, PluginSettingsSection, PluginSnapshot, PluginStateRef, PluginTopology,
-    PluginUpdateContext, PluginViewContext, RouteInPlaceUpdate, SYSTEM_PLUGIN_ID, SettingsStatus,
-    ViewPlugin,
+    PluginRouteMeta, PluginScreenshotRequest, PluginSettingsSection, PluginSnapshot,
+    PluginStateRef, PluginSubscriptions, PluginTask, PluginTimerSpec, PluginTopology,
+    PluginUpdateContext, PluginView, PluginViewContext, PluginViewUpdateResult, PluginWakeupSpec,
+    RegisteredPluginTypes,
+    RenderedScreenshot, RouteInPlaceUpdate, SYSTEM_PLUGIN_ID, ScrollAlignMode, ScrollIntent,
+    ScrollOp, ScrollSlot, SettingsBadgeSpec, SettingsButtonKind, SettingsButtonSpec,
+    SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec, SettingsInlineInput,
+    SettingsInputField, SettingsPathRowData, SettingsSectionSpec, SettingsStatus, SettingsTone,
+    StreamScrollerKind, ViewEvent, ViewPlugin, clipboard_payload_to_iced, modifiers_to_core,
+    unimplemented_route_placeholder,
 };
 pub use profile::{
-    DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, launch_external_url, open_local_folder,
-    persist_file_nonblocking, pick_directory, pick_open_file, pick_open_settings_file,
-    pick_save_file, pick_save_settings_file,
+    DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, execute_file_dialog_spec, launch_external_url,
+    open_local_folder, persist_file_nonblocking, pick_directory, pick_open_file,
+    pick_open_settings_file, pick_save_file, pick_save_settings_file,
 };
 pub use router::{
-    DynPluginMessage, RouterHeaderAction, RouterMessage, ViewRouter, collect_view_descendants,
+    DynPluginMessage, IntoRegisteredPlugin, PairedPlugin, RegisteredPluginBundle,
+    RouterHeaderAction, RouterMessage, ViewRouter, collect_view_descendants,
 };
 pub use scroll_ops::{
     DEFAULT_SCROLL_INSET, ExpandedMediaPlacement, ScrollAlignmentMode, WidgetPlacement,
     compute_collapse_scroll_delta, compute_expanded_media_scroll_delta,
     compute_expanded_media_scroll_delta_with_inset, compute_placement_scroll_delta,
-    compute_placement_scroll_delta_with_inset, find_bounds, find_expanded_media_bounds,
-    scroll_by_offset_op, scroll_expanded_media_into_view, scroll_into_view,
-    scroll_into_view_with_inset,
+    compute_placement_scroll_delta_with_inset, execute_scroll_intents, find_bounds,
+    find_expanded_media_bounds, scroll_by_offset_op, scroll_expanded_media_into_view,
+    scroll_into_view, scroll_into_view_with_inset,
 };
 pub use search_bar::{
     BOTTOM_SEARCH_INPUT_ID, SearchBar, SearchBarMessage, SearchStatus, TabSearchState,
@@ -5649,5 +5660,584 @@ mod tests {
         });
         assert!(!shell.media_cache().has_cached_direct_gpu_handle(&priv_full_key));
         assert!(!shell.media_cache().has_cached_full_media(&priv_full_key));
+    }
+
+    #[tokio::test]
+    async fn test_plugin_view_incremental_porting_fallbacks_and_placeholder() {
+        use bough_runtime::{
+            PluginCore, PluginOutcome as CoreOutcome, PluginScreenshotRequest, PluginTask,
+            PluginUpdateContext as CoreCtx,
+        };
+
+        #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        enum MockRoute {
+            Thread(u64),
+            Catalog,
+        }
+
+        #[derive(Debug, Clone)]
+        enum MockMsg {
+            TakeShot,
+            ShotResult(Result<(u32, u32), String>),
+            OpenPanel,
+        }
+
+        #[derive(Default)]
+        struct MockCore {
+            last_shot: Option<Result<(u32, u32), String>>,
+        }
+
+        impl RegisteredPluginTypes for MockCore {
+            type Route = MockRoute;
+            type Message = MockMsg;
+            type TabState = String;
+        }
+
+        impl PluginCore for MockCore {
+            type Route = MockRoute;
+            type Settings = ();
+            type Message = MockMsg;
+            type TabState = String;
+
+            fn id(&self) -> &'static str {
+                "inc"
+            }
+
+            fn name(&self) -> &'static str {
+                "Incremental Port"
+            }
+
+            fn supports_custom_container(&self) -> bool {
+                true
+            }
+
+            fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+                match route {
+                    MockRoute::Thread(no) => PluginRouteMeta {
+                        canonical_uri: Some(format!("inc://thread/{no}")),
+                        default_title: format!("Thread #{no}"),
+                        icon: "🧵".to_string(),
+                        display_type: "Thread".to_string(),
+                    },
+                    MockRoute::Catalog => PluginRouteMeta {
+                        canonical_uri: Some("inc://catalog".to_string()),
+                        default_title: "Catalog".to_string(),
+                        icon: "🗂".to_string(),
+                        display_type: "Catalog".to_string(),
+                    },
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                if input == "inc://catalog" {
+                    return Some((
+                        NavAction::FocusOrOpen {
+                            route: MockRoute::Catalog,
+                            title: "Catalog".to_string(),
+                            focus: true,
+                        },
+                        PluginTask::none(),
+                    ));
+                }
+                let no: u64 = input.strip_prefix("inc://thread/")?.parse().ok()?;
+                Some((
+                    NavAction::FocusOrOpen {
+                        route: MockRoute::Thread(no),
+                        title: format!("Thread #{no}"),
+                        focus: true,
+                    },
+                    PluginTask::none(),
+                ))
+            }
+
+            fn update(
+                &mut self,
+                ctx: CoreCtx,
+                _state: bough_runtime::PluginStateRef<'_, Self::Route, Self::TabState>,
+                msg: Self::Message,
+            ) -> CoreOutcome<Self::Route, Self::Message> {
+                match msg {
+                    MockMsg::TakeShot => CoreOutcome::none().with_screenshot_request(
+                        PluginScreenshotRequest::new(ctx.active_tab, 123u64, |res| {
+                            MockMsg::ShotResult(res.map(|s| (s.width, s.height)))
+                        }),
+                    ),
+                    MockMsg::ShotResult(res) => {
+                        self.last_shot = Some(res);
+                        CoreOutcome::none()
+                    }
+                    MockMsg::OpenPanel => CoreOutcome::none().with_panel_action(
+                        PluginPanelAction::Open {
+                            panel_key: "reply".to_string(),
+                            pin_to_tab: None,
+                        },
+                    ),
+                }
+            }
+        }
+
+        // Minimal view implementing ONLY `view` (for Thread) + `unimplemented_route_placeholder` for Catalog,
+        // relying on default fallbacks for `view_container`, `view_panel`, `render_screenshot`, and `visual_subscription`,
+        // while tracking cache lifecycle hooks!
+        #[derive(Default)]
+        struct MinimalThreadOnlyView;
+
+        impl PluginView<MockCore> for MinimalThreadOnlyView {
+            type ViewMessage = ();
+
+            fn view<'a>(
+                &'a self,
+                core: &'a MockCore,
+                _tab_id: TabId,
+                route: &MockRoute,
+                _snap: PluginSnapshot<'a, MockRoute, String>,
+                ctx: PluginViewContext<'a>,
+            ) -> Element<'a, ViewEvent<MockMsg, ()>> {
+                match route {
+                    MockRoute::Thread(no) => iced::widget::text(format!("Ported Thread #{no}"))
+                        .color(ctx.palette.text_primary)
+                        .boxed(),
+                    MockRoute::Catalog => {
+                        unimplemented_route_placeholder(&core.route_meta(route), &ctx.palette)
+                    }
+                }
+            }
+        }
+
+        #[derive(Default)]
+        struct CacheTrackingView {
+            closed_tabs: Vec<TabId>,
+            reset_tabs: Vec<TabId>,
+            private_purged: usize,
+        }
+
+        impl PluginView<MockCore> for CacheTrackingView {
+            type ViewMessage = ();
+
+            fn view<'a>(
+                &'a self,
+                core: &'a MockCore,
+                _tab_id: TabId,
+                route: &MockRoute,
+                _snap: PluginSnapshot<'a, MockRoute, String>,
+                ctx: PluginViewContext<'a>,
+            ) -> Element<'a, ViewEvent<MockMsg, ()>> {
+                unimplemented_route_placeholder(&core.route_meta(route), &ctx.palette)
+            }
+
+            fn on_tab_closed(&mut self, tab_id: TabId) {
+                self.closed_tabs.push(tab_id);
+            }
+
+            fn on_tab_reset(&mut self, tab_id: TabId) {
+                self.reset_tabs.push(tab_id);
+            }
+
+            fn on_all_private_closed(&mut self) {
+                self.private_purged += 1;
+            }
+        }
+
+        let Some(renderer) = <iced::Renderer as Headless>::new(
+            renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        else {
+            panic!("headless renderer unavailable");
+        };
+
+        let sandbox = TestSandbox::new("plugin_view_fallbacks");
+        let profile = ShellProfile::sandboxed("inc-test", "Inc Test", false, &sandbox);
+        let router = ViewRouter::new()
+            .with_core_and_view(MockCore::default(), MinimalThreadOnlyView)
+            .with_initial_typed_tab::<MockCore>("inc", None, &MockRoute::Thread(100));
+        let (mut shell, _) = BrowserShell::new(profile, router);
+
+        // Render ported Thread route and unported Catalog placeholder without panicking
+        {
+            let mut el1 = shell.view();
+            let mut tree1 = Tree::empty();
+            tree1.diff(&mut el1);
+            el1.layout(
+                &mut tree1,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(960.0, 700.0)),
+            );
+        }
+
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+            "inc://catalog".to_string(),
+        )));
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
+        let _ = shell.send_plugin_message::<MockCore>("inc", MockMsg::OpenPanel);
+        let _ = shell.send_plugin_message::<MockCore>("inc", MockMsg::TakeShot);
+        assert!(
+            shell
+                .plugin::<MockCore>("inc")
+                .and_then(|c| c.last_shot.as_ref())
+                .is_some_and(|r| r.as_ref().is_err_and(|e| e.contains("not implemented"))),
+            "Default render_screenshot fallback must return clear capability diagnostic"
+        );
+
+        let mut el2 = shell.view();
+        let mut tree2 = Tree::empty();
+        tree2.diff(&mut el2);
+        el2.layout(
+            &mut tree2,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(960.0, 700.0)),
+        );
+
+        // Verify cache cleanup hooks on CacheTrackingView
+        let sandbox2 = TestSandbox::new("plugin_view_cache_hooks");
+        let profile2 = ShellProfile::sandboxed("inc-hooks", "Inc Hooks", false, &sandbox2);
+        let router2 = ViewRouter::new()
+            .with_core_and_view(MockCore::default(), CacheTrackingView::default())
+            .with_initial_typed_tab::<MockCore>("inc", None, &MockRoute::Thread(1));
+        let (mut shell2, _) = BrowserShell::new(profile2, router2);
+        let t1 = shell2
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("t1");
+        let cat_route = shell2
+            .router()
+            .encode_route::<MockCore>("inc", &MockRoute::Catalog)
+            .expect("encode catalog");
+        let _ = shell2.modify_focused_tab(TabModifyOp::UpdateRouteInPlace {
+            tab_id: t1,
+            title: Some("Catalog".to_string()),
+            kind: ShellTabKind::View(cat_route),
+            record_history: true,
+        });
+        assert_eq!(
+            shell2
+                .router()
+                .plugin_view::<CacheTrackingView>("inc")
+                .expect("view")
+                .reset_tabs,
+            vec![t1]
+        );
+        let _ = shell2.update(ShellMessage::ShellCmd(ShellCommand::NewPrivateWindow));
+        let priv_wid = shell2.focused_window_id().expect("priv wid");
+        let _ = shell2.update(ShellMessage::WindowClosed(priv_wid));
+        assert_eq!(
+            shell2
+                .router()
+                .plugin_view::<CacheTrackingView>("inc")
+                .expect("view")
+                .private_purged,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn test_declarative_settings_section_spec_iced_render_textarea_sync_and_sandboxed_picker()
+     {
+        use bough_runtime::{
+            FileDialogRequest, PluginCore, PluginOutcome as CoreOutcome, PluginTask,
+            PluginUpdateContext as CoreCtx, SettingsBadgeSpec, SettingsButtonSpec,
+            SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec, SettingsInlineInput,
+            SettingsInputField, SettingsPathRowData, SettingsSectionSpec, SettingsTone,
+        };
+        use std::path::PathBuf;
+
+        #[derive(Debug, Clone)]
+        enum SpecMsg {
+            ToggleFlag(bool),
+            StepVal(String),
+            EditFilter(String),
+            ClearFilters,
+            PickedDir(Option<PathBuf>),
+            SetPath(String),
+            Noop,
+        }
+
+        #[derive(Default)]
+        struct SpecCore {
+            flag: bool,
+            filter_rules: String,
+            picked_dirs: Vec<Option<PathBuf>>,
+        }
+
+        impl RegisteredPluginTypes for SpecCore {
+            type Route = String;
+            type Message = SpecMsg;
+            type TabState = ();
+        }
+
+        impl PluginCore for SpecCore {
+            type Route = String;
+            type Settings = ();
+            type Message = SpecMsg;
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                "spec_plug"
+            }
+
+            fn name(&self) -> &'static str {
+                "Spec Plugin"
+            }
+
+            fn route_meta(&self, r: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("spec://{r}")),
+                    default_title: r.clone(),
+                    icon: "🧪".to_string(),
+                    display_type: "Spec".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                _input: &str,
+                _active: Option<&Self::Route>,
+                _priv: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                None
+            }
+
+            fn settings_sections(&self) -> Vec<PluginSettingsSection> {
+                vec![PluginSettingsSection {
+                    id: "main".to_string(),
+                    label: "Main".to_string(),
+                }]
+            }
+
+            fn settings_section_spec(&self, _sec: &str) -> SettingsSectionSpec<Self::Message> {
+                SettingsSectionSpec::new(vec![SettingsCardSpec::new(
+                    "Declarative Controls",
+                    vec![
+                        SettingsControlSpec::toggle(
+                            "Enable Feature",
+                            Some("Desc".to_string()),
+                            self.flag,
+                            SpecMsg::ToggleFlag,
+                        ),
+                        SettingsControlSpec::Stepper {
+                            label: "Width".to_string(),
+                            description: None,
+                            value_display: "760px".to_string(),
+                            inline_input: Some(SettingsInlineInput::new(
+                                "760",
+                                "760",
+                                60.0,
+                                SpecMsg::StepVal,
+                            )),
+                            decrement_label: "−40px".to_string(),
+                            on_decrement: Some(SpecMsg::Noop),
+                            increment_label: "+40px".to_string(),
+                            on_increment: Some(SpecMsg::Noop),
+                            extra_chips: vec![SettingsButtonSpec::chip("0", SpecMsg::Noop)],
+                            reset: Some(SettingsButtonSpec::chip("Reset", SpecMsg::Noop)),
+                        },
+                        SettingsControlSpec::InputRow {
+                            fields: vec![
+                                SettingsInputField::new("tok", "Token", SpecMsg::StepVal)
+                                    .with_label("Token"),
+                                SettingsInputField::new("1234", "PIN", SpecMsg::StepVal)
+                                    .with_label("PIN")
+                                    .password(true),
+                            ],
+                            trailing_buttons: vec![SettingsButtonSpec::primary(
+                                "Login",
+                                SpecMsg::Noop,
+                            )],
+                        },
+                        SettingsControlSpec::SegmentedChoices {
+                            label: Some("Category".to_string()),
+                            description: None,
+                            options: vec![
+                                SettingsChoiceOption::new("name", "Name", true, SpecMsg::Noop)
+                                    .with_badge("2"),
+                                SettingsChoiceOption::new(
+                                    "comment",
+                                    "Comment",
+                                    false,
+                                    SpecMsg::Noop,
+                                ),
+                            ],
+                            trailing_badges: vec![SettingsBadgeSpec::muted("2 active")],
+                            reset: Some(SettingsButtonSpec::chip("Clear", SpecMsg::ClearFilters)),
+                        },
+                        SettingsControlSpec::PathRow(
+                            SettingsPathRowData::new(
+                                "Data Dir",
+                                "/data",
+                                "/data",
+                                "/data",
+                                SpecMsg::SetPath,
+                            )
+                            .with_browse_dialog(FileDialogRequest::pick_directory(
+                                "Choose Data Dir",
+                                None,
+                                SpecMsg::PickedDir,
+                            )),
+                        ),
+                        SettingsControlSpec::TextArea {
+                            id: "filter_rules".to_string(),
+                            label: Some("Filter Rules".to_string()),
+                            description: Some("Regex rules".to_string()),
+                            summary_badge: Some("1 rule".to_string()),
+                            value: self.filter_rules.clone(),
+                            placeholder: "/spam/i".to_string(),
+                            min_height: 180.0,
+                            on_change: std::sync::Arc::new(SpecMsg::EditFilter),
+                            header_reset: Some(SettingsButtonSpec::chip(
+                                "Clear",
+                                SpecMsg::ClearFilters,
+                            )),
+                            footer_caption: Some("# comment".to_string()),
+                        },
+                        SettingsControlSpec::StatusBadges {
+                            badges: vec![SettingsBadgeSpec::new("Ready", SettingsTone::Success)],
+                        },
+                        SettingsControlSpec::InfoCallout {
+                            text: "Preview filename.png".to_string(),
+                            tone: SettingsTone::Info,
+                            trailing_button: None,
+                        },
+                        SettingsControlSpec::ButtonRow {
+                            label: None,
+                            description: None,
+                            buttons: vec![SettingsButtonSpec::danger("Clear", SpecMsg::Noop)],
+                        },
+                    ],
+                )])
+            }
+
+            fn update(
+                &mut self,
+                _ctx: CoreCtx,
+                _state: bough_runtime::PluginStateRef<'_, Self::Route, Self::TabState>,
+                msg: Self::Message,
+            ) -> CoreOutcome<Self::Route, Self::Message> {
+                match msg {
+                    SpecMsg::ToggleFlag(v) => self.flag = v,
+                    SpecMsg::EditFilter(s) => self.filter_rules = s,
+                    SpecMsg::ClearFilters => self.filter_rules.clear(),
+                    SpecMsg::PickedDir(p) => self.picked_dirs.push(p),
+                    SpecMsg::StepVal(s) | SpecMsg::SetPath(s) => {
+                        let _ = s.len();
+                    }
+                    SpecMsg::Noop => {}
+                }
+                CoreOutcome::none()
+            }
+        }
+
+        struct EmptyView;
+        impl PluginView<SpecCore> for EmptyView {
+            type ViewMessage = ();
+            fn view<'a>(
+                &'a self,
+                core: &'a SpecCore,
+                _tab_id: TabId,
+                route: &String,
+                _snap: PluginSnapshot<'a, String, ()>,
+                ctx: PluginViewContext<'a>,
+            ) -> Element<'a, ViewEvent<SpecMsg, ()>> {
+                unimplemented_route_placeholder(&core.route_meta(route), &ctx.palette)
+            }
+        }
+
+        let Some(renderer) = <iced::Renderer as Headless>::new(
+            renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        else {
+            panic!("headless renderer unavailable");
+        };
+
+        let sandbox = TestSandbox::new("spec_iced_settings");
+        let profile = ShellProfile::sandboxed("spec-iced", "Spec Iced", false, &sandbox);
+        let router = ViewRouter::new().with_core_and_view(
+            SpecCore {
+                flag: false,
+                filter_rules: "/init/i".to_string(),
+                picked_dirs: Vec::new(),
+            },
+            EmptyView,
+        );
+        let (mut shell, _) = BrowserShell::new(profile, router);
+
+        // 1. Render SettingsWindow (`spec_plug:main`) and inline `bough://settings/spec_plug:main`
+        let _ = shell.open_settings(Some("spec_plug:main"));
+        let settings_wid = shell.settings_window_id().expect("settings wid");
+        {
+            let mut win_el = shell.view_window(settings_wid);
+            let mut win_tree = Tree::empty();
+            win_tree.diff(&mut win_el);
+            win_el.layout(
+                &mut win_tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(960.0, 720.0)),
+            );
+        }
+
+        let _ = shell.open_settings_tab(Some("spec_plug:main"));
+        {
+            let mut tab_el = shell.view();
+            let mut tab_tree = Tree::empty();
+            tab_tree.diff(&mut tab_el);
+            tab_el.layout(
+                &mut tab_tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(960.0, 720.0)),
+            );
+        }
+
+        // 2. Perform text_editor edits on "filter_rules" TextArea: updates SpecCore::filter_rules without losing cursor
+        let _ = shell.perform_plugin_settings_text_area_action(
+            "spec_plug",
+            "filter_rules",
+            iced::widget::text_editor::Action::Move(iced::widget::text_editor::Motion::DocumentEnd),
+        );
+        let _ = shell.perform_plugin_settings_text_area_action(
+            "spec_plug",
+            "filter_rules",
+            iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Enter),
+        );
+        let _ = shell.perform_plugin_settings_text_area_action(
+            "spec_plug",
+            "filter_rules",
+            iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Paste(
+                std::sync::Arc::new("/second/i".to_string()),
+            )),
+        );
+        assert_eq!(
+            shell
+                .plugin::<SpecCore>("spec_plug")
+                .expect("spec_plug")
+                .filter_rules,
+            "/init/i\n/second/i"
+        );
+
+        // Programmatic clear re-syncs internal text_editor::Content
+        let _ = shell.send_plugin_message::<SpecCore>("spec_plug", SpecMsg::ClearFilters);
+        assert_eq!(
+            shell
+                .router()
+                .plugin_settings_text_area_text("spec_plug", "filter_rules")
+                .as_deref(),
+            Some("")
+        );
+
+        // 3. Sandboxed PathRow Browse… triggers FileDialogRequest and resolves immediately to None
+        let _ = shell.trigger_plugin_settings_path_browse("spec_plug", "main", "Data Dir");
+        assert_eq!(
+            shell
+                .plugin::<SpecCore>("spec_plug")
+                .expect("spec_plug")
+                .picked_dirs,
+            vec![None]
+        );
     }
 }

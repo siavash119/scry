@@ -38,7 +38,7 @@ pub use virtual_stream::{
 };
 pub use keybind::{
     CompiledKeybinds, CompiledPluginKeybinds, CompiledSequenceMap, DomainKey, DomainKeyCode,
-    DomainNamedKey, KeyPressInput, KeySequenceState, KeybindAction, KeybindChord,
+    DomainNamedKey, KeyModifiers, KeyPressInput, KeySequenceState, KeybindAction, KeybindChord,
     KeybindCollision, KeybindSequence, PluginKeybindSpec, STREAM_ACTION_ACTIVATE,
     STREAM_ACTION_BOTTOM, STREAM_ACTION_NEXT, STREAM_ACTION_PREV, STREAM_ACTION_TOP,
     STREAM_ACTION_ZOOM_MEDIA, SequenceMatchOutcome, ShellCommand, assign_keybind_exclusive,

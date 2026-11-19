@@ -3,11 +3,16 @@ name = "bough-plugin-notes"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Lightweight reference starter ViewPlugin for Bough (notes://, note:<slug>, https://notes.local/<slug>)"
+description = "Lightweight reference starter plugin for Bough (notes://, note:<slug>, https://notes.local/<slug>)"
+
+[features]
+default = ["iced"]
+iced = ["dep:bough-iced", "dep:iced"]
 
 [dependencies]
 bough-core.workspace = true
-bough-iced.workspace = true
-iced.workspace = true
+bough-runtime.workspace = true
+bough-iced = { workspace = true, optional = true }
+iced = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true

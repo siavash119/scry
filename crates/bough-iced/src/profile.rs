@@ -92,3 +92,65 @@ pub async fn pick_open_settings_file(default_path: PathBuf) -> Option<PathBuf> {
     )
     .await
 }
+
+/// Executes a toolkit-free [`bough_runtime::FileDialogSpec`] via `rfd::AsyncFileDialog`.
+pub async fn execute_file_dialog_spec(spec: bough_runtime::FileDialogSpec) -> Option<PathBuf> {
+    use bough_runtime::FileDialogKind;
+    let mut dialog = rfd::AsyncFileDialog::new().set_title(spec.title);
+    match spec.kind {
+        FileDialogKind::PickDirectory => {
+            if let Some(ref sp) = spec.initial_path
+                && let Some(dir) = existing_ancestor_dir(sp)
+            {
+                dialog = dialog.set_directory(dir);
+            } else if let Some(home) = dirs::home_dir() {
+                dialog = dialog.set_directory(home);
+            }
+            dialog.pick_folder().await.map(|h| h.path().to_path_buf())
+        }
+        FileDialogKind::PickFile {
+            filter_name,
+            extensions,
+        } => {
+            let ext_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
+            if !ext_refs.is_empty() {
+                dialog = dialog.add_filter(filter_name, &ext_refs);
+            }
+            if let Some(ref sp) = spec.initial_path {
+                let candidate = if sp.is_dir() {
+                    existing_ancestor_dir(sp)
+                } else {
+                    sp.parent().and_then(existing_ancestor_dir)
+                };
+                if let Some(dir) = candidate {
+                    dialog = dialog.set_directory(dir);
+                }
+            } else if let Some(home) = dirs::home_dir() {
+                dialog = dialog.set_directory(home);
+            }
+            dialog.pick_file().await.map(|h| h.path().to_path_buf())
+        }
+        FileDialogKind::PickSaveFile {
+            filter_name,
+            extensions,
+        } => {
+            let ext_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
+            if !ext_refs.is_empty() {
+                dialog = dialog.add_filter(filter_name, &ext_refs);
+            }
+            if let Some(ref sp) = spec.initial_path {
+                if let Some(dir) = sp.parent().and_then(existing_ancestor_dir) {
+                    dialog = dialog.set_directory(dir);
+                }
+                if let Some(fname) = sp.file_name().and_then(|s| s.to_str())
+                    && !fname.is_empty()
+                {
+                    dialog = dialog.set_file_name(fname);
+                }
+            } else if let Some(home) = dirs::home_dir() {
+                dialog = dialog.set_directory(home);
+            }
+            dialog.save_file().await.map(|h| h.path().to_path_buf())
+        }
+    }
+}

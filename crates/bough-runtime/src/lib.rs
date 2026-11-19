@@ -3,9 +3,12 @@
 pub mod ipc;
 pub mod media;
 pub mod player;
+pub mod plugin;
 pub mod profile;
 pub mod route;
+pub mod router;
 pub mod settings_controller;
+pub mod settings_spec;
 pub mod workspace;
 
 pub use ipc::{
@@ -18,6 +21,15 @@ pub use media::{
     load_capped_rgba_from_bytes, slice_rgba_into_sync_tiles, try_load_capped_rgba_from_path,
 };
 pub use player::{ExternalMediaPlayer, open_native_media_player};
+pub use plugin::{
+    ClipboardPayload, ClipboardReadData, ClipboardReadKind, ClipboardReadRequest, CrossUrlMode,
+    CrossUrlRequest, FocusCycleIntent, FocusTarget, LivePluginTab, OpenPanelInfo, PluginBoxFuture,
+    PluginCore, PluginEvent, PluginHeaderContext, PluginInputEvent, PluginOutcome,
+    PluginPanelAction, PluginScreenshotRequest, PluginSnapshot, PluginStateRef,
+    PluginSubscriptions, PluginTask, PluginTimerSpec, PluginTopology, PluginUpdateContext,
+    PluginWakeupSpec, RenderedScreenshot, RouteInPlaceUpdate, ScrollAlignMode, ScrollIntent,
+    ScrollOp, ScrollSlot, SearchMatchStatus, SearchStatus, StreamScrollerKind, TabSearchState,
+};
 pub use profile::{
     DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, launch_external_url, open_local_folder,
     persist_file_nonblocking,
@@ -26,11 +38,20 @@ pub use route::{
     PluginHeaderAction, PluginRoute, PluginRouteMeta, PluginSettingsSection, SYSTEM_PLUGIN_ID,
     SettingsStatus,
 };
+pub use router::{
+    DynPluginMessage, RouterHeaderAction, RouterMessage, RuntimeRouter, collect_view_descendants,
+};
 pub use settings_controller::{
     ColorDraftKey, KeybindDraftKey, PendingSettingsReset, PluginSettingsSummary, ProfilePathKind,
     SettingsAsyncFuture, SettingsBackupStatus, SettingsController, SettingsEvent, SettingsOutcome,
     SettingsPickerKind, SettingsPluginHost, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
     ordered_settings_sections,
+};
+pub use settings_spec::{
+    FileDialogKind, FileDialogRequest, FileDialogSpec, SettingsBadgeSpec, SettingsButtonKind,
+    SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec,
+    SettingsInlineInput, SettingsInputField, SettingsPathRowData, SettingsSectionSpec,
+    SettingsTone,
 };
 pub use workspace::{RuntimeWindowId, ShellWorkspace};
 
@@ -539,5 +560,1164 @@ mod tests {
         assert!(store.get_gif(&priv_gif_key).is_none());
         // Public disk image inside "__private__" folder remains cached & valid!
         assert!(store.has_cached_tiled_render(&pub_key, 900, 600));
+    }
+
+    #[tokio::test]
+    async fn test_runtime_router_plugin_core_lifecycle_tasks_intents_subscriptions_and_bundle() {
+        use bough_core::{
+            FeedItem, KeyModifiers, NavAction, PluginCliSubcommand, PluginKeybindSpec,
+            PluginTabStore, ShellSettings, Size2D, TabBadge, TabId, TabModifyOp, WindowGeometry,
+        };
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+        struct AlphaRoute {
+            slug: String,
+        }
+
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+        struct AlphaSettings {
+            author: String,
+        }
+
+        impl Default for AlphaSettings {
+            fn default() -> Self {
+                Self {
+                    author: "DefaultAuthor".to_string(),
+                }
+            }
+        }
+
+        #[derive(Debug, Clone, Default, PartialEq, Eq)]
+        struct AlphaTabState {
+            draft: String,
+        }
+
+        #[derive(Debug, Clone)]
+        enum AlphaMsg {
+            AsyncLoaded(TabId, String),
+            JumpTop(TabId),
+            AlignPost(TabId, u64),
+            CycleFocus { reverse: bool },
+            FocusFilter(TabId),
+            CopyText(String),
+            ReadClip,
+            ClipRead(Option<String>),
+            BrowseDir,
+            DirPicked(Option<std::path::PathBuf>),
+            CaptureShot(TabId),
+            ShotDone(Result<(u32, u32), String>),
+            TimerTick,
+            WakeTick,
+        }
+
+        struct AlphaCore {
+            settings: AlphaSettings,
+            notify: Arc<tokio::sync::Notify>,
+            loaded_payloads: std::collections::HashMap<TabId, String>,
+            last_clip_read: Option<String>,
+            picked_dirs: Vec<Option<std::path::PathBuf>>,
+            last_shot_result: Option<Result<(u32, u32), String>>,
+            private_purged: usize,
+            ticks: usize,
+            wakes: usize,
+        }
+
+        impl Default for AlphaCore {
+            fn default() -> Self {
+                Self {
+                    settings: AlphaSettings {
+                        author: "DefaultAuthor".to_string(),
+                    },
+                    notify: Arc::new(tokio::sync::Notify::new()),
+                    loaded_payloads: std::collections::HashMap::new(),
+                    last_clip_read: None,
+                    picked_dirs: Vec::new(),
+                    last_shot_result: None,
+                    private_purged: 0,
+                    ticks: 0,
+                    wakes: 0,
+                }
+            }
+        }
+
+        static ALPHA_CLI: &[PluginCliSubcommand] = &[PluginCliSubcommand {
+            name: "ping",
+            args_synopsis: "[msg]",
+            summary: "Ping alpha plugin",
+        }];
+
+        impl PluginCore for AlphaCore {
+            type Route = AlphaRoute;
+            type Settings = AlphaSettings;
+            type Message = AlphaMsg;
+            type TabState = AlphaTabState;
+
+            fn id(&self) -> &'static str {
+                "alpha"
+            }
+
+            fn name(&self) -> &'static str {
+                "Alpha Core"
+            }
+
+            fn settings(&self) -> Self::Settings {
+                self.settings.clone()
+            }
+
+            fn apply_settings(
+                &mut self,
+                settings: Self::Settings,
+                _tabs: &mut PluginTabStore<Self::TabState>,
+            ) {
+                self.settings = settings;
+            }
+
+            fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("alpha://{}", route.slug)),
+                    default_title: format!("Alpha: {}", route.slug),
+                    icon: "🅰".to_string(),
+                    display_type: "Alpha".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active_route: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                let slug = input
+                    .strip_prefix("alpha://")
+                    .or_else(|| input.strip_prefix("shared://"))?;
+                let s = slug.to_string();
+                let task = PluginTask::perform(
+                    async move { format!("fetched:{s}") },
+                    |payload| AlphaMsg::AsyncLoaded(1, payload),
+                );
+                Some((
+                    NavAction::FocusOrOpen {
+                        route: AlphaRoute {
+                            slug: slug.to_string(),
+                        },
+                        title: format!("Alpha: {slug}"),
+                        focus: true,
+                    },
+                    task,
+                ))
+            }
+
+            fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
+                vec![PluginKeybindSpec {
+                    action_id: "top".to_string(),
+                    label: "Top".to_string(),
+                    default_sequences: vec!["g g".to_string()],
+                    allow_while_input_focused: false,
+                    category: None,
+                }]
+            }
+
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                match msg {
+                    AlphaMsg::AsyncLoaded(tid, body) => {
+                        self.loaded_payloads.insert(tid, body);
+                        PluginOutcome::none().with_badge(
+                            tid,
+                            TabBadge {
+                                primary_count: 2,
+                                highlight_count: 1,
+                                highlight_label: Some("(You)".to_string()),
+                                alert_label: None,
+                            },
+                        )
+                    }
+                    AlphaMsg::JumpTop(tid) => PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                        tab_id: tid,
+                        scroller: StreamScrollerKind::Primary,
+                        op: ScrollOp::SnapTop,
+                    }),
+                    AlphaMsg::AlignPost(tid, key) => {
+                        PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                            tab_id: tid,
+                            scroller: StreamScrollerKind::Thread,
+                            op: ScrollOp::AlignItem {
+                                item_key: key,
+                                sub_path: Some(vec![key, 99]),
+                                slot: ScrollSlot::Body,
+                                mode: ScrollAlignMode::FocusStep { is_down: true },
+                            },
+                        })
+                    }
+                    AlphaMsg::CycleFocus { reverse } => {
+                        PluginOutcome::none().with_focus_cycle(FocusCycleIntent { reverse })
+                    }
+                    AlphaMsg::FocusFilter(tid) => {
+                        PluginOutcome::none().with_focus_target(FocusTarget::FilterPostsInput(tid))
+                    }
+                    AlphaMsg::CopyText(txt) => {
+                        PluginOutcome::none().with_clipboard(ClipboardPayload::Text(txt))
+                    }
+                    AlphaMsg::ReadClip => PluginOutcome::none().with_clipboard_read(
+                        ClipboardReadRequest::new(ClipboardReadKind::Text, |data| {
+                            AlphaMsg::ClipRead(data.text)
+                        }),
+                    ),
+                    AlphaMsg::ClipRead(txt) => {
+                        self.last_clip_read = txt;
+                        PluginOutcome::none()
+                    }
+                    AlphaMsg::BrowseDir => PluginOutcome::none().with_file_dialog(
+                        FileDialogRequest::pick_directory("Select Dir", None, AlphaMsg::DirPicked),
+                    ),
+                    AlphaMsg::DirPicked(p) => {
+                        self.picked_dirs.push(p);
+                        PluginOutcome::none()
+                    }
+                    AlphaMsg::CaptureShot(tid) => PluginOutcome::none().with_screenshot_request(
+                        PluginScreenshotRequest::new(Some(tid), "plan_payload".to_string(), |res| {
+                            AlphaMsg::ShotDone(res.map(|s| (s.width, s.height)))
+                        }),
+                    ),
+                    AlphaMsg::ShotDone(res) => {
+                        self.last_shot_result = Some(res);
+                        PluginOutcome::none()
+                    }
+                    AlphaMsg::TimerTick => {
+                        self.ticks += 1;
+                        PluginOutcome::none()
+                    }
+                    AlphaMsg::WakeTick => {
+                        self.wakes += 1;
+                        PluginOutcome::none()
+                    }
+                }
+            }
+
+            fn on_event(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                event: PluginEvent<Self::Route>,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                match event {
+                    PluginEvent::TabActivated {
+                        tab_id, is_private, ..
+                    } => {
+                        let _ = state.tab_or_default(tab_id, is_private);
+                    }
+                    PluginEvent::AllPrivateClosed => {
+                        self.private_purged += 1;
+                    }
+                    _ => {}
+                }
+                PluginOutcome::none()
+            }
+
+            fn feed_items(
+                &self,
+                tab_id: TabId,
+                route: &Self::Route,
+                _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+            ) -> Vec<FeedItem> {
+                vec![FeedItem {
+                    id: format!("alpha:{}", route.slug),
+                    plugin_id: "alpha".to_string(),
+                    plugin_badge: "🅰".to_string(),
+                    source_tab_id: tab_id,
+                    source_label: format!("alpha://{}", route.slug),
+                    author: Some(self.settings.author.clone()),
+                    title: Some(route.slug.clone()),
+                    body_summary: "Alpha summary".to_string(),
+                    timestamp_unix: 1000,
+                    timestamp_display: "1000".to_string(),
+                    thumbnail_path: None,
+                    is_unread: true,
+                    is_highlighted: false,
+                    target_url: format!("alpha://{}", route.slug),
+                }]
+            }
+
+            fn subscriptions(
+                &self,
+                _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+            ) -> PluginSubscriptions<Self::Message> {
+                PluginSubscriptions::new()
+                    .with_timer(PluginTimerSpec::new(
+                        "auto_refresh",
+                        Duration::from_secs(5),
+                        || AlphaMsg::TimerTick,
+                    ))
+                    .with_wakeup(PluginWakeupSpec::new(
+                        "worker_done",
+                        Arc::clone(&self.notify),
+                        || AlphaMsg::WakeTick,
+                    ))
+            }
+
+            fn cli_subcommands(&self) -> &'static [PluginCliSubcommand] {
+                ALPHA_CLI
+            }
+
+            fn execute_cli(
+                &self,
+                _ctx: &PluginContext,
+                subcommand: &str,
+                args: &[String],
+            ) -> Result<(), i32> {
+                if subcommand == "ping" && args.first().map(String::as_str) == Some("ok") {
+                    Ok(())
+                } else {
+                    Err(2)
+                }
+            }
+        }
+
+        #[derive(Default)]
+        struct BetaCore;
+        impl PluginCore for BetaCore {
+            type Route = String;
+            type Settings = ();
+            type Message = ();
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                "beta"
+            }
+            fn name(&self) -> &'static str {
+                "Beta Core"
+            }
+            fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("beta://{route}")),
+                    default_title: format!("Beta: {route}"),
+                    icon: "🅱".to_string(),
+                    display_type: "Beta".to_string(),
+                }
+            }
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                let s = input
+                    .strip_prefix("beta://")
+                    .or_else(|| input.strip_prefix("shared://"))?;
+                Some((
+                    NavAction::FocusOrOpen {
+                        route: s.to_string(),
+                        title: format!("Beta: {s}"),
+                        focus: true,
+                    },
+                    PluginTask::none(),
+                ))
+            }
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                PluginOutcome::none()
+            }
+        }
+
+        let sandbox = TestSandbox::new("runtime_router_core_slice");
+        let mut ctrl = SettingsController::sandboxed(sandbox.path());
+        let mut router = RuntimeRouter::new()
+            .with_plugin(AlphaCore::default())
+            .with_plugin(BetaCore);
+        let init_tasks = router.init_all(ctrl.profile(), ctrl.shell_settings());
+        assert!(init_tasks.collect_all().await.is_empty());
+
+        // 1. Priority & enable/disable URL claiming (`shared://hello`)
+        let (nav_a, task_a) = router
+            .parse_url("shared://hello", None, false, ctrl.shell_settings(), false)
+            .expect("alpha claims shared:// first");
+        assert_eq!(nav_a.route().plugin_id, "alpha");
+        let async_msgs = task_a.collect_all().await;
+        assert_eq!(async_msgs.len(), 1);
+
+        let reordered_settings = ShellSettings {
+            plugin_order: vec!["beta".to_string(), "alpha".to_string()],
+            ..ShellSettings::default()
+        };
+        let (nav_b, _) = router
+            .parse_url("shared://hello", None, false, &reordered_settings, false)
+            .expect("beta claims shared:// when ordered first");
+        assert_eq!(nav_b.route().plugin_id, "beta");
+
+        let _ = ctrl.set_plugin_enabled("alpha", false);
+        let (nav_disabled, _) = router
+            .parse_url("shared://hello", None, false, ctrl.shell_settings(), false)
+            .expect("beta claims when alpha disabled");
+        assert_eq!(nav_disabled.route().plugin_id, "beta");
+        let _ = ctrl.set_plugin_enabled("alpha", true);
+
+        // 2. Workspace reconcile: open tab, write draft, route-mismatch reset, close/stash, restore, private purge
+        let wid = RuntimeWindowId::unique();
+        let tree = router.default_tree(false);
+        let (mut ws, startup_fx) =
+            ShellWorkspace::from_single_tree(wid, tree, WindowGeometry::default());
+        let mut media = MediaStore::new();
+        let _ = router.reconcile(
+            &ws,
+            &startup_fx,
+            KeyModifiers::EMPTY,
+            &mut media,
+            ctrl.shell_settings(),
+            false,
+        );
+
+        let nav_fx = ws.navigate_in_window(
+            wid,
+            ws.window(wid).and_then(|w| w.active_tab_id()),
+            nav_a,
+            |a, b| router.routes_match(a, b),
+            false,
+        );
+        let _ = router.reconcile(
+            &ws,
+            &nav_fx,
+            KeyModifiers::EMPTY,
+            &mut media,
+            ctrl.shell_settings(),
+            false,
+        );
+        let tab_id = ws
+            .window(wid)
+            .and_then(|w| w.active_tab_id())
+            .expect("active alpha tab");
+
+        // Dispatch async task completion & verify badge update intent
+        let ctx = PluginUpdateContext {
+            active_tab: Some(tab_id),
+            is_private: false,
+            current_window: Some(wid),
+            window_size: Size2D::new(1280.0, 800.0),
+            modifiers: KeyModifiers::EMPTY,
+        };
+        let async_out = router.update_plugin(
+            &ws,
+            ctx,
+            &mut media,
+            async_msgs.into_iter().next().expect("msg"),
+        );
+        assert_eq!(async_out.badge_updates.len(), 1);
+        assert_eq!(async_out.badge_updates[0].1.primary_count, 2);
+
+        // Mutate TabState, close tab (stash), reopen tab (restore), then replace with non-matching route (reset)
+        router
+            .plugin_tabs_mut::<AlphaCore>("alpha")
+            .expect("alpha tabs")
+            .entry_or_default(tab_id, false)
+            .draft = "unsaved note".to_string();
+
+        // Add second tab so closing tab_id doesn't leave window empty
+        let beta_route = router
+            .encode_route::<BetaCore>("beta", &"second".to_string())
+            .expect("encode beta");
+        let _ = ws.modify_tab(
+            wid,
+            TabModifyOp::AddTab {
+                parent_id: None,
+                title: "Beta".to_string(),
+                kind: ShellTabKind::View(beta_route),
+                force_private: false,
+                select: false,
+            },
+        );
+        let close_fx = ws.close_tab(tab_id);
+        let _ = router.reconcile(
+            &ws,
+            &close_fx,
+            KeyModifiers::EMPTY,
+            &mut media,
+            ctrl.shell_settings(),
+            false,
+        );
+        assert!(
+            router
+                .plugin_tabs::<AlphaCore>("alpha")
+                .expect("tabs")
+                .get(tab_id)
+                .is_none()
+        );
+
+        let reopen_fx = ws.reopen_closed_tab(wid, None);
+        let _ = router.reconcile(
+            &ws,
+            &reopen_fx,
+            KeyModifiers::EMPTY,
+            &mut media,
+            ctrl.shell_settings(),
+            false,
+        );
+        assert_eq!(
+            router
+                .plugin_tabs::<AlphaCore>("alpha")
+                .and_then(|t| t.get(tab_id))
+                .map(|s| s.draft.as_str()),
+            Some("unsaved note")
+        );
+
+        // Replace route in-place with non-matching route -> resets TabState!
+        let other_route = router
+            .encode_route::<AlphaCore>(
+                "alpha",
+                &AlphaRoute {
+                    slug: "different".to_string(),
+                },
+            )
+            .expect("encode different");
+        let replace_fx = ws.modify_tab(
+            wid,
+            TabModifyOp::UpdateRouteInPlace {
+                tab_id,
+                title: Some("Different".to_string()),
+                kind: ShellTabKind::View(other_route),
+                record_history: true,
+            },
+        );
+        let _ = router.reconcile(
+            &ws,
+            &replace_fx,
+            KeyModifiers::EMPTY,
+            &mut media,
+            ctrl.shell_settings(),
+            false,
+        );
+        assert_eq!(
+            router
+                .plugin_tabs::<AlphaCore>("alpha")
+                .and_then(|t| t.get(tab_id))
+                .map(|s| s.draft.as_str()),
+            Some("")
+        );
+
+        // Private tab + purge_all_private_state
+        let priv_route = router
+            .encode_route::<AlphaCore>(
+                "alpha",
+                &AlphaRoute {
+                    slug: "secret".to_string(),
+                },
+            )
+            .expect("encode secret");
+        let priv_add_fx = ws.modify_tab(
+            wid,
+            TabModifyOp::AddTab {
+                parent_id: None,
+                title: "Secret".to_string(),
+                kind: ShellTabKind::View(priv_route),
+                force_private: true,
+                select: true,
+            },
+        );
+        let priv_tid = priv_add_fx.affected_tab.expect("priv tid");
+        let _ = router.reconcile(
+            &ws,
+            &priv_add_fx,
+            KeyModifiers::EMPTY,
+            &mut media,
+            ctrl.shell_settings(),
+            false,
+        );
+        router
+            .plugin_tabs_mut::<AlphaCore>("alpha")
+            .expect("tabs")
+            .entry_or_default(priv_tid, true)
+            .draft = "ephemeral secret".to_string();
+        let close_priv_fx = ws.close_tab(priv_tid);
+        let _ = router.reconcile(
+            &ws,
+            &close_priv_fx,
+            KeyModifiers::EMPTY,
+            &mut media,
+            ctrl.shell_settings(),
+            false,
+        );
+        let purge_fx = ws.purge_all_private_state();
+        let _ = router.reconcile(
+            &ws,
+            &purge_fx,
+            KeyModifiers::EMPTY,
+            &mut media,
+            ctrl.shell_settings(),
+            false,
+        );
+        assert_eq!(
+            router.plugin::<AlphaCore>("alpha").expect("alpha").private_purged,
+            1
+        );
+
+        // 3. Intents: ScrollIntent, FocusCycleIntent, FocusTarget, Clipboard write/read, sandboxed FileDialog, Screenshot fallback
+        let s1 = router.send_plugin_message::<AlphaCore>(&ws, ctx, &mut media, "alpha", AlphaMsg::JumpTop(tab_id));
+        assert_eq!(
+            s1.scroll_intents,
+            vec![ScrollIntent {
+                tab_id,
+                scroller: StreamScrollerKind::Primary,
+                op: ScrollOp::SnapTop,
+            }]
+        );
+        let s2 = router.send_plugin_message::<AlphaCore>(&ws, ctx, &mut media, "alpha", AlphaMsg::AlignPost(tab_id, 42));
+        assert!(matches!(
+            s2.scroll_intents.as_slice(),
+            [ScrollIntent {
+                scroller: StreamScrollerKind::Thread,
+                op: ScrollOp::AlignItem { item_key: 42, slot: ScrollSlot::Body, .. },
+                ..
+            }]
+        ));
+        let fc = router.send_plugin_message::<AlphaCore>(
+            &ws,
+            ctx,
+            &mut media,
+            "alpha",
+            AlphaMsg::CycleFocus { reverse: true },
+        );
+        assert_eq!(fc.focus_cycle, Some(FocusCycleIntent { reverse: true }));
+        let ft = router.send_plugin_message::<AlphaCore>(
+            &ws,
+            ctx,
+            &mut media,
+            "alpha",
+            AlphaMsg::FocusFilter(tab_id),
+        );
+        assert_eq!(ft.focus_target, Some(FocusTarget::FilterPostsInput(tab_id)));
+
+        let cw = router.send_plugin_message::<AlphaCore>(
+            &ws,
+            ctx,
+            &mut media,
+            "alpha",
+            AlphaMsg::CopyText("hello clip".to_string()),
+        );
+        router.apply_headless_effects(&ws, ctx, &mut media, ctrl.profile(), cw);
+        assert_eq!(
+            router.last_clipboard_payload(),
+            Some(&ClipboardPayload::Text("hello clip".to_string()))
+        );
+        let cr = router.send_plugin_message::<AlphaCore>(&ws, ctx, &mut media, "alpha", AlphaMsg::ReadClip);
+        router.apply_headless_effects(&ws, ctx, &mut media, ctrl.profile(), cr);
+        assert_eq!(
+            router
+                .plugin::<AlphaCore>("alpha")
+                .and_then(|a| a.last_clip_read.as_deref()),
+            Some("hello clip")
+        );
+
+        // Sandboxed FileDialog resolves immediately to None without opening OS window
+        let fd = router.send_plugin_message::<AlphaCore>(&ws, ctx, &mut media, "alpha", AlphaMsg::BrowseDir);
+        router.apply_headless_effects(&ws, ctx, &mut media, ctrl.profile(), fd);
+        assert_eq!(
+            router.plugin::<AlphaCore>("alpha").expect("alpha").picked_dirs,
+            vec![None]
+        );
+
+        // Headless Screenshot request resolves to clean capability error when no view renderer is attached
+        let sr = router.send_plugin_message::<AlphaCore>(
+            &ws,
+            ctx,
+            &mut media,
+            "alpha",
+            AlphaMsg::CaptureShot(tab_id),
+        );
+        router.apply_headless_effects(&ws, ctx, &mut media, ctrl.profile(), sr);
+        assert!(
+            router
+                .plugin::<AlphaCore>("alpha")
+                .and_then(|a| a.last_shot_result.as_ref())
+                .is_some_and(|r| r.is_err())
+        );
+
+        // 4. Subscriptions (Timer + Notify wakeup specs)
+        let subs = router.plugin_subscriptions(&ws, Some(tab_id), &media, ctrl.shell_settings(), false);
+        assert_eq!(subs.timers.len(), 1);
+        assert_eq!(subs.timers[0].id, "auto_refresh");
+        assert_eq!(subs.wakeups.len(), 1);
+        let tick_msg = (subs.timers[0].on_tick)();
+        let _ = router.update_plugin(&ws, ctx, &mut media, tick_msg);
+        let wake_msg = (subs.wakeups[0].on_wake)();
+        let _ = router.update_plugin(&ws, ctx, &mut media, wake_msg);
+        assert_eq!(router.plugin::<AlphaCore>("alpha").expect("alpha").ticks, 1);
+        assert_eq!(router.plugin::<AlphaCore>("alpha").expect("alpha").wakes, 1);
+
+        // 5. FeedItem aggregation & SettingsBundle roundtrip via SettingsPluginHost + CLI
+        let container_fx = ws.modify_tab(
+            wid,
+            TabModifyOp::AddContainer {
+                parent_id: None,
+                title: "Folder".to_string(),
+                select: false,
+            },
+        );
+        let cid = container_fx.affected_tab.expect("cid");
+        let _ = ws.modify_tab(
+            wid,
+            TabModifyOp::AddTab {
+                parent_id: Some(cid),
+                title: "Feed Child".to_string(),
+                kind: ShellTabKind::View(
+                    router
+                        .encode_route::<AlphaCore>(
+                            "alpha",
+                            &AlphaRoute {
+                                slug: "feed-note".to_string(),
+                            },
+                        )
+                        .expect("route"),
+                ),
+                force_private: false,
+                select: false,
+            },
+        );
+        let (feed, unproj) = router.collect_feed_items(
+            &ws,
+            ws.window(wid).expect("win").tab_tree(),
+            cid,
+            &media,
+            ctrl.shell_settings(),
+            false,
+        );
+        assert_eq!(feed.len(), 1);
+        assert_eq!(unproj, 0);
+        assert_eq!(feed[0].id, "alpha:feed-note");
+
+        router.plugin_mut::<AlphaCore>("alpha").expect("alpha").settings.author =
+            "CustomAuthor".to_string();
+        let bundle_path = sandbox.join("runtime_bundle.json");
+        let _ = ctrl.export_to_path(&bundle_path, &router);
+        ctrl.request_reset(PendingSettingsReset::AllSettings);
+        let _ = ctrl.confirm_pending_reset(&mut router);
+        assert_eq!(
+            router.plugin::<AlphaCore>("alpha").expect("alpha").settings.author,
+            "DefaultAuthor"
+        );
+        let _ = ctrl.import_from_path(&bundle_path, &mut router);
+        assert_eq!(
+            router.plugin::<AlphaCore>("alpha").expect("alpha").settings.author,
+            "CustomAuthor"
+        );
+
+        assert_eq!(
+            router.execute_plugin_cli(
+                ctrl.profile(),
+                ctrl.shell_settings(),
+                "alpha",
+                "ping",
+                &["ok".to_string()]
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            router.execute_plugin_cli(
+                ctrl.profile(),
+                ctrl.shell_settings(),
+                "alpha",
+                "ping",
+                &["bad".to_string()]
+            ),
+            Err(2)
+        );
+    }
+
+    #[test]
+    fn test_declarative_settings_section_spec_all_controls_and_router_dispatch() {
+        use bough_core::{NavAction, ShellSettings, TabTree, WindowGeometry};
+        use std::path::PathBuf;
+
+        #[derive(Debug, Clone)]
+        enum CfgMsg {
+            SetAuto(bool),
+            SetWidthText(String),
+            DecWidth,
+            IncWidth,
+            ZeroWidth,
+            ResetWidth,
+            SetApiUrl(String),
+            SaveEndpoints,
+            SetToken(String),
+            SetPin(String),
+            Login,
+            SelectCat(String),
+            ClearCat,
+            SetArchiveInput(String),
+            SaveArchive,
+            PickedArchive(Option<PathBuf>),
+            OpenArchive,
+            ResetArchive,
+            EditRules(String),
+            ClearCookies,
+            ResetCard,
+        }
+
+        #[derive(Default)]
+        struct FullCfgCore {
+            auto_on: bool,
+            width_px: u32,
+            width_input: String,
+            api_url: String,
+            saved_endpoints: usize,
+            token: String,
+            pin: String,
+            logins: usize,
+            active_cat: String,
+            archive_draft: String,
+            archive_saved: usize,
+            archive_picked: Vec<Option<PathBuf>>,
+            archive_opened: usize,
+            rules_text: String,
+            cookies_cleared: usize,
+            card_resets: usize,
+        }
+
+        impl PluginCore for FullCfgCore {
+            type Route = String;
+            type Settings = ();
+            type Message = CfgMsg;
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                "cfg"
+            }
+
+            fn name(&self) -> &'static str {
+                "Full Config Plugin"
+            }
+
+            fn route_meta(&self, r: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("cfg://{r}")),
+                    default_title: r.clone(),
+                    icon: "⚙".to_string(),
+                    display_type: "Cfg".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                _input: &str,
+                _active: Option<&Self::Route>,
+                _priv: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                None
+            }
+
+            fn settings_sections(&self) -> Vec<PluginSettingsSection> {
+                vec![PluginSettingsSection {
+                    id: "all".to_string(),
+                    label: "All Controls".to_string(),
+                }]
+            }
+
+            fn settings_section_spec(&self, section_id: &str) -> SettingsSectionSpec<Self::Message> {
+                if section_id != "all" {
+                    return SettingsSectionSpec::empty();
+                }
+                let card = SettingsCardSpec::new(
+                    "Comprehensive Card",
+                    vec![
+                        SettingsControlSpec::toggle(
+                            "Auto Archive",
+                            Some("Save threads".to_string()),
+                            self.auto_on,
+                            CfgMsg::SetAuto,
+                        ),
+                        SettingsControlSpec::Stepper {
+                            label: "Card Width".to_string(),
+                            description: Some("Max width".to_string()),
+                            value_display: format!("{}px", self.width_px),
+                            inline_input: Some(SettingsInlineInput::new(
+                                self.width_input.clone(),
+                                "760",
+                                68.0,
+                                CfgMsg::SetWidthText,
+                            )),
+                            decrement_label: "−40px".to_string(),
+                            on_decrement: Some(CfgMsg::DecWidth),
+                            increment_label: "+40px".to_string(),
+                            on_increment: Some(CfgMsg::IncWidth),
+                            extra_chips: vec![SettingsButtonSpec::chip(
+                                "0 (No Cap)",
+                                CfgMsg::ZeroWidth,
+                            )],
+                            reset: Some(SettingsButtonSpec::chip("Reset", CfgMsg::ResetWidth)),
+                        },
+                        SettingsControlSpec::TextInput {
+                            label: "API Base".to_string(),
+                            description: None,
+                            value: self.api_url.clone(),
+                            placeholder: "https://a.4cdn.org".to_string(),
+                            is_password: false,
+                            input_width: Some(260.0),
+                            on_input: std::sync::Arc::new(CfgMsg::SetApiUrl),
+                            on_submit: Some(CfgMsg::SaveEndpoints),
+                            trailing_button: Some(SettingsButtonSpec::primary(
+                                "Save",
+                                CfgMsg::SaveEndpoints,
+                            )),
+                            reset: None,
+                        },
+                        SettingsControlSpec::InputRow {
+                            fields: vec![
+                                SettingsInputField::new(
+                                    self.token.clone(),
+                                    "Pass Token",
+                                    CfgMsg::SetToken,
+                                )
+                                .with_label("Token")
+                                .with_portion(2),
+                                SettingsInputField::new(self.pin.clone(), "PIN", CfgMsg::SetPin)
+                                    .with_label("PIN")
+                                    .password(true)
+                                    .with_submit(CfgMsg::Login),
+                            ],
+                            trailing_buttons: vec![SettingsButtonSpec::primary(
+                                "Login",
+                                CfgMsg::Login,
+                            )],
+                        },
+                        SettingsControlSpec::SegmentedChoices {
+                            label: Some("Filter Category".to_string()),
+                            description: None,
+                            options: vec![
+                                SettingsChoiceOption::new(
+                                    "name",
+                                    "Name",
+                                    self.active_cat == "name",
+                                    CfgMsg::SelectCat("name".to_string()),
+                                )
+                                .with_badge("3"),
+                                SettingsChoiceOption::new(
+                                    "comment",
+                                    "Comment",
+                                    self.active_cat == "comment",
+                                    CfgMsg::SelectCat("comment".to_string()),
+                                ),
+                            ],
+                            trailing_badges: vec![SettingsBadgeSpec::muted("3 active")],
+                            reset: Some(SettingsButtonSpec::chip("Clear", CfgMsg::ClearCat)),
+                        },
+                        SettingsControlSpec::PathRow(
+                            SettingsPathRowData::new(
+                                "Archive Dir",
+                                "/path/to/archive",
+                                self.archive_draft.clone(),
+                                "/default/archive",
+                                CfgMsg::SetArchiveInput,
+                            )
+                            .with_browse_dialog(FileDialogRequest::pick_directory(
+                                "Pick Archive",
+                                None,
+                                CfgMsg::PickedArchive,
+                            ))
+                            .with_save(CfgMsg::SaveArchive)
+                            .with_open_folder(CfgMsg::OpenArchive)
+                            .with_reset(Some(CfgMsg::ResetArchive)),
+                        ),
+                        SettingsControlSpec::TextArea {
+                            id: "filter_name".to_string(),
+                            label: Some("Rules".to_string()),
+                            description: Some("One regex per line".to_string()),
+                            summary_badge: Some("2 rules".to_string()),
+                            value: self.rules_text.clone(),
+                            placeholder: "/spam/i".to_string(),
+                            min_height: 200.0,
+                            on_change: std::sync::Arc::new(CfgMsg::EditRules),
+                            header_reset: Some(SettingsButtonSpec::chip("Clear", CfgMsg::ClearCat)),
+                            footer_caption: Some("# comments allowed".to_string()),
+                        },
+                        SettingsControlSpec::StatusBadges {
+                            badges: vec![SettingsBadgeSpec::new(
+                                "Pass Active",
+                                SettingsTone::Success,
+                            )],
+                        },
+                        SettingsControlSpec::InfoCallout {
+                            text: "Preview: 2026-g-100.png".to_string(),
+                            tone: SettingsTone::Info,
+                            trailing_button: Some(SettingsButtonSpec::secondary(
+                                "Save",
+                                CfgMsg::SaveEndpoints,
+                            )),
+                        },
+                        SettingsControlSpec::ButtonRow {
+                            label: None,
+                            description: None,
+                            buttons: vec![SettingsButtonSpec::danger(
+                                "Clear Cookies",
+                                CfgMsg::ClearCookies,
+                            )],
+                        },
+                    ],
+                )
+                .with_subtitle("Covers all declarative settings controls")
+                .with_reset("Reset Card", CfgMsg::ResetCard);
+
+                SettingsSectionSpec::new(vec![card])
+            }
+
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                match msg {
+                    CfgMsg::SetAuto(v) => self.auto_on = v,
+                    CfgMsg::SetWidthText(s) => self.width_input = s,
+                    CfgMsg::DecWidth => self.width_px = self.width_px.saturating_sub(40),
+                    CfgMsg::IncWidth => self.width_px = self.width_px.saturating_add(40),
+                    CfgMsg::ZeroWidth => self.width_px = 0,
+                    CfgMsg::ResetWidth => self.width_px = 760,
+                    CfgMsg::SetApiUrl(u) => self.api_url = u,
+                    CfgMsg::SaveEndpoints => self.saved_endpoints += 1,
+                    CfgMsg::SetToken(t) => self.token = t,
+                    CfgMsg::SetPin(p) => self.pin = p,
+                    CfgMsg::Login => self.logins += 1,
+                    CfgMsg::SelectCat(c) => self.active_cat = c,
+                    CfgMsg::ClearCat => self.rules_text.clear(),
+                    CfgMsg::SetArchiveInput(v) => self.archive_draft = v,
+                    CfgMsg::SaveArchive => self.archive_saved += 1,
+                    CfgMsg::PickedArchive(p) => self.archive_picked.push(p),
+                    CfgMsg::OpenArchive => self.archive_opened += 1,
+                    CfgMsg::ResetArchive => self.archive_draft = "/default/archive".to_string(),
+                    CfgMsg::EditRules(r) => self.rules_text = r,
+                    CfgMsg::ClearCookies => self.cookies_cleared += 1,
+                    CfgMsg::ResetCard => self.card_resets += 1,
+                }
+                PluginOutcome::none()
+            }
+        }
+
+        let mut router = RuntimeRouter::new().with_plugin(FullCfgCore {
+            width_px: 760,
+            active_cat: "name".to_string(),
+            ..Default::default()
+        });
+        let shell_settings = ShellSettings::default();
+        let (ws, _) = ShellWorkspace::from_single_tree(
+            RuntimeWindowId::unique(),
+            TabTree::new(),
+            WindowGeometry::default(),
+        );
+        let mut media = MediaStore::new();
+        let ctx = PluginUpdateContext::default();
+
+        // Both "cfg" (first section) and "cfg:all" resolve the declarative SettingsSectionSpec
+        let spec = router
+            .plugin_settings_section_spec("cfg", &shell_settings, false)
+            .expect("resolve first section spec");
+        assert_eq!(spec.cards.len(), 1);
+        let card = spec.card(0).expect("card 0");
+        assert_eq!(card.controls.len(), 10);
+
+        // Dispatch Toggle, Stepper, InputRow, SegmentedChoices (with badge), PathRow (with FileDialog), TextArea, Danger Button, and Card Reset
+        if let SettingsControlSpec::Toggle { on_toggle, .. } = &card.controls[0] {
+            let _ = router.update_plugin(&ws, ctx, &mut media, on_toggle(true));
+        }
+        if let SettingsControlSpec::Stepper {
+            inline_input,
+            on_increment,
+            extra_chips,
+            reset,
+            ..
+        } = &card.controls[1]
+        {
+            let _ = router.update_plugin(
+                &ws,
+                ctx,
+                &mut media,
+                (inline_input.as_ref().expect("inline").on_input)("840".to_string()),
+            );
+            let _ = router.update_plugin(&ws, ctx, &mut media, on_increment.clone().expect("inc"));
+            let _ = router.update_plugin(
+                &ws,
+                ctx,
+                &mut media,
+                extra_chips[0].on_press.clone().expect("zero"),
+            );
+            let _ = router.update_plugin(
+                &ws,
+                ctx,
+                &mut media,
+                reset.as_ref().expect("rst").on_press.clone().expect("rst msg"),
+            );
+        }
+        if let SettingsControlSpec::InputRow {
+            fields,
+            trailing_buttons,
+        } = &card.controls[3]
+        {
+            assert!(fields[1].is_password);
+            let _ = router.update_plugin(&ws, ctx, &mut media, (fields[0].on_input)("TOK123".to_string()));
+            let _ = router.update_plugin(&ws, ctx, &mut media, (fields[1].on_input)("9999".to_string()));
+            let _ = router.update_plugin(
+                &ws,
+                ctx,
+                &mut media,
+                trailing_buttons[0].on_press.clone().expect("login"),
+            );
+        }
+        if let SettingsControlSpec::SegmentedChoices { options, .. } = &card.controls[4] {
+            assert_eq!(options[0].display_label(), "Name (3)");
+            let _ = router.update_plugin(&ws, ctx, &mut media, options[1].on_select.clone());
+        }
+        if let SettingsControlSpec::PathRow(path_data) = &card.controls[5] {
+            let _ = router.update_plugin(
+                &ws,
+                ctx,
+                &mut media,
+                (path_data.on_input)("/custom/archive".to_string()),
+            );
+            let picked_msg = (path_data
+                .browse_dialog
+                .as_ref()
+                .expect("browse dialog")
+                .on_picked)(Some(PathBuf::from("/picked/dir")));
+            let _ = router.update_plugin(&ws, ctx, &mut media, picked_msg);
+        }
+        let area_change = spec
+            .find_text_area("filter_name")
+            .and_then(|c| match c {
+                SettingsControlSpec::TextArea { on_change, .. } => Some(std::sync::Arc::clone(on_change)),
+                _ => None,
+            })
+            .expect("find filter_name TextArea");
+        let _ = router.update_plugin(&ws, ctx, &mut media, area_change("/spam/i\n/ads/i".to_string()));
+
+        if let SettingsControlSpec::ButtonRow { buttons, .. } = &card.controls[9] {
+            let _ = router.update_plugin(
+                &ws,
+                ctx,
+                &mut media,
+                buttons[0].on_press.clone().expect("danger"),
+            );
+        }
+        let (_, card_rst_msg) = card.reset_action.clone().expect("card reset");
+        let _ = router.update_plugin(&ws, ctx, &mut media, card_rst_msg);
+
+        let plug = router.plugin::<FullCfgCore>("cfg").expect("cfg");
+        assert!(plug.auto_on);
+        assert_eq!(plug.width_input, "840");
+        assert_eq!(plug.width_px, 760);
+        assert_eq!(plug.token, "TOK123");
+        assert_eq!(plug.pin, "9999");
+        assert_eq!(plug.logins, 1);
+        assert_eq!(plug.active_cat, "comment");
+        assert_eq!(plug.archive_draft, "/custom/archive");
+        assert_eq!(plug.archive_picked, vec![Some(PathBuf::from("/picked/dir"))]);
+        assert_eq!(plug.rules_text, "/spam/i\n/ads/i");
+        assert_eq!(plug.cookies_cleared, 1);
+        assert_eq!(plug.card_resets, 1);
     }
 }

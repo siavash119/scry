@@ -33,11 +33,12 @@ use crate::input_capture::{
 use crate::ipc::{ipc_listener_subscription, try_forward_for_profile};
 use crate::media::{MediaCache, MediaCacheEpoch};
 use crate::plugin::{
-    CrossUrlMode, CrossUrlRequest, PluginEvent, PluginHeaderContext, PluginInputEvent,
-    PluginOutcome, PluginPanelAction, PluginRoute, PluginUpdateContext, PluginViewContext,
-    SYSTEM_PLUGIN_ID, SettingsStatus, ViewPlugin,
+    ClipboardReadData, ClipboardReadKind, CrossUrlMode, CrossUrlRequest, FocusTarget, PluginEvent,
+    PluginHeaderContext, PluginInputEvent, PluginOutcome, PluginPanelAction, PluginRoute,
+    PluginUpdateContext, PluginViewContext, RegisteredPluginTypes, SYSTEM_PLUGIN_ID,
+    SettingsStatus,
 };
-use crate::profile::ShellProfile;
+use crate::profile::{ShellProfile, execute_file_dialog_spec};
 use crate::router::{RouterHeaderAction, RouterMessage, ViewRouter};
 use crate::search_bar::{
     SearchBar, SearchBarMessage, SearchStatus, TabSearchState, bottom_search_input_id,
@@ -612,6 +613,18 @@ impl BrowserShell {
         self.last_clipboard_content.as_ref()
     }
 
+    fn resolve_cached_clipboard_read(&self, kind: ClipboardReadKind) -> Option<ClipboardReadData> {
+        let content = self.last_clipboard_content.as_ref()?;
+        let data = clipboard_content_to_read_data(content);
+        match kind {
+            ClipboardReadKind::Text => data.text.is_some().then_some(data),
+            ClipboardReadKind::Image => data.image_png.is_some().then_some(data),
+            ClipboardReadKind::TextOrImage => {
+                (data.text.is_some() || data.image_png.is_some()).then_some(data)
+            }
+        }
+    }
+
     pub fn media_cache(&self) -> &MediaCache {
         &self.media_cache
     }
@@ -730,43 +743,51 @@ impl BrowserShell {
         self.current_modifiers
     }
 
-    pub fn plugin<P: ViewPlugin>(&self, plugin_id: &str) -> Option<&P> {
+    pub fn plugin<P: 'static>(&self, plugin_id: &str) -> Option<&P> {
         self.router.plugin::<P>(plugin_id)
     }
 
-    pub fn plugin_mut<P: ViewPlugin>(&mut self, plugin_id: &str) -> Option<&mut P> {
+    pub fn plugin_mut<P: 'static>(&mut self, plugin_id: &str) -> Option<&mut P> {
         self.router.plugin_mut::<P>(plugin_id)
     }
 
-    pub fn plugin_tabs<P: ViewPlugin>(
+    pub fn plugin_view<V: 'static>(&self, plugin_id: &str) -> Option<&V> {
+        self.router.plugin_view::<V>(plugin_id)
+    }
+
+    pub fn plugin_view_mut<V: 'static>(&mut self, plugin_id: &str) -> Option<&mut V> {
+        self.router.plugin_view_mut::<V>(plugin_id)
+    }
+
+    pub fn plugin_tabs<P: RegisteredPluginTypes>(
         &self,
         plugin_id: &str,
     ) -> Option<&PluginTabStore<P::TabState>> {
         self.router.plugin_tabs::<P>(plugin_id)
     }
 
-    pub fn plugin_tabs_mut<P: ViewPlugin>(
+    pub fn plugin_tabs_mut<P: RegisteredPluginTypes>(
         &mut self,
         plugin_id: &str,
     ) -> Option<&mut PluginTabStore<P::TabState>> {
         self.router.plugin_tabs_mut::<P>(plugin_id)
     }
 
-    pub fn plugin_with_tabs<P: ViewPlugin>(
+    pub fn plugin_with_tabs<P: RegisteredPluginTypes>(
         &self,
         plugin_id: &str,
     ) -> Option<(&P, &PluginTabStore<P::TabState>)> {
         self.router.plugin_with_tabs::<P>(plugin_id)
     }
 
-    pub fn plugin_with_tabs_mut<P: ViewPlugin>(
+    pub fn plugin_with_tabs_mut<P: RegisteredPluginTypes>(
         &mut self,
         plugin_id: &str,
     ) -> Option<(&mut P, &mut PluginTabStore<P::TabState>)> {
         self.router.plugin_with_tabs_mut::<P>(plugin_id)
     }
 
-    pub fn plugin_with_tabs_and_workspace_mut<P: ViewPlugin>(
+    pub fn plugin_with_tabs_and_workspace_mut<P: RegisteredPluginTypes>(
         &mut self,
         plugin_id: &str,
     ) -> Option<(&mut P, &mut PluginTabStore<P::TabState>, &ShellWorkspace)> {
@@ -774,12 +795,48 @@ impl BrowserShell {
         Some((plugin, tabs, &self.workspace))
     }
 
-    pub fn send_plugin_message<P: ViewPlugin>(
+    pub fn send_plugin_message<P: RegisteredPluginTypes>(
         &mut self,
         plugin_id: &str,
         msg: P::Message,
     ) -> Task<ShellMessage> {
         self.update(ShellMessage::Plugin(RouterMessage::new(plugin_id, msg)))
+    }
+
+    /// Dispatches an [`iced::widget::text_editor::Action`] to a declarative `SettingsControlSpec::TextArea`
+    /// owned by `plugin_id` (`area_id`), updating the synchronized buffer and invoking `on_change` on edits.
+    pub fn perform_plugin_settings_text_area_action(
+        &mut self,
+        plugin_id: &str,
+        area_id: &str,
+        action: iced::widget::text_editor::Action,
+    ) -> Task<ShellMessage> {
+        if let Some(ev) = self
+            .router
+            .build_settings_text_area_event(plugin_id, area_id, action)
+        {
+            self.update(ShellMessage::Plugin(ev))
+        } else {
+            Task::none()
+        }
+    }
+
+    /// Triggers the `Browse…` action of a declarative `SettingsControlSpec::PathRow` matching `label`
+    /// in `plugin_id`'s `section_id`.
+    pub fn trigger_plugin_settings_path_browse(
+        &mut self,
+        plugin_id: &str,
+        section_id: &str,
+        label: &str,
+    ) -> Task<ShellMessage> {
+        if let Some(ev) = self
+            .router
+            .build_settings_path_browse_event(plugin_id, section_id, label)
+        {
+            self.update(ShellMessage::Plugin(ev))
+        } else {
+            Task::none()
+        }
     }
 
     // --- Settings & Session Persistence ---
@@ -2495,6 +2552,93 @@ impl BrowserShell {
         if let Some(clip) = outcome.clipboard_write {
             self.last_clipboard_content = Some(clip.clone());
             tasks.push(iced::clipboard::write(clip).discard());
+        }
+
+        if let Some(cycle) = outcome.focus_cycle {
+            tasks.push(if cycle.reverse {
+                iced::widget::operation::focus_previous()
+            } else {
+                iced::widget::operation::focus_next()
+            });
+        }
+
+        if let Some(target) = outcome.focus_target {
+            match target {
+                FocusTarget::FilterPostsInput(tid) => {
+                    tasks.push(focus_and_select_all(crate::toolbar::filter_posts_input_id(
+                        Some(tid),
+                    )));
+                }
+                FocusTarget::NamedInput { id, select_all } => {
+                    let wid = iced::widget::Id::from(id);
+                    tasks.push(if select_all {
+                        focus_and_select_all(wid)
+                    } else {
+                        iced::widget::operation::focus(wid)
+                    });
+                }
+                FocusTarget::Unfocus => {
+                    tasks.push(iced::advanced::widget::operate(
+                        iced::advanced::widget::operation::focusable::unfocus(),
+                    ));
+                }
+            }
+        }
+
+        for read_req in outcome.clipboard_reads {
+            if let Some(cached_data) = self.resolve_cached_clipboard_read(read_req.kind) {
+                let msg = (read_req.on_read)(cached_data);
+                tasks.push(self.update(ShellMessage::Plugin(msg)));
+            } else if self.settings.profile().is_sandboxed {
+                let msg = (read_req.on_read)(ClipboardReadData::default());
+                tasks.push(self.update(ShellMessage::Plugin(msg)));
+            } else {
+                let on_read = read_req.on_read;
+                let iced_kind = match read_req.kind {
+                    ClipboardReadKind::Image => iced::clipboard::Kind::Image,
+                    ClipboardReadKind::Text | ClipboardReadKind::TextOrImage => {
+                        iced::clipboard::Kind::Text
+                    }
+                };
+                tasks.push(iced::clipboard::read(iced_kind).map(move |res| {
+                    let data = res
+                        .ok()
+                        .map(|arc| clipboard_content_to_read_data(&arc))
+                        .unwrap_or_default();
+                    ShellMessage::Plugin(on_read(data))
+                }));
+            }
+        }
+
+        for dialog_req in outcome.file_dialogs {
+            if self.settings.profile().is_sandboxed {
+                let msg = (dialog_req.on_picked)(None);
+                tasks.push(self.update(ShellMessage::Plugin(msg)));
+            } else {
+                let on_picked = dialog_req.on_picked;
+                tasks.push(Task::perform(
+                    execute_file_dialog_spec(dialog_req.spec),
+                    move |picked| ShellMessage::Plugin(on_picked(picked)),
+                ));
+            }
+        }
+
+        for shot_req in outcome.screenshot_requests {
+            let res = if let Some(pid) = source_plugin_id {
+                let pal = self.content_palette_for_plugin(Some(pid));
+                self.router.render_plugin_screenshot(
+                    pid,
+                    &self.workspace,
+                    shot_req.tab_id,
+                    shot_req.payload.as_ref(),
+                    &self.media_cache,
+                    pal,
+                )
+            } else {
+                Err("Screenshot request missing source plugin ID".to_string())
+            };
+            let reply = (shot_req.on_complete)(res);
+            tasks.push(self.update(ShellMessage::Plugin(reply)));
         }
 
         let has_ws_mutations = !outcome.badge_updates.is_empty()
@@ -5715,5 +5859,29 @@ impl BrowserShell {
         }
 
         Subscription::batch(subs)
+    }
+}
+
+fn clipboard_content_to_read_data(content: &iced::clipboard::Content) -> ClipboardReadData {
+    match content {
+        iced::clipboard::Content::Text(s) => ClipboardReadData {
+            text: Some(s.clone()),
+            image_png: None,
+        },
+        iced::clipboard::Content::Image(img) => {
+            let png = image::RgbaImage::from_raw(img.size.width, img.size.height, img.rgba.to_vec())
+                .and_then(|rgba_img| {
+                    let mut buf = Vec::new();
+                    image::DynamicImage::ImageRgba8(rgba_img)
+                        .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+                        .ok()?;
+                    Some(buf)
+                });
+            ClipboardReadData {
+                text: None,
+                image_png: png,
+            }
+        }
+        _ => ClipboardReadData::default(),
     }
 }

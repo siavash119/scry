@@ -211,6 +211,26 @@ pub enum NavAction<R> {
     ReplaceActive { title: String, route: R },
 }
 
+impl<R> NavAction<R> {
+    pub fn route(&self) -> &R {
+        match self {
+            Self::OpenNew { route, .. }
+            | Self::OpenBackground { route, .. }
+            | Self::FocusOrOpen { route, .. }
+            | Self::ReplaceActive { route, .. } => route,
+        }
+    }
+
+    pub fn title(&self) -> &str {
+        match self {
+            Self::OpenNew { title, .. }
+            | Self::OpenBackground { title, .. }
+            | Self::FocusOrOpen { title, .. }
+            | Self::ReplaceActive { title, .. } => title,
+        }
+    }
+}
+
 /// Result of applying a [`NavAction`] to a [`TabTree`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NavOutcome {
