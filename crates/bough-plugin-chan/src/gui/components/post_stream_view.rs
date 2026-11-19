@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bough_iced::{
-    KeyedVirtualColumn, PLACEHOLDER_KEY, PageLayout, Toolbar, VirtualSliceMountSpec,
-    mount_virtual_stream_slice, toolbar_button, toolbar_disabled_button_style,
-    toolbar_toggle_button,
+    KeyedVirtualColumn, PLACEHOLDER_KEY, PageLayout, StreamScrollFilter, Toolbar,
+    VirtualSliceMountSpec, mount_virtual_stream_slice, should_emit_stream_scroll, toolbar_button,
+    toolbar_disabled_button_style, toolbar_toggle_button,
 };
 use iced::advanced::widget::text::Ellipsis;
 use iced::widget::text::Wrapping;
@@ -364,30 +364,15 @@ impl PostStreamView {
                 }
             }
             let gallery_grid = row(cards).spacing(12).wrap();
-            let prev_scroll_y = ctx.tab_state.scroll_y;
-            let prev_vp_h = ctx.tab_state.viewport_height;
-            let prev_vp_w = ctx.tab_state.viewport_width;
-            let has_suppressed_clamp = ctx.tab_state.suppress_next_scroll_focus_clamp;
-            let has_realign = ctx.tab_state.pending_scroll_realign.is_some();
+            let scroll_filter = StreamScrollFilter::from_stream(&ctx.tab_state.stream);
             scrollable(container(gallery_grid).padding(16))
                 .id(variant.scroller_id())
                 .auto_scroll(true)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .on_scroll(move |s| {
-                    let vp = s.viewport;
-                    let new_y = vp.absolute_offset().y;
-                    if s.origin.is_none()
-                        || has_suppressed_clamp
-                        || has_realign
-                        || (prev_scroll_y - new_y).abs() >= 0.5
-                        || (prev_vp_h - vp.bounds.height).abs() >= 0.5
-                        || (prev_vp_w - vp.bounds.width).abs() >= 0.5
-                    {
-                        Some(PostStreamMessage::Scrolled(vp))
-                    } else {
-                        None
-                    }
+                    should_emit_stream_scroll(scroll_filter, s)
+                        .then_some(PostStreamMessage::Scrolled(s.viewport))
                 })
                 .boxed()
         } else {
@@ -408,7 +393,8 @@ impl PostStreamView {
                 geometry_key,
             )
             .spacing(12.0)
-            .padding(12.0);
+            .padding(12.0)
+            .cache_item_layouts(true);
 
             if let Some(ref stream) = stream {
                 let replies_map = &stream_index.replies_map;
@@ -537,30 +523,13 @@ impl PostStreamView {
                 }
             }
 
-            let prev_scroll_y = vstream.scroll_y;
-            let prev_vp_h = vstream.viewport_height;
-            let prev_vp_w = vstream.viewport_width;
-            let prev_content_h = vstream.content_height;
-            let has_suppressed_clamp = vstream.suppress_next_scroll_focus_clamp;
-            let has_realign = ctx.tab_state.pending_scroll_realign.is_some();
+            let scroll_filter = StreamScrollFilter::from_stream(vstream);
             scrollable(post_list.into_element())
                 .id(variant.scroller_id())
                 .auto_scroll(true)
                 .on_scroll(move |scroll| {
-                    let vp = scroll.viewport;
-                    let new_y = vp.absolute_offset().y;
-                    if scroll.origin.is_none()
-                        || has_suppressed_clamp
-                        || has_realign
-                        || (prev_scroll_y - new_y).abs() >= 0.5
-                        || (prev_content_h - vp.content.height).abs() >= 1.0
-                        || (prev_vp_h - vp.bounds.height).abs() >= 0.5
-                        || (prev_vp_w - vp.bounds.width).abs() >= 0.5
-                    {
-                        Some(PostStreamMessage::Scrolled(vp))
-                    } else {
-                        None
-                    }
+                    should_emit_stream_scroll(scroll_filter, scroll)
+                        .then_some(PostStreamMessage::Scrolled(scroll.viewport))
                 })
                 .height(Length::Fill)
                 .boxed()

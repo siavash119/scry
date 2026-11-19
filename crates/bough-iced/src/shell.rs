@@ -31,7 +31,7 @@ use crate::input_capture::{
     capture_focused_keyboard, focus_and_select_all, key_press_input_from_iced,
 };
 use crate::ipc::{ipc_listener_subscription, send_external_open_if_running};
-use crate::media::MediaCache;
+use crate::media::{MediaCache, MediaCacheEpoch};
 use crate::plugin::{
     CrossUrlMode, CrossUrlRequest, PluginEvent, PluginHeaderContext, PluginInputEvent,
     PluginOutcome, PluginPanelAction, PluginRoute, PluginUpdateContext, PluginViewContext,
@@ -119,6 +119,13 @@ pub enum ShellMessage {
     WindowClosed(iced::window::Id),
     WindowFocused(iced::window::Id),
     WindowScoped(iced::window::Id, Box<ShellMessage>),
+    AsyncMediaReady,
+    DirectGpuAllocated {
+        key: bough_core::MediaKey,
+        epoch: MediaCacheEpoch,
+        handle: iced::widget::image::Handle,
+        result: Result<iced::advanced::image::Allocation, iced::advanced::image::Error>,
+    },
 }
 
 /// Unified multi-window Tree Style Tab desktop browser shell hosting one or more [`ViewPlugin`]s.
@@ -363,6 +370,7 @@ impl BrowserShell {
             return Self::boot_daemon_private(profile, router, initial_open);
         }
         let (mut shell, init_task) = Self::new(profile, router);
+        shell.set_progressive_media(true);
         let open_task = shell.ensure_main_window_opened();
         let mut tasks = vec![open_task, init_task];
         if let Some(mut req) = initial_open {
@@ -380,6 +388,7 @@ impl BrowserShell {
         initial_open: Option<ExternalOpenRequest>,
     ) -> (Self, Task<ShellMessage>) {
         let (mut shell, init_task) = Self::new_private(profile, router);
+        shell.set_progressive_media(true);
         let open_task = shell.ensure_main_window_opened();
         let mut tasks = vec![open_task, init_task];
         if let Some(req) = initial_open
@@ -578,6 +587,11 @@ impl BrowserShell {
 
     pub fn media_cache_mut(&mut self) -> &mut MediaCache {
         &mut self.media_cache
+    }
+
+    /// Enables or disables progressive background media decoding and physical tile resampling.
+    pub fn set_progressive_media(&mut self, enabled: bool) {
+        self.media_cache.set_progressive_async(enabled);
     }
 
     pub fn dockable_panel(&self, plugin_id: &str, panel_key: &str) -> Option<&DockablePanelState> {
@@ -3202,6 +3216,37 @@ impl BrowserShell {
                 }
                 Task::none()
             }
+            ShellMessage::AsyncMediaReady => {
+                let pending = self.media_cache.drain_pending_gpu_allocations();
+                if pending.is_empty() {
+                    return Task::none();
+                }
+                let tasks: Vec<Task<ShellMessage>> = pending
+                    .into_iter()
+                    .map(|(key, epoch, handle)| {
+                        let alloc_handle = handle.clone();
+                        iced::widget::image::allocate(alloc_handle).map(move |result| {
+                            ShellMessage::DirectGpuAllocated {
+                                key: key.clone(),
+                                epoch,
+                                handle: handle.clone(),
+                                result,
+                            }
+                        })
+                    })
+                    .collect();
+                Task::batch(tasks)
+            }
+            ShellMessage::DirectGpuAllocated {
+                key,
+                epoch,
+                handle,
+                result,
+            } => {
+                self.media_cache
+                    .commit_direct_gpu_allocation(key, epoch, handle, result.ok());
+                Task::none()
+            }
         }
     }
 
@@ -5582,6 +5627,14 @@ impl BrowserShell {
             subs.push(
                 iced::time::every(std::time::Duration::from_millis(50))
                     .map(|_| ShellMessage::TabBlinkTick),
+            );
+        }
+
+        if self.media_cache.is_progressive_async() {
+            subs.push(
+                self.media_cache
+                    .completion_subscription()
+                    .map(|()| ShellMessage::AsyncMediaReady),
             );
         }
 

@@ -1177,14 +1177,14 @@ impl TabSession {
 
     /// Returns a precomputed `StreamIndexData` (backlinks map, cleaned comments, local quotes,
     /// and post number index) for the active `Thread` or `Container` stream, rebuilding only
-    /// when the stream's fingerprint changes.
-    pub fn stream_index(&self) -> std::sync::Arc<StreamIndexData> {
+    /// Computes an $O(1)$ stream content fingerprint `(len, first_no, last_no, com_sig)` for cache invalidation.
+    pub fn stream_fingerprint(&self) -> (usize, u64, u64, usize) {
         let Some(stream) = self.post_stream_with_board("") else {
-            return std::sync::Arc::new(StreamIndexData::default());
+            return (0, 0, 0, 0);
         };
         let len = stream.len();
         if len == 0 {
-            return std::sync::Arc::new(StreamIndexData::default());
+            return (0, 0, 0, 0);
         }
         let first_post = stream.get(0).map(|i| i.post);
         let last_post = stream.get(len - 1).map(|i| i.post);
@@ -1196,7 +1196,20 @@ impl TabSession {
             ^ last_post
                 .and_then(|p| p.com.as_ref().map(|c| c.len().rotate_left(16)))
                 .unwrap_or(0);
-        let fp = (len, first_no, last_no, com_sig);
+        (len, first_no, last_no, com_sig)
+    }
+
+    /// Returns the cached `StreamIndexData` for the active single-thread or merged container stream,
+    /// rebuilding it only when the stream's fingerprint changes.
+    pub fn stream_index(&self) -> std::sync::Arc<StreamIndexData> {
+        let Some(stream) = self.post_stream_with_board("") else {
+            return std::sync::Arc::new(StreamIndexData::default());
+        };
+        let len = stream.len();
+        if len == 0 {
+            return std::sync::Arc::new(StreamIndexData::default());
+        }
+        let fp = self.stream_fingerprint();
 
         if let Ok(guard) = self.stream_index_cache.read()
             && let Some(ref cached) = *guard

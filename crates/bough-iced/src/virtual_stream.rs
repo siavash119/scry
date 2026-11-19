@@ -129,7 +129,9 @@ struct KeyedVirtualColumnState {
 }
 
 fn subtree_has_valid_layout(tree: &iced::advanced::widget::Tree) -> bool {
-    if !tree.children.is_empty() && tree.size == Size::ZERO {
+    if (!tree.children.is_empty() || tree.tag != iced::advanced::widget::tree::Tag::stateless())
+        && tree.size == Size::ZERO
+    {
         return false;
     }
     if tree.tag
@@ -724,24 +726,18 @@ pub fn mount_virtual_stream_slice<'a, Message: 'a, SubKey>(
     let mut new_exact: Vec<(u64, f32, f32)> = Vec::with_capacity(256.min(len));
     let mut new_est: Vec<(u64, f32)> = Vec::with_capacity(len);
 
+    let is_unvirtualized = spec.unvirtualized || len <= VIRTUAL_STREAM_THRESHOLD;
     for i in 0..len {
-        let exact = bough_core::is_within_geometry_lookahead(
-            i,
-            len,
-            spec.focused_vis_idx,
-            spec.stream.scroll_y,
-            spec.stream.content_height,
-        );
         if let Some((_, h)) = cached_exact[i] {
             est_heights.push(h.max(24.0));
             continue;
         }
-        if !exact && let Some(eh) = cached_est[i] {
+        if !is_unvirtualized && let Some(eh) = cached_est[i] {
             est_heights.push(eh.max(24.0));
             continue;
         }
-        let (outer_w, outer_h) = measure_item(i, exact);
-        if exact {
+        let (outer_w, outer_h) = measure_item(i, is_unvirtualized);
+        if is_unvirtualized {
             cached_exact[i] = Some((outer_w, outer_h));
             new_exact.push((safe_keys[i], outer_w, outer_h));
         } else {
@@ -751,7 +747,7 @@ pub fn mount_virtual_stream_slice<'a, Message: 'a, SubKey>(
         est_heights.push(outer_h.max(24.0));
     }
 
-    let vplan = if spec.unvirtualized || len <= VIRTUAL_STREAM_THRESHOLD {
+    let vplan = if is_unvirtualized {
         VirtualStreamPlan {
             top_spacer_px: 0.0,
             first_range: 0..len,
@@ -783,13 +779,21 @@ pub fn mount_virtual_stream_slice<'a, Message: 'a, SubKey>(
             }
         }
         if refined {
-            compute_virtual_stream_plan_with_spacing(
+            let next_plan = compute_virtual_stream_plan_with_spacing(
                 &est_heights,
                 eff_scroll,
                 vp_h,
                 spec.focused_vis_idx,
                 spec.spacing,
-            )
+            );
+            for vis_i in next_plan.mounted_indices() {
+                if cached_exact[vis_i].is_none() {
+                    let (outer_w, exact_h) = measure_item(vis_i, true);
+                    cached_exact[vis_i] = Some((outer_w, exact_h));
+                    new_exact.push((safe_keys[vis_i], outer_w, exact_h));
+                }
+            }
+            next_plan
         } else {
             initial_plan
         }
@@ -1609,13 +1613,23 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
             }
             VirtualStreamMessage::Scrolled(vp) => {
                 let prev_focus = self.stream.focused_idx;
+                let live_content_h = if vp.content.height > 0.0 {
+                    vp.content.height
+                } else {
+                    self.measured_cache
+                        .read()
+                        .ok()
+                        .map(|g| g.total_content_height)
+                        .filter(|&h| h > 0.0)
+                        .unwrap_or(self.stream.content_height)
+                };
                 let scroll_out = self.stream.on_scrolled(
                     bough_core::ScrollViewportMetrics {
                         scroll_y: vp.absolute_offset().y,
                         viewport_y: vp.bounds.y,
                         viewport_width: vp.bounds.width,
                         viewport_height: vp.bounds.height,
-                        content_height: vp.content.height,
+                        content_height: live_content_h,
                     },
                     est_heights,
                     card_spacing,
@@ -2171,33 +2185,207 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
             return col.into_element();
         }
 
-        let prev_scroll_y = self.stream.scroll_y;
-        let prev_vp_h = self.stream.viewport_height;
-        let prev_vp_w = self.stream.viewport_width;
-        let prev_ch = self.stream.content_height;
-        let has_realign = self.stream.pending_scroll_realign.is_some();
-        let has_suppressed_clamp = self.stream.suppress_next_scroll_focus_clamp;
+        let scroll_filter = StreamScrollFilter::from_stream(&self.stream);
 
         scrollable(col.into_element())
             .id(scroller_id)
             .auto_scroll(true)
             .on_scroll(move |scroll| {
-                let vp = scroll.viewport;
-                let new_y = vp.absolute_offset().y;
-                if scroll.origin.is_none()
-                    || has_realign
-                    || has_suppressed_clamp
-                    || (prev_scroll_y - new_y).abs() >= 0.5
-                    || (prev_vp_h - vp.bounds.height).abs() >= 0.5
-                    || (prev_vp_w - vp.bounds.width).abs() >= 0.5
-                    || (prev_ch - vp.content.height).abs() >= 1.0
-                {
-                    Some(map_msg(VirtualStreamMessage::Scrolled(vp)))
-                } else {
-                    None
-                }
+                should_emit_stream_scroll(scroll_filter, scroll)
+                    .then(|| map_msg(VirtualStreamMessage::Scrolled(scroll.viewport)))
             })
             .height(Length::Fill)
             .boxed()
+    }
+}
+
+/// Scroll delta threshold (`24.0`px) before `Scrollable::on_scroll` publishes a `Scrolled` message
+/// for non-boundary interactive scrolls, avoiding full `view()` + `diff()` + `layout()` rebuilds
+/// on sub-threshold ticks while `Scrollable` renders smooth pixel-exact offsets internally.
+pub const STREAM_SCROLL_EMIT_DEADBAND: f32 = 24.0;
+
+/// Copyable snapshot of [`VirtualStream`] scroll state captured before constructing a
+/// `Scrollable::on_scroll` closure.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StreamScrollFilter {
+    pub prev_scroll_y: f32,
+    pub prev_viewport_w: f32,
+    pub prev_viewport_h: f32,
+    pub has_realign: bool,
+    pub has_suppressed_clamp: bool,
+}
+
+impl StreamScrollFilter {
+    /// Captures scroll filter state from `stream`.
+    pub fn from_stream<SubKey>(stream: &VirtualStream<SubKey>) -> Self {
+        Self {
+            prev_scroll_y: stream.scroll_y,
+            prev_viewport_w: stream.viewport_width,
+            prev_viewport_h: stream.viewport_height,
+            has_realign: stream.pending_scroll_realign.is_some(),
+            has_suppressed_clamp: stream.suppress_next_scroll_focus_clamp,
+        }
+    }
+}
+
+/// Decides inside `Scrollable::on_scroll` whether a [`iced::widget::scrollable::Scroll`] event
+/// should publish a `Scrolled(viewport)` message to the application shell:
+///
+/// - Always emits on initial mount (`scroll.origin.is_none()`), pending two-phase realignment
+///   (`has_realign`), or pending programmatic clamp suppression (`has_suppressed_clamp`).
+/// - Suppresses passive `Source::Content` layout-echo notifications (`scroll.origin.is_some()`)
+///   so mounting a new virtualized chunk inside `RedrawRequested` never triggers a feedback loop.
+/// - Emits `Source::Resize` when viewport bounds changed by `>= 0.5`px.
+/// - Emits programmatic `Source::Operation` updates whenever offset or bounds changed by `>= 0.5`px.
+/// - Filters interactive scroll ticks (`AutoScroll`, `Wheel`, `Scrollbar`, `Touch`, `Action`, etc.)
+///   at [`STREAM_SCROLL_EMIT_DEADBAND`] (`24.0`px) while always emitting exact top/bottom boundary
+///   snaps and viewport resizes.
+pub fn should_emit_stream_scroll(
+    filter: StreamScrollFilter,
+    scroll: iced::widget::scrollable::Scroll,
+) -> bool {
+    let vp = scroll.viewport;
+    if scroll.origin.is_none() || filter.has_realign || filter.has_suppressed_clamp {
+        return true;
+    }
+    match scroll.source {
+        iced::widget::scrollable::Source::Content => false,
+        iced::widget::scrollable::Source::Resize => {
+            (filter.prev_viewport_w - vp.bounds.width).abs() >= 0.5
+                || (filter.prev_viewport_h - vp.bounds.height).abs() >= 0.5
+        }
+        iced::widget::scrollable::Source::Operation => {
+            let new_y = vp.absolute_offset().y;
+            (filter.prev_scroll_y - new_y).abs() >= 0.5
+                || (filter.prev_viewport_w - vp.bounds.width).abs() >= 0.5
+                || (filter.prev_viewport_h - vp.bounds.height).abs() >= 0.5
+        }
+        _ => {
+            if (filter.prev_viewport_w - vp.bounds.width).abs() >= 1.0
+                || (filter.prev_viewport_h - vp.bounds.height).abs() >= 1.0
+            {
+                return true;
+            }
+            let new_y = vp.absolute_offset().y;
+            if (filter.prev_scroll_y - new_y).abs() >= STREAM_SCROLL_EMIT_DEADBAND {
+                return true;
+            }
+            let snapping_top = new_y <= 0.5 && filter.prev_scroll_y > 0.5;
+            let max_scroll = (vp.content.height - vp.bounds.height).max(0.0);
+            let snapping_bottom = max_scroll > 0.0
+                && new_y >= max_scroll - 0.5
+                && filter.prev_scroll_y < max_scroll - 0.5;
+            snapping_top || snapping_bottom
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::widget::scrollable::{Offset, Scroll, Source, Viewport};
+
+    fn mk_vp(y: f32, w: f32, h: f32, content_h: f32) -> Viewport {
+        Viewport {
+            x: Offset::Absolute(0.0),
+            y: Offset::Absolute(y),
+            bounds: Rectangle::new(iced::Point::ORIGIN, Size::new(w, h)),
+            content: Size::new(w, content_h),
+        }
+    }
+
+    #[test]
+    fn test_should_emit_stream_scroll_suppresses_content_echo_and_applies_deadband() {
+        let base_vp = mk_vp(500.0, 960.0, 700.0, 12000.0);
+        let filter = StreamScrollFilter {
+            prev_scroll_y: 500.0,
+            prev_viewport_w: 960.0,
+            prev_viewport_h: 700.0,
+            has_realign: false,
+            has_suppressed_clamp: false,
+        };
+
+        // 1. Initial mount (`origin: None`) always emits
+        assert!(should_emit_stream_scroll(
+            filter,
+            Scroll {
+                viewport: base_vp,
+                origin: None,
+                source: Source::Content,
+                target: None,
+            }
+        ));
+
+        // 2. Passive `Source::Content` after initial mount (`origin: Some`) is suppressed even if content height changed
+        assert!(!should_emit_stream_scroll(
+            filter,
+            Scroll {
+                viewport: mk_vp(500.0, 960.0, 700.0, 12048.0),
+                origin: Some(base_vp),
+                source: Source::Content,
+                target: None,
+            }
+        ));
+
+        // 3. Sub-deadband (< 24px) interactive AutoScroll / Wheel ticks away from boundaries are suppressed
+        assert!(!should_emit_stream_scroll(
+            filter,
+            Scroll {
+                viewport: mk_vp(512.0, 960.0, 700.0, 12000.0),
+                origin: Some(base_vp),
+                source: Source::AutoScroll,
+                target: None,
+            }
+        ));
+
+        // 4. >= 24px interactive scroll step emits cleanly
+        assert!(should_emit_stream_scroll(
+            filter,
+            Scroll {
+                viewport: mk_vp(524.0, 960.0, 700.0, 12000.0),
+                origin: Some(base_vp),
+                source: Source::AutoScroll,
+                target: None,
+            }
+        ));
+
+        // 5. Boundary snaps to top (0.0) and bottom (max_scroll = 11300.0) emit even if step < 24px
+        let near_top = StreamScrollFilter {
+            prev_scroll_y: 10.0,
+            ..filter
+        };
+        assert!(should_emit_stream_scroll(
+            near_top,
+            Scroll {
+                viewport: mk_vp(0.0, 960.0, 700.0, 12000.0),
+                origin: Some(mk_vp(10.0, 960.0, 700.0, 12000.0)),
+                source: Source::Wheel,
+                target: None,
+            }
+        ));
+        let near_bottom = StreamScrollFilter {
+            prev_scroll_y: 11292.0,
+            ..filter
+        };
+        assert!(should_emit_stream_scroll(
+            near_bottom,
+            Scroll {
+                viewport: mk_vp(11300.0, 960.0, 700.0, 12000.0),
+                origin: Some(mk_vp(11292.0, 960.0, 700.0, 12000.0)),
+                source: Source::AutoScroll,
+                target: None,
+            }
+        ));
+
+        // 6. Resize emits when bounds change >= 0.5px
+        assert!(should_emit_stream_scroll(
+            filter,
+            Scroll {
+                viewport: mk_vp(500.0, 1024.0, 700.0, 12000.0),
+                origin: Some(base_vp),
+                source: Source::Resize,
+                target: None,
+            }
+        ));
     }
 }

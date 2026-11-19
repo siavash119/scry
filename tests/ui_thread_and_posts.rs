@@ -6877,6 +6877,300 @@ async fn test_post_stream_projects_virtual_stream_subkey_and_mounts_keyed_virtua
     }
 }
 
+#[tokio::test]
+async fn test_fast_auto_scroll_on_large_thread_never_exceeds_single_redraw_invalidation() {
+    use iced::advanced::layout::Limits;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::shell::{Bus, Waker};
+    use iced::advanced::widget::operation::Outcome;
+    use iced::advanced::widget::Operation;
+    use iced::advanced::{Layout, Shell, Widget};
+    use iced::{Point, Rectangle, Size};
+    use rschan::bough_iced::scroll_ops::find_bounds;
+    use rschan::gui::components::thread_view::post_card_id;
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+    use std::time::{Duration, Instant};
+
+    let renderer = <iced::Renderer as Headless>::new(
+        iced::advanced::renderer::Settings::default(),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("headless renderer");
+
+    let win_size = Size::new(1280.0, 840.0);
+    let viewport = Rectangle::with_size(win_size);
+    let limits = Limits::new(Size::ZERO, win_size);
+    let headless_win = iced::window::Headless;
+
+    let mut app = create_test_app();
+    let thread_tab = app.add_tab(
+        None,
+        "/g/ - #990000",
+        TabKind::thread("g", 990_000, "Fast AutoScroll Large Thread", "4chan"),
+    );
+    let _ = app.select_tab(thread_tab);
+
+    let posts: Vec<Post> = (0..350u64)
+        .map(|i| {
+            let no = 990_000 + i;
+            let has_img = i % 3 == 0;
+            let quote_chain = if i >= 12 {
+                format!(
+                    "&gt;&gt;{} &gt;&gt;{} &gt;&gt;{} &gt;&gt;{} &gt;&gt;{}<br>",
+                    no - 12,
+                    no - 11,
+                    no - 9,
+                    no - 6,
+                    no - 3
+                )
+            } else if i > 0 {
+                "&gt;&gt;990000<br>".to_string()
+            } else {
+                String::new()
+            };
+            Post {
+                no,
+                resto: if i == 0 { 0 } else { 990_000 },
+                time: 1_700_990_000 + i,
+                name: "Anonymous".to_string(),
+                trip: (i % 5 == 0).then(|| "!!TripCodeAbc".to_string()),
+                sub: (i % 4 == 0).then(|| {
+                    format!("Thread Topic Discussion Section #{i} — Performance & Layout")
+                }),
+                com: Some(match i % 4 {
+                    0 => format!(
+                        "{quote_chain}Post #{no} with multi-line body wrapping across width. \
+                         Lorem ipsum dolor sit amet, consectetur adipiscing elit.<br>&gt;greentext quote line"
+                    ),
+                    1 => format!(
+                        "{quote_chain}Short reply #{no} referencing &gt;&gt;{}",
+                        990_000 + i.saturating_sub(1)
+                    ),
+                    2 => format!("{quote_chain}Post #{no}<br>Line 2<br>Line 3 with extra words"),
+                    _ => format!("{quote_chain}Post #{no} compact comment body."),
+                }),
+                tim: has_img.then_some(1_700_990_000_000 + i),
+                filename: has_img.then(|| format!("high_res_capture_{i}_diagram")),
+                ext: has_img.then(|| if i % 6 == 0 { ".webm" } else { ".png" }.to_string()),
+                w: has_img.then_some(1920),
+                h: has_img.then_some(1080),
+                tn_w: has_img.then_some(110),
+                tn_h: has_img.then_some(65),
+                fsize: has_img.then_some(420_000),
+                ..Default::default()
+            }
+        })
+        .collect();
+
+    let _ = app.send(Message::ThreadLoaded {
+        tab_id: thread_tab,
+        result: Ok(Thread { posts }),
+    });
+
+    let mut tree = iced::advanced::widget::Tree::empty();
+    let mut sim_now = Instant::now();
+
+    // Settle initial mount frame
+    for _ in 0..4 {
+        let msgs = {
+            let mut root = app.view();
+            tree.diff(&mut root);
+            root.layout(&mut tree, &renderer, &limits);
+            let sz = tree.size;
+            let mut bus = Bus::new();
+            let mut ui_shell = Shell::new(&headless_win, Waker::noop(), &mut bus);
+            root.update(
+                &mut tree,
+                &iced::Event::Window(iced::window::Event::RedrawRequested(sim_now)),
+                Layout::new(sz),
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut ui_shell,
+                &viewport,
+            );
+            drop(ui_shell);
+            bus.into_iter().collect::<Vec<_>>()
+        };
+        if msgs.is_empty() {
+            break;
+        }
+        for m in msgs {
+            let _ = app.shell.update(m);
+        }
+    }
+
+    // Locate THREAD_SCROLLABLE_ID viewport center via OP card placement
+    let scroller_vp = {
+        let mut root = app.view();
+        tree.diff(&mut root);
+        root.layout(&mut tree, &renderer, &limits);
+        let sz = tree.size;
+        let mut op = find_bounds(post_card_id(990_000));
+        root.operate(
+            &mut tree,
+            Layout::new(sz),
+            &viewport,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op),
+        );
+        match op.finish() {
+            Outcome::Some(Some(pl)) => pl.viewport_screen_bounds,
+            _ => panic!("expected OP card placement inside THREAD_SCROLLABLE_ID"),
+        }
+    };
+    let origin_pt = scroller_vp.center();
+    let cursor_pt = Point::new(origin_pt.x, origin_pt.y + 320.0);
+
+    // Start middle-click auto-scrolling at viewport center and move cursor +320px below center
+    {
+        let msgs = {
+            let mut root = app.view();
+            tree.diff(&mut root);
+            root.layout(&mut tree, &renderer, &limits);
+            let sz = tree.size;
+            let mut bus = Bus::new();
+            let mut ui_shell = Shell::new(&headless_win, Waker::noop(), &mut bus);
+            for (ev, cur) in [
+                (
+                    iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+                        position: origin_pt,
+                    }),
+                    origin_pt,
+                ),
+                (
+                    iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                        iced::mouse::Button::Middle,
+                    )),
+                    origin_pt,
+                ),
+                (
+                    iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                        iced::mouse::Button::Middle,
+                    )),
+                    origin_pt,
+                ),
+                (
+                    iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+                        position: cursor_pt,
+                    }),
+                    cursor_pt,
+                ),
+            ] {
+                root.update(
+                    &mut tree,
+                    &ev,
+                    Layout::new(sz),
+                    iced::mouse::Cursor::Available(cur),
+                    &renderer,
+                    &mut ui_shell,
+                    &viewport,
+                );
+            }
+            drop(ui_shell);
+            bus.into_iter().collect::<Vec<_>>()
+        };
+        for m in msgs {
+            let _ = app.shell.update(m);
+        }
+    }
+
+    // Prime AutoScroll's initial frame timestamp cleanly
+    sim_now += Duration::from_millis(16);
+    {
+        let msgs = {
+            let mut root = app.view();
+            tree.diff(&mut root);
+            root.layout(&mut tree, &renderer, &limits);
+            let sz = tree.size;
+            let mut bus = Bus::new();
+            let mut ui_shell = Shell::new(&headless_win, Waker::noop(), &mut bus);
+            root.update(
+                &mut tree,
+                &iced::Event::Window(iced::window::Event::RedrawRequested(sim_now)),
+                Layout::new(sz),
+                iced::mouse::Cursor::Available(cursor_pt),
+                &renderer,
+                &mut ui_shell,
+                &viewport,
+            );
+            drop(ui_shell);
+            bus.into_iter().collect::<Vec<_>>()
+        };
+        for m in msgs {
+            let _ = app.shell.update(m);
+        }
+    }
+
+    // Simulate 25 consecutive winit frames (16ms apart), running iced_winit's exact inner
+    // RedrawRequested(frame_now) invalidation loop on each frame.
+    let wall_start = Instant::now();
+    for frame_idx in 0..25usize {
+        sim_now += Duration::from_millis(16);
+        let mut redraw_count = 0usize;
+        loop {
+            let (msgs, is_layout_invalid) = {
+                let mut root = app.view();
+                tree.diff(&mut root);
+                root.layout(&mut tree, &renderer, &limits);
+                let sz = tree.size;
+                let mut bus = Bus::new();
+                let mut ui_shell = Shell::new(&headless_win, Waker::noop(), &mut bus);
+                root.update(
+                    &mut tree,
+                    &iced::Event::Window(iced::window::Event::RedrawRequested(sim_now)),
+                    Layout::new(sz),
+                    iced::mouse::Cursor::Available(cursor_pt),
+                    &renderer,
+                    &mut ui_shell,
+                    &viewport,
+                );
+                let invalid = !matches!(
+                    ui_shell.invalidation(),
+                    iced::advanced::shell::Invalidation::None
+                );
+                drop(ui_shell);
+                (bus.into_iter().collect::<Vec<_>>(), invalid)
+            };
+            if msgs.is_empty() && !is_layout_invalid {
+                break;
+            }
+            for m in msgs {
+                let _ = app.shell.update(m);
+            }
+            redraw_count += 1;
+            if redraw_count >= 4 {
+                break;
+            }
+        }
+        assert!(
+            redraw_count < 2,
+            "Frame {frame_idx} produced {redraw_count} consecutive RedrawRequested invalidations \
+             (scroll_y={:.1}, focused_idx={}); must converge in <= 1 rebuild!",
+            app.tab(thread_tab).scroll_y,
+            app.tab(thread_tab).focused_idx,
+        );
+    }
+    let avg_frame_ms = wall_start.elapsed().as_secs_f64() * 1000.0 / 25.0;
+
+    assert!(
+        app.tab(thread_tab).scroll_y > 2000.0,
+        "25 fast auto-scroll frames must advance scroll_y substantially (got {:.1})",
+        app.tab(thread_tab).scroll_y
+    );
+    assert!(
+        app.tab(thread_tab).focused_idx >= 15,
+        "Fast auto-scroll must clamp focused_idx forward into the scrolled viewport (got {})",
+        app.tab(thread_tab).focused_idx
+    );
+    assert!(
+        avg_frame_ms < 50.0,
+        "Average headless frame time during fast auto-scroll should remain fast (got {avg_frame_ms:.2}ms)"
+    );
+}
+
+
 
 
 
