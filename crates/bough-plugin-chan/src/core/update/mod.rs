@@ -139,13 +139,24 @@ impl ChanCore {
                     && Some(tab_id) == topo.active_tab
                     && let Some(tab_kind) = Self::tab_kind(topo, tab_id)
                     && let Some(state) = tabs.get_mut(tab_id)
-                    && let Some(exp_path) = state
+                {
+                    if state.archive_threads().is_some() {
+                        if !state.is_media_expansion_empty()
+                            && let Some(t_no) = state
+                                .archive_threads()
+                                .and_then(|ts| ts.get(state.focused_idx).or_else(|| ts.first()))
+                                .map(|r| r.thread_no)
+                        {
+                            state.set_pending_scroll_target(t_no);
+                        }
+                    } else if let Some(exp_path) = state
                         .expanded_media_paths()
                         .into_iter()
                         .find(|p| p.last() == Some(&post_no))
-                    && state.is_focused_media_path(&tab_kind, &exp_path, &self.compiled_filters)
-                {
-                    state.set_pending_media_check(exp_path);
+                        && state.is_focused_media_path(&tab_kind, &exp_path, &self.compiled_filters)
+                    {
+                        state.set_pending_media_check(exp_path);
+                    }
                 }
                 PluginTask::none()
             }
@@ -808,7 +819,8 @@ impl ChanCore {
                         }
                         let y_unchanged = (state.scroll_y - new_y).abs() < 0.5;
                         let suppress_clamp =
-                            std::mem::take(&mut state.suppress_next_scroll_focus_clamp);
+                            std::mem::take(&mut state.suppress_next_scroll_focus_clamp)
+                                || vp.suppress_focus_clamp;
                         state.scroll_y = new_y;
                         state.viewport_y = vp.viewport_y;
                         state.viewport_height = vp.viewport_height;
@@ -821,30 +833,36 @@ impl ChanCore {
                             && !y_unchanged
                             && nav.is_none()
                             && state.pending_scroll_realign.is_none()
-                            && let Some(records) = state.archive_threads()
                         {
-                            let filtered: Vec<(usize, &crate::model::db::ArchivedThreadRecord)> =
-                                records
-                                    .iter()
-                                    .enumerate()
-                                    .filter(|(_, r)| state.is_archive_record_visible_in_view(r))
-                                    .collect();
-                            if !filtered.is_empty() {
-                                let mut raw_bounds = Vec::with_capacity(filtered.len());
-                                let mut cursor = 12.0f32;
-                                for &(orig_i, rec) in &filtered {
-                                    let h = fast_archive_card_height_estimate(rec, font_scale);
-                                    let top = cursor;
-                                    let bottom = cursor + h;
-                                    raw_bounds.push((orig_i, top, bottom));
-                                    cursor = bottom + 12.0;
-                                }
-                                let raw_total_h = cursor.max(1.0);
-                                if state
-                                    .stream
-                                    .clamp_focus_to_viewport_bounds(&raw_bounds, raw_total_h)
-                                {
+                            if let Some(resolved_idx) = vp.clamped_focused_idx {
+                                if resolved_idx != state.focused_idx {
+                                    state.focused_idx = resolved_idx;
                                     state.set_focused_nested_path(None);
+                                }
+                            } else if let Some(records) = state.archive_threads() {
+                                let filtered: Vec<(usize, &crate::model::db::ArchivedThreadRecord)> =
+                                    records
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|(_, r)| state.is_archive_record_visible_in_view(r))
+                                        .collect();
+                                if !filtered.is_empty() {
+                                    let mut raw_bounds = Vec::with_capacity(filtered.len());
+                                    let mut cursor = 12.0f32;
+                                    for &(orig_i, rec) in &filtered {
+                                        let h = fast_archive_card_height_estimate(rec, font_scale);
+                                        let top = cursor;
+                                        let bottom = cursor + h;
+                                        raw_bounds.push((orig_i, top, bottom));
+                                        cursor = bottom + 12.0;
+                                    }
+                                    let raw_total_h = cursor.max(1.0);
+                                    if state
+                                        .stream
+                                        .clamp_focus_to_viewport_bounds(&raw_bounds, raw_total_h)
+                                    {
+                                        state.set_focused_nested_path(None);
+                                    }
                                 }
                             }
                         }

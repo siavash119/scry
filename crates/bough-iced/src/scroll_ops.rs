@@ -381,6 +381,39 @@ pub fn find_expanded_media_bounds(
     }
 }
 
+/// Maps a boolean smooth-scrolling preference onto [`iced::widget::operation::Animation`].
+#[inline]
+pub fn scroll_animation(smooth: bool) -> iced::widget::operation::Animation {
+    if smooth {
+        iced::widget::operation::Animation::Smooth
+    } else {
+        iced::widget::operation::Animation::Instant
+    }
+}
+
+/// Locates `target_id` inside `scrollable_id` and scrolls by the minimal delta required to
+/// satisfy `mode` using a caller-specified vertical `inset` and `smooth` animation preference.
+pub fn scroll_into_view_with_inset_animated<M: MaybeSend + 'static>(
+    scrollable_id: impl Into<Id>,
+    target_id: impl Into<Id>,
+    mode: ScrollAlignmentMode,
+    inset: f32,
+    smooth: bool,
+) -> Task<M> {
+    let scroller = scrollable_id.into();
+    let target = target_id.into();
+    let anim = scroll_animation(smooth);
+    iced::advanced::widget::operate(find_bounds(target)).then(move |placement| {
+        if let Some(ref p) = placement
+            && let Some(delta) = compute_placement_scroll_delta_with_inset(p, mode, inset)
+        {
+            scroll_by(scroller.clone(), AbsoluteOffset { x: 0.0, y: delta }, anim)
+        } else {
+            Task::none()
+        }
+    })
+}
+
 /// Locates `target_id` inside `scrollable_id` and scrolls by the minimal delta required to
 /// satisfy `mode` using a caller-specified vertical `inset`.
 pub fn scroll_into_view_with_inset<M: MaybeSend + 'static>(
@@ -389,21 +422,18 @@ pub fn scroll_into_view_with_inset<M: MaybeSend + 'static>(
     mode: ScrollAlignmentMode,
     inset: f32,
 ) -> Task<M> {
-    let scroller = scrollable_id.into();
-    let target = target_id.into();
-    iced::advanced::widget::operate(find_bounds(target)).then(move |placement| {
-        if let Some(ref p) = placement
-            && let Some(delta) = compute_placement_scroll_delta_with_inset(p, mode, inset)
-        {
-            scroll_by(
-                scroller.clone(),
-                AbsoluteOffset { x: 0.0, y: delta },
-                iced::widget::operation::Animation::Instant,
-            )
-        } else {
-            Task::none()
-        }
-    })
+    scroll_into_view_with_inset_animated(scrollable_id, target_id, mode, inset, false)
+}
+
+/// Locates `target_id` inside `scrollable_id` and scrolls by the minimal delta required to
+/// satisfy `mode` using [`DEFAULT_SCROLL_INSET`] (`12.0`px) and `smooth` animation preference.
+pub fn scroll_into_view_animated<M: MaybeSend + 'static>(
+    scrollable_id: impl Into<Id>,
+    target_id: impl Into<Id>,
+    mode: ScrollAlignmentMode,
+    smooth: bool,
+) -> Task<M> {
+    scroll_into_view_with_inset_animated(scrollable_id, target_id, mode, DEFAULT_SCROLL_INSET, smooth)
 }
 
 /// Locates `target_id` inside `scrollable_id` and scrolls by the minimal delta required to
@@ -417,6 +447,33 @@ pub fn scroll_into_view<M: MaybeSend + 'static>(
 }
 
 /// Locates `media_target` (and optional `post_target`) inside `scrollable_id` and scrolls to
+/// keep expanded or collapsed inline media properly aligned in view using `smooth` animation.
+pub fn scroll_expanded_media_into_view_animated<M: MaybeSend + 'static>(
+    scrollable_id: impl Into<Id>,
+    media_target: impl Into<Id>,
+    post_target: Option<Id>,
+    is_expanded: bool,
+    is_selected_post: bool,
+    smooth: bool,
+) -> Task<M> {
+    let scroller = scrollable_id.into();
+    let media = media_target.into();
+    let anim = scroll_animation(smooth);
+    iced::advanced::widget::operate(find_expanded_media_bounds(media, post_target)).then(
+        move |placement| {
+            if let Some(ref p) = placement
+                && let Some(delta) =
+                    compute_expanded_media_scroll_delta(p, is_expanded, is_selected_post)
+            {
+                scroll_by(scroller.clone(), AbsoluteOffset { x: 0.0, y: delta }, anim)
+            } else {
+                Task::none()
+            }
+        },
+    )
+}
+
+/// Locates `media_target` (and optional `post_target`) inside `scrollable_id` and scrolls to
 /// keep expanded or collapsed inline media properly aligned in view.
 pub fn scroll_expanded_media_into_view<M: MaybeSend + 'static>(
     scrollable_id: impl Into<Id>,
@@ -425,30 +482,21 @@ pub fn scroll_expanded_media_into_view<M: MaybeSend + 'static>(
     is_expanded: bool,
     is_selected_post: bool,
 ) -> Task<M> {
-    let scroller = scrollable_id.into();
-    let media = media_target.into();
-    iced::advanced::widget::operate(find_expanded_media_bounds(media, post_target)).then(
-        move |placement| {
-            if let Some(ref p) = placement
-                && let Some(delta) =
-                    compute_expanded_media_scroll_delta(p, is_expanded, is_selected_post)
-            {
-                scroll_by(
-                    scroller.clone(),
-                    AbsoluteOffset { x: 0.0, y: delta },
-                    iced::widget::operation::Animation::Instant,
-                )
-            } else {
-                Task::none()
-            }
-        },
+    scroll_expanded_media_into_view_animated(
+        scrollable_id,
+        media_target,
+        post_target,
+        is_expanded,
+        is_selected_post,
+        false,
     )
 }
 
 /// Translates toolkit-free [`bough_runtime::ScrollIntent`]s into Iced scrollable [`Task`]s using
-/// caller-supplied `scroller_id` and `slot_id` widget ID resolvers.
-pub fn execute_scroll_intents<M: MaybeSend + 'static>(
+/// caller-supplied `scroller_id` and `slot_id` widget ID resolvers and `smooth` animation preference.
+pub fn execute_scroll_intents_with_animation<M: MaybeSend + 'static>(
     intents: &[bough_runtime::ScrollIntent],
+    smooth: bool,
     scroller_id: impl Fn(bough_core::TabId, &bough_runtime::StreamScrollerKind) -> Id,
     slot_id: impl Fn(
         bough_core::TabId,
@@ -460,32 +508,23 @@ pub fn execute_scroll_intents<M: MaybeSend + 'static>(
     use bough_runtime::{ScrollAlignMode, ScrollOp, ScrollSlot};
     use iced::widget::operation::scrollable::{RelativeOffset, scroll_to, snap_to};
 
+    let anim = scroll_animation(smooth);
     let mut tasks = Vec::with_capacity(intents.len());
     for intent in intents {
         let scroller = scroller_id(intent.tab_id, &intent.scroller);
         let t = match &intent.op {
-            ScrollOp::SnapTop => snap_to(
-                scroller,
-                RelativeOffset::START,
-                iced::widget::operation::Animation::Instant,
-            ),
-            ScrollOp::SnapBottom => snap_to(
-                scroller,
-                RelativeOffset::END,
-                iced::widget::operation::Animation::Instant,
-            ),
-            ScrollOp::ScrollBy(delta) => scroll_by(
-                scroller,
-                AbsoluteOffset { x: 0.0, y: *delta },
-                iced::widget::operation::Animation::Instant,
-            ),
+            ScrollOp::SnapTop => snap_to(scroller, RelativeOffset::START, anim),
+            ScrollOp::SnapBottom => snap_to(scroller, RelativeOffset::END, anim),
+            ScrollOp::ScrollBy(delta) => {
+                scroll_by(scroller, AbsoluteOffset { x: 0.0, y: *delta }, anim)
+            }
             ScrollOp::ScrollToY(y) => scroll_to(
                 scroller,
                 AbsoluteOffset {
                     x: None,
                     y: Some(*y),
                 },
-                iced::widget::operation::Animation::Instant,
+                anim,
             ),
             ScrollOp::AlignItem {
                 item_key,
@@ -507,38 +546,62 @@ pub fn execute_scroll_intents<M: MaybeSend + 'static>(
                                 ScrollSlot::Card,
                             )
                         });
-                        scroll_expanded_media_into_view(
+                        scroll_expanded_media_into_view_animated(
                             scroller,
                             target,
                             card,
                             *is_expanded,
                             *is_selected,
+                            smooth,
                         )
                     }
-                    ScrollAlignMode::FocusStep { is_down } => scroll_into_view(
+                    ScrollAlignMode::FocusStep { is_down } => scroll_into_view_animated(
                         scroller,
                         target,
                         ScrollAlignmentMode::FocusStep { is_down: *is_down },
+                        smooth,
                     ),
-                    ScrollAlignMode::AlignEdge { align_top } => scroll_into_view(
+                    ScrollAlignMode::AlignEdge { align_top } => scroll_into_view_animated(
                         scroller,
                         target,
                         ScrollAlignmentMode::AlignEdge {
                             align_top: *align_top,
                         },
+                        smooth,
                     ),
-                    ScrollAlignMode::ExpandedCard => {
-                        scroll_into_view(scroller, target, ScrollAlignmentMode::ExpandedCard)
-                    }
-                    ScrollAlignMode::CollapsedCard => {
-                        scroll_into_view(scroller, target, ScrollAlignmentMode::CollapsedCard)
-                    }
+                    ScrollAlignMode::ExpandedCard => scroll_into_view_animated(
+                        scroller,
+                        target,
+                        ScrollAlignmentMode::ExpandedCard,
+                        smooth,
+                    ),
+                    ScrollAlignMode::CollapsedCard => scroll_into_view_animated(
+                        scroller,
+                        target,
+                        ScrollAlignmentMode::CollapsedCard,
+                        smooth,
+                    ),
                 }
             }
         };
         tasks.push(t);
     }
     Task::batch(tasks)
+}
+
+/// Translates toolkit-free [`bough_runtime::ScrollIntent`]s into Iced scrollable [`Task`]s using
+/// caller-supplied `scroller_id` and `slot_id` widget ID resolvers.
+pub fn execute_scroll_intents<M: MaybeSend + 'static>(
+    intents: &[bough_runtime::ScrollIntent],
+    scroller_id: impl Fn(bough_core::TabId, &bough_runtime::StreamScrollerKind) -> Id,
+    slot_id: impl Fn(
+        bough_core::TabId,
+        u64,
+        Option<&[u64]>,
+        bough_runtime::ScrollSlot,
+    ) -> Id,
+) -> Task<M> {
+    execute_scroll_intents_with_animation(intents, false, scroller_id, slot_id)
 }
 
 /// Widget tree [`Operation`] scrolling `target` by `offset` (`Animation::Instant`), useful for

@@ -24,6 +24,8 @@ pub struct EguiViewContext<'a> {
     pub sidebar_width: f32,
     pub scale_factor: f32,
     pub image_scaling_mode: ImageScalingMode,
+    pub smooth_wheel_scrolling: bool,
+    pub smooth_keyboard_scrolling: bool,
     pub modifiers: KeyModifiers,
 }
 

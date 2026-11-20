@@ -42,7 +42,9 @@ use crate::media::{
 };
 use crate::plugin::{EguiPanelMeta, EguiViewContext};
 use crate::router::ViewRouter;
-use crate::theme::{AppPalette, CustomColorsExt, palette_to_visuals};
+use crate::theme::{
+    AppPalette, CustomColorsExt, apply_scroll_settings_to_style, palette_to_visuals,
+};
 use crate::virtual_stream::{
     EguiVirtualStreamState, clear_any_key_pressed_this_frame, mark_any_key_pressed_this_frame,
 };
@@ -61,6 +63,10 @@ fn shared_tokio_runtime() -> Option<&'static tokio::runtime::Runtime> {
             .ok()
     })
     .as_ref()
+}
+
+fn enter_shared_tokio_runtime() -> Option<tokio::runtime::EnterGuard<'static>> {
+    shared_tokio_runtime().map(tokio::runtime::Runtime::enter)
 }
 
 enum AsyncShellEvent {
@@ -226,6 +232,7 @@ impl BrowserShell {
             )
             .try_init();
 
+        let _rt_guard = enter_shared_tokio_runtime();
         let raw_args: Vec<String> = std::env::args().skip(1).collect();
         let router = build_router();
         match resolve_and_dispatch_cli(&router, profile, &raw_args) {
@@ -376,6 +383,7 @@ impl BrowserShell {
         workspace: ShellWorkspace,
         startup_fx: WorkspaceEffects<RuntimeWindowId, PluginRoute>,
     ) -> Self {
+        let _rt_guard = enter_shared_tokio_runtime();
         let (async_tx, async_rx) = tokio::sync::mpsc::unbounded_channel();
         let init_task = router.init_all(settings.profile(), &settings);
         let mut shell = Self {
@@ -462,6 +470,7 @@ impl BrowserShell {
     /// keyboard/pointer input, laying out all panels & multi-window viewports, and clearing
     /// `textures_delta` so `epaint`'s `Drop` debug assertion never panics without a GPU renderer).
     pub fn run_headless_frame(&mut self, ctx: &egui::Context, mut raw_input: egui::RawInput) -> egui::FullOutput {
+        let _rt_guard = enter_shared_tokio_runtime();
         self.install_loaders(ctx);
         self.drain_async_events();
         raw_input.viewports.entry(raw_input.viewport_id).or_default();
@@ -866,6 +875,7 @@ impl BrowserShell {
     }
 
     pub fn send_plugin_message<C: PluginCore>(&mut self, plugin_id: &str, msg: C::Message) {
+        let _rt_guard = enter_shared_tokio_runtime();
         let ctx = self.make_plugin_update_ctx(None);
         let out = self.router.send_plugin_message::<C>(
             &self.workspace,
@@ -923,6 +933,7 @@ impl BrowserShell {
     // --- Async Bridge, Subscriptions, Clipboard & File Dialogs ---
 
     pub fn drain_async_events(&mut self) {
+        let _rt_guard = enter_shared_tokio_runtime();
         let mut batch = Vec::new();
         while let Ok(ev) = self.async_rx.try_recv() {
             batch.push(ev);
@@ -1285,6 +1296,7 @@ impl BrowserShell {
     }
 
     pub(crate) fn commit(&mut self, fx: WorkspaceEffects<RuntimeWindowId, PluginRoute>) {
+        let _rt_guard = enter_shared_tokio_runtime();
         for wid in &fx.closed_windows {
             self.chrome.remove(wid);
             self.last_content_sizes.remove(wid);
@@ -1844,6 +1856,7 @@ impl BrowserShell {
         is_private: bool,
         allow_os_default_fallback: bool,
     ) -> Option<NavAction<PluginRoute>> {
+        let _rt_guard = enter_shared_tokio_runtime();
         let trimmed = raw_url.trim();
         if trimmed.is_empty() {
             return None;
@@ -3680,6 +3693,15 @@ impl BrowserShell {
         let vp_id = raw_input.viewport_id;
         let mods = ctx.input(|i| i.modifiers);
         self.intercept_events(ctx, vp_id, mods, &mut raw_input.events);
+        if !self.settings.smooth_wheel_scrolling {
+            let input_opts = ctx.options(|o| o.input_options);
+            let vp_h = raw_input
+                .screen_rect
+                .map(|r| r.height())
+                .unwrap_or_else(|| ctx.content_rect().height())
+                .max(200.0);
+            rewrite_wheel_events_for_instant_scroll(&mut raw_input.events, &input_opts, vp_h);
+        }
     }
 
     fn apply_pending_focus_ops(&mut self, ctx: &egui::Context) {
@@ -3715,11 +3737,24 @@ impl BrowserShell {
         if vp_class != egui::ViewportClass::Immediate {
             return;
         }
-        let (mods, mut vp_events) = ctx.input_mut(|i| (i.modifiers, std::mem::take(&mut i.events)));
+        let (mods, mut vp_events, input_opts, vp_h) = ctx.input_mut(|i| {
+            (
+                i.modifiers,
+                std::mem::take(&mut i.events),
+                ctx.options(|o| o.input_options),
+                i.viewport_rect().height().max(200.0),
+            )
+        });
         self.intercept_events(ctx, vp_id, mods, &mut vp_events);
+        let smooth_wheel = self.settings.smooth_wheel_scrolling;
+        let instant_delta =
+            (!smooth_wheel).then(|| compute_instant_wheel_delta(&vp_events, &input_opts, vp_h));
         ctx.input_mut(|i| {
             i.raw.events = vp_events.clone();
             i.events = vp_events;
+            if let Some(delta) = instant_delta {
+                i.smooth_scroll_delta = delta;
+            }
         });
         self.apply_pending_focus_ops(ctx);
     }
@@ -3798,10 +3833,15 @@ impl BrowserShell {
 
         self.apply_pending_focus_ops(&ctx);
 
-        // Apply global shell palette as default Context style
+        // Apply global shell palette & scroll physics/animation preferences as default Context style
         let global_p = self.global_palette();
         let mut global_style = (*ctx.global_style()).clone();
         global_style.visuals = palette_to_visuals(&global_p);
+        apply_scroll_settings_to_style(
+            &mut global_style,
+            self.settings.smooth_wheel_scrolling,
+            self.settings.smooth_keyboard_scrolling,
+        );
         ctx.set_global_style(global_style);
 
         let mut active_viewports: HashSet<egui::ViewportId> = HashSet::new();
@@ -4050,6 +4090,8 @@ impl BrowserShell {
             sidebar_width,
             scale_factor: ui.ctx().pixels_per_point(),
             image_scaling_mode: self.settings.image_scaling_mode,
+            smooth_wheel_scrolling: self.settings.smooth_wheel_scrolling,
+            smooth_keyboard_scrolling: self.settings.smooth_keyboard_scrolling,
             modifiers: self.current_modifiers,
         };
 
@@ -4454,15 +4496,129 @@ impl BrowserShell {
 
 impl eframe::App for BrowserShell {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let _rt_guard = enter_shared_tokio_runtime();
         self.drain_async_events();
         self.intercept_raw_input(ctx, raw_input);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let _rt_guard = enter_shared_tokio_runtime();
         self.ui_root(ui);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         self.global_palette().bg_base.to_normalized_gamma_f32()
     }
+}
+
+/// Rewrites non-zoom [`egui::Event::MouseWheel`] ticks into sub-`7.0`-point
+/// [`egui::MouseWheelUnit::Point`] chunks so `egui`'s internal `WheelState` applies 100% of the
+/// wheel movement on the current frame (`unprocessed_wheel_delta == Vec2::ZERO`) without
+/// multi-frame exponential smoothing.
+fn rewrite_wheel_events_for_instant_scroll(
+    events: &mut Vec<egui::Event>,
+    input_opts: &egui::InputOptions,
+    viewport_height: f32,
+) {
+    let needs_rewrite = events.iter().any(|ev| {
+        matches!(
+            ev,
+            egui::Event::MouseWheel {
+                unit,
+                delta,
+                phase: egui::TouchPhase::Move,
+                modifiers,
+                ..
+            } if !modifiers.matches_any(input_opts.zoom_modifier)
+                && (*unit != egui::MouseWheelUnit::Point || (delta.x.abs() + delta.y.abs()) >= 7.5)
+        )
+    });
+    if !needs_rewrite {
+        return;
+    }
+
+    let mut out = Vec::with_capacity(events.len() + 8);
+    for ev in events.drain(..) {
+        match ev {
+            egui::Event::MouseWheel {
+                unit,
+                delta,
+                phase: egui::TouchPhase::Move,
+                source,
+                modifiers,
+            } if !modifiers.matches_any(input_opts.zoom_modifier) => {
+                let pts = match unit {
+                    egui::MouseWheelUnit::Point => delta,
+                    egui::MouseWheelUnit::Line => input_opts.line_scroll_speed * delta,
+                    egui::MouseWheelUnit::Page => viewport_height * delta,
+                };
+                let abs_sum = pts.x.abs() + pts.y.abs();
+                if abs_sum == 0.0 {
+                    continue;
+                }
+                if abs_sum < 7.5 {
+                    out.push(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: pts,
+                        phase: egui::TouchPhase::Move,
+                        source,
+                        modifiers,
+                    });
+                } else {
+                    let steps = ((abs_sum / 7.0).ceil() as usize).clamp(1, 2048);
+                    let step_delta = pts / (steps as f32);
+                    for _ in 0..steps {
+                        out.push(egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: step_delta,
+                            phase: egui::TouchPhase::Move,
+                            source,
+                            modifiers,
+                        });
+                    }
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    *events = out;
+}
+
+/// Computes the exact single-frame `smooth_scroll_delta` for an `Immediate` child viewport when
+/// `smooth_wheel_scrolling` is disabled (`eframe` invokes `show_viewport_immediate` without
+/// calling `App::raw_input_hook`).
+fn compute_instant_wheel_delta(
+    events: &[egui::Event],
+    input_opts: &egui::InputOptions,
+    viewport_height: f32,
+) -> egui::Vec2 {
+    let mut total = egui::Vec2::ZERO;
+    for ev in events {
+        if let egui::Event::MouseWheel {
+            unit,
+            delta,
+            phase: egui::TouchPhase::Move,
+            modifiers,
+            ..
+        } = ev
+        {
+            if modifiers.matches_any(input_opts.zoom_modifier) {
+                continue;
+            }
+            let mut pts = match unit {
+                egui::MouseWheelUnit::Point => *delta,
+                egui::MouseWheelUnit::Line => input_opts.line_scroll_speed * *delta,
+                egui::MouseWheelUnit::Page => viewport_height * *delta,
+            };
+            let is_horiz = modifiers.matches_any(input_opts.horizontal_scroll_modifier);
+            let is_vert = modifiers.matches_any(input_opts.vertical_scroll_modifier);
+            if is_horiz && !is_vert {
+                pts = egui::vec2(pts.x + pts.y, 0.0);
+            } else if !is_horiz && is_vert {
+                pts = egui::vec2(0.0, pts.x + pts.y);
+            }
+            total += pts;
+        }
+    }
+    total
 }

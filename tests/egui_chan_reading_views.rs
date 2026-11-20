@@ -1633,3 +1633,2170 @@ fn test_egui_autoscroll_1200_post_400_image_100_scroll_benchmark() {
         "PostFocus must clamp symmetrically to the bottom viewport after auto-scrolling (got {final_focused_idx})"
     );
 }
+
+#[test]
+fn test_egui_reply_backlink_pills_wrap_cleanly_within_card_width() {
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_reply_backlink_pills_wrap");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 800.0));
+    let frame_input = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Settings(SettingsMessage::PostCardWidthModeSelected(
+            PostCardWidthMode::Fixed,
+        )),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Settings(SettingsMessage::PostCardMaxWidthInputChanged(
+            "500".to_string(),
+        )),
+    );
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/810000");
+
+    let mut posts = vec![Post {
+        no: 810_000,
+        resto: 0,
+        time: 1_715_810_000,
+        name: "Anonymous".to_string(),
+        sub: Some("Backlink Wrapping Test".to_string()),
+        com: Some("OP post with 18 reply backlinks that must wrap cleanly.".to_string()),
+        ..Default::default()
+    }];
+    for i in 1..=18_u64 {
+        let reply_no = 810_000 + i;
+        posts.push(Post {
+            no: reply_no,
+            resto: 810_000,
+            time: 1_715_810_000 + i,
+            name: "Anonymous".to_string(),
+            com: Some(format!("&gt;&gt;810000 Reply #{i}")),
+            ..Default::default()
+        });
+    }
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(Thread { posts }),
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+    shell.run_headless_frame(&ctx, frame_input());
+
+    let op_card_rect = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_id, 810_000),
+    )
+    .expect("OP card rect");
+
+    let mut pill_rects = Vec::new();
+    for i in 1..=18_u64 {
+        let reply_no = 810_000 + i;
+        let bid = rschan::egui_view::egui_post_backlink_id(Some(tab_id), &[810_000], reply_no);
+        let r: egui::Rect = ctx
+            .data(|d| d.get_temp::<egui::Rect>(bid))
+            .unwrap_or_else(|| panic!("expected backlink pill rect for >>{reply_no}"));
+        assert!(
+            r.max.x <= op_card_rect.max.x + 1.0,
+            "reply pill >>{reply_no} overflowed right edge of OP card! pill={r:?}, card={op_card_rect:?}"
+        );
+        pill_rects.push(r);
+    }
+
+    let min_y = pill_rects
+        .iter()
+        .map(|r| r.min.y)
+        .fold(f32::INFINITY, f32::min);
+    let max_y = pill_rects
+        .iter()
+        .map(|r| r.min.y)
+        .fold(f32::NEG_INFINITY, f32::max);
+    assert!(
+        max_y - min_y >= 16.0,
+        "18 reply pills inside a 500px card must wrap across multiple rows! min_y={min_y:.1}, max_y={max_y:.1}, card={op_card_rect:?}"
+    );
+}
+
+#[test]
+fn test_egui_j_at_bottom_of_thread_stays_at_bottom_without_jumping_or_reselecting() {
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_j_at_bottom_stays_put");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0));
+    let frame_input = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/820000");
+
+    // Create 120 posts whose wrapped comments + replies make actual laid-out height substantially
+    // taller than raw line-count estimates, reproducing real threads!
+    let posts: Vec<Post> = (0..120_u64)
+        .map(|i| {
+            let no = 820_000 + i;
+            Post {
+                no,
+                resto: if i == 0 { 0 } else { 820_000 },
+                time: 1_715_820_000 + i,
+                name: "Anonymous".to_string(),
+                sub: (i % 3 == 0).then(|| format!("Detailed Topic Header For Post #{no}")),
+                com: Some(format!(
+                    "&gt;&gt;820000 Post #{no} paragraph one with enough prose to wrap across \
+                     several lines inside the thread viewport width during layout.<br><br>\
+                     Paragraph two with &gt;greentext commentary and additional wrapping words \
+                     so actual laid-out card height exceeds coarse estimates.<br><br>\
+                     Paragraph three concluding post #{no}."
+                )),
+                tim: (i % 4 == 0).then_some(1_715_820_000_000 + i),
+                filename: (i % 4 == 0).then(|| format!("diagram_{i}")),
+                ext: (i % 4 == 0).then(|| ".png".to_string()),
+                w: (i % 4 == 0).then_some(1280),
+                h: (i % 4 == 0).then_some(800),
+                tn_w: (i % 4 == 0).then_some(125),
+                tn_h: (i % 4 == 0).then_some(80),
+                fsize: (i % 4 == 0).then_some(210_000),
+                ..Default::default()
+            }
+        })
+        .collect();
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(Thread { posts }),
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+
+    // Sweep down through the thread so VirtualList measures real card heights down to the tail,
+    // then jump to bottom (`G`) and settle completely.
+    for step in 0..8 {
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                events: vec![
+                    egui::Event::PointerMoved(screen.center()),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -3500.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        let _ = step;
+    }
+
+    // Press `G` (Shift+G) to focus last post #820119 and snap to bottom
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::Key {
+                key: egui::Key::G,
+                physical_key: Some(egui::Key::G),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        },
+    );
+    for _ in 0..6 {
+        shell.run_headless_frame(&ctx, frame_input());
+    }
+
+    let (scroll_at_bottom, focused_at_bottom) = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| (s.scroll_y, s.focused_idx))
+        .expect("thread session at bottom");
+    assert_eq!(
+        focused_at_bottom, 119,
+        "G must focus the last post (119) at the bottom of the thread"
+    );
+    assert!(
+        scroll_at_bottom > 10_000.0,
+        "thread must be scrolled to bottom (got {scroll_at_bottom:.1})"
+    );
+
+    // Now press `j` while already at the bottom!
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::Key {
+                key: egui::Key::J,
+                physical_key: Some(egui::Key::J),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+
+    for pass in 0..4 {
+        let (scroll_now, focused_now) = shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .map(|s| (s.scroll_y, s.focused_idx))
+            .expect("thread session after pressing j at bottom");
+        assert_eq!(
+            focused_now, 119,
+            "pressing `j` at bottom of thread changed focused post from 119 to {focused_now} on pass {pass}! \
+             (scroll_at_bottom={scroll_at_bottom:.1}, scroll_now={scroll_now:.1})"
+        );
+        assert!(
+            (scroll_now - scroll_at_bottom).abs() < 6.0,
+            "pressing `j` at bottom of thread jumped scroll_y from {scroll_at_bottom:.1} to {scroll_now:.1} on pass {pass}!"
+        );
+        shell.run_headless_frame(&ctx, frame_input());
+    }
+}
+
+#[test]
+fn test_egui_image_expansion_preserves_scroll_and_succeeds_across_repeated_and_async_loads() {
+    use std::io::Cursor;
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_image_expand_scroll_and_async");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 820.0));
+    let frame_input = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/830000");
+
+    let thumb_jpg = {
+        let img = image::RgbImage::from_pixel(125, 80, image::Rgb([50, 120, 200]));
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Jpeg)
+            .expect("encode thumb jpg");
+        buf
+    };
+    let full_png = {
+        let img = image::RgbImage::from_pixel(900, 620, image::Rgb([80, 210, 130]));
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)
+            .expect("encode full png");
+        buf
+    };
+
+    let op_time = 1_715_830_000_u64;
+    let posts: Vec<Post> = (0..90_u64)
+        .map(|i| {
+            let no = 830_000 + i;
+            let has_img = i % 2 == 0;
+            Post {
+                no,
+                resto: if i == 0 { 0 } else { 830_000 },
+                time: op_time + i,
+                name: "Anonymous".to_string(),
+                com: Some(format!(
+                    "Post #{no} multi-line discussion body line one with wrapping text.<br>\
+                     Second line of commentary for post #{no}.<br>\
+                     Third line of commentary for post #{no}."
+                )),
+                tim: has_img.then_some(1_715_830_000_000 + i),
+                filename: has_img.then(|| format!("shot_{i}")),
+                ext: has_img.then(|| ".png".to_string()),
+                w: has_img.then_some(900),
+                h: has_img.then_some(620),
+                tn_w: has_img.then_some(125),
+                tn_h: has_img.then_some(80),
+                fsize: has_img.then_some(320_000),
+                ..Default::default()
+            }
+        })
+        .collect();
+
+    let thread = Thread {
+        posts: posts.clone(),
+    };
+    let async_full_path = {
+        let store = &shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .archive;
+        store
+            .save_thread("g", 830_000, &thread)
+            .expect("save thread");
+        let tdir = store.resolve_thread_dir("g", op_time, 830_000);
+        let thumb_dir = tdir.join("thumbnails");
+        let img_dir = tdir.join("images");
+        std::fs::create_dir_all(&thumb_dir).expect("thumb_dir");
+        std::fs::create_dir_all(&img_dir).expect("img_dir");
+        for p in posts.iter().filter(|p| p.has_file()) {
+            let tim = p.tim.expect("tim");
+            std::fs::write(thumb_dir.join(format!("{tim}s.jpg")), &thumb_jpg).expect("write thumb");
+        }
+        // Write full PNG for #830040 up front, leave #830042 missing initially to test async download!
+        std::fs::write(
+            img_dir.join(format!("{}shot_40.png", 1_715_830_000_040_u64)),
+            &full_png,
+        )
+        .expect("write full 40");
+        // Also write canonical `{tim}.png` filename used by ArchiveStore
+        std::fs::write(
+            img_dir.join(format!("{}.png", 1_715_830_000_040_u64)),
+            &full_png,
+        )
+        .expect("write canonical full 40");
+        store.invalidate_negative_caches();
+        img_dir.join(format!("{}.png", 1_715_830_000_042_u64))
+    };
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(thread),
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+
+    // Scroll smoothly down in wheel increments so posts 0..45 are genuinely laid out in VirtualList
+    // and post #830040 sits cleanly near the upper-middle of the viewport (so expanding its 620px
+    // image fits without needing a scroll jump!).
+    for _ in 0..40 {
+        if let Some(r40) = bough_egui::card_rect_by_id(
+            &ctx,
+            rschan::egui_view::egui_post_card_id(tab_id, 830_040),
+        ) && r40.min.y >= 90.0
+            && r40.min.y <= 160.0
+        {
+            break;
+        }
+        let step_dy = if let Some(r40) = bough_egui::card_rect_by_id(
+            &ctx,
+            rschan::egui_view::egui_post_card_id(tab_id, 830_040),
+        ) {
+            -(r40.min.y - 120.0)
+        } else {
+            -420.0
+        };
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                events: vec![
+                    egui::Event::PointerMoved(screen.center()),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, step_dy),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+    }
+    shell.run_headless_frame(&ctx, frame_input());
+
+    let card_39_before = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_id, 830_039),
+    )
+    .expect("post #830039 mounted above #830040");
+    let card_40_before = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_id, 830_040),
+    )
+    .expect("post #830040 mounted");
+    let scroll_before = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| s.scroll_y)
+        .expect("scroll_before");
+
+    // Click thumbnail inside post #830040 (below header + file_info sub-header) across two frames
+    // with a 2px pointer jitter between press and release.
+    let thumb_pt_press = egui::pos2(card_40_before.min.x + 60.0, card_40_before.min.y + 100.0);
+    let thumb_pt_release = egui::pos2(thumb_pt_press.x + 2.0, thumb_pt_press.y + 1.5);
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![
+                egui::Event::PointerMoved(thumb_pt_press),
+                egui::Event::PointerButton {
+                    pos: thumb_pt_press,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![
+                egui::Event::PointerMoved(thumb_pt_release),
+                egui::Event::PointerButton {
+                    pos: thumb_pt_release,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+    shell.run_headless_frame(&ctx, frame_input());
+
+    let is_40_expanded = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .is_some_and(|s| s.media_expansion_mode_at_path(&[830_040]).is_expanded());
+    assert!(is_40_expanded, "clicking thumbnail on #830040 must expand media");
+
+    let card_40_expanded = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_id, 830_040),
+    )
+    .expect("post #830040 still mounted in viewport after expanding!");
+    assert!(
+        card_40_expanded.height() > card_40_before.height() + 300.0,
+        "expanded post #830040 card height must grow for expanded image (before={:.1}, after={:.1})",
+        card_40_before.height(),
+        card_40_expanded.height()
+    );
+
+    // Post #830040 sat at y ~ 120px in an 820px viewport; a ~550px expanded image fits inside the
+    // viewport without needing any scroll jump at all — VirtualList MUST NOT reset and teleport scroll_y!
+    let scroll_after_expand = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| s.scroll_y)
+        .expect("scroll_after_expand");
+    let card_39_after = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_id, 830_039),
+    )
+    .expect("post #830039 must remain mounted right above #830040 without scroll jump");
+    assert!(
+        (scroll_after_expand - scroll_before).abs() < 40.0
+            && (card_39_after.min.y - card_39_before.min.y).abs() < 40.0,
+        "expanding #830040 broke scroll position! scroll: {scroll_before:.1} -> {scroll_after_expand:.1}, \
+         card_39.y: {:.1} -> {:.1}",
+        card_39_before.min.y,
+        card_39_after.min.y
+    );
+
+    // Collapse #830040 via click, then expand it a SECOND time (verifying repeated expand checks work!)
+    click_pos(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::pos2(card_40_expanded.min.x + 80.0, card_40_expanded.min.y + 100.0),
+        egui::PointerButton::Primary,
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+    assert!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .is_some_and(|s| !s.media_expansion_mode_at_path(&[830_040]).is_expanded()),
+        "clicking expanded image must collapse #830040"
+    );
+
+    let card_40_collapsed = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_id, 830_040),
+    )
+    .expect("post #830040 after collapse");
+    click_pos(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::pos2(card_40_collapsed.min.x + 60.0, card_40_collapsed.min.y + 100.0),
+        egui::PointerButton::Primary,
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+    assert!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .is_some_and(|s| s.media_expansion_mode_at_path(&[830_040]).is_expanded()),
+        "re-clicking #830040 thumbnail must expand cleanly a second time"
+    );
+    // Collapse #830040 again so #830042 is visible right below it
+    let card_40_reexpanded = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_id, 830_040),
+    )
+    .expect("post #830040 re-expanded");
+    click_pos(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::pos2(card_40_reexpanded.min.x + 80.0, card_40_reexpanded.min.y + 100.0),
+        egui::PointerButton::Primary,
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+
+    // Now click #830042 whose full PNG is NOT yet downloaded -> expands immediately using thumbnail
+    // fallback, then swaps to full PNG when OriginalMediaDownloaded completes!
+    let card_42_before = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_id, 830_042),
+    )
+    .expect("post #830042 mounted");
+    click_pos(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::pos2(card_42_before.min.x + 60.0, card_42_before.min.y + 100.0),
+        egui::PointerButton::Primary,
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+    assert!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .is_some_and(|s| s.media_expansion_mode_at_path(&[830_042]).is_expanded()),
+        "clicking #830042 while full media is downloading must still toggle expanded state"
+    );
+
+    std::fs::write(&async_full_path, &full_png).expect("write async full 42");
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::OriginalMediaDownloaded {
+            tab_id,
+            post_no: 830_042,
+            result: Ok(bough_core::MediaKey::Disk(async_full_path)),
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+    shell.run_headless_frame(&ctx, frame_input());
+
+    let card_42_after = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_id, 830_042),
+    )
+    .expect("post #830042 mounted after async download");
+    assert!(
+        card_42_after.height() > card_42_before.height() + 300.0,
+        "#830042 must expand to full image dimensions after OriginalMediaDownloaded"
+    );
+}
+
+#[test]
+fn test_egui_catalog_post_header_wraps_and_never_overflows_card_bounds() {
+    use rschan::model::api::catalog::{CatalogPage, CatalogThread};
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_catalog_header_wrapping_bounds");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0));
+
+    let cat_tab = open_url_and_settle(&mut shell, &ctx, screen, "/g/catalog");
+
+    let threads = vec![
+        CatalogThread {
+            no: 840_000,
+            time: 1_715_840_000,
+            sticky: Some(1),
+            closed: Some(1),
+            sub: Some(
+                "VeryLongUnbrokenCatalogPostHeaderTokenWithoutSpaces_0123456789_ABCDEFGHIJKLMNOP"
+                    .to_string(),
+            ),
+            com: Some(
+                "https://boards.example.org/g/thread/840000/super_long_unbroken_url_segment_that_would_overflow_card"
+                    .to_string(),
+            ),
+            replies: Some(412),
+            images: Some(189),
+            ..Default::default()
+        },
+        CatalogThread {
+            no: 840_001,
+            time: 1_715_840_100,
+            sub: Some(
+                "Catalog Header With Many Separate Words One Two Three Four Five Six Seven Eight \
+                 Nine Ten Eleven Twelve Thirteen Fourteen Fifteen Sixteen Seventeen Eighteen"
+                    .to_string(),
+            ),
+            com: Some("Normal catalog teaser body below a multi-word subject.".to_string()),
+            replies: Some(42),
+            images: Some(11),
+            ..Default::default()
+        },
+        CatalogThread {
+            no: 840_002,
+            time: 1_715_840_200,
+            sub: Some("Short Header".to_string()),
+            com: Some("Neighbor card on the same grid row.".to_string()),
+            replies: Some(8),
+            images: Some(2),
+            ..Default::default()
+        },
+    ];
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CatalogLoaded {
+            tab_id: cat_tab,
+            result: Ok(vec![CatalogPage { page: 1, threads }]),
+        },
+    );
+
+    let out = shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        },
+    );
+
+    let card_0 = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_catalog_card_id(cat_tab, 840_000),
+    )
+    .expect("catalog card 840000");
+    let card_1 = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_catalog_card_id(cat_tab, 840_001),
+    )
+    .expect("catalog card 840001");
+    let card_2 = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_catalog_card_id(cat_tab, 840_002),
+    )
+    .expect("catalog card 840002");
+
+    for (no, rect) in [(840_000, card_0), (840_001, card_1), (840_002, card_2)] {
+        assert!(
+            rect.width() <= 187.5,
+            "catalog card #{no} overflowed 186px fixed card width! got width={:.1} ({rect:?})",
+            rect.width()
+        );
+    }
+
+    // Collect every Shape::Text whose pos lies inside card_0 or card_1 and verify its Galley width
+    // and clip_rect never overflow the card horizontally, and that the long unbroken header wraps!
+    fn collect_text_shapes(
+        clipped: &[egui::epaint::ClippedShape],
+        out: &mut Vec<(egui::Rect, egui::epaint::TextShape)>,
+    ) {
+        fn walk(
+            clip: egui::Rect,
+            shape: &egui::epaint::Shape,
+            out: &mut Vec<(egui::Rect, egui::epaint::TextShape)>,
+        ) {
+            match shape {
+                egui::epaint::Shape::Text(ts) => out.push((clip, ts.clone())),
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        walk(clip, s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in clipped {
+            walk(cs.clip_rect, &cs.shape, out);
+        }
+    }
+
+    let mut text_shapes = Vec::new();
+    collect_text_shapes(&out.shapes, &mut text_shapes);
+
+    let mut found_unbroken_header = false;
+    for (clip, ts) in &text_shapes {
+        let text_str = ts.galley.text();
+        if text_str.starts_with("VeryLongUnbrokenCatalogPostHeader") {
+            found_unbroken_header = true;
+            assert!(
+                ts.galley.size().x <= 170.5,
+                "unbroken catalog header galley overflowed 170px inner width! galley_size={:?}, rows={}",
+                ts.galley.size(),
+                ts.galley.rows.len()
+            );
+            assert!(
+                ts.galley.rows.len() >= 2,
+                "long catalog post header must wrap onto >= 2 rows instead of staying on 1 overflowing row!"
+            );
+            assert!(
+                clip.max.x <= card_0.max.x + 1.0,
+                "catalog header clip_rect must be bounded by card_0! clip={clip:?}, card_0={card_0:?}"
+            );
+        }
+        if text_str.starts_with("Catalog Header With Many Separate Words") {
+            assert!(
+                ts.galley.rows.len() <= 3,
+                "verbose multi-word catalog header must cap height/rows with ellipsis instead of growing unboundedly (got {} rows)",
+                ts.galley.rows.len()
+            );
+            assert!(
+                ts.galley.size().x <= 170.5,
+                "multi-word catalog header galley must fit within 170px (got {:?})",
+                ts.galley.size()
+            );
+        }
+    }
+    assert!(
+        found_unbroken_header,
+        "expected catalog card #840000 header text shape in frame output"
+    );
+}
+
+#[test]
+fn test_egui_expanding_image_never_loses_selected_post_to_posts_above() {
+    use std::io::Cursor;
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_expand_image_keeps_selected_post");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 760.0));
+    let frame_input = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    // Default Tight mode with a realistic non-uniform 250-post thread:
+    // - Posts 0..45 have rich multi-line comments + reply backlinks + images
+    // - Posts 46..250 are mostly short 1-line replies (with post #48 having an expandable image)
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Settings(SettingsMessage::PostCardWidthModeSelected(
+            PostCardWidthMode::Tight,
+        )),
+    );
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/850000");
+
+    let thumb_jpg = {
+        let img = image::RgbImage::from_pixel(125, 95, image::Rgb([55, 115, 195]));
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Jpeg)
+            .expect("encode thumb");
+        buf
+    };
+    let full_png = {
+        let img = image::RgbImage::from_pixel(1400, 1050, image::Rgb([90, 200, 140]));
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)
+            .expect("encode full png");
+        buf
+    };
+
+    let op_time = 1_715_850_000_u64;
+    let posts: Vec<Post> = (0..250_u64)
+        .map(|i| {
+            let no = 850_000 + i;
+            let has_img = i == 50 || (i < 45 && i % 3 == 0);
+            let com = if i < 45 {
+                let backlinks = (1..=12)
+                    .map(|k| format!("&gt;&gt;{}", 850_000 + ((i + k) % 45)))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!(
+                    "{backlinks}<br>Post #{no} rich multi-paragraph discussion with several explicit \
+                     line breaks<br>Line 2<br>Line 3<br>Line 4<br>Line 5<br>&gt;greentext line 6<br>Line 7"
+                )
+            } else {
+                format!("Short reply #{no}")
+            };
+            Post {
+                no,
+                resto: if i == 0 { 0 } else { 850_000 },
+                time: op_time + i,
+                name: "Anonymous".to_string(),
+                sub: (i < 45 && i % 2 == 0).then(|| format!("Detailed Section Topic #{no}")),
+                com: Some(com),
+                tim: has_img.then_some(1_715_850_000_000 + i),
+                filename: has_img.then(|| format!("diagram_{i}")),
+                ext: has_img.then(|| ".png".to_string()),
+                w: has_img.then_some(1400),
+                h: has_img.then_some(1050),
+                tn_w: has_img.then_some(125),
+                tn_h: has_img.then_some(95),
+                fsize: has_img.then_some(410_000),
+                ..Default::default()
+            }
+        })
+        .collect();
+
+    let thread = Thread {
+        posts: posts.clone(),
+    };
+    {
+        let store = &shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .archive;
+        store
+            .save_thread("g", 850_000, &thread)
+            .expect("save thread");
+        let tdir = store.resolve_thread_dir("g", op_time, 850_000);
+        let thumb_dir = tdir.join("thumbnails");
+        let img_dir = tdir.join("images");
+        std::fs::create_dir_all(&thumb_dir).expect("thumb_dir");
+        std::fs::create_dir_all(&img_dir).expect("img_dir");
+        for p in posts.iter().filter(|p| p.has_file()) {
+            let tim = p.tim.expect("tim");
+            std::fs::write(thumb_dir.join(format!("{tim}s.jpg")), &thumb_jpg).expect("thumb");
+            std::fs::write(img_dir.join(format!("{tim}.png")), &full_png).expect("full");
+        }
+        store.invalidate_negative_caches();
+    }
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(thread),
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+
+    // Step down to post #850050 (`focused_idx == 50`) using `j` so #850050 sits at the bottom of
+    // the viewport (the exact natural reading position when stepping down through a thread!).
+    for _ in 0..50 {
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                events: vec![egui::Event::Key {
+                    key: egui::Key::J,
+                    physical_key: Some(egui::Key::J),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+        );
+        shell.run_headless_frame(&ctx, frame_input());
+    }
+    shell.run_headless_frame(&ctx, frame_input());
+
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .map(|s| s.focused_idx),
+        Some(50),
+        "stepping down 50 times must focus post #850050 (idx 50)"
+    );
+
+    // Press `e` to expand #850050's tall 1200x980 image (which overflows the bottom of the viewport
+    // and triggers ExpandedMedia scroll alignment!).
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::Key {
+                key: egui::Key::E,
+                physical_key: Some(egui::Key::E),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+
+    for pass in 0..5 {
+        shell.run_headless_frame(&ctx, frame_input());
+        let focused_after = shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .map(|s| s.focused_idx);
+        assert_eq!(
+            focused_after,
+            Some(50),
+            "expanding image on selected post #850050 (idx 50) lost track of selection and jumped to {focused_after:?} on pass {pass}!"
+        );
+    }
+
+    // Also nudge mouse wheel slightly (-36px) while #850050's expanded card is still filling the viewport:
+    // #850050 is still visibly on screen so focus must stay on 50 instead of jumping to a post above!
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![
+                egui::Event::PointerMoved(screen.center()),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -36.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+    let focused_after_nudge = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| s.focused_idx);
+    assert_eq!(
+        focused_after_nudge,
+        Some(50),
+        "small scroll nudge while expanded post #850050 is still on screen jumped selection to {focused_after_nudge:?}!"
+    );
+
+    // Collapse #850050 via `e`, explicitly focus #850050 via card click (so TabSession has
+    // suppress_next_scroll_focus_clamp == false!), then click #850050's thumbnail to expand again!
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::Key {
+                key: egui::Key::E,
+                physical_key: Some(egui::Key::E),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+    shell.run_headless_frame(&ctx, frame_input());
+
+    let card_50_collapsed = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_id, 850_050),
+    )
+    .expect("post #850050 mounted after collapse");
+    click_pos(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::pos2(card_50_collapsed.max.x - 16.0, card_50_collapsed.min.y + 14.0),
+        egui::PointerButton::Primary,
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .map(|s| s.focused_idx),
+        Some(50)
+    );
+
+    // Click #850050 thumbnail to expand -> must NEVER jump selection to posts above!
+    let card_50_for_thumb = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_id, 850_050),
+    )
+    .expect("post #850050 before thumb click");
+    click_pos(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::pos2(card_50_for_thumb.min.x + 60.0, card_50_for_thumb.min.y + 100.0),
+        egui::PointerButton::Primary,
+    );
+    for pass in 0..5 {
+        shell.run_headless_frame(&ctx, frame_input());
+        let focused_click_exp = shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .map(|s| s.focused_idx);
+        assert_eq!(
+            focused_click_exp,
+            Some(50),
+            "clicking thumbnail to expand #850050 jumped selection to {focused_click_exp:?} on pass {pass}!"
+        );
+    }
+}
+
+#[test]
+fn test_egui_gallery_cards_layout_vertically_wrap_rows_and_fit_within_190px() {
+    use rschan::model::session::ThreadViewMode;
+    use std::io::Cursor;
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_gallery_cards_wrap_and_fit");
+    let wide_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1060.0, 820.0));
+    let narrow_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(680.0, 820.0));
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, wide_screen, "/g/thread/860000");
+
+    let thumb_jpg = {
+        let img = image::RgbImage::from_pixel(125, 90, image::Rgb([70, 140, 210]));
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Jpeg)
+            .expect("encode thumb");
+        buf
+    };
+
+    let op_time = 1_715_860_000_u64;
+    let posts: Vec<Post> = (0..8_u64)
+        .map(|i| {
+            let no = 860_000 + i;
+            Post {
+                no,
+                resto: if i == 0 { 0 } else { 860_000 },
+                time: op_time + i,
+                name: if i % 2 == 0 {
+                    "VeryLongAuthorDisplayNameExceedingGalleryHeaderWidth".to_string()
+                } else {
+                    "Anonymous".to_string()
+                },
+                spoiler: (i % 2 == 0).then_some(1),
+                com: Some(format!("Gallery media post #{no}")),
+                tim: Some(1_715_860_000_000 + i),
+                filename: Some(format!(
+                    "171586000{i}_extremely_long_unbroken_gallery_attachment_filename_without_spaces"
+                )),
+                ext: Some(if i % 3 == 0 {
+                    ".webm".to_string()
+                } else if i % 3 == 1 {
+                    ".gif".to_string()
+                } else {
+                    ".png".to_string()
+                }),
+                w: Some(3840),
+                h: Some(2160),
+                tn_w: Some(125),
+                tn_h: Some(90),
+                fsize: Some(4_850_000),
+                ..Default::default()
+            }
+        })
+        .collect();
+
+    let thread = Thread {
+        posts: posts.clone(),
+    };
+    {
+        let store = &shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .archive;
+        store
+            .save_thread("g", 860_000, &thread)
+            .expect("save thread");
+        let tdir = store.resolve_thread_dir("g", op_time, 860_000);
+        let thumb_dir = tdir.join("thumbnails");
+        let img_dir = tdir.join("images");
+        std::fs::create_dir_all(&thumb_dir).expect("thumb_dir");
+        std::fs::create_dir_all(&img_dir).expect("img_dir");
+        for p in &posts {
+            let tim = p.tim.expect("tim");
+            std::fs::write(thumb_dir.join(format!("{tim}s.jpg")), &thumb_jpg).expect("thumb");
+            if p.ext.as_deref() == Some(".png") {
+                std::fs::write(img_dir.join(format!("{tim}.png")), &thumb_jpg).expect("local");
+            }
+        }
+        store.invalidate_negative_caches();
+    }
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(thread),
+        },
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(rschan::core::PostStreamMessage::ViewModeChanged(
+            ThreadViewMode::Gallery,
+        )),
+    );
+
+    for scr in [wide_screen, narrow_screen] {
+        let out = shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(scr),
+                predicted_dt: 0.016,
+                ..Default::default()
+            },
+        );
+        let mut rects = Vec::new();
+        for i in 0..8_u64 {
+            let no = 860_000 + i;
+            let r = bough_egui::card_rect_by_id(
+                &ctx,
+                rschan::egui_view::egui_gallery_card_id(tab_id, no),
+            )
+            .unwrap_or_else(|| panic!("expected gallery card rect for #{no}"));
+            assert!(
+                (r.width() - 190.0).abs() <= 1.5,
+                "gallery card #{no} must be 190px wide (not overflowing horizontally!), got width={:.1} ({r:?})",
+                r.width()
+            );
+            assert!(
+                r.height() >= 150.0,
+                "gallery card #{no} must stack header, thumbnail, badges, and filename vertically (got height={:.1}, {r:?})",
+                r.height()
+            );
+            assert!(
+                r.max.x <= scr.max.x + 1.0,
+                "gallery card #{no} overflowed right edge of viewport! card={r:?}, screen={scr:?}"
+            );
+            rects.push(r);
+        }
+        let min_y = rects.iter().map(|r| r.min.y).fold(f32::INFINITY, f32::min);
+        let max_y = rects
+            .iter()
+            .map(|r| r.min.y)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            max_y - min_y >= 140.0,
+            "8 gallery cards must wrap across >= 2 grid rows at width {:.0}!",
+            scr.width()
+        );
+        let _ = out;
+    }
+}
+
+#[test]
+fn test_egui_view_mode_switching_all_images_gallery_preserves_and_scrolls_to_selected_post() {
+    use rschan::model::session::ThreadViewMode;
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_view_mode_switching_selection");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1080.0, 800.0));
+    let frame_input = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/870000");
+
+    // 120 posts: every 5th post (0, 5, 10, ..., 115) has an image; others are multi-line text posts
+    let posts: Vec<Post> = (0..120_u64)
+        .map(|i| {
+            let no = 870_000 + i;
+            let has_img = i % 5 == 0;
+            Post {
+                no,
+                resto: if i == 0 { 0 } else { 870_000 },
+                time: 1_715_870_000 + i,
+                name: "Anonymous".to_string(),
+                com: Some(format!(
+                    "Post #{no} multi-line comment body line 1 with wrapping text.<br>\
+                     Line 2 for post #{no}.<br>\
+                     Line 3 for post #{no}.<br>\
+                     Line 4 for post #{no}."
+                )),
+                tim: has_img.then_some(1_715_870_000_000 + i),
+                filename: has_img.then(|| format!("media_{i}")),
+                ext: has_img.then(|| ".png".to_string()),
+                w: has_img.then_some(1280),
+                h: has_img.then_some(800),
+                tn_w: has_img.then_some(125),
+                tn_h: has_img.then_some(80),
+                fsize: has_img.then_some(220_000),
+                ..Default::default()
+            }
+        })
+        .collect();
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(Thread { posts }),
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+
+    let switch_mode_and_settle =
+        |shell: &mut BrowserShell, ctx: &egui::Context, mode: ThreadViewMode| {
+            shell.send_plugin_message::<ChanPlugin>(
+                CHAN_PLUGIN_ID,
+                Message::PostStream(rschan::core::PostStreamMessage::ViewModeChanged(mode)),
+            );
+            for _ in 0..6 {
+                shell.run_headless_frame(ctx, frame_input());
+            }
+        };
+
+    // 1. Focus image post #870085 (`idx = 85`, deep in the thread) in All Posts
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(rschan::core::PostStreamMessage::PostFocused(85)),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(rschan::core::PostStreamMessage::SelectPostAndSwitchView {
+            post_no: 870_085,
+            mode: ThreadViewMode::All,
+        }),
+    );
+    for _ in 0..6 {
+        shell.run_headless_frame(&ctx, frame_input());
+    }
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .map(|s| s.focused_idx),
+        Some(85),
+        "#870085 (idx 85) must be selected in All Posts"
+    );
+
+    // 2. Switch All -> ImagesOnly: selection MUST stay 85 (#870085) and scroll #870085 into view!
+    switch_mode_and_settle(&mut shell, &ctx, ThreadViewMode::ImagesOnly);
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .map(|s| s.focused_idx),
+        Some(85),
+        "switching All -> ImagesOnly must keep image post #870085 (idx 85) selected!"
+    );
+    assert!(
+        bough_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(tab_id, 870_085))
+            .is_some_and(|r| r.max.y > 40.0 && r.min.y < screen.max.y),
+        "#870085 must be scrolled into viewport in ImagesOnly mode"
+    );
+
+    // 3. Switch ImagesOnly -> Gallery: selection MUST stay 85 (#870085) and scroll gallery to #870085!
+    switch_mode_and_settle(&mut shell, &ctx, ThreadViewMode::Gallery);
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .map(|s| s.focused_idx),
+        Some(85),
+        "switching ImagesOnly -> Gallery must keep #870085 (idx 85) selected!"
+    );
+
+    // 4. Switch Gallery -> All Posts (with SAME post #870085 still selected!):
+    // Previously `pending_scroll_target == last_seen_scroll_target` dropped the alignment AND
+    // `ImagesOnly`'s smaller scroll_y overwrote `focused_idx` via `Scrolled`!
+    switch_mode_and_settle(&mut shell, &ctx, ThreadViewMode::All);
+    let focused_back_in_all = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| s.focused_idx);
+    assert_eq!(
+        focused_back_in_all,
+        Some(85),
+        "switching Gallery -> All Posts lost selection #870085 (idx 85), got {focused_back_in_all:?}!"
+    );
+    assert!(
+        bough_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(tab_id, 870_085))
+            .is_some_and(|r| r.max.y > 40.0 && r.min.y < screen.max.y),
+        "#870085 must be mounted and visible in viewport after switching back to All Posts!"
+    );
+
+    // 5. Switch All -> Gallery, scroll Gallery to bottom (so #870115 is in view while #870000 is scrolled off-screen),
+    // then switch Gallery -> ImagesOnly -> All Posts: selection must update to a visible bottom gallery post, NOT stay stuck at top!
+    switch_mode_and_settle(&mut shell, &ctx, ThreadViewMode::Gallery);
+    // Focus #870000 at top first, then wheel-scroll Gallery to the very bottom
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(rschan::core::PostStreamMessage::PostFocused(0)),
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+    for _ in 0..5 {
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                events: vec![
+                    egui::Event::PointerMoved(screen.center()),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -1500.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+    }
+    shell.run_headless_frame(&ctx, frame_input());
+
+    // Switch Gallery -> All Posts after scrolling Gallery to bottom
+    switch_mode_and_settle(&mut shell, &ctx, ThreadViewMode::All);
+    let focused_after_gallery_scroll = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| s.focused_idx)
+        .unwrap_or(0);
+    assert!(
+        focused_after_gallery_scroll >= 60,
+        "scrolling Gallery to bottom then switching to All Posts must clamp selection to the scrolled gallery region (got idx {focused_after_gallery_scroll})"
+    );
+}
+
+#[test]
+fn test_egui_toggle_all_inline_expand_and_contract_keeps_selected_post_in_view() {
+    use rschan::model::session::ThreadViewMode;
+    use std::io::Cursor;
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_toggle_all_media_expand_contract_selection");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1080.0, 800.0));
+    let frame_input = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/880000");
+
+    let thumb_jpg = {
+        let img = image::RgbImage::from_pixel(125, 95, image::Rgb([60, 125, 205]));
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Jpeg)
+            .expect("encode thumb");
+        buf
+    };
+    let full_png = {
+        let img = image::RgbImage::from_pixel(1200, 950, image::Rgb([85, 195, 135]));
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)
+            .expect("encode full png");
+        buf
+    };
+
+    let op_time = 1_715_880_000_u64;
+    let posts: Vec<Post> = (0..100_u64)
+        .map(|i| {
+            let no = 880_000 + i;
+            let has_img = i % 2 == 0;
+            Post {
+                no,
+                resto: if i == 0 { 0 } else { 880_000 },
+                time: op_time + i,
+                name: "Anonymous".to_string(),
+                com: Some(format!(
+                    "Post #{no} comment line 1.<br>Line 2 for #{no}.<br>Line 3 for #{no}."
+                )),
+                tim: has_img.then_some(1_715_880_000_000 + i),
+                filename: has_img.then(|| format!("img_{i}")),
+                ext: has_img.then(|| ".png".to_string()),
+                w: has_img.then_some(1200),
+                h: has_img.then_some(950),
+                tn_w: has_img.then_some(125),
+                tn_h: has_img.then_some(95),
+                fsize: has_img.then_some(340_000),
+                ..Default::default()
+            }
+        })
+        .collect();
+
+    let thread = Thread {
+        posts: posts.clone(),
+    };
+    {
+        let store = &shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .archive;
+        store
+            .save_thread("g", 880_000, &thread)
+            .expect("save thread");
+        let tdir = store.resolve_thread_dir("g", op_time, 880_000);
+        let thumb_dir = tdir.join("thumbnails");
+        let img_dir = tdir.join("images");
+        std::fs::create_dir_all(&thumb_dir).expect("thumb_dir");
+        std::fs::create_dir_all(&img_dir).expect("img_dir");
+        for p in posts.iter().filter(|p| p.has_file()) {
+            let tim = p.tim.expect("tim");
+            std::fs::write(thumb_dir.join(format!("{tim}s.jpg")), &thumb_jpg).expect("thumb");
+            std::fs::write(img_dir.join(format!("{tim}.png")), &full_png).expect("full");
+        }
+        store.invalidate_negative_caches();
+    }
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(thread),
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+
+    let press_shift_e_and_settle = |shell: &mut BrowserShell, ctx: &egui::Context| {
+        shell.run_headless_frame(
+            ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                events: vec![egui::Event::Key {
+                    key: egui::Key::E,
+                    physical_key: Some(egui::Key::E),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers {
+                        shift: true,
+                        ..Default::default()
+                    },
+                }],
+                ..Default::default()
+            },
+        );
+        for _ in 0..8 {
+            shell.run_headless_frame(ctx, frame_input());
+        }
+    };
+
+    // Case 1: Focus #880060, then step down 5 posts via `j` to text-only post #880065 (`idx = 65`)
+    // so #880065 sits in the lower half of the viewport with multiple image posts in the overscan above!
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(rschan::core::PostStreamMessage::SelectPostAndSwitchView {
+            post_no: 880_060,
+            mode: ThreadViewMode::All,
+        }),
+    );
+    for _ in 0..8 {
+        shell.run_headless_frame(&ctx, frame_input());
+    }
+    for _ in 0..5 {
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                events: vec![egui::Event::Key {
+                    key: egui::Key::J,
+                    physical_key: Some(egui::Key::J),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+        );
+        shell.run_headless_frame(&ctx, frame_input());
+    }
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .map(|s| s.focused_idx),
+        Some(65)
+    );
+
+    // Expand ALL media (`Shift+E`): verify all media actually expanded AND #880065's card_rect
+    // stays visibly inside the screen viewport (not pushed off the bottom by overscan images)!
+    press_shift_e_and_settle(&mut shell, &ctx);
+    assert!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .is_some_and(|s| !s.is_media_expansion_empty()),
+        "Shift+E must expand all inline media"
+    );
+    let rect_65_after_expand_all = bough_egui::card_rect_by_id(
+        &ctx,
+        egui::Id::unique(("chan_egui_post_card", tab_id, 880_065_u64)),
+    );
+    assert!(
+        rect_65_after_expand_all
+            .is_some_and(|r| r.min.y < screen.max.y - 40.0 && r.max.y > screen.min.y + 60.0),
+        "expanding all media (`E`) pushed selected text post #880065 off-screen! card_rect={rect_65_after_expand_all:?}, screen={screen:?}"
+    );
+    // Two wheel nudges (so any one-shot clamp suppression is consumed!) must keep selection near 65!
+    for _ in 0..2 {
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                events: vec![
+                    egui::Event::PointerMoved(screen.center()),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, 48.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        shell.run_headless_frame(&ctx, frame_input());
+    }
+    let focused_after_exp_all = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| s.focused_idx)
+        .unwrap_or(0);
+    assert!(
+        (63..=67).contains(&focused_after_exp_all),
+        "selected post #880065 (idx 65) was lost after expanding all media (`E`), jumped to idx {focused_after_exp_all}!"
+    );
+
+    // Case 2: Navigate to #880065 while ALL media is expanded (so scroll_y is at its true ~25,000px
+    // expanded offset!), then press `Shift+E` to CONTRACT ALL media: #880065 MUST stay selected AND
+    // visibly inside the screen viewport (never stranded at the bottom of the thread)!
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(rschan::core::PostStreamMessage::SelectPostAndSwitchView {
+            post_no: 880_065,
+            mode: ThreadViewMode::All,
+        }),
+    );
+    for _ in 0..8 {
+        shell.run_headless_frame(&ctx, frame_input());
+    }
+    press_shift_e_and_settle(&mut shell, &ctx);
+    assert!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .is_some_and(|s| s.is_media_expansion_empty()),
+        "second Shift+E must contract all inline media"
+    );
+    let rect_65_after_contract_all = bough_egui::card_rect_by_id(
+        &ctx,
+        egui::Id::unique(("chan_egui_post_card", tab_id, 880_065_u64)),
+    );
+    assert!(
+        rect_65_after_contract_all
+            .is_some_and(|r| r.min.y < screen.max.y - 40.0 && r.max.y > screen.min.y + 60.0),
+        "contracting all media (`E`) lost selected post #880065 off-screen! card_rect={rect_65_after_contract_all:?}, screen={screen:?}"
+    );
+    for _ in 0..2 {
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                events: vec![
+                    egui::Event::PointerMoved(screen.center()),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -32.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        shell.run_headless_frame(&ctx, frame_input());
+    }
+    let focused_after_con_all = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| s.focused_idx)
+        .unwrap_or(0);
+    assert!(
+        (64..=67).contains(&focused_after_con_all),
+        "selected post #880065 (idx 65) was lost after contracting all media (`E`), jumped to idx {focused_after_con_all}!"
+    );
+
+    // Case 3: Focus image post #880070 (`idx = 70`), expand all (`E`) and contract all (`E`)
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(rschan::core::PostStreamMessage::SelectPostAndSwitchView {
+            post_no: 880_070,
+            mode: ThreadViewMode::All,
+        }),
+    );
+    for _ in 0..8 {
+        shell.run_headless_frame(&ctx, frame_input());
+    }
+    press_shift_e_and_settle(&mut shell, &ctx);
+    let rect_70_exp = bough_egui::card_rect_by_id(
+        &ctx,
+        egui::Id::unique(("chan_egui_post_card", tab_id, 880_070_u64)),
+    );
+    assert!(
+        rect_70_exp.is_some_and(|r| r.min.y < screen.max.y - 40.0 && r.max.y > screen.min.y + 60.0),
+        "expanding all media (`E`) pushed selected image post #880070 off-screen! card_rect={rect_70_exp:?}"
+    );
+
+    press_shift_e_and_settle(&mut shell, &ctx);
+    let rect_70_con = bough_egui::card_rect_by_id(
+        &ctx,
+        egui::Id::unique(("chan_egui_post_card", tab_id, 880_070_u64)),
+    );
+    assert!(
+        rect_70_con.is_some_and(|r| r.min.y < screen.max.y - 40.0 && r.max.y > screen.min.y + 60.0),
+        "contracting all media (`E`) lost selected image post #880070 off-screen! card_rect={rect_70_con:?}"
+    );
+}
+
+#[test]
+fn test_egui_expanding_all_media_never_pushes_zoomed_in_selected_post_out_of_view() {
+    use bough_core::MediaExpansionMode;
+    use rschan::model::session::ThreadViewMode;
+    use std::io::Cursor;
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_expand_all_zoomed_in_selected_post");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 780.0));
+    let frame_input = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/885000");
+
+    let thumb_jpg = {
+        let img = image::RgbImage::from_pixel(125, 94, image::Rgb([70, 130, 200]));
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Jpeg)
+            .expect("encode thumb");
+        buf
+    };
+    let hi_res_png = {
+        let img = image::RgbImage::from_pixel(1800, 1400, image::Rgb([95, 205, 145]));
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)
+            .expect("encode hi-res png");
+        buf
+    };
+
+    // Build a 95-post thread in default `Tight` mode where posts 0..80 have multi-paragraph
+    // comments + wide images (so expanded images push text down in Tight mode and headless
+    // height estimation differs significantly from real laid-out heights!).
+    let op_time = 1_715_885_000_u64;
+    let posts: Vec<Post> = (0..95_u64)
+        .map(|i| {
+            let no = 885_000 + i;
+            let has_img = i % 2 == 0;
+            let body = (0..14)
+                .map(|ln| {
+                    format!(
+                        "Post #{no} L{ln}: WWWW WWWW WWWW WWWW WWWW WWWW WWWW WWWW WWWW WWWW WWWW WWWW WWWW WWWW WWWW WWWW"
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("<br>");
+            Post {
+                no,
+                resto: if i == 0 { 0 } else { 885_000 },
+                time: op_time + i,
+                name: "Anonymous".to_string(),
+                com: Some(body),
+                tim: has_img.then_some(1_715_885_000_000 + i),
+                filename: has_img.then(|| format!("hires_{i}")),
+                ext: has_img.then(|| ".png".to_string()),
+                w: has_img.then_some(1800),
+                h: has_img.then_some(1400),
+                tn_w: has_img.then_some(125),
+                tn_h: has_img.then_some(94),
+                fsize: has_img.then_some(520_000),
+                ..Default::default()
+            }
+        })
+        .collect();
+
+    let thread = Thread {
+        posts: posts.clone(),
+    };
+    {
+        let store = &shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .archive;
+        store
+            .save_thread("g", 885_000, &thread)
+            .expect("save thread");
+        let tdir = store.resolve_thread_dir("g", op_time, 885_000);
+        let thumb_dir = tdir.join("thumbnails");
+        let img_dir = tdir.join("images");
+        std::fs::create_dir_all(&thumb_dir).expect("thumb_dir");
+        std::fs::create_dir_all(&img_dir).expect("img_dir");
+        for p in posts.iter().filter(|p| p.has_file()) {
+            let tim = p.tim.expect("tim");
+            std::fs::write(thumb_dir.join(format!("{tim}s.jpg")), &thumb_jpg).expect("thumb");
+            std::fs::write(img_dir.join(format!("{tim}.png")), &hi_res_png).expect("full");
+        }
+        store.invalidate_negative_caches();
+    }
+
+    // Case 0: Full 95-post thread, select near-bottom image post #885092 (`idx = 92`), zoom it (`z`),
+    // then press `Shift+E` (Expand All) while async `OriginalMediaDownloaded` arrives between Frame 1 and Frame 2!
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(thread.clone()),
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(rschan::core::PostStreamMessage::SelectPostAndSwitchView {
+            post_no: 885_092,
+            mode: ThreadViewMode::All,
+        }),
+    );
+    for _ in 0..8 {
+        shell.run_headless_frame(&ctx, frame_input());
+    }
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: Some(egui::Key::Z),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    for _ in 0..4 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        shell.run_headless_frame(&ctx, frame_input());
+    }
+    // Press `Shift+E` (Frame 1) -> sleep 12ms so `OriginalMediaDownloaded` arrives BEFORE Frame 2!
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::Key {
+                key: egui::Key::E,
+                physical_key: Some(egui::Key::E),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        },
+    );
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(12));
+        shell.run_headless_frame(&ctx, frame_input());
+    }
+    let mounted_92 = shell
+        .router()
+        .plugin_view::<rschan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
+        .and_then(|v| v.post_stream_mounted_range(tab_id))
+        .expect("mounted range 92");
+    let rect_92 = bough_egui::card_rect_by_id(
+        &ctx,
+        egui::Id::unique(("chan_egui_post_card", tab_id, 885_092_u64)),
+    );
+    assert!(
+        mounted_92.contains(&92)
+            && rect_92.is_some_and(|r| r.min.y < screen.max.y - 60.0 && r.max.y > screen.min.y + 60.0),
+        "Case 0: expanding all media (`E`) pushed zoomed-in selected post #885092 out of view! mounted={mounted_92:?}, card_rect={rect_92:?}, screen={screen:?}"
+    );
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .map(|s| s.media_expansion_mode_at_path(&[885_092])),
+        Some(MediaExpansionMode::FullResolution),
+        "Case 0: Shift+E (Expand All) must preserve 1:1 zoom on selected post #885092"
+    );
+
+    // Case B: Full 95-post thread with wide glyphs (where headless height estimates undershoot real
+    // laid-out heights by thousands of pixels!): select image post #885080 (`idx = 80`), zoom in (`z`),
+    // then press `Shift+E` (Expand All) while async `OriginalMediaDownloaded` arrives BEFORE Frame 2!
+    let tab_b = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/886000");
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Settings(SettingsMessage::PostCardMaxWidthInputChanged(
+            "440".to_string(),
+        )),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Settings(SettingsMessage::PostCardWidthModeSelected(
+            PostCardWidthMode::Fixed,
+        )),
+    );
+    let posts_b: Vec<Post> = posts
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(i, mut p)| {
+            p.no = 886_000 + (i as u64);
+            p.resto = if i == 0 { 0 } else { 886_000 };
+            p
+        })
+        .collect();
+    let thread_b = Thread {
+        posts: posts_b.clone(),
+    };
+    {
+        let store = &shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .archive;
+        store
+            .save_thread("g", 886_000, &thread_b)
+            .expect("save thread_b");
+        let tdir = store.resolve_thread_dir("g", op_time, 886_000);
+        let thumb_dir = tdir.join("thumbnails");
+        let img_dir = tdir.join("images");
+        std::fs::create_dir_all(&thumb_dir).expect("thumb_dir");
+        std::fs::create_dir_all(&img_dir).expect("img_dir");
+        for p in posts_b.iter().filter(|p| p.has_file()) {
+            let tim = p.tim.expect("tim");
+            std::fs::write(thumb_dir.join(format!("{tim}s.jpg")), &thumb_jpg).expect("thumb");
+            std::fs::write(img_dir.join(format!("{tim}.png")), &hi_res_png).expect("full");
+        }
+        store.invalidate_negative_caches();
+    }
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id: tab_b,
+            result: Ok(thread_b),
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(rschan::core::PostStreamMessage::SelectPostAndSwitchView {
+            post_no: 886_080,
+            mode: ThreadViewMode::All,
+        }),
+    );
+    for _ in 0..8 {
+        shell.run_headless_frame(&ctx, frame_input());
+    }
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: Some(egui::Key::Z),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    for _ in 0..4 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        shell.run_headless_frame(&ctx, frame_input());
+    }
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_b))
+            .map(|s| s.media_expansion_mode_at_path(&[886_080])),
+        Some(MediaExpansionMode::FullResolution),
+        "selected post #886080 must be 1:1 zoomed before pressing Shift+E"
+    );
+    // Press `Shift+E` (Frame 1) -> sleep 12ms so `OriginalMediaDownloaded` arrives BEFORE Frame 2!
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::Key {
+                key: egui::Key::E,
+                physical_key: Some(egui::Key::E),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        },
+    );
+    // Frame 0 after `Shift+E`: `ScrollArea` clamp shift + unmounted walk leaves #80 temporarily at `76..79`!
+    shell.run_headless_frame(&ctx, frame_input());
+    // Now `OriginalMediaDownloaded` for #886080 arrives right after Frame 0 (realistic ~16ms async completion)!
+    let full_disk_key = bough_core::MediaKey::Disk(
+        shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .archive
+            .resolve_thread_dir("g", op_time, 886_000)
+            .join("images")
+            .join(format!("{}.png", posts_b[80].tim.expect("tim"))),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::OriginalMediaDownloaded {
+            tab_id: tab_b,
+            post_no: 886_080,
+            result: Ok(full_disk_key),
+        },
+    );
+    for _ in 0..8 {
+        shell.run_headless_frame(&ctx, frame_input());
+    }
+    let mounted_80 = shell
+        .router()
+        .plugin_view::<rschan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
+        .and_then(|v| v.post_stream_mounted_range(tab_b))
+        .expect("mounted range 80");
+    let rect_80 = bough_egui::card_rect_by_id(
+        &ctx,
+        egui::Id::unique(("chan_egui_post_card", tab_b, 886_080_u64)),
+    );
+    assert!(
+        mounted_80.contains(&80)
+            && rect_80.is_some_and(|r| r.min.y < screen.max.y - 60.0 && r.max.y > screen.min.y + 60.0),
+        "Case B: expanding all media (`E`) pushed zoomed-in selected post #886080 out of view! mounted={mounted_80:?}, card_rect={rect_80:?}, screen={screen:?}"
+    );
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_b))
+            .map(|s| s.focused_idx),
+        Some(80)
+    );
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_b))
+            .map(|s| s.media_expansion_mode_at_path(&[886_080])),
+        Some(MediaExpansionMode::FullResolution),
+        "Case B: Shift+E (Expand All) must preserve 1:1 zoom on the already-zoomed selected post #886080"
+    );
+}
+
+#[test]
+fn test_egui_scrollbar_drag_hold_still_never_flashes_between_scroll_positions() {
+    use std::io::Cursor;
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_scrollbar_hold_still_no_flash");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1080.0, 800.0));
+    let frame_input = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/890000");
+
+    let thumb_jpg = {
+        let img = image::RgbImage::from_pixel(125, 95, image::Rgb([60, 125, 205]));
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Jpeg)
+            .expect("encode thumb");
+        buf
+    };
+    let full_png = {
+        let img = image::RgbImage::from_pixel(1200, 950, image::Rgb([85, 195, 135]));
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)
+            .expect("encode full png");
+        buf
+    };
+
+    let op_time = 1_715_890_000_u64;
+    let posts: Vec<Post> = (0..100_u64)
+        .map(|i| {
+            let no = 890_000 + i;
+            let has_img = i % 2 == 0;
+            Post {
+                no,
+                resto: if i == 0 { 0 } else { 890_000 },
+                time: op_time + i,
+                name: "Anonymous".to_string(),
+                com: Some(format!("Post #{no} comment line 1.<br>Line 2.")),
+                tim: has_img.then_some(1_715_890_000_000 + i),
+                filename: has_img.then(|| format!("sb_{i}")),
+                ext: has_img.then(|| ".png".to_string()),
+                w: has_img.then_some(1200),
+                h: has_img.then_some(950),
+                tn_w: has_img.then_some(125),
+                tn_h: has_img.then_some(95),
+                fsize: has_img.then_some(240_000),
+                ..Default::default()
+            }
+        })
+        .collect();
+
+    let thread = Thread {
+        posts: posts.clone(),
+    };
+    {
+        let store = &shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .archive;
+        store
+            .save_thread("g", 890_000, &thread)
+            .expect("save thread");
+        let tdir = store.resolve_thread_dir("g", op_time, 890_000);
+        let thumb_dir = tdir.join("thumbnails");
+        let img_dir = tdir.join("images");
+        std::fs::create_dir_all(&thumb_dir).expect("thumb_dir");
+        std::fs::create_dir_all(&img_dir).expect("img_dir");
+        for p in posts.iter().filter(|p| p.has_file()) {
+            let tim = p.tim.expect("tim");
+            std::fs::write(thumb_dir.join(format!("{tim}s.jpg")), &thumb_jpg).expect("thumb");
+            std::fs::write(img_dir.join(format!("{tim}.png")), &full_png).expect("full");
+        }
+        store.invalidate_negative_caches();
+    }
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(thread),
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+
+    // Expand all media (`Shift+E`) so cards are tall (~400px average) and settle at top
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::Key {
+                key: egui::Key::E,
+                physical_key: Some(egui::Key::E),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        },
+    );
+    for _ in 0..6 {
+        shell.run_headless_frame(&ctx, frame_input());
+    }
+
+    // Hover over the vertical scrollbar thumb (`x = 1072.0, y = 58.0`), then press and drag!
+    let bar_x = screen.max.x - 8.0;
+    let grab_pos = egui::pos2(bar_x, 95.0);
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::PointerMoved(grab_pos)],
+            ..Default::default()
+        },
+    );
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::PointerButton {
+                pos: grab_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+
+    // Sweep fine `0.5px` stationary hold positions along the upper-middle scrollbar track (`y = 240..330`),
+    // holding the mouse completely still at each position and asserting zero frame-to-frame oscillation!
+    let mut max_reached_idx = 0usize;
+    for step in 0..160 {
+        let hold_y = 240.0 + (step as f32) * 0.5;
+        let hold_pos = egui::pos2(bar_x, hold_y);
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                events: vec![egui::Event::PointerMoved(hold_pos)],
+                ..Default::default()
+            },
+        );
+        let mut held_states: Vec<(std::ops::Range<usize>, i32)> = Vec::new();
+        for _ in 0..8 {
+            shell.run_headless_frame(&ctx, frame_input());
+            let mr = shell
+                .router()
+                .plugin_view::<rschan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
+                .and_then(|v| v.post_stream_mounted_range(tab_id))
+                .unwrap_or(0..0);
+            max_reached_idx = max_reached_idx.max(mr.end);
+            let top_y = bough_egui::card_rect_by_id(
+                &ctx,
+                egui::Id::unique(("chan_egui_post_card", tab_id, 890_000 + (mr.start as u64))),
+            )
+            .map_or(0, |r| r.min.y.round() as i32);
+            held_states.push((mr, top_y));
+        }
+        let steady = &held_states[3..];
+        let first = &steady[0];
+        assert!(
+            steady.iter().all(|s| s.0 == first.0 && (s.1 - first.1).abs() <= 1),
+            "holding scrollbar still at y={hold_y} flashed rapidly between two scroll positions! states={held_states:?}"
+        );
+    }
+    assert!(
+        max_reached_idx >= 20,
+        "scrollbar drag test must actually scroll the thread (got max_reached_idx={max_reached_idx})"
+    );
+}
+
+
+
+

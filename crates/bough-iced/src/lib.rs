@@ -33,8 +33,8 @@ pub use default_views::{
     estimate_unified_feed_item_heights, estimate_unified_feed_item_heights_with_search,
     unified_feed_badge_id, unified_feed_card_id, unified_feed_open_btn_id,
     unified_feed_scroller_id, view_blank_tab, view_container_overview,
-    view_container_overview_with_bar, view_container_unified_feed, view_dormant_plugin_tab,
-    view_unclaimed_url_tab,
+    view_container_overview_with_bar, view_container_overview_with_bar_and_scroll,
+    view_container_unified_feed, view_dormant_plugin_tab, view_unclaimed_url_tab,
 };
 pub use dockable_panel::{
     DOCKABLE_AUTO_DETACH_MARGIN, DOCKABLE_COLLAPSED_HEIGHT, DockableDragOutcome,
@@ -94,9 +94,11 @@ pub use scroll_ops::{
     DEFAULT_SCROLL_INSET, ExpandedMediaPlacement, ScrollAlignmentMode, WidgetPlacement,
     compute_collapse_scroll_delta, compute_expanded_media_scroll_delta,
     compute_expanded_media_scroll_delta_with_inset, compute_placement_scroll_delta,
-    compute_placement_scroll_delta_with_inset, execute_scroll_intents, find_bounds,
-    find_expanded_media_bounds, scroll_by_offset_op, scroll_expanded_media_into_view,
-    scroll_into_view, scroll_into_view_with_inset,
+    compute_placement_scroll_delta_with_inset, execute_scroll_intents,
+    execute_scroll_intents_with_animation, find_bounds, find_expanded_media_bounds,
+    scroll_animation, scroll_by_offset_op, scroll_expanded_media_into_view,
+    scroll_expanded_media_into_view_animated, scroll_into_view, scroll_into_view_animated,
+    scroll_into_view_with_inset, scroll_into_view_with_inset_animated,
 };
 pub use search_bar::{
     BOTTOM_SEARCH_INPUT_ID, SearchBar, SearchBarMessage, SearchStatus, TabSearchState,
@@ -124,7 +126,8 @@ pub use settings_view::{
     PendingSettingsReset, PluginSettingsSummary, SETTINGS_DETAIL_PANE_ID,
     SETTINGS_STATUS_FOOTER_HEIGHT, SETTINGS_STATUS_FOOTER_ID, SETTINGS_TOP_NAV_BREAKPOINT,
     SettingsBackupStatus, ordered_settings_sections, settings_detail_pane_size,
-    settings_image_scaling_button_id,
+    settings_image_scaling_button_id, settings_smooth_keyboard_scrolling_id,
+    settings_smooth_wheel_scrolling_id,
 };
 pub use shell::{BrowserShell, ShellMessage};
 pub use sidebar::{
@@ -6753,5 +6756,395 @@ mod tests {
             assert_eq!(img.dimensions(), (2, 2));
             assert_eq!(img.get_pixel(0, 0).0, [10, 20, 30, 255]);
         }
+    }
+
+    #[tokio::test]
+    async fn test_smooth_scrolling_disabled_by_default_settings_ui_and_wheel_physics() {
+        use iced::advanced::layout::{self, Layout};
+        use iced::advanced::renderer::Headless;
+        use iced::advanced::shell::{Bus, Waker};
+        use iced::advanced::widget::operation::Outcome;
+        use iced::advanced::widget::{Operation, Tree};
+        use iced::advanced::{Shell, Widget};
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        struct ScrollProbeRoute;
+
+        struct ScrollProbeCore;
+
+        impl PluginCore for ScrollProbeCore {
+            type Route = ScrollProbeRoute;
+            type Message = ();
+            type TabState = ();
+            type Settings = ();
+
+            fn id(&self) -> &'static str {
+                "scroll_probe"
+            }
+
+            fn name(&self) -> &'static str {
+                "Scroll Probe"
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<()>)> {
+                (input == "scroll:probe").then(|| {
+                    (
+                        NavAction::FocusOrOpen {
+                            route: ScrollProbeRoute,
+                            title: "Scroll Probe".to_string(),
+                            focus: true,
+                        },
+                        PluginTask::none(),
+                    )
+                })
+            }
+
+            fn standalone_default_tabs(&self) -> Vec<(String, Self::Route)> {
+                vec![("Scroll Probe".to_string(), ScrollProbeRoute)]
+            }
+
+            fn route_meta(&self, _route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some("scroll:probe".to_string()),
+                    default_title: "Scroll Probe".to_string(),
+                    icon: "📜".to_string(),
+                    display_type: "Probe".to_string(),
+                }
+            }
+
+            fn init(
+                &mut self,
+                _ctx: &PluginContext,
+                _settings: (),
+                _tabs: &mut PluginTabStore<()>,
+            ) -> PluginTask<()> {
+                PluginTask::none()
+            }
+
+            fn update(
+                &mut self,
+                _ctx: CoreUpdateContext,
+                _state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: (),
+            ) -> CorePluginOutcome<Self::Route, ()> {
+                CorePluginOutcome::none()
+            }
+        }
+
+        struct ScrollProbeView {
+            observed: Arc<Mutex<(bool, bool)>>,
+            stream_ctrl: crate::virtual_stream::VirtualStreamController<()>,
+        }
+
+        impl PluginView<ScrollProbeCore> for ScrollProbeView {
+            type ViewMessage = crate::virtual_stream::VirtualStreamMessage<()>;
+
+            fn on_shell_settings_changed(&mut self, settings: &ShellSettings) {
+                self.stream_ctrl.set_smooth_scrolling(
+                    settings.smooth_wheel_scrolling,
+                    settings.smooth_keyboard_scrolling,
+                );
+            }
+
+            fn view<'a>(
+                &'a self,
+                _core: &'a ScrollProbeCore,
+                tab_id: TabId,
+                _route: &ScrollProbeRoute,
+                _snap: PluginSnapshot<'a, ScrollProbeRoute, ()>,
+                ctx: PluginViewContext<'a>,
+            ) -> iced::Element<'a, ViewEvent<(), Self::ViewMessage>> {
+                if let Ok(mut g) = self.observed.lock() {
+                    *g = (ctx.smooth_wheel_scrolling, ctx.smooth_keyboard_scrolling);
+                }
+                let cfg = crate::virtual_stream::VirtualStreamConfig::new(format!(
+                    "probe_scroll_{tab_id}"
+                ));
+                self.stream_ctrl.view_cards_with_keys(
+                    40,
+                    cfg,
+                    |idx| (idx + 1) as u64,
+                    |_| bough_core::UniversalCardSpec::default(),
+                    |idx, w, _| {
+                        iced::widget::container(iced::widget::text(format!("Row {idx}")))
+                            .width(w)
+                            .height(iced::Length::Fixed(90.0))
+                            .boxed()
+                    },
+                    ViewEvent::View,
+                )
+            }
+        }
+
+        struct ReadScrollY(iced::widget::Id, Option<f32>);
+        impl iced::advanced::widget::Operation<Option<f32>> for ReadScrollY {
+            fn traverse(
+                &mut self,
+                operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Option<f32>>),
+            ) {
+                operate(self);
+            }
+            fn scrollable(
+                &mut self,
+                id: Option<&iced::widget::Id>,
+                _bounds: iced::Rectangle,
+                _content: iced::Size,
+                translation: iced::Vector,
+                _state: &mut dyn iced::advanced::widget::operation::Scrollable,
+            ) {
+                if id == Some(&self.0) {
+                    self.1 = Some(translation.y);
+                }
+            }
+            fn finish(&self) -> Outcome<Option<f32>> {
+                Outcome::Some(self.1)
+            }
+        }
+
+        let sandbox = TestSandbox::new("iced_smooth_scrolling_prefs");
+        let profile = ShellProfile::sandboxed("scroll-test", "Scroll Test", true, &sandbox);
+        let observed = Arc::new(Mutex::new((true, true)));
+        let router = ViewRouter::new().with_plugin((
+            ScrollProbeCore,
+            ScrollProbeView {
+                observed: Arc::clone(&observed),
+                stream_ctrl: crate::virtual_stream::VirtualStreamController::new(),
+            },
+        ));
+        let (mut shell, _) = BrowserShell::new(profile.clone(), router);
+
+        // 1. Disabled by default
+        assert!(!shell.settings().smooth_wheel_scrolling);
+        assert!(!shell.settings().smooth_keyboard_scrolling);
+
+        let renderer = <iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        .expect("tiny-skia renderer");
+        let vp = iced::Rectangle::with_size(iced::Size::new(1024.0, 720.0));
+        let limits = layout::Limits::new(iced::Size::ZERO, vp.size());
+        let win_id = shell.focused_window_id().expect("primary window id");
+        let active_tid = shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("active tab");
+        let scroller_id = iced::widget::Id::from(format!("probe_scroll_{active_tid}"));
+        let mut tree = Tree::empty();
+
+        let read_scroll_y = |shell: &BrowserShell, tree: &mut Tree| -> f32 {
+            let mut root = shell.view_window(win_id);
+            tree.diff(&mut root);
+            root.layout(tree, &renderer, &limits);
+            let sz = tree.size;
+            let mut op = ReadScrollY(scroller_id.clone(), None);
+            root.operate(
+                tree,
+                Layout::new(sz),
+                &vp,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+            match op.finish() {
+                Outcome::Some(Some(y)) => y,
+                other => panic!("expected scrollable translation, got {other:?}"),
+            }
+        };
+
+        let y0 = read_scroll_y(&shell, &mut tree);
+        assert_eq!(y0, 0.0);
+        assert_eq!(*observed.lock().expect("observed"), (false, false));
+
+        // 2. With `smooth_wheel_scrolling == false` (default), discrete mouse-wheel `Lines` jumps 100% instantly on Frame 1
+        let cursor = iced::mouse::Cursor::Available(iced::Point::new(600.0, 360.0));
+        let t0 = Instant::now();
+        {
+            let mut root = shell.view_window(win_id);
+            tree.diff(&mut root);
+            root.layout(&mut tree, &renderer, &limits);
+            let sz = tree.size;
+            let mut bus = Bus::new();
+            let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+            root.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+                    delta: iced::mouse::ScrollDelta::Lines { x: 0.0, y: -3.0 },
+                }),
+                Layout::new(sz),
+                cursor,
+                &renderer,
+                &mut ui_shell,
+                &vp,
+            );
+            root.update(
+                &mut tree,
+                &iced::Event::Window(iced::window::Event::RedrawRequested(t0)),
+                Layout::new(sz),
+                cursor,
+                &renderer,
+                &mut ui_shell,
+                &vp,
+            );
+        }
+        let y_instant_f1 = read_scroll_y(&shell, &mut tree);
+        assert!(
+            y_instant_f1 > 100.0,
+            "Instant wheel scroll must apply full delta immediately on frame 1, got {y_instant_f1}"
+        );
+        // Stepping time +32ms produces ZERO further motion when smooth scrolling is disabled
+        {
+            let mut root = shell.view_window(win_id);
+            tree.diff(&mut root);
+            root.layout(&mut tree, &renderer, &limits);
+            let sz = tree.size;
+            let mut bus = Bus::new();
+            let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+            root.update(
+                &mut tree,
+                &iced::Event::Window(iced::window::Event::RedrawRequested(
+                    t0 + Duration::from_millis(32),
+                )),
+                Layout::new(sz),
+                cursor,
+                &renderer,
+                &mut ui_shell,
+                &vp,
+            );
+        }
+        let y_instant_f2 = read_scroll_y(&shell, &mut tree);
+        assert!(
+            (y_instant_f2 - y_instant_f1).abs() < 0.01,
+            "Disabled smooth scrolling must not continue animating across subsequent frames ({y_instant_f1} vs {y_instant_f2})"
+        );
+
+        // 3. Verify SettingsTab (`bough://settings/appearance`) mounts both smooth-scrolling controls & live toggle works
+        let _ = shell.open_settings_tab(Some("appearance"));
+        {
+            let mut settings_tree = Tree::empty();
+            let mut root = shell.view_window(win_id);
+            settings_tree.diff(&mut root);
+            root.layout(&mut settings_tree, &renderer, &limits);
+            let sz = settings_tree.size;
+            for wid in [
+                settings_smooth_wheel_scrolling_id(),
+                settings_smooth_keyboard_scrolling_id(),
+            ] {
+                let mut op = find_bounds(wid);
+                root.operate(
+                    &mut settings_tree,
+                    Layout::new(sz),
+                    &vp,
+                    &renderer,
+                    &mut iced::advanced::widget::operation::black_box(&mut op),
+                );
+                assert!(
+                    matches!(op.finish(), Outcome::Some(Some(_))),
+                    "Smooth Scrolling toggle row must mount in Appearance settings"
+                );
+            }
+        }
+        let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::CloseActiveTab));
+
+        // 4. Enable `smooth_wheel_scrolling` + `smooth_keyboard_scrolling` -> persists & interpolates wheel across frames
+        let _ = shell.apply_settings(|sc, r| {
+            sc.handle(
+                SettingsEvent::ui(ShellSettingsMessage::ToggleSmoothWheelScrolling(true), false),
+                r,
+            )
+        });
+        let _ = shell.apply_settings(|sc, r| {
+            sc.handle(
+                SettingsEvent::ui(
+                    ShellSettingsMessage::ToggleSmoothKeyboardScrolling(true),
+                    false,
+                ),
+                r,
+            )
+        });
+        assert!(shell.settings().smooth_wheel_scrolling);
+        assert!(shell.settings().smooth_keyboard_scrolling);
+        let persisted = ShellSettings::load_from(&profile.shell_settings_path())
+            .expect("load shell.json after enabling smooth scrolling");
+        assert!(persisted.smooth_wheel_scrolling);
+        assert!(persisted.smooth_keyboard_scrolling);
+
+        let base_y = read_scroll_y(&shell, &mut tree);
+        assert_eq!(*observed.lock().expect("observed"), (true, true));
+        let after_wheel = {
+            let mut root = shell.view_window(win_id);
+            tree.diff(&mut root);
+            root.layout(&mut tree, &renderer, &limits);
+            let sz = tree.size;
+            let mut bus = Bus::new();
+            let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+            root.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+                    delta: iced::mouse::ScrollDelta::Lines { x: 0.0, y: -3.0 },
+                }),
+                Layout::new(sz),
+                cursor,
+                &renderer,
+                &mut ui_shell,
+                &vp,
+            );
+            let now_after = Instant::now();
+            root.update(
+                &mut tree,
+                &iced::Event::Window(iced::window::Event::RedrawRequested(
+                    now_after + Duration::from_millis(24),
+                )),
+                Layout::new(sz),
+                cursor,
+                &renderer,
+                &mut ui_shell,
+                &vp,
+            );
+            now_after
+        };
+        let y_smooth_24ms = read_scroll_y(&shell, &mut tree);
+        {
+            let mut root = shell.view_window(win_id);
+            tree.diff(&mut root);
+            root.layout(&mut tree, &renderer, &limits);
+            let sz = tree.size;
+            let mut bus = Bus::new();
+            let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+            root.update(
+                &mut tree,
+                &iced::Event::Window(iced::window::Event::RedrawRequested(
+                    after_wheel + Duration::from_millis(500),
+                )),
+                Layout::new(sz),
+                cursor,
+                &renderer,
+                &mut ui_shell,
+                &vp,
+            );
+        }
+        let y_smooth_settled = read_scroll_y(&shell, &mut tree);
+        assert!(
+            y_smooth_24ms > base_y + 1.0 && y_smooth_24ms < y_smooth_settled - 5.0,
+            "Enabled smooth wheel scrolling must interpolate mid-flight ({base_y} -> {y_smooth_24ms} -> {y_smooth_settled})"
+        );
+        let _ = Waker::noop();
+
+        // 5. ResetSmoothScrolling restores both options to false
+        let _ = shell.apply_settings(|sc, r| {
+            sc.handle(
+                SettingsEvent::ui(ShellSettingsMessage::ResetSmoothScrolling, false),
+                r,
+            )
+        });
+        assert!(!shell.settings().smooth_wheel_scrolling);
+        assert!(!shell.settings().smooth_keyboard_scrolling);
     }
 }

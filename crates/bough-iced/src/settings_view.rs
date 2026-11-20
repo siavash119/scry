@@ -35,6 +35,16 @@ pub fn settings_image_scaling_button_id(mode: ImageScalingMode) -> iced::widget:
     iced::widget::Id::from(format!("bough_settings_image_scaling_{}", mode.id()))
 }
 
+/// Stable widget identifier for the mouse-wheel smooth scrolling toggle container inside `SettingsWindow` / `SettingsTab`.
+pub fn settings_smooth_wheel_scrolling_id() -> iced::widget::Id {
+    iced::widget::Id::new("bough_settings_smooth_wheel_scrolling")
+}
+
+/// Stable widget identifier for the keyboard/navigation smooth scrolling toggle container inside `SettingsWindow` / `SettingsTab`.
+pub fn settings_smooth_keyboard_scrolling_id() -> iced::widget::Id {
+    iced::widget::Id::new("bough_settings_smooth_keyboard_scrolling")
+}
+
 pub use bough_runtime::{
     ColorDraftKey, KeybindDraftKey, PendingSettingsReset, PluginSettingsSummary,
     SettingsBackupStatus, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
@@ -153,9 +163,11 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
         _ => None,
     };
 
+    let smooth_wheel = ctx.shell_settings.smooth_wheel_scrolling;
     let right_pane: Element<'a, M> = if let Some(custom) = custom_plugin_body {
         scrollable(container(custom).width(Length::Fill).padding(20))
             .auto_scroll(true)
+            .smooth_scroll(smooth_wheel)
             .width(Length::Fill)
             .height(Length::Fill)
             .boxed()
@@ -164,7 +176,7 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
             "keybindings" => view_keybindings_section(&ctx, detail_size.width, palette),
             "privacy" => view_privacy_section(&ctx, detail_size.width, palette),
             "plugins" if !ctx.is_standalone => {
-                view_plugins_section(ctx.plugins, detail_size.width, palette)
+                view_plugins_section(ctx.plugins, detail_size.width, smooth_wheel, palette)
             }
             "backup" => view_backup_section(&ctx, palette),
             _ => view_appearance_section(&ctx, detail_size.width, palette),
@@ -189,6 +201,7 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
             ctx.active_section,
             ctx.is_standalone,
             ctx.plugins,
+            smooth_wheel,
             map_shell_msg,
             p,
         );
@@ -345,6 +358,7 @@ fn build_left_rail_nav<'a, M: Clone + 'static>(
     active_section: &str,
     is_standalone: bool,
     plugins: &[PluginSettingsSummary],
+    smooth_wheel_scrolling: bool,
     map_shell_msg: impl Fn(ShellSettingsMessage) -> M + Copy + 'a,
     p: AppPalette,
 ) -> Element<'a, M> {
@@ -414,6 +428,7 @@ fn build_left_rail_nav<'a, M: Clone + 'static>(
     container(
         scrollable(nav_col)
             .auto_scroll(true)
+            .smooth_scroll(smooth_wheel_scrolling)
             .height(Length::Fill)
             .width(Length::Fill),
     )
@@ -642,6 +657,47 @@ fn view_appearance_section<'a>(
         &p,
     ));
 
+    let reset_smooth = (shell_settings.smooth_wheel_scrolling
+        || shell_settings.smooth_keyboard_scrolling)
+        .then(|| ("Reset".to_string(), ShellSettingsMessage::ResetSmoothScrolling));
+    let smooth_body = column![
+        container(settings_toggle_row(
+            "Mouse wheel & scrollbar",
+            Some(
+                "Smoothly interpolate discrete mouse-wheel notches and scrollbar rail clicks across frames.",
+            ),
+            shell_settings.smooth_wheel_scrolling,
+            ShellSettingsMessage::ToggleSmoothWheelScrolling,
+            detail_width,
+            &p,
+        ))
+        .id(settings_smooth_wheel_scrolling_id())
+        .width(Length::Fill),
+        container(settings_toggle_row(
+            "Keyboard & navigation",
+            Some(
+                "Animate keyboard steps, half/full-page scrolls, quote jumps, and search navigation.",
+            ),
+            shell_settings.smooth_keyboard_scrolling,
+            ShellSettingsMessage::ToggleSmoothKeyboardScrolling,
+            detail_width,
+            &p,
+        ))
+        .id(settings_smooth_keyboard_scrolling_id())
+        .width(Length::Fill),
+    ]
+    .spacing(10)
+    .boxed();
+    col = col.push(settings_card(
+        "Smooth Scrolling",
+        Some(
+            "Interpolate scroll movements across frames instead of jumping immediately. Disabled by default for instant response.",
+        ),
+        reset_smooth,
+        smooth_body,
+        &p,
+    ));
+
     if !ctx.is_standalone && !ctx.plugins.is_empty() {
         col = col.push(settings_card(
             "Sidebar Chrome Theme",
@@ -748,6 +804,7 @@ fn view_appearance_section<'a>(
 
     scrollable(col)
         .auto_scroll(true)
+        .smooth_scroll(shell_settings.smooth_wheel_scrolling)
         .width(Length::Fill)
         .height(Length::Fill)
         .boxed()
@@ -1418,6 +1475,7 @@ fn view_keybindings_section<'a>(
 
     scrollable(col)
         .auto_scroll(true)
+        .smooth_scroll(shell_settings.smooth_wheel_scrolling)
         .width(Length::Fill)
         .height(Length::Fill)
         .boxed()
@@ -1482,6 +1540,7 @@ fn view_privacy_section<'a>(
             .padding(20),
     )
     .auto_scroll(true)
+    .smooth_scroll(ctx.shell_settings.smooth_wheel_scrolling)
     .width(Length::Fill)
     .height(Length::Fill)
     .boxed()
@@ -1490,6 +1549,7 @@ fn view_privacy_section<'a>(
 fn view_plugins_section<'a>(
     plugins: &[PluginSettingsSummary],
     detail_width: f32,
+    smooth_wheel_scrolling: bool,
     palette: &AppPalette,
 ) -> Element<'a, ShellSettingsMessage> {
     let p = *palette;
@@ -1601,6 +1661,7 @@ fn view_plugins_section<'a>(
 
     scrollable(col)
         .auto_scroll(true)
+        .smooth_scroll(smooth_wheel_scrolling)
         .width(Length::Fill)
         .height(Length::Fill)
         .boxed()
@@ -1806,6 +1867,7 @@ fn view_backup_section<'a>(
 
     scrollable(body_col)
         .auto_scroll(true)
+        .smooth_scroll(ctx.shell_settings.smooth_wheel_scrolling)
         .width(Length::Fill)
         .height(Length::Fill)
         .boxed()

@@ -6,8 +6,22 @@ use super::{
 use crate::model::archive_store::{ArchiveStore, VALID_1X1_JPEG, VALID_1X1_PNG};
 use bough_core::MediaKey;
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+
+fn fallback_background_runtime() -> Option<&'static tokio::runtime::Runtime> {
+    static RT: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("chan-client-bg")
+            .enable_all()
+            .build()
+            .ok()
+    })
+    .as_ref()
+}
 
 /// Shared in-memory byte map for ephemeral private-tab media (`MediaKey::Ephemeral` keys),
 /// matching `bough_iced::SharedPrivateBytes` without introducing any GUI dependency.
@@ -812,6 +826,16 @@ impl ChanClient {
         .await
     }
 
+    fn spawn_background_download(&self, fut: impl Future<Output = ()> + Send + 'static) {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            self.tracker.active_count.fetch_add(1, Ordering::SeqCst);
+            handle.spawn(fut);
+        } else if let Some(rt) = fallback_background_runtime() {
+            self.tracker.active_count.fetch_add(1, Ordering::SeqCst);
+            rt.spawn(fut);
+        }
+    }
+
     /// Asynchronously downloads thumbnails and country flags for a thread into `store` (when `Some`)
     /// or ephemeral `private_bytes` (when `None`).
     pub fn download_thread_media(
@@ -839,8 +863,7 @@ impl ChanClient {
         let b = clean_board;
         let op_time = thread.op().map(|op| op.time).unwrap_or(0);
 
-        self.tracker.active_count.fetch_add(1, Ordering::SeqCst);
-        tokio::spawn(async move {
+        self.spawn_background_download(async move {
             if let Some(ref s) = store_cloned {
                 let thumb_dir = s.thread_thumbnails_dir(&b, op_time, thread_no);
                 let thread_dir = s.thread_dir(&b, op_time, thread_no);
@@ -909,8 +932,7 @@ impl ChanClient {
         let index_threads = index.threads.clone();
         let b = clean_board;
 
-        self.tracker.active_count.fetch_add(1, Ordering::SeqCst);
-        tokio::spawn(async move {
+        self.spawn_background_download(async move {
             for thread in index_threads {
                 let Some(op) = thread.op() else { continue };
                 let ym = ArchiveStore::year_month_from_timestamp(op.time);
@@ -972,8 +994,7 @@ impl ChanClient {
         let pages = catalog.to_vec();
         let b = clean_board;
 
-        self.tracker.active_count.fetch_add(1, Ordering::SeqCst);
-        tokio::spawn(async move {
+        self.spawn_background_download(async move {
             for page in pages {
                 for thread in page.threads {
                     if let Some(tim) = thread.tim {
@@ -1593,5 +1614,46 @@ impl ChanClient {
                 super::posting::parse_delete_response_html(&html)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_download_background_methods_never_panic_without_active_tokio_reactor() {
+        let handle = std::thread::spawn(|| {
+            assert!(
+                tokio::runtime::Handle::try_current().is_err(),
+                "test thread must not have an active Tokio reactor"
+            );
+            let client = ChanClient::new(ChanSite::four_chan());
+            let mut thread = parse_thread(FIXTURE_THREAD).expect("parse fixture thread");
+            for p in &mut thread.posts {
+                p.tim = None;
+                p.ext = None;
+                p.country = None;
+            }
+            let mut index = parse_index_page(FIXTURE_INDEX_PAGE).expect("parse fixture index");
+            for t in &mut index.threads {
+                for p in &mut t.posts {
+                    p.tim = None;
+                    p.ext = None;
+                    p.country = None;
+                }
+            }
+            let catalog = vec![CatalogPage {
+                page: 1,
+                threads: Vec::new(),
+            }];
+
+            client.download_thread_media(None, "g", &thread);
+            client.download_index_thumbnails(None, "g", &index);
+            client.download_catalog_thumbnails(None, "g", &catalog);
+        });
+        handle
+            .join()
+            .expect("background download methods must never panic without Tokio reactor");
     }
 }

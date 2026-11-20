@@ -2,7 +2,8 @@ use bough_core::TabId;
 use bough_iced::{
     AppPalette, DockablePanelContent, IntoRegisteredPlugin, PageLayout, PluginSnapshot,
     PluginStateRef, PluginView, PluginViewContext, RegisteredPluginBundle,
-    Toolbar, ViewEvent, execute_scroll_intents, text_input_style, toolbar_button, toolbar_pill,
+    Toolbar, ViewEvent, execute_scroll_intents_with_animation, text_input_style, toolbar_button,
+    toolbar_pill,
 };
 use bough_runtime::{PluginUpdateContext, ScrollIntent};
 use iced::widget::{Id, Space, column, container, row, scrollable, text, text_input};
@@ -14,17 +15,19 @@ use crate::{
 
 /// Iced [`PluginView`] implementation for [`NotesCore`], compiled only when the `"iced"` Cargo feature is enabled.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct NotesIcedView;
+pub struct NotesIcedView {
+    smooth_keyboard_scrolling: bool,
+}
 
 impl NotesIcedView {
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
 }
 
 impl IntoRegisteredPlugin for NotesCore {
     fn into_registered_plugin(self) -> RegisteredPluginBundle {
-        RegisteredPluginBundle::from_core_and_view(self, NotesIcedView)
+        RegisteredPluginBundle::from_core_and_view(self, NotesIcedView::new())
     }
 }
 
@@ -143,6 +146,7 @@ impl PluginView<NotesCore> for NotesIcedView {
             scrollable(col)
                 .id(Id::new(NOTES_SCROLLABLE_ID))
                 .auto_scroll(true)
+                .smooth_scroll(ctx.smooth_wheel_scrolling)
                 .height(Length::Fill)
                 .boxed(),
             &p,
@@ -211,6 +215,10 @@ impl PluginView<NotesCore> for NotesIcedView {
         )
     }
 
+    fn on_shell_settings_changed(&mut self, settings: &bough_core::ShellSettings) {
+        self.smooth_keyboard_scrolling = settings.smooth_keyboard_scrolling;
+    }
+
     fn on_core_outcome(
         &mut self,
         _core: &NotesCore,
@@ -218,8 +226,9 @@ impl PluginView<NotesCore> for NotesIcedView {
         _state: PluginStateRef<'_, NotesRoute, NoteTabState>,
         scroll_intents: &[ScrollIntent],
     ) -> Task<ViewEvent<NotesMessage, ()>> {
-        execute_scroll_intents(
+        execute_scroll_intents_with_animation(
             scroll_intents,
+            self.smooth_keyboard_scrolling,
             |_, _| Id::new(NOTES_SCROLLABLE_ID),
             |_, item_key, _, _| Id::from(format!("note_para_{item_key}")),
         )

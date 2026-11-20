@@ -527,6 +527,7 @@ impl CardMedia {
         let is_expanded = self.expansion_mode.is_expanded();
         let shift_held = ui.input(|i| i.modifiers.shift);
 
+        let media_hit_id = Id::unique(("bough_egui_card_media_hit", self.id_hash));
         let mut out = CardMediaResponse::default();
 
         match &self.kind {
@@ -537,15 +538,24 @@ impl CardMedia {
                         && store.is_media_available(tk.clone())
                     {
                         let uri = media_key_to_uri(tk);
-                        ui.add(
-                            Image::from_uri(uri)
-                                .texture_options(tex_opts)
-                                .fit_to_exact_size(Vec2::new(thumb_px_w, thumb_px_h))
-                                .corner_radius(CornerRadius::same(4))
-                                .sense(Sense::click()),
+                        render_exact_media_image(
+                            ui,
+                            media_hit_id,
+                            &uri,
+                            Vec2::new(thumb_px_w, thumb_px_h),
+                            CornerRadius::same(4),
+                            tex_opts,
+                            &p,
                         )
                     } else {
-                        render_media_placeholder(ui, thumb_px_w, thumb_px_h, "▶ Video", &p)
+                        render_media_placeholder(
+                            ui,
+                            media_hit_id,
+                            thumb_px_w,
+                            thumb_px_h,
+                            "▶ Video",
+                            &p,
+                        )
                     };
                     handle_media_click_response(ui.ctx(), &thumb_resp, false, false, &mut out);
 
@@ -602,22 +612,27 @@ impl CardMedia {
                             .max_width(avail_w)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
-                                let r = ui.add(
-                                    Image::from_uri(uri)
-                                        .texture_options(tex_opts)
-                                        .fit_to_exact_size(Vec2::new(disp_w, disp_h))
-                                        .sense(Sense::click()),
+                                let r = render_exact_media_image(
+                                    ui,
+                                    media_hit_id,
+                                    &uri,
+                                    Vec2::new(disp_w, disp_h),
+                                    CornerRadius::ZERO,
+                                    tex_opts,
+                                    &p,
                                 );
                                 img_resp_opt = Some(r);
                             });
                         sa_out.inner_rect
                     } else {
-                        let r = ui.add(
-                            Image::from_uri(uri)
-                                .texture_options(tex_opts)
-                                .fit_to_exact_size(Vec2::new(disp_w, disp_h))
-                                .corner_radius(CornerRadius::same(4))
-                                .sense(Sense::click()),
+                        let r = render_exact_media_image(
+                            ui,
+                            media_hit_id,
+                            &uri,
+                            Vec2::new(disp_w, disp_h),
+                            CornerRadius::same(4),
+                            tex_opts,
+                            &p,
                         );
                         let rect = r.rect;
                         img_resp_opt = Some(r);
@@ -625,6 +640,27 @@ impl CardMedia {
                     };
 
                     out.rect = slot_rect;
+
+                    if is_thumb_fallback && !self.for_screenshot {
+                        let badge_rect = Rect::from_min_size(
+                            Pos2::new(slot_rect.min.x + 6.0, slot_rect.min.y + 6.0),
+                            Vec2::new(92.0, 20.0),
+                        );
+                        ui.painter_at(slot_rect).rect(
+                            badge_rect,
+                            CornerRadius::same(4),
+                            p.bg_surface,
+                            Stroke::new(1.0, p.border_color),
+                            egui::StrokeKind::Inside,
+                        );
+                        ui.painter_at(slot_rect).text(
+                            badge_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "⏳ Loading HD...",
+                            egui::FontId::proportional(10.0),
+                            p.text_secondary,
+                        );
+                    }
 
                     if show_zoom_btn {
                         let zoom_label = if is_full_res { "[Fit]" } else { "[1:1]" };
@@ -689,6 +725,7 @@ impl CardMedia {
                 } else {
                     let ph = render_media_placeholder(
                         ui,
+                        media_hit_id,
                         disp_w.min(avail_w),
                         disp_h.min(avail_h),
                         "📷 Loading...",
@@ -704,15 +741,24 @@ impl CardMedia {
                     && store.is_media_available(tk.clone())
                 {
                     let uri = media_key_to_uri(tk);
-                    ui.add(
-                        Image::from_uri(uri)
-                            .texture_options(tex_opts)
-                            .fit_to_exact_size(Vec2::new(thumb_px_w, thumb_px_h))
-                            .corner_radius(CornerRadius::same(4))
-                            .sense(Sense::click()),
+                    render_exact_media_image(
+                        ui,
+                        media_hit_id,
+                        &uri,
+                        Vec2::new(thumb_px_w, thumb_px_h),
+                        CornerRadius::same(4),
+                        tex_opts,
+                        &p,
                     )
                 } else {
-                    render_media_placeholder(ui, thumb_px_w, thumb_px_h, "📷 Loading...", &p)
+                    render_media_placeholder(
+                        ui,
+                        media_hit_id,
+                        thumb_px_w,
+                        thumb_px_h,
+                        "📷 Loading...",
+                        &p,
+                    )
                 };
                 out.rect = resp.rect;
                 handle_media_click_response(ui.ctx(), &resp, shift_held, can_shift_zoom, &mut out);
@@ -727,14 +773,39 @@ impl CardMedia {
     }
 }
 
+fn render_exact_media_image(
+    ui: &mut Ui,
+    hit_id: Id,
+    uri: &str,
+    exact_size: Vec2,
+    corner_radius: CornerRadius,
+    tex_opts: egui::TextureOptions,
+    p: &AppPalette,
+) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(exact_size, Sense::hover());
+    let resp = ui.interact(rect, hit_id, Sense::click());
+    if ui.is_rect_visible(rect) {
+        ui.painter_at(rect).rect_filled(rect, corner_radius, p.bg_input);
+        Image::from_uri(uri.to_string())
+            .texture_options(tex_opts)
+            .fit_to_exact_size(exact_size)
+            .maintain_aspect_ratio(false)
+            .corner_radius(corner_radius)
+            .paint_at(ui, rect);
+    }
+    resp
+}
+
 fn render_media_placeholder(
     ui: &mut Ui,
+    hit_id: Id,
     w: f32,
     h: f32,
     label: &str,
     p: &AppPalette,
 ) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    let resp = ui.interact(rect, hit_id, Sense::click());
     let painter = ui.painter_at(rect);
     painter.rect(
         rect,
@@ -761,14 +832,24 @@ fn handle_media_click_response(
     can_shift_zoom: bool,
     out: &mut CardMediaResponse,
 ) {
-    if resp.clicked() {
+    let has_text_selection = ctx
+        .plugin::<egui::text_selection::LabelSelectionState>()
+        .lock()
+        .has_selection();
+    let pointer_clicked_inside = resp.hovered()
+        && !has_text_selection
+        && ctx.input(|i| i.pointer.button_clicked(PointerButton::Primary));
+    let pointer_secondary_clicked_inside =
+        resp.hovered() && ctx.input(|i| i.pointer.button_clicked(PointerButton::Secondary));
+
+    if resp.clicked() || pointer_clicked_inside {
         mark_card_pointer_consumed(ctx);
         if shift_held && can_shift_zoom {
             out.toggle_zoom_clicked = true;
         } else {
             out.toggle_expand_clicked = true;
         }
-    } else if resp.secondary_clicked() {
+    } else if resp.secondary_clicked() || pointer_secondary_clicked_inside {
         mark_card_pointer_consumed(ctx);
         out.secondary_clicked = true;
     } else if resp.hovered()

@@ -368,6 +368,7 @@ impl PostStreamView {
             scrollable(container(gallery_grid).padding(16))
                 .id(variant.scroller_id())
                 .auto_scroll(true)
+                .smooth_scroll(ctx.smooth_wheel_scrolling)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .on_scroll(move |s| {
@@ -528,6 +529,7 @@ impl PostStreamView {
             scrollable(post_list.into_element())
                 .id(variant.scroller_id())
                 .auto_scroll(true)
+                .smooth_scroll(ctx.smooth_wheel_scrolling)
                 .on_scroll(move |scroll| {
                     should_emit_stream_scroll(scroll_filter, scroll)
                         .then_some(PostStreamMessage::Scrolled(scroll.viewport))

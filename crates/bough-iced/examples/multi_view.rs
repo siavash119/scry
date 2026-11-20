@@ -521,6 +521,7 @@ impl PluginView<NotesCore> for NotesIcedView {
             toolbar.view(),
             scrollable(body_col)
                 .auto_scroll(true)
+                .smooth_scroll(ctx.smooth_wheel_scrolling)
                 .height(Length::Fill)
                 .boxed(),
             &p,

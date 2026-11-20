@@ -200,6 +200,7 @@ impl ScreenshotRenderJob {
             filters: &self.compiled_filters,
             is_refreshing: false,
             image_scaling_mode: bough_core::ImageScalingMode::TiledCpu,
+            smooth_wheel_scrolling: false,
             scale_factor: 1.0,
             modifiers: iced::keyboard::Modifiers::empty(),
         };
@@ -581,6 +582,7 @@ mod tests {
             filters: &[],
             is_refreshing: false,
             image_scaling_mode: bough_core::ImageScalingMode::TiledCpu,
+            smooth_wheel_scrolling: false,
             scale_factor: 1.0,
             modifiers: iced::keyboard::Modifiers::empty(),
         };

@@ -69,6 +69,8 @@ impl From<iced::widget::scrollable::Viewport> for StreamViewport {
             viewport_width: vp.bounds.width,
             viewport_height: vp.bounds.height,
             content_height: vp.content.height,
+            suppress_focus_clamp: false,
+            clamped_focused_idx: None,
         }
     }
 }
@@ -638,6 +640,8 @@ pub fn map_post_stream_ui_message(msg: UiPostStreamMessage) -> ChanIcedEvent {
 pub struct ChanIcedView {
     pub view_caches: ChanViewCaches,
     has_deferred_hints: bool,
+    smooth_wheel_scrolling: bool,
+    smooth_keyboard_scrolling: bool,
 }
 
 impl ChanIcedView {
@@ -645,6 +649,8 @@ impl ChanIcedView {
         Self {
             view_caches: ChanViewCaches::new(),
             has_deferred_hints: false,
+            smooth_wheel_scrolling: false,
+            smooth_keyboard_scrolling: false,
         }
     }
 
@@ -914,19 +920,20 @@ impl ChanIcedView {
                 .map(|s| s.view_mode)
                 .unwrap_or(ThreadViewMode::All);
 
+            let anim = bough_iced::scroll_animation(self.smooth_keyboard_scrolling);
             match &intent.op {
                 ScrollOp::SnapTop => {
                     tasks.push(scroll_to(
                         scroller_id,
                         AbsoluteOffset { x: 0.0, y: 0.0 },
-                        iced::widget::operation::Animation::Instant,
+                        anim,
                     ));
                 }
                 ScrollOp::SnapBottom => {
                     tasks.push(snap_to(
                         scroller_id,
                         RelativeOffset::END,
-                        iced::widget::operation::Animation::Instant,
+                        anim,
                     ));
                 }
                 ScrollOp::ScrollToY(y) => {
@@ -936,7 +943,7 @@ impl ChanIcedView {
                             x: 0.0,
                             y: (*y).max(0.0),
                         },
-                        iced::widget::operation::Animation::Instant,
+                        anim,
                     ));
                 }
                 ScrollOp::ScrollBy(delta) => {
@@ -956,7 +963,7 @@ impl ChanIcedView {
                     tasks.push(scroll_by(
                         scroller_id,
                         AbsoluteOffset { x: 0.0, y: *delta },
-                        iced::widget::operation::Animation::Instant,
+                        anim,
                     ));
                 }
                 ScrollOp::AlignItem {
@@ -1174,10 +1181,17 @@ impl ChanIcedView {
                 }
                 state.suppress_next_scroll_focus_clamp = true;
             }
+            let has_pending_realign = topo
+                .active_tab
+                .and_then(|id| tabs.get(id))
+                .is_some_and(|s| s.stream.pending_scroll_realign.is_some());
+            let anim = bough_iced::scroll_animation(
+                self.smooth_keyboard_scrolling && !has_pending_realign,
+            );
             return scroll_by(
                 scroller_id,
                 AbsoluteOffset { x: 0.0, y: delta },
-                iced::widget::operation::Animation::Instant,
+                anim,
             );
         }
         if clear_realign
@@ -1241,7 +1255,7 @@ impl ChanIcedView {
             return scroll_by(
                 scroller_id,
                 AbsoluteOffset { x: 0.0, y: delta },
-                iced::widget::operation::Animation::Instant,
+                bough_iced::scroll_animation(self.smooth_keyboard_scrolling),
             );
         }
         Task::none()
@@ -1529,6 +1543,7 @@ impl PluginView<ChanCore> for ChanIcedView {
                 &self.view_caches.quick_reply_cache,
                 snap.media,
                 core.cookie_store.has_active_pass(),
+                self.smooth_wheel_scrolling,
                 &palette,
             )
             .map(move |m| map_quick_reply_ui_message(Some(tid), m)),
@@ -1541,6 +1556,11 @@ impl PluginView<ChanCore> for ChanIcedView {
 
     fn on_settings_changed(&mut self, core: &ChanCore, tabs: &PluginTabStore<TabSession>) {
         self.drain_view_hints(core, tabs, None);
+    }
+
+    fn on_shell_settings_changed(&mut self, settings: &bough_core::ShellSettings) {
+        self.smooth_wheel_scrolling = settings.smooth_wheel_scrolling;
+        self.smooth_keyboard_scrolling = settings.smooth_keyboard_scrolling;
     }
 
     fn sync_before_view(

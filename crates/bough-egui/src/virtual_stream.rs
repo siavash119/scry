@@ -264,6 +264,15 @@ struct PendingAlignOp {
     remaining_passes: u8,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct SmoothScrollTarget {
+    start_y: f32,
+    target_y: f32,
+    start_time: f64,
+    end_time: f64,
+    suppress_focus_clamp: bool,
+}
+
 /// Per-tab virtualized stream state pairing [`bough_core::VirtualStream`] with
 /// [`egui_virtual_list::VirtualList`], measured card heights/rects, immediate-mode [`ScrollOp`]
 /// execution, and [`MiddleClickAutoScroll`].
@@ -274,10 +283,17 @@ pub struct EguiVirtualStreamState<SubKey = ()> {
     pub measured_heights: HashMap<u64, f32>,
     pub slot_rects: HashMap<(u64, Option<Vec<u64>>), CardSlotRects>,
     pub last_mounted_range: Range<usize>,
+    pub last_rendered_range: Range<usize>,
     pub geometry_key: u64,
+    pub width_geometry_key: u64,
+    pub smooth_keyboard_scrolling: bool,
     pending_ops: Vec<ScrollOp>,
     pending_align: Option<PendingAlignOp>,
     pending_snap_bottom_passes: u8,
+    smooth_target: Option<SmoothScrollTarget>,
+    suppress_next_core_clamp: bool,
+    last_clamp_shift_y: f32,
+    last_total_list_h: f32,
 }
 
 impl<SubKey> Default for EguiVirtualStreamState<SubKey> {
@@ -290,6 +306,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
     pub fn new() -> Self {
         let mut vlist = VirtualList::new();
         vlist.hide_on_resize(None);
+        vlist.scroll_position_sync_on_resize(false);
         vlist.over_scan(300.0);
         Self {
             stream: VirtualStream::new(),
@@ -298,11 +315,124 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
             measured_heights: HashMap::new(),
             slot_rects: HashMap::new(),
             last_mounted_range: 0..0,
+            last_rendered_range: 0..0,
             geometry_key: 0,
+            width_geometry_key: 0,
+            smooth_keyboard_scrolling: false,
             pending_ops: Vec::new(),
             pending_align: None,
             pending_snap_bottom_passes: 0,
+            smooth_target: None,
+            suppress_next_core_clamp: false,
+            last_clamp_shift_y: 0.0,
+            last_total_list_h: 0.0,
         }
+    }
+
+    pub fn set_smooth_keyboard_scrolling(&mut self, enabled: bool) {
+        self.smooth_keyboard_scrolling = enabled;
+        if !enabled {
+            self.smooth_target = None;
+        }
+    }
+
+    /// Returns `true` while an animated focus/edge alignment scroll is actively interpolating
+    /// across frames (`smooth_keyboard_scrolling == true`), allowing callers to defer core focus
+    /// clamping until the target offset settles.
+    pub fn is_animating_focus_jump(&self) -> bool {
+        self.smooth_target
+            .is_some_and(|t| t.suppress_focus_clamp)
+    }
+
+    /// Returns `true` while any multi-pass programmatic scroll stabilization (`SnapBottom`,
+    /// `AlignItem`, or smooth focus animation) is in progress so callers can defer core
+    /// viewport focus clamping until the stream finishes settling.
+    pub fn is_stabilizing_scroll(&self) -> bool {
+        self.is_animating_focus_jump()
+            || self.pending_snap_bottom_passes > 0
+            || self.pending_align.is_some()
+    }
+
+    /// Consumes the sticky programmatic-scroll flag indicating that the most recent scroll
+    /// change came from a `SnapTop`/`SnapBottom`/`AlignItem` stabilization rather than user wheel
+    /// or auto-scroll input.
+    pub fn take_core_clamp_suppression(&mut self) -> bool {
+        std::mem::take(&mut self.suppress_next_core_clamp)
+    }
+
+    /// Resolves viewport-clamped focus (`0..item_count`) directly from the **actual laid-out
+    /// screen-space `CardSlotRects`** recorded on this frame inside `viewport_rect`.
+    ///
+    /// Preserves `current_focused_idx` whenever its real on-screen `card_rect` (or active
+    /// `current_sub_path` rect) remains substantially visible in `viewport_rect`, eliminating
+    /// coarse headless height-estimation drift on non-uniform threads and expanded images.
+    pub fn resolve_clamped_focus_from_slots(
+        &self,
+        current_focused_idx: Option<usize>,
+        current_sub_path: Option<&[u64]>,
+        viewport_rect: Rect,
+        item_count: usize,
+        key_at_index: impl Fn(usize) -> u64,
+    ) -> Option<usize> {
+        if item_count == 0 {
+            return None;
+        }
+        let vp_top = viewport_rect.min.y;
+        let vp_bottom = viewport_rect.max.y;
+        let vp_h = (vp_bottom - vp_top).max(1.0);
+        let vp_center = 0.5 * (vp_top + vp_bottom);
+
+        let is_substantially_visible = |rect: Rect| -> bool {
+            let h = rect.height().max(1.0);
+            let ov = (rect.max.y.min(vp_bottom) - rect.min.y.max(vp_top)).max(0.0);
+            let min_vis = h.min(vp_h * 0.5) * 0.5;
+            ov >= min_vis
+        };
+
+        if let Some(cur_vis_i) = current_focused_idx.filter(|&i| i < item_count) {
+            let safe_key = clamp_stream_item_key(key_at_index(cur_vis_i));
+            if let Some(sub) = current_sub_path
+                && let Some(sub_slots) = self.slot_rects.get(&(safe_key, Some(sub.to_vec())))
+                && is_substantially_visible(sub_slots.card_rect)
+            {
+                return Some(cur_vis_i);
+            }
+            if let Some(root_slots) = self.slot_rects.get(&(safe_key, None))
+                && is_substantially_visible(root_slots.card_rect)
+            {
+                return Some(cur_vis_i);
+            }
+        }
+
+        let start = self.last_mounted_range.start.min(item_count);
+        let end = self.last_mounted_range.end.min(item_count);
+        let mut best_substantial: Option<(usize, f32)> = None;
+        let mut best_overlap: Option<(usize, f32)> = None;
+
+        for vis_i in start..end {
+            let safe_key = clamp_stream_item_key(key_at_index(vis_i));
+            let Some(slots) = self.slot_rects.get(&(safe_key, None)) else {
+                continue;
+            };
+            let rect = slots.card_rect;
+            let ov = (rect.max.y.min(vp_bottom) - rect.min.y.max(vp_top)).max(0.0);
+            if ov <= 0.0 {
+                continue;
+            }
+            if best_overlap.is_none_or(|(_, prev_ov)| ov > prev_ov) {
+                best_overlap = Some((vis_i, ov));
+            }
+            if is_substantially_visible(rect) {
+                let dist = (rect.center().y - vp_center).abs();
+                if best_substantial.is_none_or(|(_, prev_d)| dist < prev_d) {
+                    best_substantial = Some((vis_i, dist));
+                }
+            }
+        }
+
+        best_substantial
+            .map(|(i, _)| i)
+            .or_else(|| best_overlap.map(|(i, _)| i))
     }
 
     pub fn focused_idx(&self) -> usize {
@@ -313,12 +443,40 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         self.virtual_list.reset();
         self.measured_heights.clear();
         self.slot_rects.clear();
+        self.last_mounted_range = 0..0;
+        self.last_rendered_range = 0..0;
+        self.last_clamp_shift_y = 0.0;
+        self.last_total_list_h = 0.0;
+    }
+
+    pub fn reset_list_preserving_heights(&mut self) {
+        self.virtual_list.reset();
+        self.slot_rects.clear();
+        self.last_mounted_range = 0..0;
+        self.last_rendered_range = 0..0;
+        self.last_clamp_shift_y = 0.0;
+        self.last_total_list_h = 0.0;
     }
 
     pub fn ensure_geometry_key(&mut self, expected_key: u64) {
         if self.geometry_key != expected_key {
             self.geometry_key = expected_key;
+            self.width_geometry_key = expected_key;
             self.reset_virtual_list();
+        }
+    }
+
+    /// Resets `VirtualList` row offsets when `filter_key` changes (`view_mode` / `search_filter`)
+    /// while preserving per-item `measured_heights` unless `width_key` (`vp_w`, `font_scale`,
+    /// `width_mode`, `max_card_width`) also changed.
+    pub fn ensure_geometry_keys(&mut self, width_key: u64, filter_key: u64) {
+        if self.width_geometry_key != width_key {
+            self.width_geometry_key = width_key;
+            self.geometry_key = filter_key;
+            self.reset_virtual_list();
+        } else if self.geometry_key != filter_key {
+            self.geometry_key = filter_key;
+            self.reset_list_preserving_heights();
         }
     }
 
@@ -387,9 +545,15 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         &mut self,
         item_key: u64,
         sub_path: Option<Vec<u64>>,
-        rects: CardSlotRects,
+        mut rects: CardSlotRects,
     ) {
         let safe_key = clamp_stream_item_key(item_key);
+        if self.last_clamp_shift_y.abs() > 0.5 {
+            let shift = Vec2::new(0.0, self.last_clamp_shift_y);
+            rects.card_rect = rects.card_rect.translate(shift);
+            rects.body_rect = rects.body_rect.translate(shift);
+            rects.media_rect = rects.media_rect.map(|r| r.translate(shift));
+        }
         if sub_path.is_none() && rects.card_rect.height() > 0.0 {
             self.measured_heights
                 .insert(safe_key, rects.card_rect.height());
@@ -497,40 +661,88 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
             .max(vp_h);
         let est_max_scroll = (est_total - vp_h).max(0.0);
         let mut override_scroll_y: Option<f32> = None;
+        let mut target_suppresses_clamp = false;
+
+        let wheel_scrolled = ui.input(|i| i.smooth_scroll_delta.y.abs() > 0.1);
+        let user_interacted = wheel_scrolled
+            || ui.input(|i| {
+                i.pointer.button_down(PointerButton::Primary)
+                    || i.pointer.button_pressed(PointerButton::Middle)
+            });
+        if user_interacted {
+            self.smooth_target = None;
+        }
+        if wheel_scrolled {
+            self.suppress_next_core_clamp = false;
+        }
 
         if let Some(auto_y) = self
             .autoscroll
             .pre_scroll_step(ui.ctx(), self.stream.scroll_y)
         {
+            self.smooth_target = None;
+            self.suppress_next_core_clamp = false;
             let max_auto = (self.stream.content_height.max(est_total) - vp_h).max(0.0);
             override_scroll_y = Some(auto_y.clamp(0.0, max_auto));
         }
 
+        let last_item_slots = (item_count > 0)
+            .then(|| clamp_stream_item_key(key_at_index(item_count - 1)))
+            .and_then(|last_k| self.slot_rects.get(&(last_k, None)).copied());
+
         let ops: Vec<ScrollOp> = std::mem::take(&mut self.pending_ops);
+        let mut requested_target_y: Option<(f32, bool, bool)> = None;
+        let mut deferred_post_layout_this_frame = false;
         for op in ops {
             match op {
                 ScrollOp::SnapTop => {
                     self.pending_align = None;
                     self.pending_snap_bottom_passes = 0;
+                    deferred_post_layout_this_frame = false;
                     self.stream.suppress_next_scroll_focus_clamp = true;
-                    self.virtual_list.reset();
-                    override_scroll_y = Some(0.0);
+                    self.suppress_next_core_clamp = true;
+                    requested_target_y = Some((0.0, true, false));
                 }
                 ScrollOp::SnapBottom => {
                     self.pending_align = None;
-                    self.pending_snap_bottom_passes = 2;
+                    deferred_post_layout_this_frame = false;
                     self.stream.suppress_next_scroll_focus_clamp = true;
-                    self.virtual_list.reset();
-                    override_scroll_y = Some(est_max_scroll);
+                    self.suppress_next_core_clamp = true;
+                    if item_count == 0 {
+                        self.pending_snap_bottom_passes = 0;
+                        requested_target_y = Some((0.0, true, false));
+                    } else if let Some(last_slots) = last_item_slots {
+                        let bottom_limit = pre_vp_rect.max.y - vertical_padding.max(0.0);
+                        let overflow = last_slots.card_rect.max.y - bottom_limit;
+                        if overflow <= 2.0 {
+                            // Last item is already fully visible at the bottom of the viewport:
+                            // never jump upward to a coarse estimated scroll offset!
+                            self.pending_snap_bottom_passes = 0;
+                        } else {
+                            self.pending_snap_bottom_passes = 1;
+                            requested_target_y =
+                                Some(((self.stream.scroll_y + overflow).max(0.0), true, false));
+                        }
+                    } else {
+                        self.pending_snap_bottom_passes = 2;
+                        let target = (self.stream.content_height.max(est_total) - vp_h)
+                            .max(est_max_scroll)
+                            .max(self.stream.scroll_y);
+                        requested_target_y = Some((target, true, false));
+                    }
                 }
                 ScrollOp::ScrollBy(dy) => {
-                    let base = override_scroll_y.unwrap_or(self.stream.scroll_y);
+                    let base = requested_target_y
+                        .map(|(y, _, _)| y)
+                        .or_else(|| self.smooth_target.map(|t| t.target_y))
+                        .or(override_scroll_y)
+                        .unwrap_or(self.stream.scroll_y);
                     let max_s = (self.stream.content_height.max(est_total) - vp_h).max(0.0);
-                    override_scroll_y = Some((base + dy).clamp(0.0, max_s));
+                    requested_target_y = Some(((base + dy).clamp(0.0, max_s), false, false));
                 }
                 ScrollOp::ScrollToY(y) => {
                     let max_s = (self.stream.content_height.max(est_total) - vp_h).max(0.0);
-                    override_scroll_y = Some(y.clamp(0.0, max_s));
+                    requested_target_y = Some((y.clamp(0.0, max_s), false, false));
                 }
                 ScrollOp::AlignItem {
                     item_key,
@@ -540,62 +752,243 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                 } => {
                     self.pending_snap_bottom_passes = 0;
                     self.stream.suppress_next_scroll_focus_clamp = true;
-                    let align = PendingAlignOp {
-                        item_key,
-                        sub_path,
-                        slot,
+                    self.suppress_next_core_clamp = true;
+                    let is_post_layout_mode = matches!(
                         mode,
-                        remaining_passes: 2,
-                    };
-                    let safe_key = clamp_stream_item_key(align.item_key);
-                    if self
-                        .slot_rects
-                        .contains_key(&(safe_key, align.sub_path.clone()))
-                        || self.slot_rects.contains_key(&(safe_key, None))
-                    {
-                        if let Some(d) = self.resolve_align_delta_from_rects(&align, pre_vp_rect) {
-                            let base = override_scroll_y.unwrap_or(self.stream.scroll_y);
-                            override_scroll_y = Some((base + d).max(0.0));
+                        ScrollAlignMode::ExpandedMedia { .. }
+                            | ScrollAlignMode::ExpandedCard
+                            | ScrollAlignMode::CollapsedCard
+                    );
+                    if is_post_layout_mode {
+                        let keep_existing_stronger =
+                            self.pending_align.as_ref().is_some_and(|existing| {
+                                existing.remaining_passes > 0
+                                    && clamp_stream_item_key(existing.item_key)
+                                        == clamp_stream_item_key(item_key)
+                                    && !matches!(
+                                        existing.mode,
+                                        ScrollAlignMode::ExpandedMedia { .. }
+                                            | ScrollAlignMode::ExpandedCard
+                                            | ScrollAlignMode::CollapsedCard
+                                    )
+                            });
+                        if !keep_existing_stronger {
+                            // Let the newly expanded/collapsed card lay out in place on this frame
+                            // first (preserving VirtualList row positions and scroll_y), then align
+                            // against its freshly measured slot_rects on the immediate next pass!
+                            deferred_post_layout_this_frame = true;
+                            self.pending_align = Some(PendingAlignOp {
+                                item_key,
+                                sub_path,
+                                slot,
+                                mode,
+                                remaining_passes: 4,
+                            });
                         }
-                        self.pending_align = Some(PendingAlignOp {
-                            remaining_passes: 1,
-                            ..align
-                        });
                     } else {
-                        let target_idx = (0..item_count)
-                            .find(|&i| clamp_stream_item_key(key_at_index(i)) == safe_key);
-                        if let Some(idx) = target_idx {
-                            self.virtual_list.reset();
-                            override_scroll_y = Some(Self::estimate_unmounted_scroll_y(
-                                idx,
-                                est_heights,
-                                card_spacing,
-                                vertical_padding,
-                                vp_h,
-                                align.mode,
-                            ));
+                        deferred_post_layout_this_frame = false;
+                        let align = PendingAlignOp {
+                            item_key,
+                            sub_path,
+                            slot,
+                            mode,
+                            remaining_passes: 2,
+                        };
+                        let safe_key = clamp_stream_item_key(align.item_key);
+                        if self
+                            .slot_rects
+                            .contains_key(&(safe_key, align.sub_path.clone()))
+                            || self.slot_rects.contains_key(&(safe_key, None))
+                        {
+                            if let Some(d) =
+                                self.resolve_align_delta_from_rects(&align, pre_vp_rect)
+                            {
+                                let base = requested_target_y
+                                    .map(|(y, _, _)| y)
+                                    .or(override_scroll_y)
+                                    .unwrap_or(self.stream.scroll_y);
+                                requested_target_y = Some(((base + d).max(0.0), true, false));
+                            }
+                            self.pending_align = Some(PendingAlignOp {
+                                remaining_passes: if self.smooth_keyboard_scrolling {
+                                    0
+                                } else {
+                                    1
+                                },
+                                ..align
+                            });
+                        } else {
+                            let target_idx = (0..item_count)
+                                .find(|&i| clamp_stream_item_key(key_at_index(i)) == safe_key);
+                            if let Some(idx) = target_idx {
+                                requested_target_y = Some((
+                                    Self::estimate_unmounted_scroll_y(
+                                        idx,
+                                        est_heights,
+                                        card_spacing,
+                                        vertical_padding,
+                                        vp_h,
+                                        align.mode,
+                                    ),
+                                    true,
+                                    true,
+                                ));
+                            }
+                            self.pending_align = Some(PendingAlignOp {
+                                remaining_passes: 10,
+                                ..align
+                            });
                         }
-                        self.pending_align = Some(align);
                     }
                 }
             }
         }
 
-        if override_scroll_y.is_none() {
+        if let Some((target_y, suppress_clamp, force_instant)) = requested_target_y {
+            target_suppresses_clamp = suppress_clamp;
+            if self.smooth_keyboard_scrolling
+                && !force_instant
+                && (target_y - self.stream.scroll_y).abs() >= 1.0
+            {
+                let now = ui.input(|i| i.time);
+                let dist = (target_y - self.stream.scroll_y).abs();
+                let dur = (dist / 1000.0).clamp(0.10, 0.25) as f64;
+                self.smooth_target = Some(SmoothScrollTarget {
+                    start_y: self.stream.scroll_y,
+                    target_y,
+                    start_time: now,
+                    end_time: now + dur,
+                    suppress_focus_clamp: suppress_clamp,
+                });
+            } else {
+                self.smooth_target = None;
+                override_scroll_y = Some(target_y);
+            }
+        } else if override_scroll_y.is_none() && self.smooth_target.is_none() {
             if self.pending_snap_bottom_passes > 0 {
                 self.pending_snap_bottom_passes -= 1;
                 self.stream.suppress_next_scroll_focus_clamp = true;
-                let max_s = (self.stream.content_height.max(est_total) - vp_h).max(0.0);
-                override_scroll_y = Some(max_s);
-            } else if let Some(mut align) = self.pending_align.take() {
-                if let Some(d) = self.resolve_align_delta_from_rects(&align, pre_vp_rect) {
-                    self.stream.suppress_next_scroll_focus_clamp = true;
-                    override_scroll_y = Some((self.stream.scroll_y + d).max(0.0));
+                self.suppress_next_core_clamp = true;
+                if let Some(last_slots) = last_item_slots {
+                    let bottom_limit = pre_vp_rect.max.y - vertical_padding.max(0.0);
+                    let overflow = last_slots.card_rect.max.y - bottom_limit;
+                    if overflow <= 2.0 {
+                        self.pending_snap_bottom_passes = 0;
+                    } else {
+                        override_scroll_y = Some((self.stream.scroll_y + overflow).max(0.0));
+                    }
+                } else {
+                    let max_s = (self.stream.content_height.max(est_total) - vp_h)
+                        .max(self.stream.scroll_y);
+                    override_scroll_y = Some(max_s);
                 }
-                align.remaining_passes = align.remaining_passes.saturating_sub(1);
+            } else if !deferred_post_layout_this_frame
+                && let Some(mut align) = self.pending_align.take()
+            {
+                self.suppress_next_core_clamp = true;
+                let safe_key = clamp_stream_item_key(align.item_key);
+                let is_post_layout_mode = matches!(
+                    align.mode,
+                    ScrollAlignMode::ExpandedMedia { .. }
+                        | ScrollAlignMode::ExpandedCard
+                        | ScrollAlignMode::CollapsedCard
+                );
+                let is_mounted = self
+                    .slot_rects
+                    .contains_key(&(safe_key, align.sub_path.clone()))
+                    || self.slot_rects.contains_key(&(safe_key, None));
+                if is_mounted {
+                    if let Some(d) = self.resolve_align_delta_from_rects(&align, pre_vp_rect) {
+                        let clamped_at_top = d < 0.0 && self.stream.scroll_y <= 0.5;
+                        let clamped_at_bottom = d > 0.0
+                            && self.last_mounted_range.end >= item_count
+                            && self.stream.scroll_y + pre_vp_rect.height()
+                                >= self.stream.content_height - 2.0;
+                        if clamped_at_top || clamped_at_bottom {
+                            align.remaining_passes = 0;
+                        } else {
+                            self.stream.suppress_next_scroll_focus_clamp = true;
+                            let target_y = (self.stream.scroll_y + d).max(0.0);
+                            if self.smooth_keyboard_scrolling && d.abs() >= 1.0 {
+                                let now = ui.input(|i| i.time);
+                                let dur = (d.abs() / 1000.0).clamp(0.10, 0.22) as f64;
+                                self.smooth_target = Some(SmoothScrollTarget {
+                                    start_y: self.stream.scroll_y,
+                                    target_y,
+                                    start_time: now,
+                                    end_time: now + dur,
+                                    suppress_focus_clamp: true,
+                                });
+                                align.remaining_passes = 0;
+                            } else {
+                                override_scroll_y = Some(target_y);
+                                align.remaining_passes = if is_post_layout_mode {
+                                    1
+                                } else {
+                                    align.remaining_passes.saturating_sub(1)
+                                };
+                            }
+                        }
+                    } else {
+                        // Target is mounted and already aligned within inset tolerance!
+                        align.remaining_passes = 0;
+                    }
+                } else {
+                    if let Some(idx) =
+                        (0..item_count).find(|&i| clamp_stream_item_key(key_at_index(i)) == safe_key)
+                    {
+                        let mut est_y = Self::estimate_unmounted_scroll_y(
+                            idx,
+                            est_heights,
+                            card_spacing,
+                            vertical_padding,
+                            vp_h,
+                            align.mode,
+                        );
+                        if !self.last_mounted_range.is_empty() {
+                            if idx >= self.last_mounted_range.end {
+                                est_y = est_y.max(self.stream.scroll_y + vp_h * 0.85);
+                            } else if idx < self.last_mounted_range.start {
+                                est_y = est_y.min((self.stream.scroll_y - vp_h * 0.85).max(0.0));
+                            }
+                        }
+                        self.stream.suppress_next_scroll_focus_clamp = true;
+                        override_scroll_y = Some(est_y);
+                    }
+                    align.remaining_passes = align.remaining_passes.saturating_sub(1);
+                }
                 if align.remaining_passes > 0 {
                     self.pending_align = Some(align);
                 }
+            }
+        }
+
+        if override_scroll_y.is_none()
+            && let Some(anim) = self.smooth_target
+        {
+            let (now, dt) = ui.input(|i| (i.time, i.stable_dt.min(0.1)));
+            let span = (anim.end_time - anim.start_time).max(0.001);
+            // Advance by `dt` on the starting frame too so frame 1 shows immediate smooth motion
+            let elapsed = (now - anim.start_time).max(dt as f64);
+            let raw_t = (elapsed / span).clamp(0.0, 1.0) as f32;
+            let eased_t = egui::emath::ease_in_ease_out(raw_t);
+            if raw_t >= 1.0 || (anim.target_y - self.stream.scroll_y).abs() < 0.5 {
+                override_scroll_y = Some(anim.target_y);
+                if anim.suppress_focus_clamp {
+                    self.stream.suppress_next_scroll_focus_clamp = true;
+                }
+                self.smooth_target = None;
+                if self.pending_snap_bottom_passes > 0 {
+                    self.pending_snap_bottom_passes = 1;
+                }
+            } else {
+                let y = egui::emath::lerp(anim.start_y..=anim.target_y, eased_t);
+                override_scroll_y = Some(y);
+                if anim.suppress_focus_clamp {
+                    target_suppresses_clamp = true;
+                    self.stream.suppress_next_scroll_focus_clamp = true;
+                }
+                ui.ctx().request_repaint();
             }
         }
 
@@ -603,6 +996,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
 
         let mut sa = ScrollArea::vertical()
             .id_salt(scroll_id)
+            .animated(self.smooth_keyboard_scrolling)
             .auto_shrink([false, false]);
         if let Some(y) = override_scroll_y {
             sa = sa.vertical_scroll_offset(y);
@@ -612,35 +1006,103 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         let v_margin = vertical_padding.round().clamp(0.0, 127.0) as i8;
         let mut mounted_slots: Vec<(u64, CardSlotRects)> = Vec::new();
         let vlist = &mut self.virtual_list;
+        let measured_heights = &mut self.measured_heights;
+        let prev_total_h = &mut self.last_total_list_h;
         let mut mounted_range = 0..0;
+        let mut rendered_bounds: Option<(usize, usize)> = None;
+        let mut content_origin_y_opt: Option<f32> = None;
+        let eff_spacing = card_spacing.max(0.0);
 
         let sa_out = sa.show(ui, |ui| {
+            content_origin_y_opt = Some(ui.cursor().min.y);
             egui::Frame::NONE
                 .inner_margin(Margin::symmetric(h_margin, v_margin))
                 .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = card_spacing;
+                    ui.spacing_mut().item_spacing.y = eff_spacing;
                     if item_count == 0 {
+                        *prev_total_h = 0.0;
                         return;
                     }
-                    let vresp = vlist.ui_custom_layout(ui, item_count, |row_ui, start_index| {
-                        let avail_w = row_ui.available_width();
-                        row_ui.set_min_width(avail_w);
-                        let (ikey, slots) = render_row(row_ui, start_index);
-                        mounted_slots.push((ikey, slots));
-                        1
-                    });
+                    // Run `VirtualList` inside an isolated child `Ui` so its `set_min_height((len - end) * avg)`
+                    // (which ignores `pos_of_end` and shrinks by `-avg` whenever `end` advances by `+1`,
+                    // causing rapid 2-frame scrollbar oscillation!) never pollutes `ScrollArea` content height.
+                    let list_top = ui.cursor().min;
+                    let avail_w = ui.available_width();
+                    let mut list_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(Rect::from_min_size(
+                                list_top,
+                                Vec2::new(avail_w, ui.max_rect().height()),
+                            ))
+                            .layout(*ui.layout()),
+                    );
+                    list_ui.spacing_mut().item_spacing.y = eff_spacing;
+
+                    let vresp =
+                        vlist.ui_custom_layout(&mut list_ui, item_count, |row_ui, start_index| {
+                            rendered_bounds = Some(match rendered_bounds {
+                                Some((lo, hi)) => (lo.min(start_index), hi.max(start_index + 1)),
+                                None => (start_index, start_index + 1),
+                            });
+                            let row_avail_w = row_ui.available_width();
+                            row_ui.set_min_width(row_avail_w);
+                            let (ikey, slots) = render_row(row_ui, start_index);
+                            let safe_k = clamp_stream_item_key(ikey);
+                            if slots.card_rect.height() > 0.0 {
+                                measured_heights.insert(safe_k, slots.card_rect.height());
+                            }
+                            mounted_slots.push((ikey, slots));
+                            1
+                        });
                     mounted_range = vresp.item_range;
+
+                    let laid_out_with_trailing_space =
+                        (list_ui.next_widget_position().y - list_top.y).max(0.0);
+                    let raw_total_h = if mounted_range.end >= item_count {
+                        (laid_out_with_trailing_space - eff_spacing).max(0.0)
+                    } else {
+                        let rem_count = item_count - mounted_range.end;
+                        let mut tail_h = eff_spacing * (rem_count.saturating_sub(1) as f32);
+                        for idx in mounted_range.end..item_count {
+                            let safe_k = clamp_stream_item_key(key_at_index(idx));
+                            let h = measured_heights
+                                .get(&safe_k)
+                                .copied()
+                                .or_else(|| est_heights.get(idx).copied())
+                                .unwrap_or(80.0)
+                                .max(24.0);
+                            tail_h += h;
+                        }
+                        laid_out_with_trailing_space + tail_h
+                    }
+                    .round();
+
+                    let total_list_h =
+                        if *prev_total_h > 0.0 && (*prev_total_h - raw_total_h).abs() <= 1.5 {
+                            *prev_total_h
+                        } else {
+                            *prev_total_h = raw_total_h;
+                            raw_total_h
+                        };
+                    ui.allocate_exact_size(Vec2::new(avail_w, total_list_h), egui::Sense::hover());
                 });
         });
-
-        self.last_mounted_range = mounted_range;
-        for (ikey, slots) in mounted_slots {
-            self.record_slot_rects(ikey, None, slots);
-        }
 
         let actual_vp_rect = sa_out.inner_rect;
         let actual_scroll_y = sa_out.state.clamped_offset().y.max(0.0);
         let actual_content_h = sa_out.content_size.y.max(actual_vp_rect.height());
+        let used_scroll_y = content_origin_y_opt
+            .map(|orig_y| (actual_vp_rect.min.y - orig_y).max(0.0))
+            .unwrap_or(actual_scroll_y);
+        self.last_clamp_shift_y = used_scroll_y - actual_scroll_y;
+
+        self.last_mounted_range = mounted_range.clone();
+        self.last_rendered_range = rendered_bounds
+            .map(|(lo, hi)| lo..hi)
+            .unwrap_or(mounted_range);
+        for (ikey, slots) in mounted_slots {
+            self.record_slot_rects(ikey, None, slots);
+        }
 
         let metrics = ScrollViewportMetrics {
             scroll_y: actual_scroll_y,
@@ -652,8 +1114,14 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         let _ = self
             .stream
             .on_scrolled(metrics, est_heights, card_spacing, vertical_padding);
+        if target_suppresses_clamp && self.smooth_target.is_some() {
+            self.stream.suppress_next_scroll_focus_clamp = true;
+        }
 
-        if self.pending_align.is_some() || self.pending_snap_bottom_passes > 0 {
+        if self.pending_align.is_some()
+            || self.pending_snap_bottom_passes > 0
+            || self.smooth_target.is_some()
+        {
             ui.ctx().request_repaint();
         }
 

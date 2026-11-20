@@ -652,6 +652,7 @@ impl ArchiveView {
         let scroller = scrollable(thread_list.into_element())
             .id(iced::widget::Id::new(ARCHIVE_SCROLLABLE_ID))
             .auto_scroll(true)
+            .smooth_scroll(ctx.smooth_wheel_scrolling)
             .width(Length::Fill)
             .height(Length::Fill)
             .on_scroll(move |scroll| {

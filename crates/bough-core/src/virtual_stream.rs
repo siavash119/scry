@@ -252,6 +252,7 @@ pub struct VirtualStream<SubKey = ()> {
     pub suppress_next_scroll_focus_clamp: bool,
     pub pending_scroll_realign: Option<StreamScrollTarget<SubKey>>,
     pub pending_post_layout_check: Option<StreamPostLayoutCheck<SubKey>>,
+    pub pending_layout_check_seq: u64,
     pub expanded_media: HashSet<StreamItemKey<SubKey>>,
     pub zoomed_media: HashSet<StreamItemKey<SubKey>>,
     pub expanded_bodies: HashSet<StreamItemKey<SubKey>>,
@@ -294,10 +295,16 @@ impl<SubKey> VirtualStream<SubKey> {
             suppress_next_scroll_focus_clamp: false,
             pending_scroll_realign: None,
             pending_post_layout_check: None,
+            pending_layout_check_seq: 0,
             expanded_media: HashSet::new(),
             zoomed_media: HashSet::new(),
             expanded_bodies: HashSet::new(),
         }
+    }
+
+    pub fn set_post_layout_check(&mut self, check: StreamPostLayoutCheck<SubKey>) {
+        self.pending_layout_check_seq = self.pending_layout_check_seq.wrapping_add(1);
+        self.pending_post_layout_check = Some(check);
     }
 }
 

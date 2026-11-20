@@ -314,6 +314,7 @@ pub struct DockablePanelContent<'a, M> {
     pub body: Element<'a, M>,
     pub min_width: f32,
     pub min_height: f32,
+    pub smooth_wheel_scrolling: bool,
 }
 
 impl<'a, M> DockablePanelContent<'a, M> {
@@ -324,7 +325,13 @@ impl<'a, M> DockablePanelContent<'a, M> {
             body,
             min_width: 300.0,
             min_height: 200.0,
+            smooth_wheel_scrolling: false,
         }
+    }
+
+    pub fn smooth_wheel_scrolling(mut self, smooth: bool) -> Self {
+        self.smooth_wheel_scrolling = smooth;
+        self
     }
 
     pub fn with_badge(mut self, badge: Element<'a, M>) -> Self {
@@ -357,6 +364,7 @@ impl<'a, M> DockablePanelContent<'a, M> {
             body: self.body.map(f).boxed(),
             min_width: self.min_width,
             min_height: self.min_height,
+            smooth_wheel_scrolling: self.smooth_wheel_scrolling,
         }
     }
 }
@@ -642,6 +650,7 @@ pub fn view_docked_panel<'a, M: Clone + 'a>(
     } else {
         let body_scroll = scrollable(container(content.body).width(Length::Fill).padding([8, 10]))
             .auto_scroll(true)
+            .smooth_scroll(content.smooth_wheel_scrolling)
             .width(Length::Fill)
             .height(Length::Fill)
             .boxed();
@@ -748,6 +757,7 @@ pub fn view_detached_panel<'a, M: Clone + 'a>(
 
     let body_scroll = scrollable(container(content.body).width(Length::Fill).padding([8, 10]))
         .auto_scroll(true)
+        .smooth_scroll(content.smooth_wheel_scrolling)
         .width(Length::Fill)
         .height(Length::Fill)
         .boxed();

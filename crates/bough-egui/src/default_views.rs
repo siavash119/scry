@@ -704,6 +704,7 @@ fn render_unified_feed(
 
     let cur_focused_idx = uf_state.focused_idx();
     let stream_snapshot = uf_state.stream.clone();
+    uf_state.set_smooth_keyboard_scrolling(view_ctx.smooth_keyboard_scrolling);
 
     uf_state.show_virtual_cards(
         ui,

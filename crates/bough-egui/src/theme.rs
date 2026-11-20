@@ -265,6 +265,30 @@ pub fn apply_palette_to_style(style: &mut egui::Style, palette: &AppPalette) {
     style.visuals = palette_to_visuals(palette);
 }
 
+/// Applies smooth-scrolling preferences onto an [`egui::Style`] in place.
+///
+/// When `smooth_wheel_scrolling` is `false` (default), kinetic coasting and edge rubber-banding
+/// are disabled for crisp 1:1 edge stops. When `smooth_keyboard_scrolling` is `false` (default),
+/// `style.scroll_animation` is set to [`egui::style::ScrollAnimation::none()`] so programmatic
+/// `scroll_to_*` and `scroll_with_delta` calls snap instantaneously.
+pub fn apply_scroll_settings_to_style(
+    style: &mut egui::Style,
+    smooth_wheel_scrolling: bool,
+    smooth_keyboard_scrolling: bool,
+) {
+    if smooth_wheel_scrolling {
+        style.spacing.scroll.kinetic = egui::style::KineticScrollStyle::default();
+    } else {
+        style.spacing.scroll.kinetic.decay_time = 0.0;
+        style.spacing.scroll.kinetic.rubber_band = false;
+    }
+    style.scroll_animation = if smooth_keyboard_scrolling {
+        egui::style::ScrollAnimation::default()
+    } else {
+        egui::style::ScrollAnimation::none()
+    };
+}
+
 /// [`bough_core::TextMeasurer`] backed by [`egui::Context::fonts_mut`] for `Tight` card width math.
 pub struct EguiTextMeasurer<'a>(pub &'a egui::Context);
 
