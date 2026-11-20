@@ -186,6 +186,9 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
         capture_focused_keyboard(inner_shell.map(map_shell_msg).boxed())
     };
 
+    let ui_pt = f32::from(bough_core::normalize_ui_font_size(
+        ctx.shell_settings.ui_font_size,
+    ));
     let main_area: Element<'a, M> = if use_top_nav {
         let top_nav = build_top_nav_bar(
             ctx.active_section,
@@ -204,6 +207,7 @@ pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
             ctx.is_standalone,
             ctx.plugins,
             smooth_wheel,
+            ui_pt,
             map_shell_msg,
             p,
         );
@@ -361,6 +365,7 @@ fn build_left_rail_nav<'a, M: Clone + 'static>(
     is_standalone: bool,
     plugins: &[PluginSettingsSummary],
     smooth_wheel_scrolling: bool,
+    ui_pt: f32,
     map_shell_msg: impl Fn(ShellSettingsMessage) -> M + Copy + 'a,
     p: AppPalette,
 ) -> Element<'a, M> {
@@ -369,6 +374,7 @@ fn build_left_rail_nav<'a, M: Clone + 'static>(
     nav_col = nav_col.push(section_nav_btn(
         "Appearance",
         active_section == "appearance",
+        ui_pt,
         p,
         map_shell_msg(ShellSettingsMessage::SelectSection(
             "appearance".to_string(),
@@ -377,6 +383,7 @@ fn build_left_rail_nav<'a, M: Clone + 'static>(
     nav_col = nav_col.push(section_nav_btn(
         "Keybindings",
         active_section == "keybindings",
+        ui_pt,
         p,
         map_shell_msg(ShellSettingsMessage::SelectSection(
             "keybindings".to_string(),
@@ -385,6 +392,7 @@ fn build_left_rail_nav<'a, M: Clone + 'static>(
     nav_col = nav_col.push(section_nav_btn(
         "Session & Privacy",
         active_section == "privacy",
+        ui_pt,
         p,
         map_shell_msg(ShellSettingsMessage::SelectSection("privacy".to_string())),
     ));
@@ -392,6 +400,7 @@ fn build_left_rail_nav<'a, M: Clone + 'static>(
         nav_col = nav_col.push(section_nav_btn(
             "Plugins",
             active_section == "plugins",
+            ui_pt,
             p,
             map_shell_msg(ShellSettingsMessage::SelectSection("plugins".to_string())),
         ));
@@ -399,6 +408,7 @@ fn build_left_rail_nav<'a, M: Clone + 'static>(
     nav_col = nav_col.push(section_nav_btn(
         "Backup & Reset",
         active_section == "backup",
+        ui_pt,
         p,
         map_shell_msg(ShellSettingsMessage::SelectSection("backup".to_string())),
     ));
@@ -421,6 +431,7 @@ fn build_left_rail_nav<'a, M: Clone + 'static>(
             nav_col = nav_col.push(section_nav_btn(
                 sec_label.clone(),
                 is_sel,
+                ui_pt,
                 p,
                 map_shell_msg(ShellSettingsMessage::SelectSection(full_key)),
             ));
@@ -538,10 +549,11 @@ fn active_section_title(active_section: &str, plugins: &[PluginSettingsSummary])
 fn section_nav_btn<'a, M: Clone + 'static>(
     label: impl Into<String>,
     is_active: bool,
+    font_size: f32,
     p: AppPalette,
     on_press: M,
 ) -> Element<'a, M> {
-    button(text(label.into()).size(13).color(p.text_primary))
+    button(text(label.into()).size(font_size).color(p.text_primary))
         .width(Length::Fill)
         .padding([7, 10])
         .style(move |_theme, status| iced::widget::button::Style {
@@ -622,11 +634,8 @@ fn view_appearance_section<'a>(
         &p,
     ));
 
-    let ui_scale = bough_core::normalize_ui_scale(shell_settings.ui_scale);
-    let can_dec_scale = ui_scale > bough_core::MIN_UI_SCALE + 0.01;
-    let can_inc_scale = ui_scale < bough_core::MAX_UI_SCALE - 0.01;
-    let is_scale_modified = (ui_scale - bough_core::DEFAULT_UI_SCALE).abs() > 0.01;
-    let dec_scale: Element<'a, ShellSettingsMessage> = if can_dec_scale {
+    let vm = bough_runtime::DisplayTypographyViewModel::from_settings(shell_settings);
+    let dec_scale: Element<'a, ShellSettingsMessage> = if vm.can_dec_scale {
         toolbar_button("−", &p, ShellSettingsMessage::DecreaseUiScale)
     } else {
         button(text("−").size(12))
@@ -634,7 +643,7 @@ fn view_appearance_section<'a>(
             .style(move |_theme, _status| toolbar_disabled_button_style(&p))
             .boxed()
     };
-    let inc_scale: Element<'a, ShellSettingsMessage> = if can_inc_scale {
+    let inc_scale: Element<'a, ShellSettingsMessage> = if vm.can_inc_scale {
         toolbar_button("+", &p, ShellSettingsMessage::IncreaseUiScale)
     } else {
         button(text("+").size(12))
@@ -642,20 +651,15 @@ fn view_appearance_section<'a>(
             .style(move |_theme, _status| toolbar_disabled_button_style(&p))
             .boxed()
     };
-    let scale_pill = toolbar_pill(format!("{ui_scale:.1}x ({:.0}%)", ui_scale * 100.0), &p);
-    let mut scale_controls = row![dec_scale, scale_pill, inc_scale]
+    let mut scale_controls = row![dec_scale, toolbar_pill(vm.scale_pill_label, &p), inc_scale]
         .spacing(6)
         .align_y(Alignment::Center);
-    if is_scale_modified {
+    if vm.is_scale_modified {
         scale_controls =
             scale_controls.push(toolbar_button("Reset", &p, ShellSettingsMessage::ResetUiScale));
     }
 
-    let ui_font_pt = bough_core::normalize_ui_font_size(shell_settings.ui_font_size);
-    let can_dec_ui_pt = ui_font_pt > bough_core::MIN_UI_FONT_SIZE_PT;
-    let can_inc_ui_pt = ui_font_pt < bough_core::MAX_UI_FONT_SIZE_PT;
-    let is_ui_pt_modified = ui_font_pt != bough_core::DEFAULT_UI_FONT_SIZE_PT;
-    let dec_ui_pt: Element<'a, ShellSettingsMessage> = if can_dec_ui_pt {
+    let dec_ui_pt: Element<'a, ShellSettingsMessage> = if vm.can_dec_ui_pt {
         toolbar_button("−1pt", &p, ShellSettingsMessage::DecreaseUiFontSize)
     } else {
         button(text("−1pt").size(12))
@@ -663,7 +667,7 @@ fn view_appearance_section<'a>(
             .style(move |_theme, _status| toolbar_disabled_button_style(&p))
             .boxed()
     };
-    let inc_ui_pt: Element<'a, ShellSettingsMessage> = if can_inc_ui_pt {
+    let inc_ui_pt: Element<'a, ShellSettingsMessage> = if vm.can_inc_ui_pt {
         toolbar_button("+1pt", &p, ShellSettingsMessage::IncreaseUiFontSize)
     } else {
         button(text("+1pt").size(12))
@@ -673,12 +677,12 @@ fn view_appearance_section<'a>(
     };
     let mut ui_pt_controls = row![
         dec_ui_pt,
-        toolbar_pill(format!("{ui_font_pt}pt"), &p),
+        toolbar_pill(vm.ui_font_pill_label, &p),
         inc_ui_pt,
     ]
     .spacing(6)
     .align_y(Alignment::Center);
-    if is_ui_pt_modified {
+    if vm.is_ui_pt_modified {
         ui_pt_controls = ui_pt_controls.push(toolbar_button(
             "Reset",
             &p,
@@ -686,11 +690,7 @@ fn view_appearance_section<'a>(
         ));
     }
 
-    let tab_font_pt = bough_core::normalize_tab_font_size(shell_settings.tab_font_size);
-    let can_dec_tab_pt = tab_font_pt > bough_core::MIN_TAB_FONT_SIZE_PT;
-    let can_inc_tab_pt = tab_font_pt < bough_core::MAX_TAB_FONT_SIZE_PT;
-    let is_tab_pt_modified = tab_font_pt != bough_core::DEFAULT_TAB_FONT_SIZE_PT;
-    let dec_tab_pt: Element<'a, ShellSettingsMessage> = if can_dec_tab_pt {
+    let dec_tab_pt: Element<'a, ShellSettingsMessage> = if vm.can_dec_tab_pt {
         toolbar_button("−1pt", &p, ShellSettingsMessage::DecreaseTabFontSize)
     } else {
         button(text("−1pt").size(12))
@@ -698,7 +698,7 @@ fn view_appearance_section<'a>(
             .style(move |_theme, _status| toolbar_disabled_button_style(&p))
             .boxed()
     };
-    let inc_tab_pt: Element<'a, ShellSettingsMessage> = if can_inc_tab_pt {
+    let inc_tab_pt: Element<'a, ShellSettingsMessage> = if vm.can_inc_tab_pt {
         toolbar_button("+1pt", &p, ShellSettingsMessage::IncreaseTabFontSize)
     } else {
         button(text("+1pt").size(12))
@@ -708,12 +708,12 @@ fn view_appearance_section<'a>(
     };
     let mut tab_pt_controls = row![
         dec_tab_pt,
-        toolbar_pill(format!("{tab_font_pt}pt"), &p),
+        toolbar_pill(vm.tab_font_pill_label, &p),
         inc_tab_pt,
     ]
     .spacing(6)
     .align_y(Alignment::Center);
-    if is_tab_pt_modified {
+    if vm.is_tab_pt_modified {
         tab_pt_controls = tab_pt_controls.push(toolbar_button(
             "Reset",
             &p,
@@ -721,8 +721,7 @@ fn view_appearance_section<'a>(
         ));
     }
 
-    let any_typo_modified = is_scale_modified || is_ui_pt_modified || is_tab_pt_modified;
-    let reset_typo = any_typo_modified.then(|| {
+    let reset_typo = vm.any_modified.then(|| {
         (
             "Reset All".to_string(),
             ShellSettingsMessage::ResetDisplayAndTypography,
@@ -730,22 +729,22 @@ fn view_appearance_section<'a>(
     });
     let typo_body = column![
         settings_row(
-            "UI & Font Scale",
-            Some("Scales the entire application in 0.1x steps (0.5x – 2.5x). Shortcuts: Ctrl+=, Ctrl+-, Ctrl+0."),
+            bough_runtime::UI_SCALE_ROW_LABEL,
+            Some(bough_runtime::UI_SCALE_ROW_DESC),
             scale_controls.boxed(),
             detail_width,
             &p,
         ),
         settings_row(
-            "UI Chrome Font Size",
-            Some("Base point size (9pt – 24pt, default 13pt) for general shell UI text, buttons, and menus."),
+            bough_runtime::UI_FONT_ROW_LABEL,
+            Some(bough_runtime::UI_FONT_ROW_DESC),
             ui_pt_controls.boxed(),
             detail_width,
             &p,
         ),
         settings_row(
-            "Sidebar Tab Font Size",
-            Some("Base point size (9pt – 22pt, default 12pt) for Tree Style Tab titles and sidebar chrome."),
+            bough_runtime::TAB_FONT_ROW_LABEL,
+            Some(bough_runtime::TAB_FONT_ROW_DESC),
             tab_pt_controls.boxed(),
             detail_width,
             &p,
@@ -754,10 +753,8 @@ fn view_appearance_section<'a>(
     .spacing(10)
     .boxed();
     col = col.push(settings_card(
-        "Display & Typography",
-        Some(
-            "Configure application-wide DPI zoom alongside specific base point sizes for UI chrome and sidebar tabs.",
-        ),
+        bough_runtime::DISPLAY_TYPOGRAPHY_CARD_TITLE,
+        Some(bough_runtime::DISPLAY_TYPOGRAPHY_CARD_SUBTITLE),
         reset_typo,
         typo_body,
         &p,

@@ -4379,6 +4379,201 @@ fn test_egui_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits
     );
 }
 
+#[test]
+fn test_egui_post_selection_includes_post_number_skips_replies_label_and_post_font_size_updates_stream_heights()
+{
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_post_select_and_pt_heights");
+    bough_egui::install_bough_fonts(&ctx);
+    shell.install_loaders(&ctx);
+
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(1280.0, 860.0));
+    let base_raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+    let settle_frames = |shell: &mut BrowserShell, ctx: &egui::Context| {
+        for _ in 0..3 {
+            let _ = shell.run_headless_frame(ctx, base_raw());
+        }
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/550001");
+
+    let mut posts = vec![
+        Post {
+            no: 550_001,
+            resto: 0,
+            sub: Some("Selection Subject".to_string()),
+            name: "Anonymous".to_string(),
+            now: Some("11/20/26(Fri)04:15:00".to_string()),
+            com: Some("Multi-line selectable body line one.<br>Line two of OP comment.".to_string()),
+            ..Default::default()
+        },
+        Post {
+            no: 550_002,
+            resto: 550_001,
+            name: "Anonymous".to_string(),
+            now: Some("11/20/26(Fri)04:16:00".to_string()),
+            com: Some("<a href=\"#p550001\" class=\"quotelink\">&gt;&gt;550001</a> Quoted reply".to_string()),
+            ..Default::default()
+        },
+    ];
+    for i in 3..=110 {
+        posts.push(Post {
+            no: 550_000 + i,
+            resto: 550_001,
+            name: "Anonymous".to_string(),
+            com: Some(
+                " filler word filler word filler word filler word filler word filler word filler word filler word filler word filler word"
+                    .to_string(),
+            ),
+            ..Default::default()
+        });
+    }
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(Thread { posts }),
+        },
+    );
+    settle_frames(&mut shell, &ctx);
+
+    let op_card_rect = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_id, 550_001),
+    )
+    .expect("OP card rect");
+    let num_rect: egui::Rect = ctx
+        .data(|d| {
+            d.get_temp(rschan::egui_view::egui_post_number_id(
+                Some(tab_id),
+                550_001,
+                false,
+            ))
+        })
+        .expect("OP #post_no rect");
+
+    // 1. Drag-select from before `#550001` in the header down through the Replies row and comment body, then Copy!
+    let drag_start = egui::Pos2::new(num_rect.min.x - 2.0, num_rect.center().y);
+    let drag_end = egui::Pos2::new(op_card_rect.max.x - 16.0, op_card_rect.max.y - 4.0);
+
+    let mut down = base_raw();
+    down.events.push(egui::Event::PointerMoved(drag_start));
+    down.events.push(egui::Event::PointerButton {
+        pos: drag_start,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let _ = shell.run_headless_frame(&ctx, down);
+
+    let mut drag_mid = base_raw();
+    drag_mid.events.push(egui::Event::PointerMoved(drag_end));
+    let _ = shell.run_headless_frame(&ctx, drag_mid);
+
+    let mut up_and_copy = base_raw();
+    up_and_copy.events.push(egui::Event::PointerButton {
+        pos: drag_end,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    up_and_copy.events.push(egui::Event::Copy);
+    let copy_out = shell.run_headless_frame(&ctx, up_and_copy);
+
+    let copied_text = copy_out
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            egui::OutputCommand::CopyText(s) => Some(s.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
+
+    assert!(
+        copied_text.contains("#550001"),
+        "Drag-selecting across a post must include post number '#550001', got: {copied_text:?}"
+    );
+    assert!(
+        copied_text.contains("Multi-line selectable body line one."),
+        "Drag-selecting across a post must include comment body, got: {copied_text:?}"
+    );
+    assert!(
+        !copied_text.contains("Replies:"),
+        "Drag-selecting across a post must skip 'Replies:' label, got: {copied_text:?}"
+    );
+
+    // 2. Single-clicking `#550001` still opens Quick Reply and inserts `>>550001`
+    let click_pos = num_rect.center();
+    let mut click_down = base_raw();
+    click_down.events.push(egui::Event::PointerMoved(click_pos));
+    click_down.events.push(egui::Event::PointerButton {
+        pos: click_pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let _ = shell.run_headless_frame(&ctx, click_down);
+    let mut click_up = base_raw();
+    click_up.events.push(egui::Event::PointerButton {
+        pos: click_pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let _ = shell.run_headless_frame(&ctx, click_up);
+
+    let draft_com = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| s.draft.comment.clone())
+        .unwrap_or_default();
+    assert!(
+        draft_com.contains(">>550001"),
+        "Clicking selectable #post_no label must still quote >>550001, got: {draft_com:?}"
+    );
+
+    // 3. Changing `Post Font Size` (`13pt -> 22pt`) invalidates virtual stream heights immediately
+    let h_13pt = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_id, 550_001),
+    )
+    .expect("OP card 13pt")
+    .height();
+    let content_h_13pt = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| s.content_height)
+        .unwrap_or(0.0);
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Settings(SettingsMessage::PostFontSizeInputChanged("22".to_string())),
+    );
+    settle_frames(&mut shell, &ctx);
+
+    let h_22pt = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_id, 550_001),
+    )
+    .expect("OP card 22pt")
+    .height();
+    let content_h_22pt = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| s.content_height)
+        .unwrap_or(0.0);
+    assert!(
+        h_22pt > h_13pt + 12.0 && content_h_22pt > content_h_13pt + 400.0,
+        "Increasing Post Font Size from 13pt to 22pt must invalidate VirtualList and grow card ({h_13pt:.1} -> {h_22pt:.1}) & stream height ({content_h_13pt:.1} -> {content_h_22pt:.1})"
+    );
+}
+
 
 
 

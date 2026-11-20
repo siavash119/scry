@@ -202,6 +202,13 @@ impl ImageScalingMode {
     }
 }
 
+/// Smooth-scrolling preferences shared across mouse-wheel/scrollbar and keyboard/navigation paths.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScrollPrefs {
+    pub smooth_wheel: bool,
+    pub smooth_keyboard: bool,
+}
+
 /// Global browser shell configuration persisted at `<config_dir>/shell.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShellSettings {
@@ -365,6 +372,14 @@ impl ShellSettings {
         self.ui_scale = DEFAULT_UI_SCALE;
         self.ui_font_size = DEFAULT_UI_FONT_SIZE_PT;
         self.tab_font_size = DEFAULT_TAB_FONT_SIZE_PT;
+    }
+
+    /// Returns bundled [`ScrollPrefs`] reflecting `smooth_wheel_scrolling` and `smooth_keyboard_scrolling`.
+    pub const fn scroll_prefs(&self) -> ScrollPrefs {
+        ScrollPrefs {
+            smooth_wheel: self.smooth_wheel_scrolling,
+            smooth_keyboard: self.smooth_keyboard_scrolling,
+        }
     }
 
     /// Returns a portable clone of `ShellSettings` with machine-local profile directory overrides

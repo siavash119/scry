@@ -42,9 +42,7 @@ use crate::media::{
 };
 use crate::plugin::{EguiPanelMeta, EguiViewContext};
 use crate::router::ViewRouter;
-use crate::theme::{
-    AppPalette, CustomColorsExt, apply_scroll_settings_to_style, palette_to_visuals,
-};
+use crate::theme::{AppPalette, CustomColorsExt, palette_to_visuals};
 use crate::virtual_stream::{
     EguiVirtualStreamState, clear_any_key_pressed_this_frame, mark_any_key_pressed_this_frame,
 };
@@ -3916,14 +3914,11 @@ impl BrowserShell {
         // Apply global shell palette & scroll physics/animation preferences as default Context style
         let global_p = self.global_palette();
         let ui_font_pt = self.settings.shell_settings().ui_font_size;
+        let scroll_prefs = self.settings.shell_settings().scroll_prefs();
         let mut global_style = (*ctx.global_style()).clone();
         crate::theme::apply_typography_with_size_to_style(&mut global_style, ui_font_pt);
         global_style.visuals = palette_to_visuals(&global_p);
-        apply_scroll_settings_to_style(
-            &mut global_style,
-            self.settings.smooth_wheel_scrolling,
-            self.settings.smooth_keyboard_scrolling,
-        );
+        crate::theme::apply_scroll_prefs_to_style(&mut global_style, scroll_prefs);
         ctx.set_global_style(global_style);
 
         let mut active_viewports: HashSet<egui::ViewportId> = HashSet::new();
@@ -4172,6 +4167,7 @@ impl BrowserShell {
             sidebar_width,
             scale_factor: ui.ctx().pixels_per_point(),
             image_scaling_mode: self.settings.image_scaling_mode,
+            scroll: self.settings.shell_settings().scroll_prefs(),
             smooth_wheel_scrolling: self.settings.smooth_wheel_scrolling,
             smooth_keyboard_scrolling: self.settings.smooth_keyboard_scrolling,
             modifiers: self.current_modifiers,

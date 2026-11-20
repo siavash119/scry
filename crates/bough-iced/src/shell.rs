@@ -224,6 +224,9 @@ impl BrowserShell {
                     return Ok(());
                 }
                 let initial_req = (!ext_req.is_empty_default()).then_some(ext_req);
+                let init_ui_font_pt = ShellSettings::load_from(&profile.shell_settings_path())
+                    .map(|s| s.ui_font_size)
+                    .unwrap_or(bough_core::DEFAULT_UI_FONT_SIZE_PT);
                 iced::daemon(
                     move || {
                         BrowserShell::boot_daemon(
@@ -235,6 +238,10 @@ impl BrowserShell {
                     BrowserShell::update,
                     BrowserShell::view_window,
                 )
+                .settings(iced::Settings {
+                    text_size: iced::Pixels(f32::from(init_ui_font_pt)),
+                    ..Default::default()
+                })
                 .title(BrowserShell::window_title)
                 .theme(BrowserShell::theme)
                 .scale_factor(BrowserShell::daemon_scale_factor)
@@ -5318,6 +5325,7 @@ impl BrowserShell {
                 renaming_title,
                 is_history_open,
                 smooth_wheel_scrolling: self.settings.smooth_wheel_scrolling,
+                ui_font_size: self.settings.ui_font_size,
                 tab_font_size: self.settings.tab_font_size,
                 palette: sb_p,
                 tab_blink: self.tab_blink.as_ref(),
@@ -5346,7 +5354,8 @@ impl BrowserShell {
                 let eff_scale_factor = window_id
                     .or_else(|| self.focused_window_id())
                     .map(|wid| self.window_scale_factor(wid))
-                    .unwrap_or(1.0);
+                    .unwrap_or(1.0)
+                    * self.ui_scale();
                 let view_ctx = PluginViewContext {
                     is_private: is_priv,
                     search: search_state,
@@ -5355,6 +5364,7 @@ impl BrowserShell {
                     sidebar_width: if sidebar_visible { sidebar_width } else { 0.0 },
                     scale_factor: eff_scale_factor,
                     image_scaling_mode: self.settings.image_scaling_mode,
+                    scroll: self.settings.shell_settings().scroll_prefs(),
                     smooth_wheel_scrolling: self.settings.smooth_wheel_scrolling,
                     smooth_keyboard_scrolling: self.settings.smooth_keyboard_scrolling,
                     modifiers: self.current_modifiers,

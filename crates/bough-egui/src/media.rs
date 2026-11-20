@@ -654,7 +654,7 @@ impl CardMedia {
                     if is_thumb_fallback && !self.for_screenshot {
                         let badge_rect = Rect::from_min_size(
                             Pos2::new(slot_rect.min.x + 6.0, slot_rect.min.y + 6.0),
-                            Vec2::new(92.0, 20.0),
+                            Vec2::new(76.0, 20.0),
                         );
                         ui.painter_at(slot_rect).rect(
                             badge_rect,
@@ -666,7 +666,7 @@ impl CardMedia {
                         ui.painter_at(slot_rect).text(
                             badge_rect.center(),
                             egui::Align2::CENTER_CENTER,
-                            "⏳ Loading HD...",
+                            "⏳ Loading...",
                             egui::FontId::proportional(10.0),
                             p.text_secondary,
                         );

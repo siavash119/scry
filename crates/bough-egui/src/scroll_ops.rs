@@ -1,6 +1,6 @@
 //! Domain-neutral viewport scroll-clamping geometry shared across `bough-egui` stream surfaces.
 
-use bough_runtime::ScrollAlignMode;
+use bough_runtime::{ScrollAlignMode, ScrollOp};
 use egui::Rect;
 
 /// Default vertical viewport padding inset (`12.0`px) used when clamping cards into view.
@@ -197,4 +197,96 @@ pub fn compute_expanded_media_scroll_delta(
         is_selected_post,
         DEFAULT_SCROLL_INSET,
     )
+}
+
+/// Returns `true` when `rect` overlaps `viewport_rect` vertically by at least half of
+/// `min(rect.height(), viewport_rect.height() * 0.5)`.
+pub fn is_rect_substantially_visible_in_viewport(rect: Rect, viewport_rect: Rect) -> bool {
+    let vp_top = viewport_rect.min.y;
+    let vp_bottom = viewport_rect.max.y;
+    let vp_h = (vp_bottom - vp_top).max(1.0);
+    let h = rect.height().max(1.0);
+    let ov = (rect.max.y.min(vp_bottom) - rect.min.y.max(vp_top)).max(0.0);
+    ov >= h.min(vp_h * 0.5) * 0.5
+}
+
+/// Resolves the clamped focused index across rendered `(index, rect)` pairs, preserving
+/// `current_focused_idx` whenever its rect remains substantially visible in `viewport_rect` and
+/// otherwise picking the substantially visible item closest to the viewport's vertical center.
+pub fn resolve_clamped_focus_by_rects(
+    current_focused_idx: Option<usize>,
+    viewport_rect: Rect,
+    items: &[(usize, Rect)],
+) -> Option<usize> {
+    if items.is_empty() {
+        return None;
+    }
+    if let Some(cur) = current_focused_idx
+        && let Some(&(_, cur_rect)) = items.iter().find(|&&(idx, _)| idx == cur)
+        && is_rect_substantially_visible_in_viewport(cur_rect, viewport_rect)
+    {
+        return Some(cur);
+    }
+
+    let vp_center_y = 0.5 * (viewport_rect.min.y + viewport_rect.max.y);
+    let mut best: Option<(usize, f32)> = None;
+    for &(idx, rect) in items {
+        if is_rect_substantially_visible_in_viewport(rect, viewport_rect) {
+            let dy = (rect.center().y - vp_center_y).abs();
+            if best.is_none_or(|(_, prev_dy)| dy < prev_dy) {
+                best = Some((idx, dy));
+            }
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
+/// Translates a non-virtual [`ScrollOp`] into either an immediate `ScrollArea::vertical_scroll_offset`
+/// (`override_y`) or an animated `ui.scroll_with_delta` (`smooth_delta_y`), returning
+/// `Some((item_key, sub_path))` when `op` is [`ScrollOp::AlignItem`].
+pub fn apply_non_virtual_scroll_op(
+    op: &ScrollOp,
+    current_scroll_y: f32,
+    smooth_keyboard_scrolling: bool,
+    override_y: &mut Option<f32>,
+    smooth_delta_y: &mut Option<f32>,
+) -> Option<(u64, Option<Vec<u64>>)> {
+    match op {
+        ScrollOp::SnapTop => {
+            if smooth_keyboard_scrolling {
+                *smooth_delta_y = Some(-current_scroll_y);
+            } else {
+                *override_y = Some(0.0);
+            }
+            None
+        }
+        ScrollOp::SnapBottom => {
+            if smooth_keyboard_scrolling {
+                *smooth_delta_y = Some(1_000_000.0);
+            } else {
+                *override_y = Some(1_000_000.0);
+            }
+            None
+        }
+        ScrollOp::ScrollToY(y) => {
+            let ty = y.max(0.0);
+            if smooth_keyboard_scrolling {
+                *smooth_delta_y = Some(ty - current_scroll_y);
+            } else {
+                *override_y = Some(ty);
+            }
+            None
+        }
+        ScrollOp::ScrollBy(dy) => {
+            if smooth_keyboard_scrolling {
+                *smooth_delta_y = Some(smooth_delta_y.unwrap_or(0.0) + *dy);
+            } else {
+                *override_y = Some((current_scroll_y + *dy).max(0.0));
+            }
+            None
+        }
+        ScrollOp::AlignItem {
+            item_key, sub_path, ..
+        } => Some((*item_key, sub_path.clone())),
+    }
 }

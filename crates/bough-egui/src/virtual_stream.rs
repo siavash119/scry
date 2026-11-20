@@ -17,6 +17,7 @@ use egui_virtual_list::VirtualList;
 use crate::scroll_ops::{
     DEFAULT_SCROLL_INSET, ExpandedMediaPlacement, ScrollAlignmentMode, WidgetPlacement,
     compute_expanded_media_scroll_delta, compute_placement_scroll_delta,
+    is_rect_substantially_visible_in_viewport,
 };
 use crate::theme::AppPalette;
 use crate::universal_card::{reset_card_interaction_flags, was_middle_press_consumed};
@@ -379,26 +380,18 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         }
         let vp_top = viewport_rect.min.y;
         let vp_bottom = viewport_rect.max.y;
-        let vp_h = (vp_bottom - vp_top).max(1.0);
         let vp_center = 0.5 * (vp_top + vp_bottom);
-
-        let is_substantially_visible = |rect: Rect| -> bool {
-            let h = rect.height().max(1.0);
-            let ov = (rect.max.y.min(vp_bottom) - rect.min.y.max(vp_top)).max(0.0);
-            let min_vis = h.min(vp_h * 0.5) * 0.5;
-            ov >= min_vis
-        };
 
         if let Some(cur_vis_i) = current_focused_idx.filter(|&i| i < item_count) {
             let safe_key = clamp_stream_item_key(key_at_index(cur_vis_i));
             if let Some(sub) = current_sub_path
                 && let Some(sub_slots) = self.slot_rects.get(&(safe_key, Some(sub.to_vec())))
-                && is_substantially_visible(sub_slots.card_rect)
+                && is_rect_substantially_visible_in_viewport(sub_slots.card_rect, viewport_rect)
             {
                 return Some(cur_vis_i);
             }
             if let Some(root_slots) = self.slot_rects.get(&(safe_key, None))
-                && is_substantially_visible(root_slots.card_rect)
+                && is_rect_substantially_visible_in_viewport(root_slots.card_rect, viewport_rect)
             {
                 return Some(cur_vis_i);
             }
@@ -422,7 +415,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
             if best_overlap.is_none_or(|(_, prev_ov)| ov > prev_ov) {
                 best_overlap = Some((vis_i, ov));
             }
-            if is_substantially_visible(rect) {
+            if is_rect_substantially_visible_in_viewport(rect, viewport_rect) {
                 let dist = (rect.center().y - vp_center).abs();
                 if best_substantial.is_none_or(|(_, prev_d)| dist < prev_d) {
                     best_substantial = Some((vis_i, dist));

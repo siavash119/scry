@@ -653,11 +653,14 @@ impl<'a> UniversalCard<'a> {
                                         .corner_radius(CornerRadius::same(3))
                                         .inner_margin(Margin::symmetric(5, 1))
                                         .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new("MATCH")
-                                                    .size(10.0)
-                                                    .strong()
-                                                    .color(match_fg),
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new("MATCH")
+                                                        .size(10.0)
+                                                        .strong()
+                                                        .color(match_fg),
+                                                )
+                                                .selectable(false),
                                             );
                                         });
                                 }

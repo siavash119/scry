@@ -111,40 +111,29 @@ impl PluginView<NotesCore> for NotesEguiView {
             .id_salt(("notes_plugin_scroll", tab_id))
             .animated(smooth_kb)
             .auto_shrink([false, false]);
+        let mut override_y: Option<f32> = None;
         let mut smooth_delta_y: Option<f32> = None;
         let cur_y = self
             .scroll_states
             .get(&tab_id)
             .map_or(0.0, |(y, _)| *y);
         if let Some(ref op) = pending_op {
-            match op {
-                ScrollOp::SnapTop => {
-                    if smooth_kb {
-                        smooth_delta_y = Some(-cur_y);
-                    } else {
-                        scroll_area = scroll_area.vertical_scroll_offset(0.0);
-                    }
-                }
-                ScrollOp::SnapBottom => {
-                    if smooth_kb {
-                        smooth_delta_y = Some(1_000_000.0);
-                    } else {
-                        scroll_area = scroll_area.vertical_scroll_offset(1_000_000.0);
-                    }
-                }
-                ScrollOp::ScrollToY(y) => {
-                    let ty = (*y).max(0.0);
-                    if smooth_kb {
-                        smooth_delta_y = Some(ty - cur_y);
-                    } else {
-                        scroll_area = scroll_area.vertical_scroll_offset(ty);
-                    }
-                }
-                ScrollOp::ScrollBy(dy) => {
-                    smooth_delta_y = Some(*dy);
-                }
-                _ => {}
+            if matches!(op, ScrollOp::ScrollBy(dy) if !smooth_kb && dy.abs() > 0.0)
+                && let ScrollOp::ScrollBy(dy) = op
+            {
+                smooth_delta_y = Some(*dy);
+            } else {
+                let _ = bough_egui::apply_non_virtual_scroll_op(
+                    op,
+                    cur_y,
+                    smooth_kb,
+                    &mut override_y,
+                    &mut smooth_delta_y,
+                );
             }
+        }
+        if let Some(y) = override_y {
+            scroll_area = scroll_area.vertical_scroll_offset(y);
         }
 
         let (scroll_y, autoscroll) = self.scroll_states.entry(tab_id).or_default();

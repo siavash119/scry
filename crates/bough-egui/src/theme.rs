@@ -303,10 +303,39 @@ pub fn apply_typography_with_size_to_style(style: &mut egui::Style, ui_font_size
     );
 }
 
-/// Applies an [`AppPalette`] (and crisp integer-point typography defaults) onto an [`egui::Style`] in place.
+/// Returns `(body_pt, control_pt, small_pt, title_pt)` derived from `ui`'s active
+/// [`egui::TextStyle::Body`] (`13.0, 12.0, 11.0, 14.0` at the default `13pt` UI Chrome Font Size).
+pub fn ui_chrome_font_sizes(ui: &egui::Ui) -> (f32, f32, f32, f32) {
+    let body = ui
+        .style()
+        .text_styles
+        .get(&egui::TextStyle::Body)
+        .map_or(f32::from(bough_core::DEFAULT_UI_FONT_SIZE_PT), |f| f.size)
+        .round()
+        .max(8.0);
+    let control = (body - 1.0).max(8.0);
+    let small = (body - 2.0).max(8.0);
+    let title = body + 1.0;
+    (body, control, small, title)
+}
+
+/// Applies an [`AppPalette`] onto an [`egui::Style`] in place, initializing default integer-point
+/// typography only when `style` still holds `egui`'s fractional `12.5pt` default (preserving any
+/// custom `ui_font_size` already applied via [`apply_typography_with_size_to_style`]).
 pub fn apply_palette_to_style(style: &mut egui::Style, palette: &AppPalette) {
-    apply_typography_to_style(style);
+    let cur_body = style
+        .text_styles
+        .get(&egui::TextStyle::Body)
+        .map_or(12.5, |f| f.size);
+    if (cur_body - cur_body.round()).abs() > 0.05 {
+        apply_typography_to_style(style);
+    }
     style.visuals = palette_to_visuals(palette);
+}
+
+/// Applies [`bough_core::ScrollPrefs`] onto an [`egui::Style`] in place.
+pub fn apply_scroll_prefs_to_style(style: &mut egui::Style, prefs: bough_core::ScrollPrefs) {
+    apply_scroll_settings_to_style(style, prefs.smooth_wheel, prefs.smooth_keyboard);
 }
 
 /// Applies smooth-scrolling preferences onto an [`egui::Style`] in place.

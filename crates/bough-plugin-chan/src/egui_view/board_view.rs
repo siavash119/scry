@@ -130,46 +130,20 @@ pub fn ui_board_view(
         tab_cache.board_animating_until = 0.0;
     }
     for op in std::mem::take(&mut tab_cache.pending_board_ops) {
-        match op {
-            ScrollOp::SnapTop => {
-                if ctx.smooth_keyboard_scrolling {
-                    smooth_delta_y = Some(-tab_cache.board_scroll_y);
-                    tab_cache.board_animating_until = now_time + 0.32;
-                } else {
-                    override_y = Some(0.0);
-                }
+        let is_snap = matches!(op, ScrollOp::SnapTop | ScrollOp::SnapBottom);
+        if let Some((item_key, sub_path)) = bough_egui::apply_non_virtual_scroll_op(
+            &op,
+            tab_cache.board_scroll_y,
+            ctx.smooth_keyboard_scrolling,
+            &mut override_y,
+            &mut smooth_delta_y,
+        ) {
+            align_thread_no = Some((item_key, sub_path));
+            if ctx.smooth_keyboard_scrolling {
+                tab_cache.board_animating_until = now_time + 0.32;
             }
-            ScrollOp::SnapBottom => {
-                if ctx.smooth_keyboard_scrolling {
-                    smooth_delta_y = Some(1_000_000.0);
-                    tab_cache.board_animating_until = now_time + 0.32;
-                } else {
-                    override_y = Some(1_000_000.0);
-                }
-            }
-            ScrollOp::ScrollToY(y) => {
-                let ty = y.max(0.0);
-                if ctx.smooth_keyboard_scrolling {
-                    smooth_delta_y = Some(ty - tab_cache.board_scroll_y);
-                } else {
-                    override_y = Some(ty);
-                }
-            }
-            ScrollOp::ScrollBy(dy) => {
-                if ctx.smooth_keyboard_scrolling {
-                    smooth_delta_y = Some(smooth_delta_y.unwrap_or(0.0) + dy);
-                } else {
-                    override_y = Some((tab_cache.board_scroll_y + dy).max(0.0));
-                }
-            }
-            ScrollOp::AlignItem {
-                item_key, sub_path, ..
-            } => {
-                align_thread_no = Some((item_key, sub_path));
-                if ctx.smooth_keyboard_scrolling {
-                    tab_cache.board_animating_until = now_time + 0.32;
-                }
-            }
+        } else if is_snap && ctx.smooth_keyboard_scrolling {
+            tab_cache.board_animating_until = now_time + 0.32;
         }
     }
 
@@ -444,14 +418,14 @@ pub fn ui_board_view(
                         } else {
                             p.text_muted
                         };
-                        let num_btn = egui::Button::new(
+                        let num_lbl = egui::Label::new(
                             RichText::new(format!("#{}", op.no))
                                 .size(s_body)
                                 .color(num_col),
                         )
-                        .fill(egui::Color32::TRANSPARENT)
-                        .stroke(Stroke::NONE);
-                        let nresp = ui.add(num_btn);
+                        .selectable(true)
+                        .sense(egui::Sense::click());
+                        let nresp = ui.add(num_lbl);
                         if nresp.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
@@ -900,7 +874,7 @@ fn render_board_preview_reply(
 
             card = card.header_left(move |ui| {
                 ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
-                let num_btn = egui::Button::new(
+                let num_lbl = egui::Label::new(
                     RichText::new(format!("↳ #{}", reply.no))
                         .size(s_body)
                         .color(if is_reply_focused {
@@ -909,9 +883,9 @@ fn render_board_preview_reply(
                             p.text_muted
                         }),
                 )
-                .fill(egui::Color32::TRANSPARENT)
-                .stroke(Stroke::NONE);
-                if ui.add(num_btn).clicked() {
+                .selectable(true)
+                .sense(egui::Sense::click());
+                if ui.add(num_lbl).clicked() {
                     mark_card_pointer_consumed(ui.ctx());
                     if let Ok(mut g) = msg_ref.try_borrow_mut() {
                         g.push(Message::Board(BoardMessage::QuotePost {

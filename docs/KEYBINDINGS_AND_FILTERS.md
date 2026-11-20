@@ -155,9 +155,9 @@ Plugins using `VirtualStreamController` (e.g. `BookmarksPlugin` via `VirtualStre
 | `archive_cycle_board` | `ArchiveCycleBoard` | `["B", "Shift+b"]` | In Board Index, Thread, and Container views: aligns the bottom edge of just the focused post body (excluding preview replies or child nested replies) with the bottom of the viewport; in Archive View: toggles/cycles the board filter dropdown |
 | `archive_rescan` | `ArchiveRescan` | `["Alt+r"]` | Triggers incremental archive directory rescan in Archive View |
 | `archive_toggle_full_media` | `ArchiveToggleFullMedia` | `["F", "Shift+f"]` | Toggles `Full Media Only` filter in Archive View |
-| `increase_font_size` | `IncreaseFontSize` | `["Ctrl+=", "Ctrl++"]` | Increases `post_font_scale` by `0.1` (up to `3.0`) |
-| `decrease_font_size` | `DecreaseFontSize` | `["Ctrl+-", "Ctrl+_"]` | Decreases `post_font_scale` by `0.1` (down to `0.5`) |
-| `reset_font_size` | `ResetFontSize` | `["Ctrl+0"]` | Resets `post_font_scale` to `1.0` |
+| `increase_ui_scale` | `ShellCommand::IncreaseUiScale` | `["Ctrl+=", "Ctrl++"]` | Increases application-wide `ShellSettings::ui_scale` by `0.1x` (up to `2.5x`, active across browser windows, `SettingsWindow`, detached panels, and focused text inputs) |
+| `decrease_ui_scale` | `ShellCommand::DecreaseUiScale` | `["Ctrl+-", "Ctrl+_"]` | Decreases application-wide `ShellSettings::ui_scale` by `0.1x` (down to `0.5x`, active across browser windows, `SettingsWindow`, detached panels, and focused text inputs) |
+| `reset_ui_scale` | `ShellCommand::ResetUiScale` | `["Ctrl+0"]` | Resets application-wide `ShellSettings::ui_scale` to `1.0x` |
 | `close_overlay` | `CloseOverlay` (`ShellCommand::CloseOverlay`) | `["Escape"]` | Owned by `BrowserShell` (delegates `PluginInputEvent::CloseOverlay` to `PluginCore::on_input` when active): closes Settings confirmation/window, sidebar board picker/rename/context menu, Quick Reply, delete confirmation bar, search bar, or expanded media |
 
 ---

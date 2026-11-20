@@ -200,11 +200,12 @@ pub fn ui_archive_view(
                 full_media_only.hash(&mut geom_hasher);
                 session.search_filter.hash(&mut geom_hasher);
                 (op_max_h_setting.max(0.0).round() as u32).hash(&mut geom_hasher);
+                ((ui.ctx().pixels_per_point() * 1000.0).round() as u32).hash(&mut geom_hasher);
 
                 let geom_key = compute_egui_stream_geometry_key(
                     vp_w,
                     vp_h,
-                    ui.ctx().pixels_per_point(),
+                    font_scale,
                     width_mode,
                     max_card_width,
                     geom_hasher.finish(),

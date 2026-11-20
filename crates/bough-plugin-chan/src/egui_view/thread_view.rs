@@ -406,10 +406,11 @@ pub fn ui_post_stream(
     // switches while resetting VirtualList row offsets when filter/view_mode changes!)
     let mut width_hasher = std::collections::hash_map::DefaultHasher::new();
     variant.is_container().hash(&mut width_hasher);
+    ((ui.ctx().pixels_per_point() * 1000.0).round() as u32).hash(&mut width_hasher);
     let width_geom_key = compute_egui_stream_geometry_key(
         vp_w,
         vp_h,
-        ui.ctx().pixels_per_point(),
+        font_scale,
         width_mode,
         max_card_width,
         width_hasher.finish(),
@@ -643,42 +644,18 @@ fn render_gallery_mode_body(
     let mut smooth_delta_y: Option<f32> = None;
     let mut align_post_no: Option<u64> = None;
     for op in std::mem::take(&mut tab_cache.pending_gallery_ops) {
-        match op {
-            ScrollOp::SnapTop => {
-                tab_cache.gallery_suppress_next_clamp = true;
-                if smooth_keyboard_scrolling {
-                    smooth_delta_y = Some(-tab_cache.gallery_scroll_y);
-                } else {
-                    override_y = Some(0.0);
-                }
-            }
-            ScrollOp::SnapBottom => {
-                tab_cache.gallery_suppress_next_clamp = true;
-                if smooth_keyboard_scrolling {
-                    smooth_delta_y = Some(1_000_000.0);
-                } else {
-                    override_y = Some(1_000_000.0);
-                }
-            }
-            ScrollOp::ScrollToY(y) => {
-                let ty = y.max(0.0);
-                if smooth_keyboard_scrolling {
-                    smooth_delta_y = Some(ty - tab_cache.gallery_scroll_y);
-                } else {
-                    override_y = Some(ty);
-                }
-            }
-            ScrollOp::ScrollBy(dy) => {
-                if smooth_keyboard_scrolling {
-                    smooth_delta_y = Some(smooth_delta_y.unwrap_or(0.0) + dy);
-                } else {
-                    override_y = Some((tab_cache.gallery_scroll_y + dy).max(0.0));
-                }
-            }
-            ScrollOp::AlignItem { item_key, .. } => {
-                tab_cache.gallery_suppress_next_clamp = true;
-                align_post_no = Some(item_key);
-            }
+        if matches!(op, ScrollOp::SnapTop | ScrollOp::SnapBottom) {
+            tab_cache.gallery_suppress_next_clamp = true;
+        }
+        if let Some((item_key, _)) = bough_egui::apply_non_virtual_scroll_op(
+            &op,
+            tab_cache.gallery_scroll_y,
+            smooth_keyboard_scrolling,
+            &mut override_y,
+            &mut smooth_delta_y,
+        ) {
+            tab_cache.gallery_suppress_next_clamp = true;
+            align_post_no = Some(item_key);
         }
     }
 
@@ -782,7 +759,11 @@ fn render_gallery_mode_body(
         let clamped_focused_idx = if suppress_focus_clamp {
             None
         } else {
-            resolve_gallery_clamped_focus(session.focused_idx, actual_vp, &rendered_gallery_cards)
+            bough_egui::resolve_clamped_focus_by_rects(
+                Some(session.focused_idx),
+                actual_vp,
+                &rendered_gallery_cards,
+            )
         };
         out_messages.push(Message::PostStream(PostStreamMessage::Scrolled(
             StreamViewport {
@@ -800,43 +781,6 @@ fn render_gallery_mode_body(
     tab_cache
         .gallery_autoscroll
         .post_scroll_area(ui, actual_vp, &p);
-}
-
-fn resolve_gallery_clamped_focus(
-    current_focused_idx: usize,
-    vp_rect: egui::Rect,
-    cards: &[(usize, egui::Rect)],
-) -> Option<usize> {
-    if cards.is_empty() {
-        return None;
-    }
-    let vp_top = vp_rect.min.y;
-    let vp_bottom = vp_rect.max.y;
-    let vp_h = (vp_bottom - vp_top).max(1.0);
-    let vp_center_y = 0.5 * (vp_top + vp_bottom);
-
-    let is_substantially_visible = |r: egui::Rect| -> bool {
-        let h = r.height().max(1.0);
-        let ov = (r.max.y.min(vp_bottom) - r.min.y.max(vp_top)).max(0.0);
-        ov >= h.min(vp_h * 0.5) * 0.5
-    };
-
-    if let Some(&(_, cur_rect)) = cards.iter().find(|&&(idx, _)| idx == current_focused_idx)
-        && is_substantially_visible(cur_rect)
-    {
-        return Some(current_focused_idx);
-    }
-
-    let mut best: Option<(usize, f32)> = None;
-    for &(orig_idx, rect) in cards {
-        if is_substantially_visible(rect) {
-            let dy = (rect.center().y - vp_center_y).abs();
-            if best.is_none_or(|(_, prev_dy)| dy < prev_dy) {
-                best = Some((orig_idx, dy));
-            }
-        }
-    }
-    best.map(|(idx, _)| idx)
 }
 
 #[allow(clippy::too_many_arguments)]
