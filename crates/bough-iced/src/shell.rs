@@ -237,6 +237,7 @@ impl BrowserShell {
                 )
                 .title(BrowserShell::window_title)
                 .theme(BrowserShell::theme)
+                .scale_factor(BrowserShell::daemon_scale_factor)
                 .subscription(BrowserShell::subscription)
                 .run()
             }
@@ -474,6 +475,14 @@ impl BrowserShell {
             .get(&window_id)
             .copied()
             .unwrap_or(1.0)
+    }
+
+    pub fn ui_scale(&self) -> f32 {
+        bough_core::normalize_ui_scale(self.settings.shell_settings().ui_scale)
+    }
+
+    fn daemon_scale_factor(&self, _window_id: iced::window::Id) -> f32 {
+        self.ui_scale()
     }
 
     fn normalize_scale_factor(scale_factor: f32) -> f32 {
@@ -3909,6 +3918,24 @@ impl BrowserShell {
                 self.key_seq_state.clear();
                 return self.apply_plugin_outcome(Some(&panel_id.plugin_id), out);
             }
+            if matches!(
+                self.settings.match_shell_input(&input, is_input_focused),
+                (
+                    _,
+                    SequenceMatchOutcome::Matched(
+                        ShellCommand::IncreaseUiScale
+                            | ShellCommand::DecreaseUiScale
+                            | ShellCommand::ResetUiScale
+                    )
+                )
+            ) {
+                let (_, matched) = self.settings.match_shell_input(&input, is_input_focused);
+                self.settings.clear_key_sequence();
+                self.key_seq_state.clear();
+                if let SequenceMatchOutcome::Matched(cmd) = matched {
+                    return self.execute_shell_command(window_id, cmd);
+                }
+            }
             if matches!(input.key, DomainKey::Named(DomainNamedKey::Escape))
                 && !input.ctrl
                 && !input.alt
@@ -4366,6 +4393,18 @@ impl BrowserShell {
         match cmd {
             ShellCommand::CloseOverlay => self.execute_close_overlay(current_window, false),
             ShellCommand::OpenSettings => self.open_settings(None),
+            ShellCommand::IncreaseUiScale => {
+                self.settings.step_ui_scale(bough_core::UI_SCALE_STEP);
+                Task::none()
+            }
+            ShellCommand::DecreaseUiScale => {
+                self.settings.step_ui_scale(-bough_core::UI_SCALE_STEP);
+                Task::none()
+            }
+            ShellCommand::ResetUiScale => {
+                self.settings.reset_ui_scale();
+                Task::none()
+            }
             ShellCommand::NewTab => {
                 if let Some(wid) = self.workspace.focused_id() {
                     let parent = self.workspace.window(wid).and_then(|w| w.active_tab_id());
@@ -5279,6 +5318,7 @@ impl BrowserShell {
                 renaming_title,
                 is_history_open,
                 smooth_wheel_scrolling: self.settings.smooth_wheel_scrolling,
+                tab_font_size: self.settings.tab_font_size,
                 palette: sb_p,
                 tab_blink: self.tab_blink.as_ref(),
             };

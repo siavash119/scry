@@ -1292,6 +1292,9 @@ pub enum ShellCommand {
     OpenSearch,
     FindNext,
     FindPrev,
+    IncreaseUiScale,
+    DecreaseUiScale,
+    ResetUiScale,
     OpenSettings,
     CloseOverlay,
 }
@@ -1328,6 +1331,9 @@ impl ShellCommand {
         Self::OpenSearch,
         Self::FindNext,
         Self::FindPrev,
+        Self::IncreaseUiScale,
+        Self::DecreaseUiScale,
+        Self::ResetUiScale,
         Self::OpenSettings,
         Self::CloseOverlay,
     ];
@@ -1364,6 +1370,9 @@ impl ShellCommand {
             Self::OpenSearch => "open_search",
             Self::FindNext => "find_next",
             Self::FindPrev => "find_prev",
+            Self::IncreaseUiScale => "increase_ui_scale",
+            Self::DecreaseUiScale => "decrease_ui_scale",
+            Self::ResetUiScale => "reset_ui_scale",
             Self::OpenSettings => "open_settings",
             Self::CloseOverlay => "close_overlay",
         }
@@ -1401,6 +1410,9 @@ impl ShellCommand {
             Self::OpenSearch => "Open In-Page Search Bar",
             Self::FindNext => "Next Search Match",
             Self::FindPrev => "Previous Search Match",
+            Self::IncreaseUiScale => "Increase UI & Font Scale",
+            Self::DecreaseUiScale => "Decrease UI & Font Scale",
+            Self::ResetUiScale => "Reset UI & Font Scale",
             Self::OpenSettings => "Open Settings",
             Self::CloseOverlay => "Close Overlay / Cancel",
         }
@@ -1542,6 +1554,15 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
         "find_prev".to_string(),
         vec!["N".to_string(), "Shift+n".to_string()],
     );
+    m.insert(
+        "increase_ui_scale".to_string(),
+        vec!["Ctrl+=".to_string(), "Ctrl++".to_string()],
+    );
+    m.insert(
+        "decrease_ui_scale".to_string(),
+        vec!["Ctrl+-".to_string(), "Ctrl+_".to_string()],
+    );
+    m.insert("reset_ui_scale".to_string(), vec!["Ctrl+0".to_string()]);
     m.insert("open_settings".to_string(), vec!["Ctrl+,".to_string()]);
     m.insert("close_overlay".to_string(), vec!["Escape".to_string()]);
     m
@@ -1716,6 +1737,9 @@ impl KeybindAction for ShellCommand {
             "open_search" => Some(Self::OpenSearch),
             "find_next" => Some(Self::FindNext),
             "find_prev" => Some(Self::FindPrev),
+            "increase_ui_scale" => Some(Self::IncreaseUiScale),
+            "decrease_ui_scale" => Some(Self::DecreaseUiScale),
+            "reset_ui_scale" => Some(Self::ResetUiScale),
             "open_settings" => Some(Self::OpenSettings),
             "close_overlay" => Some(Self::CloseOverlay),
             _ => None,

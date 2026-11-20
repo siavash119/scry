@@ -68,6 +68,12 @@ pub fn card_padding_to_margin(padding: CardPadding) -> Margin {
     }
 }
 
+/// Outer pixel budget reserved by [`compute_egui_card_width`] on top of toolkit-free
+/// [`bough_core::compute_universal_card_width`] to cover `egui::Frame` border strokes
+/// (`2.0 * 2.0 = 4.0`px on focused / `(You)` / matched cards) plus fractional multi-widget
+/// cursor rounding across `horizontal_wrapped` header items.
+const EGUI_CARD_BORDER_SLACK: f32 = 8.0;
+
 /// Computes the exact natural outer pixel width for a [`UniversalCard`] under [`CardWidthMode::Tight`]
 /// using `egui`'s font layout shaper.
 pub fn compute_egui_card_width(
@@ -77,12 +83,19 @@ pub fn compute_egui_card_width(
     max_card_width: f32,
 ) -> f32 {
     let measurer = EguiTextMeasurer(ctx);
-    bough_core::compute_universal_card_width(
+    let inner_budget_avail = (avail_stream_w - EGUI_CARD_BORDER_SLACK).max(160.0);
+    let adj_max = if max_card_width > 0.0 {
+        (max_card_width - EGUI_CARD_BORDER_SLACK).max(160.0)
+    } else {
+        0.0
+    };
+    let core_w = bough_core::compute_universal_card_width(
         spec,
-        avail_stream_w,
-        max_card_width,
+        inner_budget_avail,
+        adj_max,
         Some(&measurer),
-    )
+    );
+    (core_w + EGUI_CARD_BORDER_SLACK).min(avail_stream_w.max(160.0))
 }
 
 /// Computes `(CardOuterWidth, outer_width_px, outer_height_px)` for a [`UniversalCard`] from its
@@ -619,37 +632,84 @@ impl<'a> UniversalCard<'a> {
                 let has_header =
                     header_left_fn.is_some() || header_right_fn.is_some() || show_match;
                 if has_header {
-                    cui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
-                        if let Some(left_fn) = header_left_fn {
-                            left_fn(ui);
-                        }
-                        if show_match {
-                            let match_fg = contrast_text_on_highlight(&p);
-                            Frame::NONE
-                                .fill(p.match_highlight)
-                                .corner_radius(CornerRadius::same(3))
-                                .inner_margin(Margin::symmetric(5, 1))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new("MATCH")
-                                            .size(10.0)
-                                            .strong()
-                                            .color(match_fg),
-                                    );
-                                });
-                        }
-                        if let Some(right_fn) = header_right_fn {
-                            if ui.available_width() >= 28.0 {
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    right_fn(ui);
-                                });
-                            } else {
-                                right_fn(ui);
+                    let render_left_and_match =
+                        |ui: &mut Ui, left_fn: Option<UiSlot<'_>>, min_row_h: f32| {
+                            if min_row_h > ui.spacing().interact_size.y {
+                                ui.spacing_mut().interact_size.y = min_row_h;
                             }
+                            let row_w = ui.available_width();
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                                if row_w >= 200.0 {
+                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                }
+                                if let Some(lfn) = left_fn {
+                                    lfn(ui);
+                                }
+                                if show_match {
+                                    let match_fg = contrast_text_on_highlight(&p);
+                                    Frame::NONE
+                                        .fill(p.match_highlight)
+                                        .corner_radius(CornerRadius::same(3))
+                                        .inner_margin(Margin::symmetric(5, 1))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new("MATCH")
+                                                    .size(10.0)
+                                                    .strong()
+                                                    .color(match_fg),
+                                            );
+                                        });
+                                }
+                            });
+                        };
+
+                    if let Some(right_fn) = header_right_fn {
+                        let header_origin = cui.cursor().min;
+                        let right_max_rect =
+                            Rect::from_min_size(header_origin, Vec2::new(target_inner_w, 48.0));
+                        let mut right_ui = cui.new_child(
+                            UiBuilder::new()
+                                .max_rect(right_max_rect)
+                                .layout(Layout::right_to_left(Align::Center)),
+                        );
+                        right_ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                        right_fn(&mut right_ui);
+                        let right_rect = right_ui.min_rect();
+                        let right_used_w = (right_max_rect.max.x - right_rect.min.x).max(0.0);
+
+                        if header_left_fn.is_some() || show_match {
+                            let side_avail_w = target_inner_w - right_used_w - 8.0;
+                            let (left_origin, left_w, min_row_h) = if side_avail_w >= 110.0 {
+                                (
+                                    header_origin,
+                                    side_avail_w,
+                                    right_rect.height().max(0.0),
+                                )
+                            } else {
+                                (
+                                    Pos2::new(header_origin.x, right_rect.max.y + 4.0),
+                                    target_inner_w,
+                                    0.0,
+                                )
+                            };
+                            let left_max_rect =
+                                Rect::from_min_size(left_origin, Vec2::new(left_w, 10_000.0));
+                            let mut left_ui = cui.new_child(
+                                UiBuilder::new()
+                                    .max_rect(left_max_rect)
+                                    .layout(Layout::top_down(Align::Min)),
+                            );
+                            left_ui.set_max_width(left_w);
+                            render_left_and_match(&mut left_ui, header_left_fn, min_row_h);
+                            let combined = left_ui.min_rect().union(right_rect);
+                            cui.advance_cursor_after_rect(combined);
+                        } else {
+                            cui.advance_cursor_after_rect(right_rect);
                         }
-                    });
+                    } else {
+                        render_left_and_match(cui, header_left_fn, 0.0);
+                    }
                 }
 
                 for sub_fn in sub_headers {

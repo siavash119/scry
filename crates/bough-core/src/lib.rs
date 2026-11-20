@@ -51,11 +51,15 @@ pub use palette::{
     CustomColors, PluginThemeOverride, ThemePreset, parse_hex_rgba, resolve_theme_colors,
 };
 pub use profile::{
-    DEFAULT_SETTINGS_WINDOW_HEIGHT, DEFAULT_SETTINGS_WINDOW_WIDTH, DockablePanelPrefs,
-    ExternalOpenRequest, ImageScalingMode, MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH,
-    ParsedShellCli, PluginCliSubcommand, SETTINGS_BUNDLE_VERSION, SettingsBundle, ShellSettings,
-    TestSandbox, cleanup_test_temp_root, format_shell_help, is_test_env, parse_shell_cli_args,
-    strip_profile_dir_args, test_process_temp_dir, test_temp_root,
+    DEFAULT_SETTINGS_WINDOW_HEIGHT, DEFAULT_SETTINGS_WINDOW_WIDTH, DEFAULT_TAB_FONT_SIZE_PT,
+    DEFAULT_UI_FONT_SIZE_PT, DEFAULT_UI_SCALE, DockablePanelPrefs, ExternalOpenRequest,
+    ImageScalingMode, MAX_TAB_FONT_SIZE_PT, MAX_UI_FONT_SIZE_PT, MAX_UI_SCALE,
+    MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH, MIN_TAB_FONT_SIZE_PT,
+    MIN_UI_FONT_SIZE_PT, MIN_UI_SCALE, ParsedShellCli, PluginCliSubcommand,
+    SETTINGS_BUNDLE_VERSION, SettingsBundle, ShellSettings, TestSandbox, UI_SCALE_STEP,
+    cleanup_test_temp_root, format_shell_help, is_test_env, normalize_tab_font_size,
+    normalize_ui_font_size, normalize_ui_scale, parse_shell_cli_args, strip_profile_dir_args,
+    test_process_temp_dir, test_temp_root,
 };
 pub use tab::{
     ClosedTabEntry, ClosedWindowEntry, FlatTabItem, MAX_CLOSED_TABS, MAX_CLOSED_WINDOWS,

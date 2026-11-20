@@ -955,7 +955,7 @@ impl ChanIcedView {
                                 state,
                                 &tab_kind,
                                 &core.compiled_filters,
-                                core.settings.post_font_scale,
+                                1.0,
                                 core.settings.post_card_width_mode,
                                 core.settings.effective_post_card_max_width(),
                             );
@@ -1767,7 +1767,7 @@ impl PluginView<ChanCore> for ChanIcedView {
                 let active_kind = active_id.and_then(|id| ChanCore::tab_kind(topo, id));
                 let is_container = matches!(active_kind, Some(TabKind::Container));
                 if let Some(id) = active_id {
-                    let font_scale = core.settings.post_font_scale;
+                    let font_scale = core.settings.effective_post_font_scale();
                     let is_private = core.is_tab_private(state.tabs, topo, id);
                     let (realign_nav, view_mode, changed) = {
                         let s = state.tabs.entry_or_default(id, is_private);
@@ -1850,7 +1850,7 @@ impl PluginView<ChanCore> for ChanIcedView {
             ChanViewMessage::BoardScrolled(viewport) => {
                 if let Some(id) = topo.active_tab {
                     let active_kind = ChanCore::tab_kind(topo, id);
-                    let font_scale = core.settings.post_font_scale;
+                    let font_scale = core.settings.effective_post_font_scale();
                     let is_private = core.is_tab_private(state.tabs, topo, id);
                     let (realign_nav, view_mode) = {
                         let s = state.tabs.entry_or_default(id, is_private);
@@ -1902,7 +1902,7 @@ impl PluginView<ChanCore> for ChanIcedView {
             ChanViewMessage::ArchiveScrolled(viewport) => {
                 if let Some(id) = topo.active_tab {
                     let active_kind = ChanCore::tab_kind(topo, id);
-                    let font_scale = core.settings.post_font_scale;
+                    let font_scale = core.settings.effective_post_font_scale();
                     let is_private = core.is_tab_private(state.tabs, topo, id);
                     let (realign_nav, view_mode) = {
                         let s = state.tabs.entry_or_default(id, is_private);

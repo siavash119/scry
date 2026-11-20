@@ -186,34 +186,34 @@ pub fn build_post_card_tight_spec<'a>(
     let mut header_items = Vec::with_capacity(12);
     if has_select_button {
         header_items.push(HeaderItemSpec {
-            label: Cow::Borrowed("✓"),
+            label: Cow::Borrowed("☐"),
             font_size: 11.0,
-            horizontal_padding: 8.0,
+            horizontal_padding: 10.0,
         });
     }
     for lbl in leading_badge_labels {
         header_items.push(HeaderItemSpec {
             label: Cow::Owned(lbl.clone()),
             font_size: 11.0,
-            horizontal_padding: 8.0,
+            horizontal_padding: 10.0,
         });
     }
     header_items.push(HeaderItemSpec {
         label: Cow::Owned(format!("{number_prefix}{}", post.no)),
         font_size: s_body,
-        horizontal_padding: 4.0,
+        horizontal_padding: 8.0,
     });
     if is_you {
         header_items.push(HeaderItemSpec {
             label: Cow::Borrowed("(You)"),
-            font_size: 10.0,
-            horizontal_padding: 10.0,
+            font_size: 11.0,
+            horizontal_padding: 12.0,
         });
     } else if quotes_you {
         header_items.push(HeaderItemSpec {
             label: Cow::Borrowed("↩ (You)"),
-            font_size: 10.0,
-            horizontal_padding: 10.0,
+            font_size: 11.0,
+            horizontal_padding: 12.0,
         });
     }
     if show_op_badge && post.is_op() {
@@ -237,11 +237,12 @@ pub fn build_post_card_tight_spec<'a>(
             horizontal_padding: 12.0,
         });
     }
-    if post.country.is_some() {
+    if let Some(ref code) = post.country {
+        let flag_emoji = crate::core::geometry::country_code_to_emoji(code);
         header_items.push(HeaderItemSpec {
-            label: Cow::Borrowed("🇺🇸"),
-            font_size: s_meta,
-            horizontal_padding: 2.0,
+            label: Cow::Owned(flag_emoji),
+            font_size: (11.0 * scale).round().max(s_meta),
+            horizontal_padding: (6.0 * scale).round(),
         });
     }
     header_items.push(HeaderItemSpec {
@@ -276,14 +277,14 @@ pub fn build_post_card_tight_spec<'a>(
         right_header_items.push(HeaderItemSpec {
             label: Cow::Owned(lbl.clone()),
             font_size: 12.0,
-            horizontal_padding: 16.0,
+            horizontal_padding: 20.0,
         });
     }
     if has_delete_button && is_you && !post.is_deleted() {
         right_header_items.push(HeaderItemSpec {
             label: Cow::Borrowed("🗑"),
             font_size: 11.0,
-            horizontal_padding: 8.0,
+            horizontal_padding: 18.0,
         });
     }
 
@@ -292,13 +293,10 @@ pub fn build_post_card_tight_spec<'a>(
         sub_header_texts.push(Cow::Borrowed(fi));
     }
 
-    let heading_text = if !is_compact {
-        post.clean_sub()
-            .filter(|s| !s.is_empty())
-            .map(Cow::Owned)
-    } else {
-        None
-    };
+    let heading_text = post
+        .clean_sub()
+        .filter(|s| !s.is_empty())
+        .map(Cow::Owned);
 
     let wrapped_pills = (replies_count > 0).then_some(WrappedPillsSpec {
         prefix_label: Some(Cow::Borrowed("Replies:")),
@@ -446,7 +444,6 @@ pub fn render_stream_post_card(
 
     let child_posts = collect_direct_nested_children(&current_path, &env.session.nested_quotes);
     let has_nested = !child_posts.is_empty();
-    let nested_min_w = if has_nested { 360.0 } else { 0.0 };
 
     let delete_confirm_opt: Option<&DeleteConfirmationState> = if for_screenshot {
         None
@@ -468,6 +465,17 @@ pub fn render_stream_post_card(
         CardWidthMode::Expand => Some(avail_stream_w),
         CardWidthMode::Fixed => Some(max_outer_w),
         CardWidthMode::Tight => {
+            let nested_min_w = if has_nested {
+                let parent_max_inner = (avail_stream_w - 32.0).max(160.0);
+                compute_nested_children_min_inner_width(
+                    ui.ctx(),
+                    env,
+                    &current_path,
+                    parent_max_inner,
+                )
+            } else {
+                0.0
+            };
             let leading = if env.is_container {
                 vec![format!("/{board_code}/#{thread_no}")]
             } else {
@@ -745,6 +753,139 @@ fn collect_direct_nested_children(
     children
 }
 
+fn compute_nested_children_min_inner_width(
+    ctx: &egui::Context,
+    env: StreamCardEnv<'_>,
+    parent_path: &[u64],
+    parent_avail_inner_w: f32,
+) -> f32 {
+    let child_nos = collect_direct_nested_children(parent_path, &env.session.nested_quotes);
+    if child_nos.is_empty() {
+        return 0.0;
+    }
+
+    let scale = env.font_scale.clamp(0.5, 3.0);
+    let for_screenshot = env.for_screenshot;
+    let nested_avail_w = (parent_avail_inner_w - 20.0).max(160.0);
+    let max_nested_outer_w = env.effective_max_outer_width(nested_avail_w);
+    let max_nested_inner_w = (max_nested_outer_w - 18.0).max(140.0);
+    let max_exp_h = (env.viewport_height - 110.0).max(200.0);
+    let padding = CardPadding {
+        top: 8.0,
+        right: 10.0,
+        bottom: 8.0,
+        left: 10.0,
+    };
+    let right_lbls = if for_screenshot {
+        Vec::new()
+    } else {
+        vec!["✕".to_string()]
+    };
+    let empty_replies = Vec::new();
+
+    let mut max_row_w = 0.0_f32;
+    for quoted_no in child_nos {
+        let Some(found) = env
+            .stream_index
+            .post_index_by_no
+            .get(&quoted_no)
+            .and_then(|&idx| env.stream.get(idx))
+            .or_else(|| env.stream.find_by_no(quoted_no))
+        else {
+            continue;
+        };
+
+        let quoted_post = found.post;
+        let child_board = found.board_code;
+        let child_thread_no = found.thread_no;
+        let mut child_path = parent_path.to_vec();
+        child_path.push(quoted_no);
+
+        let num_prefix = if env.is_container {
+            format!("↳ /{child_board}/#")
+        } else {
+            "↳ #".to_string()
+        };
+        let is_you = env.session.is_you_post(quoted_post.no);
+        let quotes_you = env.session.quotes_you_post(quoted_post);
+        let nested_media_mode = env.session.media_expansion_mode_at_path(&child_path);
+        let configured_media = configure_egui_post_media(EguiPostMediaConfig {
+            tab_id: env.tab_id,
+            client: env.client,
+            archive: env.archive,
+            board_code: child_board,
+            thread_no: child_thread_no,
+            post: quoted_post,
+            current_path: &child_path,
+            expansion_mode: nested_media_mode,
+            max_thumbnail_box: 110.0,
+            max_inner_width: max_nested_inner_w,
+            max_expanded_height: max_exp_h,
+            col_gap: 10.0,
+            font_scale: scale,
+            extra_min_text_width: 0.0,
+            image_scaling_mode: env.image_scaling_mode,
+            for_screenshot,
+        });
+        let media_spec = configured_media
+            .as_ref()
+            .map_or(CardMediaSpec::None, |m| m.resolve_spec(env.media_store));
+
+        let nested_replies = env
+            .stream_index
+            .replies_map
+            .get(&quoted_post.no)
+            .unwrap_or(&empty_replies);
+        let deeper_min_w = compute_nested_children_min_inner_width(
+            ctx,
+            env,
+            &child_path,
+            (nested_avail_w - 28.0).max(140.0),
+        );
+        let clean_com_str = env
+            .stream_index
+            .clean_comments
+            .get(&quoted_post.no)
+            .map(String::as_str);
+        let clean_fb = if clean_com_str.is_none() {
+            quoted_post.clean_com()
+        } else {
+            None
+        };
+        let spec = build_post_card_tight_spec(
+            quoted_post,
+            scale,
+            true,
+            padding,
+            &num_prefix,
+            false,
+            false,
+            is_you,
+            quotes_you,
+            false,
+            false,
+            false,
+            false,
+            &[],
+            &[],
+            &right_lbls,
+            None,
+            false,
+            media_spec,
+            nested_replies.len(),
+            clean_com_str.or(clean_fb.as_deref()),
+            None,
+            false,
+            deeper_min_w,
+        );
+        let child_outer_w =
+            compute_egui_card_width(ctx, &spec, nested_avail_w, env.max_card_width)
+                .min(nested_avail_w);
+        max_row_w = max_row_w.max(child_outer_w + 20.0);
+    }
+    max_row_w
+}
+
 fn render_nested_replies_recursive(
     ui: &mut Ui,
     env: StreamCardEnv<'_>,
@@ -875,6 +1016,16 @@ fn render_nested_replies_recursive(
                     } else {
                         None
                     };
+                    let deeper_min_w = if has_deeper {
+                        compute_nested_children_min_inner_width(
+                            ui.ctx(),
+                            env,
+                            &child_path,
+                            (nested_avail_w - 28.0).max(140.0),
+                        )
+                    } else {
+                        0.0
+                    };
                     let spec = build_post_card_tight_spec(
                         quoted_post,
                         scale,
@@ -899,14 +1050,14 @@ fn render_nested_replies_recursive(
                         clean_com_str.or(clean_fb.as_deref()),
                         None,
                         false,
-                        if has_deeper { 300.0 } else { 0.0 },
+                        deeper_min_w,
                     );
                     Some(
                         compute_egui_card_width(
                             ui.ctx(),
                             &spec,
                             nested_avail_w,
-                            max_nested_outer_w,
+                            env.max_card_width,
                         )
                         .min(nested_avail_w),
                     )
@@ -1142,6 +1293,7 @@ fn render_post_header_left(
 ) {
     let p = *env.palette;
     let for_screenshot = env.for_screenshot;
+    ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
 
     if !for_screenshot && show_select_checkbox {
         let chk_label = if is_selected { "✓" } else { "☐" };

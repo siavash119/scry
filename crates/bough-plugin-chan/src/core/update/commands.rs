@@ -601,18 +601,6 @@ impl ChanCore {
                     );
                 }
             }
-            AppCommand::IncreaseFontSize => {
-                self.settings.step_font_scale(0.1);
-                out.save_settings = true;
-            }
-            AppCommand::DecreaseFontSize => {
-                self.settings.step_font_scale(-0.1);
-                out.save_settings = true;
-            }
-            AppCommand::ResetFontSize => {
-                self.settings.reset_font_scale();
-                out.save_settings = true;
-            }
             AppCommand::TogglePostNesting => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);

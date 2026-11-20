@@ -37,7 +37,7 @@ pub fn compute_egui_stream_geometry_key(
     if include_viewport_height {
         (viewport_height.max(1.0).round() as u32).hash(&mut hasher);
     }
-    ((font_scale.clamp(0.5, 3.0) * 100.0).round() as u32).hash(&mut hasher);
+    ((font_scale.clamp(0.5, 3.0) * 1000.0).round() as u32).hash(&mut hasher);
     width_mode.hash(&mut hasher);
     (max_card_width.max(0.0).round() as u32).hash(&mut hasher);
     state_hash.hash(&mut hasher);

@@ -16,7 +16,9 @@ use crate::settings_form::{
     settings_reset_chip, settings_row, settings_toggle_row,
 };
 use crate::theme::{AppPalette, hex_to_color, text_input_style, validated_text_input_style};
-use crate::toolbar::{Toolbar, toolbar_button, toolbar_toggle_button};
+use crate::toolbar::{
+    Toolbar, toolbar_button, toolbar_disabled_button_style, toolbar_pill, toolbar_toggle_button,
+};
 
 /// Settings surface width threshold below which the `210px` left rail collapses into a wrapping top bar.
 pub const SETTINGS_TOP_NAV_BREAKPOINT: f32 = 680.0;
@@ -617,6 +619,147 @@ fn view_appearance_section<'a>(
         Some("Applies across Browser Shell chrome and plugins that follow the global theme."),
         None,
         global_body.boxed(),
+        &p,
+    ));
+
+    let ui_scale = bough_core::normalize_ui_scale(shell_settings.ui_scale);
+    let can_dec_scale = ui_scale > bough_core::MIN_UI_SCALE + 0.01;
+    let can_inc_scale = ui_scale < bough_core::MAX_UI_SCALE - 0.01;
+    let is_scale_modified = (ui_scale - bough_core::DEFAULT_UI_SCALE).abs() > 0.01;
+    let dec_scale: Element<'a, ShellSettingsMessage> = if can_dec_scale {
+        toolbar_button("−", &p, ShellSettingsMessage::DecreaseUiScale)
+    } else {
+        button(text("−").size(12))
+            .padding([4, 8])
+            .style(move |_theme, _status| toolbar_disabled_button_style(&p))
+            .boxed()
+    };
+    let inc_scale: Element<'a, ShellSettingsMessage> = if can_inc_scale {
+        toolbar_button("+", &p, ShellSettingsMessage::IncreaseUiScale)
+    } else {
+        button(text("+").size(12))
+            .padding([4, 8])
+            .style(move |_theme, _status| toolbar_disabled_button_style(&p))
+            .boxed()
+    };
+    let scale_pill = toolbar_pill(format!("{ui_scale:.1}x ({:.0}%)", ui_scale * 100.0), &p);
+    let mut scale_controls = row![dec_scale, scale_pill, inc_scale]
+        .spacing(6)
+        .align_y(Alignment::Center);
+    if is_scale_modified {
+        scale_controls =
+            scale_controls.push(toolbar_button("Reset", &p, ShellSettingsMessage::ResetUiScale));
+    }
+
+    let ui_font_pt = bough_core::normalize_ui_font_size(shell_settings.ui_font_size);
+    let can_dec_ui_pt = ui_font_pt > bough_core::MIN_UI_FONT_SIZE_PT;
+    let can_inc_ui_pt = ui_font_pt < bough_core::MAX_UI_FONT_SIZE_PT;
+    let is_ui_pt_modified = ui_font_pt != bough_core::DEFAULT_UI_FONT_SIZE_PT;
+    let dec_ui_pt: Element<'a, ShellSettingsMessage> = if can_dec_ui_pt {
+        toolbar_button("−1pt", &p, ShellSettingsMessage::DecreaseUiFontSize)
+    } else {
+        button(text("−1pt").size(12))
+            .padding([4, 8])
+            .style(move |_theme, _status| toolbar_disabled_button_style(&p))
+            .boxed()
+    };
+    let inc_ui_pt: Element<'a, ShellSettingsMessage> = if can_inc_ui_pt {
+        toolbar_button("+1pt", &p, ShellSettingsMessage::IncreaseUiFontSize)
+    } else {
+        button(text("+1pt").size(12))
+            .padding([4, 8])
+            .style(move |_theme, _status| toolbar_disabled_button_style(&p))
+            .boxed()
+    };
+    let mut ui_pt_controls = row![
+        dec_ui_pt,
+        toolbar_pill(format!("{ui_font_pt}pt"), &p),
+        inc_ui_pt,
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    if is_ui_pt_modified {
+        ui_pt_controls = ui_pt_controls.push(toolbar_button(
+            "Reset",
+            &p,
+            ShellSettingsMessage::ResetUiFontSize,
+        ));
+    }
+
+    let tab_font_pt = bough_core::normalize_tab_font_size(shell_settings.tab_font_size);
+    let can_dec_tab_pt = tab_font_pt > bough_core::MIN_TAB_FONT_SIZE_PT;
+    let can_inc_tab_pt = tab_font_pt < bough_core::MAX_TAB_FONT_SIZE_PT;
+    let is_tab_pt_modified = tab_font_pt != bough_core::DEFAULT_TAB_FONT_SIZE_PT;
+    let dec_tab_pt: Element<'a, ShellSettingsMessage> = if can_dec_tab_pt {
+        toolbar_button("−1pt", &p, ShellSettingsMessage::DecreaseTabFontSize)
+    } else {
+        button(text("−1pt").size(12))
+            .padding([4, 8])
+            .style(move |_theme, _status| toolbar_disabled_button_style(&p))
+            .boxed()
+    };
+    let inc_tab_pt: Element<'a, ShellSettingsMessage> = if can_inc_tab_pt {
+        toolbar_button("+1pt", &p, ShellSettingsMessage::IncreaseTabFontSize)
+    } else {
+        button(text("+1pt").size(12))
+            .padding([4, 8])
+            .style(move |_theme, _status| toolbar_disabled_button_style(&p))
+            .boxed()
+    };
+    let mut tab_pt_controls = row![
+        dec_tab_pt,
+        toolbar_pill(format!("{tab_font_pt}pt"), &p),
+        inc_tab_pt,
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    if is_tab_pt_modified {
+        tab_pt_controls = tab_pt_controls.push(toolbar_button(
+            "Reset",
+            &p,
+            ShellSettingsMessage::ResetTabFontSize,
+        ));
+    }
+
+    let any_typo_modified = is_scale_modified || is_ui_pt_modified || is_tab_pt_modified;
+    let reset_typo = any_typo_modified.then(|| {
+        (
+            "Reset All".to_string(),
+            ShellSettingsMessage::ResetDisplayAndTypography,
+        )
+    });
+    let typo_body = column![
+        settings_row(
+            "UI & Font Scale",
+            Some("Scales the entire application in 0.1x steps (0.5x – 2.5x). Shortcuts: Ctrl+=, Ctrl+-, Ctrl+0."),
+            scale_controls.boxed(),
+            detail_width,
+            &p,
+        ),
+        settings_row(
+            "UI Chrome Font Size",
+            Some("Base point size (9pt – 24pt, default 13pt) for general shell UI text, buttons, and menus."),
+            ui_pt_controls.boxed(),
+            detail_width,
+            &p,
+        ),
+        settings_row(
+            "Sidebar Tab Font Size",
+            Some("Base point size (9pt – 22pt, default 12pt) for Tree Style Tab titles and sidebar chrome."),
+            tab_pt_controls.boxed(),
+            detail_width,
+            &p,
+        ),
+    ]
+    .spacing(10)
+    .boxed();
+    col = col.push(settings_card(
+        "Display & Typography",
+        Some(
+            "Configure application-wide DPI zoom alongside specific base point sizes for UI chrome and sidebar tabs.",
+        ),
+        reset_typo,
+        typo_body,
         &p,
     ));
 

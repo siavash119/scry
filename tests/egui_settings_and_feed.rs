@@ -102,12 +102,18 @@ fn test_egui_all_5_chan_settings_sections_notes_settings_and_321_item_cross_plug
         );
     }
 
-    // Mutate ChanPlugin settings across General, Storage, Screenshots, Auth, and Filters,
+    // Mutate Browser Shell General UI scale + ChanPlugin settings across General, Storage, Screenshots, Auth, and Filters,
     // then re-render those sections in egui to verify live control state reflection
     // (rule-count badges on SegmentedChoices, Relative mode InfoCallout, dirty Save buttons, etc.)!
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::IncreaseUiScale,
+        false,
+    ));
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Settings(rschan::model::settings::SettingsMessage::IncreaseFontSize),
+        rschan::Message::Settings(
+            rschan::model::settings::SettingsMessage::IncreaseAutoUpdateInterval,
+        ),
     );
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
@@ -137,7 +143,7 @@ fn test_egui_all_5_chan_settings_sections_notes_settings_and_321_item_cross_plug
         rschan::Message::Settings(rschan::model::settings::SettingsMessage::SavePostFilters),
     );
 
-    for section_id in ["chan:general", "chan:screenshots", "chan:filters"] {
+    for section_id in ["appearance", "chan:general", "chan:screenshots", "chan:filters"] {
         shell.apply_settings_event(SettingsEvent::ui(
             ShellSettingsMessage::SelectSection(section_id.to_string()),
             false,
@@ -145,8 +151,13 @@ fn test_egui_all_5_chan_settings_sections_notes_settings_and_321_item_cross_plug
         shell.run_headless_frame(&ctx, wide_input());
     }
 
+    assert!(shell.settings().shell_settings().ui_scale > 1.0);
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::ResetUiScale,
+        false,
+    ));
     let chan_core = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan plugin");
-    assert!(chan_core.settings.post_font_scale > 1.0);
+    assert_eq!(chan_core.settings.auto_update_interval_secs, 35);
     assert_eq!(
         chan_core
             .settings
@@ -335,4 +346,271 @@ fn test_egui_all_5_chan_settings_sections_notes_settings_and_321_item_cross_plug
         ctx.try_load_bytes(&ephem_uri).is_err(),
         "closing individual PrivateTab must evict its private:// bytes and forget its texture"
     );
+}
+
+#[test]
+fn test_egui_ui_scale_general_setting_and_shortcuts_never_mismatch_pixels_per_point_or_corrupt_galleys() {
+    use std::sync::{Arc, Mutex};
+
+    fn collect_text_shape_ppps(shape: &egui::epaint::Shape, out: &mut Vec<(f32, String)>) {
+        match shape {
+            egui::epaint::Shape::Text(ts) => {
+                out.push((ts.galley.pixels_per_point, ts.galley.text().to_string()));
+            }
+            egui::epaint::Shape::Vec(vec) => {
+                for s in vec {
+                    collect_text_shape_ppps(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn assert_output_tessellates_without_ppp_mismatch(
+        ctx: &egui::Context,
+        output: &egui::FullOutput,
+        step_label: &str,
+    ) -> Vec<String> {
+        let out_ppp = output.pixels_per_point;
+        let mut ppps = Vec::new();
+        for clipped in &output.shapes {
+            collect_text_shape_ppps(&clipped.shape, &mut ppps);
+        }
+        let mut all_texts = Vec::with_capacity(ppps.len());
+        for (galley_ppp, txt) in ppps {
+            assert!(
+                (galley_ppp - out_ppp).abs() <= 1e-3,
+                "{step_label}: text galley {txt:?} had pixels_per_point={galley_ppp} != output.pixels_per_point={out_ppp} (would trigger epaint WARNING and corrupt glyphs!)"
+            );
+            all_texts.push(txt);
+        }
+        let _ = ctx.tessellate(output.shapes.clone(), out_ppp);
+        all_texts
+    }
+
+    // Shared queue of events to inject directly into child `ViewportClass::Immediate` `SettingsWindow`
+    // *mid-frame* (while root viewport shapes are already laid out, matching native `eframe`!).
+    let pending_child_events: Arc<Mutex<Vec<egui::Event>>> = Arc::new(Mutex::new(Vec::new()));
+    let child_rendered_texts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        let child_ev_q = Arc::clone(&pending_child_events);
+        let child_txts = Arc::clone(&child_rendered_texts);
+        egui::Context::set_immediate_viewport_renderer(move |egui_ctx, mut immediate_viewport| {
+            let vp_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(880.0, 640.0));
+            let evs = child_ev_q
+                .lock()
+                .map(|mut g| std::mem::take(&mut *g))
+                .unwrap_or_default();
+            let mut raw = egui::RawInput {
+                viewport_id: immediate_viewport.ids.this,
+                screen_rect: Some(vp_rect),
+                events: evs,
+                ..Default::default()
+            };
+            raw.viewports.insert(
+                immediate_viewport.ids.this,
+                egui::ViewportInfo {
+                    parent: Some(immediate_viewport.ids.parent),
+                    inner_rect: Some(vp_rect),
+                    ..Default::default()
+                },
+            );
+            let mut child_out = egui_ctx.run_ui(raw, |ui| {
+                (immediate_viewport.viewport_ui_cb)(ui);
+            });
+            child_out.textures_delta.clear();
+            let txts = assert_output_tessellates_without_ppp_mismatch(
+                egui_ctx,
+                &child_out,
+                "immediate child viewport",
+            );
+            if let Ok(mut g) = child_txts.lock() {
+                *g = txts;
+            }
+        });
+    }
+
+    let sandbox = TestSandbox::new("egui_ui_scale_no_ppp_warning_or_corruption");
+    let profile =
+        ShellProfile::sandboxed("bough-egui-scale", "bough", false, &sandbox).with_toolkit_id("egui");
+    let mut router = ViewRouter::new();
+    router.register_plugin(ChanPlugin::new_plugin());
+    router.register_plugin(NotesPlugin::new());
+
+    let mut tree: TabTree<PluginRoute> = TabTree::new();
+    tree.add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
+    let mut shell = BrowserShell::new_with_tree(profile, router, tree);
+
+    for msg in [
+        rschan::model::settings::SettingsMessage::SiteApiBaseChanged("http://127.0.0.1:9".to_string()),
+        rschan::model::settings::SettingsMessage::SiteImageBaseChanged("http://127.0.0.1:9".to_string()),
+        rschan::model::settings::SettingsMessage::SiteStaticBaseChanged("http://127.0.0.1:9".to_string()),
+        rschan::model::settings::SettingsMessage::SiteSysBaseChanged("http://127.0.0.1:9".to_string()),
+        rschan::model::settings::SettingsMessage::SaveSiteConfig,
+    ] {
+        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, rschan::Message::Settings(msg));
+    }
+
+    let ctx = egui::Context::default();
+    ctx.set_embed_viewports(false);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0));
+    let base_raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    // 1. Open a 4chan thread with rich comments (`>>quote`, `>greentext`, URL) so `RichCommentCacheKey`
+    //    caches `Arc<Galley>`s at `1.0x` (`pixels_per_point = 1.0`).
+    shell.submit_url("/g/thread/950000");
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    let out0 = shell.run_headless_frame(&ctx, base_raw());
+    assert_output_tessellates_without_ppp_mismatch(&ctx, &out0, "boot");
+    let thread_tid = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("thread_tid");
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        rschan::Message::ThreadLoaded {
+            tab_id: thread_tid,
+            result: Ok(Thread {
+                posts: vec![
+                    Post {
+                        no: 950_000,
+                        resto: 0,
+                        time: 1_715_950_000,
+                        name: "Anonymous".to_string(),
+                        com: Some("OP body with https://example.org and &gt;greentext".to_string()),
+                        ..Default::default()
+                    },
+                    Post {
+                        no: 950_001,
+                        resto: 950_000,
+                        time: 1_715_950_001,
+                        name: "Anonymous".to_string(),
+                        com: Some("&gt;&gt;950000 Cached rich comment reply".to_string()),
+                        ..Default::default()
+                    },
+                ],
+            }),
+        },
+    );
+    let out_1x = shell.run_headless_frame(&ctx, base_raw());
+    assert_output_tessellates_without_ppp_mismatch(&ctx, &out_1x, "thread 1.0x");
+    assert!((ctx.zoom_factor() - 1.0).abs() < 1e-4);
+
+    // 2. Open Settings (`Ctrl+,`): verify default section is `"appearance"` containing `"UI & Font Scale"`,
+    //    `"UI Chrome Font Size"`, and `"Sidebar Tab Font Size"`, while `"chan:general"` exposes `"Post Font Size"` (`pt`).
+    let wid = shell.workspace().focused_id().expect("wid");
+    shell.execute_shell_command(Some(wid), ShellCommand::OpenSettings);
+    assert_eq!(shell.settings().window_section(), "appearance");
+    let out_app = shell.run_headless_frame(&ctx, base_raw());
+    assert_output_tessellates_without_ppp_mismatch(&ctx, &out_app, "settings appearance root");
+    let app_texts = child_rendered_texts.lock().expect("lock").clone();
+    assert!(
+        app_texts.iter().any(|t| t.contains("UI & Font Scale"))
+            && app_texts.iter().any(|t| t.contains("UI Chrome Font Size"))
+            && app_texts.iter().any(|t| t.contains("Sidebar Tab Font Size")),
+        "Browser Shell Appearance section must expose 'UI & Font Scale', 'UI Chrome Font Size', and 'Sidebar Tab Font Size'"
+    );
+
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::IncreaseUiFontSize,
+        true,
+    ));
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::IncreaseTabFontSize,
+        true,
+    ));
+    assert_eq!(shell.settings().shell_settings().ui_font_size, 14);
+    assert_eq!(shell.settings().shell_settings().tab_font_size, 13);
+
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::SelectSection("chan:general".to_string()),
+        true,
+    ));
+    let out_chan_gen = shell.run_headless_frame(&ctx, base_raw());
+    assert_output_tessellates_without_ppp_mismatch(&ctx, &out_chan_gen, "chan:general root");
+    let chan_gen_texts = child_rendered_texts.lock().expect("lock").clone();
+    assert!(
+        chan_gen_texts.iter().any(|t| t.contains("Post Font Size")),
+        "4chan plugin settings must expose 'Post Font Size' in pt"
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        rschan::Message::Settings(rschan::model::settings::SettingsMessage::PostFontSizeInputChanged(
+            "16".to_string(),
+        )),
+    );
+    assert_eq!(
+        shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .settings
+            .effective_post_font_size(),
+        16
+    );
+    let out_post_16pt = shell.run_headless_frame(&ctx, base_raw());
+    assert_output_tessellates_without_ppp_mismatch(&ctx, &out_post_16pt, "post_font_size 16pt");
+
+    // 3. Press `Ctrl+=`, `Ctrl+-`, and `Ctrl+0` BOTH on the root browser window AND mid-frame inside
+    //    the Immediate `SettingsWindow` child viewport, verifying ZERO `pixels_per_point` mismatch!
+    let ctrl_key_ev = |key: egui::Key| egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        },
+    };
+
+    for step in 1..=2 {
+        let mut raw = base_raw();
+        raw.events.push(ctrl_key_ev(egui::Key::Equals));
+        raw.events.push(egui::Event::Text("=".to_string()));
+        let out = shell.run_headless_frame(&ctx, raw);
+        assert_output_tessellates_without_ppp_mismatch(&ctx, &out, &format!("root Ctrl+= #{step}"));
+    }
+    assert!((shell.settings().shell_settings().ui_scale - 1.2).abs() < 1e-4);
+    assert!((ctx.zoom_factor() - 1.2).abs() < 1e-4);
+
+    // Inject `Ctrl+=` mid-frame inside the Immediate `SettingsWindow` child viewport -> `1.3x` on next root pass!
+    pending_child_events
+        .lock()
+        .expect("lock")
+        .push(ctrl_key_ev(egui::Key::Equals));
+    let out_mid_plus = shell.run_headless_frame(&ctx, base_raw());
+    assert_output_tessellates_without_ppp_mismatch(&ctx, &out_mid_plus, "mid-frame settings Ctrl+=");
+    let out_settled_plus = shell.run_headless_frame(&ctx, base_raw());
+    assert_output_tessellates_without_ppp_mismatch(&ctx, &out_settled_plus, "settled settings Ctrl+=");
+    assert!((shell.settings().shell_settings().ui_scale - 1.3).abs() < 1e-4);
+    assert!((ctx.zoom_factor() - 1.3).abs() < 1e-4);
+
+    // Inject `Ctrl+-` mid-frame inside SettingsWindow -> `1.2x`
+    pending_child_events
+        .lock()
+        .expect("lock")
+        .push(ctrl_key_ev(egui::Key::Minus));
+    let out_mid_minus = shell.run_headless_frame(&ctx, base_raw());
+    assert_output_tessellates_without_ppp_mismatch(&ctx, &out_mid_minus, "mid-frame settings Ctrl+-");
+    let out_settled_minus = shell.run_headless_frame(&ctx, base_raw());
+    assert_output_tessellates_without_ppp_mismatch(&ctx, &out_settled_minus, "settled settings Ctrl+-");
+    assert!((shell.settings().shell_settings().ui_scale - 1.2).abs() < 1e-4);
+    assert!((ctx.zoom_factor() - 1.2).abs() < 1e-4);
+
+    // Inject `Ctrl+0` mid-frame inside SettingsWindow -> `1.0x`
+    pending_child_events
+        .lock()
+        .expect("lock")
+        .push(ctrl_key_ev(egui::Key::Num0));
+    let out_mid_zero = shell.run_headless_frame(&ctx, base_raw());
+    assert_output_tessellates_without_ppp_mismatch(&ctx, &out_mid_zero, "mid-frame settings Ctrl+0");
+    let out_settled_zero = shell.run_headless_frame(&ctx, base_raw());
+    assert_output_tessellates_without_ppp_mismatch(&ctx, &out_settled_zero, "settled settings Ctrl+0");
+    assert!((shell.settings().shell_settings().ui_scale - 1.0).abs() < 1e-4);
+    assert!((ctx.zoom_factor() - 1.0).abs() < 1e-4);
 }

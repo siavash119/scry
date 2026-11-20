@@ -361,6 +361,23 @@ impl IcedSettingsChrome {
                 _ => {}
             }
         }
+        let (_, shell_match) = ctrl.match_shell_input(input, is_input_focused);
+        ctrl.clear_key_sequence();
+        match shell_match {
+            bough_core::SequenceMatchOutcome::Matched(bough_core::ShellCommand::IncreaseUiScale) => {
+                ctrl.step_ui_scale(bough_core::UI_SCALE_STEP);
+                return Some(Task::none());
+            }
+            bough_core::SequenceMatchOutcome::Matched(bough_core::ShellCommand::DecreaseUiScale) => {
+                ctrl.step_ui_scale(-bough_core::UI_SCALE_STEP);
+                return Some(Task::none());
+            }
+            bough_core::SequenceMatchOutcome::Matched(bough_core::ShellCommand::ResetUiScale) => {
+                ctrl.reset_ui_scale();
+                return Some(Task::none());
+            }
+            _ => {}
+        }
         if matches!(input.key, DomainKey::Named(DomainNamedKey::Escape))
             && !input.ctrl
             && !input.alt

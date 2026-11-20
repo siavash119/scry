@@ -149,7 +149,7 @@ impl ChanScreenshotJob {
             archive,
             render_width,
             render_height,
-            font_scale: core.settings.post_font_scale,
+            font_scale: core.settings.effective_post_font_scale(),
             op_comment_max_height: core.settings.op_comment_max_height,
             post_card_width_mode,
             post_card_max_width,
@@ -183,7 +183,7 @@ impl ChanScreenshotJob {
     /// Constructs a toolkit-free [`ChanScreenshotJob`] from a prepared CLI screenshot request.
     pub fn from_cli_request(prep: &crate::cli::PreparedScreenshotInput) -> Result<Self, String> {
         let render_width = prep.width as f32;
-        let font_scale = prep.settings.post_font_scale;
+        let font_scale = prep.settings.effective_post_font_scale();
         let op_time = prep.thread.op().map(|op| op.time).unwrap_or(0);
 
         let (session, tab_kind, plan) = TabSession::from_cli_screenshot_request_with_config(

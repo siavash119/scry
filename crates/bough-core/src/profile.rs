@@ -9,7 +9,57 @@ pub const DEFAULT_SETTINGS_WINDOW_WIDTH: f32 = 880.0;
 pub const DEFAULT_SETTINGS_WINDOW_HEIGHT: f32 = 640.0;
 pub const MIN_SETTINGS_WINDOW_WIDTH: f32 = 560.0;
 pub const MIN_SETTINGS_WINDOW_HEIGHT: f32 = 420.0;
+pub const DEFAULT_UI_SCALE: f32 = 1.0;
+pub const MIN_UI_SCALE: f32 = 0.5;
+pub const MAX_UI_SCALE: f32 = 2.5;
+pub const UI_SCALE_STEP: f32 = 0.1;
+pub const DEFAULT_UI_FONT_SIZE_PT: u16 = 13;
+pub const MIN_UI_FONT_SIZE_PT: u16 = 9;
+pub const MAX_UI_FONT_SIZE_PT: u16 = 24;
+pub const DEFAULT_TAB_FONT_SIZE_PT: u16 = 12;
+pub const MIN_TAB_FONT_SIZE_PT: u16 = 9;
+pub const MAX_TAB_FONT_SIZE_PT: u16 = 22;
 pub const SETTINGS_BUNDLE_VERSION: u32 = 1;
+
+/// Normalizes an application-wide UI & font zoom factor into `[MIN_UI_SCALE, MAX_UI_SCALE]`
+/// rounded to `0.05` precision (`1.0` fallback on non-finite values).
+pub fn normalize_ui_scale(scale: f32) -> f32 {
+    if !scale.is_finite() || scale <= 0.0 {
+        DEFAULT_UI_SCALE
+    } else {
+        ((scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE)) * 20.0).round() / 20.0
+    }
+}
+
+/// Normalizes a general UI chrome font point size into `[MIN_UI_FONT_SIZE_PT, MAX_UI_FONT_SIZE_PT]`.
+pub fn normalize_ui_font_size(size_pt: u16) -> u16 {
+    if size_pt == 0 {
+        DEFAULT_UI_FONT_SIZE_PT
+    } else {
+        size_pt.clamp(MIN_UI_FONT_SIZE_PT, MAX_UI_FONT_SIZE_PT)
+    }
+}
+
+/// Normalizes a sidebar tab font point size into `[MIN_TAB_FONT_SIZE_PT, MAX_TAB_FONT_SIZE_PT]`.
+pub fn normalize_tab_font_size(size_pt: u16) -> u16 {
+    if size_pt == 0 {
+        DEFAULT_TAB_FONT_SIZE_PT
+    } else {
+        size_pt.clamp(MIN_TAB_FONT_SIZE_PT, MAX_TAB_FONT_SIZE_PT)
+    }
+}
+
+fn default_ui_scale() -> f32 {
+    DEFAULT_UI_SCALE
+}
+
+fn default_ui_font_size() -> u16 {
+    DEFAULT_UI_FONT_SIZE_PT
+}
+
+fn default_tab_font_size() -> u16 {
+    DEFAULT_TAB_FONT_SIZE_PT
+}
 
 fn default_theme_name() -> String {
     "dark".to_string()
@@ -155,6 +205,12 @@ impl ImageScalingMode {
 /// Global browser shell configuration persisted at `<config_dir>/shell.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShellSettings {
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f32,
+    #[serde(default = "default_ui_font_size")]
+    pub ui_font_size: u16,
+    #[serde(default = "default_tab_font_size")]
+    pub tab_font_size: u16,
     #[serde(default = "default_theme_name")]
     pub theme: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -210,6 +266,9 @@ pub struct ShellSettings {
 impl Default for ShellSettings {
     fn default() -> Self {
         Self {
+            ui_scale: DEFAULT_UI_SCALE,
+            ui_font_size: DEFAULT_UI_FONT_SIZE_PT,
+            tab_font_size: DEFAULT_TAB_FONT_SIZE_PT,
             theme: default_theme_name(),
             custom_colors: None,
             keep_sidebar_global_theme: false,
@@ -239,6 +298,9 @@ impl Default for ShellSettings {
 
 impl ShellSettings {
     pub fn normalized(mut self) -> Self {
+        self.ui_scale = normalize_ui_scale(self.ui_scale);
+        self.ui_font_size = normalize_ui_font_size(self.ui_font_size);
+        self.tab_font_size = normalize_tab_font_size(self.tab_font_size);
         self.sidebar_width = self.sidebar_width.clamp(140.0, 700.0);
         self.window_width = self.window_width.max(480.0);
         self.window_height = self.window_height.max(360.0);
@@ -248,6 +310,61 @@ impl ShellSettings {
             *prefs = std::mem::take(prefs).normalized();
         }
         self
+    }
+
+    /// Steps `ui_scale` by `delta` (e.g. `+0.1` or `-0.1`), clamping to `[MIN_UI_SCALE, MAX_UI_SCALE]`
+    /// at `0.1` increments.
+    pub fn step_ui_scale(&mut self, delta: f32) -> f32 {
+        let base = if self.ui_scale.is_finite() && self.ui_scale > 0.0 {
+            self.ui_scale
+        } else {
+            DEFAULT_UI_SCALE
+        };
+        let stepped = ((base + delta).clamp(MIN_UI_SCALE, MAX_UI_SCALE) * 10.0).round() / 10.0;
+        self.ui_scale = stepped;
+        stepped
+    }
+
+    /// Resets `ui_scale` to [`DEFAULT_UI_SCALE`] (`1.0`).
+    pub fn reset_ui_scale(&mut self) {
+        self.ui_scale = DEFAULT_UI_SCALE;
+    }
+
+    /// Steps `ui_font_size` by `delta` points, clamping to `[MIN_UI_FONT_SIZE_PT, MAX_UI_FONT_SIZE_PT]`.
+    pub fn step_ui_font_size(&mut self, delta: i16) -> u16 {
+        let cur = i32::from(normalize_ui_font_size(self.ui_font_size));
+        let stepped = (cur + i32::from(delta))
+            .clamp(i32::from(MIN_UI_FONT_SIZE_PT), i32::from(MAX_UI_FONT_SIZE_PT))
+            as u16;
+        self.ui_font_size = stepped;
+        stepped
+    }
+
+    /// Resets `ui_font_size` to [`DEFAULT_UI_FONT_SIZE_PT`] (`13`).
+    pub fn reset_ui_font_size(&mut self) {
+        self.ui_font_size = DEFAULT_UI_FONT_SIZE_PT;
+    }
+
+    /// Steps `tab_font_size` by `delta` points, clamping to `[MIN_TAB_FONT_SIZE_PT, MAX_TAB_FONT_SIZE_PT]`.
+    pub fn step_tab_font_size(&mut self, delta: i16) -> u16 {
+        let cur = i32::from(normalize_tab_font_size(self.tab_font_size));
+        let stepped = (cur + i32::from(delta))
+            .clamp(i32::from(MIN_TAB_FONT_SIZE_PT), i32::from(MAX_TAB_FONT_SIZE_PT))
+            as u16;
+        self.tab_font_size = stepped;
+        stepped
+    }
+
+    /// Resets `tab_font_size` to [`DEFAULT_TAB_FONT_SIZE_PT`] (`12`).
+    pub fn reset_tab_font_size(&mut self) {
+        self.tab_font_size = DEFAULT_TAB_FONT_SIZE_PT;
+    }
+
+    /// Resets `ui_scale`, `ui_font_size`, and `tab_font_size` to defaults.
+    pub fn reset_display_and_typography(&mut self) {
+        self.ui_scale = DEFAULT_UI_SCALE;
+        self.ui_font_size = DEFAULT_UI_FONT_SIZE_PT;
+        self.tab_font_size = DEFAULT_TAB_FONT_SIZE_PT;
     }
 
     /// Returns a portable clone of `ShellSettings` with machine-local profile directory overrides

@@ -87,6 +87,12 @@ pub fn ui_sidebar_for_window(
     };
 
     // 1. Navigation & Address Bar Row (`◀`, `▶`, URL TextEdit, `→`)
+    let tab_pt = f32::from(bough_core::normalize_tab_font_size(
+        shell.settings.shell_settings().tab_font_size,
+    ));
+    let tab_icon_pt = (tab_pt - 1.0).max(9.0);
+    let tab_small_pt = (tab_pt - 2.0).max(8.0);
+    let tab_row_h = (tab_pt + 4.0).max(15.0);
     let url_placeholder = shell.settings.profile().url_placeholder.clone();
     let url_id = sidebar_url_input_id(wid);
     {
@@ -95,14 +101,20 @@ pub fn ui_sidebar_for_window(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             if ui
-                .add_enabled(can_go_back, egui::Button::new("◀"))
+                .add_enabled(
+                    can_go_back,
+                    egui::Button::new(RichText::new("◀").size(tab_icon_pt)),
+                )
                 .on_hover_text("Back")
                 .clicked()
             {
                 ops.push(DeferredSidebarOp::NavigateBack);
             }
             if ui
-                .add_enabled(can_go_fwd, egui::Button::new("▶"))
+                .add_enabled(
+                    can_go_fwd,
+                    egui::Button::new(RichText::new("▶").size(tab_icon_pt)),
+                )
                 .on_hover_text("Forward")
                 .clicked()
             {
@@ -111,13 +123,18 @@ pub fn ui_sidebar_for_window(
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if ui.button("→").on_hover_text("Go").clicked() {
+                if ui
+                    .button(RichText::new("→").size(tab_pt))
+                    .on_hover_text("Go")
+                    .clicked()
+                {
                     ops.push(DeferredSidebarOp::SubmitUrl);
                 }
                 let avail = ui.available_width().max(40.0);
                 let edit_resp = ui.add(
                     TextEdit::singleline(&mut ch.sidebar_url_input)
                         .id(url_id)
+                        .font(egui::FontId::proportional(tab_pt))
                         .hint_text(url_placeholder)
                         .desired_width(avail),
                 );
@@ -368,9 +385,10 @@ pub fn ui_sidebar_for_window(
                             .fill(row_bg)
                             .stroke(row_border)
                             .corner_radius(CornerRadius::same(4))
-                            .inner_margin(Margin::symmetric(6, 4))
+                            .inner_margin(Margin::symmetric(6, 3))
                             .show(ui, |ui| {
                                 ui.set_min_width((ui.available_width() - 2.0).max(40.0));
+                                ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 4.0;
 
@@ -378,23 +396,31 @@ pub fn ui_sidebar_for_window(
                                     if item.has_children {
                                         let chev = if item.is_collapsed { "▸" } else { "▾" };
                                         if ui
-                                            .small_button(RichText::new(chev).color(p.text_secondary))
+                                            .small_button(
+                                                RichText::new(chev)
+                                                    .size(tab_icon_pt)
+                                                    .color(p.text_secondary),
+                                            )
                                             .clicked()
                                         {
                                             ops.push(DeferredSidebarOp::ToggleCollapse(item.id));
                                         }
                                     } else {
-                                        ui.add_space(14.0);
+                                        ui.add_space(tab_icon_pt + 1.0);
                                     }
 
-                                    ui.label(RichText::new(icon).size(12.0));
+                                    ui.label(RichText::new(icon).size(tab_icon_pt));
 
                                     // Right-aligned close button & rolled-up TabBadge pills, with the
                                     // remaining middle width allocated to the clickable/draggable title.
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         ui.spacing_mut().item_spacing.x = 3.0;
                                         if ui
-                                            .small_button(RichText::new("✕").color(p.text_muted))
+                                            .small_button(
+                                                RichText::new("✕")
+                                                    .size(tab_small_pt)
+                                                    .color(p.text_muted),
+                                            )
                                             .on_hover_text("Close tab")
                                             .clicked()
                                         {
@@ -404,6 +430,7 @@ pub fn ui_sidebar_for_window(
                                             render_badge_pill(
                                                 ui,
                                                 alert,
+                                                tab_small_pt,
                                                 p.danger,
                                                 contrast_text_on_color(&p, p.danger),
                                             );
@@ -418,6 +445,7 @@ pub fn ui_sidebar_for_window(
                                             render_badge_pill(
                                                 ui,
                                                 &lbl,
+                                                tab_small_pt,
                                                 p.match_highlight,
                                                 contrast_text_on_highlight(&p),
                                             );
@@ -426,6 +454,7 @@ pub fn ui_sidebar_for_window(
                                             render_badge_pill(
                                                 ui,
                                                 &item.total_primary_count.to_string(),
+                                                tab_small_pt,
                                                 p.accent,
                                                 contrast_text_on_color(&p, p.accent),
                                             );
@@ -433,7 +462,7 @@ pub fn ui_sidebar_for_window(
 
                                         let rem_w = ui.available_width().max(24.0);
                                         ui.allocate_ui_with_layout(
-                                            egui::vec2(rem_w, 18.0),
+                                            egui::vec2(rem_w, tab_row_h),
                                             Layout::left_to_right(Align::Center),
                                             |ui| {
                                                 if renaming_tab == Some(item.id) {
@@ -444,6 +473,7 @@ pub fn ui_sidebar_for_window(
                                                                 &mut ch.renaming_title,
                                                             )
                                                             .id(ren_id)
+                                                            .font(egui::FontId::proportional(tab_pt))
                                                             .desired_width(rem_w),
                                                         );
                                                         if pending_focus_rename {
@@ -474,10 +504,10 @@ pub fn ui_sidebar_for_window(
                                                     }
                                                 } else {
                                                     let title_resp = ui.add_sized(
-                                                        [rem_w, 18.0],
+                                                        [rem_w, tab_row_h],
                                                         egui::Label::new(
                                                             RichText::new(&item.title)
-                                                                .size(13.0)
+                                                                .size(tab_pt)
                                                                 .color(if item.is_active {
                                                                     p.text_primary
                                                                 } else {
@@ -711,6 +741,7 @@ pub fn ui_sidebar_for_window(
 fn render_badge_pill(
     ui: &mut egui::Ui,
     text: &str,
+    font_size: f32,
     bg: egui::Color32,
     fg: egui::Color32,
 ) {
@@ -719,7 +750,7 @@ fn render_badge_pill(
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(5, 1))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.0).strong().color(fg));
+            ui.label(RichText::new(text).size(font_size).strong().color(fg));
         });
 }
 

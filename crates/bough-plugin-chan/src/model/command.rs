@@ -41,9 +41,6 @@ pub enum AppCommand {
     NextPage,
     PrevPage,
     ToggleAutoUpdate,
-    IncreaseFontSize,
-    DecreaseFontSize,
-    ResetFontSize,
     TogglePostNesting,
     NavigateNextNested,
     NavigatePrevNested,
@@ -122,9 +119,6 @@ impl AppCommand {
                 AppCommand::OpenImageExternal,
                 AppCommand::CopyPostText,
                 AppCommand::CopyPostMedia,
-                AppCommand::IncreaseFontSize,
-                AppCommand::DecreaseFontSize,
-                AppCommand::ResetFontSize,
             ],
         },
         KeybindSection {
@@ -192,9 +186,6 @@ impl AppCommand {
             AppCommand::NextPage,
             AppCommand::PrevPage,
             AppCommand::ToggleAutoUpdate,
-            AppCommand::IncreaseFontSize,
-            AppCommand::DecreaseFontSize,
-            AppCommand::ResetFontSize,
             AppCommand::TogglePostNesting,
             AppCommand::NavigateNextNested,
             AppCommand::NavigatePrevNested,
@@ -256,9 +247,6 @@ impl AppCommand {
             AppCommand::NextPage => "next_page",
             AppCommand::PrevPage => "prev_page",
             AppCommand::ToggleAutoUpdate => "toggle_auto_update",
-            AppCommand::IncreaseFontSize => "increase_font_size",
-            AppCommand::DecreaseFontSize => "decrease_font_size",
-            AppCommand::ResetFontSize => "reset_font_size",
             AppCommand::TogglePostNesting => "toggle_post_nesting",
             AppCommand::NavigateNextNested => "navigate_next_nested",
             AppCommand::NavigatePrevNested => "navigate_prev_nested",
@@ -320,9 +308,6 @@ impl AppCommand {
             AppCommand::NextPage => "Next Board Index Page",
             AppCommand::PrevPage => "Previous Board Index Page",
             AppCommand::ToggleAutoUpdate => "Toggle Auto-Update",
-            AppCommand::IncreaseFontSize => "Increase Font Size",
-            AppCommand::DecreaseFontSize => "Decrease Font Size",
-            AppCommand::ResetFontSize => "Reset Font Size",
             AppCommand::TogglePostNesting => "Toggle Root Post Nesting / Expand OP Post",
             AppCommand::NavigateNextNested => "Select Next Nested Reply",
             AppCommand::NavigatePrevNested => "Select Prev Nested Reply",
@@ -384,9 +369,6 @@ impl AppCommand {
             "next_page" => Some(AppCommand::NextPage),
             "prev_page" => Some(AppCommand::PrevPage),
             "toggle_auto_update" => Some(AppCommand::ToggleAutoUpdate),
-            "increase_font_size" => Some(AppCommand::IncreaseFontSize),
-            "decrease_font_size" => Some(AppCommand::DecreaseFontSize),
-            "reset_font_size" => Some(AppCommand::ResetFontSize),
             "toggle_post_nesting" => Some(AppCommand::TogglePostNesting),
             "navigate_next_nested" => Some(AppCommand::NavigateNextNested),
             "navigate_prev_nested" => Some(AppCommand::NavigatePrevNested),
@@ -435,9 +417,6 @@ impl AppCommand {
                 | AppCommand::TogglePostPreview
                 | AppCommand::FocusFilterInput
                 | AppCommand::OpenArchive
-                | AppCommand::IncreaseFontSize
-                | AppCommand::DecreaseFontSize
-                | AppCommand::ResetFontSize
                 | AppCommand::ScreenshotThread
                 | AppCommand::TogglePostSelection
                 | AppCommand::ToggleSelectedOnly
@@ -557,15 +536,6 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
         vec!["f".to_string(), "Ctrl+f".to_string()],
     );
     m.insert("toggle_auto_update".to_string(), vec!["u".to_string()]);
-    m.insert(
-        "increase_font_size".to_string(),
-        vec!["Ctrl+=".to_string(), "Ctrl++".to_string()],
-    );
-    m.insert(
-        "decrease_font_size".to_string(),
-        vec!["Ctrl+-".to_string(), "Ctrl+_".to_string()],
-    );
-    m.insert("reset_font_size".to_string(), vec!["Ctrl+0".to_string()]);
     m.insert("toggle_post_nesting".to_string(), vec!["c".to_string()]);
     m.insert(
         "navigate_next_nested".to_string(),
@@ -867,44 +837,13 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_ctrl_equals_minus_font_size() {
+    fn test_parse_ctrl_equals_minus_reserved_for_shell_ui_scale() {
         let eq_key = KeyPressInput::char("=", DomainKeyCode::Equal).with_ctrl();
-        assert_eq!(
-            parse_key_command(&eq_key, false),
-            Some(AppCommand::IncreaseFontSize)
-        );
-        let plus_key = KeyPressInput::char("+", DomainKeyCode::Equal).with_ctrl();
-        assert_eq!(
-            parse_key_command(&plus_key, false),
-            Some(AppCommand::IncreaseFontSize)
-        );
-        let numpad_add = KeyPressInput::char("+", DomainKeyCode::NumpadAdd).with_ctrl();
-        assert_eq!(
-            parse_key_command(&numpad_add, false),
-            Some(AppCommand::IncreaseFontSize)
-        );
-
+        assert_eq!(parse_key_command(&eq_key, false), None);
         let minus_key = KeyPressInput::char("-", DomainKeyCode::Minus).with_ctrl();
-        assert_eq!(
-            parse_key_command(&minus_key, false),
-            Some(AppCommand::DecreaseFontSize)
-        );
-        let underscore_key = KeyPressInput::char("_", DomainKeyCode::Minus).with_ctrl();
-        assert_eq!(
-            parse_key_command(&underscore_key, false),
-            Some(AppCommand::DecreaseFontSize)
-        );
-        let numpad_sub = KeyPressInput::char("-", DomainKeyCode::NumpadSubtract).with_ctrl();
-        assert_eq!(
-            parse_key_command(&numpad_sub, false),
-            Some(AppCommand::DecreaseFontSize)
-        );
-
+        assert_eq!(parse_key_command(&minus_key, false), None);
         let zero_key = KeyPressInput::char("0", DomainKeyCode::Digit0).with_ctrl();
-        assert_eq!(
-            parse_key_command(&zero_key, false),
-            Some(AppCommand::ResetFontSize)
-        );
+        assert_eq!(parse_key_command(&zero_key, false), None);
     }
 
     #[test]

@@ -334,7 +334,7 @@ impl ChanCore {
             }
             PostStreamMessage::Scrolled(vp) => {
                 if let Some(id) = active_id {
-                    let font_scale = self.settings.post_font_scale;
+                    let font_scale = self.settings.effective_post_font_scale();
                     let is_private = self.is_tab_private(tabs, topo, id);
                     let (realign_nav, view_mode, changed) = {
                         let state = tabs.entry_or_default(id, is_private);

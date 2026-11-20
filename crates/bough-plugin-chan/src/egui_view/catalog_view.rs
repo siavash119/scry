@@ -44,8 +44,7 @@ pub fn ui_catalog_view(
     let p = ctx.palette;
     let session = snap.tab(tab_id).unwrap_or(&core.default_state);
     let archive = core.archive_for_tab(snap.tabs, snap.topology(), tab_id);
-    let font_scale = core.settings.post_font_scale;
-    let scale = font_scale.clamp(0.5, 3.0);
+    let scale = core.settings.effective_post_font_scale();
     let active_sort = session.catalog_sort();
     let threads = session.visible_catalog_threads(board_code, &core.compiled_filters);
     let total_count = threads.len();
