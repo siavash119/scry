@@ -1316,7 +1316,7 @@ pub(crate) fn render_status_pill(
         .corner_radius(CornerRadius::same(3))
         .inner_margin(Margin::symmetric(5, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new(label).size(10.5).color(fg));
+            ui.label(RichText::new(label).size(11.0).color(fg));
         });
 }
 

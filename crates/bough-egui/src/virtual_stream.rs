@@ -1028,16 +1028,19 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                     // causing rapid 2-frame scrollbar oscillation!) never pollutes `ScrollArea` content height.
                     let list_top = ui.cursor().min;
                     let avail_w = ui.available_width();
+                    let list_max_h = (*prev_total_h).max(est_total).max(ui.max_rect().height()) + 100_000.0;
                     let mut list_ui = ui.new_child(
                         egui::UiBuilder::new()
                             .max_rect(Rect::from_min_size(
                                 list_top,
-                                Vec2::new(avail_w, ui.max_rect().height()),
+                                Vec2::new(avail_w, list_max_h),
                             ))
+                            .sense(egui::Sense::focusable_noninteractive())
                             .layout(*ui.layout()),
                     );
                     list_ui.spacing_mut().item_spacing.y = eff_spacing;
 
+                    let mut last_rendered_bottom_y: Option<f32> = None;
                     let vresp =
                         vlist.ui_custom_layout(&mut list_ui, item_count, |row_ui, start_index| {
                             rendered_bounds = Some(match rendered_bounds {
@@ -1051,19 +1054,34 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                             if slots.card_rect.height() > 0.0 {
                                 measured_heights.insert(safe_k, slots.card_rect.height());
                             }
+                            last_rendered_bottom_y = Some(row_ui.min_rect().max.y);
                             mounted_slots.push((ikey, slots));
                             1
                         });
                     mounted_range = vresp.item_range;
 
-                    let laid_out_with_trailing_space =
-                        (list_ui.next_widget_position().y - list_top.y).max(0.0);
-                    let raw_total_h = if mounted_range.end >= item_count {
-                        (laid_out_with_trailing_space - eff_spacing).max(0.0)
+                    let raw_total_h = if let Some(end_bottom_y) = last_rendered_bottom_y {
+                        let end_bottom_rel = (end_bottom_y - list_top.y).max(0.0);
+                        if mounted_range.end >= item_count {
+                            end_bottom_rel
+                        } else {
+                            let rem_count = item_count - mounted_range.end;
+                            let mut tail_h = eff_spacing * (rem_count as f32);
+                            for idx in mounted_range.end..item_count {
+                                let safe_k = clamp_stream_item_key(key_at_index(idx));
+                                let h = measured_heights
+                                    .get(&safe_k)
+                                    .copied()
+                                    .or_else(|| est_heights.get(idx).copied())
+                                    .unwrap_or(80.0)
+                                    .max(24.0);
+                                tail_h += h;
+                            }
+                            end_bottom_rel + tail_h
+                        }
                     } else {
-                        let rem_count = item_count - mounted_range.end;
-                        let mut tail_h = eff_spacing * (rem_count.saturating_sub(1) as f32);
-                        for idx in mounted_range.end..item_count {
+                        let mut sum_h = eff_spacing * (item_count.saturating_sub(1) as f32);
+                        for idx in 0..item_count {
                             let safe_k = clamp_stream_item_key(key_at_index(idx));
                             let h = measured_heights
                                 .get(&safe_k)
@@ -1071,9 +1089,9 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                                 .or_else(|| est_heights.get(idx).copied())
                                 .unwrap_or(80.0)
                                 .max(24.0);
-                            tail_h += h;
+                            sum_h += h;
                         }
-                        laid_out_with_trailing_space + tail_h
+                        sum_h
                     }
                     .round();
 
@@ -1084,7 +1102,10 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                             *prev_total_h = raw_total_h;
                             raw_total_h
                         };
-                    ui.allocate_exact_size(Vec2::new(avail_w, total_list_h), egui::Sense::hover());
+                    ui.advance_cursor_after_rect(Rect::from_min_size(
+                        list_top,
+                        Vec2::new(avail_w, total_list_h),
+                    ));
                 });
         });
 

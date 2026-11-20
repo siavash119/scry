@@ -105,61 +105,72 @@ pub(crate) fn ui_chan_toolbar(
             ui.set_min_width(ui.available_width().max(200.0));
             let total_w = ui.available_width();
             if total_w >= 860.0 {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let left_max = (total_w * 0.52).max(200.0);
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(left_max, 24.0),
-                        Layout::left_to_right(Align::Center).with_main_wrap(true),
-                        |left_ui| {
-                            left_ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-                            let rem_w = (total_w - left_max - 8.0).max(160.0);
-                            let right_rect = egui::Rect::from_min_size(
-                                egui::pos2(left_ui.max_rect().max.x + 8.0, left_ui.max_rect().min.y),
-                                egui::vec2(rem_w, 28.0),
-                            );
-                            let mut right_ui = left_ui.new_child(
-                                egui::UiBuilder::new()
-                                    .max_rect(right_rect)
-                                    .layout(Layout::right_to_left(Align::Center)),
-                            );
-                            right_ui.spacing_mut().item_spacing.x = 6.0;
-                            render_sides(left_ui, &mut right_ui);
-                        },
-                    );
-                });
+                let top_left = ui.cursor().min;
+                let left_max = (total_w * 0.55).max(200.0);
+                let rem_w = (total_w - left_max - 8.0).max(160.0);
+                let mut left_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(egui::Rect::from_min_size(
+                            top_left,
+                            egui::vec2(left_max, 26.0),
+                        ))
+                        .layout(Layout::left_to_right(Align::Center).with_main_wrap(true)),
+                );
+                left_ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                let mut right_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(egui::Rect::from_min_size(
+                            egui::pos2(top_left.x + left_max + 8.0, top_left.y),
+                            egui::vec2(rem_w, 26.0),
+                        ))
+                        .layout(Layout::right_to_left(Align::Center).with_main_wrap(true)),
+                );
+                right_ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                render_sides(&mut left_ui, &mut right_ui);
+                let bottom_y = left_ui
+                    .min_rect()
+                    .max
+                    .y
+                    .max(right_ui.min_rect().max.y)
+                    .max(top_left.y + 26.0);
+                let used_h = (bottom_y - top_left.y).max(26.0);
+                ui.advance_cursor_after_rect(egui::Rect::from_min_size(
+                    top_left,
+                    egui::vec2(total_w, used_h),
+                ));
             } else {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    let mut left_ui = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(egui::Rect::from_min_size(
-                                ui.cursor().min,
-                                egui::vec2(total_w, 28.0),
-                            ))
-                            .layout(Layout::left_to_right(Align::Center).with_main_wrap(true)),
-                    );
-                    left_ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-                    let next_y_rect = egui::Rect::from_min_size(
-                        egui::pos2(ui.cursor().min.x, ui.cursor().min.y + 30.0),
-                        egui::vec2(total_w, 28.0),
-                    );
-                    let mut right_ui = ui.new_child(
-                        egui::UiBuilder::new()
-                            .max_rect(next_y_rect)
-                            .layout(Layout::left_to_right(Align::Center).with_main_wrap(true)),
-                    );
-                    right_ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-                    render_sides(&mut left_ui, &mut right_ui);
-                    let bottom_y = left_ui
-                        .min_rect()
-                        .max
-                        .y
-                        .max(right_ui.min_rect().max.y)
-                        .max(ui.cursor().min.y + 26.0);
-                    let used_h = (bottom_y - ui.cursor().min.y).max(26.0);
-                    ui.allocate_exact_size(egui::vec2(total_w, used_h), egui::Sense::hover());
-                });
+                let top_left = ui.cursor().min;
+                let mut left_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(egui::Rect::from_min_size(
+                            top_left,
+                            egui::vec2(total_w, 28.0),
+                        ))
+                        .layout(Layout::left_to_right(Align::Center).with_main_wrap(true)),
+                );
+                left_ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                let next_y_rect = egui::Rect::from_min_size(
+                    egui::pos2(top_left.x, top_left.y + 30.0),
+                    egui::vec2(total_w, 28.0),
+                );
+                let mut right_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(next_y_rect)
+                        .layout(Layout::left_to_right(Align::Center).with_main_wrap(true)),
+                );
+                right_ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                render_sides(&mut left_ui, &mut right_ui);
+                let bottom_y = left_ui
+                    .min_rect()
+                    .max
+                    .y
+                    .max(right_ui.min_rect().max.y)
+                    .max(top_left.y + 26.0);
+                let used_h = (bottom_y - top_left.y).max(26.0);
+                ui.advance_cursor_after_rect(egui::Rect::from_min_size(
+                    top_left,
+                    egui::vec2(total_w, used_h),
+                ));
             }
         });
 }

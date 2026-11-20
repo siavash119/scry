@@ -3836,6 +3836,7 @@ impl BrowserShell {
         // Apply global shell palette & scroll physics/animation preferences as default Context style
         let global_p = self.global_palette();
         let mut global_style = (*ctx.global_style()).clone();
+        crate::theme::apply_typography_to_style(&mut global_style);
         global_style.visuals = palette_to_visuals(&global_p);
         apply_scroll_settings_to_style(
             &mut global_style,
@@ -4472,6 +4473,7 @@ impl BrowserShell {
                 }
             }
             let mut style = (*vp_ctx.global_style()).clone();
+            crate::theme::apply_typography_to_style(&mut style);
             style.visuals = palette_to_visuals(&global_p);
             CentralPanel::default()
                 .frame(Frame::NONE.fill(global_p.bg_base).inner_margin(Margin::ZERO))

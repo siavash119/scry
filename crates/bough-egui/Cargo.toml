@@ -18,12 +18,16 @@ eframe.workspace = true
 egui.workspace = true
 egui-wgpu = { workspace = true, optional = true }
 egui_extras.workspace = true
+egui_system_font_provider.workspace = true
 egui_virtual_list.workspace = true
+fontique.workspace = true
+harfrust.workspace = true
 image.workspace = true
 pollster = { workspace = true, optional = true }
 rfd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+skrifa.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true

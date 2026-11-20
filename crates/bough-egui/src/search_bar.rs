@@ -45,7 +45,7 @@ pub fn ui_search_bar_for_window(
     let input_id = bottom_search_input_id(wid);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        ui.label(RichText::new("🔍").size(13.5).color(p.text_muted));
+        ui.label(RichText::new("🔍").size(13.0).color(p.text_muted));
 
         let edit_resp = ui.add(
             TextEdit::singleline(&mut query_draft)
@@ -97,12 +97,12 @@ pub fn ui_search_bar_for_window(
         let hl_btn = if highlight_on {
             egui::Button::new(
                 RichText::new(hl_label)
-                    .size(11.5)
+                    .size(12.0)
                     .color(contrast_text_on_highlight(&p)),
             )
             .fill(p.match_highlight)
         } else {
-            egui::Button::new(RichText::new(hl_label).size(11.5).color(p.text_primary))
+            egui::Button::new(RichText::new(hl_label).size(12.0).color(p.text_primary))
         };
         if ui.add(hl_btn).clicked() {
             do_toggle_highlight = true;

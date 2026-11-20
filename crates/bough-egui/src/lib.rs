@@ -2,6 +2,7 @@
 
 pub mod default_views;
 pub mod dockable_panel;
+pub mod fonts;
 pub mod input;
 pub mod media;
 pub mod plugin;
@@ -28,6 +29,7 @@ pub use bough_runtime::{
 };
 
 pub use dockable_panel::{DockablePanelId, DockablePanelState, DockablePanelUiAction};
+pub use fonts::{build_crisp_font_definitions, crisp_font_tweak, install_bough_fonts};
 pub use input::{focus_and_select_all_text_edit, key_press_input_from_egui, modifiers_from_egui, unfocus_all};
 pub use media::{
     CardMedia, CardMediaKind, CardMediaResponse, EguiCardMedia, ExternalMediaPlayer,
@@ -67,9 +69,9 @@ pub use shell::{
 pub use sidebar::{sidebar_rename_input_id, sidebar_tab_row_rect, sidebar_url_input_id};
 pub use theme::{
     AppPalette, CustomColorsExt, DARK_PALETTE, EguiPalette, EguiTextMeasurer, LIGHT_PALETTE,
-    apply_palette_to_style, apply_scroll_settings_to_style, color32_to_hex, contrast_text_on_color,
-    contrast_text_on_highlight, hex_to_color32, palette_to_visuals, resolve_palette,
-    text_selection_color,
+    apply_palette_to_style, apply_scroll_settings_to_style, apply_typography_to_style,
+    color32_to_hex, contrast_text_on_color, contrast_text_on_highlight, hex_to_color32,
+    palette_to_visuals, resolve_palette, text_selection_color,
 };
 pub use universal_card::{
     CardMediaSpec, CardOuterWidth, CardPadding, CardWidthMode, CollapsibleBodyResponse,
