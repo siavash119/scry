@@ -352,7 +352,8 @@ impl ChanCore {
                             new_content_h,
                         );
                         let suppress_clamp =
-                            std::mem::take(&mut state.suppress_next_scroll_focus_clamp);
+                            std::mem::take(&mut state.suppress_next_scroll_focus_clamp)
+                                || vp.suppress_focus_clamp;
                         state.scroll_y = new_y;
                         state.viewport_y = vp.viewport_y;
                         state.viewport_height = vp.viewport_height;
@@ -368,16 +369,22 @@ impl ChanCore {
                                 && !y_unchanged
                                 && nav.is_none()
                                 && state.pending_scroll_realign.is_none()
-                                && let Some(ref kind) = active_kind
                             {
-                                clamp_focus_to_viewport_headless(
-                                    state,
-                                    kind,
-                                    &self.compiled_filters,
-                                    font_scale,
-                                    self.settings.post_card_width_mode,
-                                    self.settings.effective_post_card_max_width(),
-                                );
+                                if let Some(resolved_idx) = vp.clamped_focused_idx {
+                                    if resolved_idx != state.focused_idx {
+                                        state.focused_idx = resolved_idx;
+                                        state.set_focused_nested_path(None);
+                                    }
+                                } else if let Some(ref kind) = active_kind {
+                                    clamp_focus_to_viewport_headless(
+                                        state,
+                                        kind,
+                                        &self.compiled_filters,
+                                        font_scale,
+                                        self.settings.post_card_width_mode,
+                                        self.settings.effective_post_card_max_width(),
+                                    );
+                                }
                             }
                             (nav, state.view_mode, true)
                         }
@@ -543,7 +550,7 @@ impl ChanCore {
                     let state = tabs.entry_or_default(id, is_private);
                     state.view_mode = mode;
                     if state.jump_to_local_post(post_no).is_some() {
-                        state.pending_scroll_target = Some(post_no);
+                        state.set_pending_scroll_target(post_no);
                     }
                 }
                 PluginTask::none()

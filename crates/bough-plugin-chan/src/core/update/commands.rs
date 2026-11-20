@@ -447,6 +447,7 @@ impl ChanCore {
                     let to_download = tabs
                         .entry_or_default(id, is_priv)
                         .toggle_all_inline_media(&tab_kind);
+                    self.push_view_hint(crate::core::ViewSyncHint::InvalidateTabAllLayouts(id));
                     if !to_download.is_empty() {
                         let store_template = self.archive_for_tab(tabs, topo, id).cloned();
                         let tasks: Vec<_> = to_download

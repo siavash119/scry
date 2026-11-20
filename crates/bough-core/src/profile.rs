@@ -163,6 +163,14 @@ pub struct ShellSettings {
     pub keep_sidebar_global_theme: bool,
     #[serde(default)]
     pub image_scaling_mode: ImageScalingMode,
+    /// Whether discrete mouse-wheel notches and scrollbar rail clicks smoothly interpolate across
+    /// frames. Disabled (`false`) by default for immediate 1:1 scrolling.
+    #[serde(default)]
+    pub smooth_wheel_scrolling: bool,
+    /// Whether keyboard navigation (`j`/`k`, `d`/`u`, `Space`, `g g`/`G`), quote jumps, and
+    /// search steps animate smoothly instead of snapping immediately. Disabled (`false`) by default.
+    #[serde(default)]
+    pub smooth_keyboard_scrolling: bool,
     #[serde(default)]
     pub plugin_themes: HashMap<String, PluginThemeOverride>,
     #[serde(default)]
@@ -206,6 +214,8 @@ impl Default for ShellSettings {
             custom_colors: None,
             keep_sidebar_global_theme: false,
             image_scaling_mode: ImageScalingMode::default(),
+            smooth_wheel_scrolling: false,
+            smooth_keyboard_scrolling: false,
             plugin_themes: HashMap::new(),
             shell_keybinds: HashMap::new(),
             stream_keybinds: HashMap::new(),
@@ -913,5 +923,41 @@ mod tests {
         assert!(bundle_json.contains("\"direct_gpu\""));
         let imported = SettingsBundle::from_json_str(&bundle_json).expect("import bundle");
         assert_eq!(imported.shell.image_scaling_mode, ImageScalingMode::DirectGpu);
+    }
+
+    #[test]
+    fn test_smooth_scrolling_defaults_disabled_backwards_compat_and_bundle_roundtrip() {
+        let def = ShellSettings::default();
+        assert!(!def.smooth_wheel_scrolling);
+        assert!(!def.smooth_keyboard_scrolling);
+
+        // Legacy shell.json without smooth scrolling fields deserializes safely as false
+        let legacy: ShellSettings = serde_json::from_str(r#"{"theme":"dark"}"#)
+            .expect("deserialize legacy shell settings");
+        assert!(!legacy.smooth_wheel_scrolling);
+        assert!(!legacy.smooth_keyboard_scrolling);
+
+        // Save/load and portable SettingsBundle export/import preserve both flags
+        let sandbox = TestSandbox::new("smooth_scrolling_prefs");
+        let shell_path = sandbox.join("shell.json");
+        let settings = ShellSettings {
+            smooth_wheel_scrolling: true,
+            smooth_keyboard_scrolling: true,
+            ..ShellSettings::default()
+        };
+        settings.save_to(&shell_path).expect("save shell.json");
+        let loaded = ShellSettings::load_from(&shell_path).expect("load shell.json");
+        assert!(loaded.smooth_wheel_scrolling);
+        assert!(loaded.smooth_keyboard_scrolling);
+
+        let portable = settings.for_portable_export();
+        assert!(portable.smooth_wheel_scrolling);
+        assert!(portable.smooth_keyboard_scrolling);
+
+        let bundle = SettingsBundle::new(portable, HashMap::new());
+        let bundle_json = bundle.to_json_pretty().expect("serialize bundle");
+        let imported = SettingsBundle::from_json_str(&bundle_json).expect("import bundle");
+        assert!(imported.shell.smooth_wheel_scrolling);
+        assert!(imported.shell.smooth_keyboard_scrolling);
     }
 }

@@ -60,12 +60,14 @@ pub struct ChanEguiTabCache {
     pub board_autoscroll: MiddleClickAutoScroll,
     pub pending_board_ops: Vec<ScrollOp>,
     pub board_scroll_y: f32,
+    pub board_animating_until: f64,
     pub catalog_autoscroll: MiddleClickAutoScroll,
     pub pending_catalog_ops: Vec<ScrollOp>,
     pub catalog_scroll_y: f32,
     pub gallery_autoscroll: MiddleClickAutoScroll,
     pub pending_gallery_ops: Vec<ScrollOp>,
     pub gallery_scroll_y: f32,
+    pub gallery_suppress_next_clamp: bool,
     pub est_heights: Vec<f32>,
     pub est_heights_key: u64,
     pub est_visible_post_nos: Vec<u64>,
@@ -73,8 +75,9 @@ pub struct ChanEguiTabCache {
     pub archive_est_heights_key: u64,
     pub rich_comments: RefCell<HashMap<RichCommentCacheKey, CachedRichComment>>,
     pub last_seen_clear_epoch: u64,
-    pub last_seen_scroll_target: Option<u64>,
-    pub last_seen_layout_check: Option<StreamPostLayoutCheck<NestedReplyPath>>,
+    pub last_seen_scroll_target_seq: u64,
+    pub last_seen_layout_check_seq: u64,
+    pub pending_forget_posts: Vec<u64>,
     pub qr_last_bottom_height: f32,
     pub qr_last_min_height: f32,
     pub qr_last_seen_comment: String,
@@ -113,6 +116,10 @@ impl ChanEguiTabCache {
     pub fn invalidate_post_layout(&mut self, post_no: u64) {
         self.invalidate_post_comments(post_no);
         self.post_stream.measured_heights.remove(&post_no);
+        self.archive_stream.measured_heights.remove(&post_no);
+        if !self.pending_forget_posts.contains(&post_no) {
+            self.pending_forget_posts.push(post_no);
+        }
     }
 
     pub fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
@@ -155,20 +162,42 @@ impl ChanEguiTabCache {
             self.reset_all_layouts();
         }
 
-        if session.pending_scroll_target != self.last_seen_scroll_target {
-            self.last_seen_scroll_target = session.pending_scroll_target;
+        if session.pending_scroll_target_seq != self.last_seen_scroll_target_seq {
+            self.last_seen_scroll_target_seq = session.pending_scroll_target_seq;
             if let Some(post_no) = session.pending_scroll_target {
-                self.post_stream.queue_scroll_op(ScrollOp::AlignItem {
+                let sub_path = session
+                    .focused_nested_path()
+                    .filter(|p| p.len() > 1 && p.first() == Some(&post_no))
+                    .map(<[u64]>::to_vec);
+                let op = ScrollOp::AlignItem {
                     item_key: post_no,
-                    sub_path: None,
+                    sub_path,
                     slot: ScrollSlot::Card,
                     mode: ScrollAlignMode::AlignEdge { align_top: true },
-                });
+                };
+                match tab_kind {
+                    crate::model::tab::TabKind::View(crate::model::tab::ChanRoute::Archive {
+                        ..
+                    }) => {
+                        self.archive_stream.queue_scroll_op(op);
+                    }
+                    crate::model::tab::TabKind::View(crate::model::tab::ChanRoute::Board {
+                        ..
+                    }) => {
+                        self.pending_board_ops.push(op);
+                    }
+                    _ => {
+                        self.post_stream.queue_scroll_op(op.clone());
+                        self.gallery_autoscroll.cancel();
+                        self.gallery_suppress_next_clamp = true;
+                        self.pending_gallery_ops.push(op);
+                    }
+                }
             }
         }
 
-        if session.stream.pending_post_layout_check != self.last_seen_layout_check {
-            self.last_seen_layout_check = session.stream.pending_post_layout_check.clone();
+        if session.stream.pending_layout_check_seq != self.last_seen_layout_check_seq {
+            self.last_seen_layout_check_seq = session.stream.pending_layout_check_seq;
             if let Some(ref check) = session.stream.pending_post_layout_check {
                 let op = match check {
                     StreamPostLayoutCheck::ExpandedMedia {
@@ -177,6 +206,8 @@ impl ChanEguiTabCache {
                         is_expanded,
                         ..
                     } => {
+                        self.post_stream.measured_heights.remove(item_key);
+                        self.archive_stream.measured_heights.remove(item_key);
                         let full_path = sub_key.clone().unwrap_or_else(|| vec![*item_key]);
                         let is_selected =
                             session.is_focused_media_path(tab_kind, &full_path, compiled_filters);
@@ -192,20 +223,28 @@ impl ChanEguiTabCache {
                     }
                     StreamPostLayoutCheck::ExpandedCard {
                         item_key, sub_key, ..
-                    } => ScrollOp::AlignItem {
-                        item_key: *item_key,
-                        sub_path: sub_key.clone(),
-                        slot: ScrollSlot::Card,
-                        mode: ScrollAlignMode::ExpandedCard,
-                    },
+                    } => {
+                        self.post_stream.measured_heights.remove(item_key);
+                        self.archive_stream.measured_heights.remove(item_key);
+                        ScrollOp::AlignItem {
+                            item_key: *item_key,
+                            sub_path: sub_key.clone(),
+                            slot: ScrollSlot::Card,
+                            mode: ScrollAlignMode::ExpandedCard,
+                        }
+                    }
                     StreamPostLayoutCheck::CollapsedCard {
                         item_key, sub_key, ..
-                    } => ScrollOp::AlignItem {
-                        item_key: *item_key,
-                        sub_path: sub_key.clone(),
-                        slot: ScrollSlot::Card,
-                        mode: ScrollAlignMode::CollapsedCard,
-                    },
+                    } => {
+                        self.post_stream.measured_heights.remove(item_key);
+                        self.archive_stream.measured_heights.remove(item_key);
+                        ScrollOp::AlignItem {
+                            item_key: *item_key,
+                            sub_path: sub_key.clone(),
+                            slot: ScrollSlot::Card,
+                            mode: ScrollAlignMode::CollapsedCard,
+                        }
+                    }
                 };
                 match tab_kind {
                     crate::model::tab::TabKind::View(crate::model::tab::ChanRoute::Board {

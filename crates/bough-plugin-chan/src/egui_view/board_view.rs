@@ -121,31 +121,71 @@ pub fn ui_board_view(
     let mut override_y = tab_cache
         .board_autoscroll
         .pre_scroll_step(ui.ctx(), tab_cache.board_scroll_y);
+    let mut smooth_delta_y: Option<f32> = None;
     let mut align_thread_no: Option<(u64, Option<Vec<u64>>)> = None;
+    let now_time = ui.input(|i| i.time);
+    if ui.input(|i| i.smooth_scroll_delta.y.abs() > 0.1 || i.pointer.any_down())
+        || override_y.is_some()
+        || !ctx.smooth_keyboard_scrolling
+    {
+        tab_cache.board_animating_until = 0.0;
+    }
     for op in std::mem::take(&mut tab_cache.pending_board_ops) {
         match op {
-            ScrollOp::SnapTop => override_y = Some(0.0),
-            ScrollOp::SnapBottom => override_y = Some(1_000_000.0),
-            ScrollOp::ScrollToY(y) => override_y = Some(y.max(0.0)),
+            ScrollOp::SnapTop => {
+                if ctx.smooth_keyboard_scrolling {
+                    smooth_delta_y = Some(-tab_cache.board_scroll_y);
+                    tab_cache.board_animating_until = now_time + 0.32;
+                } else {
+                    override_y = Some(0.0);
+                }
+            }
+            ScrollOp::SnapBottom => {
+                if ctx.smooth_keyboard_scrolling {
+                    smooth_delta_y = Some(1_000_000.0);
+                    tab_cache.board_animating_until = now_time + 0.32;
+                } else {
+                    override_y = Some(1_000_000.0);
+                }
+            }
+            ScrollOp::ScrollToY(y) => {
+                let ty = y.max(0.0);
+                if ctx.smooth_keyboard_scrolling {
+                    smooth_delta_y = Some(ty - tab_cache.board_scroll_y);
+                } else {
+                    override_y = Some(ty);
+                }
+            }
             ScrollOp::ScrollBy(dy) => {
-                override_y = Some((tab_cache.board_scroll_y + dy).max(0.0));
+                if ctx.smooth_keyboard_scrolling {
+                    smooth_delta_y = Some(smooth_delta_y.unwrap_or(0.0) + dy);
+                } else {
+                    override_y = Some((tab_cache.board_scroll_y + dy).max(0.0));
+                }
             }
             ScrollOp::AlignItem {
                 item_key, sub_path, ..
             } => {
                 align_thread_no = Some((item_key, sub_path));
+                if ctx.smooth_keyboard_scrolling {
+                    tab_cache.board_animating_until = now_time + 0.32;
+                }
             }
         }
     }
 
     let mut sa = ScrollArea::vertical()
         .id_salt(("chan_egui_board_scroll", tab_id, page))
+        .animated(ctx.smooth_keyboard_scrolling)
         .auto_shrink([false, false]);
     if let Some(y) = override_y {
         sa = sa.vertical_scroll_offset(y);
     }
 
     let sa_out = sa.show(ui, |ui| {
+        if let Some(dy) = smooth_delta_y {
+            ui.scroll_with_delta(egui::vec2(0.0, -dy));
+        }
         Frame::NONE.inner_margin(Margin::same(12)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 12.0;
 
@@ -633,8 +673,10 @@ pub fn ui_board_view(
     let actual_content_h = sa_out.content_size.y.max(actual_vp.height());
     tab_cache.board_scroll_y = actual_scroll_y;
 
-    if (session.scroll_y - actual_scroll_y).abs() >= 1.0
-        || (session.viewport_height - actual_vp.height()).abs() >= 1.0
+    let is_animating_board = now_time < tab_cache.board_animating_until;
+    if !is_animating_board
+        && ((session.scroll_y - actual_scroll_y).abs() >= 1.0
+            || (session.viewport_height - actual_vp.height()).abs() >= 1.0)
     {
         out_messages.push(Message::Board(BoardMessage::Scrolled(StreamViewport {
             scroll_y: actual_scroll_y,
@@ -642,6 +684,8 @@ pub fn ui_board_view(
             viewport_width: actual_vp.width(),
             viewport_height: actual_vp.height(),
             content_height: actual_content_h,
+            suppress_focus_clamp: align_thread_no.is_some(),
+            clamped_focused_idx: None,
         })));
     }
 

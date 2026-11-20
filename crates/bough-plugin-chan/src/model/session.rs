@@ -561,6 +561,7 @@ pub struct TabSession {
     pub in_page_search_query: String,
     pub in_page_search_highlight: bool,
     pub pending_scroll_target: Option<u64>,
+    pub pending_scroll_target_seq: u64,
     pub jump_list: JumpList,
     pub you_posts: HashMap<u64, String>,
     pub you_posts_loaded: bool,
@@ -601,6 +602,7 @@ impl Default for TabSession {
             in_page_search_query: String::new(),
             in_page_search_highlight: false,
             pending_scroll_target: None,
+            pending_scroll_target_seq: 0,
             jump_list: JumpList::default(),
             you_posts: HashMap::new(),
             you_posts_loaded: false,
@@ -683,12 +685,19 @@ impl TabSession {
             .map(NavTarget::from_scroll_target)
     }
 
+    pub fn set_pending_scroll_target(&mut self, post_no: u64) {
+        self.pending_scroll_target = Some(post_no);
+        self.pending_scroll_target_seq = self.pending_scroll_target_seq.wrapping_add(1);
+        self.suppress_next_scroll_focus_clamp = true;
+    }
+
     pub fn set_pending_media_check(&mut self, path: NestedReplyPath) {
         let item_key = path.first().copied().unwrap_or(0);
         let is_expanded = self.is_media_path_expanded(&path);
         let sub_key = (path.len() > 1).then_some(path);
-        self.stream.pending_post_layout_check =
-            Some(bough_core::StreamPostLayoutCheck::ExpandedMedia {
+        self.suppress_next_scroll_focus_clamp = true;
+        self.stream
+            .set_post_layout_check(bough_core::StreamPostLayoutCheck::ExpandedMedia {
                 index: self.stream.focused_idx,
                 item_key,
                 sub_key,
@@ -699,8 +708,9 @@ impl TabSession {
     pub fn set_pending_expand_check(&mut self, path: NestedReplyPath) {
         let item_key = path.first().copied().unwrap_or(0);
         let sub_key = (path.len() > 1).then_some(path);
-        self.stream.pending_post_layout_check =
-            Some(bough_core::StreamPostLayoutCheck::ExpandedCard {
+        self.suppress_next_scroll_focus_clamp = true;
+        self.stream
+            .set_post_layout_check(bough_core::StreamPostLayoutCheck::ExpandedCard {
                 index: self.stream.focused_idx,
                 item_key,
                 sub_key,
@@ -710,8 +720,9 @@ impl TabSession {
     pub fn set_pending_collapse_check(&mut self, path: NestedReplyPath) {
         let item_key = path.first().copied().unwrap_or(0);
         let sub_key = (path.len() > 1).then_some(path);
-        self.stream.pending_post_layout_check =
-            Some(bough_core::StreamPostLayoutCheck::CollapsedCard {
+        self.suppress_next_scroll_focus_clamp = true;
+        self.stream
+            .set_post_layout_check(bough_core::StreamPostLayoutCheck::CollapsedCard {
                 index: self.stream.focused_idx,
                 item_key,
                 sub_key,
@@ -2983,10 +2994,11 @@ impl TabSession {
                 && all_images
                     .iter()
                     .all(|&no| self.stream.is_root_media_expanded(no));
-            let focused_post_no = stream
-                .get(self.focused_idx)
-                .or_else(|| stream.get(0))
-                .map(|item| item.post.no);
+            let focused_post_no = self
+                .focused_nested_path()
+                .and_then(|p| p.first().copied())
+                .or_else(|| stream.get(self.focused_idx).map(|item| item.post.no))
+                .or_else(|| stream.get(0).map(|item| item.post.no));
             let downloads: Vec<(Post, u64, String)> = if all_already_expanded {
                 Vec::new()
             } else {
@@ -3003,8 +3015,9 @@ impl TabSession {
                     .collect()
             };
 
-            self.stream.clear_expanded_media();
-            if !all_already_expanded {
+            if all_already_expanded {
+                self.stream.clear_expanded_media();
+            } else {
                 for no in all_images {
                     self.stream.set_media_expanded(no, None, true);
                 }
@@ -3013,7 +3026,8 @@ impl TabSession {
             if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container)
                 && let Some(p_no) = focused_post_no
             {
-                self.set_pending_media_check(vec![p_no]);
+                self.stream.pending_post_layout_check = None;
+                self.set_pending_scroll_target(p_no);
             }
 
             return downloads;
@@ -3023,6 +3037,10 @@ impl TabSession {
                 let Some(threads) = self.archive_threads() else {
                     return Vec::new();
                 };
+                let focused_thread_no = threads
+                    .get(self.focused_idx)
+                    .or_else(|| threads.first())
+                    .map(|r| r.thread_no);
                 let candidates: Vec<(Post, u64, String)> = threads
                     .iter()
                     .map(|r| (r.to_op_post(), r.thread_no, r.board.clone()))
@@ -3033,15 +3051,20 @@ impl TabSession {
                         .iter()
                         .all(|(p, _, _)| self.stream.is_root_media_expanded(p.no));
 
-                self.stream.clear_expanded_media();
-                if all_already_expanded {
+                let downloads = if all_already_expanded {
+                    self.stream.clear_expanded_media();
                     Vec::new()
                 } else {
                     for (p, _, _) in &candidates {
                         self.stream.set_media_expanded(p.no, None, true);
                     }
                     candidates
+                };
+                if let Some(t_no) = focused_thread_no {
+                    self.stream.pending_post_layout_check = None;
+                    self.set_pending_scroll_target(t_no);
                 }
+                downloads
             }
             _ => Vec::new(),
         }
@@ -3057,19 +3080,23 @@ impl TabSession {
     ) {
         let is_toggling_filtered_mode = mode != ThreadViewMode::All;
         self.view_mode = mode;
+        let nested_focus_no = self.focused_nested_path().and_then(|p| p.last().copied());
 
         let resolved = self.post_stream_with_board(board_code).and_then(|stream| {
             if stream.is_empty() {
                 return None;
             }
-            let mut next_idx = self.focused_idx;
+            let mut next_idx = nested_focus_no
+                .and_then(|no| stream.iter().find(|it| it.post.no == no).map(|it| it.index))
+                .unwrap_or(self.focused_idx)
+                .min(stream.len() - 1);
             if is_toggling_filtered_mode {
-                let cur_vis = stream.get(self.focused_idx).is_some_and(|item| {
+                let cur_vis = stream.get(next_idx).is_some_and(|item| {
                     self.is_post_visible_with_mode(item.post, item.board_code, mode, filters)
                 });
                 if !cur_vis
-                    && let Some(first_vis) = (self.focused_idx..stream.len())
-                        .chain(0..self.focused_idx)
+                    && let Some(first_vis) = (next_idx..stream.len())
+                        .chain(0..next_idx)
                         .find(|&i| {
                             stream.get(i).is_some_and(|item| {
                                 self.is_post_visible_with_mode(
@@ -3086,12 +3113,13 @@ impl TabSession {
             }
             let clamped = next_idx.min(stream.len() - 1);
             let post_no = stream.get(clamped)?.post.no;
-            Some((next_idx, post_no))
+            Some((clamped, post_no))
         });
 
+        self.set_focused_nested_path(None);
         if let Some((next_idx, post_no)) = resolved {
             self.focused_idx = next_idx;
-            self.pending_scroll_target = Some(post_no);
+            self.set_pending_scroll_target(post_no);
         }
     }
 

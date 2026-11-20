@@ -67,8 +67,9 @@ pub use shell::{
 pub use sidebar::{sidebar_rename_input_id, sidebar_tab_row_rect, sidebar_url_input_id};
 pub use theme::{
     AppPalette, CustomColorsExt, DARK_PALETTE, EguiPalette, EguiTextMeasurer, LIGHT_PALETTE,
-    apply_palette_to_style, color32_to_hex, contrast_text_on_color, contrast_text_on_highlight,
-    hex_to_color32, palette_to_visuals, resolve_palette, text_selection_color,
+    apply_palette_to_style, apply_scroll_settings_to_style, color32_to_hex, contrast_text_on_color,
+    contrast_text_on_highlight, hex_to_color32, palette_to_visuals, resolve_palette,
+    text_selection_color,
 };
 pub use universal_card::{
     CardMediaSpec, CardOuterWidth, CardPadding, CardWidthMode, CollapsibleBodyResponse,
@@ -2556,5 +2557,487 @@ mod tests {
         assert!((prefs.height - 460.0).abs() < 1.0);
         assert_eq!(prefs.detached_x, Some(210.0));
         assert_eq!(prefs.detached_y, Some(110.0));
+    }
+
+    #[test]
+    fn test_egui_smooth_scrolling_disabled_by_default_wheel_and_keyboard_physics() {
+        use bough_core::ShellSettings;
+        use bough_runtime::ScrollOp;
+        use std::sync::{Arc, Mutex};
+
+        struct ScrollPhysicsCore;
+
+        impl PluginCore for ScrollPhysicsCore {
+            type Route = DemoRoute;
+            type Message = ScrollOp;
+            type TabState = ();
+            type Settings = ();
+
+            fn id(&self) -> &'static str {
+                "scroll_phys"
+            }
+
+            fn name(&self) -> &'static str {
+                "Scroll Physics"
+            }
+
+            fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("phys:{}", route.slug)),
+                    default_title: format!("Phys {}", route.slug),
+                    icon: "📜".to_string(),
+                    display_type: "Phys".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                let slug = input.strip_prefix("phys:")?;
+                Some((
+                    NavAction::FocusOrOpen {
+                        route: DemoRoute {
+                            slug: slug.to_string(),
+                        },
+                        title: format!("Phys {slug}"),
+                        focus: true,
+                    },
+                    PluginTask::none(),
+                ))
+            }
+
+            fn standalone_default_tabs(&self) -> Vec<(String, Self::Route)> {
+                vec![(
+                    "Phys One".to_string(),
+                    DemoRoute {
+                        slug: "one".to_string(),
+                    },
+                )]
+            }
+
+            fn init(
+                &mut self,
+                _ctx: &PluginContext,
+                _settings: (),
+                _tabs: &mut PluginTabStore<()>,
+            ) -> PluginTask<ScrollOp> {
+                PluginTask::none()
+            }
+
+            fn update(
+                &mut self,
+                ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                op: ScrollOp,
+            ) -> PluginOutcome<Self::Route, ScrollOp> {
+                let tid = ctx.active_tab.unwrap_or(1);
+                PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                    tab_id: tid,
+                    scroller: bough_runtime::StreamScrollerKind::Thread,
+                    op,
+                })
+            }
+        }
+
+        struct ScrollPhysicsView {
+            stream: EguiVirtualStreamState<()>,
+            heights: Vec<f32>,
+            last_scroll_y: Arc<Mutex<f32>>,
+            observed_flags: Arc<Mutex<(bool, bool)>>,
+        }
+
+        impl PluginView<ScrollPhysicsCore> for ScrollPhysicsView {
+            fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
+                self.stream.queue_scroll_intent(intent);
+            }
+
+            fn ui(
+                &mut self,
+                ui: &mut egui::Ui,
+                _core: &ScrollPhysicsCore,
+                tab_id: TabId,
+                _route: &DemoRoute,
+                _snap: PluginSnapshot<'_, DemoRoute, (), bough_runtime::MediaStore>,
+                ctx: &EguiViewContext<'_>,
+                _emit: &mut dyn FnMut(ScrollOp),
+            ) {
+                if let Ok(mut g) = self.observed_flags.lock() {
+                    *g = (ctx.smooth_wheel_scrolling, ctx.smooth_keyboard_scrolling);
+                }
+                self.stream
+                    .set_smooth_keyboard_scrolling(ctx.smooth_keyboard_scrolling);
+                self.stream.show_virtual_cards(
+                    ui,
+                    ("phys_scroll", tab_id),
+                    self.heights.len(),
+                    &self.heights,
+                    |i| (i + 1) as u64,
+                    8.0,
+                    8.0,
+                    8.0,
+                    &ctx.palette,
+                    |row_ui, idx| {
+                        let (_, rect) =
+                            row_ui.allocate_space(egui::vec2(row_ui.available_width(), 80.0));
+                        row_ui.painter().rect_filled(rect, 4.0, ctx.palette.bg_card);
+                        (
+                            (idx + 1) as u64,
+                            CardSlotRects {
+                                card_rect: rect,
+                                body_rect: rect,
+                                media_rect: None,
+                            },
+                        )
+                    },
+                );
+                if let Ok(mut y) = self.last_scroll_y.lock() {
+                    *y = self.stream.stream.scroll_y;
+                }
+            }
+        }
+
+        let sandbox = TestSandbox::new("egui_smooth_scrolling_physics");
+        let profile = ShellProfile::sandboxed("phys-app", "Phys App", true, &sandbox);
+        let last_y = Arc::new(Mutex::new(0.0_f32));
+        let flags = Arc::new(Mutex::new((true, true)));
+        let router = ViewRouter::new().with_core_and_view(
+            ScrollPhysicsCore,
+            ScrollPhysicsView {
+                stream: EguiVirtualStreamState::new(),
+                heights: vec![80.0; 60],
+                last_scroll_y: Arc::clone(&last_y),
+                observed_flags: Arc::clone(&flags),
+            },
+        );
+        let mut shell = BrowserShell::new(profile.clone(), router);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+        let hover_pos = egui::pos2(700.0, 400.0);
+
+        // 1. Disabled by default: style has ScrollAnimation::none() and rubber_band == false
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(0.0),
+                events: vec![egui::Event::PointerMoved(hover_pos)],
+                ..Default::default()
+            },
+        );
+        assert!(!shell.settings().smooth_wheel_scrolling);
+        assert!(!shell.settings().smooth_keyboard_scrolling);
+        assert_eq!(*flags.lock().expect("flags"), (false, false));
+        assert_eq!(
+            ctx.global_style().scroll_animation,
+            egui::style::ScrollAnimation::none()
+        );
+        assert!(!ctx.global_style().spacing.scroll.kinetic.rubber_band);
+
+        // 2. Instant mouse-wheel notch when disabled: 3 lines (`3 * 40 = 120` pt) applied 100% on Frame 1, 0 pt on Frame 2
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(0.016),
+                events: vec![
+                    egui::Event::PointerMoved(hover_pos),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Line,
+                        delta: egui::vec2(0.0, -3.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        let y_wheel_instant_f1 = *last_y.lock().expect("y");
+        assert!(
+            (y_wheel_instant_f1 - 120.0).abs() < 1.5,
+            "Disabled smooth wheel scrolling must apply full 120pt delta on Frame 1, got {y_wheel_instant_f1}"
+        );
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(0.032),
+                events: vec![egui::Event::PointerMoved(hover_pos)],
+                ..Default::default()
+            },
+        );
+        let y_wheel_instant_f2 = *last_y.lock().expect("y");
+        assert!(
+            (y_wheel_instant_f2 - y_wheel_instant_f1).abs() < 0.01,
+            "Disabled smooth wheel scrolling must have zero residual motion on Frame 2 ({y_wheel_instant_f1} vs {y_wheel_instant_f2})"
+        );
+
+        // 3. Instant keyboard/programmatic scroll when disabled: ScrollBy(200.0) jumps to 320.0 in 1 frame
+        shell.send_plugin_message::<ScrollPhysicsCore>("scroll_phys", ScrollOp::ScrollBy(200.0));
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(0.048),
+                ..Default::default()
+            },
+        );
+        let y_kb_instant = *last_y.lock().expect("y");
+        assert!(
+            (y_kb_instant - 320.0).abs() < 1.5,
+            "Disabled smooth keyboard scrolling must jump full 200pt in 1 frame, got {y_kb_instant}"
+        );
+
+        // 4. Enable both smooth scrolling options via SettingsController -> style & live physics switch to smooth interpolation
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::ToggleSmoothWheelScrolling(true),
+            false,
+        ));
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::ToggleSmoothKeyboardScrolling(true),
+            false,
+        ));
+        assert!(shell.settings().smooth_wheel_scrolling);
+        assert!(shell.settings().smooth_keyboard_scrolling);
+        let disk = ShellSettings::load_from(&profile.shell_settings_path())
+            .expect("load shell.json after enabling smooth scrolling");
+        assert!(disk.smooth_wheel_scrolling);
+        assert!(disk.smooth_keyboard_scrolling);
+
+        // Smooth wheel: at 60Hz (`dt = 0.016s`), Frame 1 moves ~31% (~37pt < 120pt) and Frame 2 continues gliding
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(0.984),
+                events: vec![egui::Event::PointerMoved(hover_pos)],
+                ..Default::default()
+            },
+        );
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.0),
+                events: vec![
+                    egui::Event::PointerMoved(hover_pos),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Line,
+                        delta: egui::vec2(0.0, -3.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        assert_eq!(*flags.lock().expect("flags"), (true, true));
+        assert!(ctx.global_style().spacing.scroll.kinetic.rubber_band);
+        assert!(ctx.global_style().scroll_animation.duration.max > 0.0);
+        let y_smooth_w1 = *last_y.lock().expect("y");
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(1.016),
+                events: vec![egui::Event::PointerMoved(hover_pos)],
+                ..Default::default()
+            },
+        );
+        let y_smooth_w2 = *last_y.lock().expect("y");
+        assert!(
+            y_smooth_w1 > y_kb_instant + 2.0
+                && y_smooth_w1 < y_kb_instant + 100.0
+                && y_smooth_w2 > y_smooth_w1 + 2.0,
+            "Enabled smooth wheel scrolling must interpolate smoothly across frames ({y_kb_instant} -> {y_smooth_w1} -> {y_smooth_w2})"
+        );
+
+        // Settle wheel, then verify smooth keyboard ScrollBy(240.0) interpolates across frames
+        for step in 2..20 {
+            shell.run_headless_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(1.0 + (step as f64) * 0.016),
+                    ..Default::default()
+                },
+            );
+        }
+        let base_kb = *last_y.lock().expect("y");
+        shell.send_plugin_message::<ScrollPhysicsCore>("scroll_phys", ScrollOp::ScrollBy(240.0));
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(2.0),
+                ..Default::default()
+            },
+        );
+        let y_smooth_kb1 = *last_y.lock().expect("y");
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(2.08),
+                ..Default::default()
+            },
+        );
+        let y_smooth_kb2 = *last_y.lock().expect("y");
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(2.40),
+                ..Default::default()
+            },
+        );
+        let y_smooth_kb_settled = *last_y.lock().expect("y");
+        assert!(
+            y_smooth_kb1 > base_kb + 0.5
+                && y_smooth_kb2 > y_smooth_kb1 + 5.0
+                && (y_smooth_kb_settled - (base_kb + 240.0)).abs() < 2.0,
+            "Enabled smooth keyboard scrolling must interpolate across frames and settle at +240pt ({base_kb} -> {y_smooth_kb1} -> {y_smooth_kb2} -> {y_smooth_kb_settled})"
+        );
+
+        // 5. Render `bough://settings` Appearance tab cleanly and verify ResetSmoothScrolling
+        shell.open_settings_tab(Some("appearance"));
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(2.5),
+                ..Default::default()
+            },
+        );
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::ResetSmoothScrolling,
+            false,
+        ));
+        assert!(!shell.settings().smooth_wheel_scrolling);
+        assert!(!shell.settings().smooth_keyboard_scrolling);
+    }
+
+    #[test]
+    fn test_egui_plugin_callbacks_have_active_tokio_reactor_on_plain_ui_thread() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        struct ReactorProbeCore {
+            spawned_count: Arc<AtomicUsize>,
+        }
+
+        impl PluginCore for ReactorProbeCore {
+            type Route = DemoRoute;
+            type Message = ();
+            type TabState = ();
+            type Settings = ();
+
+            fn id(&self) -> &'static str {
+                "reactor_probe"
+            }
+
+            fn name(&self) -> &'static str {
+                "Reactor Probe"
+            }
+
+            fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("reactor:{}", route.slug)),
+                    default_title: "Reactor".to_string(),
+                    icon: "⚡".to_string(),
+                    display_type: "Reactor".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<()>)> {
+                let slug = input.strip_prefix("reactor:")?;
+                Some((
+                    NavAction::FocusOrOpen {
+                        route: DemoRoute {
+                            slug: slug.to_string(),
+                        },
+                        title: "Reactor".to_string(),
+                        focus: true,
+                    },
+                    PluginTask::future(async {}),
+                ))
+            }
+
+            fn standalone_default_tabs(&self) -> Vec<(String, Self::Route)> {
+                vec![(
+                    "Reactor".to_string(),
+                    DemoRoute {
+                        slug: "main".to_string(),
+                    },
+                )]
+            }
+
+            fn init(
+                &mut self,
+                _ctx: &PluginContext,
+                _settings: (),
+                _tabs: &mut PluginTabStore<()>,
+            ) -> PluginTask<()> {
+                let c = Arc::clone(&self.spawned_count);
+                // Direct `tokio::spawn` inside `init` on a non-Tokio OS thread must succeed!
+                tokio::spawn(async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                });
+                PluginTask::future(async {})
+            }
+
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: (),
+            ) -> PluginOutcome<Self::Route, ()> {
+                let c = Arc::clone(&self.spawned_count);
+                // Direct `tokio::spawn` inside `update` during `drain_async_events` must succeed!
+                tokio::spawn(async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                });
+                PluginOutcome::none()
+            }
+        }
+
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let spawned_check = Arc::clone(&spawned);
+        std::thread::spawn(move || {
+            assert!(
+                tokio::runtime::Handle::try_current().is_err(),
+                "plain UI thread starts without a Tokio reactor"
+            );
+            let sandbox = TestSandbox::new("egui_tokio_reactor_guard");
+            let profile = ShellProfile::sandboxed("reactor-app", "Reactor App", true, &sandbox);
+            let router = ViewRouter::new().with_core_and_view(
+                ReactorProbeCore {
+                    spawned_count: spawned_check,
+                },
+                PlaceholderPluginView::new(),
+            );
+            let mut shell = BrowserShell::new(profile, router);
+            let ctx = egui::Context::default();
+            for _ in 0..10 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                shell.run_headless_frame(&ctx, egui::RawInput::default());
+            }
+        })
+        .join()
+        .expect("plugin calling tokio::spawn on plain egui UI thread must not panic");
+
+        assert!(
+            spawned.load(Ordering::SeqCst) >= 2,
+            "both init and update tokio::spawn tasks must execute"
+        );
     }
 }

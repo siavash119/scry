@@ -19,7 +19,7 @@ use iced::{Element, Length, Subscription, Task, Widget};
 use crate::default_views::{
     DefaultViewMessage, UnifiedFeedViewContext, build_container_mode_bar,
     estimate_unified_feed_item_heights_with_search, unified_feed_card_id,
-    unified_feed_scroller_id, view_blank_tab, view_container_overview_with_bar,
+    unified_feed_scroller_id, view_blank_tab, view_container_overview_with_bar_and_scroll,
     view_container_unified_feed, view_dormant_plugin_tab, view_unclaimed_url_tab,
 };
 use crate::virtual_stream::VirtualStreamController;
@@ -332,6 +332,7 @@ impl BrowserShell {
             last_clipboard_content: None,
         };
 
+        shell.sync_smooth_scrolling_prefs();
         let commit_task = shell.commit_inner(startup_fx, open_multi_os_windows, false);
         (shell, Task::batch(vec![init_plugins_task, commit_task]))
     }
@@ -1211,6 +1212,10 @@ impl BrowserShell {
             for (cid, is_priv, content_w, content_h) in live_containers {
                 let already_live = self.unified_feeds.contains_live(cid);
                 let ctrl = self.unified_feeds.activate_or_open(cid, is_priv, false);
+                ctrl.set_smooth_scrolling(
+                    self.settings.smooth_wheel_scrolling,
+                    self.settings.smooth_keyboard_scrolling,
+                );
                 if !already_live {
                     ctrl.stream.viewport_width = content_w;
                     ctrl.stream.viewport_height = content_h;
@@ -2408,7 +2413,18 @@ impl BrowserShell {
         self.settings.reset_all_keybinds(&mut self.router);
     }
 
+    fn sync_smooth_scrolling_prefs(&mut self) {
+        let wheel = self.settings.smooth_wheel_scrolling;
+        let kb = self.settings.smooth_keyboard_scrolling;
+        self.router.sync_shell_settings(&self.settings);
+        self.empty_unified_feed.set_smooth_scrolling(wheel, kb);
+        for (_, ctrl) in self.unified_feeds.iter_live_mut() {
+            ctrl.set_smooth_scrolling(wheel, kb);
+        }
+    }
+
     fn apply_settings_outcome(&mut self, out: SettingsOutcome) -> Task<ShellMessage> {
+        self.sync_smooth_scrolling_prefs();
         self.settings_chrome.sync_palettes(&self.settings);
         let mut tasks = Vec::new();
         if let Some(fut) = out.async_task {
@@ -3592,6 +3608,10 @@ impl BrowserShell {
                 };
                 let (outcome, task, focused_source_tab) = {
                     let ctrl = self.unified_feeds.entry_or_default(container_id, is_priv);
+                    ctrl.set_smooth_scrolling(
+                        self.settings.smooth_wheel_scrolling,
+                        self.settings.smooth_keyboard_scrolling,
+                    );
                     let card_id_fn =
                         |idx: usize, _: Option<&()>| unified_feed_card_id(container_id, idx);
                     let (out, t) = ctrl.update_with_bodies(
@@ -5155,7 +5175,9 @@ impl BrowserShell {
                 &self.settings,
                 self.settings.profile().is_standalone,
             ) {
-                let mapped_content = content.map(ShellMessage::Plugin);
+                let mapped_content = content
+                    .smooth_wheel_scrolling(self.settings.smooth_wheel_scrolling)
+                    .map(ShellMessage::Plugin);
                 let pid_owned = panel_id.clone();
                 let allow_pin = !panel_id.is_tab_scoped()
                     && (target_tab.is_some() || panel_state.pinned_tab_id.is_some());
@@ -5256,6 +5278,7 @@ impl BrowserShell {
                 renaming_tab,
                 renaming_title,
                 is_history_open,
+                smooth_wheel_scrolling: self.settings.smooth_wheel_scrolling,
                 palette: sb_p,
                 tab_blink: self.tab_blink.as_ref(),
             };
@@ -5292,6 +5315,8 @@ impl BrowserShell {
                     sidebar_width: if sidebar_visible { sidebar_width } else { 0.0 },
                     scale_factor: eff_scale_factor,
                     image_scaling_mode: self.settings.image_scaling_mode,
+                    smooth_wheel_scrolling: self.settings.smooth_wheel_scrolling,
+                    smooth_keyboard_scrolling: self.settings.smooth_keyboard_scrolling,
                     modifiers: self.current_modifiers,
                 };
                 match &active_tab.kind {
@@ -5500,7 +5525,9 @@ impl BrowserShell {
                     &self.settings,
                     self.settings.profile().is_standalone,
                 ) {
-                    let mapped_content = content.map(ShellMessage::Plugin);
+                    let mapped_content = content
+                        .smooth_wheel_scrolling(self.settings.smooth_wheel_scrolling)
+                        .map(ShellMessage::Plugin);
                     let pid_owned = panel_id.clone();
                     let allow_pin = !panel_id.is_tab_scoped()
                         && (target_tab.is_some() || panel_state.pinned_tab_id.is_some());
@@ -5646,9 +5673,15 @@ impl BrowserShell {
                     .height(Length::Fill)
                     .boxed();
                 }
-                view_container_overview_with_bar(container_id, tab_tree, Some(mode_bar), &p)
-                    .map(ShellMessage::DefaultView)
-                    .boxed()
+                view_container_overview_with_bar_and_scroll(
+                    container_id,
+                    tab_tree,
+                    Some(mode_bar),
+                    view_ctx.smooth_wheel_scrolling,
+                    &p,
+                )
+                .map(ShellMessage::DefaultView)
+                .boxed()
             }
             ContainerViewMode::UnifiedFeed => {
                 let newest_first = self.settings.unified_feed_newest_first;
@@ -5681,9 +5714,15 @@ impl BrowserShell {
                 .boxed()
             }
             ContainerViewMode::FolderOverview | ContainerViewMode::Auto => {
-                view_container_overview_with_bar(container_id, tab_tree, Some(mode_bar), &p)
-                    .map(ShellMessage::DefaultView)
-                    .boxed()
+                view_container_overview_with_bar_and_scroll(
+                    container_id,
+                    tab_tree,
+                    Some(mode_bar),
+                    view_ctx.smooth_wheel_scrolling,
+                    &p,
+                )
+                .map(ShellMessage::DefaultView)
+                .boxed()
             }
         }
     }

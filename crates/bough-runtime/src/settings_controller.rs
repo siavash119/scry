@@ -106,6 +106,9 @@ pub enum ShellSettingsMessage {
     },
     ToggleKeepSidebarGlobal(bool),
     SetImageScalingMode(ImageScalingMode),
+    ToggleSmoothWheelScrolling(bool),
+    ToggleSmoothKeyboardScrolling(bool),
+    ResetSmoothScrolling,
     SetPluginThemeOverride {
         plugin_id: String,
         theme: Option<String>,
@@ -1284,6 +1287,22 @@ impl SettingsController {
         self.persist_shell_settings();
     }
 
+    pub fn set_smooth_wheel_scrolling(&mut self, enabled: bool) {
+        self.settings.smooth_wheel_scrolling = enabled;
+        self.persist_shell_settings();
+    }
+
+    pub fn set_smooth_keyboard_scrolling(&mut self, enabled: bool) {
+        self.settings.smooth_keyboard_scrolling = enabled;
+        self.persist_shell_settings();
+    }
+
+    pub fn reset_smooth_scrolling(&mut self) {
+        self.settings.smooth_wheel_scrolling = false;
+        self.settings.smooth_keyboard_scrolling = false;
+        self.persist_shell_settings();
+    }
+
     pub fn set_plugin_theme_override(
         &mut self,
         plugin_id: impl Into<String>,
@@ -2027,6 +2046,18 @@ impl SettingsController {
             }
             ShellSettingsMessage::SetImageScalingMode(mode) => {
                 self.set_image_scaling_mode(mode);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ToggleSmoothWheelScrolling(enabled) => {
+                self.set_smooth_wheel_scrolling(enabled);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ToggleSmoothKeyboardScrolling(enabled) => {
+                self.set_smooth_keyboard_scrolling(enabled);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetSmoothScrolling => {
+                self.reset_smooth_scrolling();
                 SettingsOutcome::none()
             }
             ShellSettingsMessage::SetPluginThemeOverride { plugin_id, theme } => {

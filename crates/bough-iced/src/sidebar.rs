@@ -125,6 +125,7 @@ pub struct SidebarViewParams<'a, R, A = ()> {
     pub renaming_tab: Option<TabId>,
     pub renaming_title: &'a str,
     pub is_history_open: bool,
+    pub smooth_wheel_scrolling: bool,
     pub palette: AppPalette,
     pub tab_blink: Option<&'a TabBlinkState>,
 }
@@ -248,6 +249,7 @@ impl Sidebar {
         let renaming_tab = params.renaming_tab;
         let renaming_title = params.renaming_title;
         let is_history_open = params.is_history_open;
+        let smooth_wheel_scrolling = params.smooth_wheel_scrolling;
         let p = params.palette;
         let tab_blink = params.tab_blink;
 
@@ -1350,7 +1352,12 @@ impl Sidebar {
                 }
             }
 
-            let hist_panel = container(scrollable(hist_col).auto_scroll(true).height(Length::Shrink))
+            let hist_panel = container(
+                scrollable(hist_col)
+                    .auto_scroll(true)
+                    .smooth_scroll(smooth_wheel_scrolling)
+                    .height(Length::Shrink),
+            )
                 .height(Length::Shrink)
                 .width(Length::Fill)
                 .padding(6)
@@ -1379,7 +1386,12 @@ impl Sidebar {
                     .align_y(Alignment::Center)
                     .boxed(),
             )
-            .push(scrollable(tab_list).auto_scroll(true).boxed());
+            .push(
+                scrollable(tab_list)
+                    .auto_scroll(true)
+                    .smooth_scroll(smooth_wheel_scrolling)
+                    .boxed(),
+            );
 
         Container::new(content)
             .width(Length::Fixed(width.max(120.0)))

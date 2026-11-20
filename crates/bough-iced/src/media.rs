@@ -1371,6 +1371,7 @@ pub struct CardMedia<Message> {
     extra_min_text_width: f32,
     image_scaling_mode: ImageScalingMode,
     scale_factor: f32,
+    smooth_wheel_scrolling: bool,
     modifiers: iced::keyboard::Modifiers,
     on_toggle: Option<Message>,
     on_toggle_zoom: Option<Message>,
@@ -1403,6 +1404,7 @@ impl<Message> CardMedia<Message> {
             extra_min_text_width: 0.0,
             image_scaling_mode: ImageScalingMode::TiledCpu,
             scale_factor: 1.0,
+            smooth_wheel_scrolling: false,
             modifiers: iced::keyboard::Modifiers::empty(),
             on_toggle: None,
             on_toggle_zoom: None,
@@ -1562,11 +1564,17 @@ impl<Message> CardMedia<Message> {
         self
     }
 
-    /// Applies `image_scaling_mode`, HiDPI `scale_factor`, and keyboard `modifiers` from
-    /// [`crate::plugin::PluginViewContext`].
+    pub fn smooth_wheel_scrolling(mut self, smooth: bool) -> Self {
+        self.smooth_wheel_scrolling = smooth;
+        self
+    }
+
+    /// Applies `image_scaling_mode`, HiDPI `scale_factor`, `smooth_wheel_scrolling`, and keyboard
+    /// `modifiers` from [`crate::plugin::PluginViewContext`].
     pub fn view_context(self, ctx: &crate::plugin::PluginViewContext<'_>) -> Self {
         self.image_scaling_mode(ctx.image_scaling_mode)
             .scale_factor(ctx.scale_factor)
+            .smooth_wheel_scrolling(ctx.smooth_wheel_scrolling)
             .modifiers(ctx.modifiers)
     }
 
@@ -1863,6 +1871,7 @@ impl<Message> CardMedia<Message> {
                 let base_media: iced::Element<'a, Message> =
                     if is_full_res && (ow as f32) > avail_w + 0.5 {
                         let mut hscroll = scrollable(interactive_img)
+                            .smooth_scroll(self.smooth_wheel_scrolling)
                             .direction(iced::widget::scrollable::Direction::Horizontal(
                                 iced::widget::scrollable::Scrollbar::new()
                                     .width(8.0)

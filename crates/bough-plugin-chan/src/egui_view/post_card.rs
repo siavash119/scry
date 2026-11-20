@@ -75,23 +75,52 @@ pub fn render_reply_backlink_pills(
                 p.accent
             };
 
+            let pad = egui::vec2(5.0, 2.0);
+            let galley = ui.fonts_mut(|f| {
+                f.layout_no_wrap(
+                    label_str,
+                    egui::FontId::proportional(font_size.max(8.0)),
+                    fg,
+                )
+            });
+            let desired_size = galley.size() + pad * 2.0;
+            let (pill_rect, _) = ui.allocate_exact_size(desired_size, egui::Sense::hover());
+
             if for_screenshot {
-                Frame::NONE
-                    .fill(p.bg_input)
-                    .stroke(Stroke::new(1.0, p.border_subtle))
-                    .corner_radius(CornerRadius::same(3))
-                    .inner_margin(Margin::symmetric(5, 1))
-                    .show(ui, |ui| {
-                        ui.label(RichText::new(label_str).size(font_size).color(fg));
-                    });
+                if ui.is_rect_visible(pill_rect) {
+                    ui.painter().rect(
+                        pill_rect,
+                        CornerRadius::same(3),
+                        p.bg_input,
+                        Stroke::new(1.0, p.border_subtle),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter().galley(pill_rect.min + pad, galley, fg);
+                }
             } else {
                 let btn_id = egui_post_backlink_id(tab_id, current_path, reply_no);
-                let btn = egui::Button::new(RichText::new(label_str).size(font_size).color(fg))
-                    .fill(p.bg_input)
-                    .stroke(Stroke::new(1.0, p.border_subtle))
-                    .corner_radius(CornerRadius::same(3));
-                let resp = ui.push_id(btn_id, |ui| ui.add(btn)).inner;
-                ui.ctx().data_mut(|d| d.insert_temp(btn_id, resp.rect));
+                let resp = ui.interact(pill_rect, btn_id, egui::Sense::click());
+                if ui.is_rect_visible(pill_rect) {
+                    let bg = if resp.hovered() {
+                        p.bg_card_alt
+                    } else {
+                        p.bg_input
+                    };
+                    let border = if resp.hovered() {
+                        p.accent
+                    } else {
+                        p.border_subtle
+                    };
+                    ui.painter().rect(
+                        pill_rect,
+                        CornerRadius::same(3),
+                        bg,
+                        Stroke::new(1.0, border),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter().galley(pill_rect.min + pad, galley, fg);
+                }
+                ui.ctx().data_mut(|d| d.insert_temp(btn_id, pill_rect));
 
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);

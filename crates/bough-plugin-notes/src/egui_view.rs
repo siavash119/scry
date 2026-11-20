@@ -106,19 +106,42 @@ impl PluginView<NotesCore> for NotesEguiView {
             .and_then(|idx| matches.get(idx).copied());
 
         let pending_op = self.pending_scrolls.remove(&tab_id);
+        let smooth_kb = ctx.smooth_keyboard_scrolling;
         let mut scroll_area = ScrollArea::vertical()
             .id_salt(("notes_plugin_scroll", tab_id))
+            .animated(smooth_kb)
             .auto_shrink([false, false]);
+        let mut smooth_delta_y: Option<f32> = None;
+        let cur_y = self
+            .scroll_states
+            .get(&tab_id)
+            .map_or(0.0, |(y, _)| *y);
         if let Some(ref op) = pending_op {
             match op {
                 ScrollOp::SnapTop => {
-                    scroll_area = scroll_area.vertical_scroll_offset(0.0);
+                    if smooth_kb {
+                        smooth_delta_y = Some(-cur_y);
+                    } else {
+                        scroll_area = scroll_area.vertical_scroll_offset(0.0);
+                    }
                 }
                 ScrollOp::SnapBottom => {
-                    scroll_area = scroll_area.vertical_scroll_offset(1_000_000.0);
+                    if smooth_kb {
+                        smooth_delta_y = Some(1_000_000.0);
+                    } else {
+                        scroll_area = scroll_area.vertical_scroll_offset(1_000_000.0);
+                    }
                 }
                 ScrollOp::ScrollToY(y) => {
-                    scroll_area = scroll_area.vertical_scroll_offset((*y).max(0.0));
+                    let ty = (*y).max(0.0);
+                    if smooth_kb {
+                        smooth_delta_y = Some(ty - cur_y);
+                    } else {
+                        scroll_area = scroll_area.vertical_scroll_offset(ty);
+                    }
+                }
+                ScrollOp::ScrollBy(dy) => {
+                    smooth_delta_y = Some(*dy);
                 }
                 _ => {}
             }
@@ -126,7 +149,7 @@ impl PluginView<NotesCore> for NotesEguiView {
 
         let (scroll_y, autoscroll) = self.scroll_states.entry(tab_id).or_default();
         autoscroll.show_scroll_area(ui, scroll_area, pending_op.is_some(), scroll_y, &p, |ui| {
-            if let Some(ScrollOp::ScrollBy(dy)) = pending_op {
+            if let Some(dy) = smooth_delta_y {
                 ui.scroll_with_delta(egui::vec2(0.0, -dy));
             }
 

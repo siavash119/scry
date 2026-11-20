@@ -329,6 +329,7 @@ pub enum SelectableBodyEvent {
 struct ReadOnlyEditorGuardState {
     pending_press: Option<Point>,
     dragged: bool,
+    laid_out_fingerprint: Option<u64>,
 }
 
 /// Read-only wrapper around [`text_editor::TextEditor`] that suppresses `Focusable`/`TextInput`
@@ -337,6 +338,7 @@ struct ReadOnlyEditorGuardState {
 /// optional secondary-button clicks with local coordinates.
 pub struct ReadOnlyEditorGuard<'a, Message> {
     children: [Element<'a, Message>; 1],
+    fingerprint: Option<u64>,
     on_primary_release: Option<Box<dyn Fn() -> Message + 'a>>,
     on_secondary_press: Option<Box<dyn Fn(Point) -> Message + 'a>>,
 }
@@ -345,9 +347,15 @@ impl<'a, Message> ReadOnlyEditorGuard<'a, Message> {
     pub fn new(editor: Element<'a, Message>) -> Self {
         Self {
             children: [editor],
+            fingerprint: None,
             on_primary_release: None,
             on_secondary_press: None,
         }
+    }
+
+    pub fn with_fingerprint(mut self, fingerprint: u64) -> Self {
+        self.fingerprint = Some(fingerprint);
+        self
     }
 
     pub fn on_primary_release(mut self, callback: impl Fn() -> Message + 'a) -> Self {
@@ -387,6 +395,15 @@ impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
 
     fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
         tree.diff_children(&mut self.children);
+        if let Some(fp) = self.fingerprint {
+            let state = tree.state.downcast_mut::<ReadOnlyEditorGuardState>();
+            if state.laid_out_fingerprint != Some(fp) {
+                tree.size = Size::ZERO;
+                if let Some(child_tree) = tree.children.first_mut() {
+                    child_tree.size = Size::ZERO;
+                }
+            }
+        }
     }
 
     fn layout(
@@ -398,6 +415,8 @@ impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
         if let Some(child_tree) = tree.children.first_mut() {
             self.children[0].layout(child_tree, renderer, limits);
             tree.size = child_tree.size;
+            let state = tree.state.downcast_mut::<ReadOnlyEditorGuardState>();
+            state.laid_out_fingerprint = self.fingerprint;
         }
     }
 
@@ -602,7 +621,7 @@ pub fn build_selectable_body<'a, Message: Clone + 'a, T: 'static>(
         content,
         generation,
         style.palette,
-        highlighter.config_hash(),
+        highlighter.config_hash() ^ u64::from(s_body.to_bits()),
     );
     let settings = BodyHighlighterSettings {
         fingerprint,
@@ -630,6 +649,7 @@ pub fn build_selectable_body<'a, Message: Clone + 'a, T: 'static>(
         .boxed();
 
     ReadOnlyEditorGuard::new(editor)
+        .with_fingerprint(fingerprint)
         .on_primary_release(move || on_rel_cb(SelectableBodyEvent::PrimaryReleased))
         .on_secondary_press(move |pt| on_event(SelectableBodyEvent::SecondaryPressed(pt)))
         .into_element()

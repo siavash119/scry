@@ -907,6 +907,8 @@ pub struct VirtualStreamController<SubKey = (), T = String> {
     pub measured_cache: Arc<RwLock<MeasuredLayoutCache>>,
     pub body_pool: HydratedBodyPool<SubKey>,
     pub highlighter: Arc<dyn BodyLineHighlighter<T>>,
+    pub smooth_wheel_scrolling: bool,
+    pub smooth_keyboard_scrolling: bool,
 }
 
 impl<SubKey: std::fmt::Debug, T> std::fmt::Debug for VirtualStreamController<SubKey, T> {
@@ -915,6 +917,8 @@ impl<SubKey: std::fmt::Debug, T> std::fmt::Debug for VirtualStreamController<Sub
             .field("stream", &self.stream)
             .field("measured_cache", &self.measured_cache)
             .field("body_pool", &self.body_pool)
+            .field("smooth_wheel_scrolling", &self.smooth_wheel_scrolling)
+            .field("smooth_keyboard_scrolling", &self.smooth_keyboard_scrolling)
             .finish()
     }
 }
@@ -938,6 +942,8 @@ impl<SubKey: Clone, T> Clone for VirtualStreamController<SubKey, T> {
             measured_cache: Arc::new(RwLock::new(cloned_cache)),
             body_pool: self.body_pool.clone(),
             highlighter: Arc::clone(&self.highlighter),
+            smooth_wheel_scrolling: self.smooth_wheel_scrolling,
+            smooth_keyboard_scrolling: self.smooth_keyboard_scrolling,
         }
     }
 }
@@ -949,7 +955,14 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
             measured_cache: Arc::new(RwLock::new(MeasuredLayoutCache::default())),
             body_pool: HydratedBodyPool::new(),
             highlighter: default_typed_url_highlighter(),
+            smooth_wheel_scrolling: false,
+            smooth_keyboard_scrolling: false,
         }
+    }
+
+    pub fn set_smooth_scrolling(&mut self, wheel: bool, keyboard: bool) {
+        self.smooth_wheel_scrolling = wheel;
+        self.smooth_keyboard_scrolling = keyboard;
     }
 
     pub fn with_highlighter(mut self, highlighter: Arc<dyn BodyLineHighlighter<T>>) -> Self {
@@ -1083,6 +1096,7 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
         SubKey: Clone + MaybeSend + 'static,
     {
         let scroller = scroller_id.into();
+        let anim = crate::scroll_ops::scroll_animation(self.smooth_keyboard_scrolling);
         match target {
             StreamScrollTarget::SnapStart => {
                 self.stream.scroll_y = 0.0;
@@ -1091,7 +1105,7 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
                 scroll_to(
                     scroller,
                     AbsoluteOffset { x: 0.0, y: 0.0 },
-                    iced::widget::operation::Animation::Instant,
+                    anim,
                 )
             }
             StreamScrollTarget::SnapEnd => {
@@ -1105,7 +1119,7 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
                 snap_to(
                     scroller,
                     RelativeOffset::END,
-                    iced::widget::operation::Animation::Instant,
+                    anim,
                 )
             }
             StreamScrollTarget::FocusStep {
@@ -1734,12 +1748,15 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
                     }
                     sync_pool(self, &mut item_body);
                     self.stream.suppress_next_scroll_focus_clamp = true;
+                    let anim = crate::scroll_ops::scroll_animation(
+                        self.smooth_keyboard_scrolling && self.stream.pending_scroll_realign.is_none(),
+                    );
                     return (
                         VirtualStreamOutcome::None,
                         scroll_by(
                             scroller,
                             AbsoluteOffset { x: 0.0, y: delta },
-                            iced::widget::operation::Animation::Instant,
+                            anim,
                         ),
                     );
                 }
@@ -1781,12 +1798,13 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
                         (base_y + delta).max(0.0)
                     };
                     self.stream.suppress_next_scroll_focus_clamp = true;
+                    let anim = crate::scroll_ops::scroll_animation(self.smooth_keyboard_scrolling);
                     return (
                         VirtualStreamOutcome::None,
                         scroll_by(
                             scroller,
                             AbsoluteOffset { x: 0.0, y: delta },
-                            iced::widget::operation::Animation::Instant,
+                            anim,
                         ),
                     );
                 }
@@ -2190,6 +2208,7 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
         scrollable(col.into_element())
             .id(scroller_id)
             .auto_scroll(true)
+            .smooth_scroll(self.smooth_wheel_scrolling)
             .on_scroll(move |scroll| {
                 should_emit_stream_scroll(scroll_filter, scroll)
                     .then(|| map_msg(VirtualStreamMessage::Scrolled(scroll.viewport)))
@@ -2245,6 +2264,14 @@ pub fn should_emit_stream_scroll(
     scroll: iced::widget::scrollable::Scroll,
 ) -> bool {
     let vp = scroll.viewport;
+    if matches!(scroll.source, iced::widget::scrollable::Source::Operation)
+        && scroll.target.is_some()
+        && !filter.has_realign
+    {
+        let new_y = vp.absolute_offset().y;
+        return !filter.has_suppressed_clamp
+            && (filter.prev_scroll_y - new_y).abs() >= STREAM_SCROLL_EMIT_DEADBAND * 4.0;
+    }
     if scroll.origin.is_none() || filter.has_realign || filter.has_suppressed_clamp {
         return true;
     }

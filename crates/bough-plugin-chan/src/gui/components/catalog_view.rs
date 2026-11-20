@@ -294,6 +294,7 @@ impl CatalogView {
             scrollable(container(grid).padding(16).center_x(Length::Fill))
                 .id(iced::widget::Id::new(CATALOG_SCROLLABLE_ID))
                 .auto_scroll(true)
+                .smooth_scroll(ctx.smooth_wheel_scrolling)
                 .height(Length::Fill)
                 .boxed()
         };

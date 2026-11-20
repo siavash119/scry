@@ -384,7 +384,12 @@ impl BoardView {
         let body_content = scrollable(thread_list)
             .id(iced::widget::Id::new(BOARD_SCROLLABLE_ID))
             .auto_scroll(true)
-            .on_scroll(|scroll| BoardMessage::Scrolled(scroll.viewport))
+            .smooth_scroll(ctx.smooth_wheel_scrolling)
+            .on_scroll(|scroll| {
+                let in_flight_op = matches!(scroll.source, iced::widget::scrollable::Source::Operation)
+                    && scroll.target.is_some();
+                (!in_flight_op).then_some(BoardMessage::Scrolled(scroll.viewport))
+            })
             .height(Length::Fill);
 
         PageLayout::view(

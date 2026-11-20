@@ -594,167 +594,188 @@ impl<'a> UniversalCard<'a> {
 
         let mut media_rect: Option<Rect> = None;
         let mut body_toggle_clicked = false;
-        let body_rect: Rect;
+        let mut body_rect = Rect::NOTHING;
+
+        let header_left_fn = self.header_left;
+        let header_right_fn = self.header_right;
+        let sub_headers = self.sub_headers;
+        let mut heading = self.heading;
+        let mut pills_row = self.pills_row;
+        let mut body_slot = self.body;
+        let mut footer = self.footer;
+        let media_slot = self.media;
+        let extra_children = self.extra_children;
 
         {
-            let cui = &mut prepared.content_ui;
-            cui.set_min_width(target_inner_w);
-            cui.set_max_width(target_inner_w);
+            let root_cui = &mut prepared.content_ui;
+            root_cui.set_min_width(target_inner_w);
+            root_cui.set_max_width(target_inner_w);
+            root_cui.vertical(|cui| {
+                cui.set_min_width(target_inner_w);
+                cui.set_max_width(target_inner_w);
 
-            let body_top = cui.cursor().min;
+                let body_top = cui.cursor().min;
 
-            let has_header =
-                self.header_left.is_some() || self.header_right.is_some() || show_match;
-            if has_header {
-                cui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if let Some(left_fn) = self.header_left {
-                        left_fn(ui);
-                    }
-                    if show_match {
-                        let match_fg = contrast_text_on_highlight(&p);
-                        Frame::NONE
-                            .fill(p.match_highlight)
-                            .corner_radius(CornerRadius::same(3))
-                            .inner_margin(Margin::symmetric(5, 1))
-                            .show(ui, |ui| {
-                                ui.label(RichText::new("MATCH").size(10.0).strong().color(match_fg));
-                            });
-                    }
-                    if let Some(right_fn) = self.header_right {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            right_fn(ui);
-                        });
-                    }
-                });
-            }
-
-            for sub_fn in self.sub_headers {
-                cui.add_space(2.0);
-                sub_fn(cui);
-            }
-
-            let has_right_items = self.heading.as_ref().is_some_and(|(h, _)| !h.is_empty())
-                || self.pills_row.is_some()
-                || !matches!(self.body, CardBodySlot::None)
-                || self.footer.is_some();
-
-            if has_header && (self.media.is_some() || has_right_items) {
-                cui.add_space(header_body_gap);
-            }
-
-            let mut heading = self.heading;
-            let mut pills_row = self.pills_row;
-            let mut body_slot = self.body;
-            let mut footer = self.footer;
-
-            let mut render_right_column = |ui: &mut Ui| {
-                let mut first = true;
-                let mut sep = |ui: &mut Ui| {
-                    if !first {
-                        ui.add_space(right_spacing);
-                    }
-                    first = false;
-                };
-
-                if let Some((heading_str, color_opt)) = heading.take()
-                    && !heading_str.is_empty()
-                {
-                    sep(ui);
-                    ui.label(
-                        RichText::new(heading_str)
-                            .size(s_sub)
-                            .strong()
-                            .color(color_opt.unwrap_or(p.text_primary)),
-                    );
+                let has_header =
+                    header_left_fn.is_some() || header_right_fn.is_some() || show_match;
+                if has_header {
+                    cui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                        if let Some(left_fn) = header_left_fn {
+                            left_fn(ui);
+                        }
+                        if show_match {
+                            let match_fg = contrast_text_on_highlight(&p);
+                            Frame::NONE
+                                .fill(p.match_highlight)
+                                .corner_radius(CornerRadius::same(3))
+                                .inner_margin(Margin::symmetric(5, 1))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new("MATCH")
+                                            .size(10.0)
+                                            .strong()
+                                            .color(match_fg),
+                                    );
+                                });
+                        }
+                        if let Some(right_fn) = header_right_fn {
+                            if ui.available_width() >= 28.0 {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    right_fn(ui);
+                                });
+                            } else {
+                                right_fn(ui);
+                            }
+                        }
+                    });
                 }
-                if let Some(pills_fn) = pills_row.take() {
-                    sep(ui);
-                    pills_fn(ui);
+
+                for sub_fn in sub_headers {
+                    cui.add_space(2.0);
+                    sub_fn(cui);
                 }
-                match std::mem::replace(&mut body_slot, CardBodySlot::None) {
-                    CardBodySlot::None => {}
-                    CardBodySlot::Plain(body_fn) => {
+
+                let has_right_items = heading.as_ref().is_some_and(|(h, _)| !h.is_empty())
+                    || pills_row.is_some()
+                    || !matches!(body_slot, CardBodySlot::None)
+                    || footer.is_some();
+
+                if has_header && (media_slot.is_some() || has_right_items) {
+                    cui.add_space(header_body_gap);
+                }
+
+                let mut render_right_column = |ui: &mut Ui| {
+                    let mut first = true;
+                    let mut sep = |ui: &mut Ui| {
+                        if !first {
+                            ui.add_space(right_spacing);
+                        }
+                        first = false;
+                    };
+
+                    if let Some((heading_str, color_opt)) = heading.take()
+                        && !heading_str.is_empty()
+                    {
                         sep(ui);
-                        body_fn(ui);
+                        ui.label(
+                            RichText::new(heading_str)
+                                .size(s_sub)
+                                .strong()
+                                .color(color_opt.unwrap_or(p.text_primary)),
+                        );
                     }
-                    CardBodySlot::Collapsible {
-                        id,
-                        max_height,
-                        is_expanded,
-                        labels,
-                        render,
-                    } => {
+                    if let Some(pills_fn) = pills_row.take() {
                         sep(ui);
-                        let c_resp = show_collapsible_body(
-                            ui,
+                        pills_fn(ui);
+                    }
+                    match std::mem::replace(&mut body_slot, CardBodySlot::None) {
+                        CardBodySlot::None => {}
+                        CardBodySlot::Plain(body_fn) => {
+                            sep(ui);
+                            body_fn(ui);
+                        }
+                        CardBodySlot::Collapsible {
                             id,
                             max_height,
                             is_expanded,
                             labels,
-                            &p,
-                            scale,
                             render,
-                        );
-                        if c_resp.toggle_clicked {
-                            body_toggle_clicked = true;
+                        } => {
+                            sep(ui);
+                            let c_resp = show_collapsible_body(
+                                ui,
+                                id,
+                                max_height,
+                                is_expanded,
+                                labels,
+                                &p,
+                                scale,
+                                render,
+                            );
+                            if c_resp.toggle_clicked {
+                                body_toggle_clicked = true;
+                            }
                         }
                     }
-                }
-                if let Some(footer_fn) = footer.take() {
-                    sep(ui);
-                    footer_fn(ui);
-                }
-            };
-
-            if let Some((push_down, media_fn)) = self.media {
-                if push_down {
-                    let m_top = cui.cursor().min;
-                    media_fn(cui);
-                    let m_max = cui.min_rect().max;
-                    media_rect = Some(Rect::from_min_max(
-                        m_top,
-                        Pos2::new(m_max.x.max(m_top.x + 1.0), cui.cursor().min.y.max(m_top.y + 1.0)),
-                    ));
-                    if has_right_items {
-                        cui.add_space(header_body_gap);
-                        render_right_column(cui);
+                    if let Some(footer_fn) = footer.take() {
+                        sep(ui);
+                        footer_fn(ui);
                     }
-                } else if has_right_items {
-                    cui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = col_gap;
-                        let m_resp = ui.vertical(|ui| {
+                };
+
+                if let Some((push_down, media_fn)) = media_slot {
+                    if push_down {
+                        let m_top = cui.cursor().min;
+                        media_fn(cui);
+                        let m_max = cui.min_rect().max;
+                        media_rect = Some(Rect::from_min_max(
+                            m_top,
+                            Pos2::new(
+                                m_max.x.max(m_top.x + 1.0),
+                                cui.cursor().min.y.max(m_top.y + 1.0),
+                            ),
+                        ));
+                        if has_right_items {
+                            cui.add_space(header_body_gap);
+                            render_right_column(cui);
+                        }
+                    } else if has_right_items {
+                        cui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = col_gap;
+                            let m_resp = ui.vertical(|ui| {
+                                media_fn(ui);
+                            });
+                            media_rect = Some(m_resp.response.rect);
+                            let rem_w = ui.available_width().max(40.0);
+                            ui.vertical(|ui| {
+                                ui.set_min_width(rem_w);
+                                ui.set_max_width(rem_w);
+                                render_right_column(ui);
+                            });
+                        });
+                    } else {
+                        let m_resp = cui.vertical(|ui| {
                             media_fn(ui);
                         });
                         media_rect = Some(m_resp.response.rect);
-                        let rem_w = ui.available_width().max(40.0);
-                        ui.vertical(|ui| {
-                            ui.set_min_width(rem_w);
-                            ui.set_max_width(rem_w);
-                            render_right_column(ui);
-                        });
-                    });
-                } else {
-                    let m_resp = cui.vertical(|ui| {
-                        media_fn(ui);
-                    });
-                    media_rect = Some(m_resp.response.rect);
+                    }
+                } else if has_right_items {
+                    render_right_column(cui);
                 }
-            } else if has_right_items {
-                render_right_column(cui);
-            }
 
-            let body_bottom_y = cui.min_rect().max.y.max(body_top.y + 1.0);
-            body_rect = Rect::from_min_max(
-                body_top,
-                Pos2::new(body_top.x + target_inner_w, body_bottom_y),
-            );
+                let body_bottom_y = cui.min_rect().max.y.max(body_top.y + 1.0);
+                body_rect = Rect::from_min_max(
+                    body_top,
+                    Pos2::new(body_top.x + target_inner_w, body_bottom_y),
+                );
 
-            if let Some(extra_fn) = self.extra_children {
-                cui.add_space(10.0);
-                extra_fn(cui);
-            }
+                if let Some(extra_fn) = extra_children {
+                    cui.add_space(10.0);
+                    extra_fn(cui);
+                }
+            });
         }
 
         let outer_resp = prepared.end(ui);

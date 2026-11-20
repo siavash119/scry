@@ -104,14 +104,38 @@ pub fn ui_catalog_view(
     let mut override_y = tab_cache
         .catalog_autoscroll
         .pre_scroll_step(ui.ctx(), tab_cache.catalog_scroll_y);
+    let mut smooth_delta_y: Option<f32> = None;
     let mut align_thread_no: Option<u64> = None;
     for op in std::mem::take(&mut tab_cache.pending_catalog_ops) {
         match op {
-            ScrollOp::SnapTop => override_y = Some(0.0),
-            ScrollOp::SnapBottom => override_y = Some(1_000_000.0),
-            ScrollOp::ScrollToY(y) => override_y = Some(y.max(0.0)),
+            ScrollOp::SnapTop => {
+                if ctx.smooth_keyboard_scrolling {
+                    smooth_delta_y = Some(-tab_cache.catalog_scroll_y);
+                } else {
+                    override_y = Some(0.0);
+                }
+            }
+            ScrollOp::SnapBottom => {
+                if ctx.smooth_keyboard_scrolling {
+                    smooth_delta_y = Some(1_000_000.0);
+                } else {
+                    override_y = Some(1_000_000.0);
+                }
+            }
+            ScrollOp::ScrollToY(y) => {
+                let ty = y.max(0.0);
+                if ctx.smooth_keyboard_scrolling {
+                    smooth_delta_y = Some(ty - tab_cache.catalog_scroll_y);
+                } else {
+                    override_y = Some(ty);
+                }
+            }
             ScrollOp::ScrollBy(dy) => {
-                override_y = Some((tab_cache.catalog_scroll_y + dy).max(0.0));
+                if ctx.smooth_keyboard_scrolling {
+                    smooth_delta_y = Some(smooth_delta_y.unwrap_or(0.0) + dy);
+                } else {
+                    override_y = Some((tab_cache.catalog_scroll_y + dy).max(0.0));
+                }
             }
             ScrollOp::AlignItem { item_key, .. } => align_thread_no = Some(item_key),
         }
@@ -119,6 +143,7 @@ pub fn ui_catalog_view(
 
     let mut sa = ScrollArea::vertical()
         .id_salt(("chan_egui_catalog_scroll", tab_id))
+        .animated(ctx.smooth_keyboard_scrolling)
         .auto_shrink([false, false]);
     if let Some(y) = override_y {
         sa = sa.vertical_scroll_offset(y);
@@ -127,6 +152,9 @@ pub fn ui_catalog_view(
     let clean_board = ArchiveStore::clean_board(board_code);
 
     let sa_out = sa.show(ui, |ui| {
+        if let Some(dy) = smooth_delta_y {
+            ui.scroll_with_delta(egui::vec2(0.0, -dy));
+        }
         Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
             if threads.is_empty() {
                 ui.vertical_centered(|ui| {
@@ -251,70 +279,101 @@ fn render_catalog_card(
         .inner_margin(Margin::same(8))
         .begin(ui);
 
-    {
-        let cui = &mut prepared.content_ui;
-        cui.set_min_width(170.0);
-        cui.set_max_width(170.0);
-        cui.spacing_mut().item_spacing.y = 4.0;
+    let inner_w = (186.0 - 16.0 - 2.0 * border_w).max(150.0);
+    let text_wrap_w = (inner_w - 4.0).max(140.0);
 
-        // 1. 150x150 Centered Thumbnail Box
-        let thumb_key = resolve_catalog_thumbnail_key(clean_board, thread, client, archive);
-        cui.vertical_centered(|ui| {
-            let (box_rect, _) = ui.allocate_exact_size(Vec2::new(150.0, 150.0), Sense::hover());
-            if let Some(ref key) = thumb_key
-                && media_store.is_media_available(key.clone())
-            {
-                record_tab_private_media(ui.ctx(), tab_id, key);
-                let (tw, th) =
-                    compute_thumbnail_pixel_dims(thread.tn_w, thread.tn_h, thread.w, thread.h, 150.0);
-                let img_rect = Rect::from_center_size(box_rect.center(), Vec2::new(tw, th));
-                let mut img_ui = ui.new_child(
-                    UiBuilder::new()
-                        .max_rect(img_rect)
-                        .layout(Layout::centered_and_justified(egui::Direction::TopDown)),
+    {
+        let root_cui = &mut prepared.content_ui;
+        root_cui.set_min_width(inner_w);
+        root_cui.set_max_width(inner_w);
+        root_cui.vertical(|cui| {
+            cui.set_min_width(inner_w);
+            cui.set_max_width(inner_w);
+            let inner_top = cui.max_rect().min;
+            let inner_clip = cui
+                .clip_rect()
+                .intersect(Rect::from_min_size(inner_top, Vec2::new(inner_w, 10_000.0)));
+            cui.set_clip_rect(inner_clip);
+            cui.spacing_mut().item_spacing.y = 4.0;
+
+            // 1. 150x150 Centered Thumbnail Box
+            let thumb_key = resolve_catalog_thumbnail_key(clean_board, thread, client, archive);
+            cui.vertical_centered(|ui| {
+                let (box_rect, _) = ui.allocate_exact_size(Vec2::new(150.0, 150.0), Sense::hover());
+                if let Some(ref key) = thumb_key
+                    && media_store.is_media_available(key.clone())
+                {
+                    record_tab_private_media(ui.ctx(), tab_id, key);
+                    let (tw, th) = compute_thumbnail_pixel_dims(
+                        thread.tn_w,
+                        thread.tn_h,
+                        thread.w,
+                        thread.h,
+                        150.0,
+                    );
+                    let img_rect = Rect::from_center_size(box_rect.center(), Vec2::new(tw, th));
+                    let mut img_ui = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(img_rect)
+                            .layout(Layout::centered_and_justified(egui::Direction::TopDown)),
+                    );
+                    let uri = media_key_to_uri(key);
+                    img_ui.add(
+                        Image::from_uri(uri)
+                            .texture_options(trilinear_mipmap_texture_options())
+                            .fit_to_exact_size(Vec2::new(tw, th))
+                            .maintain_aspect_ratio(false)
+                            .corner_radius(CornerRadius::same(4)),
+                    );
+                } else {
+                    ui.painter_at(box_rect).rect(
+                        box_rect,
+                        CornerRadius::same(4),
+                        p.bg_input,
+                        Stroke::new(1.0, p.border_subtle),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter_at(box_rect).text(
+                        box_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "🖼",
+                        egui::FontId::proportional(24.0),
+                        p.text_muted,
+                    );
+                }
+            });
+
+            // 2. Stats row: R: X / I: Y + Sticky / Closed / MATCH
+            let replies_count = thread.replies.unwrap_or(0);
+            let images_count = thread.images.unwrap_or(0);
+            let mut stats_text = format!("R: {replies_count} / I: {images_count}");
+            if thread.is_sticky() {
+                stats_text.push_str(" 📌");
+            }
+            if thread.is_closed() {
+                stats_text.push_str(" 🔒");
+            }
+            cui.vertical_centered(|ui| {
+                let mut stats_job = egui::text::LayoutJob::single_section(
+                    stats_text,
+                    egui::TextFormat {
+                        font_id: egui::FontId::proportional(s_stats.max(8.0)),
+                        color: p.text_muted,
+                        ..Default::default()
+                    },
                 );
-                let uri = media_key_to_uri(key);
-                img_ui.add(
-                    Image::from_uri(uri)
-                        .texture_options(trilinear_mipmap_texture_options())
-                        .fit_to_exact_size(Vec2::new(tw, th))
-                        .corner_radius(CornerRadius::same(4)),
-                );
-            } else {
-                ui.painter_at(box_rect).rect(
-                    box_rect,
-                    CornerRadius::same(4),
-                    p.bg_input,
-                    Stroke::new(1.0, p.border_subtle),
-                    egui::StrokeKind::Inside,
-                );
-                ui.painter_at(box_rect).text(
-                    box_rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "🖼",
-                    egui::FontId::proportional(24.0),
+                stats_job.wrap.max_width = text_wrap_w;
+                stats_job.wrap.max_rows = 2;
+                stats_job.halign = Align::Center;
+                let stats_galley = ui.fonts_mut(|f| f.layout_job(stats_job));
+                let stats_h = stats_galley.size().y.max(12.0);
+                let (stats_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(inner_w, stats_h), Sense::hover());
+                ui.painter_at(stats_rect).galley(
+                    Pos2::new(stats_rect.center().x, stats_rect.min.y),
+                    stats_galley,
                     p.text_muted,
                 );
-            }
-        });
-
-        // 2. Stats row: R: X / I: Y + Sticky / Closed / MATCH
-        let replies_count = thread.replies.unwrap_or(0);
-        let images_count = thread.images.unwrap_or(0);
-        cui.vertical_centered(|ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(
-                    RichText::new(format!("R: {replies_count} / I: {images_count}"))
-                        .size(s_stats)
-                        .color(p.text_muted),
-                );
-                if thread.is_sticky() {
-                    ui.label(RichText::new("📌").size(10.0));
-                }
-                if thread.is_closed() {
-                    ui.label(RichText::new("🔒").size(10.0));
-                }
                 if is_matched {
                     let fg = contrast_text_on_highlight(&p);
                     Frame::NONE
@@ -326,44 +385,62 @@ fn render_catalog_card(
                         });
                 }
             });
-        });
 
-        // 3. Subject
-        let clean_sub = thread.clean_sub();
-        if !clean_sub.is_empty() {
-            cui.vertical_centered(|ui| {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(clean_sub)
-                            .size(s_title)
-                            .strong()
-                            .color(p.accent),
-                    )
-                    .wrap(),
+            // 3. Subject (word-wrapped with character-break fallback for unbroken tokens, capped at 3 rows)
+            let clean_sub = thread.clean_sub();
+            if !clean_sub.is_empty() {
+                let mut sub_job = egui::text::LayoutJob::single_section(
+                    clean_sub.to_owned(),
+                    egui::TextFormat {
+                        font_id: egui::FontId::proportional(s_title.max(9.0)),
+                        color: p.accent,
+                        ..Default::default()
+                    },
                 );
-            });
-        }
+                sub_job.wrap.max_width = text_wrap_w;
+                sub_job.wrap.max_rows = 3;
+                sub_job.wrap.overflow_character = Some('…');
+                sub_job.halign = Align::Center;
+                let mut sub_galley = cui.fonts_mut(|f| f.layout_job(sub_job.clone()));
+                if sub_galley.size().x > text_wrap_w + 0.5 {
+                    sub_job.wrap.break_anywhere = true;
+                    sub_galley = cui.fonts_mut(|f| f.layout_job(sub_job));
+                }
+                let sub_h = sub_galley.size().y.max(14.0);
+                let (sub_rect, _) =
+                    cui.allocate_exact_size(Vec2::new(inner_w, sub_h), Sense::hover());
+                cui.painter_at(sub_rect).galley(
+                    Pos2::new(sub_rect.center().x, sub_rect.min.y),
+                    sub_galley,
+                    p.accent,
+                );
+            }
 
-        // 4. Highlighted Teaser Comment (height-capped)
-        let clean_com = thread.clean_com();
-        if !clean_com.is_empty() {
-            let max_com_h = (72.0 * scale).round();
-            let top = cui.cursor().min;
-            let cap_rect = Rect::from_min_size(top, Vec2::new(170.0, max_com_h));
-            let mut com_ui = cui.new_child(
-                UiBuilder::new()
-                    .max_rect(Rect::from_min_size(top, Vec2::new(170.0, 2000.0)))
-                    .layout(Layout::top_down(Align::Center)),
-            );
-            com_ui.set_clip_rect(cui.clip_rect().intersect(cap_rect));
-            let (job, _) = build_comment_layout_job(clean_com, 166.0, s_com, p.text_secondary, &p);
-            let galley = com_ui.fonts_mut(|f| f.layout_job(job));
-            com_ui.add(egui::Label::new(galley));
-            let used_h = (com_ui.min_rect().max.y - top.y).clamp(0.0, max_com_h);
-            cui.allocate_exact_size(Vec2::new(170.0, used_h), Sense::hover());
-        } else {
-            let _ = Pos2::ZERO;
-        }
+            // 4. Highlighted Teaser Comment (height-capped & strictly clamped to text_wrap_w)
+            let clean_com = thread.clean_com();
+            if !clean_com.is_empty() {
+                let max_com_h = (72.0 * scale).round();
+                let (mut job, _) =
+                    build_comment_layout_job(clean_com, text_wrap_w, s_com, p.text_secondary, &p);
+                job.halign = Align::Center;
+                let mut galley = cui.fonts_mut(|f| f.layout_job(job.clone()));
+                if galley.size().x > text_wrap_w + 0.5 {
+                    job.wrap.break_anywhere = true;
+                    galley = cui.fonts_mut(|f| f.layout_job(job));
+                }
+                let used_h = galley.size().y.clamp(0.0, max_com_h);
+                let (com_rect, _) =
+                    cui.allocate_exact_size(Vec2::new(inner_w, used_h), Sense::hover());
+                let com_clip = cui.clip_rect().intersect(com_rect);
+                cui.painter().with_clip_rect(com_clip).galley(
+                    Pos2::new(com_rect.center().x, com_rect.min.y),
+                    galley,
+                    p.text_secondary,
+                );
+            } else {
+                let _ = Pos2::ZERO;
+            }
+        });
     }
 
     let outer = prepared.end(ui);

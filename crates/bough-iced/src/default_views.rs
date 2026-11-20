@@ -740,6 +740,16 @@ pub fn view_container_overview_with_bar<'a, R: RouteMeta + Clone>(
     mode_bar: Option<Element<'a, DefaultViewMessage>>,
     palette: &AppPalette,
 ) -> Element<'a, DefaultViewMessage> {
+    view_container_overview_with_bar_and_scroll(container_id, tab_tree, mode_bar, false, palette)
+}
+
+pub fn view_container_overview_with_bar_and_scroll<'a, R: RouteMeta + Clone>(
+    container_id: TabId,
+    tab_tree: &'a TabTree<R>,
+    mode_bar: Option<Element<'a, DefaultViewMessage>>,
+    smooth_wheel_scrolling: bool,
+    palette: &AppPalette,
+) -> Element<'a, DefaultViewMessage> {
     let p = *palette;
     let folder_title = tab_tree
         .nodes
@@ -895,6 +905,7 @@ pub fn view_container_overview_with_bar<'a, R: RouteMeta + Clone>(
 
         scrollable(list_col)
             .auto_scroll(true)
+            .smooth_scroll(smooth_wheel_scrolling)
             .height(Length::Fill)
             .boxed()
     };

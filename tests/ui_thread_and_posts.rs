@@ -7654,3 +7654,196 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
     );
 }
 
+#[tokio::test]
+async fn test_iced_comment_text_never_disappears_after_virtual_stream_recycle() {
+    use iced::advanced::layout::Limits;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::operation::Outcome;
+    use iced::advanced::widget::Operation;
+    use iced::advanced::{Layout, Widget};
+    use iced::{Rectangle, Size};
+    use rschan::bough_iced::scroll_ops::find_bounds;
+    use rschan::gui::components::PostStreamMessage;
+    use rschan::gui::components::thread_view::post_card_id;
+    use rschan::model::api::Thread;
+    use rschan::model::api::post::Post;
+    use rschan::model::command::AppCommand;
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::advanced::renderer::Settings::default(),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("headless tiny-skia renderer");
+
+    let win_w = 1024u32;
+    let win_h = 800u32;
+    let win_size = Size::new(win_w as f32, win_h as f32);
+    let viewport = Rectangle::with_size(win_size);
+    let limits = Limits::new(Size::ZERO, win_size);
+    let palette = rschan::bough_iced::theme::DARK_PALETTE;
+
+    let mut app = create_test_app();
+    let thread_no = 700_000u64;
+    let thread_tab = app.add_tab(
+        None,
+        "/g/ - #700000",
+        TabKind::thread("g", thread_no, "Comment Disappearance Repro", "4chan"),
+    );
+    let _ = app.select_tab(thread_tab);
+
+    // 120 posts (> VIRTUAL_STREAM_THRESHOLD = 80) so scrolling to the bottom evicts top posts
+    // from HydratedBodyPool while KeyedVirtualColumn caches their laid-out Widget::Trees.
+    let posts: Vec<Post> = (0..120u64)
+        .map(|i| {
+            let no = thread_no + i;
+            Post {
+                no,
+                resto: if i == 0 { 0 } else { thread_no },
+                time: 1_710_700_000 + i,
+                name: "Anonymous".to_string(),
+                com: Some(format!(
+                    "COMMENT BODY FOR POST #{no} ALPHA BRAVO CHARLIE DELTA ECHO FOXTROT<br>\
+                     SECOND LINE OF VISIBLE TEXT FOR POST #{no} WITH PLENTY OF GLYPHS<br>\
+                     THIRD LINE OF VISIBLE TEXT FOR POST #{no} END OF BODY"
+                )),
+                ..Default::default()
+            }
+        })
+        .collect();
+
+    let mk_iced_vp = |scroll_y: f32| iced::widget::scrollable::Viewport {
+        x: iced::widget::scrollable::Offset::Absolute(0.0),
+        y: iced::widget::scrollable::Offset::Absolute(scroll_y),
+        bounds: Rectangle::new(
+            iced::Point::ORIGIN,
+            Size::new(win_size.width, win_size.height - 80.0),
+        ),
+        content: Size::new(win_size.width, 18_000.0),
+    };
+
+    let _ = app.send(Message::ThreadLoaded {
+        tab_id: thread_tab,
+        result: Ok(Thread { posts }),
+    });
+    let _ = app.send(Message::PostStream(PostStreamMessage::Scrolled(
+        mk_iced_vp(0.0),
+    )));
+    app.ensure_comment_contents(thread_tab);
+
+    let mut tree = iced::advanced::widget::Tree::empty();
+
+    let count_body_glyph_pixels =
+        |app: &TestApp, tree: &mut iced::advanced::widget::Tree, renderer: &mut iced::Renderer| -> (usize, Rectangle) {
+            let mut root = app.view();
+            tree.diff(&mut root);
+            root.layout(tree, renderer, &limits);
+            let card_bounds = {
+                let mut op = find_bounds(post_card_id(thread_no + 1));
+                root.operate(
+                    tree,
+                    Layout::new(tree.size),
+                    &viewport,
+                    renderer,
+                    &mut iced::advanced::widget::operation::black_box(&mut op),
+                );
+                match op.finish() {
+                    Outcome::Some(Some(pl)) => pl.card_screen_bounds,
+                    _ => panic!("expected post #700001 card bounds"),
+                }
+            };
+            <iced::Renderer as iced::advanced::Renderer>::reset(renderer, viewport);
+            root.draw(
+                tree,
+                renderer,
+                &iced::Theme::Dark,
+                &iced::advanced::renderer::Style {
+                    text_color: palette.text_primary,
+                },
+                Layout::new(tree.size),
+                iced::mouse::Cursor::Unavailable,
+                &viewport,
+            );
+            let rgba = <iced::Renderer as Headless>::screenshot(
+                renderer,
+                Size::new(win_w, win_h),
+                1.0,
+                palette.bg_base,
+            );
+
+            // Sample strictly inside the comment body region below the 1-line post header
+            let x0 = (card_bounds.x.round() as u32 + 12).min(win_w - 1);
+            let x1 = ((card_bounds.x + card_bounds.width).round() as u32)
+                .saturating_sub(12)
+                .min(win_w);
+            let y0 = (card_bounds.y.round() as u32 + 34).min(win_h - 1);
+            let y1 = ((card_bounds.y + card_bounds.height).round() as u32)
+                .saturating_sub(8)
+                .min(win_h);
+
+            let mut bright_px = 0usize;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let off = ((y * win_w + x) * 4) as usize;
+                    let r = rgba[off];
+                    let g = rgba[off + 1];
+                    let b = rgba[off + 2];
+                    if r.max(g).max(b) > 130 {
+                        bright_px += 1;
+                    }
+                }
+            }
+            (bright_px, card_bounds)
+        };
+
+    // 1. Initial render at top: post #700001 comment body has bright rendered glyphs
+    let (initial_glyphs, initial_bounds) = count_body_glyph_pixels(&app, &mut tree, &mut renderer);
+    assert!(
+        initial_glyphs > 200,
+        "initial render of post #700001 must draw visible comment glyphs (got {initial_glyphs}, bounds={initial_bounds:?})"
+    );
+    assert!(
+        app.chan_view()
+            .view_caches
+            .get(thread_tab)
+            .is_some_and(|c| c.comment_contents.contains_key(&[thread_no + 1])),
+        "post #700001 should initially be hydrated"
+    );
+
+    // 2. Scroll to bottom of 120-post thread -> post #700001 is evicted from HydratedBodyPool
+    // while KeyedVirtualColumn caches its laid-out Widget::Tree.
+    let _ = app.cmd(AppCommand::NavigateBottom);
+    let _ = app.send(Message::PostStream(PostStreamMessage::Scrolled(
+        mk_iced_vp(16_000.0),
+    )));
+    app.ensure_comment_contents(thread_tab);
+    {
+        let mut root = app.view();
+        tree.diff(&mut root);
+        root.layout(&mut tree, &renderer, &limits);
+    }
+    assert!(
+        app.chan_view()
+            .view_caches
+            .get(thread_tab)
+            .is_some_and(|c| !c.comment_contents.contains_key(&[thread_no + 1])),
+        "scrolling to bottom of 120-post thread must evict post #700001 from HydratedBodyPool"
+    );
+
+    // 3. Scroll back to top -> post #700001 gets a brand-new text_editor::Content while
+    // KeyedVirtualColumn recycles its cached Widget::Tree at the SAME geometry_key!
+    let _ = app.cmd(AppCommand::NavigateTop);
+    let _ = app.send(Message::PostStream(PostStreamMessage::Scrolled(
+        mk_iced_vp(0.0),
+    )));
+    app.ensure_comment_contents(thread_tab);
+
+    let (returned_glyphs, returned_bounds) = count_body_glyph_pixels(&app, &mut tree, &mut renderer);
+    assert!(
+        returned_glyphs >= initial_glyphs * 80 / 100,
+        "comment text in post #700001 disappeared after scrolling away and back! \
+         initial_glyphs={initial_glyphs}, returned_glyphs={returned_glyphs}, bounds={returned_bounds:?}"
+    );
+}
+
+

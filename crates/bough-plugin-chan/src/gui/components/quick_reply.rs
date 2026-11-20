@@ -567,6 +567,7 @@ impl QuickReplyPanel {
         composer_cache: &'a QuickReplyComposerCache,
         media: &'a bough_iced::MediaCache,
         has_active_pass: bool,
+        smooth_wheel_scrolling: bool,
         palette: &AppPalette,
     ) -> DockablePanelContent<'a, QuickReplyMessage> {
         let p = *palette;
@@ -895,6 +896,7 @@ impl QuickReplyPanel {
             container(
                 scrollable(card_col)
                     .auto_scroll(true)
+                    .smooth_scroll(smooth_wheel_scrolling)
                     .height(Length::Fill)
                     .width(Length::Fill),
             )
@@ -1678,6 +1680,7 @@ mod tests {
                 &tab_kind,
                 &composer_cache,
                 &media,
+                false,
                 false,
                 &DARK_PALETTE,
             );

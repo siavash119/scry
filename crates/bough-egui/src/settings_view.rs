@@ -1538,7 +1538,51 @@ fn ui_appearance_section(
     }
     ui.add_space(14.0);
 
-    // 3. Sidebar Chrome & Per-Plugin Theme Overrides
+    // 3. Smooth Scrolling
+    let show_smooth_reset =
+        shell_settings.smooth_wheel_scrolling || shell_settings.smooth_keyboard_scrolling;
+    let (rst_smooth, ()) = ui_settings_card(
+        ui,
+        "Smooth Scrolling",
+        Some(
+            "Interpolate scroll movements across frames instead of jumping immediately. Disabled by default for instant response.",
+        ),
+        show_smooth_reset.then_some("Reset"),
+        p,
+        |ui| {
+            if let Some(next_wheel) = ui_settings_toggle_row(
+                ui,
+                "Mouse wheel & scrollbar",
+                Some(
+                    "Smoothly interpolate discrete mouse-wheel notches and scrollbar rail clicks across frames.",
+                ),
+                shell_settings.smooth_wheel_scrolling,
+                detail_width,
+                p,
+            ) {
+                shell_msgs.push(ShellSettingsMessage::ToggleSmoothWheelScrolling(next_wheel));
+            }
+            ui.add_space(8.0);
+            if let Some(next_kb) = ui_settings_toggle_row(
+                ui,
+                "Keyboard & navigation",
+                Some(
+                    "Animate keyboard steps, half/full-page scrolls, quote jumps, and search navigation.",
+                ),
+                shell_settings.smooth_keyboard_scrolling,
+                detail_width,
+                p,
+            ) {
+                shell_msgs.push(ShellSettingsMessage::ToggleSmoothKeyboardScrolling(next_kb));
+            }
+        },
+    );
+    if rst_smooth {
+        shell_msgs.push(ShellSettingsMessage::ResetSmoothScrolling);
+    }
+    ui.add_space(14.0);
+
+    // 4. Sidebar Chrome & Per-Plugin Theme Overrides
     if !is_standalone && !plugins.is_empty() {
         let _ = ui_settings_card(ui, "Sidebar Chrome Theme", None, None, p, |ui| {
             if let Some(next_keep) = ui_settings_toggle_row(

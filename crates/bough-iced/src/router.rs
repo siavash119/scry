@@ -314,6 +314,8 @@ trait ErasedViewPlugin: Send + 'static {
 
     fn sync_before_view(&mut self, _media: &mut MediaCache) {}
 
+    fn on_shell_settings_changed(&mut self, _settings: &ShellSettings) {}
+
     fn resolve_input_widget_id(&self, _role: &PluginInputRole) -> Option<iced::widget::Id> {
         None
     }
@@ -812,6 +814,10 @@ impl<C: PluginCore, V: PluginView<C>> ErasedViewPlugin for PairedPluginWrapper<C
             .apply_settings(C::Settings::default(), &mut self.tabs);
         self.view.on_settings_changed(&self.core, &self.tabs);
         self.sync_all_settings_text_areas();
+    }
+
+    fn on_shell_settings_changed(&mut self, settings: &ShellSettings) {
+        self.view.on_shell_settings_changed(settings);
     }
 
     fn encode_typed_any_route(&self, route_any: &dyn Any) -> Option<PluginRoute> {
@@ -2029,6 +2035,12 @@ impl ViewRouter {
             let specs = entry.plugin.keybind_specs();
             let overrides = shell_settings.plugin_keybinds.get(pid).unwrap_or(&empty);
             entry.compiled_keybinds = CompiledPluginKeybinds::compile(&specs, overrides);
+        }
+    }
+
+    pub fn sync_shell_settings(&mut self, shell_settings: &ShellSettings) {
+        for entry in &mut self.entries {
+            entry.plugin.on_shell_settings_changed(shell_settings);
         }
     }
 

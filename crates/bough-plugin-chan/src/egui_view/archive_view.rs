@@ -194,13 +194,12 @@ pub fn ui_archive_view(
                     }
                 });
             } else {
-                let mut state_hasher = std::collections::hash_map::DefaultHasher::new();
-                "archive_egui_view".hash(&mut state_hasher);
-                board_filter.hash(&mut state_hasher);
-                full_media_only.hash(&mut state_hasher);
-                session.search_filter.hash(&mut state_hasher);
-                session.stream.expansion_state_hash().hash(&mut state_hasher);
-                (op_max_h_setting.max(0.0).round() as u32).hash(&mut state_hasher);
+                let mut geom_hasher = std::collections::hash_map::DefaultHasher::new();
+                "archive_egui_view".hash(&mut geom_hasher);
+                board_filter.hash(&mut geom_hasher);
+                full_media_only.hash(&mut geom_hasher);
+                session.search_filter.hash(&mut geom_hasher);
+                (op_max_h_setting.max(0.0).round() as u32).hash(&mut geom_hasher);
 
                 let geom_key = compute_egui_stream_geometry_key(
                     vp_w,
@@ -208,15 +207,20 @@ pub fn ui_archive_view(
                     font_scale,
                     width_mode,
                     max_card_width,
-                    state_hasher.finish(),
-                    !session.stream.expanded_media.is_empty(),
+                    geom_hasher.finish(),
+                    false,
                 );
                 tab_cache.archive_stream.ensure_geometry_key(geom_key);
 
-                if tab_cache.archive_est_heights_key != geom_key
+                let mut est_hasher = std::collections::hash_map::DefaultHasher::new();
+                geom_key.hash(&mut est_hasher);
+                session.stream.expansion_state_hash().hash(&mut est_hasher);
+                let est_state_key = est_hasher.finish();
+
+                if tab_cache.archive_est_heights_key != est_state_key
                     || tab_cache.archive_est_heights.len() != filtered.len()
                 {
-                    tab_cache.archive_est_heights_key = geom_key;
+                    tab_cache.archive_est_heights_key = est_state_key;
                     tab_cache.archive_est_heights = filtered
                         .iter()
                         .map(|(_, rec)| {
@@ -231,7 +235,7 @@ pub fn ui_archive_view(
                         })
                         .collect();
                 } else {
-                    let prev = tab_cache.archive_stream.last_mounted_range.clone();
+                    let prev = tab_cache.archive_stream.last_rendered_range.clone();
                     let end = prev.end.min(tab_cache.archive_est_heights.len());
                     for (vis_i, (_, rec)) in
                         filtered.iter().enumerate().take(end).skip(prev.start.min(end))
@@ -250,6 +254,7 @@ pub fn ui_archive_view(
                     rich_comments,
                     ..
                 } = tab_cache;
+                archive_stream.set_smooth_keyboard_scrolling(ctx.smooth_keyboard_scrolling);
 
                 let actual_vp = archive_stream.show_virtual_cards(
                     ui,
@@ -290,7 +295,7 @@ pub fn ui_archive_view(
                     },
                 );
 
-                let cur_range = tab_cache.archive_stream.last_mounted_range.clone();
+                let cur_range = tab_cache.archive_stream.last_rendered_range.clone();
                 let end = cur_range.end.min(tab_cache.archive_est_heights.len());
                 for (vis_i, (_, rec)) in filtered
                     .iter()
@@ -306,19 +311,41 @@ pub fn ui_archive_view(
 
                 let actual_scroll_y = tab_cache.archive_stream.stream.scroll_y;
                 let actual_content_h = tab_cache.archive_stream.stream.content_height;
-                if !session.stream.is_within_scroll_deadband(
-                    actual_scroll_y,
-                    actual_vp.width(),
-                    actual_vp.height(),
-                    actual_content_h,
-                ) || session.pending_scroll_realign.is_some()
+                if !tab_cache.archive_stream.is_stabilizing_scroll()
+                    && (!session.stream.is_within_scroll_deadband(
+                        actual_scroll_y,
+                        actual_vp.width(),
+                        actual_vp.height(),
+                        actual_content_h,
+                    ) || session.pending_scroll_realign.is_some())
                 {
+                    let suppress_focus_clamp =
+                        tab_cache.archive_stream.take_core_clamp_suppression();
+                    let cur_focused_vis = filtered
+                        .iter()
+                        .position(|&(orig_i, _)| orig_i == session.focused_idx);
+                    let clamped_focused_idx = if suppress_focus_clamp {
+                        None
+                    } else {
+                        tab_cache
+                            .archive_stream
+                            .resolve_clamped_focus_from_slots(
+                                cur_focused_vis,
+                                None,
+                                actual_vp,
+                                filtered.len(),
+                                |vis_i| filtered[vis_i].1.thread_no,
+                            )
+                            .and_then(|vis_i| filtered.get(vis_i).map(|&(orig_i, _)| orig_i))
+                    };
                     out_messages.push(Message::Archive(ArchiveMessage::Scrolled(StreamViewport {
                         scroll_y: actual_scroll_y,
                         viewport_y: actual_vp.min.y,
                         viewport_width: actual_vp.width(),
                         viewport_height: actual_vp.height(),
                         content_height: actual_content_h,
+                        suppress_focus_clamp,
+                        clamped_focused_idx,
                     })));
                 }
             }

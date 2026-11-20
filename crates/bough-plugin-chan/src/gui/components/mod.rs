@@ -47,6 +47,7 @@ pub struct ViewContext<'a, 'h> {
     pub filters: &'a [FilterRule],
     pub is_refreshing: bool,
     pub image_scaling_mode: bough_core::ImageScalingMode,
+    pub smooth_wheel_scrolling: bool,
     pub scale_factor: f32,
     pub modifiers: iced::keyboard::Modifiers,
 }

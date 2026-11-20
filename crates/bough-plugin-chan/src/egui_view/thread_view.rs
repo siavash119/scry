@@ -14,7 +14,7 @@ use bough_egui::{
 };
 use bough_runtime::{MediaStore, ScrollOp};
 use egui::{
-    Align, CornerRadius, CursorIcon, Frame, Image, Layout, Margin, RichText, ScrollArea, Sense,
+    Align, CornerRadius, CursorIcon, Frame, Id, Image, Margin, RichText, ScrollArea, Sense,
     Stroke, Ui, Vec2,
 };
 
@@ -337,6 +337,7 @@ pub fn ui_post_stream(
             snap.media,
             &p,
             font_scale,
+            ctx.smooth_keyboard_scrolling,
             out_messages,
         );
         return;
@@ -401,33 +402,61 @@ pub fn ui_post_stream(
         return;
     }
 
-    // 4. Synchronize VirtualList geometry key & cached O(1) height estimates
-    let mut state_hasher = std::collections::hash_map::DefaultHasher::new();
-    variant.is_container().hash(&mut state_hasher);
-    (view_mode as u8).hash(&mut state_hasher);
-    session.search_filter.hash(&mut state_hasher);
-    session.stream.expansion_state_hash().hash(&mut state_hasher);
-    session.nested_quotes.len().hash(&mut state_hasher);
-    session.you_posts.len().hash(&mut state_hasher);
-    session
-        .delete_confirm
-        .as_ref()
-        .map(|d| d.post_no)
-        .hash(&mut state_hasher);
-
-    let geom_key = compute_egui_stream_geometry_key(
+    // 4. Synchronize VirtualList geometry keys (preserving measured card heights across view_mode
+    // switches while resetting VirtualList row offsets when filter/view_mode changes!)
+    let mut width_hasher = std::collections::hash_map::DefaultHasher::new();
+    variant.is_container().hash(&mut width_hasher);
+    let width_geom_key = compute_egui_stream_geometry_key(
         vp_w,
         vp_h,
         font_scale,
         width_mode,
         max_card_width,
-        state_hasher.finish(),
-        !session.stream.expanded_media.is_empty(),
+        width_hasher.finish(),
+        false,
     );
-    tab_cache.post_stream.ensure_geometry_key(geom_key);
 
-    if tab_cache.est_heights_key != geom_key || tab_cache.est_heights.len() != visible_items.len() {
-        tab_cache.est_heights_key = geom_key;
+    let mut filter_hasher = std::collections::hash_map::DefaultHasher::new();
+    width_geom_key.hash(&mut filter_hasher);
+    (view_mode as u8).hash(&mut filter_hasher);
+    session.search_filter.hash(&mut filter_hasher);
+    let geom_key = filter_hasher.finish();
+
+    tab_cache
+        .post_stream
+        .ensure_geometry_keys(width_geom_key, geom_key);
+
+    if !tab_cache.pending_forget_posts.is_empty() {
+        for pno in std::mem::take(&mut tab_cache.pending_forget_posts) {
+            tab_cache.post_stream.measured_heights.remove(&pno);
+            if let Some(&idx) = stream_index.post_index_by_no.get(&pno)
+                && let Some(it) = stream.get(idx)
+                && let Some(fk) =
+                    core.client
+                        .resolve_thread_media(archive, it.board_code, it.thread_no, it.post)
+            {
+                let uri = bough_egui::media_key_to_uri(&fk);
+                ui.ctx().forget_image(&uri);
+            }
+        }
+    }
+
+    let mut est_hasher = std::collections::hash_map::DefaultHasher::new();
+    geom_key.hash(&mut est_hasher);
+    session.stream.expansion_state_hash().hash(&mut est_hasher);
+    session.nested_quotes.len().hash(&mut est_hasher);
+    session.you_posts.len().hash(&mut est_hasher);
+    session
+        .delete_confirm
+        .as_ref()
+        .map(|d| d.post_no)
+        .hash(&mut est_hasher);
+    let est_state_key = est_hasher.finish();
+
+    if tab_cache.est_heights_key != est_state_key
+        || tab_cache.est_heights.len() != visible_items.len()
+    {
+        tab_cache.est_heights_key = est_state_key;
         tab_cache.est_visible_post_nos = visible_items.iter().map(|it| it.post.no).collect();
         tab_cache.est_heights = visible_items
             .iter()
@@ -451,8 +480,8 @@ pub fn ui_post_stream(
             })
             .collect();
     } else {
-        // Refine any recently measured heights in O(mounted_range.len()) instead of O(1,200)!
-        let prev_range = tab_cache.post_stream.last_mounted_range.clone();
+        // Refine any recently measured heights in O(rendered_range.len()) instead of O(1,200)!
+        let prev_range = tab_cache.post_stream.last_rendered_range.clone();
         let end = prev_range.end.min(tab_cache.est_heights.len());
         for vis_i in prev_range.start.min(end)..end {
             let pno = tab_cache.est_visible_post_nos[vis_i];
@@ -488,10 +517,16 @@ pub fn ui_post_stream(
         rich_comments,
         ..
     } = tab_cache;
+    post_stream.set_smooth_keyboard_scrolling(ctx.smooth_keyboard_scrolling);
 
     let actual_vp_rect = post_stream.show_virtual_cards(
         ui,
-        ("chan_egui_post_stream", tab_id, variant.is_container()),
+        (
+            "chan_egui_post_stream",
+            tab_id,
+            variant.is_container(),
+            view_mode as u8,
+        ),
         visible_items.len(),
         &est_heights_snapshot,
         |vis_i| visible_items[vis_i].post.no,
@@ -531,8 +566,8 @@ pub fn ui_post_stream(
             .record_slot_rects(root_no, sub_path, slots);
     }
 
-    // Refine est_heights for newly mounted items on this frame
-    let cur_range = tab_cache.post_stream.last_mounted_range.clone();
+    // Refine est_heights for all items laid out on this frame (including off-screen rows above)
+    let cur_range = tab_cache.post_stream.last_rendered_range.clone();
     let end = cur_range.end.min(tab_cache.est_heights.len());
     for (vis_i, item) in visible_items
         .iter()
@@ -548,13 +583,33 @@ pub fn ui_post_stream(
     // Sync viewport metrics back to ChanCore TabSession when changed outside deadband
     let actual_scroll_y = tab_cache.post_stream.stream.scroll_y;
     let actual_content_h = tab_cache.post_stream.stream.content_height;
-    if !session.stream.is_within_scroll_deadband(
-        actual_scroll_y,
-        actual_vp_rect.width(),
-        actual_vp_rect.height(),
-        actual_content_h,
-    ) || session.pending_scroll_realign.is_some()
+    if !tab_cache.post_stream.is_stabilizing_scroll()
+        && (!session.stream.is_within_scroll_deadband(
+            actual_scroll_y,
+            actual_vp_rect.width(),
+            actual_vp_rect.height(),
+            actual_content_h,
+        ) || session.pending_scroll_realign.is_some())
     {
+        let suppress_focus_clamp = tab_cache.post_stream.take_core_clamp_suppression();
+        let cur_focused_vis = vis
+            .visible_indices
+            .binary_search(&session.focused_idx)
+            .ok();
+        let clamped_focused_idx = if suppress_focus_clamp {
+            None
+        } else {
+            tab_cache
+                .post_stream
+                .resolve_clamped_focus_from_slots(
+                    cur_focused_vis,
+                    session.focused_nested_path(),
+                    actual_vp_rect,
+                    visible_items.len(),
+                    |vis_i| visible_items[vis_i].post.no,
+                )
+                .and_then(|vis_i| visible_items.get(vis_i).map(|it| it.index))
+        };
         out_messages.push(Message::PostStream(PostStreamMessage::Scrolled(
             StreamViewport {
                 scroll_y: actual_scroll_y,
@@ -562,6 +617,8 @@ pub fn ui_post_stream(
                 viewport_width: actual_vp_rect.width(),
                 viewport_height: actual_vp_rect.height(),
                 content_height: actual_content_h,
+                suppress_focus_clamp,
+                clamped_focused_idx,
             },
         )));
     }
@@ -579,6 +636,7 @@ fn render_gallery_mode_body(
     media_store: &MediaStore,
     palette: &AppPalette,
     font_scale: f32,
+    smooth_keyboard_scrolling: bool,
     out_messages: &mut Vec<Message>,
 ) {
     reset_card_interaction_flags(ui.ctx());
@@ -586,31 +644,73 @@ fn render_gallery_mode_body(
     let pre_rect = ui.available_rect_before_wrap();
     let vp_h = pre_rect.height().max(200.0);
 
+    let wheel_scrolled = ui.input(|i| i.smooth_scroll_delta.y.abs() > 0.1);
+    if wheel_scrolled {
+        tab_cache.gallery_suppress_next_clamp = false;
+    }
+
     let mut override_y = tab_cache
         .gallery_autoscroll
         .pre_scroll_step(ui.ctx(), tab_cache.gallery_scroll_y);
+    if override_y.is_some() {
+        tab_cache.gallery_suppress_next_clamp = false;
+    }
+    let mut smooth_delta_y: Option<f32> = None;
     let mut align_post_no: Option<u64> = None;
     for op in std::mem::take(&mut tab_cache.pending_gallery_ops) {
         match op {
-            ScrollOp::SnapTop => override_y = Some(0.0),
-            ScrollOp::SnapBottom => override_y = Some(1_000_000.0),
-            ScrollOp::ScrollToY(y) => override_y = Some(y.max(0.0)),
-            ScrollOp::ScrollBy(dy) => {
-                override_y = Some((tab_cache.gallery_scroll_y + dy).max(0.0));
+            ScrollOp::SnapTop => {
+                tab_cache.gallery_suppress_next_clamp = true;
+                if smooth_keyboard_scrolling {
+                    smooth_delta_y = Some(-tab_cache.gallery_scroll_y);
+                } else {
+                    override_y = Some(0.0);
+                }
             }
-            ScrollOp::AlignItem { item_key, .. } => align_post_no = Some(item_key),
+            ScrollOp::SnapBottom => {
+                tab_cache.gallery_suppress_next_clamp = true;
+                if smooth_keyboard_scrolling {
+                    smooth_delta_y = Some(1_000_000.0);
+                } else {
+                    override_y = Some(1_000_000.0);
+                }
+            }
+            ScrollOp::ScrollToY(y) => {
+                let ty = y.max(0.0);
+                if smooth_keyboard_scrolling {
+                    smooth_delta_y = Some(ty - tab_cache.gallery_scroll_y);
+                } else {
+                    override_y = Some(ty);
+                }
+            }
+            ScrollOp::ScrollBy(dy) => {
+                if smooth_keyboard_scrolling {
+                    smooth_delta_y = Some(smooth_delta_y.unwrap_or(0.0) + dy);
+                } else {
+                    override_y = Some((tab_cache.gallery_scroll_y + dy).max(0.0));
+                }
+            }
+            ScrollOp::AlignItem { item_key, .. } => {
+                tab_cache.gallery_suppress_next_clamp = true;
+                align_post_no = Some(item_key);
+            }
         }
     }
 
     let mut sa = ScrollArea::vertical()
         .id_salt(("chan_egui_gallery_scroll", tab_id, variant.is_container()))
+        .animated(smooth_keyboard_scrolling)
         .auto_shrink([false, false]);
     if let Some(y) = override_y {
         sa = sa.vertical_scroll_offset(y);
     }
 
+    let mut rendered_gallery_cards: Vec<(usize, egui::Rect)> = Vec::new();
     let stream_opt = session.post_stream_with_board(variant.default_board());
     let sa_out = sa.show(ui, |ui| {
+        if let Some(dy) = smooth_delta_y {
+            ui.scroll_with_delta(egui::vec2(0.0, -dy));
+        }
         Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
             let Some(ref stream) = stream_opt else {
                 ui.label(
@@ -642,7 +742,7 @@ fn render_gallery_mode_body(
                 return;
             }
 
-            let cols = ((ui.available_width() + 12.0) / (190.0 + 12.0))
+            let cols = ((ui.available_width() - 4.0 + 12.0) / (190.0 + 12.0))
                 .floor()
                 .max(1.0) as usize;
             ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
@@ -664,8 +764,14 @@ fn render_gallery_mode_body(
                             false,
                             out_messages,
                         );
+                        rendered_gallery_cards.push((item.index, rect));
                         if align_post_no == Some(item.post.no) {
-                            ui.scroll_to_rect(rect, Some(Align::Center));
+                            let anim = if smooth_keyboard_scrolling {
+                                egui::style::ScrollAnimation::default()
+                            } else {
+                                egui::style::ScrollAnimation::none()
+                            };
+                            ui.scroll_to_rect_animation(rect, Some(Align::Center), anim);
                         }
                     }
                 });
@@ -673,11 +779,79 @@ fn render_gallery_mode_body(
         });
     });
 
-    tab_cache.gallery_scroll_y = sa_out.state.clamped_offset().y.max(0.0);
+    let actual_vp = sa_out.inner_rect;
+    let actual_scroll_y = sa_out.state.clamped_offset().y.max(0.0);
+    let actual_content_h = sa_out.content_size.y.max(actual_vp.height());
+    let prev_gallery_y = tab_cache.gallery_scroll_y;
+    tab_cache.gallery_scroll_y = actual_scroll_y;
     let _ = vp_h;
+
+    if align_post_no.is_some() {
+        // Request one settle frame after scroll_to_rect_animation adjusts ScrollArea offset
+        ui.ctx().request_repaint();
+    } else if (prev_gallery_y - actual_scroll_y).abs() >= 1.0
+        || (session.scroll_y - actual_scroll_y).abs() >= 1.0
+        || (session.viewport_height - actual_vp.height()).abs() >= 1.0
+    {
+        let suppress_focus_clamp = std::mem::take(&mut tab_cache.gallery_suppress_next_clamp);
+        let clamped_focused_idx = if suppress_focus_clamp {
+            None
+        } else {
+            resolve_gallery_clamped_focus(session.focused_idx, actual_vp, &rendered_gallery_cards)
+        };
+        out_messages.push(Message::PostStream(PostStreamMessage::Scrolled(
+            StreamViewport {
+                scroll_y: actual_scroll_y,
+                viewport_y: actual_vp.min.y,
+                viewport_width: actual_vp.width(),
+                viewport_height: actual_vp.height(),
+                content_height: actual_content_h,
+                suppress_focus_clamp,
+                clamped_focused_idx,
+            },
+        )));
+    }
+
     tab_cache
         .gallery_autoscroll
-        .post_scroll_area(ui, sa_out.inner_rect, &p);
+        .post_scroll_area(ui, actual_vp, &p);
+}
+
+fn resolve_gallery_clamped_focus(
+    current_focused_idx: usize,
+    vp_rect: egui::Rect,
+    cards: &[(usize, egui::Rect)],
+) -> Option<usize> {
+    if cards.is_empty() {
+        return None;
+    }
+    let vp_top = vp_rect.min.y;
+    let vp_bottom = vp_rect.max.y;
+    let vp_h = (vp_bottom - vp_top).max(1.0);
+    let vp_center_y = 0.5 * (vp_top + vp_bottom);
+
+    let is_substantially_visible = |r: egui::Rect| -> bool {
+        let h = r.height().max(1.0);
+        let ov = (r.max.y.min(vp_bottom) - r.min.y.max(vp_top)).max(0.0);
+        ov >= h.min(vp_h * 0.5) * 0.5
+    };
+
+    if let Some(&(_, cur_rect)) = cards.iter().find(|&&(idx, _)| idx == current_focused_idx)
+        && is_substantially_visible(cur_rect)
+    {
+        return Some(current_focused_idx);
+    }
+
+    let mut best: Option<(usize, f32)> = None;
+    for &(orig_idx, rect) in cards {
+        if is_substantially_visible(rect) {
+            let dy = (rect.center().y - vp_center_y).abs();
+            if best.is_none_or(|(_, prev_dy)| dy < prev_dy) {
+                best = Some((orig_idx, dy));
+            }
+        }
+    }
+    best.map(|(idx, _)| idx)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -703,7 +877,8 @@ pub(crate) fn render_single_gallery_card(
     let is_selected = !for_screenshot && session.is_post_selected(p_no);
 
     let border_col = if is_focused { p.accent } else { p.border_color };
-    let border_w = if is_focused { 2.0 } else { 1.0 };
+    let border_w: f32 = if is_focused { 2.0 } else { 1.0 };
+    let inner_w = (190.0 - 16.0 - 2.0 * border_w).max(150.0);
 
     let mut prepared = Frame::NONE
         .fill(p.bg_card)
@@ -717,54 +892,95 @@ pub(crate) fn render_single_gallery_card(
     let mut inner_btn_clicked = false;
 
     {
-        let cui = &mut prepared.content_ui;
-        cui.set_min_width(174.0);
-        cui.set_max_width(174.0);
-        cui.spacing_mut().item_spacing.y = 4.0;
+        let root_cui = &mut prepared.content_ui;
+        root_cui.set_min_width(inner_w);
+        root_cui.set_max_width(inner_w);
+        root_cui.vertical(|cui| {
+            cui.set_min_width(inner_w);
+            cui.set_max_width(inner_w);
+            let inner_top = cui.max_rect().min;
+            let inner_clip = cui
+                .clip_rect()
+                .intersect(egui::Rect::from_min_size(inner_top, Vec2::new(inner_w, 10_000.0)));
+            cui.set_clip_rect(inner_clip);
+            cui.spacing_mut().item_spacing.y = 4.0;
 
-        // 1. Header row
-        cui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            if !for_screenshot {
-                let chk_lbl = if is_selected { "✓" } else { "☐" };
-                let chk_fg = if is_selected {
-                    p.text_primary
-                } else {
-                    p.text_muted
-                };
-                let chk_bg = if is_selected {
-                    p.accent
-                } else {
-                    egui::Color32::TRANSPARENT
-                };
-                let btn = egui::Button::new(RichText::new(chk_lbl).size(10.0).color(chk_fg))
-                    .fill(chk_bg)
-                    .stroke(Stroke::NONE)
-                    .corner_radius(CornerRadius::same(2));
-                if ui.add(btn).clicked() {
-                    inner_btn_clicked = true;
-                    mark_card_pointer_consumed(ui.ctx());
-                    out_messages.push(Message::PostStream(PostStreamMessage::ToggleSelectPost(
-                        p_no,
-                    )));
+            // 1. Header row (strictly bounded to `inner_w`)
+            cui.horizontal(|ui| {
+                ui.set_min_width(inner_w);
+                ui.set_max_width(inner_w);
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if !for_screenshot {
+                    let chk_lbl = if is_selected { "✓" } else { "☐" };
+                    let chk_fg = if is_selected {
+                        p.text_primary
+                    } else {
+                        p.text_muted
+                    };
+                    let chk_bg = if is_selected {
+                        p.accent
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    };
+                    let btn = egui::Button::new(RichText::new(chk_lbl).size(10.0).color(chk_fg))
+                        .fill(chk_bg)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(2));
+                    if ui.add(btn).clicked() {
+                        inner_btn_clicked = true;
+                        mark_card_pointer_consumed(ui.ctx());
+                        out_messages.push(Message::PostStream(
+                            PostStreamMessage::ToggleSelectPost(p_no),
+                        ));
+                    }
                 }
-            }
 
-            if is_container {
-                Frame::NONE
-                    .fill(p.bg_input)
-                    .stroke(Stroke::new(1.0, p.border_color))
-                    .corner_radius(CornerRadius::same(3))
-                    .inner_margin(Margin::symmetric(4, 1))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(format!("/{}/#{}", item.board_code, item.thread_no))
-                                .size(10.0)
-                                .color(p.accent),
-                        );
+                if is_container {
+                    let rem_before_badge = ui.available_width().max(40.0);
+                    let num_str = format!("#{p_no}");
+                    let num_font = egui::FontId::proportional((11.0 * scale).round().max(8.0));
+                    let num_w = ui.fonts_mut(|f| {
+                        f.layout_no_wrap(num_str.clone(), num_font.clone(), p.text_secondary)
+                            .size()
+                            .x
                     });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let lbl = ui.label(
+                    let badge_max_w = (rem_before_badge - num_w - 14.0).max(36.0);
+                    Frame::NONE
+                        .fill(p.bg_input)
+                        .stroke(Stroke::new(1.0, p.border_color))
+                        .corner_radius(CornerRadius::same(3))
+                        .inner_margin(Margin::symmetric(4, 1))
+                        .show(ui, |ui| {
+                            render_elided_single_line(
+                                ui,
+                                format!("/{}/#{}", item.board_code, item.thread_no),
+                                10.0,
+                                p.accent,
+                                badge_max_w,
+                                Align::LEFT,
+                            );
+                        });
+                    let rem_right = ui.available_width().max(1.0);
+                    let (r_rect, r_resp) =
+                        ui.allocate_exact_size(Vec2::new(rem_right, 16.0), Sense::hover());
+                    let num_col = if is_focused {
+                        p.accent
+                    } else {
+                        p.text_secondary
+                    };
+                    render_elided_in_rect(
+                        ui,
+                        r_rect,
+                        num_str,
+                        (11.0 * scale).round(),
+                        num_col,
+                        Align::RIGHT,
+                    );
+                    if let Some(date) = post.now.as_deref().filter(|d| !d.is_empty()) {
+                        r_resp.on_hover_text(date);
+                    }
+                } else {
+                    ui.label(
                         RichText::new(format!("#{p_no}"))
                             .size((11.0 * scale).round())
                             .color(if is_focused {
@@ -773,168 +989,184 @@ pub(crate) fn render_single_gallery_card(
                                 p.text_secondary
                             }),
                     );
-                    if let Some(date) = post.now.as_deref().filter(|d| !d.is_empty()) {
-                        lbl.on_hover_text(date);
-                    }
-                });
-            } else {
-                ui.label(
-                    RichText::new(format!("#{p_no}"))
-                        .size((11.0 * scale).round())
-                        .color(if is_focused {
-                            p.accent
-                        } else {
-                            p.text_secondary
-                        }),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(post.clean_name())
-                                .size((10.0 * scale).round())
-                                .color(p.text_muted),
-                        )
-                        .truncate(),
-                    );
-                });
-            }
-        });
-
-        // 2. Centered Thumbnail
-        let (t_w, t_h) = compute_thumbnail_pixel_dims(post.tn_w, post.tn_h, post.w, post.h, 150.0);
-        let thumb_key = client
-            .resolve_thread_thumbnail(archive, item.board_code, item.thread_no, post)
-            .or_else(|| client.resolve_board_thumbnail(archive, item.board_code, post));
-
-        cui.vertical_centered(|ui| {
-            let sense = if for_screenshot {
-                Sense::hover()
-            } else {
-                Sense::click()
-            };
-            let resp = if let Some(ref key) = thumb_key
-                && media_store.is_media_available(key.clone())
-            {
-                if let Some(tid) = tab_id {
-                    bough_egui::record_tab_private_media(ui.ctx(), tid, key);
-                }
-                let uri = media_key_to_uri(key);
-                ui.add(
-                    Image::from_uri(uri)
-                        .texture_options(trilinear_mipmap_texture_options())
-                        .fit_to_exact_size(Vec2::new(t_w, t_h))
-                        .corner_radius(CornerRadius::same(4))
-                        .sense(sense),
-                )
-            } else {
-                let (r, resp) = ui.allocate_exact_size(Vec2::new(t_w, t_h), sense);
-                ui.painter_at(r).rect(
-                    r,
-                    CornerRadius::same(4),
-                    p.bg_input,
-                    Stroke::new(1.0, p.border_subtle),
-                    egui::StrokeKind::Inside,
-                );
-                ui.painter_at(r).text(
-                    r.center(),
-                    egui::Align2::CENTER_CENTER,
-                    "📷 Loading...",
-                    egui::FontId::proportional(11.0),
-                    p.text_muted,
-                );
-                resp
-            };
-            if !for_screenshot {
-                if resp.clicked() {
-                    thumb_clicked = true;
-                } else if resp.secondary_clicked() {
-                    thumb_right_clicked = true;
-                }
-            }
-        });
-
-        // 3. Badges row
-        let is_video = post.is_video();
-        let is_gif = post
-            .ext
-            .as_deref()
-            .is_some_and(|e| e.eq_ignore_ascii_case(".gif"));
-        let is_spoiler = post.is_spoiler();
-        let has_local_orig = client
-            .resolve_thread_media(archive, item.board_code, item.thread_no, post)
-            .is_some();
-
-        if is_video || is_gif || is_spoiler || has_local_orig {
-            cui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if is_video {
-                    let tag = if post
-                        .ext
-                        .as_deref()
-                        .is_some_and(|e| e.eq_ignore_ascii_case(".mp4"))
-                    {
-                        "▶ MP4"
-                    } else {
-                        "▶ WEBM"
-                    };
-                    crate::egui_view::post_card::render_status_pill(
+                    let rem_w = ui.available_width().max(1.0);
+                    let (auth_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(rem_w, 16.0), Sense::hover());
+                    render_elided_in_rect(
                         ui,
-                        tag,
-                        p.accent,
-                        p.text_primary,
-                    );
-                } else if is_gif {
-                    crate::egui_view::post_card::render_status_pill(
-                        ui,
-                        "▶ GIF",
-                        p.accent_green,
-                        p.text_primary,
-                    );
-                }
-                if is_spoiler {
-                    crate::egui_view::post_card::render_status_pill(
-                        ui,
-                        "⚠️ SPOILER",
-                        p.danger,
-                        p.text_primary,
-                    );
-                }
-                if has_local_orig {
-                    crate::egui_view::post_card::render_status_pill(
-                        ui,
-                        "💾 Local",
-                        p.bg_input,
-                        p.accent_green,
+                        auth_rect,
+                        post.clean_name(),
+                        (10.0 * scale).round(),
+                        p.text_muted,
+                        Align::RIGHT,
                     );
                 }
             });
-        }
 
-        // 4. Filename & dimensions
-        let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
-        let ext = post.ext.as_deref().unwrap_or("");
-        cui.add(
-            egui::Label::new(
-                RichText::new(format!("{fname}{ext}"))
-                    .size((11.0 * scale).round())
-                    .color(p.text_primary),
-            )
-            .truncate(),
-        );
+            // 2. Centered Thumbnail (fixed 150x150 slot so rows align cleanly & pending decodes never shrink)
+            let (t_w, t_h) =
+                compute_thumbnail_pixel_dims(post.tn_w, post.tn_h, post.w, post.h, 150.0);
+            let thumb_key = client
+                .resolve_thread_thumbnail(archive, item.board_code, item.thread_no, post)
+                .or_else(|| client.resolve_board_thumbnail(archive, item.board_code, post));
 
-        let dim_str = format!("{}x{}", post.w.unwrap_or(0), post.h.unwrap_or(0));
-        let meta_str = match post.fsize {
-            Some(sz) => format!("{dim_str} • {}", format_filesize(sz)),
-            None => dim_str,
-        };
-        cui.add(
-            egui::Label::new(
-                RichText::new(meta_str)
-                    .size((10.0 * scale).round())
-                    .color(p.text_muted),
-            )
-            .truncate(),
-        );
+            cui.vertical_centered(|ui| {
+                let (box_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(150.0, 150.0), Sense::hover());
+                let img_rect =
+                    egui::Rect::from_center_size(box_rect.center(), Vec2::new(t_w, t_h));
+                let hit_id =
+                    Id::unique(("chan_egui_gallery_thumb", tab_id, item.board_code, p_no));
+                let sense = if for_screenshot {
+                    Sense::hover()
+                } else {
+                    Sense::click()
+                };
+                let resp = ui.interact(img_rect, hit_id, sense);
+
+                if let Some(ref key) = thumb_key
+                    && media_store.is_media_available(key.clone())
+                {
+                    if let Some(tid) = tab_id {
+                        bough_egui::record_tab_private_media(ui.ctx(), tid, key);
+                    }
+                    let uri = media_key_to_uri(key);
+                    ui.painter_at(img_rect)
+                        .rect_filled(img_rect, CornerRadius::same(4), p.bg_input);
+                    Image::from_uri(uri)
+                        .texture_options(trilinear_mipmap_texture_options())
+                        .fit_to_exact_size(Vec2::new(t_w, t_h))
+                        .maintain_aspect_ratio(false)
+                        .corner_radius(CornerRadius::same(4))
+                        .paint_at(ui, img_rect);
+                } else {
+                    ui.painter_at(img_rect).rect(
+                        img_rect,
+                        CornerRadius::same(4),
+                        p.bg_input,
+                        Stroke::new(1.0, p.border_subtle),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter_at(img_rect).text(
+                        img_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "📷 Loading...",
+                        egui::FontId::proportional(11.0),
+                        p.text_muted,
+                    );
+                }
+
+                if !for_screenshot {
+                    let ptr_primary = resp.hovered()
+                        && ui
+                            .ctx()
+                            .input(|i| i.pointer.button_clicked(egui::PointerButton::Primary));
+                    let ptr_secondary = resp.hovered()
+                        && ui
+                            .ctx()
+                            .input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary));
+                    if resp.clicked() || ptr_primary {
+                        thumb_clicked = true;
+                    } else if resp.secondary_clicked() || ptr_secondary {
+                        thumb_right_clicked = true;
+                    }
+                }
+            });
+
+            // 3. Badges row (wraps cleanly within `inner_w`)
+            let is_video = post.is_video();
+            let is_gif = post
+                .ext
+                .as_deref()
+                .is_some_and(|e| e.eq_ignore_ascii_case(".gif"));
+            let is_spoiler = post.is_spoiler();
+            let has_local_orig = client
+                .resolve_thread_media(archive, item.board_code, item.thread_no, post)
+                .is_some();
+
+            if is_video || is_gif || is_spoiler || has_local_orig {
+                cui.horizontal_wrapped(|ui| {
+                    ui.set_max_width(inner_w);
+                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+                    if is_video {
+                        let tag = if post
+                            .ext
+                            .as_deref()
+                            .is_some_and(|e| e.eq_ignore_ascii_case(".mp4"))
+                        {
+                            "▶ MP4"
+                        } else {
+                            "▶ WEBM"
+                        };
+                        crate::egui_view::post_card::render_status_pill(
+                            ui,
+                            tag,
+                            p.accent,
+                            p.text_primary,
+                        );
+                    } else if is_gif {
+                        crate::egui_view::post_card::render_status_pill(
+                            ui,
+                            "▶ GIF",
+                            p.accent_green,
+                            p.text_primary,
+                        );
+                    }
+                    if is_spoiler {
+                        crate::egui_view::post_card::render_status_pill(
+                            ui,
+                            "⚠ SPOILER",
+                            p.danger,
+                            p.text_primary,
+                        );
+                    }
+                    if has_local_orig {
+                        crate::egui_view::post_card::render_status_pill(
+                            ui,
+                            "💾 Local",
+                            p.bg_input,
+                            p.accent_green,
+                        );
+                    }
+                });
+            }
+
+            // 4. Filename & dimensions (single-line elided strictly within `inner_w`)
+            let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
+            let ext = post.ext.as_deref().unwrap_or("");
+            let full_fname = format!("{fname}{ext}");
+            let (fn_rect, fn_resp) =
+                cui.allocate_exact_size(Vec2::new(inner_w, (14.0 * scale).round()), Sense::hover());
+            let was_elided = render_elided_in_rect(
+                cui,
+                fn_rect,
+                full_fname.clone(),
+                (11.0 * scale).round(),
+                p.text_primary,
+                Align::Center,
+            );
+            if was_elided && !for_screenshot {
+                fn_resp.on_hover_text(full_fname);
+            }
+
+            let dim_str = format!("{}x{}", post.w.unwrap_or(0), post.h.unwrap_or(0));
+            let meta_str = match post.fsize {
+                Some(sz) => format!("{dim_str} • {}", format_filesize(sz)),
+                None => dim_str,
+            };
+            let (meta_rect, _) = cui.allocate_exact_size(
+                Vec2::new(inner_w, (13.0 * scale).round()),
+                Sense::hover(),
+            );
+            render_elided_in_rect(
+                cui,
+                meta_rect,
+                meta_str,
+                (10.0 * scale).round(),
+                p.text_muted,
+                Align::Center,
+            );
+        });
     }
 
     let outer = prepared.end(ui);
@@ -1025,7 +1257,7 @@ pub(crate) fn render_posts_unvirtualized(
                     .iter()
                     .filter(|it| job.plan.post_nos.contains(&it.post.no) && it.post.has_file())
                     .collect();
-                let cols = ((ui.available_width() + 12.0) / (190.0 + 12.0))
+                let cols = ((ui.available_width() - 4.0 + 12.0) / (190.0 + 12.0))
                     .floor()
                     .max(1.0) as usize;
                 let mut sink = Vec::new();
@@ -1116,4 +1348,69 @@ pub(crate) fn render_posts_unvirtualized(
     } else {
         job.render_width
     }
+}
+
+fn render_elided_single_line(
+    ui: &mut Ui,
+    text: String,
+    font_size: f32,
+    color: egui::Color32,
+    max_width: f32,
+    halign: Align,
+) {
+    let mut job = egui::text::LayoutJob::single_section(
+        text,
+        egui::TextFormat {
+            font_id: egui::FontId::proportional(font_size.max(8.0)),
+            color,
+            ..Default::default()
+        },
+    );
+    job.wrap.max_width = max_width.max(12.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    job.halign = halign;
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let sz = Vec2::new(galley.size().x.min(max_width), galley.size().y.max(11.0));
+    let (rect, _) = ui.allocate_exact_size(sz, Sense::hover());
+    let pos = match halign {
+        Align::LEFT => rect.left_top(),
+        Align::Center => rect.center_top(),
+        Align::RIGHT => rect.right_top(),
+    };
+    ui.painter_at(rect).galley(pos, galley, color);
+}
+
+fn render_elided_in_rect(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    text: String,
+    font_size: f32,
+    color: egui::Color32,
+    halign: Align,
+) -> bool {
+    let mut job = egui::text::LayoutJob::single_section(
+        text,
+        egui::TextFormat {
+            font_id: egui::FontId::proportional(font_size.max(8.0)),
+            color,
+            ..Default::default()
+        },
+    );
+    job.wrap.max_width = (rect.width() - 2.0).max(8.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    job.halign = halign;
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let elided = galley.elided;
+    let y = rect.min.y + ((rect.height() - galley.size().y) * 0.5).max(0.0);
+    let pos = match halign {
+        Align::LEFT => egui::pos2(rect.min.x, y),
+        Align::Center => egui::pos2(rect.center().x, y),
+        Align::RIGHT => egui::pos2(rect.max.x, y),
+    };
+    ui.painter_at(rect).galley(pos, galley, color);
+    elided
 }
