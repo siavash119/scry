@@ -3737,11 +3737,11 @@ impl BrowserShell {
         if vp_class != egui::ViewportClass::Immediate {
             return;
         }
-        let (mods, mut vp_events, input_opts, vp_h) = ctx.input_mut(|i| {
+        let input_opts = ctx.options(|o| o.input_options);
+        let (mods, mut vp_events, vp_h) = ctx.input_mut(|i| {
             (
                 i.modifiers,
                 std::mem::take(&mut i.events),
-                ctx.options(|o| o.input_options),
                 i.viewport_rect().height().max(200.0),
             )
         });

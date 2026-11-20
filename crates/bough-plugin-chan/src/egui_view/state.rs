@@ -77,7 +77,6 @@ pub struct ChanEguiTabCache {
     pub last_seen_clear_epoch: u64,
     pub last_seen_scroll_target_seq: u64,
     pub last_seen_layout_check_seq: u64,
-    pub pending_forget_posts: Vec<u64>,
     pub qr_last_bottom_height: f32,
     pub qr_last_min_height: f32,
     pub qr_last_seen_comment: String,
@@ -117,9 +116,6 @@ impl ChanEguiTabCache {
         self.invalidate_post_comments(post_no);
         self.post_stream.measured_heights.remove(&post_no);
         self.archive_stream.measured_heights.remove(&post_no);
-        if !self.pending_forget_posts.contains(&post_no) {
-            self.pending_forget_posts.push(post_no);
-        }
     }
 
     pub fn on_scroll_intent(&mut self, intent: &ScrollIntent) {

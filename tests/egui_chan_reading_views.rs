@@ -3797,6 +3797,205 @@ fn test_egui_scrollbar_drag_hold_still_never_flashes_between_scroll_positions() 
     );
 }
 
+#[test]
+fn test_egui_expanded_original_never_flashes_back_to_thumbnail_after_loading() {
+    use image::{ImageFormat, Rgba, RgbaImage};
+    use std::io::Cursor;
+
+    fn painted_user_textures_in_rect(
+        ctx: &egui::Context,
+        shapes: Vec<egui::epaint::ClippedShape>,
+        target_rect: egui::Rect,
+    ) -> Vec<egui::TextureId> {
+        let prims = ctx.tessellate(shapes, 1.0);
+        let mut ids = Vec::new();
+        for p in prims {
+            if let egui::epaint::Primitive::Mesh(mesh) = p.primitive
+                && mesh.texture_id != egui::TextureId::default()
+                && mesh.calc_bounds().intersects(target_rect)
+                && !ids.contains(&mesh.texture_id)
+            {
+                ids.push(mesh.texture_id);
+            }
+        }
+        ids
+    }
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_original_never_flashes_back_to_thumb");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 820.0));
+    let frame_input = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/910000");
+    let op_time = 1_710_910_000_u64;
+    let tim = 1_710_910_000_111_u64;
+    let thread = Thread {
+        posts: vec![Post {
+            no: 910_000,
+            resto: 0,
+            time: op_time,
+            name: "Anonymous".to_string(),
+            sub: Some("Zero Post-Load Thumbnail Flash".to_string()),
+            com: Some("OP attachment post".to_string()),
+            tim: Some(tim),
+            filename: Some("diagram".to_string()),
+            ext: Some(".png".to_string()),
+            fsize: Some(96_000),
+            w: Some(800),
+            h: Some(600),
+            tn_w: Some(125),
+            tn_h: Some(94),
+            ..Default::default()
+        }],
+    };
+
+    {
+        let store = shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .archive
+            .clone();
+        store
+            .save_thread("g", 910_000, &thread)
+            .expect("save thread");
+        let thread_dir = store.thread_dir("g", op_time, 910_000);
+        let thumbs_dir = store.thread_thumbnails_dir("g", op_time, 910_000);
+
+        let mut thumb_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(RgbaImage::from_pixel(125, 94, Rgba([60, 120, 230, 255])))
+            .write_to(&mut Cursor::new(&mut thumb_bytes), ImageFormat::Png)
+            .expect("encode thumb");
+        store
+            .write_media_file(&thumbs_dir.join(format!("{tim}s.jpg")), &thumb_bytes)
+            .expect("write thumb");
+
+        let mut full_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(RgbaImage::from_pixel(800, 600, Rgba([40, 210, 110, 255])))
+            .write_to(&mut Cursor::new(&mut full_bytes), ImageFormat::Png)
+            .expect("encode full");
+        store
+            .write_media_file(&thread_dir.join(format!("{tim}.png")), &full_bytes)
+            .expect("write full");
+        store.invalidate_negative_caches();
+    }
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(thread),
+        },
+    );
+
+    // 1. Warm thumbnail texture in collapsed state
+    let mut thumb_tex_id = None;
+    for _ in 0..30 {
+        let out = shell.run_headless_frame(&ctx, frame_input());
+        if let Some(card_rect) =
+            bough_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(tab_id, 910_000))
+        {
+            let ids = painted_user_textures_in_rect(&ctx, out.shapes, card_rect);
+            if let Some(&tid) = ids.first() {
+                thumb_tex_id = Some(tid);
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let thumb_tex_id = thumb_tex_id.expect("thumbnail texture must load");
+
+    // 2. Expand `#910000` (`e`), wait until `full_tex_id` (`!= thumb_tex_id`) is painted, and verify
+    //    subsequent frames NEVER revert back to `thumb_tex_id` once `full_tex_id` has appeared!
+    let press_key = |shell: &mut BrowserShell, key: egui::Key| {
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+        );
+    };
+
+    press_key(&mut shell, egui::Key::E);
+    let mut full_tex_id = None;
+    for frame_idx in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let out = shell.run_headless_frame(&ctx, frame_input());
+        let card_rect = bough_egui::card_rect_by_id(
+            &ctx,
+            rschan::egui_view::egui_post_card_id(tab_id, 910_000),
+        )
+        .expect("card rect");
+        let ids = painted_user_textures_in_rect(&ctx, out.shapes, card_rect);
+        assert!(
+            !ids.is_empty(),
+            "frame {frame_idx}: expanded post must never paint blank"
+        );
+        if let Some(expected_full) = full_tex_id {
+            assert_eq!(
+                ids[0], expected_full,
+                "frame {frame_idx}: expanded image flashed back from loaded original ({expected_full:?}) to thumbnail ({:?})!",
+                ids[0]
+            );
+        } else if ids[0] != thumb_tex_id {
+            full_tex_id = Some(ids[0]);
+        }
+    }
+    let full_tex_id = full_tex_id.expect("original full-res texture must load");
+
+    // 3. Collapse (`e`) and re-expand (`e`), and toggle `1:1` zoom (`z`): because `full_tex_id` is
+    //    already loaded, EVERY expanded frame must stay on `full_tex_id` and NEVER flash `thumb_tex_id`!
+    press_key(&mut shell, egui::Key::E);
+    let _ = shell.run_headless_frame(&ctx, frame_input());
+
+    press_key(&mut shell, egui::Key::E);
+    for pass in 0..15 {
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let out = shell.run_headless_frame(&ctx, frame_input());
+        let card_rect = bough_egui::card_rect_by_id(
+            &ctx,
+            rschan::egui_view::egui_post_card_id(tab_id, 910_000),
+        )
+        .expect("card rect on re-expand");
+        let ids = painted_user_textures_in_rect(&ctx, out.shapes, card_rect);
+        assert_eq!(
+            ids.first().copied(),
+            Some(full_tex_id),
+            "re-expand pass {pass} flashed thumbnail ({ids:?}) over already-loaded original ({full_tex_id:?})!"
+        );
+    }
+
+    press_key(&mut shell, egui::Key::Z);
+    for pass in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let out = shell.run_headless_frame(&ctx, frame_input());
+        let card_rect = bough_egui::card_rect_by_id(
+            &ctx,
+            rschan::egui_view::egui_post_card_id(tab_id, 910_000),
+        )
+        .expect("card rect on zoom");
+        let ids = painted_user_textures_in_rect(&ctx, out.shapes, card_rect);
+        assert_eq!(
+            ids.first().copied(),
+            Some(full_tex_id),
+            "zoom pass {pass} flashed thumbnail ({ids:?}) over already-loaded original ({full_tex_id:?})!"
+        );
+    }
+}
+
+
 
 
 
