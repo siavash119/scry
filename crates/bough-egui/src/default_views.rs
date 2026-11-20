@@ -549,6 +549,8 @@ fn render_unified_feed(
 ) {
     let p = view_ctx.palette;
     let is_private = view_ctx.is_private;
+    let (body_pt, _, _, title_pt) = crate::theme::ui_chrome_font_sizes(ui);
+    let ui_font_scale = body_pt / 13.0;
 
     // Container Feed Toolbar
     let mut toggle_sort = false;
@@ -561,7 +563,7 @@ fn render_unified_feed(
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!("📁 {folder_title}"))
-                        .size(15.0)
+                        .size(title_pt + 1.0)
                         .strong()
                         .color(p.text_primary),
                 );
@@ -639,19 +641,22 @@ fn render_unified_feed(
     let uf_state = shell.unified_feeds.entry_or_default(container_id, is_private);
     uf_state.stream.clamp_focus_index(feed_items.len());
 
-    let state_hash = unified_feed_state_hash(
+    let mut feed_hasher = std::collections::hash_map::DefaultHasher::new();
+    unified_feed_state_hash(
         newest_first,
         feed_items,
         highlight_query,
         uf_state.stream.expansion_state_hash(),
-    );
+    )
+    .hash(&mut feed_hasher);
+    ((ui.ctx().pixels_per_point() * 1000.0).round() as u32).hash(&mut feed_hasher);
     let geom_key = compute_egui_stream_geometry_key(
         vp_w,
         vp_h,
-        ui.ctx().pixels_per_point(),
+        ui_font_scale,
         CardWidthMode::Expand,
         0.0,
-        state_hash,
+        feed_hasher.finish(),
         false,
     );
     uf_state.ensure_geometry_key(geom_key);
@@ -924,16 +929,17 @@ fn render_folder_overview(
             Frame::NONE
                 .inner_margin(Margin::symmetric(20, 16))
                 .show(ui, |ui| {
+                    let (body_pt, ctrl_pt, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(format!("📁 {folder_title}"))
-                                .size(18.0)
+                                .size(body_pt + 5.0)
                                 .strong()
                                 .color(p.text_primary),
                         );
                         ui.label(
                             RichText::new(format!("({} items)", child_rows.len()))
-                                .size(12.0)
+                                .size(ctrl_pt)
                                 .color(p.text_muted),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -947,7 +953,7 @@ fn render_folder_overview(
                     if child_rows.is_empty() {
                         ui.label(
                             RichText::new("This container has no child tabs yet.")
-                                .size(13.0)
+                                .size(body_pt)
                                 .color(p.text_muted),
                         );
                     } else {
@@ -959,11 +965,11 @@ fn render_folder_overview(
                                 .inner_margin(Margin::symmetric(12, 8))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new(icon).size(13.0));
+                                        ui.label(RichText::new(icon).size(body_pt));
                                         if ui
                                             .link(
                                                 RichText::new(title)
-                                                    .size(13.0)
+                                                    .size(body_pt)
                                                     .color(p.text_primary),
                                             )
                                             .clicked()
@@ -972,7 +978,7 @@ fn render_folder_overview(
                                         }
                                         if let Some(uri) = uri_opt {
                                             ui.label(
-                                                RichText::new(uri).size(11.0).color(p.text_muted),
+                                                RichText::new(uri).size(small_pt).color(p.text_muted),
                                             );
                                         }
                                         ui.with_layout(

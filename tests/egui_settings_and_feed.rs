@@ -514,6 +514,23 @@ fn test_egui_ui_scale_general_setting_and_shortcuts_never_mismatch_pixels_per_po
             && app_texts.iter().any(|t| t.contains("Sidebar Tab Font Size")),
         "Browser Shell Appearance section must expose 'UI & Font Scale', 'UI Chrome Font Size', and 'Sidebar Tab Font Size'"
     );
+    assert!(
+        !app_texts
+            .iter()
+            .any(|t| t.contains("Shortcuts:") || t.contains("Ctrl+=")),
+        "Appearance UI text must omit hardcoded keybinding reminders per CODING_STANDARDS.md §4"
+    );
+
+    // Verify `apply_palette_to_style` preserves custom integer `ui_font_size` without clobbering back to 13pt
+    {
+        let mut st = egui::Style::default();
+        bough_egui::apply_typography_with_size_to_style(&mut st, 17);
+        bough_egui::apply_palette_to_style(&mut st, &bough_egui::DARK_PALETTE);
+        assert_eq!(
+            st.text_styles.get(&egui::TextStyle::Body).map(|f| f.size),
+            Some(17.0)
+        );
+    }
 
     shell.apply_settings_event(SettingsEvent::ui(
         ShellSettingsMessage::IncreaseUiFontSize,

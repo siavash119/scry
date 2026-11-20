@@ -572,19 +572,21 @@ impl PluginView<ChanCore> for ChanEguiView {
 
 pub(crate) fn ui_toolbar_pill(ui: &mut Ui, text: &str, palette: &AppPalette) {
     let p = *palette;
+    let (_, _, small_pt, _) = bough_egui::ui_chrome_font_sizes(ui);
     Frame::NONE
         .fill(p.bg_input)
         .stroke(Stroke::new(1.0, p.border_subtle))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(7, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.0).color(p.text_secondary));
+            ui.label(RichText::new(text).size(small_pt).color(p.text_secondary));
         });
 }
 
 pub(crate) fn ui_toolbar_button(ui: &mut Ui, label: &str, palette: &AppPalette) -> egui::Response {
     let p = *palette;
-    let btn = egui::Button::new(RichText::new(label).size(12.0).color(p.text_primary))
+    let (_, ctrl_pt, _, _) = bough_egui::ui_chrome_font_sizes(ui);
+    let btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(p.text_primary))
         .fill(p.bg_input)
         .stroke(Stroke::new(1.0, p.border_color))
         .corner_radius(CornerRadius::same(4));
@@ -598,12 +600,13 @@ pub(crate) fn ui_toolbar_toggle_button(
     palette: &AppPalette,
 ) -> egui::Response {
     let p = *palette;
+    let (_, ctrl_pt, _, _) = bough_egui::ui_chrome_font_sizes(ui);
     let (fill, fg, border) = if active {
         (p.accent, p.text_primary, p.accent)
     } else {
         (p.bg_input, p.text_secondary, p.border_color)
     };
-    let btn = egui::Button::new(RichText::new(label).size(12.0).color(fg))
+    let btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(fg))
         .fill(fill)
         .stroke(Stroke::new(1.0, border))
         .corner_radius(CornerRadius::same(4));
@@ -612,7 +615,8 @@ pub(crate) fn ui_toolbar_toggle_button(
 
 pub(crate) fn ui_toolbar_disabled_button(ui: &mut Ui, label: &str, palette: &AppPalette) {
     let p = *palette;
-    let btn = egui::Button::new(RichText::new(label).size(12.0).color(p.text_muted))
+    let (_, ctrl_pt, _, _) = bough_egui::ui_chrome_font_sizes(ui);
+    let btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(p.text_muted))
         .fill(p.bg_card_alt)
         .stroke(Stroke::new(1.0, p.border_subtle))
         .corner_radius(CornerRadius::same(4));

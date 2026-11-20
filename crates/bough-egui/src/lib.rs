@@ -52,8 +52,10 @@ pub use screenshot::{
 };
 pub use scroll_ops::{
     DEFAULT_SCROLL_INSET, ExpandedMediaPlacement, ScrollAlignmentMode, WidgetPlacement,
-    compute_expanded_media_scroll_delta, compute_expanded_media_scroll_delta_with_inset,
-    compute_placement_scroll_delta, compute_placement_scroll_delta_with_inset,
+    apply_non_virtual_scroll_op, compute_expanded_media_scroll_delta,
+    compute_expanded_media_scroll_delta_with_inset, compute_placement_scroll_delta,
+    compute_placement_scroll_delta_with_inset, is_rect_substantially_visible_in_viewport,
+    resolve_clamped_focus_by_rects,
 };
 pub use settings_view::{
     PathRowInteraction, SETTINGS_ROW_STACK_BREAKPOINT, SETTINGS_STATUS_FOOTER_HEIGHT,
@@ -69,10 +71,10 @@ pub use shell::{
 pub use sidebar::{sidebar_rename_input_id, sidebar_tab_row_rect, sidebar_url_input_id};
 pub use theme::{
     AppPalette, CustomColorsExt, DARK_PALETTE, EguiPalette, EguiTextMeasurer, LIGHT_PALETTE,
-    apply_palette_to_style, apply_scroll_settings_to_style, apply_typography_to_style,
-    apply_typography_with_size_to_style, color32_to_hex, contrast_text_on_color,
-    contrast_text_on_highlight, hex_to_color32, palette_to_visuals, resolve_palette,
-    text_selection_color,
+    apply_palette_to_style, apply_scroll_prefs_to_style, apply_scroll_settings_to_style,
+    apply_typography_to_style, apply_typography_with_size_to_style, color32_to_hex,
+    contrast_text_on_color, contrast_text_on_highlight, hex_to_color32, palette_to_visuals,
+    resolve_palette, text_selection_color, ui_chrome_font_sizes,
 };
 pub use universal_card::{
     CardMediaSpec, CardOuterWidth, CardPadding, CardWidthMode, CollapsibleBodyResponse,

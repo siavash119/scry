@@ -10,7 +10,7 @@ use bough_egui::{
     mark_card_pointer_consumed, mark_middle_press_consumed, media_key_to_uri,
     record_tab_private_media, reset_card_interaction_flags, trilinear_mipmap_texture_options,
 };
-use bough_runtime::{MediaStore, ScrollOp};
+use bough_runtime::MediaStore;
 use egui::{
     Align, CornerRadius, CursorIcon, Frame, Image, Layout, Margin, PointerButton, Pos2, Rect,
     RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2,
@@ -106,37 +106,14 @@ pub fn ui_catalog_view(
     let mut smooth_delta_y: Option<f32> = None;
     let mut align_thread_no: Option<u64> = None;
     for op in std::mem::take(&mut tab_cache.pending_catalog_ops) {
-        match op {
-            ScrollOp::SnapTop => {
-                if ctx.smooth_keyboard_scrolling {
-                    smooth_delta_y = Some(-tab_cache.catalog_scroll_y);
-                } else {
-                    override_y = Some(0.0);
-                }
-            }
-            ScrollOp::SnapBottom => {
-                if ctx.smooth_keyboard_scrolling {
-                    smooth_delta_y = Some(1_000_000.0);
-                } else {
-                    override_y = Some(1_000_000.0);
-                }
-            }
-            ScrollOp::ScrollToY(y) => {
-                let ty = y.max(0.0);
-                if ctx.smooth_keyboard_scrolling {
-                    smooth_delta_y = Some(ty - tab_cache.catalog_scroll_y);
-                } else {
-                    override_y = Some(ty);
-                }
-            }
-            ScrollOp::ScrollBy(dy) => {
-                if ctx.smooth_keyboard_scrolling {
-                    smooth_delta_y = Some(smooth_delta_y.unwrap_or(0.0) + dy);
-                } else {
-                    override_y = Some((tab_cache.catalog_scroll_y + dy).max(0.0));
-                }
-            }
-            ScrollOp::AlignItem { item_key, .. } => align_thread_no = Some(item_key),
+        if let Some((item_key, _)) = bough_egui::apply_non_virtual_scroll_op(
+            &op,
+            tab_cache.catalog_scroll_y,
+            ctx.smooth_keyboard_scrolling,
+            &mut override_y,
+            &mut smooth_delta_y,
+        ) {
+            align_thread_no = Some(item_key);
         }
     }
 

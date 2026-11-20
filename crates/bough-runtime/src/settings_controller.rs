@@ -67,6 +67,77 @@ pub enum PendingSettingsReset {
     AllKeybindings,
 }
 
+/// Shared copy and pre-computed stepper bounds/dirty flags for the Appearance `"Display & Typography"` card.
+pub const DISPLAY_TYPOGRAPHY_CARD_TITLE: &str = "Display & Typography";
+pub const DISPLAY_TYPOGRAPHY_CARD_SUBTITLE: &str =
+    "Configure application-wide DPI zoom alongside specific base point sizes for UI chrome and sidebar tabs.";
+pub const UI_SCALE_ROW_LABEL: &str = "UI & Font Scale";
+pub const UI_SCALE_ROW_DESC: &str = "Scales the entire application in 0.1x steps (0.5x – 2.5x).";
+pub const UI_FONT_ROW_LABEL: &str = "UI Chrome Font Size";
+pub const UI_FONT_ROW_DESC: &str =
+    "Base point size (9pt – 24pt, default 13pt) for general shell UI text, buttons, and menus.";
+pub const TAB_FONT_ROW_LABEL: &str = "Sidebar Tab Font Size";
+pub const TAB_FONT_ROW_DESC: &str =
+    "Base point size (9pt – 22pt, default 12pt) for Tree Style Tab titles and sidebar chrome.";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DisplayTypographyViewModel {
+    pub ui_scale: f32,
+    pub can_dec_scale: bool,
+    pub can_inc_scale: bool,
+    pub is_scale_modified: bool,
+    pub scale_pill_label: String,
+    pub ui_font_pt: u16,
+    pub can_dec_ui_pt: bool,
+    pub can_inc_ui_pt: bool,
+    pub is_ui_pt_modified: bool,
+    pub ui_font_pill_label: String,
+    pub tab_font_pt: u16,
+    pub can_dec_tab_pt: bool,
+    pub can_inc_tab_pt: bool,
+    pub is_tab_pt_modified: bool,
+    pub tab_font_pill_label: String,
+    pub any_modified: bool,
+}
+
+impl DisplayTypographyViewModel {
+    pub fn from_settings(shell_settings: &bough_core::ShellSettings) -> Self {
+        let ui_scale = bough_core::normalize_ui_scale(shell_settings.ui_scale);
+        let can_dec_scale = ui_scale > bough_core::MIN_UI_SCALE + 0.01;
+        let can_inc_scale = ui_scale < bough_core::MAX_UI_SCALE - 0.01;
+        let is_scale_modified = (ui_scale - bough_core::DEFAULT_UI_SCALE).abs() > 0.01;
+
+        let ui_font_pt = bough_core::normalize_ui_font_size(shell_settings.ui_font_size);
+        let can_dec_ui_pt = ui_font_pt > bough_core::MIN_UI_FONT_SIZE_PT;
+        let can_inc_ui_pt = ui_font_pt < bough_core::MAX_UI_FONT_SIZE_PT;
+        let is_ui_pt_modified = ui_font_pt != bough_core::DEFAULT_UI_FONT_SIZE_PT;
+
+        let tab_font_pt = bough_core::normalize_tab_font_size(shell_settings.tab_font_size);
+        let can_dec_tab_pt = tab_font_pt > bough_core::MIN_TAB_FONT_SIZE_PT;
+        let can_inc_tab_pt = tab_font_pt < bough_core::MAX_TAB_FONT_SIZE_PT;
+        let is_tab_pt_modified = tab_font_pt != bough_core::DEFAULT_TAB_FONT_SIZE_PT;
+
+        Self {
+            ui_scale,
+            can_dec_scale,
+            can_inc_scale,
+            is_scale_modified,
+            scale_pill_label: format!("{ui_scale:.1}x ({:.0}%)", ui_scale * 100.0),
+            ui_font_pt,
+            can_dec_ui_pt,
+            can_inc_ui_pt,
+            is_ui_pt_modified,
+            ui_font_pill_label: format!("{ui_font_pt}pt"),
+            tab_font_pt,
+            can_dec_tab_pt,
+            can_inc_tab_pt,
+            is_tab_pt_modified,
+            tab_font_pill_label: format!("{tab_font_pt}pt"),
+            any_modified: is_scale_modified || is_ui_pt_modified || is_tab_pt_modified,
+        }
+    }
+}
+
 /// Returns the ordered list of left-rail section identifiers for keyboard section cycling.
 pub fn ordered_settings_sections(
     is_standalone: bool,

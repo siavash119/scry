@@ -50,19 +50,21 @@ impl ColorScope<'_> {
 
 /// Renders a subtle themed pill badge.
 pub fn ui_settings_pill(ui: &mut egui::Ui, label: &str, palette: &AppPalette) {
+    let (_, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
     Frame::NONE
         .fill(palette.bg_input)
         .stroke(Stroke::new(1.0, palette.border_subtle))
         .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::symmetric(8, 3))
         .show(ui, |ui| {
-            ui.label(RichText::new(label).size(11.0).color(palette.text_secondary));
+            ui.label(RichText::new(label).size(small_pt).color(palette.text_secondary));
         });
 }
 
 /// Renders a standard secondary toolbar/settings action button.
 pub fn ui_settings_button(ui: &mut egui::Ui, label: &str, palette: &AppPalette) -> egui::Response {
-    let btn = egui::Button::new(RichText::new(label).size(12.0).color(palette.text_primary))
+    let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(palette.text_primary))
         .fill(palette.bg_input)
         .stroke(Stroke::new(1.0, palette.border_color))
         .corner_radius(CornerRadius::same(4));
@@ -76,6 +78,7 @@ pub fn ui_settings_toggle_button(
     is_active: bool,
     palette: &AppPalette,
 ) -> egui::Response {
+    let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
     let (fill, fg, border) = if is_active {
         (
             palette.accent,
@@ -85,7 +88,7 @@ pub fn ui_settings_toggle_button(
     } else {
         (palette.bg_input, palette.text_primary, palette.border_color)
     };
-    let btn = egui::Button::new(RichText::new(label).size(12.0).color(fg))
+    let btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(fg))
         .fill(fill)
         .stroke(Stroke::new(1.0, border))
         .corner_radius(CornerRadius::same(4));
@@ -98,8 +101,9 @@ pub fn ui_settings_danger_button(
     label: &str,
     palette: &AppPalette,
 ) -> egui::Response {
+    let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
     let fg = contrast_text_on_color(palette, palette.danger);
-    let btn = egui::Button::new(RichText::new(label).size(12.0).color(fg))
+    let btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(fg))
         .fill(palette.danger)
         .stroke(Stroke::new(1.0, palette.danger_hover))
         .corner_radius(CornerRadius::same(4));
@@ -112,7 +116,8 @@ pub fn ui_settings_reset_chip(
     label: &str,
     palette: &AppPalette,
 ) -> egui::Response {
-    let btn = egui::Button::new(RichText::new(label).size(11.0).color(palette.text_muted))
+    let (_, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let btn = egui::Button::new(RichText::new(label).size(small_pt).color(palette.text_muted))
         .fill(palette.bg_input)
         .stroke(Stroke::new(1.0, palette.border_subtle))
         .corner_radius(CornerRadius::same(4));
@@ -121,7 +126,8 @@ pub fn ui_settings_reset_chip(
 
 /// Renders a disabled non-interactive button.
 pub fn ui_settings_disabled_button(ui: &mut egui::Ui, label: &str, palette: &AppPalette) {
-    let btn = egui::Button::new(RichText::new(label).size(12.0).color(palette.text_muted))
+    let (_, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
+    let btn = egui::Button::new(RichText::new(label).size(ctrl_pt).color(palette.text_muted))
         .fill(palette.bg_surface)
         .stroke(Stroke::new(1.0, palette.border_subtle))
         .corner_radius(CornerRadius::same(4));
@@ -138,6 +144,7 @@ pub fn ui_settings_card<R>(
     add_body: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (bool, R) {
     let p = *palette;
+    let (_, _, small_pt, title_pt) = crate::theme::ui_chrome_font_sizes(ui);
     let mut reset_clicked = false;
     let inner = Frame::NONE
         .fill(p.bg_card)
@@ -149,7 +156,7 @@ pub fn ui_settings_card<R>(
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(title)
-                        .size(14.0)
+                        .size(title_pt)
                         .strong()
                         .color(p.text_primary),
                 );
@@ -165,7 +172,7 @@ pub fn ui_settings_card<R>(
                 && !sub.is_empty()
             {
                 ui.add_space(2.0);
-                ui.label(RichText::new(sub).size(11.0).color(p.text_muted));
+                ui.label(RichText::new(sub).size(small_pt).color(p.text_muted));
             }
             ui.add_space(10.0);
             add_body(ui)
@@ -184,13 +191,14 @@ pub fn ui_settings_row<R>(
     add_control: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     let p = *palette;
+    let (body_pt, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
     if detail_width < SETTINGS_ROW_STACK_BREAKPOINT {
         ui.vertical(|ui| {
-            ui.label(RichText::new(label).size(13.0).color(p.text_primary));
+            ui.label(RichText::new(label).size(body_pt).color(p.text_primary));
             if let Some(desc) = description
                 && !desc.is_empty()
             {
-                ui.label(RichText::new(desc).size(11.0).color(p.text_muted));
+                ui.label(RichText::new(desc).size(small_pt).color(p.text_muted));
             }
             ui.add_space(4.0);
             add_control(ui)
@@ -201,11 +209,11 @@ pub fn ui_settings_row<R>(
             let max_left = (ui.available_width() - 180.0).max(140.0);
             ui.vertical(|ui| {
                 ui.set_max_width(max_left);
-                ui.label(RichText::new(label).size(13.0).color(p.text_primary));
+                ui.label(RichText::new(label).size(body_pt).color(p.text_primary));
                 if let Some(desc) = description
                     && !desc.is_empty()
                 {
-                    ui.label(RichText::new(desc).size(11.0).color(p.text_muted));
+                    ui.label(RichText::new(desc).size(small_pt).color(p.text_muted));
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1343,16 +1351,17 @@ fn ui_section_nav_btn(
     is_active: bool,
     p: &AppPalette,
 ) -> egui::Response {
+    let (body_pt, _, _, _) = crate::theme::ui_chrome_font_sizes(ui);
     let (fill, fg, stroke_c) = if is_active {
         (p.accent, contrast_text_on_color(p, p.accent), p.accent)
     } else {
         (Color32::TRANSPARENT, p.text_primary, Color32::TRANSPARENT)
     };
-    let btn = egui::Button::new(RichText::new(label).size(13.0).color(fg))
+    let btn = egui::Button::new(RichText::new(label).size(body_pt).color(fg))
         .fill(fill)
         .stroke(Stroke::new(1.0, stroke_c))
         .corner_radius(CornerRadius::same(5))
-        .min_size(Vec2::new(ui.available_width(), 28.0));
+        .min_size(Vec2::new(ui.available_width(), (body_pt + 15.0).max(26.0)));
     ui.add(btn)
 }
 
@@ -1504,54 +1513,33 @@ fn ui_appearance_section(
     ui.add_space(14.0);
 
     // 2. Display & Typography (`UI & Font Scale`, `UI Chrome Font Size`, `Sidebar Tab Font Size`)
-    let ui_scale = bough_core::normalize_ui_scale(shell_settings.ui_scale);
-    let can_dec_scale = ui_scale > bough_core::MIN_UI_SCALE + 0.01;
-    let can_inc_scale = ui_scale < bough_core::MAX_UI_SCALE - 0.01;
-    let is_scale_modified = (ui_scale - bough_core::DEFAULT_UI_SCALE).abs() > 0.01;
-
-    let ui_font_pt = bough_core::normalize_ui_font_size(shell_settings.ui_font_size);
-    let can_dec_ui_pt = ui_font_pt > bough_core::MIN_UI_FONT_SIZE_PT;
-    let can_inc_ui_pt = ui_font_pt < bough_core::MAX_UI_FONT_SIZE_PT;
-    let is_ui_pt_modified = ui_font_pt != bough_core::DEFAULT_UI_FONT_SIZE_PT;
-
-    let tab_font_pt = bough_core::normalize_tab_font_size(shell_settings.tab_font_size);
-    let can_dec_tab_pt = tab_font_pt > bough_core::MIN_TAB_FONT_SIZE_PT;
-    let can_inc_tab_pt = tab_font_pt < bough_core::MAX_TAB_FONT_SIZE_PT;
-    let is_tab_pt_modified = tab_font_pt != bough_core::DEFAULT_TAB_FONT_SIZE_PT;
-
-    let any_typo_modified = is_scale_modified || is_ui_pt_modified || is_tab_pt_modified;
+    let vm = bough_runtime::DisplayTypographyViewModel::from_settings(shell_settings);
     let (rst_typo, ()) = ui_settings_card(
         ui,
-        "Display & Typography",
-        Some(
-            "Configure application-wide DPI zoom alongside specific base point sizes for UI chrome and sidebar tabs.",
-        ),
-        any_typo_modified.then_some("Reset All"),
+        bough_runtime::DISPLAY_TYPOGRAPHY_CARD_TITLE,
+        Some(bough_runtime::DISPLAY_TYPOGRAPHY_CARD_SUBTITLE),
+        vm.any_modified.then_some("Reset All"),
         p,
         |ui| {
             ui_settings_row(
                 ui,
-                "UI & Font Scale",
-                Some("Scales the entire application in 0.1x steps (0.5x – 2.5x). Shortcuts: Ctrl+=, Ctrl+-, Ctrl+0."),
+                bough_runtime::UI_SCALE_ROW_LABEL,
+                Some(bough_runtime::UI_SCALE_ROW_DESC),
                 detail_width,
                 p,
                 |ui| {
-                    if is_scale_modified && ui_settings_button(ui, "Reset", p).clicked() {
+                    if vm.is_scale_modified && ui_settings_button(ui, "Reset", p).clicked() {
                         shell_msgs.push(ShellSettingsMessage::ResetUiScale);
                     }
-                    if can_inc_scale {
+                    if vm.can_inc_scale {
                         if ui_settings_button(ui, "+", p).clicked() {
                             shell_msgs.push(ShellSettingsMessage::IncreaseUiScale);
                         }
                     } else {
                         ui_settings_disabled_button(ui, "+", p);
                     }
-                    ui_settings_pill(
-                        ui,
-                        &format!("{ui_scale:.1}x ({:.0}%)", ui_scale * 100.0),
-                        p,
-                    );
-                    if can_dec_scale {
+                    ui_settings_pill(ui, &vm.scale_pill_label, p);
+                    if vm.can_dec_scale {
                         if ui_settings_button(ui, "−", p).clicked() {
                             shell_msgs.push(ShellSettingsMessage::DecreaseUiScale);
                         }
@@ -1563,23 +1551,23 @@ fn ui_appearance_section(
             ui.add_space(8.0);
             ui_settings_row(
                 ui,
-                "UI Chrome Font Size",
-                Some("Base point size (9pt – 24pt, default 13pt) for general shell UI text, buttons, and menus."),
+                bough_runtime::UI_FONT_ROW_LABEL,
+                Some(bough_runtime::UI_FONT_ROW_DESC),
                 detail_width,
                 p,
                 |ui| {
-                    if is_ui_pt_modified && ui_settings_button(ui, "Reset", p).clicked() {
+                    if vm.is_ui_pt_modified && ui_settings_button(ui, "Reset", p).clicked() {
                         shell_msgs.push(ShellSettingsMessage::ResetUiFontSize);
                     }
-                    if can_inc_ui_pt {
+                    if vm.can_inc_ui_pt {
                         if ui_settings_button(ui, "+1pt", p).clicked() {
                             shell_msgs.push(ShellSettingsMessage::IncreaseUiFontSize);
                         }
                     } else {
                         ui_settings_disabled_button(ui, "+1pt", p);
                     }
-                    ui_settings_pill(ui, &format!("{ui_font_pt}pt"), p);
-                    if can_dec_ui_pt {
+                    ui_settings_pill(ui, &vm.ui_font_pill_label, p);
+                    if vm.can_dec_ui_pt {
                         if ui_settings_button(ui, "−1pt", p).clicked() {
                             shell_msgs.push(ShellSettingsMessage::DecreaseUiFontSize);
                         }
@@ -1591,23 +1579,23 @@ fn ui_appearance_section(
             ui.add_space(8.0);
             ui_settings_row(
                 ui,
-                "Sidebar Tab Font Size",
-                Some("Base point size (9pt – 22pt, default 12pt) for Tree Style Tab titles and sidebar chrome."),
+                bough_runtime::TAB_FONT_ROW_LABEL,
+                Some(bough_runtime::TAB_FONT_ROW_DESC),
                 detail_width,
                 p,
                 |ui| {
-                    if is_tab_pt_modified && ui_settings_button(ui, "Reset", p).clicked() {
+                    if vm.is_tab_pt_modified && ui_settings_button(ui, "Reset", p).clicked() {
                         shell_msgs.push(ShellSettingsMessage::ResetTabFontSize);
                     }
-                    if can_inc_tab_pt {
+                    if vm.can_inc_tab_pt {
                         if ui_settings_button(ui, "+1pt", p).clicked() {
                             shell_msgs.push(ShellSettingsMessage::IncreaseTabFontSize);
                         }
                     } else {
                         ui_settings_disabled_button(ui, "+1pt", p);
                     }
-                    ui_settings_pill(ui, &format!("{tab_font_pt}pt"), p);
-                    if can_dec_tab_pt {
+                    ui_settings_pill(ui, &vm.tab_font_pill_label, p);
+                    if vm.can_dec_tab_pt {
                         if ui_settings_button(ui, "−1pt", p).clicked() {
                             shell_msgs.push(ShellSettingsMessage::DecreaseTabFontSize);
                         }

@@ -45,10 +45,12 @@ pub use router::{
     resolve_and_dispatch_cli,
 };
 pub use settings_controller::{
-    ColorDraftKey, KeybindDraftKey, PendingSettingsReset, PluginSettingsSummary, ProfilePathKind,
-    SettingsAsyncFuture, SettingsBackupStatus, SettingsController, SettingsEvent, SettingsOutcome,
-    SettingsPickerKind, SettingsPluginHost, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
-    ordered_settings_sections,
+    ColorDraftKey, DISPLAY_TYPOGRAPHY_CARD_SUBTITLE, DISPLAY_TYPOGRAPHY_CARD_TITLE,
+    DisplayTypographyViewModel, KeybindDraftKey, PendingSettingsReset, PluginSettingsSummary,
+    ProfilePathKind, SettingsAsyncFuture, SettingsBackupStatus, SettingsController, SettingsEvent,
+    SettingsOutcome, SettingsPickerKind, SettingsPluginHost, ShellSettingsMessage,
+    TAB_FONT_ROW_DESC, TAB_FONT_ROW_LABEL, UI_FONT_ROW_DESC, UI_FONT_ROW_LABEL, UI_SCALE_ROW_DESC,
+    UI_SCALE_ROW_LABEL, UNIFIED_FEED_KEYBIND_SCOPE, ordered_settings_sections,
 };
 pub use settings_spec::{
     FileDialogKind, FileDialogRequest, FileDialogSpec, SettingsBadgeSpec, SettingsButtonKind,

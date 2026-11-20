@@ -91,6 +91,7 @@ pub struct PluginViewContext<'a> {
     pub sidebar_width: f32,
     pub scale_factor: f32,
     pub image_scaling_mode: bough_core::ImageScalingMode,
+    pub scroll: bough_core::ScrollPrefs,
     pub smooth_wheel_scrolling: bool,
     pub smooth_keyboard_scrolling: bool,
     pub modifiers: iced::keyboard::Modifiers,

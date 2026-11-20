@@ -60,7 +60,10 @@ pub fn render_reply_backlink_pills(
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
-        ui.label(RichText::new("Replies:").size(font_size).color(p.text_muted));
+        ui.add(
+            egui::Label::new(RichText::new("Replies:").size(font_size).color(p.text_muted))
+                .selectable(false),
+        );
 
         for &reply_no in replies {
             let is_you_reply = you_posts.contains_key(&reply_no);
@@ -1371,11 +1374,10 @@ fn render_post_header_left(
         ui.label(RichText::new(num_text).size(s_body).color(num_color));
     } else {
         let num_id = egui_post_number_id(env.tab_id, post.no, right_click_jumps_to_post);
-        let btn = egui::Button::new(RichText::new(num_text).size(s_body).color(num_color))
-            .fill(egui::Color32::TRANSPARENT)
-            .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(2));
-        let resp = ui.push_id(num_id, |ui| ui.add(btn)).inner;
+        let lbl = egui::Label::new(RichText::new(num_text).size(s_body).color(num_color))
+            .selectable(true)
+            .sense(egui::Sense::click());
+        let resp = ui.push_id(num_id, |ui| ui.add(lbl)).inner;
         ui.ctx().data_mut(|d| d.insert_temp(num_id, resp.rect));
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);

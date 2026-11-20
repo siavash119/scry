@@ -955,7 +955,7 @@ impl ChanIcedView {
                                 state,
                                 &tab_kind,
                                 &core.compiled_filters,
-                                1.0,
+                                core.settings.effective_post_font_scale(),
                                 core.settings.post_card_width_mode,
                                 core.settings.effective_post_card_max_width(),
                             );

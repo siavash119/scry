@@ -126,6 +126,7 @@ pub struct SidebarViewParams<'a, R, A = ()> {
     pub renaming_title: &'a str,
     pub is_history_open: bool,
     pub smooth_wheel_scrolling: bool,
+    pub ui_font_size: u16,
     pub tab_font_size: u16,
     pub palette: AppPalette,
     pub tab_blink: Option<&'a TabBlinkState>,
@@ -244,6 +245,8 @@ impl Sidebar {
         let tab_tree = params.tab_tree;
         let closed_history = params.closed_history;
         let url_input = params.url_input;
+        let ui_pt = f32::from(bough_core::normalize_ui_font_size(params.ui_font_size));
+        let ui_small_pt = (ui_pt - 2.0).max(8.0);
         let tab_pt = f32::from(bough_core::normalize_tab_font_size(params.tab_font_size));
         let dragged_tab = params.dragged_tab;
         let drop_target = params.drop_target;
@@ -337,8 +340,8 @@ impl Sidebar {
                     let is_active = spec.is_active;
                     let btn = button(
                         row![
-                            text(spec.icon.clone()).size(11),
-                            text(spec.label.clone()).size(11),
+                            text(spec.icon.clone()).size(ui_small_pt),
+                            text(spec.label.clone()).size(ui_small_pt),
                         ]
                         .spacing(3)
                         .align_y(Alignment::Center),
@@ -366,7 +369,10 @@ impl Sidebar {
                 }
                 SidebarHeaderButton::HistoryToggle => {
                     let history_btn = button(
-                        row![text("🕓").size(11), text("History").size(11)]
+                        row![
+                            text("🕓").size(ui_small_pt),
+                            text("History").size(ui_small_pt),
+                        ]
                             .spacing(3)
                             .align_y(Alignment::Center),
                     )

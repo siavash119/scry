@@ -43,13 +43,15 @@ pub fn ui_search_bar_for_window(
     let mut submitted_enter = false;
 
     let input_id = bottom_search_input_id(wid);
+    let (body_pt, ctrl_pt, _, _) = crate::theme::ui_chrome_font_sizes(ui);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        ui.label(RichText::new("🔍").size(13.0).color(p.text_muted));
+        ui.label(RichText::new("🔍").size(body_pt).color(p.text_muted));
 
         let edit_resp = ui.add(
             TextEdit::singleline(&mut query_draft)
                 .id(input_id)
+                .font(egui::FontId::proportional(ctrl_pt))
                 .hint_text("Search")
                 .desired_width(260.0),
         );
@@ -80,7 +82,7 @@ pub fn ui_search_bar_for_window(
         } else {
             p.text_secondary
         };
-        ui.label(RichText::new(indicator_str).size(12.0).color(ind_color));
+        ui.label(RichText::new(indicator_str).size(ctrl_pt).color(ind_color));
 
         if ui.small_button("▲").on_hover_text("Previous match").clicked() {
             do_prev = true;
@@ -97,12 +99,12 @@ pub fn ui_search_bar_for_window(
         let hl_btn = if highlight_on {
             egui::Button::new(
                 RichText::new(hl_label)
-                    .size(12.0)
+                    .size(ctrl_pt)
                     .color(contrast_text_on_highlight(&p)),
             )
             .fill(p.match_highlight)
         } else {
-            egui::Button::new(RichText::new(hl_label).size(12.0).color(p.text_primary))
+            egui::Button::new(RichText::new(hl_label).size(ctrl_pt).color(p.text_primary))
         };
         if ui.add(hl_btn).clicked() {
             do_toggle_highlight = true;
