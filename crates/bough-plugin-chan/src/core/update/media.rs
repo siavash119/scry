@@ -107,8 +107,21 @@ impl ChanCore {
                 thread_no,
                 board_code,
             } => {
+                let store_ref = self.archive_for_tab(tabs, topo, tab_id);
+                let is_gif = post
+                    .ext
+                    .as_deref()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(".gif"));
+                if !is_gif
+                    && self
+                        .client
+                        .resolve_thread_media(store_ref, &board_code, thread_no, &post)
+                        .is_some()
+                {
+                    return PluginTask::none();
+                }
                 let client = self.client.clone();
-                let store = self.archive_for_tab(tabs, topo, tab_id).cloned();
+                let store = store_ref.cloned();
                 let op_time = self.op_time_for_tab(tabs, tab_id, post.time);
                 PluginTask::perform(
                     download_thread_post_original(

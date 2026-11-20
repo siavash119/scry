@@ -3042,4 +3042,232 @@ mod tests {
             "both init and update tokio::spawn tasks must execute"
         );
     }
+
+    #[test]
+    fn test_opening_settings_and_immediate_viewports_never_deadlocks_or_freezes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, mpsc};
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let immediate_renders = Arc::new(AtomicUsize::new(0));
+        let renders_counter = Arc::clone(&immediate_renders);
+
+        std::thread::spawn(move || {
+            egui::Context::set_immediate_viewport_renderer(move |egui_ctx, mut immediate_viewport| {
+                renders_counter.fetch_add(1, Ordering::SeqCst);
+                let vp_rect =
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(760.0, 560.0));
+                let mut raw = egui::RawInput {
+                    viewport_id: immediate_viewport.ids.this,
+                    screen_rect: Some(vp_rect),
+                    events: vec![egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Line,
+                        delta: egui::vec2(0.0, -2.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    }],
+                    ..Default::default()
+                };
+                raw.viewports.insert(
+                    immediate_viewport.ids.this,
+                    egui::ViewportInfo {
+                        parent: Some(immediate_viewport.ids.parent),
+                        inner_rect: Some(vp_rect),
+                        ..Default::default()
+                    },
+                );
+                let mut out = egui_ctx.run_ui(raw, |ui| {
+                    (immediate_viewport.viewport_ui_cb)(ui);
+                });
+                out.textures_delta.clear();
+            });
+
+            let sandbox = TestSandbox::new("egui_immediate_settings_viewport_no_deadlock");
+            let profile = ShellProfile::sandboxed("settings-app", "Settings App", true, &sandbox);
+            let router = ViewRouter::new().with_core_only(DemoCore::default());
+            let mut shell = BrowserShell::new(profile, router);
+
+            let ctx = egui::Context::default();
+            // Match native `eframe` where child viewports render via `ViewportClass::Immediate`
+            // rather than `ViewportClass::Embedded`!
+            ctx.set_embed_viewports(false);
+            shell.install_loaders(&ctx);
+
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0));
+            let make_raw = || egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+
+            shell.run_headless_frame(&ctx, make_raw());
+
+            // Open standalone Settings window (`ViewportClass::Immediate`) + secondary window,
+            // and cycle through every Settings section under Immediate viewport rendering!
+            shell.execute_shell_command(None, ShellCommand::OpenSettings);
+            shell.execute_shell_command(None, ShellCommand::NewPrivateWindow);
+            assert!(shell.settings().is_window_open());
+
+            for sec in ["appearance", "keybindings", "privacy", "plugins", "backup"] {
+                shell.apply_settings_event(SettingsEvent::ui(
+                    ShellSettingsMessage::SelectSection(sec.to_string()),
+                    true,
+                ));
+                shell.run_headless_frame(&ctx, make_raw());
+            }
+
+            let _ = done_tx.send(());
+        });
+
+        done_rx
+            .recv_timeout(std::time::Duration::from_millis(1500))
+            .expect("opening SettingsWindow / Immediate child viewports deadlocked on egui::Context RwLock!");
+        assert!(
+            immediate_renders.load(Ordering::SeqCst) >= 10,
+            "both SettingsWindow and secondary BrowserWindow must render via ViewportClass::Immediate"
+        );
+    }
+
+    #[test]
+    fn test_expanding_image_keeps_thumbnail_texture_painted_without_blank_flash_while_full_decodes() {
+        use bough_core::{MediaExpansionMode, MediaKey};
+        use image::{ImageFormat, Rgba, RgbaImage};
+        use std::io::Cursor;
+
+        fn collect_painted_user_textures(
+            ctx: &egui::Context,
+            shapes: Vec<egui::epaint::ClippedShape>,
+        ) -> Vec<egui::TextureId> {
+            let prims = ctx.tessellate(shapes, 1.0);
+            let mut ids = Vec::new();
+            for p in prims {
+                if let egui::epaint::Primitive::Mesh(mesh) = p.primitive
+                    && mesh.texture_id != egui::TextureId::default()
+                    && !ids.contains(&mesh.texture_id)
+                {
+                    ids.push(mesh.texture_id);
+                }
+            }
+            ids
+        }
+
+        let sandbox = TestSandbox::new("egui_expand_media_zero_blank_flash");
+        let thumb_path = sandbox.join("thumb.png");
+        let full_path = sandbox.join("full_hd.png");
+
+        let mut thumb_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(RgbaImage::from_pixel(64, 64, Rgba([60, 140, 240, 255])))
+            .write_to(&mut Cursor::new(&mut thumb_bytes), ImageFormat::Png)
+            .expect("encode thumb png");
+        std::fs::write(&thumb_path, &thumb_bytes).expect("write thumb png");
+
+        let mut full_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(RgbaImage::from_pixel(512, 384, Rgba([40, 210, 110, 255])))
+            .write_to(&mut Cursor::new(&mut full_bytes), ImageFormat::Png)
+            .expect("encode full png");
+        std::fs::write(&full_path, &full_bytes).expect("write full png");
+
+        let store = bough_runtime::MediaStore::new();
+        let ctx = egui::Context::default();
+        install_bough_image_loaders(&ctx, store.private_bytes().clone());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 720.0));
+
+        // 1. Warm the thumbnail in collapsed `Thumbnail` mode until its GPU texture is Ready
+        let mut thumb_textures = Vec::new();
+        for _ in 0..30 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let _ = CardMedia::for_item(42)
+                            .thumbnail(MediaKey::Disk(thumb_path.clone()))
+                            .thumbnail_dims(Some((64, 64)))
+                            .natural_dims(Some((512, 384)))
+                            .expansion_mode(MediaExpansionMode::Thumbnail)
+                            .show(ui, &store, &DARK_PALETTE);
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            thumb_textures = collect_painted_user_textures(&ctx, out.shapes);
+            if !thumb_textures.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            thumb_textures.len(),
+            1,
+            "thumbnail texture must be Ready before user clicks expand"
+        );
+        let thumb_tex_id = thumb_textures[0];
+
+        // 2. Expand to `Fit` with cold `full_hd.png` on disk: on the VERY FIRST expansion frame
+        //    (while `egui_extras` is still asynchronously reading/decoding `full_hd.png`),
+        //    `CardMedia` MUST keep `thumb_tex_id` painted instead of flashing a blank box!
+        let mut first_expand_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let _ = CardMedia::for_item(42)
+                        .thumbnail(MediaKey::Disk(thumb_path.clone()))
+                        .full_media(MediaKey::Disk(full_path.clone()))
+                        .thumbnail_dims(Some((64, 64)))
+                        .natural_dims(Some((512, 384)))
+                        .expansion_mode(MediaExpansionMode::Fit)
+                        .show(ui, &store, &DARK_PALETTE);
+                });
+            },
+        );
+        first_expand_out.textures_delta.clear();
+        let first_expand_textures = collect_painted_user_textures(&ctx, first_expand_out.shapes);
+        assert!(
+            !first_expand_textures.is_empty(),
+            "first frame of image expansion flashed blank (0 user textures painted) while full media was decoding!"
+        );
+
+        // 3. Once background decoding finishes, `CardMedia` seamlessly swaps from `thumb_tex_id` to `full_tex_id`
+        //    without ANY intermediate blank frame!
+        let mut swapped_to_full = first_expand_textures[0] != thumb_tex_id;
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let _ = CardMedia::for_item(42)
+                            .thumbnail(MediaKey::Disk(thumb_path.clone()))
+                            .full_media(MediaKey::Disk(full_path.clone()))
+                            .thumbnail_dims(Some((64, 64)))
+                            .natural_dims(Some((512, 384)))
+                            .expansion_mode(MediaExpansionMode::Fit)
+                            .show(ui, &store, &DARK_PALETTE);
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            let tex_ids = collect_painted_user_textures(&ctx, out.shapes);
+            assert!(
+                !tex_ids.is_empty(),
+                "intermediate expansion frame flashed blank during thumbnail -> full swap!"
+            );
+            if tex_ids[0] != thumb_tex_id {
+                swapped_to_full = true;
+                break;
+            }
+        }
+        assert!(
+            swapped_to_full,
+            "expanded image must swap from thumbnail fallback to decoded full-resolution texture"
+        );
+    }
 }

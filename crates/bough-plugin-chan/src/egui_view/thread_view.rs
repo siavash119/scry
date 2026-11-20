@@ -426,21 +426,6 @@ pub fn ui_post_stream(
         .post_stream
         .ensure_geometry_keys(width_geom_key, geom_key);
 
-    if !tab_cache.pending_forget_posts.is_empty() {
-        for pno in std::mem::take(&mut tab_cache.pending_forget_posts) {
-            tab_cache.post_stream.measured_heights.remove(&pno);
-            if let Some(&idx) = stream_index.post_index_by_no.get(&pno)
-                && let Some(it) = stream.get(idx)
-                && let Some(fk) =
-                    core.client
-                        .resolve_thread_media(archive, it.board_code, it.thread_no, it.post)
-            {
-                let uri = bough_egui::media_key_to_uri(&fk);
-                ui.ctx().forget_image(&uri);
-            }
-        }
-    }
-
     let mut est_hasher = std::collections::hash_map::DefaultHasher::new();
     geom_key.hash(&mut est_hasher);
     session.stream.expansion_state_hash().hash(&mut est_hasher);

@@ -580,12 +580,14 @@ impl CardMedia {
                     .full_key
                     .as_ref()
                     .is_some_and(|fk| store.is_media_available(fk.clone()));
+                let thumb_ready_key = self
+                    .thumbnail_key
+                    .as_ref()
+                    .filter(|tk| store.is_media_available((*tk).clone()));
                 let chosen_key = if full_ready {
                     self.full_key.as_ref()
                 } else {
-                    self.thumbnail_key
-                        .as_ref()
-                        .filter(|tk| store.is_media_available((*tk).clone()))
+                    thumb_ready_key
                 };
                 let is_thumb_fallback = !full_ready;
                 let is_static_full_ready =
@@ -605,6 +607,11 @@ impl CardMedia {
 
                 if let Some(key) = chosen_key {
                     let uri = media_key_to_uri(key);
+                    let fallback_uri = if full_ready {
+                        thumb_ready_key.map(media_key_to_uri)
+                    } else {
+                        None
+                    };
                     let mut img_resp_opt: Option<egui::Response> = None;
                     let slot_rect = if is_full_res && disp_w > avail_w + 0.5 {
                         out.hscroll_active = true;
@@ -613,10 +620,11 @@ impl CardMedia {
                             .max_width(avail_w)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
-                                let r = render_exact_media_image(
+                                let r = render_exact_media_image_with_fallback(
                                     ui,
                                     media_hit_id,
                                     &uri,
+                                    fallback_uri.as_deref(),
                                     Vec2::new(disp_w, disp_h),
                                     CornerRadius::ZERO,
                                     tex_opts,
@@ -626,10 +634,11 @@ impl CardMedia {
                             });
                         sa_out.inner_rect
                     } else {
-                        let r = render_exact_media_image(
+                        let r = render_exact_media_image_with_fallback(
                             ui,
                             media_hit_id,
                             &uri,
+                            fallback_uri.as_deref(),
                             Vec2::new(disp_w, disp_h),
                             CornerRadius::same(4),
                             tex_opts,
@@ -783,16 +792,68 @@ fn render_exact_media_image(
     tex_opts: egui::TextureOptions,
     p: &AppPalette,
 ) -> egui::Response {
+    render_exact_media_image_with_fallback(
+        ui,
+        hit_id,
+        uri,
+        None,
+        exact_size,
+        corner_radius,
+        tex_opts,
+        p,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_exact_media_image_with_fallback(
+    ui: &mut Ui,
+    hit_id: Id,
+    uri: &str,
+    fallback_uri: Option<&str>,
+    exact_size: Vec2,
+    corner_radius: CornerRadius,
+    tex_opts: egui::TextureOptions,
+    p: &AppPalette,
+) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(exact_size, Sense::hover());
     let resp = ui.interact(rect, hit_id, Sense::click());
     if ui.is_rect_visible(rect) {
         ui.painter_at(rect).rect_filled(rect, corner_radius, p.bg_input);
-        Image::from_uri(uri.to_string())
+        let primary_img = Image::from_uri(uri.to_string())
             .texture_options(tex_opts)
             .fit_to_exact_size(exact_size)
             .maintain_aspect_ratio(false)
             .corner_radius(corner_radius)
-            .paint_at(ui, rect);
+            .show_loading_spinner(false);
+        let ready_slot = Id::unique(("bough_egui_media_ready_uri", hit_id));
+        let primary_ready = matches!(
+            primary_img.load_for_size(ui.ctx(), exact_size),
+            Ok(egui::load::TexturePoll::Ready { .. })
+        );
+        if primary_ready {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(ready_slot, uri.to_string()));
+            primary_img.paint_at(ui, rect);
+        } else {
+            let already_rendered_primary = ui
+                .ctx()
+                .data(|d| d.get_temp::<String>(ready_slot))
+                .is_some_and(|prev| prev == uri);
+            if !already_rendered_primary
+                && let Some(fb) = fallback_uri.filter(|&fb| fb != uri)
+            {
+                Image::from_uri(fb.to_string())
+                    .texture_options(tex_opts)
+                    .fit_to_exact_size(exact_size)
+                    .maintain_aspect_ratio(false)
+                    .corner_radius(corner_radius)
+                    .show_loading_spinner(false)
+                    .paint_at(ui, rect);
+                ui.ctx().request_repaint();
+            } else {
+                primary_img.paint_at(ui, rect);
+            }
+        }
     }
     resp
 }
