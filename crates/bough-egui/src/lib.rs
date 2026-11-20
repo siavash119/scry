@@ -70,8 +70,9 @@ pub use sidebar::{sidebar_rename_input_id, sidebar_tab_row_rect, sidebar_url_inp
 pub use theme::{
     AppPalette, CustomColorsExt, DARK_PALETTE, EguiPalette, EguiTextMeasurer, LIGHT_PALETTE,
     apply_palette_to_style, apply_scroll_settings_to_style, apply_typography_to_style,
-    color32_to_hex, contrast_text_on_color, contrast_text_on_highlight, hex_to_color32,
-    palette_to_visuals, resolve_palette, text_selection_color,
+    apply_typography_with_size_to_style, color32_to_hex, contrast_text_on_color,
+    contrast_text_on_highlight, hex_to_color32, palette_to_visuals, resolve_palette,
+    text_selection_color,
 };
 pub use universal_card::{
     CardMediaSpec, CardOuterWidth, CardPadding, CardWidthMode, CollapsibleBodyResponse,

@@ -20,6 +20,7 @@ pub struct RichCommentCacheKey {
     pub path: Vec<u64>,
     pub wrap_width_px: u32,
     pub font_size_tenths: u32,
+    pub pixels_per_point_milli: u32,
     pub palette_sig: u64,
     pub you_posts_len: usize,
     pub clear_epoch: u64,

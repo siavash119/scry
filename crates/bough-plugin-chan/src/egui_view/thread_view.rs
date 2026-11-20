@@ -95,7 +95,7 @@ pub fn ui_post_stream(
     let session = snap.tab(tab_id).unwrap_or(&core.default_state);
     let archive = core.archive_for_tab(snap.tabs, snap.topology(), tab_id);
     let tab_kind = variant.tab_kind();
-    let font_scale = core.settings.post_font_scale;
+    let font_scale = core.settings.effective_post_font_scale();
     let width_mode = core.settings.post_card_width_mode;
     let max_card_width = core.settings.effective_post_card_max_width();
 
@@ -409,7 +409,7 @@ pub fn ui_post_stream(
     let width_geom_key = compute_egui_stream_geometry_key(
         vp_w,
         vp_h,
-        font_scale,
+        ui.ctx().pixels_per_point(),
         width_mode,
         max_card_width,
         width_hasher.finish(),

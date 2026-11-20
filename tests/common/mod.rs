@@ -524,6 +524,16 @@ impl TestApp {
         self.shell.update(ShellMessage::ShellCmd(cmd))
     }
 
+    #[allow(dead_code)]
+    pub fn shell_settings_msg(
+        &mut self,
+        msg: rschan::bough_iced::ShellSettingsMessage,
+    ) -> iced::Task<ShellMessage> {
+        self.shell.update(ShellMessage::Settings(
+            rschan::bough_iced::SettingsEvent::ui(msg, true),
+        ))
+    }
+
     pub fn sidebar(&mut self, msg: SidebarMessage<RouterHeaderAction>) -> iced::Task<ShellMessage> {
         self.shell.update(ShellMessage::Sidebar(msg))
     }

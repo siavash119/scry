@@ -1298,7 +1298,7 @@ async fn test_headless_chan_core_declarative_settings_and_screenshot_pipeline() 
         );
     }
 
-    // Dispatch a declarative settings update (IncreaseFontSize) and verify config.json persists
+    // Dispatch a declarative settings update (IncreaseAutoUpdateInterval) and verify config.json persists
     let config_file = h
         .router
         .plugin::<ChanCore>(CHAN_PLUGIN_ID)
@@ -1310,7 +1310,7 @@ async fn test_headless_chan_core_declarative_settings_and_screenshot_pipeline() 
         ctx,
         &mut h.media,
         CHAN_PLUGIN_ID,
-        Message::Settings(SettingsMessage::IncreaseFontSize),
+        Message::Settings(SettingsMessage::IncreaseAutoUpdateInterval),
     );
     assert!(font_out.save_settings);
     h.router

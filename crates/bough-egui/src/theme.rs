@@ -272,24 +272,34 @@ pub fn palette_to_visuals(palette: &AppPalette) -> egui::Visuals {
 /// `Body = 13`, `Button = 13`, `Heading = 18`) onto `style` so glyphs never default to `egui`'s
 /// fractional `12.5pt` size at `1.0x` DPI.
 pub fn apply_typography_to_style(style: &mut egui::Style) {
+    apply_typography_with_size_to_style(style, bough_core::DEFAULT_UI_FONT_SIZE_PT);
+}
+
+/// Applies crisp integer-point [`egui::TextStyle`] sizes derived from `ui_font_size_pt`
+/// (`Body = Button = pt`, `Monospace = max(8, pt - 1)`, `Small = max(8, pt - 2)`, `Heading = pt + 5`).
+pub fn apply_typography_with_size_to_style(style: &mut egui::Style, ui_font_size_pt: u16) {
     use egui::{FontFamily, FontId, TextStyle};
+    let body = f32::from(bough_core::normalize_ui_font_size(ui_font_size_pt));
+    let small = (body - 2.0).max(8.0);
+    let mono = (body - 1.0).max(8.0);
+    let heading = body + 5.0;
     style
         .text_styles
-        .insert(TextStyle::Small, FontId::new(11.0, FontFamily::Proportional));
+        .insert(TextStyle::Small, FontId::new(small, FontFamily::Proportional));
     style.text_styles.insert(
         TextStyle::Monospace,
-        FontId::new(12.0, FontFamily::Monospace),
+        FontId::new(mono, FontFamily::Monospace),
     );
     style
         .text_styles
-        .insert(TextStyle::Body, FontId::new(13.0, FontFamily::Proportional));
+        .insert(TextStyle::Body, FontId::new(body, FontFamily::Proportional));
     style.text_styles.insert(
         TextStyle::Button,
-        FontId::new(13.0, FontFamily::Proportional),
+        FontId::new(body, FontFamily::Proportional),
     );
     style.text_styles.insert(
         TextStyle::Heading,
-        FontId::new(18.0, FontFamily::Proportional),
+        FontId::new(heading, FontFamily::Proportional),
     );
 }
 
@@ -336,15 +346,16 @@ impl TextMeasurer for EguiTextMeasurer<'_> {
         } else {
             f32::INFINITY
         };
-        let sz = self.0.fonts_mut(|f| {
-            f.layout(
-                text.to_string(),
-                FontId::proportional(font_size.max(1.0)),
-                Color32::WHITE,
-                wrap_w,
-            )
-            .size()
-        });
+        let mut job = egui::text::LayoutJob::single_section(
+            text.to_string(),
+            egui::TextFormat {
+                font_id: FontId::proportional(font_size.max(1.0)),
+                color: Color32::WHITE,
+                ..Default::default()
+            },
+        );
+        job.wrap.max_width = wrap_w;
+        let sz = self.0.fonts_mut(|f| f.layout_job(job).size());
         Size2D::new(sz.x, sz.y)
     }
 }

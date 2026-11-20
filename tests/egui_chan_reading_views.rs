@@ -3995,6 +3995,390 @@ fn test_egui_expanded_original_never_flashes_back_to_thumbnail_after_loading() {
     }
 }
 
+#[test]
+fn test_egui_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
+    use bough_core::ShellCommand;
+    use rschan::core::{BoardMessage, PostStreamMessage, SettingsMessage};
+    use rschan::model::api::index::{IndexPage, PageThread};
+    use rschan::model::api::post::QuoteTarget;
+    use rschan::model::settings::PostCardWidthMode;
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_tight_single_row_headers_short_posts");
+    let wide_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 950.0));
+    let settle_on = |shell: &mut BrowserShell, ctx: &egui::Context, rect: egui::Rect| {
+        for _ in 0..4 {
+            shell.run_headless_frame(
+                ctx,
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    predicted_dt: 0.016,
+                    ..Default::default()
+                },
+            );
+        }
+    };
+
+    let wid = shell.workspace().focused_id().expect("wid");
+
+    // Open a container tab first, then open `/g/thread/920000` inside it so we test both Thread and Merged Container views
+    shell.execute_shell_command(Some(wid), ShellCommand::NewContainer);
+    let container_tab = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("container_tab");
+    shell.execute_shell_command(Some(wid), ShellCommand::CloseOverlay);
+
+    let thread_tab = open_url_and_settle(&mut shell, &ctx, wide_screen, "/g/thread/920000");
+
+    let posts = vec![
+        // 1. OP with Sticky + OP badge + Flag + Tripcode + Timestamp + 2-char comment "ok"
+        Post {
+            no: 920_000,
+            resto: 0,
+            sticky: Some(1),
+            time: 1_700_000_100,
+            now: Some("11/14/26(Sat)18:30:32".to_string()),
+            name: "Anonymous".to_string(),
+            trip: Some("!Ep8pui8Vw2".to_string()),
+            country: Some("US".to_string()),
+            country_name: Some("United States".to_string()),
+            com: Some("ok".to_string()),
+            ..Default::default()
+        },
+        // 2. Reply marked (You) with right-aligned `🗑` delete button + Flag + Timestamp + 1-char comment "k"
+        Post {
+            no: 920_001,
+            resto: 920_000,
+            time: 1_700_000_101,
+            now: Some("11/14/26(Sat)18:31:05".to_string()),
+            name: "Anonymous".to_string(),
+            country: Some("JP".to_string()),
+            com: Some("k".to_string()),
+            ..Default::default()
+        },
+        // 3. Reply quoting (You) ("↩ (You)") + MATCH highlight + short comment
+        Post {
+            no: 920_002,
+            resto: 920_000,
+            time: 1_700_000_102,
+            now: Some("11/14/26(Sat)18:32:10".to_string()),
+            name: "Anonymous".to_string(),
+            com: Some(
+                "<a href=\"#p920001\" class=\"quotelink\">&gt;&gt;920001</a> needle".to_string(),
+            ),
+            ..Default::default()
+        },
+        // 4. Plain reply with checkbox + #no + Anonymous + Timestamp + 1-char comment "?"
+        Post {
+            no: 920_003,
+            resto: 920_000,
+            time: 1_700_000_103,
+            now: Some("11/14/26(Sat)18:33:44".to_string()),
+            name: "Anonymous".to_string(),
+            com: Some("?".to_string()),
+            ..Default::default()
+        },
+    ];
+    let thread = Thread {
+        posts: posts.clone(),
+    };
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id: thread_tab,
+            result: Ok(thread),
+        },
+    );
+    // Mark #920001 as (You), nest #920001 inside #920002, and enable in-page search highlight (`/` -> "needle" -> Enter -> Esc)
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::TogglePostYou(920_001)),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::QuoteLeftClicked {
+            path: vec![920_002],
+            target: QuoteTarget::Local(920_001),
+        }),
+    );
+    shell.execute_shell_command(Some(wid), ShellCommand::OpenSearch);
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(wide_screen),
+            predicted_dt: 0.016,
+            events: vec![
+                egui::Event::Text("needle".to_string()),
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: Some(egui::Key::Enter),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    shell.execute_shell_command(Some(wid), ShellCommand::CloseOverlay);
+
+    let post_nos = [920_000_u64, 920_001, 920_002, 920_003];
+    let measure_posts = |shell: &mut BrowserShell,
+                         ctx: &egui::Context,
+                         tid: bough_core::TabId,
+                         rect: egui::Rect|
+     -> Vec<(u64, egui::Rect)> {
+        settle_on(shell, ctx, rect);
+        post_nos
+            .iter()
+            .map(|&no| {
+                let r =
+                    bough_egui::card_rect_by_id(ctx, rschan::egui_view::egui_post_card_id(tid, no))
+                        .unwrap_or_else(|| panic!("missing card_rect for post #{no}"));
+                (no, r)
+            })
+            .collect()
+    };
+
+    // Baseline single-row heights in Expand mode on 1400px window
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Settings(SettingsMessage::PostCardWidthModeSelected(
+            PostCardWidthMode::Expand,
+        )),
+    );
+    let expand_rects = measure_posts(&mut shell, &ctx, thread_tab, wide_screen);
+    let expand_nested_rect = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_nested_post_card_id(thread_tab, &[920_002, 920_001]),
+    )
+    .expect("nested reply card rect in Expand mode");
+
+    // 1. Tight(0 = Unlimited) and Tight(500 = Default) and Tight(260 = Narrow Cap) on 1400px window:
+    // Every post header (and nested reply header) MUST remain on ONE single row (identical height to Expand)!
+    for cap_str in ["0", "500", "260"] {
+        shell.send_plugin_message::<ChanPlugin>(
+            CHAN_PLUGIN_ID,
+            Message::Settings(SettingsMessage::PostCardWidthModeSelected(
+                PostCardWidthMode::Tight,
+            )),
+        );
+        if cap_str == "0" {
+            shell.send_plugin_message::<ChanPlugin>(
+                CHAN_PLUGIN_ID,
+                Message::Settings(SettingsMessage::ZeroPostCardMaxWidth),
+            );
+        } else {
+            shell.send_plugin_message::<ChanPlugin>(
+                CHAN_PLUGIN_ID,
+                Message::Settings(SettingsMessage::PostCardMaxWidthInputChanged(
+                    cap_str.to_string(),
+                )),
+            );
+        }
+        let tight_rects = measure_posts(&mut shell, &ctx, thread_tab, wide_screen);
+        for ((no, r_exp), (_, r_tight)) in expand_rects.iter().zip(tight_rects.iter()) {
+            assert!(
+                r_tight.width() < r_exp.width() - 350.0,
+                "Post #{no} in Tight({cap_str}) should hug its header ({:.1}px << Expand {:.1}px)",
+                r_tight.width(),
+                r_exp.width()
+            );
+            assert!(
+                (r_tight.height() - r_exp.height()).abs() <= 1.0,
+                "Post #{no} header wrapped onto a second row in Tight({cap_str})! Expected single-row height {:.1}px, got {:.1}px (card width {:.1}px)",
+                r_exp.height(),
+                r_tight.height(),
+                r_tight.width()
+            );
+        }
+        let tight_nested_rect = bough_egui::card_rect_by_id(
+            &ctx,
+            rschan::egui_view::egui_nested_post_card_id(thread_tab, &[920_002, 920_001]),
+        )
+        .expect("nested reply card rect in Tight mode");
+        assert!(
+            (tight_nested_rect.height() - expand_nested_rect.height()).abs() <= 1.0,
+            "Nested reply card header wrapped in Tight({cap_str})! Expected {:.1}px, got {:.1}px (width {:.1}px)",
+            expand_nested_rect.height(),
+            tight_nested_rect.height(),
+            tight_nested_rect.width()
+        );
+    }
+
+    // Focusing each post (which switches border_width from 1.0px to 2.0px) must NEVER cause its header to wrap!
+    for focus_i in 0..post_nos.len() {
+        shell.send_plugin_message::<ChanPlugin>(
+            CHAN_PLUGIN_ID,
+            Message::PostStream(PostStreamMessage::PostFocused(focus_i)),
+        );
+        let tight_rects = measure_posts(&mut shell, &ctx, thread_tab, wide_screen);
+        let (no, r_tight) = tight_rects[focus_i];
+        let r_exp = expand_rects[focus_i].1;
+        // Focusing an unfocused card switches its outer Frame stroke from 1.0px to 2.0px (+2.0px total height),
+        // while wrapping a header onto a second row adds +22..26px.
+        assert!(
+            (r_tight.height() - r_exp.height()).abs() <= 2.5,
+            "Focusing post #{no} (2px focus border) caused its header to wrap in Tight mode! Expected ~{:.1}px, got {:.1}px",
+            r_exp.height(),
+            r_tight.height()
+        );
+    }
+
+    // 2. Merged Container view (adds leading `/g/#920000` button) at 1.3x global egui UI scale (`zoom_factor`)
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Settings(SettingsMessage::ZeroPostCardMaxWidth),
+    );
+    for _ in 0..3 {
+        shell.execute_shell_command(Some(wid), ShellCommand::IncreaseUiScale);
+    }
+    shell.execute_shell_command(Some(wid), ShellCommand::SwitchParentTab);
+    assert_eq!(
+        shell.focused_tree().and_then(|t| t.active_tab_id),
+        Some(container_tab)
+    );
+    shell.execute_shell_command(Some(wid), ShellCommand::OpenSearch);
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(wide_screen),
+            predicted_dt: 0.016,
+            events: vec![
+                egui::Event::Text("needle".to_string()),
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: Some(egui::Key::Enter),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    shell.execute_shell_command(Some(wid), ShellCommand::CloseOverlay);
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Settings(SettingsMessage::PostCardWidthModeSelected(
+            PostCardWidthMode::Expand,
+        )),
+    );
+    let container_exp = measure_posts(&mut shell, &ctx, container_tab, wide_screen);
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Settings(SettingsMessage::PostCardWidthModeSelected(
+            PostCardWidthMode::Tight,
+        )),
+    );
+    let container_tight = measure_posts(&mut shell, &ctx, container_tab, wide_screen);
+    for ((no, r_exp), (_, r_tight)) in container_exp.iter().zip(container_tight.iter()) {
+        assert!(
+            (r_tight.height() - r_exp.height()).abs() <= 1.0,
+            "Container post #{no} at 1.3x UI scale wrapped header in Tight mode! Expected {:.1}px, got {:.1}px (width {:.1}px)",
+            r_exp.height(),
+            r_tight.height(),
+            r_tight.width()
+        );
+    }
+
+    // 3. Narrow viewport (320px window with sidebar hidden) on `thread_tab` BEFORE opening extra tabs:
+    // Switch back to child `thread_tab` via SelectNextTab, hide sidebar, and verify Tight mode wraps cleanly without overflowing!
+    shell.execute_shell_command(Some(wid), ShellCommand::ResetUiScale);
+    shell.execute_shell_command(Some(wid), ShellCommand::SelectNextTab);
+    assert_eq!(
+        shell.focused_tree().and_then(|t| t.active_tab_id),
+        Some(thread_tab)
+    );
+    shell.execute_shell_command(Some(wid), ShellCommand::ToggleSidebar);
+    let narrow_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 950.0));
+    let narrow_rects = measure_posts(&mut shell, &ctx, thread_tab, narrow_screen);
+    for ((no, r_exp), (_, r_narrow)) in expand_rects.iter().zip(narrow_rects.iter()) {
+        assert!(
+            r_narrow.width() <= 320.0,
+            "Post #{no} in Tight mode on 320px window must not overflow viewport, got {:.1}px",
+            r_narrow.width()
+        );
+        assert!(
+            r_narrow.height() > r_exp.height() + 8.0,
+            "Post #{no} header should wrap cleanly when viewport is genuinely too narrow (320px), got {:.1}px vs single-row {:.1}px",
+            r_narrow.height(),
+            r_exp.height()
+        );
+    }
+    shell.execute_shell_command(Some(wid), ShellCommand::ToggleSidebar);
+
+    // 4. Board view sticky OP + preview reply with short comments in Tight mode
+    let board_tab = open_url_and_settle(&mut shell, &ctx, wide_screen, "/g/");
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::BoardLoaded {
+            tab_id: board_tab,
+            result: Ok(IndexPage {
+                threads: vec![PageThread {
+                    posts: vec![posts[0].clone(), posts[1].clone()],
+                }],
+            }),
+        },
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Board(BoardMessage::TogglePostYou(920_000)),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Settings(SettingsMessage::PostCardWidthModeSelected(
+            PostCardWidthMode::Expand,
+        )),
+    );
+    settle_on(&mut shell, &ctx, wide_screen);
+    let board_op_exp = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_board_thread_card_id(board_tab, 920_000),
+    )
+    .expect("board OP rect in Expand");
+    let board_reply_exp = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_nested_post_card_id(board_tab, &[920_000, 920_001]),
+    )
+    .expect("board preview reply rect in Expand");
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Settings(SettingsMessage::PostCardWidthModeSelected(
+            PostCardWidthMode::Tight,
+        )),
+    );
+    settle_on(&mut shell, &ctx, wide_screen);
+    let board_op_tight = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_board_thread_card_id(board_tab, 920_000),
+    )
+    .expect("board OP rect in Tight");
+    let board_reply_tight = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_nested_post_card_id(board_tab, &[920_000, 920_001]),
+    )
+    .expect("board preview reply rect in Tight");
+    assert!(
+        (board_op_tight.height() - board_op_exp.height()).abs() <= 1.0,
+        "Board sticky OP card header wrapped in Tight mode! Expected {:.1}px, got {:.1}px (width {:.1}px)",
+        board_op_exp.height(),
+        board_op_tight.height(),
+        board_op_tight.width()
+    );
+    assert!(
+        (board_reply_tight.height() - board_reply_exp.height()).abs() <= 1.0,
+        "Board preview reply header wrapped in Tight mode! Expected {:.1}px, got {:.1}px (width {:.1}px)",
+        board_reply_exp.height(),
+        board_reply_tight.height(),
+        board_reply_tight.width()
+    );
+}
+
 
 
 

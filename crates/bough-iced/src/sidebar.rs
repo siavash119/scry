@@ -126,6 +126,7 @@ pub struct SidebarViewParams<'a, R, A = ()> {
     pub renaming_title: &'a str,
     pub is_history_open: bool,
     pub smooth_wheel_scrolling: bool,
+    pub tab_font_size: u16,
     pub palette: AppPalette,
     pub tab_blink: Option<&'a TabBlinkState>,
 }
@@ -243,6 +244,7 @@ impl Sidebar {
         let tab_tree = params.tab_tree;
         let closed_history = params.closed_history;
         let url_input = params.url_input;
+        let tab_pt = f32::from(bough_core::normalize_tab_font_size(params.tab_font_size));
         let dragged_tab = params.dragged_tab;
         let drop_target = params.drop_target;
         let context_menu_tab = params.context_menu_tab;
@@ -492,7 +494,7 @@ impl Sidebar {
 
             let tab_btn = button(
                 text(label)
-                    .size(13)
+                    .size(tab_pt)
                     .wrapping(iced::widget::text::Wrapping::None)
                     .ellipsis(Ellipsis::End)
                     .color(tab_text_color),
@@ -558,7 +560,7 @@ impl Sidebar {
                     .on_input(SidebarMessage::RenameInputChanged)
                     .on_submit(SidebarMessage::RenameSubmitted)
                     .padding([3, 6])
-                    .size(12)
+                    .size(tab_pt)
                     .width(Length::Fill)
                     .style(move |_theme, status| text_input_style(&p, status));
 

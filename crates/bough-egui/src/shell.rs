@@ -425,15 +425,38 @@ impl BrowserShell {
     }
 
     /// Installs `egui_extras` local image loaders and `PrivateMediaBytesLoader` onto `ctx`,
-    /// and registers `ctx` for background task repaint wakeups.
+    /// disables `egui`'s end-of-pass keyboard zoom hook so `pixels_per_point` only changes before
+    /// `begin_pass`, synchronizes `ui_scale`, and registers `ctx` for background task wakeups.
     pub fn install_loaders(&mut self, ctx: &egui::Context) {
         install_bough_image_loaders_with_registry(
             ctx,
             self.media.private_bytes().clone(),
             Arc::clone(&self.tab_private_media),
         );
+        self.sync_zoom_factor_before_pass(ctx);
         if let Ok(mut guard) = self.repaint_ctx.lock() {
             *guard = Some(ctx.clone());
+        }
+    }
+
+    /// Synchronizes [`egui::Context::zoom_factor`] with [`bough_core::ShellSettings::ui_scale`]
+    /// strictly before a root layout pass begins so `pixels_per_point` never mutates between text
+    /// layout and tessellation.
+    fn sync_zoom_factor_before_pass(&self, ctx: &egui::Context) {
+        if ctx.options(|o| o.zoom_with_keyboard) {
+            ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        }
+        let desired = bough_core::normalize_ui_scale(self.settings.shell_settings().ui_scale);
+        if (ctx.zoom_factor() - desired).abs() > 1e-4 {
+            ctx.set_zoom_factor(desired);
+        }
+    }
+
+    fn request_zoom_repaint_if_dirty(&self, ctx: &egui::Context) {
+        let desired = bough_core::normalize_ui_scale(self.settings.shell_settings().ui_scale);
+        if (ctx.zoom_factor() - desired).abs() > 1e-4 {
+            ctx.request_repaint();
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
     }
 
@@ -475,7 +498,8 @@ impl BrowserShell {
         self.drain_async_events();
         raw_input.viewports.entry(raw_input.viewport_id).or_default();
         self.intercept_raw_input(ctx, &mut raw_input);
-        if ctx.embed_viewports() && raw_input.viewport_id != egui::ViewportId::ROOT {
+        self.sync_zoom_factor_before_pass(ctx);
+        if raw_input.viewport_id != egui::ViewportId::ROOT {
             raw_input.viewport_id = egui::ViewportId::ROOT;
             raw_input
                 .viewports
@@ -486,6 +510,7 @@ impl BrowserShell {
             self.ui_root(ui);
         });
         self.drain_async_events();
+        self.request_zoom_repaint_if_dirty(ctx);
         output.textures_delta.clear();
         output
     }
@@ -2650,6 +2675,30 @@ impl BrowserShell {
         match cmd {
             ShellCommand::CloseOverlay => self.execute_close_overlay(eff_wid, false),
             ShellCommand::OpenSettings => self.open_settings(None),
+            ShellCommand::IncreaseUiScale => {
+                self.settings.step_ui_scale(bough_core::UI_SCALE_STEP);
+                if let Ok(guard) = self.repaint_ctx.lock()
+                    && let Some(ref ctx) = *guard
+                {
+                    ctx.request_repaint();
+                }
+            }
+            ShellCommand::DecreaseUiScale => {
+                self.settings.step_ui_scale(-bough_core::UI_SCALE_STEP);
+                if let Ok(guard) = self.repaint_ctx.lock()
+                    && let Some(ref ctx) = *guard
+                {
+                    ctx.request_repaint();
+                }
+            }
+            ShellCommand::ResetUiScale => {
+                self.settings.reset_ui_scale();
+                if let Ok(guard) = self.repaint_ctx.lock()
+                    && let Some(ref ctx) = *guard
+                {
+                    ctx.request_repaint();
+                }
+            }
             ShellCommand::NewTab => {
                 if let Some(wid) = eff_wid {
                     let parent = self.workspace.window(wid).and_then(|w| w.active_tab_id());
@@ -3439,13 +3488,29 @@ impl BrowserShell {
             && !input.command
             && (input.code == DomainKeyCode::Escape
                 || matches!(input.key, DomainKey::Named(DomainNamedKey::Escape)));
-        let is_close_overlay = is_plain_escape
-            || matches!(
-                self.settings.match_shell_input(input, is_input_focused),
-                (false, SequenceMatchOutcome::Matched(ShellCommand::CloseOverlay))
-            );
+        let (_, shell_match) = self.settings.match_shell_input(input, is_input_focused);
         self.settings.clear_key_sequence();
         self.key_seq_state.clear();
+
+        if matches!(
+            shell_match,
+            SequenceMatchOutcome::Matched(
+                ShellCommand::IncreaseUiScale
+                    | ShellCommand::DecreaseUiScale
+                    | ShellCommand::ResetUiScale
+            )
+        ) {
+            if let SequenceMatchOutcome::Matched(cmd) = shell_match {
+                self.execute_shell_command(None, cmd);
+            }
+            return true;
+        }
+
+        let is_close_overlay = is_plain_escape
+            || matches!(
+                shell_match,
+                SequenceMatchOutcome::Matched(ShellCommand::CloseOverlay)
+            );
 
         if is_close_overlay {
             if self.settings.cancel_pending_reset() {
@@ -3504,12 +3569,27 @@ impl BrowserShell {
             && !input.command
             && (input.code == DomainKeyCode::Escape
                 || matches!(input.key, DomainKey::Named(DomainNamedKey::Escape)));
+        let (_, shell_match) = self.settings.match_shell_input(&input, is_input_focused);
+        self.settings.clear_key_sequence();
+        if matches!(
+            shell_match,
+            SequenceMatchOutcome::Matched(
+                ShellCommand::IncreaseUiScale
+                    | ShellCommand::DecreaseUiScale
+                    | ShellCommand::ResetUiScale
+            )
+        ) {
+            self.key_seq_state.clear();
+            if let SequenceMatchOutcome::Matched(cmd) = shell_match {
+                self.execute_shell_command(None, cmd);
+            }
+            return true;
+        }
         let is_close_overlay = is_plain_escape
             || matches!(
-                self.settings.match_shell_input(&input, is_input_focused),
-                (false, SequenceMatchOutcome::Matched(ShellCommand::CloseOverlay))
+                shell_match,
+                SequenceMatchOutcome::Matched(ShellCommand::CloseOverlay)
             );
-        self.settings.clear_key_sequence();
         if is_close_overlay {
             self.key_seq_state.clear();
             if let Some(out) = self.router.dispatch_input(
@@ -3835,8 +3915,9 @@ impl BrowserShell {
 
         // Apply global shell palette & scroll physics/animation preferences as default Context style
         let global_p = self.global_palette();
+        let ui_font_pt = self.settings.shell_settings().ui_font_size;
         let mut global_style = (*ctx.global_style()).clone();
-        crate::theme::apply_typography_to_style(&mut global_style);
+        crate::theme::apply_typography_with_size_to_style(&mut global_style, ui_font_pt);
         global_style.visuals = palette_to_visuals(&global_p);
         apply_scroll_settings_to_style(
             &mut global_style,
@@ -4473,7 +4554,10 @@ impl BrowserShell {
                 }
             }
             let mut style = (*vp_ctx.global_style()).clone();
-            crate::theme::apply_typography_to_style(&mut style);
+            crate::theme::apply_typography_with_size_to_style(
+                &mut style,
+                self.settings.shell_settings().ui_font_size,
+            );
             style.visuals = palette_to_visuals(&global_p);
             CentralPanel::default()
                 .frame(Frame::NONE.fill(global_p.bg_base).inner_margin(Margin::ZERO))
@@ -4501,11 +4585,16 @@ impl eframe::App for BrowserShell {
         let _rt_guard = enter_shared_tokio_runtime();
         self.drain_async_events();
         self.intercept_raw_input(ctx, raw_input);
+        if raw_input.viewport_id == egui::ViewportId::ROOT {
+            self.sync_zoom_factor_before_pass(ctx);
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let _rt_guard = enter_shared_tokio_runtime();
+        let ctx = ui.ctx().clone();
         self.ui_root(ui);
+        self.request_zoom_repaint_if_dirty(&ctx);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

@@ -149,11 +149,11 @@ fn test_keyboard_commands_dispatch_in_iced_app() {
     let _ = app.shell_cmd(rschan::bough_core::ShellCommand::ToggleSidebar);
     assert_eq!(app.is_sidebar_visible(), !initial_sidebar);
 
-    // 5. Font scaling (Ctrl+=, Ctrl+0)
-    let _ = app.cmd(AppCommand::IncreaseFontSize);
-    assert_eq!(app.chan().settings.post_font_scale, 1.1);
-    let _ = app.cmd(AppCommand::ResetFontSize);
-    assert_eq!(app.chan().settings.post_font_scale, 1.0);
+    // 5. Global UI & Font scaling (`Ctrl+=`, `Ctrl+0` via ShellCommand)
+    let _ = app.shell_cmd(rschan::bough_core::ShellCommand::IncreaseUiScale);
+    assert!((app.shell_settings().ui_scale - 1.1).abs() < 1e-4);
+    let _ = app.shell_cmd(rschan::bough_core::ShellCommand::ResetUiScale);
+    assert!((app.shell_settings().ui_scale - 1.0).abs() < 1e-4);
 
     // 5b. Focus filter posts input (f / Ctrl+f) and close search overlay (Esc)
     let _ = app.shell_cmd(rschan::bough_core::ShellCommand::OpenSearch);
@@ -201,13 +201,13 @@ fn test_settings_save_and_reload() {
     let config_file = temp_dir.join("settings.json");
 
     let settings = rschan::model::settings::AppSettings {
-        post_font_scale: 1.35,
+        auto_update_interval_secs: 45,
         ..Default::default()
     };
     settings.save_to(&config_file).unwrap();
 
     let loaded = rschan::model::settings::AppSettings::load_from(&config_file).unwrap();
-    assert_eq!(loaded.post_font_scale, 1.35);
+    assert_eq!(loaded.auto_update_interval_secs, 45);
 }
 
 #[test]
@@ -679,42 +679,42 @@ fn test_post_font_scaling_keybinds_and_view_rendering() {
     app.tab_mut(t1).set_thread_data(Some(thread));
     app.ensure_comment_contents(t1);
 
-    // 1. Initial scale is 1.0
-    assert_eq!(app.chan().settings.post_font_scale, 1.0);
+    // 1. Initial UI scale is 1.0
+    assert!((app.shell_settings().ui_scale - 1.0).abs() < 1e-4);
     let _ = app.view();
 
-    // 2. Increase font scale via keybind (AppCommand::IncreaseFontSize)
-    let _ = app.cmd(AppCommand::IncreaseFontSize);
-    assert_eq!(app.chan().settings.post_font_scale, 1.1);
+    // 2. Increase UI scale via global shell keybind (`ShellCommand::IncreaseUiScale`)
+    let _ = app.shell_cmd(rschan::bough_core::ShellCommand::IncreaseUiScale);
+    assert!((app.shell_settings().ui_scale - 1.1).abs() < 1e-4);
     let _ = app.view();
 
-    // 3. Increase font scale further
-    let _ = app.cmd(AppCommand::IncreaseFontSize);
-    let _ = app.cmd(AppCommand::IncreaseFontSize);
-    let _ = app.cmd(AppCommand::IncreaseFontSize);
-    let _ = app.cmd(AppCommand::IncreaseFontSize);
-    assert_eq!(app.chan().settings.post_font_scale, 1.5);
+    // 3. Increase UI scale further
+    let _ = app.shell_cmd(rschan::bough_core::ShellCommand::IncreaseUiScale);
+    let _ = app.shell_cmd(rschan::bough_core::ShellCommand::IncreaseUiScale);
+    let _ = app.shell_cmd(rschan::bough_core::ShellCommand::IncreaseUiScale);
+    let _ = app.shell_cmd(rschan::bough_core::ShellCommand::IncreaseUiScale);
+    assert!((app.shell_settings().ui_scale - 1.5).abs() < 1e-4);
     let _ = app.view();
 
-    // 4. Decrease font scale via keybind (AppCommand::DecreaseFontSize)
-    let _ = app.cmd(AppCommand::DecreaseFontSize);
-    assert_eq!(app.chan().settings.post_font_scale, 1.4);
+    // 4. Decrease UI scale via global shell keybind (`ShellCommand::DecreaseUiScale`)
+    let _ = app.shell_cmd(rschan::bough_core::ShellCommand::DecreaseUiScale);
+    assert!((app.shell_settings().ui_scale - 1.4).abs() < 1e-4);
     let _ = app.view();
 
-    // 5. Reset font scale via keybind (AppCommand::ResetFontSize)
-    let _ = app.cmd(AppCommand::ResetFontSize);
-    assert_eq!(app.chan().settings.post_font_scale, 1.0);
+    // 5. Reset UI scale via global shell keybind (`ShellCommand::ResetUiScale`)
+    let _ = app.shell_cmd(rschan::bough_core::ShellCommand::ResetUiScale);
+    assert!((app.shell_settings().ui_scale - 1.0).abs() < 1e-4);
     let _ = app.view();
 
-    // 6. Test font scaling messages from Settings UI
-    let _ = app.send(Message::Settings(SettingsMessage::IncreaseFontSize));
-    assert_eq!(app.chan().settings.post_font_scale, 1.1);
-    let _ = app.send(Message::Settings(SettingsMessage::DecreaseFontSize));
-    assert_eq!(app.chan().settings.post_font_scale, 1.0);
-    let _ = app.send(Message::Settings(SettingsMessage::DecreaseFontSize));
-    assert_eq!(app.chan().settings.post_font_scale, 0.9);
-    let _ = app.send(Message::Settings(SettingsMessage::ResetFontSize));
-    assert_eq!(app.chan().settings.post_font_scale, 1.0);
+    // 6. Test UI scaling messages from Browser Shell General Settings UI
+    let _ = app.shell_settings_msg(rschan::bough_iced::ShellSettingsMessage::IncreaseUiScale);
+    assert!((app.shell_settings().ui_scale - 1.1).abs() < 1e-4);
+    let _ = app.shell_settings_msg(rschan::bough_iced::ShellSettingsMessage::DecreaseUiScale);
+    assert!((app.shell_settings().ui_scale - 1.0).abs() < 1e-4);
+    let _ = app.shell_settings_msg(rschan::bough_iced::ShellSettingsMessage::DecreaseUiScale);
+    assert!((app.shell_settings().ui_scale - 0.9).abs() < 1e-4);
+    let _ = app.shell_settings_msg(rschan::bough_iced::ShellSettingsMessage::ResetUiScale);
+    assert!((app.shell_settings().ui_scale - 1.0).abs() < 1e-4);
 }
 
 #[test]

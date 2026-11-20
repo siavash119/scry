@@ -98,6 +98,16 @@ pub enum ShellSettingsMessage {
     SelectSection(String),
     CloseSettingsWindow,
     DismissSettingsStatus,
+    IncreaseUiScale,
+    DecreaseUiScale,
+    ResetUiScale,
+    IncreaseUiFontSize,
+    DecreaseUiFontSize,
+    ResetUiFontSize,
+    IncreaseTabFontSize,
+    DecreaseTabFontSize,
+    ResetTabFontSize,
+    ResetDisplayAndTypography,
     SetGlobalTheme(String),
     LoadPresetIntoGlobalCustom(String),
     SetCustomColorField {
@@ -1303,6 +1313,44 @@ impl SettingsController {
         self.persist_shell_settings();
     }
 
+    pub fn step_ui_scale(&mut self, delta: f32) -> f32 {
+        let next = self.settings.step_ui_scale(delta);
+        self.persist_shell_settings();
+        next
+    }
+
+    pub fn reset_ui_scale(&mut self) {
+        self.settings.reset_ui_scale();
+        self.persist_shell_settings();
+    }
+
+    pub fn step_ui_font_size(&mut self, delta: i16) -> u16 {
+        let next = self.settings.step_ui_font_size(delta);
+        self.persist_shell_settings();
+        next
+    }
+
+    pub fn reset_ui_font_size(&mut self) {
+        self.settings.reset_ui_font_size();
+        self.persist_shell_settings();
+    }
+
+    pub fn step_tab_font_size(&mut self, delta: i16) -> u16 {
+        let next = self.settings.step_tab_font_size(delta);
+        self.persist_shell_settings();
+        next
+    }
+
+    pub fn reset_tab_font_size(&mut self) {
+        self.settings.reset_tab_font_size();
+        self.persist_shell_settings();
+    }
+
+    pub fn reset_display_and_typography(&mut self) {
+        self.settings.reset_display_and_typography();
+        self.persist_shell_settings();
+    }
+
     pub fn set_plugin_theme_override(
         &mut self,
         plugin_id: impl Into<String>,
@@ -2031,6 +2079,46 @@ impl SettingsController {
             }
             ShellSettingsMessage::DismissSettingsStatus => {
                 self.dismiss_status();
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::IncreaseUiScale => {
+                self.step_ui_scale(bough_core::UI_SCALE_STEP);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::DecreaseUiScale => {
+                self.step_ui_scale(-bough_core::UI_SCALE_STEP);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetUiScale => {
+                self.reset_ui_scale();
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::IncreaseUiFontSize => {
+                self.step_ui_font_size(1);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::DecreaseUiFontSize => {
+                self.step_ui_font_size(-1);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetUiFontSize => {
+                self.reset_ui_font_size();
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::IncreaseTabFontSize => {
+                self.step_tab_font_size(1);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::DecreaseTabFontSize => {
+                self.step_tab_font_size(-1);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetTabFontSize => {
+                self.reset_tab_font_size();
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetDisplayAndTypography => {
+                self.reset_display_and_typography();
                 SettingsOutcome::none()
             }
             ShellSettingsMessage::SetGlobalTheme(theme_id) => self.set_global_theme(theme_id),

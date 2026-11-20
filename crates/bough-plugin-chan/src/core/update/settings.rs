@@ -206,9 +206,12 @@ impl ChanCore {
                 SettingsEdit::DecreaseAutoUpdateInterval
             }
             SettingsMessage::ResetAutoUpdateInterval => SettingsEdit::ResetAutoUpdateInterval,
-            SettingsMessage::IncreaseFontSize => SettingsEdit::IncreaseFontSize,
-            SettingsMessage::DecreaseFontSize => SettingsEdit::DecreaseFontSize,
-            SettingsMessage::ResetFontSize => SettingsEdit::ResetFontSize,
+            SettingsMessage::PostFontSizeInputChanged(v) => {
+                SettingsEdit::PostFontSizeInputChanged(v)
+            }
+            SettingsMessage::IncreasePostFontSize => SettingsEdit::IncreasePostFontSize,
+            SettingsMessage::DecreasePostFontSize => SettingsEdit::DecreasePostFontSize,
+            SettingsMessage::ResetPostFontSize => SettingsEdit::ResetPostFontSize,
             SettingsMessage::OpCommentMaxHeightInputChanged(v) => {
                 SettingsEdit::OpCommentMaxHeightInputChanged(v)
             }

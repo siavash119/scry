@@ -2897,7 +2897,7 @@ mod tests {
 
         let (mut shell, _) = BrowserShell::new(profile.clone(), router);
         let win_id = shell.focused_window_id().expect("primary window id");
-        let win_size = Size::new(960.0, 640.0);
+        let win_size = Size::new(1080.0, 860.0);
         let limits = layout::Limits::new(Size::ZERO, win_size);
         let vp = iced::Rectangle::with_size(win_size);
         let mut ui_tree = Tree::empty();

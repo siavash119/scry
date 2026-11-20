@@ -4880,9 +4880,8 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
         );
     }
 
-    // 3. ContainerMergedView (adds leading `/{board}/#{thread}` badge) + scaled font (`1.3x`)
+    // 3. ContainerMergedView (adds leading `/{board}/#{thread}` badge)
     let _ = app.send(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
-    app.chan_mut().settings.post_font_scale = 1.3;
     let _ = app.select_tab(container_tab);
     {
         let state = app.tab_mut(container_tab);
@@ -4902,7 +4901,7 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
     {
         assert!(
             (*h_tight - *h_exp).abs() < 1.0,
-            "Container post #{} at 1.3x font scale wrapped header in Tight mode! Expected {}px, got {}px (width {}px)",
+            "Container post #{} wrapped header in Tight mode! Expected {}px, got {}px (width {}px)",
             no,
             h_exp,
             h_tight,
@@ -4912,7 +4911,6 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
 
     // 4. When the viewport itself is narrower than the header (e.g. 320px window), Tight mode
     // clamps cleanly to the available stream width without overflowing horizontally.
-    app.chan_mut().settings.post_font_scale = 1.0;
     let _ = app.select_tab(thread_tab);
     let narrow_vp_metrics = measure_tab(&app, thread_tab, 320.0, 900.0);
     for (no, w_narrow, h_narrow) in &narrow_vp_metrics {

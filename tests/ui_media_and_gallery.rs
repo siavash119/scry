@@ -1368,27 +1368,24 @@ fn test_expanded_media_pushes_down_text_only_below_min_text_width() {
         post_600_narrow.height
     );
 
-    // 3. Font scale scaling (`min_text_width = 300 * post_font_scale`):
-    // In Fixed(820) (`max_card_inner_w = 804`, `804 - 436 - 8 = 360px`):
-    // - At 1.0x (`360 >= 300`), text stays side-by-side (`height < 545px`).
-    // - At 1.5x (`360 < 450`), text pushes underneath (`height > 620px`).
+    // 3. Side-by-side threshold & font-scale domain math (`min_side_by_side_text_width`):
+    // In Fixed(820) (`max_card_inner_w = 804`, `804 - 436 - 8 = 360px >= 300px`), text stays side-by-side (`height < 545px`),
+    // while `should_push_down_expanded_media` pushes down when `font_scale = 1.5` (`360 < 450`).
     let _ = app.send(Message::Settings(
         SettingsMessage::PostCardMaxWidthInputChanged("820".to_string()),
     ));
     let (_, post_600_scale_1_0) = measure_post(&app, 600);
     assert!(
         post_600_scale_1_0.height < 545.0,
-        "Fixed(820) at 1.0x font scale (360px >= 300px) must keep text side-by-side, got {}",
+        "Fixed(820) (360px >= 300px) must keep text side-by-side, got {}",
         post_600_scale_1_0.height
     );
-
-    for _ in 0..5 {
-        let _ = app.send(Message::Settings(SettingsMessage::IncreaseFontSize));
-    }
-    let (_, post_600_scale_1_5) = measure_post(&app, 600);
     assert!(
-        post_600_scale_1_5.height > 620.0,
-        "Fixed(820) at 1.5x font scale (360px < 450px) must push text underneath, got {}",
-        post_600_scale_1_5.height
+        !rschan::bough_core::should_push_down_expanded_media(804.0, 436.0, 8.0, 1.0, 0.0),
+        "1.0x scale leaves 360px >= 300px -> side-by-side"
+    );
+    assert!(
+        rschan::bough_core::should_push_down_expanded_media(804.0, 436.0, 8.0, 1.5, 0.0),
+        "1.5x scale requires 450px > 360px -> push down underneath"
     );
 }

@@ -648,7 +648,7 @@ fn render_unified_feed(
     let geom_key = compute_egui_stream_geometry_key(
         vp_w,
         vp_h,
-        1.0,
+        ui.ctx().pixels_per_point(),
         CardWidthMode::Expand,
         0.0,
         state_hash,

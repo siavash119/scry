@@ -50,8 +50,7 @@ pub fn ui_board_view(
     let session = snap.tab(tab_id).unwrap_or(&core.default_state);
     let archive = core.archive_for_tab(snap.tabs, snap.topology(), tab_id);
     let tab_kind = TabKind::View(route.clone());
-    let font_scale = core.settings.post_font_scale;
-    let scale = font_scale.clamp(0.5, 3.0);
+    let scale = core.settings.effective_post_font_scale();
     let width_mode = core.settings.post_card_width_mode;
     let max_card_width = core.settings.effective_post_card_max_width();
     let op_max_h_setting = core.settings.effective_op_comment_max_height();
@@ -298,11 +297,79 @@ pub fn ui_board_view(
                         let clean_com = op.clean_com();
                         let trailing = vec![stats_label.clone()];
                         let right = vec!["Open Thread →".to_string()];
-                        let min_inner = if !thread.replies().is_empty() {
-                            380.0
-                        } else {
-                            0.0
+                        let reply_avail_w = (avail_stream_w - 60.0).max(160.0);
+                        let reply_padding = CardPadding {
+                            top: 8.0,
+                            right: 10.0,
+                            bottom: 8.0,
+                            left: 10.0,
                         };
+                        let mut min_inner = 0.0_f32;
+                        for reply in thread.replies() {
+                            let r_you = session.is_you_post(reply.no);
+                            let r_quotes_you = session.quotes_you_post(reply);
+                            let r_media_path = vec![reply.no];
+                            let r_mode = if session.is_media_path_expanded(&r_media_path) {
+                                MediaExpansionMode::Fit
+                            } else {
+                                MediaExpansionMode::Thumbnail
+                            };
+                            let r_finfo = format_post_file_info(reply);
+                            let r_media = configure_egui_post_media(EguiPostMediaConfig {
+                                tab_id: Some(tab_id),
+                                client: &core.client,
+                                archive,
+                                board_code,
+                                thread_no: op.no,
+                                post: reply,
+                                current_path: &r_media_path,
+                                expansion_mode: r_mode,
+                                max_thumbnail_box: 90.0,
+                                max_inner_width: (reply_avail_w - 20.0).max(140.0),
+                                max_expanded_height: max_op_exp_h,
+                                col_gap: 10.0,
+                                font_scale: scale,
+                                extra_min_text_width: 0.0,
+                                image_scaling_mode: ctx.image_scaling_mode,
+                                for_screenshot: false,
+                            })
+                            .map_or(CardMediaSpec::None, |m| m.resolve_spec(snap.media));
+                            let r_com = reply.clean_com();
+                            let r_spec = build_post_card_tight_spec(
+                                reply,
+                                scale,
+                                true,
+                                reply_padding,
+                                "↳ #",
+                                false,
+                                false,
+                                r_you,
+                                r_quotes_you,
+                                false,
+                                false,
+                                false,
+                                false,
+                                &[],
+                                &[],
+                                &[],
+                                r_finfo.as_deref(),
+                                false,
+                                r_media,
+                                0,
+                                r_com.as_deref(),
+                                None,
+                                false,
+                                0.0,
+                            );
+                            let r_outer = compute_egui_card_width(
+                                ui.ctx(),
+                                &r_spec,
+                                reply_avail_w,
+                                max_card_width,
+                            )
+                            .min(reply_avail_w);
+                            min_inner = min_inner.max(r_outer + 28.0);
+                        }
                         let spec = build_post_card_tight_spec(
                             op,
                             scale,
@@ -315,7 +382,7 @@ pub fn ui_board_view(
                             quotes_you,
                             is_matched,
                             false,
-                            false,
+                            true,
                             false,
                             &[],
                             &trailing,
@@ -371,6 +438,7 @@ pub fn ui_board_view(
 
                     let stats_owned = stats_label;
                     card = card.header_left(move |ui| {
+                        ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
                         let num_col = if is_root_focused {
                             p.accent
                         } else {
@@ -716,7 +784,7 @@ fn render_board_preview_reply(
     out_messages: &mut Vec<Message>,
 ) -> egui::Rect {
     let p = ctx.palette;
-    let scale = core.settings.post_font_scale.clamp(0.5, 3.0);
+    let scale = core.settings.effective_post_font_scale();
     let s_body = (11.0 * scale).round();
     let s_meta = (10.0 * scale).round();
     let width_mode = core.settings.post_card_width_mode;
@@ -813,7 +881,7 @@ fn render_board_preview_reply(
                     false,
                     0.0,
                 );
-                Some(compute_egui_card_width(ui.ctx(), &spec, avail_w, max_outer_w).min(avail_w))
+                Some(compute_egui_card_width(ui.ctx(), &spec, avail_w, max_card_width).min(avail_w))
             }
         };
 
@@ -831,6 +899,7 @@ fn render_board_preview_reply(
                 .sense_click(true);
 
             card = card.header_left(move |ui| {
+                ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
                 let num_btn = egui::Button::new(
                     RichText::new(format!("↳ #{}", reply.no))
                         .size(s_body)

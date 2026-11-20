@@ -50,7 +50,7 @@ pub fn ui_archive_view(
     let session = snap.tab(tab_id).unwrap_or(&core.default_state);
     let archive = core.archive_for_tab(snap.tabs, snap.topology(), tab_id);
     let tab_kind = TabKind::View(route.clone());
-    let font_scale = core.settings.post_font_scale;
+    let font_scale = core.settings.effective_post_font_scale();
     let width_mode = core.settings.post_card_width_mode;
     let max_card_width = core.settings.effective_post_card_max_width();
     let op_max_h_setting = core.settings.effective_op_comment_max_height();
@@ -204,7 +204,7 @@ pub fn ui_archive_view(
                 let geom_key = compute_egui_stream_geometry_key(
                     vp_w,
                     vp_h,
-                    font_scale,
+                    ui.ctx().pixels_per_point(),
                     width_mode,
                     max_card_width,
                     geom_hasher.finish(),
@@ -444,7 +444,7 @@ fn render_archive_record_card(
     out_messages: &mut Vec<Message>,
 ) -> bough_egui::UniversalCardResponse {
     let p = ctx.palette;
-    let scale = core.settings.post_font_scale.clamp(0.5, 3.0);
+    let scale = core.settings.effective_post_font_scale();
     let s_body = (13.0 * scale).round();
     let s_meta = (11.0 * scale).round();
     let width_mode = core.settings.post_card_width_mode;
@@ -530,7 +530,7 @@ fn render_archive_record_card(
                 HeaderItemSpec {
                     label: Cow::Owned(format!("/{}/", record.board)),
                     font_size: s_meta,
-                    horizontal_padding: 12.0,
+                    horizontal_padding: 14.0,
                 },
                 HeaderItemSpec {
                     label: Cow::Owned(format!("#{thread_no}")),
@@ -549,50 +549,57 @@ fn render_archive_record_card(
                     font_size: s_body,
                     horizontal_padding: 0.0,
                 },
-                HeaderItemSpec {
-                    label: Cow::Owned(format_unix_timestamp(record.op_time)),
-                    font_size: s_meta,
-                    horizontal_padding: 0.0,
-                },
             ];
+            if let Some(trip) = record.tripcode.as_deref().filter(|t| !t.is_empty()) {
+                header_items.push(HeaderItemSpec {
+                    label: Cow::Borrowed(trip),
+                    font_size: s_body,
+                    horizontal_padding: 0.0,
+                });
+            }
+            header_items.push(HeaderItemSpec {
+                label: Cow::Owned(format_unix_timestamp(record.op_time)),
+                font_size: s_meta,
+                horizontal_padding: 0.0,
+            });
             if record.is_sticky {
                 header_items.push(HeaderItemSpec {
                     label: Cow::Borrowed("📌 Sticky"),
-                    font_size: s_meta,
-                    horizontal_padding: 10.0,
+                    font_size: 11.0,
+                    horizontal_padding: 12.0,
                 });
             }
             if record.is_closed {
                 header_items.push(HeaderItemSpec {
                     label: Cow::Borrowed("🔒 Closed"),
-                    font_size: s_meta,
-                    horizontal_padding: 10.0,
+                    font_size: 11.0,
+                    horizontal_padding: 12.0,
                 });
             }
             if record.is_dead {
                 header_items.push(HeaderItemSpec {
                     label: Cow::Borrowed("💀 Dead"),
-                    font_size: s_meta,
-                    horizontal_padding: 10.0,
+                    font_size: 11.0,
+                    horizontal_padding: 12.0,
                 });
             }
             if record.is_fully_archived {
                 header_items.push(HeaderItemSpec {
                     label: Cow::Borrowed("💾 Full Media"),
-                    font_size: s_meta,
-                    horizontal_padding: 10.0,
+                    font_size: 11.0,
+                    horizontal_padding: 12.0,
                 });
             }
             let right_items = vec![
                 HeaderItemSpec {
                     label: Cow::Borrowed("Open Thread →"),
                     font_size: 12.0,
-                    horizontal_padding: 16.0,
+                    horizontal_padding: 20.0,
                 },
                 HeaderItemSpec {
                     label: Cow::Borrowed("🗑 Delete"),
                     font_size: 12.0,
-                    horizontal_padding: 16.0,
+                    horizontal_padding: 20.0,
                 },
             ];
             let clean_sub = record

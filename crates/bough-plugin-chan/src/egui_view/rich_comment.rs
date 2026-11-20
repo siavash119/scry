@@ -224,10 +224,13 @@ pub fn render_selectable_rich_comment(
     let font_size = (base_font_size * scale).round().max(9.0);
     let wrap_width_px = avail_w.round().max(40.0) as u32;
     let font_size_tenths = (font_size * 10.0).round() as u32;
+    let cur_ppp = ui.ctx().pixels_per_point();
+    let pixels_per_point_milli = (cur_ppp * 1000.0).round() as u32;
     let cache_key = RichCommentCacheKey {
         path: current_path.to_vec(),
         wrap_width_px,
         font_size_tenths,
+        pixels_per_point_milli,
         palette_sig: palette_comment_signature(palette),
         you_posts_len: you_posts.len(),
         clear_epoch,
@@ -262,7 +265,8 @@ pub fn render_selectable_rich_comment(
         let maybe_hit = cell
             .try_borrow()
             .ok()
-            .and_then(|map| map.get(&cache_key).cloned());
+            .and_then(|map| map.get(&cache_key).cloned())
+            .filter(|hit| (hit.galley.pixels_per_point - cur_ppp).abs() <= 5e-4);
         if let Some(hit) = maybe_hit {
             hit
         } else {

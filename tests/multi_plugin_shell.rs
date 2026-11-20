@@ -1098,9 +1098,12 @@ async fn test_settings_window_lifecycle_shortcuts_independent_tab_and_settings_b
         NOTES_PLUGIN_ID,
         NotesMessage::ToggleShowTimestamps(false),
     );
+    let _ = shell.apply_settings(|ctrl, _| {
+        ctrl.step_ui_scale(0.4);
+        rschan::bough_iced::SettingsOutcome::none()
+    });
     if let Some(chan) = shell.plugin_mut::<ChanPlugin>(CHAN_PLUGIN_ID) {
         chan.settings.auto_update_interval_secs = 120;
-        chan.settings.post_font_scale = 1.4;
         chan.settings.default_post_name = "Tripfag".to_string();
     }
 
@@ -1140,8 +1143,8 @@ async fn test_settings_window_lifecycle_shortcuts_independent_tab_and_settings_b
     let imported_chan = standalone_shell
         .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
         .expect("standalone chan");
+    assert!((standalone_shell.shell_settings().ui_scale - 1.4).abs() < 1e-4);
     assert_eq!(imported_chan.settings.auto_update_interval_secs, 120);
-    assert!((imported_chan.settings.post_font_scale - 1.4).abs() < f32::EPSILON);
     assert_eq!(imported_chan.settings.default_post_name, "Tripfag");
     assert_eq!(
         imported_chan.settings.storage_directory,
@@ -1196,7 +1199,7 @@ async fn test_settings_window_lifecycle_shortcuts_independent_tab_and_settings_b
         .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
         .expect("chan plugin");
     assert_eq!(reset_chan.settings.auto_update_interval_secs, 30);
-    assert!((reset_chan.settings.post_font_scale - 1.0).abs() < f32::EPSILON);
+    assert!((shell.shell_settings().ui_scale - 1.0).abs() < 1e-4);
 
     // Verify cookies.json, archive.db, and open tabs in tab_tree remain completely untouched!
     assert_eq!(
@@ -1909,7 +1912,7 @@ async fn test_toolbar_per_plugin_reset_space_preserving_fallback_and_profile_fol
         let chan = shell
             .plugin_mut::<ChanPlugin>(CHAN_PLUGIN_ID)
             .expect("chan plugin");
-        chan.settings.post_font_scale = 1.45;
+        chan.settings.auto_update_interval_secs = 90;
         chan.settings
             .save_to(&chan_ctx.config_file)
             .expect("save chan settings");
@@ -1968,8 +1971,8 @@ async fn test_toolbar_per_plugin_reset_space_preserving_fallback_and_profile_fol
             .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
             .expect("chan")
             .settings
-            .post_font_scale,
-        1.0
+            .auto_update_interval_secs,
+        30
     );
     assert!(
         !shell
@@ -3531,7 +3534,7 @@ fn test_portable_chan_json_and_cli_gui_directory_parity() {
     // 1. Trigger a ChanPlugin settings save with default (uncustomized) paths
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Settings(SettingsMessage::IncreaseFontSize),
+        rschan::Message::Settings(SettingsMessage::IncreaseAutoUpdateInterval),
     );
 
     let ctx = shell.profile().plugin_context(CHAN_PLUGIN_ID);

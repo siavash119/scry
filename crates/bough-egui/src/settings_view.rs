@@ -1503,7 +1503,127 @@ fn ui_appearance_section(
     );
     ui.add_space(14.0);
 
-    // 2. Expanded Image Scaling
+    // 2. Display & Typography (`UI & Font Scale`, `UI Chrome Font Size`, `Sidebar Tab Font Size`)
+    let ui_scale = bough_core::normalize_ui_scale(shell_settings.ui_scale);
+    let can_dec_scale = ui_scale > bough_core::MIN_UI_SCALE + 0.01;
+    let can_inc_scale = ui_scale < bough_core::MAX_UI_SCALE - 0.01;
+    let is_scale_modified = (ui_scale - bough_core::DEFAULT_UI_SCALE).abs() > 0.01;
+
+    let ui_font_pt = bough_core::normalize_ui_font_size(shell_settings.ui_font_size);
+    let can_dec_ui_pt = ui_font_pt > bough_core::MIN_UI_FONT_SIZE_PT;
+    let can_inc_ui_pt = ui_font_pt < bough_core::MAX_UI_FONT_SIZE_PT;
+    let is_ui_pt_modified = ui_font_pt != bough_core::DEFAULT_UI_FONT_SIZE_PT;
+
+    let tab_font_pt = bough_core::normalize_tab_font_size(shell_settings.tab_font_size);
+    let can_dec_tab_pt = tab_font_pt > bough_core::MIN_TAB_FONT_SIZE_PT;
+    let can_inc_tab_pt = tab_font_pt < bough_core::MAX_TAB_FONT_SIZE_PT;
+    let is_tab_pt_modified = tab_font_pt != bough_core::DEFAULT_TAB_FONT_SIZE_PT;
+
+    let any_typo_modified = is_scale_modified || is_ui_pt_modified || is_tab_pt_modified;
+    let (rst_typo, ()) = ui_settings_card(
+        ui,
+        "Display & Typography",
+        Some(
+            "Configure application-wide DPI zoom alongside specific base point sizes for UI chrome and sidebar tabs.",
+        ),
+        any_typo_modified.then_some("Reset All"),
+        p,
+        |ui| {
+            ui_settings_row(
+                ui,
+                "UI & Font Scale",
+                Some("Scales the entire application in 0.1x steps (0.5x – 2.5x). Shortcuts: Ctrl+=, Ctrl+-, Ctrl+0."),
+                detail_width,
+                p,
+                |ui| {
+                    if is_scale_modified && ui_settings_button(ui, "Reset", p).clicked() {
+                        shell_msgs.push(ShellSettingsMessage::ResetUiScale);
+                    }
+                    if can_inc_scale {
+                        if ui_settings_button(ui, "+", p).clicked() {
+                            shell_msgs.push(ShellSettingsMessage::IncreaseUiScale);
+                        }
+                    } else {
+                        ui_settings_disabled_button(ui, "+", p);
+                    }
+                    ui_settings_pill(
+                        ui,
+                        &format!("{ui_scale:.1}x ({:.0}%)", ui_scale * 100.0),
+                        p,
+                    );
+                    if can_dec_scale {
+                        if ui_settings_button(ui, "−", p).clicked() {
+                            shell_msgs.push(ShellSettingsMessage::DecreaseUiScale);
+                        }
+                    } else {
+                        ui_settings_disabled_button(ui, "−", p);
+                    }
+                },
+            );
+            ui.add_space(8.0);
+            ui_settings_row(
+                ui,
+                "UI Chrome Font Size",
+                Some("Base point size (9pt – 24pt, default 13pt) for general shell UI text, buttons, and menus."),
+                detail_width,
+                p,
+                |ui| {
+                    if is_ui_pt_modified && ui_settings_button(ui, "Reset", p).clicked() {
+                        shell_msgs.push(ShellSettingsMessage::ResetUiFontSize);
+                    }
+                    if can_inc_ui_pt {
+                        if ui_settings_button(ui, "+1pt", p).clicked() {
+                            shell_msgs.push(ShellSettingsMessage::IncreaseUiFontSize);
+                        }
+                    } else {
+                        ui_settings_disabled_button(ui, "+1pt", p);
+                    }
+                    ui_settings_pill(ui, &format!("{ui_font_pt}pt"), p);
+                    if can_dec_ui_pt {
+                        if ui_settings_button(ui, "−1pt", p).clicked() {
+                            shell_msgs.push(ShellSettingsMessage::DecreaseUiFontSize);
+                        }
+                    } else {
+                        ui_settings_disabled_button(ui, "−1pt", p);
+                    }
+                },
+            );
+            ui.add_space(8.0);
+            ui_settings_row(
+                ui,
+                "Sidebar Tab Font Size",
+                Some("Base point size (9pt – 22pt, default 12pt) for Tree Style Tab titles and sidebar chrome."),
+                detail_width,
+                p,
+                |ui| {
+                    if is_tab_pt_modified && ui_settings_button(ui, "Reset", p).clicked() {
+                        shell_msgs.push(ShellSettingsMessage::ResetTabFontSize);
+                    }
+                    if can_inc_tab_pt {
+                        if ui_settings_button(ui, "+1pt", p).clicked() {
+                            shell_msgs.push(ShellSettingsMessage::IncreaseTabFontSize);
+                        }
+                    } else {
+                        ui_settings_disabled_button(ui, "+1pt", p);
+                    }
+                    ui_settings_pill(ui, &format!("{tab_font_pt}pt"), p);
+                    if can_dec_tab_pt {
+                        if ui_settings_button(ui, "−1pt", p).clicked() {
+                            shell_msgs.push(ShellSettingsMessage::DecreaseTabFontSize);
+                        }
+                    } else {
+                        ui_settings_disabled_button(ui, "−1pt", p);
+                    }
+                },
+            );
+        },
+    );
+    if rst_typo {
+        shell_msgs.push(ShellSettingsMessage::ResetDisplayAndTypography);
+    }
+    ui.add_space(14.0);
+
+    // 3. Expanded Image Scaling
     let show_scaling_reset = shell_settings.image_scaling_mode != ImageScalingMode::default();
     let (rst_scaling, ()) = ui_settings_card(
         ui,

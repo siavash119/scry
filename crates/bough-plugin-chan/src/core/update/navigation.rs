@@ -176,7 +176,7 @@ impl ChanCore {
             return PluginTask::none();
         };
 
-        let font_scale = self.settings.post_font_scale;
+        let font_scale = self.settings.effective_post_font_scale();
         let width_mode = self.settings.post_card_width_mode;
         let max_card_width = self.settings.effective_post_card_max_width();
         let is_priv = self.is_tab_private(tabs, topo, active_id);

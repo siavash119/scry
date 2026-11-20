@@ -55,7 +55,7 @@ pub struct AppSettings {
     pub auto_archive: bool,
     pub auto_update_threads: bool,
     pub auto_update_interval_secs: u64,
-    pub post_font_scale: f32,
+    pub post_font_size: u16,
     pub op_comment_max_height: f32,
     pub post_card_width_mode: PostCardWidthMode,
     pub post_card_max_width: f32,
@@ -85,8 +85,10 @@ struct AppSettingsWire {
     auto_update_threads: bool,
     #[serde(default = "default_auto_update_interval_secs")]
     auto_update_interval_secs: u64,
-    #[serde(default = "default_post_font_scale")]
-    post_font_scale: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    post_font_size: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    post_font_scale: Option<f32>,
     #[serde(default = "default_op_comment_max_height")]
     op_comment_max_height: f32,
     #[serde(default)]
@@ -136,7 +138,8 @@ impl From<AppSettings> for AppSettingsWire {
             auto_archive: s.auto_archive,
             auto_update_threads: s.auto_update_threads,
             auto_update_interval_secs: s.auto_update_interval_secs,
-            post_font_scale: s.post_font_scale,
+            post_font_size: Some(AppSettings::clamp_post_font_size(s.post_font_size)),
+            post_font_scale: None,
             op_comment_max_height: s.op_comment_max_height,
             post_card_width_mode: s.post_card_width_mode,
             post_card_max_width: s.post_card_max_width,
@@ -188,6 +191,15 @@ impl From<AppSettingsWire> for AppSettings {
         }
         w.screenshot_filename_config.normalize();
 
+        let post_font_size = match w.post_font_size {
+            Some(pt) => AppSettings::clamp_post_font_size(pt),
+            None => w
+                .post_font_scale
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .map(|s| AppSettings::clamp_post_font_size((s * 13.0).round() as u16))
+                .unwrap_or(DEFAULT_POST_FONT_SIZE_PT),
+        };
+
         Self {
             storage_directory,
             storage_directory_override,
@@ -195,7 +207,7 @@ impl From<AppSettingsWire> for AppSettings {
             auto_archive: w.auto_archive,
             auto_update_threads: w.auto_update_threads,
             auto_update_interval_secs: w.auto_update_interval_secs,
-            post_font_scale: w.post_font_scale,
+            post_font_size,
             op_comment_max_height: w.op_comment_max_height,
             post_card_width_mode: w.post_card_width_mode,
             post_card_max_width: w.post_card_max_width,
@@ -225,6 +237,10 @@ pub const DEFAULT_AUTO_UPDATE_INTERVAL_SECS: u64 = 30;
 pub const MIN_AUTO_UPDATE_INTERVAL_SECS: u64 = 10;
 pub const MAX_AUTO_UPDATE_INTERVAL_SECS: u64 = 3600;
 
+pub const DEFAULT_POST_FONT_SIZE_PT: u16 = 13;
+pub const MIN_POST_FONT_SIZE_PT: u16 = 9;
+pub const MAX_POST_FONT_SIZE_PT: u16 = 28;
+
 pub const DEFAULT_OP_COMMENT_MAX_HEIGHT: f32 = 180.0;
 pub const MIN_OP_COMMENT_MAX_HEIGHT: f32 = 60.0;
 pub const MAX_OP_COMMENT_MAX_HEIGHT: f32 = 2000.0;
@@ -233,16 +249,8 @@ pub const DEFAULT_POST_CARD_MAX_WIDTH: f32 = 0.0;
 pub const MIN_POST_CARD_MAX_WIDTH: f32 = 240.0;
 pub const STEP_START_POST_CARD_MAX_WIDTH: f32 = 800.0;
 
-pub const DEFAULT_POST_FONT_SCALE: f32 = 1.0;
-pub const MIN_POST_FONT_SCALE: f32 = 0.6;
-pub const MAX_POST_FONT_SCALE: f32 = 2.5;
-
 fn default_auto_update_interval_secs() -> u64 {
     DEFAULT_AUTO_UPDATE_INTERVAL_SECS
-}
-
-fn default_post_font_scale() -> f32 {
-    DEFAULT_POST_FONT_SCALE
 }
 
 fn default_op_comment_max_height() -> f32 {
@@ -285,7 +293,7 @@ impl Default for AppSettings {
             auto_archive: true,
             auto_update_threads: true,
             auto_update_interval_secs: DEFAULT_AUTO_UPDATE_INTERVAL_SECS,
-            post_font_scale: DEFAULT_POST_FONT_SCALE,
+            post_font_size: DEFAULT_POST_FONT_SIZE_PT,
             op_comment_max_height: DEFAULT_OP_COMMENT_MAX_HEIGHT,
             post_card_width_mode: PostCardWidthMode::Tight,
             post_card_max_width: DEFAULT_POST_CARD_MAX_WIDTH,
@@ -323,6 +331,25 @@ impl AppSettings {
         Self::clamp_auto_update_interval_secs(self.auto_update_interval_secs)
     }
 
+    /// Clamps a post base font size (in points) into `[MIN_POST_FONT_SIZE_PT, MAX_POST_FONT_SIZE_PT]`.
+    pub fn clamp_post_font_size(pt: u16) -> u16 {
+        if pt == 0 {
+            DEFAULT_POST_FONT_SIZE_PT
+        } else {
+            pt.clamp(MIN_POST_FONT_SIZE_PT, MAX_POST_FONT_SIZE_PT)
+        }
+    }
+
+    /// Returns the effective post base font size in integer points (`9..=28`, default `13`).
+    pub fn effective_post_font_size(&self) -> u16 {
+        Self::clamp_post_font_size(self.post_font_size)
+    }
+
+    /// Returns the relative post typography multiplier (`effective_post_font_size / 13.0`).
+    pub fn effective_post_font_scale(&self) -> f32 {
+        f32::from(self.effective_post_font_size()) / f32::from(DEFAULT_POST_FONT_SIZE_PT)
+    }
+
     /// Clamps an OP post comment max height (in pixels) for Board Index & Archive views to `[60.0, 2000.0]`,
     /// or `0.0` (unlimited) when `<= 0.0` or non-finite.
     pub fn clamp_op_comment_max_height(px: f32) -> f32 {
@@ -351,17 +378,6 @@ impl AppSettings {
     /// Returns the effective post card max/fixed width in pixels (`0.0` if unlimited/expand, or `>= 240.0` with no upper cap).
     pub fn effective_post_card_max_width(&self) -> f32 {
         Self::clamp_post_card_max_width(self.post_card_max_width)
-    }
-
-    /// Steps `post_font_scale` by `delta` (e.g. `0.1` or `-0.1`), clamping to `[0.6, 2.5]` at 0.1 increments.
-    pub fn step_font_scale(&mut self, delta: f32) {
-        let next = (self.post_font_scale + delta).clamp(MIN_POST_FONT_SCALE, MAX_POST_FONT_SCALE);
-        self.post_font_scale = (next * 10.0).round() / 10.0;
-    }
-
-    /// Resets `post_font_scale` to `1.0`.
-    pub fn reset_font_scale(&mut self) {
-        self.post_font_scale = DEFAULT_POST_FONT_SCALE;
     }
 
     fn bind_dir_field(
@@ -585,6 +601,7 @@ pub struct ChanSettingsState<C = String> {
     pub default_name_input: String,
     pub deletion_password_input: String,
     pub auto_update_interval_input: String,
+    pub post_font_size_input: String,
     pub op_comment_max_height_input: String,
     pub post_card_max_width_input: String,
     pub screenshot_thread_template_input: String,
@@ -632,6 +649,7 @@ impl<C: CommentContent> ChanSettingsState<C> {
             default_name_input: settings.default_post_name.clone(),
             deletion_password_input: settings.deletion_password.clone(),
             auto_update_interval_input: settings.effective_auto_update_interval_secs().to_string(),
+            post_font_size_input: settings.effective_post_font_size().to_string(),
             op_comment_max_height_input: (settings.effective_op_comment_max_height().round() as u32)
                 .to_string(),
             post_card_max_width_input: (settings.effective_post_card_max_width().round() as u32)
@@ -679,6 +697,7 @@ impl<C: CommentContent> ChanSettingsState<C> {
         self.default_name_input = settings.default_post_name.clone();
         self.deletion_password_input = settings.deletion_password.clone();
         self.auto_update_interval_input = settings.effective_auto_update_interval_secs().to_string();
+        self.post_font_size_input = settings.effective_post_font_size().to_string();
         self.op_comment_max_height_input =
             (settings.effective_op_comment_max_height().round() as u32).to_string();
         self.post_card_max_width_input =
@@ -828,6 +847,39 @@ impl<C: CommentContent> ChanSettingsState<C> {
     pub fn apply_op_comment_max_height_input(&mut self, settings: &mut AppSettings) -> bool {
         if let Ok(parsed) = self.op_comment_max_height_input.trim().parse::<f32>() {
             settings.op_comment_max_height = AppSettings::clamp_op_comment_max_height(parsed);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Steps `settings.post_font_size` by `delta` points (e.g. `+1` or `-1`), clamping to
+    /// `[MIN_POST_FONT_SIZE_PT, MAX_POST_FONT_SIZE_PT]` and syncing `self.post_font_size_input`.
+    pub fn step_post_font_size(&mut self, settings: &mut AppSettings, delta: i16) {
+        let cur = i32::from(settings.effective_post_font_size());
+        let next = (cur + i32::from(delta))
+            .clamp(
+                i32::from(MIN_POST_FONT_SIZE_PT),
+                i32::from(MAX_POST_FONT_SIZE_PT),
+            ) as u16;
+        settings.post_font_size = next;
+        self.post_font_size_input = next.to_string();
+    }
+
+    /// Resets `settings.post_font_size` to [`DEFAULT_POST_FONT_SIZE_PT`] (`13`) and syncs
+    /// `self.post_font_size_input`.
+    pub fn reset_post_font_size(&mut self, settings: &mut AppSettings) {
+        settings.post_font_size = DEFAULT_POST_FONT_SIZE_PT;
+        self.post_font_size_input = DEFAULT_POST_FONT_SIZE_PT.to_string();
+    }
+
+    /// Parses `self.post_font_size_input` and updates `settings.post_font_size` if valid,
+    /// returning `true` when `settings` was updated.
+    pub fn apply_post_font_size_input(&mut self, settings: &mut AppSettings) -> bool {
+        if let Ok(parsed) = self.post_font_size_input.trim().parse::<u16>()
+            && parsed > 0
+        {
+            settings.post_font_size = AppSettings::clamp_post_font_size(parsed);
             true
         } else {
             false
@@ -1303,17 +1355,25 @@ impl<C: CommentContent> ChanSettingsState<C> {
                 self.reset_auto_update_interval(settings);
                 SettingsEffect::save_ok("Reset auto-update interval to default.")
             }
-            SettingsEdit::IncreaseFontSize => {
-                settings.step_font_scale(0.1);
+            SettingsEdit::PostFontSizeInputChanged(val) => {
+                self.post_font_size_input = val;
+                if self.apply_post_font_size_input(settings) {
+                    SettingsEffect::save()
+                } else {
+                    SettingsEffect::none()
+                }
+            }
+            SettingsEdit::IncreasePostFontSize => {
+                self.step_post_font_size(settings, 1);
                 SettingsEffect::save()
             }
-            SettingsEdit::DecreaseFontSize => {
-                settings.step_font_scale(-0.1);
+            SettingsEdit::DecreasePostFontSize => {
+                self.step_post_font_size(settings, -1);
                 SettingsEffect::save()
             }
-            SettingsEdit::ResetFontSize => {
-                settings.reset_font_scale();
-                SettingsEffect::save_ok("Reset font scale to 100%.")
+            SettingsEdit::ResetPostFontSize => {
+                self.reset_post_font_size(settings);
+                SettingsEffect::save_ok("Reset post font size to default (13pt).")
             }
             SettingsEdit::OpCommentMaxHeightInputChanged(val) => {
                 self.op_comment_max_height_input = val;
@@ -1593,9 +1653,10 @@ pub enum SettingsEdit {
     IncreaseAutoUpdateInterval,
     DecreaseAutoUpdateInterval,
     ResetAutoUpdateInterval,
-    IncreaseFontSize,
-    DecreaseFontSize,
-    ResetFontSize,
+    PostFontSizeInputChanged(String),
+    IncreasePostFontSize,
+    DecreasePostFontSize,
+    ResetPostFontSize,
     OpCommentMaxHeightInputChanged(String),
     IncreaseOpCommentMaxHeight,
     DecreaseOpCommentMaxHeight,
@@ -1663,9 +1724,10 @@ pub enum SettingsMessage {
     IncreaseAutoUpdateInterval,
     DecreaseAutoUpdateInterval,
     ResetAutoUpdateInterval,
-    IncreaseFontSize,
-    DecreaseFontSize,
-    ResetFontSize,
+    PostFontSizeInputChanged(String),
+    IncreasePostFontSize,
+    DecreasePostFontSize,
+    ResetPostFontSize,
     OpCommentMaxHeightInputChanged(String),
     IncreaseOpCommentMaxHeight,
     DecreaseOpCommentMaxHeight,
@@ -1773,10 +1835,6 @@ fn build_general_section_spec(
         SettingsInlineInput, SettingsSectionSpec,
     };
 
-    let can_dec_font = settings.post_font_scale > MIN_POST_FONT_SCALE + 0.01;
-    let can_inc_font = settings.post_font_scale < MAX_POST_FONT_SCALE - 0.01;
-    let font_modified = (settings.post_font_scale - DEFAULT_POST_FONT_SCALE).abs() > 0.01;
-
     let width_mode = settings.post_card_width_mode;
     let effective_card_w = settings.effective_post_card_max_width();
     let card_w_status = match (width_mode, effective_card_w > 0.0) {
@@ -1786,6 +1844,10 @@ fn build_general_section_spec(
         (PostCardWidthMode::Fixed, true) => format!("Fixed {:.0}px", effective_card_w),
         (PostCardWidthMode::Fixed, false) => "0px (Expand)".to_string(),
     };
+
+    let effective_post_pt = settings.effective_post_font_size();
+    let can_dec_post_pt = effective_post_pt > MIN_POST_FONT_SIZE_PT;
+    let can_inc_post_pt = effective_post_pt < MAX_POST_FONT_SIZE_PT;
 
     let effective_op_max_h = settings.effective_op_comment_max_height();
     let op_max_h_status = if effective_op_max_h > 0.0 {
@@ -1797,14 +1859,27 @@ fn build_general_section_spec(
     let appearance_card = SettingsCardSpec::new(
         "Browsing & Appearance",
         vec![
-            SettingsControlSpec::simple_stepper(
-                "Post Font Scale",
-                Some("Scales post comments, headers, and inline nested replies (0.6x – 2.5x).".to_string()),
-                format!("{:.1}x", settings.post_font_scale),
-                can_dec_font.then_some(SettingsMessage::DecreaseFontSize),
-                can_inc_font.then_some(SettingsMessage::IncreaseFontSize),
-                font_modified.then_some(SettingsMessage::ResetFontSize),
-            ),
+            SettingsControlSpec::Stepper {
+                label: "Post Font Size".to_string(),
+                description: Some(
+                    "Base point size (9pt – 28pt, default 13pt) for post comments, headers, and catalog/archive cards (scales alongside global UI & Font Scale).".to_string(),
+                ),
+                value_display: format!("{effective_post_pt}pt"),
+                inline_input: Some(SettingsInlineInput::new(
+                    &state.post_font_size_input,
+                    "13",
+                    48.0,
+                    SettingsMessage::PostFontSizeInputChanged,
+                )),
+                decrement_label: "−1pt".to_string(),
+                on_decrement: can_dec_post_pt.then_some(SettingsMessage::DecreasePostFontSize),
+                increment_label: "+1pt".to_string(),
+                on_increment: can_inc_post_pt.then_some(SettingsMessage::IncreasePostFontSize),
+                extra_chips: Vec::new(),
+                reset: (effective_post_pt != DEFAULT_POST_FONT_SIZE_PT).then(|| {
+                    SettingsButtonSpec::chip("Reset", SettingsMessage::ResetPostFontSize)
+                }),
+            },
             SettingsControlSpec::SegmentedChoices {
                 label: Some("Post Card Width Mode".to_string()),
                 description: Some(
@@ -2534,18 +2609,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_settings_save_and_reload_post_font_scale() {
-        let temp_dir = TestSandbox::new("settings_font_scale");
+    fn test_settings_save_and_reload_auto_update_interval() {
+        let temp_dir = TestSandbox::new("settings_auto_update_interval");
         let temp_file = temp_dir.join("settings.json");
 
         let mut settings = AppSettings::default();
-        assert_eq!(settings.post_font_scale, 1.0);
+        assert_eq!(settings.auto_update_interval_secs, 30);
 
-        settings.post_font_scale = 1.4;
+        settings.auto_update_interval_secs = 45;
         assert!(settings.save_to(&temp_file).is_ok());
 
         let reloaded = AppSettings::load_from(&temp_file).expect("Must load settings from file");
-        assert_eq!(reloaded.post_font_scale, 1.4);
+        assert_eq!(reloaded.auto_update_interval_secs, 45);
         assert!(reloaded.auto_update_threads);
     }
 
@@ -2582,7 +2657,7 @@ mod tests {
         assert_eq!(loaded.site.api_base, "https://api.example.invalid");
         assert!(!loaded.auto_archive);
         assert!(loaded.auto_update_threads);
-        assert_eq!(loaded.post_font_scale, 1.3);
+        assert_eq!(loaded.post_font_size, 17);
     }
 
     #[test]
@@ -2730,17 +2805,7 @@ mod tests {
         let mut modal: ChanSettingsState<()> =
             ChanSettingsState::new_with(&settings, &cookie_store);
 
-        // 1. Font scale stepping and clamping
-        settings.step_font_scale(0.1);
-        assert_eq!(settings.post_font_scale, 1.1);
-        settings.step_font_scale(5.0);
-        assert_eq!(settings.post_font_scale, MAX_POST_FONT_SCALE);
-        settings.step_font_scale(-10.0);
-        assert_eq!(settings.post_font_scale, MIN_POST_FONT_SCALE);
-        settings.reset_font_scale();
-        assert_eq!(settings.post_font_scale, 1.0);
-
-        // 2. Auto-update interval stepping, input parsing, and reset
+        // 1. Auto-update interval stepping, input parsing, and reset
         modal.step_auto_update_interval(&mut settings, 5);
         assert_eq!(settings.auto_update_interval_secs, 35);
         assert_eq!(modal.auto_update_interval_input, "35");

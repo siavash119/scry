@@ -113,7 +113,7 @@ impl ChanCore {
             BoardMessage::Scrolled(vp) => {
                 if let Some(id) = topo.active_tab {
                     let active_kind = Self::tab_kind(topo, id);
-                    let font_scale = self.settings.post_font_scale;
+                    let font_scale = self.settings.effective_post_font_scale();
                     let is_private = self.is_tab_private(tabs, topo, id);
                     let (realign_nav, view_mode) = {
                         let state = tabs.entry_or_default(id, is_private);
