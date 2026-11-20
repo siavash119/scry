@@ -210,6 +210,14 @@ pub fn palette_to_visuals(palette: &AppPalette) -> egui::Visuals {
         egui::Visuals::light()
     };
 
+    v.text_options.font_hinting = true;
+    v.text_options.subpixel_binning = false;
+    v.text_options.color_transfer_function = if is_dark {
+        egui::epaint::FontColorTransferFunction::DARK_MODE_DEFAULT
+    } else {
+        egui::epaint::FontColorTransferFunction::LIGHT_MODE_DEFAULT
+    };
+
     v.override_text_color = None;
     v.panel_fill = palette.bg_base;
     v.window_fill = palette.bg_surface;
@@ -260,8 +268,34 @@ pub fn palette_to_visuals(palette: &AppPalette) -> egui::Visuals {
     v
 }
 
-/// Applies an [`AppPalette`] onto an [`egui::Style`] in place.
+/// Applies crisp integer-point [`egui::TextStyle`] defaults (`Small = 11`, `Monospace = 12`,
+/// `Body = 13`, `Button = 13`, `Heading = 18`) onto `style` so glyphs never default to `egui`'s
+/// fractional `12.5pt` size at `1.0x` DPI.
+pub fn apply_typography_to_style(style: &mut egui::Style) {
+    use egui::{FontFamily, FontId, TextStyle};
+    style
+        .text_styles
+        .insert(TextStyle::Small, FontId::new(11.0, FontFamily::Proportional));
+    style.text_styles.insert(
+        TextStyle::Monospace,
+        FontId::new(12.0, FontFamily::Monospace),
+    );
+    style
+        .text_styles
+        .insert(TextStyle::Body, FontId::new(13.0, FontFamily::Proportional));
+    style.text_styles.insert(
+        TextStyle::Button,
+        FontId::new(13.0, FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        TextStyle::Heading,
+        FontId::new(18.0, FontFamily::Proportional),
+    );
+}
+
+/// Applies an [`AppPalette`] (and crisp integer-point typography defaults) onto an [`egui::Style`] in place.
 pub fn apply_palette_to_style(style: &mut egui::Style, palette: &AppPalette) {
+    apply_typography_to_style(style);
     style.visuals = palette_to_visuals(palette);
 }
 

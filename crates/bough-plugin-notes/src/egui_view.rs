@@ -80,7 +80,7 @@ impl PluginView<NotesCore> for NotesEguiView {
                             .corner_radius(CornerRadius::same(8))
                             .inner_margin(Margin::symmetric(7, 2))
                             .show(ui, |ui| {
-                                ui.label(RichText::new(pill).size(11.5).color(p.text_secondary));
+                                ui.label(RichText::new(pill).size(11.0).color(p.text_secondary));
                             });
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

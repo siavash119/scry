@@ -561,7 +561,7 @@ fn render_unified_feed(
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!("📁 {folder_title}"))
-                        .size(14.5)
+                        .size(15.0)
                         .strong()
                         .color(p.text_primary),
                 );
@@ -933,7 +933,7 @@ fn render_folder_overview(
                         );
                         ui.label(
                             RichText::new(format!("({} items)", child_rows.len()))
-                                .size(12.5)
+                                .size(12.0)
                                 .color(p.text_muted),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -963,7 +963,7 @@ fn render_folder_overview(
                                         if ui
                                             .link(
                                                 RichText::new(title)
-                                                    .size(13.5)
+                                                    .size(13.0)
                                                     .color(p.text_primary),
                                             )
                                             .clicked()
@@ -972,7 +972,7 @@ fn render_folder_overview(
                                         }
                                         if let Some(uri) = uri_opt {
                                             ui.label(
-                                                RichText::new(uri).size(11.5).color(p.text_muted),
+                                                RichText::new(uri).size(11.0).color(p.text_muted),
                                             );
                                         }
                                         ui.with_layout(

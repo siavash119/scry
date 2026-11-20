@@ -24,11 +24,15 @@ bough-egui = { path = "crates/bough-egui" }
 bough-plugin-notes = { path = "crates/bough-plugin-notes", default-features = false }
 bough-plugin-chan = { path = "crates/bough-plugin-chan", default-features = false }
 iced = { git = "https://github.com/iced-rs/iced", branch = "master", features = ["image", "tokio", "svg", "advanced", "advanced-shaping"] }
-egui = { version = "0.37.0", default-features = false, features = ["bytemuck", "default_fonts"] }
+egui = { version = "0.37.0", default-features = false, features = ["bytemuck", "default_fonts", "monochrome_emoji_fonts"] }
 eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "x11"] }
 egui_extras = { version = "0.37.0", default-features = false, features = ["file", "image", "gif", "webp"] }
+egui_system_font_provider = "0.37.0"
 egui_virtual_list = "0.13.0"
 egui-wgpu = { version = "0.37.0", default-features = false }
+fontique = { version = "0.11.1", default-features = false, features = ["system", "fontconfig-dlopen"] }
+harfrust = "0.12.0"
+skrifa = { version = "0.44.0", default-features = false, features = ["std", "autohint_shaping"] }
 wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "vulkan", "gles", "metal", "dx12"] }
 pollster = "0.4"
 arboard = "3.7"

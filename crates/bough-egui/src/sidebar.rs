@@ -109,23 +109,26 @@ pub fn ui_sidebar_for_window(
                 ops.push(DeferredSidebarOp::NavigateForward);
             }
 
-            let avail = (ui.available_width() - 32.0).max(40.0);
-            let edit_resp = ui.add(
-                TextEdit::singleline(&mut ch.sidebar_url_input)
-                    .id(url_id)
-                    .hint_text(url_placeholder)
-                    .desired_width(avail),
-            );
-            if request_url_focus {
-                let len = ch.sidebar_url_input.chars().count();
-                focus_and_select_all_text_edit(ui.ctx(), url_id, len);
-            }
-            if edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                ops.push(DeferredSidebarOp::SubmitUrl);
-            }
-            if ui.button("→").on_hover_text("Go").clicked() {
-                ops.push(DeferredSidebarOp::SubmitUrl);
-            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if ui.button("→").on_hover_text("Go").clicked() {
+                    ops.push(DeferredSidebarOp::SubmitUrl);
+                }
+                let avail = ui.available_width().max(40.0);
+                let edit_resp = ui.add(
+                    TextEdit::singleline(&mut ch.sidebar_url_input)
+                        .id(url_id)
+                        .hint_text(url_placeholder)
+                        .desired_width(avail),
+                );
+                if request_url_focus {
+                    let len = ch.sidebar_url_input.chars().count();
+                    focus_and_select_all_text_edit(ui.ctx(), url_id, len);
+                }
+                if edit_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    ops.push(DeferredSidebarOp::SubmitUrl);
+                }
+            });
         });
     }
 
@@ -210,7 +213,7 @@ pub fn ui_sidebar_for_window(
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("Recently Closed")
-                            .size(11.5)
+                            .size(12.0)
                             .strong()
                             .color(p.text_secondary),
                     );
@@ -474,7 +477,7 @@ pub fn ui_sidebar_for_window(
                                                         [rem_w, 18.0],
                                                         egui::Label::new(
                                                             RichText::new(&item.title)
-                                                                .size(12.5)
+                                                                .size(13.0)
                                                                 .color(if item.is_active {
                                                                     p.text_primary
                                                                 } else {
@@ -716,7 +719,7 @@ fn render_badge_pill(
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(5, 1))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(10.5).strong().color(fg));
+            ui.label(RichText::new(text).size(11.0).strong().color(fg));
         });
 }
 

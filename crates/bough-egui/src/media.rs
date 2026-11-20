@@ -180,12 +180,13 @@ pub fn install_bough_image_loaders(ctx: &egui::Context, private_bytes: SharedPri
     install_bough_image_loaders_with_registry(ctx, private_bytes, default_reg);
 }
 
-/// Installs `egui_extras` local loaders plus [`PrivateMediaBytesLoader`] wired to `tab_media`.
+/// Installs crisp UI fonts, `egui_extras` local loaders, and [`PrivateMediaBytesLoader`] wired to `tab_media`.
 pub fn install_bough_image_loaders_with_registry(
     ctx: &egui::Context,
     private_bytes: SharedPrivateBytes,
     tab_media: SharedTabPrivateMedia,
 ) {
+    crate::fonts::install_bough_fonts(ctx);
     let flag_id = Id::unique("bough_egui_loaders_installed");
     let map_slot = shared_tab_private_media_slot();
     let already = ctx.data_mut(|d| {
