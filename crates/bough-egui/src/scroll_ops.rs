@@ -1,7 +1,7 @@
 //! Domain-neutral viewport scroll-clamping geometry shared across `bough-egui` stream surfaces.
 
-use bough_runtime::{ScrollAlignMode, ScrollOp};
-use egui::Rect;
+use bough_runtime::{ScrollAlignMode, ScrollOp, ScrollSlot};
+use egui::{Context, Id, Rect};
 
 /// Default vertical viewport padding inset (`12.0`px) used when clamping cards into view.
 pub const DEFAULT_SCROLL_INSET: f32 = 12.0;
@@ -241,6 +241,277 @@ pub fn resolve_clamped_focus_by_rects(
     best.map(|(idx, _)| idx)
 }
 
+/// Loads the last measured `max_scroll_y = (content_height - viewport_height).max(0.0)` for a
+/// non-virtual [`egui::ScrollArea`] identified by `scroll_id`.
+pub fn load_known_max_scroll_y(ctx: &Context, scroll_id: Id) -> Option<f32> {
+    ctx.data(|d| d.get_temp::<f32>(scroll_id.with("bough_max_scroll_y")))
+}
+
+/// Records the exact `max_scroll_y = (content_height - viewport_height).max(0.0)` from a completed
+/// [`egui::ScrollArea`] pass and returns it.
+pub fn store_known_max_scroll_y(
+    ctx: &Context,
+    scroll_id: Id,
+    content_height: f32,
+    viewport_height: f32,
+) -> f32 {
+    let max_y = (content_height - viewport_height).max(0.0);
+    ctx.data_mut(|d| d.insert_temp(scroll_id.with("bough_max_scroll_y"), max_y));
+    max_y
+}
+
+/// Immediate-mode scroll planner for non-virtual [`egui::ScrollArea`] surfaces (`Catalog`,
+/// `Gallery`, `Board` index, and `Notes`).
+///
+/// `egui::ScrollArea::begin` positions `content_max_rect` at `inner_rect.min - state.offset`
+/// *before* clamping `state.offset` to `0.0..=max_offset`. Passing an unbounded sentinel (such as
+/// `1_000_000.0`) to `vertical_scroll_offset` or `scroll_with_delta` therefore places all content
+/// ~1,000,000px above `clip_rect` for a frame (flashing an empty background) before `ScrollArea::end`
+/// clamps it on the next frame. [`NonVirtualScrollPlan`] clamps pre-pass offsets against
+/// `known_max_scroll_y` and resolves `SnapBottom`, `AlignItem`, and smooth deltas at [`Self::end_content`]
+/// against the current frame's exact laid-out `content_height` so `state.offset.y` never overshoots
+/// `[0.0..=max_scroll_y]`.
+#[derive(Debug, Clone)]
+pub struct NonVirtualScrollPlan {
+    current_scroll_y: f32,
+    known_max_scroll_y: Option<f32>,
+    pub override_y: Option<f32>,
+    pub smooth_delta_y: Option<f32>,
+    pub snap_bottom: bool,
+    pub has_programmatic_target: bool,
+    align_item: Option<(u64, Option<Vec<u64>>, ScrollSlot, ScrollAlignMode)>,
+    viewport_rect: Option<Rect>,
+    pending_align_dy: Option<f32>,
+}
+
+impl NonVirtualScrollPlan {
+    pub fn new(
+        current_scroll_y: f32,
+        known_max_scroll_y: Option<f32>,
+        initial_override_y: Option<f32>,
+    ) -> Self {
+        let clamped_init = initial_override_y.map(|y| {
+            let non_neg = y.max(0.0);
+            known_max_scroll_y.map_or(non_neg, |max_y| non_neg.min(max_y))
+        });
+        Self {
+            current_scroll_y: current_scroll_y.max(0.0),
+            known_max_scroll_y,
+            override_y: clamped_init,
+            smooth_delta_y: None,
+            snap_bottom: false,
+            has_programmatic_target: false,
+            align_item: None,
+            viewport_rect: None,
+            pending_align_dy: None,
+        }
+    }
+
+    pub fn effective_base_scroll_y(&self) -> f32 {
+        self.override_y.unwrap_or(self.current_scroll_y)
+    }
+
+    pub fn apply_op(&mut self, op: &ScrollOp, smooth_keyboard_scrolling: bool) {
+        self.has_programmatic_target = true;
+        match op {
+            ScrollOp::SnapTop => {
+                self.snap_bottom = false;
+                self.align_item = None;
+                self.pending_align_dy = None;
+                if smooth_keyboard_scrolling {
+                    self.override_y = None;
+                    if self.current_scroll_y > 0.5 {
+                        self.smooth_delta_y = Some(-self.current_scroll_y);
+                    } else {
+                        self.smooth_delta_y = None;
+                    }
+                } else {
+                    self.smooth_delta_y = None;
+                    if self.current_scroll_y > 0.5 {
+                        self.override_y = Some(0.0);
+                    } else {
+                        self.override_y = None;
+                    }
+                }
+            }
+            ScrollOp::SnapBottom => {
+                self.snap_bottom = true;
+                self.align_item = None;
+                self.pending_align_dy = None;
+                self.smooth_delta_y = None;
+                if !smooth_keyboard_scrolling {
+                    if let Some(max_y) = self.known_max_scroll_y {
+                        if (max_y - self.current_scroll_y).abs() > 0.5 {
+                            self.override_y = Some(max_y);
+                        } else {
+                            self.override_y = None;
+                        }
+                    } else {
+                        self.override_y = None;
+                    }
+                } else {
+                    self.override_y = None;
+                }
+            }
+            ScrollOp::ScrollToY(y) => {
+                self.snap_bottom = false;
+                self.align_item = None;
+                self.pending_align_dy = None;
+                let raw_ty = y.max(0.0);
+                let ty = self
+                    .known_max_scroll_y
+                    .map_or(raw_ty, |max_y| raw_ty.min(max_y));
+                if smooth_keyboard_scrolling {
+                    self.override_y = None;
+                    let dy = ty - self.current_scroll_y;
+                    self.smooth_delta_y = (dy.abs() > 0.5).then_some(dy);
+                } else {
+                    self.smooth_delta_y = None;
+                    self.override_y = Some(ty);
+                }
+            }
+            ScrollOp::ScrollBy(dy) => {
+                self.snap_bottom = false;
+                self.align_item = None;
+                self.pending_align_dy = None;
+                if smooth_keyboard_scrolling {
+                    let next_dy = self.smooth_delta_y.unwrap_or(0.0) + *dy;
+                    self.smooth_delta_y = (next_dy.abs() > 0.5).then_some(next_dy);
+                } else {
+                    let base = self.effective_base_scroll_y();
+                    let raw_ty = (base + *dy).max(0.0);
+                    let ty = self
+                        .known_max_scroll_y
+                        .map_or(raw_ty, |max_y| raw_ty.min(max_y));
+                    self.override_y = Some(ty);
+                }
+            }
+            ScrollOp::AlignItem {
+                item_key,
+                sub_path,
+                slot,
+                mode,
+            } => {
+                self.snap_bottom = false;
+                self.smooth_delta_y = None;
+                self.align_item = Some((*item_key, sub_path.clone(), *slot, *mode));
+            }
+        }
+    }
+
+    /// Captures the `ScrollArea` viewport clip rect at the start of `ScrollArea::show`.
+    pub fn begin_content(&mut self, ui: &egui::Ui) {
+        self.viewport_rect = Some(ui.clip_rect());
+    }
+
+    /// Returns `Some(&sub_path)` when `item_key` is the target of a pending [`ScrollOp::AlignItem`].
+    pub fn target_sub_path(&self, item_key: u64) -> Option<&Option<Vec<u64>>> {
+        self.align_item
+            .as_ref()
+            .and_then(|(k, sub, _, _)| (*k == item_key).then_some(sub))
+    }
+
+    /// Records the laid-out screen-space bounds of the target item so [`Self::end_content`] can
+    /// clamp and apply the exact scroll delta.
+    pub fn record_aligned_rect(&mut self, rect: Rect) {
+        self.record_aligned_slots(rect, rect, None);
+    }
+
+    /// Records laid-out `(card_rect, body_rect, media_rect)` slots for the target item, using
+    /// [`compute_expanded_media_scroll_delta`] when aligning expanded/collapsed inline media.
+    pub fn record_aligned_slots(
+        &mut self,
+        card_rect: Rect,
+        body_rect: Rect,
+        media_rect: Option<Rect>,
+    ) {
+        if let (Some((_, _, slot, mode)), Some(vp_rect)) = (&self.align_item, self.viewport_rect) {
+            self.pending_align_dy = match *mode {
+                ScrollAlignMode::ExpandedMedia {
+                    is_expanded,
+                    is_selected,
+                } => compute_expanded_media_scroll_delta(
+                    &ExpandedMediaPlacement {
+                        media_screen_bounds: media_rect.unwrap_or(card_rect),
+                        post_screen_bounds: Some(card_rect),
+                        viewport_screen_bounds: vp_rect,
+                        content_height: None,
+                    },
+                    is_expanded,
+                    is_selected,
+                ),
+                other => {
+                    let target_bounds = match slot {
+                        ScrollSlot::Card => card_rect,
+                        ScrollSlot::Body => body_rect,
+                        ScrollSlot::Media => media_rect.unwrap_or(card_rect),
+                    };
+                    compute_placement_scroll_delta(
+                        &WidgetPlacement {
+                            card_screen_bounds: target_bounds,
+                            viewport_screen_bounds: vp_rect,
+                        },
+                        other.into(),
+                    )
+                }
+            };
+        }
+    }
+
+    /// Applies any pending `SnapBottom`, `AlignItem`, or smooth scroll delta clamped strictly to
+    /// `0.0..=this_frame_max_scroll_y`. Returns `true` if a non-zero scroll adjustment was issued.
+    pub fn end_content(&self, ui: &mut egui::Ui, smooth_keyboard_scrolling: bool) -> bool {
+        let Some(vp_rect) = self.viewport_rect else {
+            return false;
+        };
+        let content_h = ui.min_size().y.max(0.0);
+        let max_scroll_y = (content_h - vp_rect.height()).max(0.0);
+        let base_y = self.effective_base_scroll_y().clamp(0.0, max_scroll_y);
+
+        let desired_y = if self.snap_bottom {
+            Some(max_scroll_y)
+        } else if let Some(dy) = self.pending_align_dy {
+            Some((base_y + dy).clamp(0.0, max_scroll_y))
+        } else {
+            self.smooth_delta_y
+                .map(|dy| (base_y + dy).clamp(0.0, max_scroll_y))
+        };
+
+        let Some(target_y) = desired_y else {
+            return false;
+        };
+        let clamped_dy = target_y - base_y;
+        if clamped_dy.abs() <= 0.5 {
+            if smooth_keyboard_scrolling && self.has_programmatic_target {
+                let cancel_eps = if target_y <= 0.5 { 1e-4 } else { -1e-4 };
+                ui.scroll_with_delta_animation(
+                    egui::vec2(0.0, cancel_eps),
+                    egui::style::ScrollAnimation::none(),
+                );
+            }
+            return false;
+        }
+        let has_physical_wheel = ui.input(|i| {
+            i.events.iter().any(|ev| {
+                matches!(
+                    ev,
+                    egui::Event::MouseWheel { delta, .. } if (delta.x.abs() + delta.y.abs()) > 0.0
+                )
+            })
+        });
+        if !has_physical_wheel {
+            ui.ctx().input_mut(|i| i.smooth_scroll_delta.y = 0.0);
+        }
+        let anim = if smooth_keyboard_scrolling {
+            egui::style::ScrollAnimation::default()
+        } else {
+            egui::style::ScrollAnimation::none()
+        };
+        ui.scroll_with_delta_animation(egui::vec2(0.0, -clamped_dy), anim);
+        true
+    }
+}
+
 /// Translates a non-virtual [`ScrollOp`] into either an immediate `ScrollArea::vertical_scroll_offset`
 /// (`override_y`) or an animated `ui.scroll_with_delta` (`smooth_delta_y`), returning
 /// `Some((item_key, sub_path))` when `op` is [`ScrollOp::AlignItem`].
@@ -254,18 +525,17 @@ pub fn apply_non_virtual_scroll_op(
     match op {
         ScrollOp::SnapTop => {
             if smooth_keyboard_scrolling {
-                *smooth_delta_y = Some(-current_scroll_y);
-            } else {
+                if current_scroll_y > 0.5 {
+                    *smooth_delta_y = Some(-current_scroll_y);
+                }
+            } else if current_scroll_y > 0.5 {
                 *override_y = Some(0.0);
             }
             None
         }
         ScrollOp::SnapBottom => {
-            if smooth_keyboard_scrolling {
-                *smooth_delta_y = Some(1_000_000.0);
-            } else {
-                *override_y = Some(1_000_000.0);
-            }
+            // Never emit an unbounded sentinel into `override_y` or `smooth_delta_y`; callers
+            // should prefer `NonVirtualScrollPlan` so `SnapBottom` clamps to `max_scroll_y`.
             None
         }
         ScrollOp::ScrollToY(y) => {

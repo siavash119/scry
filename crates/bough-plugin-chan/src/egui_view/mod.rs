@@ -216,6 +216,22 @@ impl ChanEguiView {
             .is_some_and(|c| c.post_stream.autoscroll.is_active())
     }
 
+    /// Returns the last recorded screen-space media slot rectangle for `(post_no, sub_path)` on `tab_id`.
+    pub fn post_stream_media_rect(
+        &self,
+        tab_id: TabId,
+        post_no: u64,
+        sub_path: Option<Vec<u64>>,
+    ) -> Option<egui::Rect> {
+        let key = bough_core::clamp_stream_item_key(post_no);
+        self.tabs
+            .get(&tab_id)?
+            .post_stream
+            .slot_rects
+            .get(&(key, sub_path))
+            .and_then(|s| s.media_rect)
+    }
+
     fn drain_core_hints(&mut self, core: &ChanCore) {
         for hint in core.take_view_hints() {
             match hint {

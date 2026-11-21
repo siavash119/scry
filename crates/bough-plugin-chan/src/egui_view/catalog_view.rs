@@ -100,37 +100,33 @@ pub fn ui_catalog_view(
 
     reset_card_interaction_flags(ui.ctx());
 
-    let mut override_y = tab_cache
+    let scroll_id_salt = ("chan_egui_catalog_scroll", tab_id);
+    let scroll_id = ui.make_persistent_id(scroll_id_salt);
+    let known_max_y = bough_egui::load_known_max_scroll_y(ui.ctx(), scroll_id);
+    let auto_override_y = tab_cache
         .catalog_autoscroll
         .pre_scroll_step(ui.ctx(), tab_cache.catalog_scroll_y);
-    let mut smooth_delta_y: Option<f32> = None;
-    let mut align_thread_no: Option<u64> = None;
+    let mut scroll_plan = bough_egui::NonVirtualScrollPlan::new(
+        tab_cache.catalog_scroll_y,
+        known_max_y,
+        auto_override_y,
+    );
     for op in std::mem::take(&mut tab_cache.pending_catalog_ops) {
-        if let Some((item_key, _)) = bough_egui::apply_non_virtual_scroll_op(
-            &op,
-            tab_cache.catalog_scroll_y,
-            ctx.smooth_keyboard_scrolling,
-            &mut override_y,
-            &mut smooth_delta_y,
-        ) {
-            align_thread_no = Some(item_key);
-        }
+        scroll_plan.apply_op(&op, ctx.smooth_keyboard_scrolling);
     }
 
     let mut sa = ScrollArea::vertical()
-        .id_salt(("chan_egui_catalog_scroll", tab_id))
+        .id_salt(scroll_id_salt)
         .animated(ctx.smooth_keyboard_scrolling)
         .auto_shrink([false, false]);
-    if let Some(y) = override_y {
+    if let Some(y) = scroll_plan.override_y {
         sa = sa.vertical_scroll_offset(y);
     }
 
     let clean_board = ArchiveStore::clean_board(board_code);
 
     let sa_out = sa.show(ui, |ui| {
-        if let Some(dy) = smooth_delta_y {
-            ui.scroll_with_delta(egui::vec2(0.0, -dy));
-        }
+        scroll_plan.begin_content(ui);
         Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
             if threads.is_empty() {
                 ui.vertical_centered(|ui| {
@@ -172,16 +168,24 @@ pub fn ui_catalog_view(
                             &p,
                             out_messages,
                         );
-                        if align_thread_no == Some(thread.no) {
-                            ui.scroll_to_rect(rect, Some(Align::Center));
+                        if scroll_plan.target_sub_path(thread.no).is_some() {
+                            scroll_plan.record_aligned_rect(rect);
                         }
                     }
                 });
             }
         });
+        scroll_plan.end_content(ui, ctx.smooth_keyboard_scrolling);
     });
 
+    let max_y = bough_egui::store_known_max_scroll_y(
+        ui.ctx(),
+        sa_out.id,
+        sa_out.content_size.y,
+        sa_out.inner_rect.height(),
+    );
     tab_cache.catalog_scroll_y = sa_out.state.clamped_offset().y.max(0.0);
+    tab_cache.catalog_autoscroll.set_max_scroll_y(max_y);
     tab_cache
         .catalog_autoscroll
         .post_scroll_area(ui, sa_out.inner_rect, &p);

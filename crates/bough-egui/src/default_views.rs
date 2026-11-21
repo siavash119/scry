@@ -376,6 +376,7 @@ pub fn ui_container_tab(
                 } else {
                     false
                 };
+                let had_out_msgs = !out_msgs.is_empty();
                 for rmsg in out_msgs {
                     let mpid = rmsg.plugin_id.clone();
                     let uctx = shell.make_plugin_update_ctx(Some(wid));
@@ -383,6 +384,9 @@ pub fn ui_container_tab(
                         .router
                         .update_plugin(&shell.workspace, uctx, &mut shell.media, rmsg);
                     shell.apply_plugin_outcome(Some(&mpid), out);
+                }
+                if had_out_msgs {
+                    ui.ctx().request_repaint();
                 }
                 if rendered {
                     return;
@@ -843,6 +847,7 @@ fn render_unified_feed(
                 is_selected: idx == uf_state.focused_idx(),
             },
         });
+        ui.ctx().request_repaint();
     } else if let Some((idx, item_key)) = media_zoom_item {
         let mode = uf_state.stream.toggle_media_zoom(item_key, None);
         uf_state.virtual_list.reset();
@@ -855,6 +860,7 @@ fn render_unified_feed(
                 is_selected: idx == uf_state.focused_idx(),
             },
         });
+        ui.ctx().request_repaint();
     }
 
     if let Some(cid) = focus_child_tab {

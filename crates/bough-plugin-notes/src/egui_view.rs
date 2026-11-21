@@ -107,133 +107,133 @@ impl PluginView<NotesCore> for NotesEguiView {
 
         let pending_op = self.pending_scrolls.remove(&tab_id);
         let smooth_kb = ctx.smooth_keyboard_scrolling;
+        let scroll_id_salt = ("notes_plugin_scroll", tab_id);
+        let scroll_id = ui.make_persistent_id(scroll_id_salt);
+        let known_max_y = bough_egui::load_known_max_scroll_y(ui.ctx(), scroll_id);
         let mut scroll_area = ScrollArea::vertical()
-            .id_salt(("notes_plugin_scroll", tab_id))
+            .id_salt(scroll_id_salt)
             .animated(smooth_kb)
             .auto_shrink([false, false]);
-        let mut override_y: Option<f32> = None;
-        let mut smooth_delta_y: Option<f32> = None;
         let cur_y = self
             .scroll_states
             .get(&tab_id)
             .map_or(0.0, |(y, _)| *y);
+        let mut scroll_plan = bough_egui::NonVirtualScrollPlan::new(cur_y, known_max_y, None);
         if let Some(ref op) = pending_op {
-            if matches!(op, ScrollOp::ScrollBy(dy) if !smooth_kb && dy.abs() > 0.0)
-                && let ScrollOp::ScrollBy(dy) = op
-            {
-                smooth_delta_y = Some(*dy);
-            } else {
-                let _ = bough_egui::apply_non_virtual_scroll_op(
-                    op,
-                    cur_y,
-                    smooth_kb,
-                    &mut override_y,
-                    &mut smooth_delta_y,
-                );
-            }
+            scroll_plan.apply_op(op, smooth_kb);
         }
-        if let Some(y) = override_y {
+        if let Some(y) = scroll_plan.override_y {
             scroll_area = scroll_area.vertical_scroll_offset(y);
         }
 
         let (scroll_y, autoscroll) = self.scroll_states.entry(tab_id).or_default();
-        autoscroll.show_scroll_area(ui, scroll_area, pending_op.is_some(), scroll_y, &p, |ui| {
-            if let Some(dy) = smooth_delta_y {
-                ui.scroll_with_delta(egui::vec2(0.0, -dy));
-            }
+        let sa_out = autoscroll.show_scroll_area(
+            ui,
+            scroll_area,
+            pending_op.is_some(),
+            scroll_y,
+            &p,
+            |ui| {
+                scroll_plan.begin_content(ui);
 
-            Frame::NONE
-                .inner_margin(Margin::symmetric(20, 16))
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 10.0;
+                Frame::NONE
+                    .inner_margin(Margin::symmetric(20, 16))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 10.0;
 
-                    if let Some(d) = doc {
-                        for (idx, para) in d.paragraphs.iter().enumerate() {
-                            let is_curr = highlight_on && current_match == Some(idx);
-                            let is_hit = highlight_on && matches.contains(&idx);
-                            let fill = if is_curr {
-                                p.match_highlight
-                            } else if is_hit {
-                                p.bg_card_hover
-                            } else {
-                                p.bg_card
-                            };
-                            let fg = if is_curr {
-                                contrast_text_on_highlight(&p)
-                            } else {
-                                p.text_primary
-                            };
+                        if let Some(d) = doc {
+                            for (idx, para) in d.paragraphs.iter().enumerate() {
+                                let is_curr = highlight_on && current_match == Some(idx);
+                                let is_hit = highlight_on && matches.contains(&idx);
+                                let fill = if is_curr {
+                                    p.match_highlight
+                                } else if is_hit {
+                                    p.bg_card_hover
+                                } else {
+                                    p.bg_card
+                                };
+                                let fg = if is_curr {
+                                    contrast_text_on_highlight(&p)
+                                } else {
+                                    p.text_primary
+                                };
 
-                            let resp = Frame::NONE
-                                .fill(fill)
-                                .stroke(Stroke::new(1.0, p.border_color))
-                                .corner_radius(CornerRadius::same(6))
-                                .inner_margin(Margin::symmetric(14, 10))
-                                .show(ui, |ui| {
-                                    ui.set_min_width((ui.available_width() - 2.0).max(80.0));
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(para).size(14.0).color(fg),
-                                        )
-                                        .selectable(true),
+                                let resp = Frame::NONE
+                                    .fill(fill)
+                                    .stroke(Stroke::new(1.0, p.border_color))
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(Margin::symmetric(14, 10))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width((ui.available_width() - 2.0).max(80.0));
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(para).size(14.0).color(fg),
+                                            )
+                                            .selectable(true),
+                                        );
+                                    });
+
+                                if scroll_plan.target_sub_path(idx as u64).is_some() {
+                                    scroll_plan.record_aligned_rect(resp.response.rect);
+                                }
+                            }
+
+                            if !d.cross_links.is_empty() {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    ui.label(
+                                        RichText::new("Links:").size(13.0).color(p.text_secondary),
                                     );
+                                    for (label, url) in &d.cross_links {
+                                        if ui.button(label).clicked() {
+                                            emit(NotesMessage::OpenCrossLink(url.clone()));
+                                        }
+                                    }
                                 });
-
-                            if let Some(ScrollOp::AlignItem { item_key, .. }) = pending_op
-                                && item_key == idx as u64
-                            {
-                                ui.scroll_to_rect(resp.response.rect, Some(Align::Center));
                             }
                         }
 
-                        if !d.cross_links.is_empty() {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                ui.label(
-                                    RichText::new("Links:").size(13.0).color(p.text_secondary),
-                                );
-                                for (label, url) in &d.cross_links {
-                                    if ui.button(label).clicked() {
-                                        emit(NotesMessage::OpenCrossLink(url.clone()));
-                                    }
-                                }
-                            });
+                        ui.add_space(6.0);
+
+                        let prev_draft = snap
+                            .tab(tab_id)
+                            .map(|t| t.draft.clone())
+                            .unwrap_or_default();
+                        let mut draft_val = prev_draft.clone();
+                        let mut do_append = false;
+
+                        ui.horizontal(|ui| {
+                            let avail = (ui.available_width() - 80.0).max(120.0);
+                            let resp = ui.add(
+                                TextEdit::singleline(&mut draft_val)
+                                    .id(egui::Id::unique(("notes_draft_input", tab_id)))
+                                    .hint_text("Add paragraph to note...")
+                                    .desired_width(avail),
+                            );
+                            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                do_append = true;
+                            }
+                            if ui.button("Append").clicked() {
+                                do_append = true;
+                            }
+                        });
+
+                        if draft_val != prev_draft {
+                            emit(NotesMessage::DraftChanged(tab_id, draft_val));
                         }
-                    }
-
-                    ui.add_space(6.0);
-
-                    let prev_draft = snap
-                        .tab(tab_id)
-                        .map(|t| t.draft.clone())
-                        .unwrap_or_default();
-                    let mut draft_val = prev_draft.clone();
-                    let mut do_append = false;
-
-                    ui.horizontal(|ui| {
-                        let avail = (ui.available_width() - 80.0).max(120.0);
-                        let resp = ui.add(
-                            TextEdit::singleline(&mut draft_val)
-                                .id(egui::Id::unique(("notes_draft_input", tab_id)))
-                                .hint_text("Add paragraph to note...")
-                                .desired_width(avail),
-                        );
-                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            do_append = true;
-                        }
-                        if ui.button("Append").clicked() {
-                            do_append = true;
+                        if do_append {
+                            emit(NotesMessage::AppendParagraph(tab_id));
                         }
                     });
-
-                    if draft_val != prev_draft {
-                        emit(NotesMessage::DraftChanged(tab_id, draft_val));
-                    }
-                    if do_append {
-                        emit(NotesMessage::AppendParagraph(tab_id));
-                    }
-                });
-        });
+                scroll_plan.end_content(ui, smooth_kb);
+            },
+        );
+        bough_egui::store_known_max_scroll_y(
+            ui.ctx(),
+            sa_out.id,
+            sa_out.content_size.y,
+            sa_out.inner_rect.height(),
+        );
     }
 
     fn panel_meta(

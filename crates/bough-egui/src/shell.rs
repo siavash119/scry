@@ -4260,6 +4260,7 @@ impl BrowserShell {
                     &mut out_msgs,
                 );
                 set_active_private_rendering_tab(&ctx_for_priv, None);
+                let had_out_msgs = !out_msgs.is_empty();
                 for rmsg in out_msgs {
                     let pid = rmsg.plugin_id.clone();
                     let uctx = self.make_plugin_update_ctx(Some(wid));
@@ -4267,6 +4268,9 @@ impl BrowserShell {
                         .router
                         .update_plugin(&self.workspace, uctx, &mut self.media, rmsg);
                     self.apply_plugin_outcome(Some(&pid), out);
+                }
+                if had_out_msgs {
+                    ui.ctx().request_repaint();
                 }
             }
             ShellTabKind::Container => {
