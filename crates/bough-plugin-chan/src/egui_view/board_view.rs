@@ -6,14 +6,12 @@ use std::collections::BTreeSet;
 
 use bough_core::{CardMediaSpec, CardPadding, CardWidthMode, MediaExpansionMode, TabId};
 use bough_egui::{
-    EguiViewContext, PluginSnapshot, UniversalCard, compute_egui_card_width,
+    CardSlotRects, EguiViewContext, PluginSnapshot, UniversalCard, compute_egui_card_width,
     contrast_text_on_color, mark_card_pointer_consumed, mark_middle_press_consumed,
     reset_card_interaction_flags,
 };
 use bough_runtime::{MediaStore, ScrollOp};
-use egui::{
-    Align, CornerRadius, CursorIcon, Frame, Id, Margin, RichText, ScrollArea, Stroke, Ui,
-};
+use egui::{CornerRadius, CursorIcon, Frame, Id, Margin, RichText, ScrollArea, Stroke, Ui};
 
 use crate::core::{BoardMessage, ChanCore, Message, StreamViewport, TabSession, is_thread_visible};
 use crate::egui_view::media::{
@@ -117,48 +115,55 @@ pub fn ui_board_view(
     let vp_rect_pre = ui.available_rect_before_wrap();
     let vp_h = vp_rect_pre.height().max(200.0);
 
-    let mut override_y = tab_cache
+    let scroll_id_salt = ("chan_egui_board_scroll", tab_id, page);
+    let scroll_id = ui.make_persistent_id(scroll_id_salt);
+    let known_max_y = bough_egui::load_known_max_scroll_y(ui.ctx(), scroll_id);
+    let auto_override_y = tab_cache
         .board_autoscroll
         .pre_scroll_step(ui.ctx(), tab_cache.board_scroll_y);
-    let mut smooth_delta_y: Option<f32> = None;
-    let mut align_thread_no: Option<(u64, Option<Vec<u64>>)> = None;
     let now_time = ui.input(|i| i.time);
-    if ui.input(|i| i.smooth_scroll_delta.y.abs() > 0.1 || i.pointer.any_down())
-        || override_y.is_some()
+    let physical_wheel_scrolled = ui.input(|i| {
+        i.events.iter().any(|ev| {
+            matches!(
+                ev,
+                egui::Event::MouseWheel { delta, .. } if (delta.x.abs() + delta.y.abs()) > 0.0
+            )
+        })
+    });
+    if physical_wheel_scrolled
+        || ui.input(|i| i.pointer.any_down())
+        || auto_override_y.is_some()
         || !ctx.smooth_keyboard_scrolling
     {
         tab_cache.board_animating_until = 0.0;
     }
+    let mut scroll_plan = bough_egui::NonVirtualScrollPlan::new(
+        tab_cache.board_scroll_y,
+        known_max_y,
+        auto_override_y,
+    );
     for op in std::mem::take(&mut tab_cache.pending_board_ops) {
-        let is_snap = matches!(op, ScrollOp::SnapTop | ScrollOp::SnapBottom);
-        if let Some((item_key, sub_path)) = bough_egui::apply_non_virtual_scroll_op(
-            &op,
-            tab_cache.board_scroll_y,
-            ctx.smooth_keyboard_scrolling,
-            &mut override_y,
-            &mut smooth_delta_y,
-        ) {
-            align_thread_no = Some((item_key, sub_path));
-            if ctx.smooth_keyboard_scrolling {
-                tab_cache.board_animating_until = now_time + 0.32;
-            }
-        } else if is_snap && ctx.smooth_keyboard_scrolling {
+        let is_anim_op = matches!(
+            op,
+            ScrollOp::SnapTop | ScrollOp::SnapBottom | ScrollOp::AlignItem { .. }
+        );
+        scroll_plan.apply_op(&op, ctx.smooth_keyboard_scrolling);
+        if is_anim_op && ctx.smooth_keyboard_scrolling {
             tab_cache.board_animating_until = now_time + 0.32;
         }
     }
 
     let mut sa = ScrollArea::vertical()
-        .id_salt(("chan_egui_board_scroll", tab_id, page))
+        .id_salt(scroll_id_salt)
         .animated(ctx.smooth_keyboard_scrolling)
         .auto_shrink([false, false]);
-    if let Some(y) = override_y {
+    if let Some(y) = scroll_plan.override_y {
         sa = sa.vertical_scroll_offset(y);
     }
 
+    let mut deferred_scroll_issued = false;
     let sa_out = sa.show(ui, |ui| {
-        if let Some(dy) = smooth_delta_y {
-            ui.scroll_with_delta(egui::vec2(0.0, -dy));
-        }
+        scroll_plan.begin_content(ui);
         Frame::NONE.inner_margin(Margin::same(12)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 12.0;
 
@@ -228,7 +233,7 @@ pub fn ui_board_view(
                     current_path: &op_path,
                     expansion_mode: media_mode,
                     max_thumbnail_box: 175.0,
-                    max_inner_width: (max_op_outer_w - 24.0).max(160.0),
+                    max_inner_width: (max_op_outer_w - 28.0).max(160.0),
                     max_expanded_height: max_op_exp_h,
                     col_gap: 12.0,
                     font_scale: scale,
@@ -299,7 +304,7 @@ pub fn ui_board_view(
                                 current_path: &r_media_path,
                                 expansion_mode: r_mode,
                                 max_thumbnail_box: 90.0,
-                                max_inner_width: (reply_avail_w - 20.0).max(140.0),
+                                max_inner_width: (reply_avail_w - 24.0).max(140.0),
                                 max_expanded_height: max_op_exp_h,
                                 col_gap: 10.0,
                                 font_scale: scale,
@@ -386,7 +391,8 @@ pub fn ui_board_view(
                 };
 
                 let msg_cell: RefCell<Vec<Message>> = RefCell::new(Vec::new());
-                let reply_rects: RefCell<Vec<(Vec<u64>, egui::Rect)>> = RefCell::new(Vec::new());
+                let reply_rects: RefCell<Vec<(u64, Vec<u64>, CardSlotRects)>> =
+                    RefCell::new(Vec::new());
 
                 let resp = {
                     let msg_ref = &msg_cell;
@@ -652,7 +658,7 @@ pub fn ui_board_view(
 
                             for reply in thread.replies() {
                                 let mut tmp_msgs = Vec::new();
-                                let r_rect = render_board_preview_reply(
+                                let r_slots = render_board_preview_reply(
                                     ui,
                                     tab_id,
                                     core,
@@ -664,11 +670,12 @@ pub fn ui_board_view(
                                     op.no,
                                     idx,
                                     reply,
+                                    vp_h,
                                     ctx,
                                     &mut tmp_msgs,
                                 );
                                 if let Ok(mut rr) = rrects_ref.try_borrow_mut() {
-                                    rr.push((vec![op.no, reply.no], r_rect));
+                                    rr.push((reply.no, vec![op.no, reply.no], r_slots));
                                 }
                                 if !tmp_msgs.is_empty()
                                     && let Ok(mut g) = msg_ref.try_borrow_mut()
@@ -697,26 +704,64 @@ pub fn ui_board_view(
                     }));
                 }
 
-                if let Some((target_key, ref sub_path)) = align_thread_no
-                    && target_key == op.no
-                {
-                    let target_rect = sub_path
-                        .as_ref()
-                        .and_then(|sp| {
-                            reply_rects
-                                .borrow()
-                                .iter()
-                                .find(|(p_vec, _)| p_vec == sp)
-                                .map(|(_, r)| *r)
-                        })
-                        .unwrap_or(resp.card_rect);
-                    ui.scroll_to_rect(target_rect, Some(Align::Center));
+                if let Some(sub_path) = scroll_plan.target_sub_path(op.no).cloned() {
+                    if let Some(ref sp) = sub_path
+                        && let Some(r_slots) = reply_rects
+                            .borrow()
+                            .iter()
+                            .find(|(_, p_vec, _)| p_vec == sp)
+                            .map(|&(_, _, s)| s)
+                    {
+                        scroll_plan.record_aligned_slots(
+                            r_slots.card_rect,
+                            r_slots.body_rect,
+                            r_slots.media_rect,
+                        );
+                    } else {
+                        let op_own_rect = egui::Rect::from_min_max(
+                            resp.card_rect.min,
+                            egui::pos2(
+                                resp.card_rect.max.x,
+                                (resp.body_rect.max.y + 12.0).min(resp.card_rect.max.y),
+                            ),
+                        );
+                        scroll_plan.record_aligned_slots(
+                            op_own_rect,
+                            resp.body_rect,
+                            resp.media_rect,
+                        );
+                    }
+                } else {
+                    let matched_reply = reply_rects
+                        .borrow()
+                        .iter()
+                        .find(|(reply_no, _, _)| scroll_plan.target_sub_path(*reply_no).is_some())
+                        .map(|&(_, _, s)| s);
+                    if let Some(r_slots) = matched_reply {
+                        scroll_plan.record_aligned_slots(
+                            r_slots.card_rect,
+                            r_slots.body_rect,
+                            r_slots.media_rect,
+                        );
+                    }
                 }
             }
         });
+        deferred_scroll_issued = scroll_plan.end_content(ui, ctx.smooth_keyboard_scrolling);
     });
 
+    if deferred_scroll_issued {
+        ui.ctx().request_repaint();
+    }
+
     let actual_vp = sa_out.inner_rect;
+    let max_y = bough_egui::store_known_max_scroll_y(
+        ui.ctx(),
+        sa_out.id,
+        sa_out.content_size.y,
+        actual_vp.height(),
+    );
+    tab_cache.board_autoscroll.set_max_scroll_y(max_y);
     let actual_scroll_y = sa_out.state.clamped_offset().y.max(0.0);
     let actual_content_h = sa_out.content_size.y.max(actual_vp.height());
     tab_cache.board_scroll_y = actual_scroll_y;
@@ -732,7 +777,7 @@ pub fn ui_board_view(
             viewport_width: actual_vp.width(),
             viewport_height: actual_vp.height(),
             content_height: actual_content_h,
-            suppress_focus_clamp: align_thread_no.is_some(),
+            suppress_focus_clamp: scroll_plan.has_programmatic_target,
             clamped_focused_idx: None,
         })));
     }
@@ -760,9 +805,10 @@ fn render_board_preview_reply(
     thread_no: u64,
     thread_idx: usize,
     reply: &Post,
+    vp_h: f32,
     ctx: &EguiViewContext<'_>,
     out_messages: &mut Vec<Message>,
-) -> egui::Rect {
+) -> CardSlotRects {
     let p = ctx.palette;
     let scale = core.settings.effective_post_font_scale();
     let s_body = (11.0 * scale).round();
@@ -782,7 +828,11 @@ fn render_board_preview_reply(
     let is_you = session.is_you_post(reply.no);
     let quotes_you = session.quotes_you_post(reply);
 
-    let mut rect_out = egui::Rect::NOTHING;
+    let mut slots_out = CardSlotRects {
+        card_rect: egui::Rect::NOTHING,
+        body_rect: egui::Rect::NOTHING,
+        media_rect: None,
+    };
     ui.horizontal_top(|ui| {
         ui.add_space(28.0);
         let avail_w = ui.available_width().max(160.0);
@@ -796,7 +846,7 @@ fn render_board_preview_reply(
                 }
             }
         };
-        let max_exp_h = (ctx.window_size.y - 200.0).max(200.0);
+        let max_exp_h = (vp_h - 140.0).max(200.0);
 
         let file_info_str = format_post_file_info(reply);
         let configured_media = configure_egui_post_media(EguiPostMediaConfig {
@@ -809,7 +859,7 @@ fn render_board_preview_reply(
             current_path: &reply_media_path,
             expansion_mode: media_mode,
             max_thumbnail_box: 90.0,
-            max_inner_width: (max_outer_w - 20.0).max(140.0),
+            max_inner_width: (max_outer_w - 24.0).max(140.0),
             max_expanded_height: max_exp_h,
             col_gap: 10.0,
             font_scale: scale,
@@ -991,8 +1041,12 @@ fn render_board_preview_reply(
                 path: reply_card_path,
             }));
         }
-        rect_out = resp.card_rect;
+        slots_out = CardSlotRects {
+            card_rect: resp.card_rect,
+            body_rect: resp.body_rect,
+            media_rect: resp.media_rect,
+        };
     });
 
-    rect_out
+    slots_out
 }

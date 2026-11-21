@@ -153,9 +153,25 @@ impl ChanCore {
                         .expanded_media_paths()
                         .into_iter()
                         .find(|p| p.last() == Some(&post_no))
-                        && state.is_focused_media_path(&tab_kind, &exp_path, &self.compiled_filters)
                     {
-                        state.set_pending_media_check(exp_path);
+                        let matches_pending_check = match &state.stream.pending_post_layout_check {
+                            Some(bough_core::StreamPostLayoutCheck::ExpandedMedia {
+                                item_key,
+                                sub_key,
+                                is_expanded: true,
+                                ..
+                            }) => {
+                                let pending_path =
+                                    sub_key.clone().unwrap_or_else(|| vec![*item_key]);
+                                pending_path == exp_path
+                            }
+                            _ => false,
+                        };
+                        if state.is_focused_media_path(&tab_kind, &exp_path, &self.compiled_filters)
+                            || matches_pending_check
+                        {
+                            state.set_pending_media_check(exp_path);
+                        }
                     }
                 }
                 PluginTask::none()

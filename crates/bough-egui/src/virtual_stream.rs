@@ -71,6 +71,17 @@ fn was_any_key_pressed_this_frame(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(any_key_pressed_flag_id()).unwrap_or(false))
 }
 
+fn has_physical_wheel_event(ctx: &egui::Context) -> bool {
+    ctx.input(|i| {
+        i.events.iter().any(|ev| {
+            matches!(
+                ev,
+                egui::Event::MouseWheel { delta, .. } if (delta.x.abs() + delta.y.abs()) > 0.0
+            )
+        })
+    })
+}
+
 /// Reusable middle-click velocity auto-scroll controller for `egui::ScrollArea::vertical()` streams.
 ///
 /// Yields automatically to child background-open clicks (`was_middle_press_consumed`), paints a
@@ -81,11 +92,16 @@ pub struct MiddleClickAutoScroll {
     origin: Option<Pos2>,
     last_time: Option<f64>,
     cancelled_this_frame: bool,
+    max_scroll_y: Option<f32>,
 }
 
 impl MiddleClickAutoScroll {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn set_max_scroll_y(&mut self, max_scroll_y: f32) {
+        self.max_scroll_y = Some(max_scroll_y.max(0.0));
     }
 
     pub fn is_active(&self) -> bool {
@@ -117,11 +133,11 @@ impl MiddleClickAutoScroll {
                     .any(|ev| matches!(ev, egui::Event::Key { pressed: true, .. }))
             });
         let should_cancel = any_key
+            || has_physical_wheel_event(ctx)
             || ctx.input(|i| {
                 i.pointer.button_pressed(PointerButton::Primary)
                     || i.pointer.button_pressed(PointerButton::Middle)
                     || i.pointer.button_pressed(PointerButton::Secondary)
-                    || i.smooth_scroll_delta.y.abs() > 0.1
             });
         if should_cancel {
             self.cancel();
@@ -152,7 +168,10 @@ impl MiddleClickAutoScroll {
         }
         let eff = dy.abs() - deadzone;
         let speed_px_per_sec = (eff.powf(1.55) * 0.85).min(65_000.0);
-        let next_y = (current_scroll_y + dy.signum() * speed_px_per_sec * dt).max(0.0);
+        let raw_next = (current_scroll_y + dy.signum() * speed_px_per_sec * dt).max(0.0);
+        let next_y = self
+            .max_scroll_y
+            .map_or(raw_next, |max_y| raw_next.min(max_y));
         Some(next_y)
     }
 
@@ -201,6 +220,7 @@ impl MiddleClickAutoScroll {
         }
         let out = scroll_area.show(ui, add_contents);
         *current_scroll_y = out.state.clamped_offset().y.max(0.0);
+        self.set_max_scroll_y((out.content_size.y - out.inner_rect.height()).max(0.0));
         self.post_scroll_area(ui, out.inner_rect, palette);
         out
     }
@@ -656,8 +676,9 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         let mut override_scroll_y: Option<f32> = None;
         let mut target_suppresses_clamp = false;
 
-        let wheel_scrolled = ui.input(|i| i.smooth_scroll_delta.y.abs() > 0.1);
-        let user_interacted = wheel_scrolled
+        let physical_wheel_scrolled = has_physical_wheel_event(ui.ctx());
+        let smooth_wheel_moved = ui.input(|i| i.smooth_scroll_delta.y.abs() > 0.1);
+        let user_interacted = physical_wheel_scrolled
             || ui.input(|i| {
                 i.pointer.button_down(PointerButton::Primary)
                     || i.pointer.button_pressed(PointerButton::Middle)
@@ -665,7 +686,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         if user_interacted {
             self.smooth_target = None;
         }
-        if wheel_scrolled {
+        if physical_wheel_scrolled || (smooth_wheel_moved && !self.is_stabilizing_scroll()) {
             self.suppress_next_core_clamp = false;
         }
 
@@ -902,7 +923,10 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                         } else {
                             self.stream.suppress_next_scroll_focus_clamp = true;
                             let target_y = (self.stream.scroll_y + d).max(0.0);
-                            if self.smooth_keyboard_scrolling && d.abs() >= 1.0 {
+                            if self.smooth_keyboard_scrolling
+                                && d.abs() >= 1.0
+                                && (!is_post_layout_mode || align.remaining_passes > 1)
+                            {
                                 let now = ui.input(|i| i.time);
                                 let dur = (d.abs() / 1000.0).clamp(0.10, 0.22) as f64;
                                 self.smooth_target = Some(SmoothScrollTarget {
@@ -912,10 +936,10 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                                     end_time: now + dur,
                                     suppress_focus_clamp: true,
                                 });
-                                align.remaining_passes = 0;
+                                align.remaining_passes = if is_post_layout_mode { 1 } else { 0 };
                             } else {
                                 override_scroll_y = Some(target_y);
-                                align.remaining_passes = if is_post_layout_mode {
+                                align.remaining_passes = if is_post_layout_mode && align.remaining_passes > 1 {
                                     1
                                 } else {
                                     align.remaining_passes.saturating_sub(1)
@@ -986,6 +1010,10 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         }
 
         self.slot_rects.clear();
+
+        if override_scroll_y.is_some() && !physical_wheel_scrolled {
+            ui.ctx().input_mut(|i| i.smooth_scroll_delta.y = 0.0);
+        }
 
         let mut sa = ScrollArea::vertical()
             .id_salt(scroll_id)

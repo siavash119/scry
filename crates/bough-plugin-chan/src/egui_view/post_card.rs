@@ -413,7 +413,7 @@ pub fn render_stream_post_card(
 
     let avail_stream_w = ui.available_width().max(200.0);
     let max_outer_w = env.effective_max_outer_width(avail_stream_w);
-    let max_inner_w = (max_outer_w - 20.0).max(160.0);
+    let max_inner_w = (max_outer_w - 28.0).max(160.0);
     let max_exp_h = (env.viewport_height - 140.0).max(200.0);
     let max_thumb_box = if env.is_container { 175.0 } else { 200.0 };
     let media_mode: MediaExpansionMode = env.session.media_expansion_mode_at_path(&current_path);
@@ -779,8 +779,8 @@ fn compute_nested_children_min_inner_width(
     let for_screenshot = env.for_screenshot;
     let nested_avail_w = (parent_avail_inner_w - 20.0).max(160.0);
     let max_nested_outer_w = env.effective_max_outer_width(nested_avail_w);
-    let max_nested_inner_w = (max_nested_outer_w - 18.0).max(140.0);
-    let max_exp_h = (env.viewport_height - 110.0).max(200.0);
+    let max_nested_inner_w = (max_nested_outer_w - 24.0).max(140.0);
+    let max_exp_h = (env.viewport_height - 140.0).max(200.0);
     let padding = CardPadding {
         top: 8.0,
         right: 10.0,
@@ -940,8 +940,8 @@ fn render_nested_replies_recursive(
             ui.add_space(20.0);
             let nested_avail_w = ui.available_width().max(160.0);
             let max_nested_outer_w = env.effective_max_outer_width(nested_avail_w);
-            let max_nested_inner_w = (max_nested_outer_w - 18.0).max(140.0);
-            let max_exp_h = (env.viewport_height - 110.0).max(200.0);
+            let max_nested_inner_w = (max_nested_outer_w - 24.0).max(140.0);
+            let max_exp_h = (env.viewport_height - 140.0).max(200.0);
 
             let num_prefix = if env.is_container {
                 format!("↳ /{child_board}/#")

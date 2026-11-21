@@ -4868,6 +4868,1352 @@ fn test_egui_comment_galleys_never_corrupt_atlas_uvs_across_scaling_and_style_up
     check_uvs(&ctx, "after_scaling_atlas_overflow_reset");
 }
 
+fn visible_clipped_texts(output: &egui::FullOutput) -> Vec<String> {
+    fn walk(shape: &egui::epaint::Shape, clip: egui::Rect, out: &mut Vec<String>) {
+        match shape {
+            egui::epaint::Shape::Text(t) => {
+                let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                if rect.intersects(clip) && clip.width() > 0.0 && clip.height() > 0.0 {
+                    out.push(t.galley.text().to_string());
+                }
+            }
+            egui::epaint::Shape::Vec(shapes) => {
+                for s in shapes {
+                    walk(s, clip, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &output.shapes {
+        walk(&clipped.shape, clipped.clip_rect, &mut out);
+    }
+    out
+}
+
+#[test]
+fn test_egui_gallery_and_catalog_j_at_last_item_never_flashes_blank_frame() {
+    use bough_runtime::{SettingsEvent, ShellSettingsMessage};
+    use rschan::core::PostStreamMessage;
+    use rschan::model::api::catalog::{CatalogPage, CatalogThread};
+    use rschan::model::session::ThreadViewMode;
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_gallery_catalog_j_last_flash");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+    let press_key_ev = |shell: &mut BrowserShell,
+                        ctx: &egui::Context,
+                        key: egui::Key,
+                        shift: bool| {
+        shell.run_headless_frame(
+            ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers {
+                        shift,
+                        ..Default::default()
+                    },
+                }],
+                ..Default::default()
+            },
+        )
+    };
+
+    // 0. Minimised 1-item Gallery & 1-item Catalog (`max_scroll == 0`): pressing `j` once on the
+    //    sole item immediately emits `ScrollOp::SnapBottom` and must NEVER shift the sole card
+    //    off-screen (`-999,000px`) or produce a negative scroll offset!
+    let single_gal_tab = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/969000");
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id: single_gal_tab,
+            result: Ok(Thread {
+                posts: vec![Post {
+                    no: 969_000,
+                    resto: 0,
+                    time: 1_715_000_000,
+                    name: "Anonymous".to_string(),
+                    tim: Some(1_715_000_000_000),
+                    filename: Some("sole_pic".to_string()),
+                    ext: Some(".png".to_string()),
+                    w: Some(800),
+                    h: Some(600),
+                    tn_w: Some(125),
+                    tn_h: Some(94),
+                    fsize: Some(64_000),
+                    ..Default::default()
+                }],
+            }),
+        },
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::ViewModeChanged(ThreadViewMode::Gallery)),
+    );
+    let _ = shell.run_headless_frame(&ctx, raw());
+    let single_before = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_gallery_card_id(single_gal_tab, 969_000),
+    )
+    .expect("sole gallery card rect");
+    let out_single_gal = press_key_ev(&mut shell, &ctx, egui::Key::J, false);
+    let single_during = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_gallery_card_id(single_gal_tab, 969_000),
+    )
+    .expect("sole gallery card rect on j");
+    assert!(
+        (single_during.min.y - single_before.min.y).abs() < 1.0
+            && visible_clipped_texts(&out_single_gal)
+                .iter()
+                .any(|t| t.contains("sole_pic")),
+        "1-item Gallery must stay stationary on `j` without flashing blank: before={single_before:?} during={single_during:?}"
+    );
+
+    // 1. Multi-row Gallery Mode (24 image posts, taller than viewport): step `j` to `#970023`, then
+    //    press `j` at the end and `G` (`SnapBottom`), under both instant and smooth keyboard scrolling!
+    let gal_tab = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/970000");
+    let posts: Vec<Post> = (0..24_u64)
+        .map(|i| Post {
+            no: 970_000 + i,
+            resto: if i == 0 { 0 } else { 970_000 },
+            time: 1_715_000_000 + i,
+            name: "Anonymous".to_string(),
+            com: Some(format!("Gallery post #{i}")),
+            tim: Some(1_715_000_000_000 + i),
+            filename: Some(format!("pic_{i:02}")),
+            ext: Some(".png".to_string()),
+            w: Some(800),
+            h: Some(600),
+            tn_w: Some(125),
+            tn_h: Some(94),
+            fsize: Some(80_000),
+            ..Default::default()
+        })
+        .collect();
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id: gal_tab,
+            result: Ok(Thread { posts }),
+        },
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::ViewModeChanged(ThreadViewMode::Gallery)),
+    );
+    let _ = shell.run_headless_frame(&ctx, raw());
+    let _ = shell.run_headless_frame(&ctx, raw());
+
+    for _ in 0..23 {
+        let _ = press_key_ev(&mut shell, &ctx, egui::Key::J, false);
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+    let before_gal_rect = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_gallery_card_id(gal_tab, 970_023),
+    )
+    .expect("last gallery card rect before j at end");
+    assert!(
+        before_gal_rect.intersects(screen),
+        "Precondition: last gallery card #970023 must be on-screen before pressing j at end; got {before_gal_rect:?}"
+    );
+
+    // Press `j` while ALREADY at the last gallery picture (#970023):
+    let out_gal_j_end = press_key_ev(&mut shell, &ctx, egui::Key::J, false);
+    let during_gal_rect = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_gallery_card_id(gal_tab, 970_023),
+    )
+    .expect("last gallery card rect on frame j pressed at end");
+    let vis_gal_texts = visible_clipped_texts(&out_gal_j_end);
+    assert!(
+        during_gal_rect.intersects(screen) && vis_gal_texts.iter().any(|t| t.contains("pic_23")),
+        "Gallery flashed blank on `j` at last picture! before={before_gal_rect:?}, during={during_gal_rect:?}"
+    );
+
+    // 2. Multi-row Catalog View (24 catalog threads): step `j` to `#980023`, then press `j` at the
+    //    end (both instant AND with `smooth_keyboard_scrolling = true` across animation frames!)
+    let cat_tab = open_url_and_settle(&mut shell, &ctx, screen, "/g/catalog");
+    let threads: Vec<CatalogThread> = (0..24_u64)
+        .map(|i| CatalogThread {
+            no: 980_000 + i,
+            time: 1_715_100_000 + i * 60,
+            sub: Some(format!("CatTopic_{i:02}")),
+            com: Some(format!("Catalog teaser #{i}")),
+            replies: Some(10),
+            images: Some(3),
+            ..Default::default()
+        })
+        .collect();
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CatalogLoaded {
+            tab_id: cat_tab,
+            result: Ok(vec![CatalogPage { page: 1, threads }]),
+        },
+    );
+    let _ = shell.run_headless_frame(&ctx, raw());
+    let _ = shell.run_headless_frame(&ctx, raw());
+
+    for _ in 0..23 {
+        let _ = press_key_ev(&mut shell, &ctx, egui::Key::J, false);
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+    let before_cat_rect = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_catalog_card_id(cat_tab, 980_023),
+    )
+    .expect("last catalog card rect before j at end");
+    assert!(
+        before_cat_rect.intersects(screen),
+        "Precondition: last catalog card #980023 must be on-screen before pressing j at end; got {before_cat_rect:?}"
+    );
+
+    // Press `j` while ALREADY at the last catalog card (#980023):
+    let out_cat_j_end = press_key_ev(&mut shell, &ctx, egui::Key::J, false);
+    let during_cat_rect = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_catalog_card_id(cat_tab, 980_023),
+    )
+    .expect("last catalog card rect on frame j pressed at end");
+    let vis_cat_texts = visible_clipped_texts(&out_cat_j_end);
+    assert!(
+        during_cat_rect.intersects(screen)
+            && vis_cat_texts.iter().any(|t| t.contains("CatTopic_23")),
+        "Catalog flashed blank on `j` at last thread! before={before_cat_rect:?}, during={during_cat_rect:?}"
+    );
+
+    // Enable smooth keyboard scrolling, jump top (`g`), jump bottom (`G`), and press `j` at end:
+    // every intermediate animation frame must keep catalog cards visible (zero black overshoot)!
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::ToggleSmoothKeyboardScrolling(true),
+        false,
+    ));
+    let mut mono_t = ctx.input(|i| i.time) + 0.05;
+    let _ = press_key_ev(&mut shell, &ctx, egui::Key::G, false);
+    for step in 0..8 {
+        mono_t += 0.05;
+        let out_step = shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(mono_t),
+                predicted_dt: 0.05,
+                ..Default::default()
+            },
+        );
+        assert!(
+            visible_clipped_texts(&out_step)
+                .iter()
+                .any(|t| t.starts_with("CatTopic_")),
+            "Smooth `g` frame {step} must never flash empty catalog"
+        );
+    }
+    let out_smooth_big_g = press_key_ev(&mut shell, &ctx, egui::Key::G, true);
+    assert!(
+        visible_clipped_texts(&out_smooth_big_g)
+            .iter()
+            .any(|t| t.starts_with("CatTopic_")),
+        "Smooth `G` (`SnapBottom`) initial frame must never flash empty catalog"
+    );
+    for step in 0..10 {
+        mono_t += 0.05;
+        let out_step = shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(mono_t),
+                predicted_dt: 0.05,
+                ..Default::default()
+            },
+        );
+        assert!(
+            visible_clipped_texts(&out_step)
+                .iter()
+                .any(|t| t.starts_with("CatTopic_")),
+            "Smooth `G` animation frame {step} must never overshoot max_scroll_y into blank space"
+        );
+    }
+    let out_smooth_j_end = press_key_ev(&mut shell, &ctx, egui::Key::J, false);
+    let smooth_end_rect = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_catalog_card_id(cat_tab, 980_023),
+    )
+    .expect("last catalog card rect after smooth G + j");
+    let smooth_end_texts = visible_clipped_texts(&out_smooth_j_end);
+    assert!(
+        smooth_end_rect.intersects(screen)
+            && smooth_end_texts.iter().any(|t| t.contains("CatTopic_23")),
+        "Smooth `j` at last catalog thread must keep #980023 visible without flashing blank: rect={smooth_end_rect:?}"
+    );
+}
+
+#[test]
+fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_bottom_image_expand_fits");
+    shell.install_loaders(&ctx);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+    let press_key_ev = |shell: &mut BrowserShell,
+                        ctx: &egui::Context,
+                        key: egui::Key,
+                        shift: bool| {
+        shell.run_headless_frame(
+            ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers {
+                        shift,
+                        ..Default::default()
+                    },
+                }],
+                ..Default::default()
+            },
+        )
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/990000");
+    let run_reactive_until_idle =
+        |shell: &mut BrowserShell, ctx: &egui::Context, mut last_out: egui::FullOutput| {
+            let mut frames = 0usize;
+            while last_out
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .is_some_and(|vp| vp.repaint_delay.is_zero())
+                && frames < 16
+            {
+                last_out = shell.run_headless_frame(ctx, raw());
+                frames += 1;
+            }
+            frames
+        };
+
+    let posts: Vec<Post> = (0..50_u64)
+        .map(|i| {
+            let no = 990_000 + i;
+            let has_img = i == 0 || i == 49;
+            Post {
+                no,
+                resto: if i == 0 { 0 } else { 990_000 },
+                time: 1_716_000_000 + i,
+                name: "Anonymous".to_string(),
+                com: Some(
+                    "Post body line 1<br>line 2<br>line 3<br>line 4<br>line 5<br>line 6<br>line 7<br>line 8"
+                        .to_string(),
+                ),
+                tim: has_img.then_some(1_716_000_000_000 + i),
+                filename: has_img.then(|| format!("bottom_img_{i}")),
+                ext: has_img.then(|| ".png".to_string()),
+                w: has_img.then_some(1920),
+                h: has_img.then_some(1440),
+                tn_w: has_img.then_some(125),
+                tn_h: has_img.then_some(94),
+                fsize: has_img.then_some(240_000),
+                ..Default::default()
+            }
+        })
+        .collect();
+    let thread_data = Thread { posts };
+    {
+        let mut thumb_buf = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            125,
+            94,
+            image::Rgb([40, 120, 200]),
+        ))
+        .write_to(
+            &mut std::io::Cursor::new(&mut thumb_buf),
+            image::ImageFormat::Jpeg,
+        )
+        .expect("encode thumb");
+        let mut full_buf = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+            32,
+            24,
+            image::Rgb([90, 200, 120]),
+        ))
+        .write_to(
+            &mut std::io::Cursor::new(&mut full_buf),
+            image::ImageFormat::Png,
+        )
+        .expect("encode full png");
+
+        let store = &shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan").archive;
+        store
+            .save_thread("g", 990_000, &thread_data)
+            .expect("save thread");
+        let tdir = store.resolve_thread_dir("g", 1_716_000_000, 990_000);
+        std::fs::create_dir_all(tdir.join("thumbnails")).expect("mkdir thumbnails");
+        std::fs::write(tdir.join("thumbnails/1716000000049s.jpg"), &thumb_buf)
+            .expect("write thumb 49");
+        std::fs::write(tdir.join("1716000000049.png"), &full_buf).expect("write full 49");
+        store.invalidate_negative_caches();
+    }
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(thread_data),
+        },
+    );
+    let init_out = shell.run_headless_frame(&ctx, raw());
+    let _ = run_reactive_until_idle(&mut shell, &ctx, init_out);
+
+    // Jump to bottom (`G`) so bottom post #990049 sits at the bottom of the screen
+    let out_g = press_key_ev(&mut shell, &ctx, egui::Key::G, true);
+    let _ = run_reactive_until_idle(&mut shell, &ctx, out_g);
+
+    let before_rect = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_id, 990_049),
+    )
+    .expect("bottom post #990049 mounted at bottom");
+
+    // Scenario A: Press Enter (`o`) on focused bottom post #990049 (reactive loop ONLY!)
+    let out_a = press_key_ev(&mut shell, &ctx, egui::Key::Enter, false);
+    let frames_a = run_reactive_until_idle(&mut shell, &ctx, out_a);
+    let after_a_rect = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_id, 990_049),
+    )
+    .expect("bottom post #990049 after Enter expand");
+
+    // Collapse #990049, focus #990048 (`k`), and CLICK #990049's thumbnail with the mouse (reactive loop ONLY!)
+    let out_col = press_key_ev(&mut shell, &ctx, egui::Key::Enter, false);
+    let _ = run_reactive_until_idle(&mut shell, &ctx, out_col);
+    let out_k = press_key_ev(&mut shell, &ctx, egui::Key::K, false);
+    let _ = run_reactive_until_idle(&mut shell, &ctx, out_k);
+
+    let collapsed_49 = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_id, 990_049),
+    )
+    .expect("collapsed #990049 before click");
+    let thumb_click_pt = egui::pos2(collapsed_49.min.x + 50.0, collapsed_49.min.y + 85.0);
+    let _ = shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![
+                egui::Event::PointerMoved(thumb_click_pt),
+                egui::Event::PointerButton {
+                    pos: thumb_click_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    let out_click_release = shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![
+                egui::Event::PointerMoved(thumb_click_pt),
+                egui::Event::PointerButton {
+                    pos: thumb_click_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    let frames_b = run_reactive_until_idle(&mut shell, &ctx, out_click_release);
+    let after_b_rect = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_id, 990_049),
+    )
+    .expect("bottom post #990049 after click expand");
+
+    // Scenario C: Collapse #990049 via click, then CLICK #990049's thumbnail a SECOND time once
+    // both disk file and egui TextureManager cache are warm (zero async tasks, zero loader repaints)!
+    let collapse_pt = egui::pos2(after_b_rect.min.x + 120.0, after_b_rect.min.y + 120.0);
+    let _ = shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![
+                egui::Event::PointerMoved(collapse_pt),
+                egui::Event::PointerButton {
+                    pos: collapse_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    let out_col_click = shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![
+                egui::Event::PointerMoved(collapse_pt),
+                egui::Event::PointerButton {
+                    pos: collapse_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    let _ = run_reactive_until_idle(&mut shell, &ctx, out_col_click);
+    // Force one frame if collapse itself starved, then click thumbnail at bottom with warm texture cache!
+    let _ = shell.run_headless_frame(&ctx, raw());
+    let _ = shell.run_headless_frame(&ctx, raw());
+
+    let collapsed_c = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_id, 990_049),
+    )
+    .expect("collapsed #990049 before warm-cache click");
+    let warm_click_pt = egui::pos2(collapsed_c.min.x + 50.0, collapsed_c.min.y + 85.0);
+    let _ = shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![
+                egui::Event::PointerMoved(warm_click_pt),
+                egui::Event::PointerButton {
+                    pos: warm_click_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    let out_warm_release = shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![
+                egui::Event::PointerMoved(warm_click_pt),
+                egui::Event::PointerButton {
+                    pos: warm_click_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    let frames_c = run_reactive_until_idle(&mut shell, &ctx, out_warm_release);
+    let after_c_rect = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_id, 990_049),
+    )
+    .expect("bottom post #990049 after warm-cache click");
+
+    let (_, vp_y, vp_h, _) = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| (s.scroll_y, s.viewport_y, s.viewport_height, s.content_height))
+        .expect("session viewport");
+    let vp_bottom = vp_y + vp_h;
+
+    assert!(
+        after_a_rect.height() > before_rect.height() + 300.0
+            && after_a_rect.min.y >= vp_y - 2.0
+            && after_a_rect.min.y + 687.0 <= vp_bottom + 40.0,
+        "Expanding focused bottom image via Enter must fit image in viewport [{vp_y:.1}..{vp_bottom:.1}], got before={before_rect:?} after_a={after_a_rect:?} (frames_a={frames_a})"
+    );
+    assert!(
+        after_b_rect.height() > collapsed_49.height() + 300.0
+            && after_b_rect.min.y >= vp_y - 2.0
+            && after_b_rect.min.y + 687.0 <= vp_bottom + 40.0,
+        "Clicking bottom image in reactive mode must expand AND scroll image into viewport [{vp_y:.1}..{vp_bottom:.1}] without hanging on mouse release! got collapsed={collapsed_49:?} after_b={after_b_rect:?} (frames_b={frames_b})"
+    );
+    assert!(
+        after_c_rect.height() > collapsed_c.height() + 300.0
+            && after_c_rect.min.y >= vp_y - 2.0
+            && after_c_rect.min.y + 687.0 <= vp_bottom + 40.0,
+        "Warm-cache click on bottom image must expand AND fit image in viewport [{vp_y:.1}..{vp_bottom:.1}]! got collapsed={collapsed_c:?} after_c={after_c_rect:?} (frames_c={frames_c})"
+    );
+
+    let media_c_rect = shell
+        .router()
+        .plugin_view::<rschan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
+        .and_then(|v| v.post_stream_media_rect(tab_id, 990_049, None))
+        .expect("media_rect for #990049");
+    assert!(
+        media_c_rect.min.y >= vp_y - 1.0 && media_c_rect.max.y <= vp_bottom + 1.0,
+        "Warm-cache media_rect {media_c_rect:?} must fit strictly inside [{vp_y:.1}..{vp_bottom:.1}]"
+    );
+
+    // Scenario D: Short 2-post thread (initially fits in 1 screen, `scroll_y == 0`) -> click bottom image!
+    let short_tab = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/991000");
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id: short_tab,
+            result: Ok(Thread {
+                posts: vec![
+                    Post {
+                        no: 991_000,
+                        resto: 0,
+                        time: 1_716_100_000,
+                        name: "Anonymous".to_string(),
+                        com: Some("OP line 1<br>line 2<br>line 3<br>line 4<br>line 5<br>line 6<br>line 7<br>line 8<br>line 9<br>line 10<br>line 11<br>line 12<br>line 13<br>line 14<br>line 15".to_string()),
+                        ..Default::default()
+                    },
+                    Post {
+                        no: 991_001,
+                        resto: 991_000,
+                        time: 1_716_100_001,
+                        name: "Anonymous".to_string(),
+                        com: Some("Bottom reply in short thread".to_string()),
+                        tim: Some(1_716_100_000_001),
+                        filename: Some("tall_short_thread".to_string()),
+                        ext: Some(".png".to_string()),
+                        w: Some(1200),
+                        h: Some(2400),
+                        tn_w: Some(62),
+                        tn_h: Some(125),
+                        fsize: Some(180_000),
+                        ..Default::default()
+                    },
+                ],
+            }),
+        },
+    );
+    let out_short_init = shell.run_headless_frame(&ctx, raw());
+    let _ = run_reactive_until_idle(&mut shell, &ctx, out_short_init);
+    let short_before = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(short_tab, 991_001),
+    )
+    .expect("short thread bottom post #991001");
+    let short_pt = egui::pos2(short_before.min.x + 40.0, short_before.min.y + 85.0);
+    let _ = shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![
+                egui::Event::PointerMoved(short_pt),
+                egui::Event::PointerButton {
+                    pos: short_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    let out_short_rel = shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![
+                egui::Event::PointerMoved(short_pt),
+                egui::Event::PointerButton {
+                    pos: short_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    let frames_d = run_reactive_until_idle(&mut shell, &ctx, out_short_rel);
+    let media_d_rect = shell
+        .router()
+        .plugin_view::<rschan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
+        .and_then(|v| v.post_stream_media_rect(short_tab, 991_001, None))
+        .expect("media_rect for #991001");
+    assert!(
+        media_d_rect.min.y >= vp_y - 1.0 && media_d_rect.max.y <= vp_bottom + 1.0,
+        "Short-thread bottom image media_rect {media_d_rect:?} must fit strictly inside [{vp_y:.1}..{vp_bottom:.1}] (frames_d={frames_d})"
+    );
+
+    // Scenario E: Smaller window (`1024x500`) + increased `ui_scale` (`effective logical height ~380px`)!
+    let small_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 500.0));
+    for _ in 0..3 {
+        shell.execute_shell_command(None, bough_core::ShellCommand::IncreaseUiScale);
+    }
+    for _ in 0..3 {
+        let _ = shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(small_screen),
+                predicted_dt: 0.016,
+                ..Default::default()
+            },
+        );
+    }
+    let (_, _sm_vp_y, sm_vp_h, _) = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(short_tab))
+        .map(|s| (s.scroll_y, s.viewport_y, s.viewport_height, s.content_height))
+        .expect("small screen session vp");
+    let media_e_rect = shell
+        .router()
+        .plugin_view::<rschan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
+        .and_then(|v| v.post_stream_media_rect(short_tab, 991_001, None))
+        .expect("media_rect on small scaled screen");
+    assert!(
+        media_e_rect.height() <= sm_vp_h + 1.0,
+        "Expanded image height ({:.1}) must fit inside scaled viewport height ({sm_vp_h:.1})! media_e_rect={media_e_rect:?}",
+        media_e_rect.height()
+    );
+
+    // Reset UI scale back to 1.0
+    shell.execute_shell_command(None, bough_core::ShellCommand::ResetUiScale);
+    let _ = shell.run_headless_frame(&ctx, raw());
+
+    // Scenario F: 200-post thread, scroll to bottom via MouseWheel (NOT `G`), bottom post #992199 has `com: None`!
+    let wheel_tab = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/992000");
+    let wheel_posts: Vec<Post> = (0..200_u64)
+        .map(|i| {
+            let no = 992_000 + i;
+            let has_img = i == 0 || i == 198 || i == 199;
+            Post {
+                no,
+                resto: if i == 0 { 0 } else { 992_000 },
+                time: 1_716_200_000 + i,
+                name: "Anonymous".to_string(),
+                com: if i == 199 {
+                    Some("&gt;&gt;992000".to_string())
+                } else if i == 198 {
+                    Some((1..=28).map(|l| format!("Long post line {l}")).collect::<Vec<_>>().join("<br>"))
+                } else {
+                    Some("Normal reply line 1<br>line 2<br>line 3<br>line 4<br>line 5".to_string())
+                },
+                tim: has_img.then_some(1_716_200_000_000 + i),
+                filename: has_img.then(|| format!("wheel_img_{i}")),
+                ext: has_img.then(|| ".png".to_string()),
+                w: has_img.then_some(if i == 198 { 500 } else { 1920 }),
+                h: has_img.then_some(if i == 198 { 680 } else { 1440 }),
+                tn_w: has_img.then_some(125),
+                tn_h: has_img.then_some(94),
+                fsize: has_img.then_some(200_000),
+                ..Default::default()
+            }
+        })
+        .collect();
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id: wheel_tab,
+            result: Ok(Thread { posts: wheel_posts }),
+        },
+    );
+    let out_wheel_init = shell.run_headless_frame(&ctx, raw());
+    let _ = run_reactive_until_idle(&mut shell, &ctx, out_wheel_init);
+
+    // Scroll all the way to the bottom using MouseWheel events ONLY
+    let center_pt = egui::pos2(640.0, 500.0);
+    for _ in 0..40 {
+        let _ = shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                events: vec![
+                    egui::Event::PointerMoved(center_pt),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -1500.0),
+                        modifiers: egui::Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+    }
+    let out_wheel_settle = shell.run_headless_frame(&ctx, raw());
+    let _ = run_reactive_until_idle(&mut shell, &ctx, out_wheel_settle);
+
+    let wheel_focused_before = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(wheel_tab))
+        .map(|s| s.focused_idx)
+        .expect("wheel_tab session");
+    assert!(
+        wheel_focused_before < 199,
+        "wheel scroll to bottom keeps focus near viewport center rather than #992199"
+    );
+    let wheel_199_before = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(wheel_tab, 992_199),
+    )
+    .expect("#992199 visible after wheel scroll to bottom");
+
+    let f_click_pt = egui::pos2(wheel_199_before.min.x + 50.0, wheel_199_before.min.y + 85.0);
+    let _ = shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![
+                egui::Event::PointerMoved(f_click_pt),
+                egui::Event::PointerButton {
+                    pos: f_click_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    let out_f_rel = shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![
+                egui::Event::PointerMoved(f_click_pt),
+                egui::Event::PointerButton {
+                    pos: f_click_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    let _ = run_reactive_until_idle(&mut shell, &ctx, out_f_rel);
+    let media_f_rect = shell
+        .router()
+        .plugin_view::<rschan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
+        .and_then(|v| v.post_stream_media_rect(wheel_tab, 992_199, None))
+        .expect("media_rect for #992199");
+
+    // Scenario H: Enable `smooth_keyboard_scrolling = true` and test expanding bottom image with monotonic wall-clock time!
+    shell.apply_settings_event(bough_runtime::SettingsEvent::ui(
+        bough_runtime::ShellSettingsMessage::ToggleSmoothKeyboardScrolling(true),
+        false,
+    ));
+    // Collapse #992199 first, then re-expand at bottom with smooth_keyboard_scrolling = true!
+    let run_timed = |shell: &mut BrowserShell, events: Vec<egui::Event>| {
+        let next_t = ctx.input(|i| i.time) + 0.02;
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(next_t),
+                predicted_dt: 0.016,
+                events,
+                ..Default::default()
+            },
+        )
+    };
+    let run_timed_until_idle = |shell: &mut BrowserShell, mut last_out: egui::FullOutput| {
+        let mut n = 0usize;
+        while last_out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .is_some_and(|vp| vp.repaint_delay.is_zero())
+            && n < 40
+        {
+            last_out = run_timed(shell, Vec::new());
+            n += 1;
+        }
+        n
+    };
+
+    // Collapse #992199 via click
+    let col_f_pt = egui::pos2(media_f_rect.min.x + 80.0, media_f_rect.min.y + 80.0);
+    let _ = run_timed(
+        &mut shell,
+        vec![
+            egui::Event::PointerMoved(col_f_pt),
+            egui::Event::PointerButton {
+                pos: col_f_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let out_h_col = run_timed(
+        &mut shell,
+        vec![
+            egui::Event::PointerMoved(col_f_pt),
+            egui::Event::PointerButton {
+                pos: col_f_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = run_timed_until_idle(&mut shell, out_h_col);
+
+    // Scroll back to bottom via G and settle
+    let out_h_g = run_timed(
+        &mut shell,
+        vec![egui::Event::Key {
+            key: egui::Key::G,
+            physical_key: Some(egui::Key::G),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        }],
+    );
+    let _ = run_timed_until_idle(&mut shell, out_h_g);
+
+    // Expand #992199 via Enter with `smooth_keyboard_scrolling = true`!
+    let out_h_enter = run_timed(
+        &mut shell,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    let _ = run_timed_until_idle(&mut shell, out_h_enter);
+    let media_h_rect = shell
+        .router()
+        .plugin_view::<rschan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
+        .and_then(|v| v.post_stream_media_rect(wheel_tab, 992_199, None))
+        .expect("media_rect for #992199 under smooth_keyboard_scrolling");
+
+    // Scenario I: Nested reply at bottom of #992199 (`c` to expand >>992000 inline, `J` to focus nested reply, `Enter` to expand nested image)!
+    let out_h_col2 = run_timed(
+        &mut shell,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    let _ = run_timed_until_idle(&mut shell, out_h_col2);
+    shell.apply_settings_event(bough_runtime::SettingsEvent::ui(
+        bough_runtime::ShellSettingsMessage::ToggleSmoothKeyboardScrolling(false),
+        false,
+    ));
+    let out_i_c = run_timed(
+        &mut shell,
+        vec![egui::Event::Key {
+            key: egui::Key::C,
+            physical_key: Some(egui::Key::C),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    let _ = run_timed_until_idle(&mut shell, out_i_c);
+    let out_i_j = run_timed(
+        &mut shell,
+        vec![egui::Event::Key {
+            key: egui::Key::J,
+            physical_key: Some(egui::Key::J),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        }],
+    );
+    let _ = run_timed_until_idle(&mut shell, out_i_j);
+    let out_i_enter = run_timed(
+        &mut shell,
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: Some(egui::Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    let _ = run_timed_until_idle(&mut shell, out_i_enter);
+    let media_i_rect = shell
+        .router()
+        .plugin_view::<rschan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
+        .and_then(|v| {
+            v.post_stream_media_rect(wheel_tab, 992_199, Some(vec![992_199, 992_000]))
+        });
+
+    assert!(
+        media_f_rect.min.y >= vp_y - 1.0 && media_f_rect.max.y <= vp_bottom + 1.0,
+        "Wheel-scrolled bottom image media_f_rect {media_f_rect:?} must fit inside [{vp_y:.1}..{vp_bottom:.1}]"
+    );
+    assert!(
+        media_h_rect.min.y >= vp_y - 1.0 && media_h_rect.max.y <= vp_bottom + 1.0,
+        "Smooth-scrolled bottom image media_h_rect {media_h_rect:?} must fit inside [{vp_y:.1}..{vp_bottom:.1}]"
+    );
+    if let Some(mi) = media_i_rect {
+        assert!(
+            mi.min.y >= vp_y - 1.0 && mi.max.y <= vp_bottom + 1.0,
+            "Nested bottom image media_i_rect {mi:?} must fit inside [{vp_y:.1}..{vp_bottom:.1}]"
+        );
+    }
+
+    // Scenario J: Smooth keyboard scrolling + MOUSE CLICK on bottom image + `com: None` image-only bottom post!
+    let img_only_tab = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/993000");
+    let img_only_posts: Vec<Post> = (0..30_u64)
+        .map(|i| {
+            let no = 993_000 + i;
+            let has_img = i == 0 || i == 29;
+            Post {
+                no,
+                resto: if i == 0 { 0 } else { 993_000 },
+                time: 1_716_300_000 + i,
+                name: "Anonymous".to_string(),
+                com: if i == 29 {
+                    None
+                } else {
+                    Some("Line 1<br>Line 2<br>Line 3<br>Line 4<br>Line 5<br>Line 6".to_string())
+                },
+                tim: has_img.then_some(1_716_300_000_000 + i),
+                filename: has_img.then(|| format!("imgonly_{i}")),
+                ext: has_img.then(|| ".png".to_string()),
+                w: has_img.then_some(1920),
+                h: has_img.then_some(1080),
+                tn_w: has_img.then_some(125),
+                tn_h: has_img.then_some(70),
+                fsize: has_img.then_some(210_000),
+                ..Default::default()
+            }
+        })
+        .collect();
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id: img_only_tab,
+            result: Ok(Thread {
+                posts: img_only_posts,
+            }),
+        },
+    );
+    let out_j_init = run_timed(&mut shell, Vec::new());
+    let _ = run_timed_until_idle(&mut shell, out_j_init);
+    shell.apply_settings_event(bough_runtime::SettingsEvent::ui(
+        bough_runtime::ShellSettingsMessage::ToggleSmoothKeyboardScrolling(true),
+        false,
+    ));
+    let out_j_g = run_timed(
+        &mut shell,
+        vec![egui::Event::Key {
+            key: egui::Key::G,
+            physical_key: Some(egui::Key::G),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        }],
+    );
+    let _ = run_timed_until_idle(&mut shell, out_j_g);
+    let j_before = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(img_only_tab, 993_029),
+    )
+    .expect("#993029 image-only bottom card");
+    let j_click_pt = egui::pos2(j_before.min.x + 50.0, j_before.min.y + 75.0);
+    let _ = run_timed(
+        &mut shell,
+        vec![
+            egui::Event::PointerMoved(j_click_pt),
+            egui::Event::PointerButton {
+                pos: j_click_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let out_j_rel = run_timed(
+        &mut shell,
+        vec![
+            egui::Event::PointerMoved(j_click_pt),
+            egui::Event::PointerButton {
+                pos: j_click_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = run_timed_until_idle(&mut shell, out_j_rel);
+    let media_j_rect = shell
+        .router()
+        .plugin_view::<rschan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
+        .and_then(|v| v.post_stream_media_rect(img_only_tab, 993_029, None))
+        .expect("media_rect for #993029");
+
+    // Scenario L: Both `smooth_wheel_scrolling = true` AND `smooth_keyboard_scrolling = true` in Thread view:
+    // wheel-scroll to bottom (`MouseWheelUnit::Line`), then immediately click bottom image while wheel tail is still decaying!
+    shell.apply_settings_event(bough_runtime::SettingsEvent::ui(
+        bough_runtime::ShellSettingsMessage::ToggleSmoothWheelScrolling(true),
+        false,
+    ));
+    shell.apply_settings_event(bough_runtime::SettingsEvent::ui(
+        bough_runtime::ShellSettingsMessage::ToggleSmoothKeyboardScrolling(true),
+        false,
+    ));
+    // Collapse #993029 first, scroll up slightly, wheel-scroll down to bottom, and immediately click #993029!
+    let out_l_col = run_timed(
+        &mut shell,
+        vec![egui::Event::Key {
+            key: egui::Key::E,
+            physical_key: Some(egui::Key::E),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    let _ = run_timed_until_idle(&mut shell, out_l_col);
+    for _ in 0..8 {
+        let _ = run_timed(
+            &mut shell,
+            vec![
+                egui::Event::PointerMoved(center_pt),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, -6.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                },
+            ],
+        );
+    }
+    // Immediately click #993029's thumbnail right as the user finishes wheel-scrolling to the bottom!
+    let l_before = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(img_only_tab, 993_029),
+    )
+    .expect("#993029 at bottom after smooth wheel scroll");
+    let l_click_pt = egui::pos2(l_before.min.x + 50.0, l_before.min.y + 75.0);
+    let _ = run_timed(
+        &mut shell,
+        vec![
+            egui::Event::PointerMoved(l_click_pt),
+            egui::Event::PointerButton {
+                pos: l_click_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let out_l_rel = run_timed(
+        &mut shell,
+        vec![
+            egui::Event::PointerMoved(l_click_pt),
+            egui::Event::PointerButton {
+                pos: l_click_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = run_timed_until_idle(&mut shell, out_l_rel);
+    let media_l_rect = shell
+        .router()
+        .plugin_view::<rschan::egui_view::ChanEguiView>(CHAN_PLUGIN_ID)
+        .and_then(|v| v.post_stream_media_rect(img_only_tab, 993_029, None))
+        .expect("media_rect for #993029 after smooth wheel + click");
+    shell.apply_settings_event(bough_runtime::SettingsEvent::ui(
+        bough_runtime::ShellSettingsMessage::ToggleSmoothWheelScrolling(false),
+        false,
+    ));
+
+    // Scenario K: Board View (`/g/`) — expanding bottom preview reply image in a thread AND bottom thread OP image!
+    shell.apply_settings_event(bough_runtime::SettingsEvent::ui(
+        bough_runtime::ShellSettingsMessage::ToggleSmoothKeyboardScrolling(false),
+        false,
+    ));
+    let board_tab = open_url_and_settle(&mut shell, &ctx, screen, "/g/");
+    let board_threads: Vec<rschan::model::api::PageThread> = (0..5_u64)
+        .map(|ti| {
+            let op_no = 994_000 + ti * 10;
+            rschan::model::api::PageThread {
+                posts: vec![
+                    Post {
+                        no: op_no,
+                        resto: 0,
+                        time: 1_716_400_000 + ti * 10,
+                        name: "Anonymous".to_string(),
+                        sub: Some(format!("Board Thread {ti}")),
+                        com: Some("OP body line 1<br>line 2<br>line 3<br>line 4".to_string()),
+                        tim: Some(1_716_400_000_000 + ti * 10),
+                        filename: Some(format!("board_op_{ti}")),
+                        ext: Some(".png".to_string()),
+                        w: Some(1920),
+                        h: Some(1440),
+                        tn_w: Some(125),
+                        tn_h: Some(94),
+                        fsize: Some(200_000),
+                        omitted_posts: Some(12),
+                        replies: Some(14),
+                        images: Some(4),
+                        ..Default::default()
+                    },
+                    Post {
+                        no: op_no + 1,
+                        resto: op_no,
+                        time: 1_716_400_001 + ti * 10,
+                        name: "Anonymous".to_string(),
+                        com: Some("First preview reply line 1<br>line 2<br>line 3".to_string()),
+                        ..Default::default()
+                    },
+                    Post {
+                        no: op_no + 2,
+                        resto: op_no,
+                        time: 1_716_400_002 + ti * 10,
+                        name: "Anonymous".to_string(),
+                        com: Some("Bottom preview reply in thread".to_string()),
+                        tim: Some(1_716_400_000_002 + ti * 10),
+                        filename: Some(format!("board_reply_{ti}")),
+                        ext: Some(".png".to_string()),
+                        w: Some(1920),
+                        h: Some(1440),
+                        tn_w: Some(90),
+                        tn_h: Some(68),
+                        fsize: Some(180_000),
+                        ..Default::default()
+                    },
+                ],
+            }
+        })
+        .collect();
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::BoardLoaded {
+            tab_id: board_tab,
+            result: Ok(rschan::model::api::IndexPage {
+                threads: board_threads,
+            }),
+        },
+    );
+    let out_k_init = run_timed(&mut shell, Vec::new());
+    let _ = run_timed_until_idle(&mut shell, out_k_init);
+    // Jump to bottom of board index (`G`)
+    let out_k_g = run_timed(
+        &mut shell,
+        vec![egui::Event::Key {
+            key: egui::Key::G,
+            physical_key: Some(egui::Key::G),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        }],
+    );
+    let _ = run_timed_until_idle(&mut shell, out_k_g);
+    let board_reply_before = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_nested_post_card_id(board_tab, &[994_040, 994_042]),
+    )
+    .expect("bottom preview reply #994042 on board");
+    let k_click_pt = egui::pos2(board_reply_before.min.x + 40.0, board_reply_before.min.y + 70.0);
+    let _ = run_timed(
+        &mut shell,
+        vec![
+            egui::Event::PointerMoved(k_click_pt),
+            egui::Event::PointerButton {
+                pos: k_click_pt,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let out_k_rel = run_timed(
+        &mut shell,
+        vec![
+            egui::Event::PointerMoved(k_click_pt),
+            egui::Event::PointerButton {
+                pos: k_click_pt,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = run_timed_until_idle(&mut shell, out_k_rel);
+    let board_reply_after = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_nested_post_card_id(board_tab, &[994_040, 994_042]),
+    )
+    .expect("bottom preview reply #994042 after expand");
+
+    assert!(
+        media_j_rect.min.y >= vp_y - 1.0
+            && media_j_rect.max.y <= vp_bottom + 1.0
+            && media_j_rect.max.x <= screen.max.x - 12.0,
+        "Smooth+click+com:None bottom image media_j_rect {media_j_rect:?} must fit inside [{vp_y:.1}..{vp_bottom:.1}] x [..{}]",
+        screen.max.x - 12.0
+    );
+    assert!(
+        media_l_rect.min.y >= vp_y - 1.0
+            && media_l_rect.max.y <= vp_bottom + 1.0
+            && media_l_rect.max.x <= screen.max.x - 12.0,
+        "Smooth-wheel + smooth-kb bottom image media_l_rect {media_l_rect:?} must fit inside [{vp_y:.1}..{vp_bottom:.1}] x [..{}]",
+        screen.max.x - 12.0
+    );
+    assert!(
+        board_reply_after.height() > board_reply_before.height() + 300.0
+            && board_reply_after.min.y >= vp_y - 20.0
+            && board_reply_after.max.y <= vp_bottom + 40.0,
+        "Board bottom preview reply expanded image must fit in screen [{vp_y:.1}..{vp_bottom:.1}], got before={board_reply_before:?} after={board_reply_after:?}"
+    );
+}
+
+
+
 
 
 

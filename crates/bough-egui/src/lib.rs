@@ -53,11 +53,11 @@ pub use screenshot::{
     render_egui_offscreen_to_png, render_egui_offscreen_with_options,
 };
 pub use scroll_ops::{
-    DEFAULT_SCROLL_INSET, ExpandedMediaPlacement, ScrollAlignmentMode, WidgetPlacement,
-    apply_non_virtual_scroll_op, compute_expanded_media_scroll_delta,
+    DEFAULT_SCROLL_INSET, ExpandedMediaPlacement, NonVirtualScrollPlan, ScrollAlignmentMode,
+    WidgetPlacement, apply_non_virtual_scroll_op, compute_expanded_media_scroll_delta,
     compute_expanded_media_scroll_delta_with_inset, compute_placement_scroll_delta,
     compute_placement_scroll_delta_with_inset, is_rect_substantially_visible_in_viewport,
-    resolve_clamped_focus_by_rects,
+    load_known_max_scroll_y, resolve_clamped_focus_by_rects, store_known_max_scroll_y,
 };
 pub use settings_view::{
     PathRowInteraction, SETTINGS_ROW_STACK_BREAKPOINT, SETTINGS_STATUS_FOOTER_HEIGHT,

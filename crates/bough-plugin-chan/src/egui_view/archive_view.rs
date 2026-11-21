@@ -278,6 +278,7 @@ pub fn ui_archive_view(
                             orig_idx,
                             record,
                             is_matched,
+                            vp_h,
                             core,
                             session,
                             archive,
@@ -432,6 +433,7 @@ fn render_archive_record_card(
     orig_idx: usize,
     record: &ArchivedThreadRecord,
     is_matched: bool,
+    vp_h: f32,
     core: &ChanCore,
     session: &TabSession,
     archive: Option<&crate::model::archive_store::ArchiveStore>,
@@ -484,7 +486,7 @@ fn render_archive_record_card(
             }
         }
     };
-    let max_exp_h = (ctx.window_size.y - 180.0).max(200.0);
+    let max_exp_h = (vp_h - 140.0).max(200.0);
 
     let op_post = record.to_op_post();
     let configured_media = configure_egui_post_media(EguiPostMediaConfig {
@@ -497,7 +499,7 @@ fn render_archive_record_card(
         current_path: &op_path,
         expansion_mode,
         max_thumbnail_box: 150.0,
-        max_inner_width: (max_outer_w - 20.0).max(160.0),
+        max_inner_width: (max_outer_w - 28.0).max(160.0),
         max_expanded_height: max_exp_h,
         col_gap: 12.0,
         font_scale: scale,
