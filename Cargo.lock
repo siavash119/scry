@@ -674,6 +674,7 @@ dependencies = [
  "harfrust",
  "image",
  "pollster 0.4.0",
+ "raw-window-handle",
  "rfd",
  "serde",
  "serde_json",
@@ -682,6 +683,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wgpu",
+ "x11rb",
 ]
 
 [[package]]

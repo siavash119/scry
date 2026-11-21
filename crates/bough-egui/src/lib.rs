@@ -16,6 +16,7 @@ pub mod sidebar;
 pub mod theme;
 pub mod universal_card;
 pub mod virtual_stream;
+pub mod x11_wm_class;
 
 pub use bough_core::{
     DomainKey, DomainKeyCode, DomainNamedKey, KeyModifiers, KeyPressInput, ShellCommand, TabId,
@@ -45,6 +46,7 @@ pub use plugin::{
     EguiPanelMeta, EguiViewContext, PlaceholderPluginView, PluginView, ViewPlugin,
     unimplemented_route_placeholder,
 };
+pub use x11_wm_class::format_wm_class_bytes;
 pub use router::{IntoRegisteredPlugin, RegisteredPluginBundle, ViewRouter};
 pub use screenshot::{
     NO_WGPU_SCREENSHOT_ERROR, OffscreenRenderOptions, is_offscreen_wgpu_available,

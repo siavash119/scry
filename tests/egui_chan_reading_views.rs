@@ -4714,6 +4714,160 @@ fn test_egui_post_header_and_filename_compact_spacing_on_you_and_search_match_po
     }
 }
 
+#[test]
+fn test_egui_comment_galleys_never_corrupt_atlas_uvs_across_scaling_and_style_updates() {
+    use bough_core::ShellCommand;
+    use bough_runtime::{SettingsEvent, ShellSettingsMessage};
+    use rschan::core::SettingsMessage;
+    use rschan::egui_view::rich_comment::{RenderedCommentInspection, build_comment_layout_job};
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_comment_galley_uv_corruption_repro");
+    let wid = shell.workspace().focused_id().expect("primary window");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/110389700");
+
+    let posts = vec![
+        Post {
+            no: 110_389_700,
+            resto: 0,
+            now: Some("11/20/26(Fri)17:55:00".to_string()),
+            name: "Anonymous".to_string(),
+            com: Some("Opening thread post with standard prose.".to_string()),
+            ..Default::default()
+        },
+        Post {
+            no: 110_389_708,
+            resto: 110_389_700,
+            now: Some("11/20/26(Fri)17:57:24".to_string()),
+            name: "Anonymous".to_string(),
+            com: Some(
+                "<a href=\"#p110389700\" class=\"quotelink\">&gt;&gt;110389700</a><br>\
+                 <span class=\"quote\">&gt;first greentext line of reply</span><br>\
+                 <span class=\"quote\">&gt;second greentext line with more letters abcdefghijklmnop</span><br>\
+                 <span class=\"quote\">&gt;third greentext line testing glyph atlas uv stability</span>"
+                    .to_string(),
+            ),
+            ..Default::default()
+        },
+    ];
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(Thread { posts }),
+        },
+    );
+    let _ = shell.run_headless_frame(&ctx, raw());
+    let _ = shell.run_headless_frame(&ctx, raw());
+
+    let check_uvs = |ctx: &egui::Context, stage: &str| {
+        let atlas_img = ctx.fonts(|f| f.image());
+        let cid = rschan::egui_view::egui_post_comment_id(tab_id, &[110_389_708]);
+        let inspected: RenderedCommentInspection = ctx
+            .data(|d| d.get_temp(cid))
+            .unwrap_or_else(|| panic!("[{stage}] missing RenderedCommentInspection"));
+        let cached_galley = &inspected.galley;
+        let palette = bough_egui::DARK_PALETTE;
+        let (fresh_job, _) = build_comment_layout_job(
+            cached_galley.text(),
+            cached_galley.job.wrap.max_width,
+            cached_galley
+                .job
+                .sections
+                .first()
+                .map_or(13.0, |s| s.format.font_id.size),
+            palette.text_primary,
+            &palette,
+        );
+        let fresh_galley = ctx.fonts_mut(|f| f.layout_job(fresh_job));
+        for (row_i, (c_row, f_row)) in cached_galley
+            .rows
+            .iter()
+            .zip(fresh_galley.rows.iter())
+            .enumerate()
+        {
+            for (g_i, (cg, fg)) in c_row.glyphs.iter().zip(f_row.glyphs.iter()).enumerate() {
+                if cg.uv_rect.is_nothing() && fg.uv_rect.is_nothing() {
+                    continue;
+                }
+                assert_eq!(
+                    (cg.uv_rect.min, cg.uv_rect.max),
+                    (fg.uv_rect.min, fg.uv_rect.max),
+                    "[{stage}] GARBLED TEXT ATLAS UV MISMATCH on row {row_i} glyph {g_i} ('{}'): \
+                     cached uv=({:?}..{:?}) vs live atlas uv=({:?}..{:?}) (atlas size={:?})",
+                    cg.chr,
+                    cg.uv_rect.min,
+                    cg.uv_rect.max,
+                    fg.uv_rect.min,
+                    fg.uv_rect.max,
+                    atlas_img.size
+                );
+            }
+        }
+    };
+
+    check_uvs(&ctx, "baseline");
+
+    // Minimised Repro 1 (`TextOptions` atlas wipe): Pin `ChanPlugin` to Dark theme override so its
+    // `palette_sig` stays constant, then toggle global shell theme to Light (flipping
+    // `FontColorTransferFunction::DARK_MODE_DEFAULT -> LIGHT_MODE_DEFAULT` in `Fonts::begin_pass`,
+    // which wipes `GlyphAtlas` & `epaint::GalleyCache` in a single frame!).
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::SetPluginThemeOverride {
+            plugin_id: CHAN_PLUGIN_ID.to_string(),
+            theme: Some("dark".to_string()),
+        },
+        false,
+    ));
+    let _ = shell.run_headless_frame(&ctx, raw());
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::SetGlobalTheme("light".to_string()),
+        false,
+    ));
+    let _ = shell.run_headless_frame(&ctx, raw());
+    // Render sidebar/chrome text so new glyphs populate different atlas slots
+    let _ = shell.run_headless_frame(&ctx, raw());
+    check_uvs(&ctx, "after_global_theme_transfer_fn_atlas_reset");
+
+    // Minimised Repro 2 (Scaling / `fill_ratio() > 0.8` atlas wipe): Step through post font sizes &
+    // UI scales until `GlyphAtlas` exceeds 80% fill and resets at `begin_pass`, then return to `13pt` `1.0x`!
+    for step in 0..22_u32 {
+        let pt = 12 + (step % 14);
+        shell.send_plugin_message::<ChanPlugin>(
+            CHAN_PLUGIN_ID,
+            Message::Settings(SettingsMessage::PostFontSizeInputChanged(pt.to_string())),
+        );
+        shell.execute_shell_command(Some(wid), ShellCommand::IncreaseUiScale);
+        ctx.fonts_mut(|f| {
+            let sample: String = (0..96_u32)
+                .filter_map(|k| char::from_u32(0x0021 + ((step * 37 + k) % 0x0240)))
+                .collect();
+            let _ = f.layout_no_wrap(
+                sample,
+                egui::FontId::proportional(48.0 + (step % 6) as f32),
+                egui::Color32::WHITE,
+            );
+        });
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+    shell.execute_shell_command(Some(wid), ShellCommand::ResetUiScale);
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Settings(SettingsMessage::PostFontSizeInputChanged("13".to_string())),
+    );
+    let _ = shell.run_headless_frame(&ctx, raw());
+    let _ = shell.run_headless_frame(&ctx, raw());
+    check_uvs(&ctx, "after_scaling_atlas_overflow_reset");
+}
+
 
 
 

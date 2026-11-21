@@ -1934,5 +1934,74 @@ fn test_multi_viewport_keyboard_routing_secondary_window_settings_and_detached_q
     );
 }
 
+#[test]
+fn test_quick_reply_detached_panel_declares_post_window_instance_and_rschan_class() {
+    let sandbox = TestSandbox::new("egui_qr_wm_class");
+    let profile =
+        ShellProfile::sandboxed("rschan", "rschan", true, &sandbox).with_toolkit_id("egui");
+    let mut router = ViewRouter::new();
+    router.register_plugin(ChanPlugin::new_plugin());
+    let mut tree: TabTree<PluginRoute> = TabTree::new();
+    tree.add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
+    let mut shell = BrowserShell::new_with_tree(profile, router, tree);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let frame_input = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+    shell.run_headless_frame(&ctx, frame_input());
+
+    let tid = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/901");
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id: tid,
+            result: Ok(Thread {
+                posts: vec![Post {
+                    no: 901,
+                    resto: 0,
+                    sub: Some("WM Class Thread".to_string()),
+                    com: Some("Testing detached WM_CLASS instance".to_string()),
+                    ..Default::default()
+                }],
+            }),
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+
+    assert_eq!(shell.settings().profile().app_id, "rschan");
+    assert_eq!(
+        shell.panel_meta(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, Some(tid)),
+        None,
+        "Closed Quick Reply must not report open panel metadata"
+    );
+
+    press_key(&mut shell, &ctx, screen, egui::Key::Q, egui::Modifiers::NONE);
+    shell.run_headless_frame(&ctx, frame_input());
+
+    let meta = shell
+        .panel_meta(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, Some(tid))
+        .expect("Opened Quick Reply must return EguiPanelMeta");
+    assert_eq!(
+        meta.window_instance.as_deref(),
+        Some("post"),
+        "Quick Reply panel metadata must request X11 WM_CLASS instance 'post'"
+    );
+    assert_eq!(
+        bough_egui::format_wm_class_bytes(
+            meta.window_instance.as_deref().unwrap_or(QUICK_REPLY_PANEL_KEY),
+            &shell.settings().profile().app_id,
+        ),
+        b"post\0rschan\0"
+    );
+    assert_eq!(
+        bough_egui::format_wm_class_bytes("settings", &shell.settings().profile().app_id),
+        b"settings\0rschan\0"
+    );
+}
+
+
 
 
