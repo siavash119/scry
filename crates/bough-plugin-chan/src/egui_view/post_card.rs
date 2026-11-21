@@ -15,9 +15,10 @@ use bough_core::{
 use bough_egui::{
     AppPalette, CardSlotRects, UniversalCard, UniversalCardResponse, compute_egui_card_width,
     contrast_text_on_color, mark_card_pointer_consumed, mark_middle_press_consumed,
+    universal_card_colored_pill,
 };
 use bough_runtime::MediaStore;
-use egui::{CornerRadius, CursorIcon, Frame, Margin, PointerButton, RichText, Stroke, Ui};
+use egui::{CornerRadius, CursorIcon, PointerButton, RichText, Stroke, Ui};
 
 use crate::core::Message;
 use crate::core::PostStreamMessage;
@@ -191,53 +192,53 @@ pub fn build_post_card_tight_spec<'a>(
         header_items.push(HeaderItemSpec {
             label: Cow::Borrowed("☐"),
             font_size: 11.0,
-            horizontal_padding: 10.0,
+            horizontal_padding: 8.0,
         });
     }
     for lbl in leading_badge_labels {
         header_items.push(HeaderItemSpec {
             label: Cow::Owned(lbl.clone()),
             font_size: 11.0,
-            horizontal_padding: 10.0,
+            horizontal_padding: 8.0,
         });
     }
     header_items.push(HeaderItemSpec {
         label: Cow::Owned(format!("{number_prefix}{}", post.no)),
         font_size: s_body,
-        horizontal_padding: 8.0,
+        horizontal_padding: 1.0,
     });
     if is_you {
         header_items.push(HeaderItemSpec {
             label: Cow::Borrowed("(You)"),
-            font_size: 11.0,
-            horizontal_padding: 12.0,
+            font_size: 10.0,
+            horizontal_padding: 8.0,
         });
     } else if quotes_you {
         header_items.push(HeaderItemSpec {
             label: Cow::Borrowed("↩ (You)"),
-            font_size: 11.0,
-            horizontal_padding: 12.0,
+            font_size: 10.0,
+            horizontal_padding: 8.0,
         });
     }
     if show_op_badge && post.is_op() {
         header_items.push(HeaderItemSpec {
             label: Cow::Borrowed("OP"),
-            font_size: 11.0,
-            horizontal_padding: 12.0,
+            font_size: 10.0,
+            horizontal_padding: 8.0,
         });
     }
     if show_sticky_badge && post.is_sticky() {
         header_items.push(HeaderItemSpec {
             label: Cow::Borrowed("📌 Sticky"),
-            font_size: 11.0,
-            horizontal_padding: 12.0,
+            font_size: 10.0,
+            horizontal_padding: 8.0,
         });
     }
     if show_deleted_badge && post.is_deleted() {
         header_items.push(HeaderItemSpec {
             label: Cow::Borrowed("🗑 Deleted"),
-            font_size: 11.0,
-            horizontal_padding: 12.0,
+            font_size: 10.0,
+            horizontal_padding: 8.0,
         });
     }
     if let Some(ref code) = post.country {
@@ -245,7 +246,7 @@ pub fn build_post_card_tight_spec<'a>(
         header_items.push(HeaderItemSpec {
             label: Cow::Owned(flag_emoji),
             font_size: (11.0 * scale).round().max(s_meta),
-            horizontal_padding: (6.0 * scale).round(),
+            horizontal_padding: (4.0 * scale).round(),
         });
     }
     header_items.push(HeaderItemSpec {
@@ -277,17 +278,22 @@ pub fn build_post_card_tight_spec<'a>(
 
     let mut right_header_items = Vec::new();
     for lbl in right_badge_labels {
+        let (fsize, hpad) = if lbl == "✕" {
+            (10.0, 8.0)
+        } else {
+            (12.0, 16.0)
+        };
         right_header_items.push(HeaderItemSpec {
             label: Cow::Owned(lbl.clone()),
-            font_size: 12.0,
-            horizontal_padding: 20.0,
+            font_size: fsize,
+            horizontal_padding: hpad,
         });
     }
     if has_delete_button && is_you && !post.is_deleted() {
         right_header_items.push(HeaderItemSpec {
             label: Cow::Borrowed("🗑"),
             font_size: 11.0,
-            horizontal_padding: 18.0,
+            horizontal_padding: 8.0,
         });
     }
 
@@ -582,7 +588,9 @@ pub fn render_stream_post_card(
 
         if !for_screenshot && is_you && !post.is_deleted() {
             card = card.header_right(move |ui| {
+                ui.spacing_mut().button_padding = egui::vec2(3.0, 1.0);
                 let del_btn = egui::Button::new(RichText::new("🗑").size(11.0).color(p.text_muted))
+                    .small()
                     .fill(egui::Color32::TRANSPARENT)
                     .stroke(Stroke::NONE)
                     .corner_radius(CornerRadius::same(3));
@@ -1123,9 +1131,11 @@ fn render_nested_replies_recursive(
                 if !for_screenshot {
                     let unnest_parent = parent_path.to_vec();
                     card = card.header_right(move |ui| {
+                        ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
                         let btn = egui::Button::new(
                             RichText::new("✕").size(10.0).color(p.text_primary),
                         )
+                        .small()
                         .fill(p.danger)
                         .stroke(Stroke::NONE)
                         .corner_radius(CornerRadius::same(3));
@@ -1296,7 +1306,7 @@ fn render_post_header_left(
 ) {
     let p = *env.palette;
     let for_screenshot = env.for_screenshot;
-    ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
+    ui.spacing_mut().button_padding = egui::vec2(3.0, 1.0);
 
     if !for_screenshot && show_select_checkbox {
         let chk_label = if is_selected { "✓" } else { "☐" };
@@ -1316,6 +1326,7 @@ fn render_post_header_left(
             Stroke::NONE
         };
         let btn = egui::Button::new(RichText::new(chk_label).size(11.0).color(chk_fg))
+            .small()
             .fill(chk_bg)
             .stroke(chk_stroke)
             .corner_radius(CornerRadius::same(3));
@@ -1331,16 +1342,19 @@ fn render_post_header_left(
     if env.is_container && show_select_checkbox {
         let src_lbl = format!("/{board_code}/#{thread_no}");
         if for_screenshot {
-            Frame::NONE
-                .fill(p.bg_input)
-                .stroke(Stroke::new(1.0, p.border_color))
-                .corner_radius(CornerRadius::same(3))
-                .inner_margin(Margin::symmetric(4, 1))
-                .show(ui, |ui| {
-                    ui.label(RichText::new(src_lbl).size(11.0).color(p.accent));
-                });
+            let _ = universal_card_colored_pill(
+                ui,
+                &src_lbl,
+                11.0,
+                egui::vec2(4.0, 1.0),
+                3,
+                p.bg_input,
+                Stroke::new(1.0, p.border_color),
+                p.accent,
+            );
         } else {
             let btn = egui::Button::new(RichText::new(src_lbl).size(11.0).color(p.accent))
+                .small()
                 .fill(p.bg_input)
                 .stroke(Stroke::new(1.0, p.border_color))
                 .corner_radius(CornerRadius::same(3));
@@ -1401,11 +1415,14 @@ fn render_post_header_left(
         if for_screenshot || right_click_jumps_to_post {
             render_status_pill(ui, "(You)", p.accent_green, p.text_primary);
         } else {
+            ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
             let btn = egui::Button::new(RichText::new("(You)").size(10.0).color(p.text_primary))
+                .small()
                 .fill(p.accent_green)
                 .stroke(Stroke::NONE)
                 .corner_radius(CornerRadius::same(3));
             let resp = ui.add(btn);
+            ui.spacing_mut().button_padding = egui::vec2(3.0, 1.0);
             if resp.clicked() {
                 mark_card_pointer_consumed(ui.ctx());
                 out_messages.push(Message::PostStream(PostStreamMessage::TogglePostYou(
@@ -1465,13 +1482,16 @@ pub(crate) fn render_status_pill(
     fill: egui::Color32,
     fg: egui::Color32,
 ) {
-    Frame::NONE
-        .fill(fill)
-        .corner_radius(CornerRadius::same(3))
-        .inner_margin(Margin::symmetric(5, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(label).size(11.0).color(fg));
-        });
+    let _ = universal_card_colored_pill(
+        ui,
+        label,
+        10.0,
+        egui::vec2(4.0, 1.0),
+        3,
+        fill,
+        Stroke::NONE,
+        fg,
+    );
 }
 
 pub(crate) fn push_comment_interaction_message(

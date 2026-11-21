@@ -525,7 +525,20 @@ pub fn compute_universal_card_width(
     max_card_width: f32,
     measurer: Option<&dyn TextMeasurer>,
 ) -> f32 {
+    compute_universal_card_width_with_spacing(spec, avail_stream_w, max_card_width, 8.0, measurer)
+}
+
+/// Computes the natural outer pixel width for a `UniversalCard` under [`CardWidthMode::Tight`]
+/// with an explicit horizontal `header_item_spacing` between adjacent header widgets.
+pub fn compute_universal_card_width_with_spacing(
+    spec: &UniversalCardSpec<'_>,
+    avail_stream_w: f32,
+    max_card_width: f32,
+    header_item_spacing: f32,
+    measurer: Option<&dyn TextMeasurer>,
+) -> f32 {
     let scale = spec.font_scale.clamp(0.5, 3.0);
+    let item_gap = header_item_spacing.max(0.0);
     let s_body = ((if spec.is_compact { 11.0 } else { 13.0 }) * scale).round();
     let s_sub = ((if spec.is_compact { 13.0 } else { 15.0 }) * scale).round();
     let h_pad = (spec.padding.left + spec.padding.right).max(0.0);
@@ -559,13 +572,13 @@ pub fn compute_universal_card_width(
         header_count += 1;
     }
     if header_count > 1 {
-        header_w += ((header_count - 1) as f32) * 8.0;
+        header_w += ((header_count - 1) as f32) * item_gap;
     }
 
     let mut right_w = 0.0f32;
     for (i, item) in spec.right_header_items.iter().enumerate() {
         if i > 0 {
-            right_w += 8.0;
+            right_w += item_gap;
         }
         right_w += measure_or_estimate_text(
             &item.label,
@@ -580,7 +593,7 @@ pub fn compute_universal_card_width(
     }
     if right_w > 0.0 {
         header_w = if header_w > 0.0 {
-            header_w + 8.0 + right_w
+            header_w + item_gap + right_w
         } else {
             right_w
         };

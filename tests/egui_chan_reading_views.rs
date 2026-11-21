@@ -2018,6 +2018,7 @@ fn test_egui_image_expansion_preserves_scroll_and_succeeds_across_repeated_and_a
                 ..Default::default()
             },
         );
+        shell.run_headless_frame(&ctx, frame_input());
     }
     shell.run_headless_frame(&ctx, frame_input());
 
@@ -2082,7 +2083,10 @@ fn test_egui_image_expansion_preserves_scroll_and_succeeds_across_repeated_and_a
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
         .is_some_and(|s| s.media_expansion_mode_at_path(&[830_040]).is_expanded());
-    assert!(is_40_expanded, "clicking thumbnail on #830040 must expand media");
+    assert!(
+        is_40_expanded,
+        "clicking thumbnail on #830040 must expand media (card_40_before={card_40_before:?}, thumb_pt_press={thumb_pt_press:?}, scroll_before={scroll_before:.1})"
+    );
 
     let card_40_expanded = bough_egui::card_rect_by_id(
         &ctx,
@@ -4572,6 +4576,142 @@ fn test_egui_post_selection_includes_post_number_skips_replies_label_and_post_fo
         h_22pt > h_13pt + 12.0 && content_h_22pt > content_h_13pt + 400.0,
         "Increasing Post Font Size from 13pt to 22pt must invalidate VirtualList and grow card ({h_13pt:.1} -> {h_22pt:.1}) & stream height ({content_h_13pt:.1} -> {content_h_22pt:.1})"
     );
+}
+
+#[test]
+fn test_egui_post_header_and_filename_compact_spacing_on_you_and_search_match_posts() {
+    use bough_core::ShellCommand;
+    use rschan::core::{PostStreamMessage, SettingsMessage};
+    use rschan::model::settings::PostCardWidthMode;
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_compact_header_filename_you_match");
+    let wid = shell.workspace().focused_id().expect("primary window");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 950.0));
+    let base_raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+    let settle = |shell: &mut BrowserShell, ctx: &egui::Context| {
+        for _ in 0..4 {
+            let _ = shell.run_headless_frame(ctx, base_raw());
+        }
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/960000");
+
+    let make_file_post = |no: u64, resto: u64, com: &str| Post {
+        no,
+        resto,
+        now: Some("11/20/26(Fri)04:44:26".to_string()),
+        name: "Anonymous".to_string(),
+        com: Some(com.to_string()),
+        tim: Some(1_760_000_000_000 + no),
+        filename: Some("sample_wallpaper".to_string()),
+        ext: Some(".png".to_string()),
+        fsize: Some(245_760),
+        w: Some(1920),
+        h: Some(1080),
+        tn_w: Some(120),
+        tn_h: Some(90),
+        ..Default::default()
+    };
+
+    let posts = vec![
+        make_file_post(960_000, 0, "Short body text."),
+        make_file_post(960_001, 960_000, "Short body text."),
+        make_file_post(960_002, 960_000, "Short needle text."),
+        make_file_post(960_003, 960_000, "Short needle text."),
+    ];
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(Thread { posts }),
+        },
+    );
+    // Mark #960001 and #960003 as `(You)` (adds `(You)` pill + right-side `🗑` delete button + 2px border)
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::TogglePostYou(960_001)),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::TogglePostYou(960_003)),
+    );
+
+    // Activate search highlight for `"needle"` (marks #960002 and #960003 as `MATCH` + 2px border)
+    shell.execute_shell_command(Some(wid), ShellCommand::OpenSearch);
+    let _ = shell.run_headless_frame(&ctx, base_raw());
+    let _ = shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![
+                egui::Event::Text("needle".to_string()),
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: Some(egui::Key::Enter),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    shell.execute_shell_command(Some(wid), ShellCommand::CloseOverlay);
+    // Focus OP #960000 so we compare unfocused/focused/You/Match cleanly; move focus to a non-target or check all 4
+    // Let's add a 5th focus sink or just note OP #960000 is focused (2px border) unless we focus #960000:
+    // Actually when search submitted `"needle"`, focus moved to #960002 (`MATCH`), leaving #960000 unfocused (1px border)!
+    settle(&mut shell, &ctx);
+
+    for mode in [PostCardWidthMode::Tight, PostCardWidthMode::Expand] {
+        shell.send_plugin_message::<ChanPlugin>(
+            CHAN_PLUGIN_ID,
+            Message::Settings(SettingsMessage::PostCardWidthModeSelected(mode)),
+        );
+        settle(&mut shell, &ctx);
+
+        let r_plain =
+            bough_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(tab_id, 960_000))
+                .expect("plain post #960000");
+        let r_you =
+            bough_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(tab_id, 960_001))
+                .expect("(You) post #960001");
+        let r_match =
+            bough_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(tab_id, 960_002))
+                .expect("MATCH post #960002");
+        let r_you_match =
+            bough_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(tab_id, 960_003))
+                .expect("(You)+MATCH post #960003");
+
+        // Thumbnail is 200x150 (scaled from 120x90 to max_thumb_box=200 -> 200x150).
+        // Header (~16px) + 1px + file_info (~14px) + 6px + 150px thumb + 16px v_pad + border (2..4px) ~= 205px!
+        // Previously `(You)` posts inflated header to 48px (+32px bloat -> ~246px) and `MATCH` wrapped/bloated!
+        assert!(
+            r_plain.height() <= 214.0,
+            "Plain post with filename has excessive vertical header/filename spacing in {mode:?}: height={:.1}px",
+            r_plain.height()
+        );
+        for (label, r) in [
+            ("(You)", r_you),
+            ("MATCH", r_match),
+            ("(You)+MATCH", r_you_match),
+        ] {
+            // Only difference allowed vs unfocused plain post is 2px vs 1px outer border (+2px total height)
+            assert!(
+                (r.height() - r_plain.height()).abs() <= 3.0,
+                "{label} post in {mode:?} inflated header/filename spacing! plain={:.1}px vs {label}={:.1}px (width={:.1}px)",
+                r_plain.height(),
+                r.height(),
+                r.width()
+            );
+        }
+    }
 }
 
 

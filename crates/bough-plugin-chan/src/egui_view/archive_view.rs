@@ -13,6 +13,7 @@ use bough_core::{
 use bough_egui::{
     CardSlotRects, EguiViewContext, PluginSnapshot, UniversalCard, compute_egui_card_width,
     compute_egui_stream_geometry_key, mark_card_pointer_consumed, mark_middle_press_consumed,
+    universal_card_colored_pill,
 };
 use bough_runtime::MediaStore;
 use egui::{
@@ -658,18 +659,16 @@ fn render_archive_record_card(
             .sense_middle_click(true);
 
         card = card.header_left(move |ui| {
-            Frame::NONE
-                .fill(p.bg_input)
-                .stroke(Stroke::new(1.0, p.border_color))
-                .corner_radius(CornerRadius::same(4))
-                .inner_margin(Margin::symmetric(6, 2))
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(format!("/{board_hdr}/"))
-                            .size(s_meta)
-                            .color(p.accent),
-                    );
-                });
+            let _ = universal_card_colored_pill(
+                ui,
+                &format!("/{board_hdr}/"),
+                s_meta,
+                egui::vec2(5.0, 1.0),
+                4,
+                p.bg_input,
+                Stroke::new(1.0, p.border_color),
+                p.accent,
+            );
             ui.label(
                 RichText::new(format!("#{thread_no}"))
                     .size(s_body)
@@ -713,7 +712,9 @@ fn render_archive_record_card(
         });
 
         card = card.header_right(move |ui| {
+            ui.spacing_mut().button_padding = egui::vec2(7.0, 2.0);
             let del_btn = egui::Button::new(RichText::new("🗑 Delete").size(12.0).color(p.danger))
+                .small()
                 .fill(p.bg_input)
                 .stroke(Stroke::new(1.0, p.danger))
                 .corner_radius(CornerRadius::same(4));
@@ -732,6 +733,7 @@ fn render_archive_record_card(
                     .size(12.0)
                     .color(p.text_primary),
             )
+            .small()
             .fill(p.bg_input)
             .stroke(Stroke::new(1.0, p.border_color))
             .corner_radius(CornerRadius::same(4));

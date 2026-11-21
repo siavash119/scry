@@ -440,9 +440,11 @@ pub fn ui_board_view(
                         }
 
                         if is_you {
+                            ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
                             let btn = egui::Button::new(
                                 RichText::new("(You)").size(10.0).color(p.text_primary),
                             )
+                            .small()
                             .fill(p.accent_green)
                             .stroke(Stroke::NONE)
                             .corner_radius(CornerRadius::same(3));
@@ -494,11 +496,13 @@ pub fn ui_board_view(
                     });
 
                     card = card.header_right(move |ui| {
+                        ui.spacing_mut().button_padding = egui::vec2(7.0, 2.0);
                         let open_btn = egui::Button::new(
                             RichText::new("Open Thread →")
                                 .size(12.0)
                                 .color(p.text_primary),
                         )
+                        .small()
                         .fill(p.bg_input)
                         .stroke(Stroke::new(1.0, p.border_color))
                         .corner_radius(CornerRadius::same(4));
@@ -524,9 +528,11 @@ pub fn ui_board_view(
                         }
 
                         if is_you && !op.is_deleted() {
+                            ui.spacing_mut().button_padding = egui::vec2(3.0, 1.0);
                             let del_btn = egui::Button::new(
                                 RichText::new("🗑").size(11.0).color(p.text_muted),
                             )
+                            .small()
                             .fill(egui::Color32::TRANSPARENT)
                             .stroke(Stroke::NONE);
                             if ui.add(del_btn).clicked() {
