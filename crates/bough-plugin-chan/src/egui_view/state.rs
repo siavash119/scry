@@ -14,23 +14,24 @@ use bough_runtime::{ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, StreamS
 use crate::model::api::post::QuoteTarget;
 use crate::model::session::NestedReplyPath;
 
-/// Cache key for a shaped `LayoutJob` (`Galley`) of a post or nested-reply comment.
+/// Cache key for a tokenized [`egui::text::LayoutJob`] + interactive span table of a post or
+/// nested-reply comment (`Galley` shaping & atlas UV lifecycle are owned by `epaint::GalleyCache`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RichCommentCacheKey {
     pub path: Vec<u64>,
     pub wrap_width_px: u32,
     pub font_size_tenths: u32,
-    pub pixels_per_point_milli: u32,
     pub palette_sig: u64,
     pub you_posts_len: usize,
     pub clear_epoch: u64,
 }
 
-/// Pre-shaped `egui::Galley` paired with Unicode scalar (`CharIndex`) interactive spans for
-/// zero-allocation per-frame rendering and $O(1)$ pointer hit-testing.
+/// Pre-tokenized [`egui::text::LayoutJob`] paired with Unicode scalar (`CharIndex`) interactive
+/// spans so HTML cleaning and quote/URL span parsing happen once while `ui.fonts_mut(|f| f.layout_job(...))`
+/// keeps `Galley` atlas UVs synchronized with `epaint`'s `GlyphAtlas` across resets.
 #[derive(Clone)]
 pub struct CachedRichComment {
-    pub galley: Arc<egui::Galley>,
+    pub job: Arc<egui::text::LayoutJob>,
     pub interactive_spans: Arc<Vec<(Range<usize>, QuoteTarget)>>,
 }
 

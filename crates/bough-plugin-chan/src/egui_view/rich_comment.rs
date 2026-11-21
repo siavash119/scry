@@ -224,19 +224,16 @@ pub fn render_selectable_rich_comment(
     let font_size = (base_font_size * scale).round().max(9.0);
     let wrap_width_px = avail_w.round().max(40.0) as u32;
     let font_size_tenths = (font_size * 10.0).round() as u32;
-    let cur_ppp = ui.ctx().pixels_per_point();
-    let pixels_per_point_milli = (cur_ppp * 1000.0).round() as u32;
     let cache_key = RichCommentCacheKey {
         path: current_path.to_vec(),
         wrap_width_px,
         font_size_tenths,
-        pixels_per_point_milli,
         palette_sig: palette_comment_signature(palette),
         you_posts_len: you_posts.len(),
         clear_epoch,
     };
 
-    let build_fresh = |ui: &mut Ui| -> CachedRichComment {
+    let build_fresh = || -> CachedRichComment {
         let base_clean = if is_already_clean {
             raw_or_clean.to_string()
         } else {
@@ -254,9 +251,8 @@ pub fn render_selectable_rich_comment(
             palette.text_primary,
             palette,
         );
-        let galley = ui.fonts_mut(|f| f.layout_job(job));
         CachedRichComment {
-            galley,
+            job: Arc::new(job),
             interactive_spans: Arc::new(spans),
         }
     };
@@ -265,25 +261,30 @@ pub fn render_selectable_rich_comment(
         let maybe_hit = cell
             .try_borrow()
             .ok()
-            .and_then(|map| map.get(&cache_key).cloned())
-            .filter(|hit| (hit.galley.pixels_per_point - cur_ppp).abs() <= 5e-4);
+            .and_then(|map| map.get(&cache_key).cloned());
         if let Some(hit) = maybe_hit {
             hit
         } else {
-            let built = build_fresh(ui);
+            let built = build_fresh();
             if let Ok(mut map) = cell.try_borrow_mut() {
                 map.insert(cache_key, built.clone());
             }
             built
         }
     } else {
-        build_fresh(ui)
+        build_fresh()
     };
+
+    // Resolve `Arc<egui::Galley>` through `epaint`'s built-in per-viewport `GalleyCache` every
+    // frame: $O(1)$ `IntMap` lookup on normal frames, and automatic re-layout with fresh UV rects
+    // whenever `epaint::Fonts::begin_pass` clears or resizes `GlyphAtlas` (e.g. >80% atlas fill
+    // after stepping through text scales, or `TextOptions` transfer-function / texture-size updates).
+    let galley = ui.fonts_mut(|f| f.layout_job((*cached.job).clone()));
 
     // IMPORTANT: Do NOT chain `.sense(Sense::click())` onto `.selectable(true)`!
     // `.selectable(true)` already enables click+drag selection + clicked()/secondary_clicked()
     // without flashing paragraph hover color or stealing mouse-wheel scroll!
-    let response = ui.add(egui::Label::new(Arc::clone(&cached.galley)).selectable(true));
+    let response = ui.add(egui::Label::new(Arc::clone(&galley)).selectable(true));
 
     if let Some(cid) = comment_id {
         ui.ctx().data_mut(|d| {
@@ -291,7 +292,7 @@ pub fn render_selectable_rich_comment(
                 cid,
                 RenderedCommentInspection {
                     rect: response.rect,
-                    galley: Arc::clone(&cached.galley),
+                    galley: Arc::clone(&galley),
                     spans: Arc::clone(&cached.interactive_spans),
                 },
             );
@@ -305,7 +306,7 @@ pub fn render_selectable_rich_comment(
     if response.hovered()
         && let Some(hover_pos) = ui.input(|i| i.pointer.hover_pos())
         && hit_test_galley_span(
-            &cached.galley,
+            &galley,
             response.rect,
             hover_pos,
             &cached.interactive_spans,
@@ -326,7 +327,7 @@ pub fn render_selectable_rich_comment(
         && !was_dragged
         && let Some(pos) = response.interact_pointer_pos()
         && let Some(target) = hit_test_galley_span(
-            &cached.galley,
+            &galley,
             response.rect,
             pos,
             &cached.interactive_spans,
@@ -346,7 +347,7 @@ pub fn render_selectable_rich_comment(
     if response.secondary_clicked()
         && let Some(pos) = response.interact_pointer_pos()
         && let Some(target) = hit_test_galley_span(
-            &cached.galley,
+            &galley,
             response.rect,
             pos,
             &cached.interactive_spans,

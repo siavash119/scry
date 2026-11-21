@@ -178,6 +178,7 @@ pub struct BrowserShell {
     pub(crate) pending_plugin_focus: Vec<(String, FocusTarget)>,
     pub(crate) pending_purged_private_keys: HashSet<MediaKey>,
     pub(crate) tab_private_media: SharedTabPrivateMedia,
+    x11_wm_class: crate::x11_wm_class::X11WmClassApplier,
     async_tx: tokio::sync::mpsc::UnboundedSender<AsyncShellEvent>,
     async_rx: tokio::sync::mpsc::UnboundedReceiver<AsyncShellEvent>,
     repaint_ctx: Arc<Mutex<Option<egui::Context>>>,
@@ -315,6 +316,10 @@ impl BrowserShell {
             &app_name,
             native_options,
             Box::new(move |cc: &eframe::CreationContext<'_>| {
+                let root_class = shell.settings.profile().app_id.clone();
+                shell
+                    .x11_wm_class
+                    .init_from_creation_context(cc, &root_class, &root_class);
                 shell.install_loaders(&cc.egui_ctx);
                 Ok(Box::new(shell))
             }),
@@ -408,6 +413,7 @@ impl BrowserShell {
             pending_plugin_focus: Vec::new(),
             pending_purged_private_keys: HashSet::new(),
             tab_private_media: Arc::new(std::sync::RwLock::new(HashMap::new())),
+            x11_wm_class: crate::x11_wm_class::X11WmClassApplier::new(),
             async_tx,
             async_rx,
             repaint_ctx: Arc::new(Mutex::new(None)),
@@ -437,9 +443,10 @@ impl BrowserShell {
         }
     }
 
-    /// Synchronizes [`egui::Context::zoom_factor`] with [`bough_core::ShellSettings::ui_scale`]
-    /// strictly before a root layout pass begins so `pixels_per_point` never mutates between text
-    /// layout and tessellation.
+    /// Synchronizes [`egui::Context::zoom_factor`] and global [`egui::Style`] (`TextOptions`,
+    /// `ui_font_size`, and scroll preferences) strictly before a root layout pass begins so neither
+    /// `pixels_per_point` nor `TextOptions` (`FontColorTransferFunction`) mutates mid-pass between
+    /// `ViewportId::ROOT` and nested `Immediate` child viewports (`SettingsWindow` / panels).
     fn sync_zoom_factor_before_pass(&self, ctx: &egui::Context) {
         if ctx.options(|o| o.zoom_with_keyboard) {
             ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -447,6 +454,16 @@ impl BrowserShell {
         let desired = bough_core::normalize_ui_scale(self.settings.shell_settings().ui_scale);
         if (ctx.zoom_factor() - desired).abs() > 1e-4 {
             ctx.set_zoom_factor(desired);
+        }
+        let global_p = self.global_palette();
+        let ui_font_pt = self.settings.shell_settings().ui_font_size;
+        let scroll_prefs = self.settings.shell_settings().scroll_prefs();
+        let mut desired_style = (*ctx.global_style()).clone();
+        crate::theme::apply_typography_with_size_to_style(&mut desired_style, ui_font_pt);
+        desired_style.visuals = palette_to_visuals(&global_p);
+        crate::theme::apply_scroll_prefs_to_style(&mut desired_style, scroll_prefs);
+        if *ctx.global_style() != desired_style {
+            ctx.set_global_style(desired_style);
         }
     }
 
@@ -3919,7 +3936,9 @@ impl BrowserShell {
         crate::theme::apply_typography_with_size_to_style(&mut global_style, ui_font_pt);
         global_style.visuals = palette_to_visuals(&global_p);
         crate::theme::apply_scroll_prefs_to_style(&mut global_style, scroll_prefs);
-        ctx.set_global_style(global_style);
+        if *ctx.global_style() != global_style {
+            ctx.set_global_style(global_style);
+        }
 
         let mut active_viewports: HashSet<egui::ViewportId> = HashSet::new();
 
@@ -3958,14 +3977,28 @@ impl BrowserShell {
             let vp_id = Self::secondary_viewport_id(sec_wid);
             active_viewports.insert(vp_id);
             let is_initial = self.initialized_viewports.insert(vp_id);
+            let app_id = self.settings.profile().app_id.clone();
+            let x11_before = self
+                .x11_wm_class
+                .snapshot_before_child_viewport(is_initial, ctx.embed_viewports());
             let mut builder = egui::ViewportBuilder::default()
                 .with_title(win_title)
+                .with_app_id(&app_id)
                 .with_min_inner_size([480.0, 360.0]);
             if is_initial {
                 builder = builder.with_inner_size([geom.width.max(480.0), geom.height.max(360.0)]);
+                if x11_before.is_some() {
+                    builder = builder.with_visible(false);
+                }
+            } else if self.x11_wm_class.is_active_x11() && !ctx.embed_viewports() {
+                builder = builder.with_visible(true);
             }
             let mut close_req = false;
             ctx.show_viewport_immediate(vp_id, builder, |vp_ui, vp_class| {
+                if let Some(ref before) = x11_before {
+                    self.x11_wm_class
+                        .apply_to_new_child_viewport(before, &app_id, &app_id);
+                }
                 let vp_ctx = vp_ui.ctx().clone();
                 self.intercept_child_viewport_input(&vp_ctx, vp_id, vp_class);
                 let vp_info = read_child_viewport_info(&vp_ctx, vp_id, vp_class);
@@ -3979,6 +4012,10 @@ impl BrowserShell {
                 }
                 self.ui_browser_window(vp_ui, sec_wid);
             });
+            if x11_before.is_some() {
+                ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Visible(true));
+                ctx.request_repaint();
+            }
             if close_req {
                 self.initialized_viewports.remove(&vp_id);
                 let fx = self.workspace.close_window(sec_wid);
@@ -4417,14 +4454,28 @@ impl BrowserShell {
                 .settings
                 .content_colors(Some(&panel_id.plugin_id))
                 .to_palette();
+            let wm_class = self.settings.profile().app_id.clone();
+            let wm_instance = meta
+                .window_instance
+                .clone()
+                .unwrap_or_else(|| panel_id.panel_key.clone());
+            let x11_before = self
+                .x11_wm_class
+                .snapshot_before_child_viewport(is_initial, ctx.embed_viewports());
             let mut builder = egui::ViewportBuilder::default()
                 .with_title(&meta.title)
+                .with_app_id(&wm_class)
                 .with_min_inner_size([min_w, min_h]);
             if is_initial {
                 builder = builder.with_inner_size([st.effective_width(), st.effective_height()]);
                 if let Some(pos) = st.detached_position {
                     builder = builder.with_position([pos.x, pos.y]);
                 }
+                if x11_before.is_some() {
+                    builder = builder.with_visible(false);
+                }
+            } else if self.x11_wm_class.is_active_x11() && !ctx.embed_viewports() {
+                builder = builder.with_visible(true);
             }
             if st.always_on_top {
                 builder = builder.with_always_on_top();
@@ -4437,6 +4488,10 @@ impl BrowserShell {
             let mut synced_pos: Option<egui::Pos2> = None;
 
             ctx.show_viewport_immediate(vp_id, builder, |vp_ui, vp_class| {
+                if let Some(ref before) = x11_before {
+                    self.x11_wm_class
+                        .apply_to_new_child_viewport(before, &wm_instance, &wm_class);
+                }
                 let vp_ctx = vp_ui.ctx().clone();
                 self.intercept_child_viewport_input(&vp_ctx, vp_id, vp_class);
                 let vp_info = read_child_viewport_info(&vp_ctx, vp_id, vp_class);
@@ -4473,6 +4528,10 @@ impl BrowserShell {
                         );
                     });
             });
+            if x11_before.is_some() {
+                ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Visible(true));
+                ctx.request_repaint();
+            }
 
             let mut geom_changed = false;
             if let Some(slot) = self.dockable_panels.get_mut(&panel_id) {
@@ -4527,15 +4586,29 @@ impl BrowserShell {
         let is_initial = self.initialized_viewports.insert(vp_id);
         let w = self.settings.settings_window_width.max(560.0);
         let h = self.settings.settings_window_height.max(420.0);
+        let app_id = self.settings.profile().app_id.clone();
+        let x11_before = self
+            .x11_wm_class
+            .snapshot_before_child_viewport(is_initial, ctx.embed_viewports());
         let mut builder = egui::ViewportBuilder::default()
             .with_title(format!("Settings — {}", self.settings.profile().app_name))
+            .with_app_id(&app_id)
             .with_min_inner_size([560.0, 420.0]);
         if is_initial {
             builder = builder.with_inner_size([w, h]);
+            if x11_before.is_some() {
+                builder = builder.with_visible(false);
+            }
+        } else if self.x11_wm_class.is_active_x11() && !ctx.embed_viewports() {
+            builder = builder.with_visible(true);
         }
         let mut close_req = false;
         let mut resized_to: Option<(f32, f32)> = None;
         ctx.show_viewport_immediate(vp_id, builder, |vp_ui, vp_class| {
+            if let Some(ref before) = x11_before {
+                self.x11_wm_class
+                    .apply_to_new_child_viewport(before, "settings", &app_id);
+            }
             let vp_ctx = vp_ui.ctx().clone();
             self.intercept_child_viewport_input(&vp_ctx, vp_id, vp_class);
             let vp_info = read_child_viewport_info(&vp_ctx, vp_id, vp_class);
@@ -4563,6 +4636,10 @@ impl BrowserShell {
                     crate::settings_view::ui_settings_surface(self, ui, &sec, true, &global_p);
                 });
         });
+        if x11_before.is_some() {
+            ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Visible(true));
+            ctx.request_repaint();
+        }
         if let Some((nw, nh)) = resized_to {
             self.settings.on_settings_window_resized(nw, nh);
         }
@@ -4573,6 +4650,17 @@ impl BrowserShell {
             }
             self.settings.mark_window_closed();
         }
+    }
+
+    /// Queries the current [`EguiPanelMeta`] reported by `(plugin_id, panel_key)` for `target_tab`.
+    pub fn panel_meta(
+        &self,
+        plugin_id: &str,
+        panel_key: &str,
+        target_tab: Option<TabId>,
+    ) -> Option<EguiPanelMeta> {
+        self.router
+            .panel_meta(&self.workspace, &self.media, plugin_id, panel_key, target_tab)
     }
 }
 

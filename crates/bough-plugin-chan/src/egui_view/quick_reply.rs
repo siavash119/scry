@@ -128,7 +128,11 @@ pub(crate) fn quick_reply_panel_meta(
         core.cookie_store.has_active_pass(),
     );
     let title = quick_reply_header_title(effective_dest, &tab_kind);
-    Some(EguiPanelMeta::new(title).with_min_size(380.0, min_h))
+    Some(
+        EguiPanelMeta::new(title)
+            .with_min_size(380.0, min_h)
+            .with_window_instance("post"),
+    )
 }
 
 fn emit_qr(out: &mut Vec<Message>, tab_id: TabId, msg: QuickReplyMessage) {
@@ -236,7 +240,9 @@ pub(crate) fn render_quick_reply_panel(
         ui.ctx().request_discard("quick_reply_min_height_changed");
     }
     let header_title = quick_reply_header_title(effective_dest, &tab_kind);
-    let meta = EguiPanelMeta::new(header_title).with_min_size(380.0, min_h);
+    let meta = EguiPanelMeta::new(header_title)
+        .with_min_size(380.0, min_h)
+        .with_window_instance("post");
 
     let panel_avail_h = ui.available_height().max(240.0);
 

@@ -30,14 +30,15 @@ pub struct EguiViewContext<'a> {
     pub modifiers: KeyModifiers,
 }
 
-/// Metadata describing an open `DockablePanel`'s window title, optional header badge pill, and
-/// minimum dimensions.
+/// Metadata describing an open `DockablePanel`'s window title, optional header badge pill,
+/// minimum dimensions, and optional X11 `WM_CLASS` instance (`res_name`) override when detached.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EguiPanelMeta {
     pub title: String,
     pub badge_text: Option<String>,
     pub min_width: f32,
     pub min_height: f32,
+    pub window_instance: Option<String>,
 }
 
 impl EguiPanelMeta {
@@ -47,6 +48,7 @@ impl EguiPanelMeta {
             badge_text: None,
             min_width: 300.0,
             min_height: 180.0,
+            window_instance: None,
         }
     }
 
@@ -58,6 +60,11 @@ impl EguiPanelMeta {
     pub fn with_min_size(mut self, min_width: f32, min_height: f32) -> Self {
         self.min_width = min_width;
         self.min_height = min_height;
+        self
+    }
+
+    pub fn with_window_instance(mut self, instance: impl Into<String>) -> Self {
+        self.window_instance = Some(instance.into());
         self
     }
 }
