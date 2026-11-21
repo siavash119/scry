@@ -68,11 +68,15 @@ pub fn card_padding_to_margin(padding: CardPadding) -> Margin {
     }
 }
 
+/// Horizontal spacing between adjacent header items in [`UniversalCard::show`] and
+/// [`compute_egui_card_width`].
+const EGUI_HEADER_ITEM_SPACING: f32 = 6.0;
+
 /// Outer pixel budget reserved by [`compute_egui_card_width`] on top of toolkit-free
-/// [`bough_core::compute_universal_card_width`] to cover `egui::Frame` border strokes
+/// [`bough_core::compute_universal_card_width_with_spacing`] to cover `egui::Frame` border strokes
 /// (`2.0 * 2.0 = 4.0`px on focused / `(You)` / matched cards) plus fractional multi-widget
 /// cursor rounding across `horizontal_wrapped` header items.
-const EGUI_CARD_BORDER_SLACK: f32 = 8.0;
+const EGUI_CARD_BORDER_SLACK: f32 = 6.0;
 
 /// Computes the exact natural outer pixel width for a [`UniversalCard`] under [`CardWidthMode::Tight`]
 /// using `egui`'s font layout shaper.
@@ -89,10 +93,11 @@ pub fn compute_egui_card_width(
     } else {
         0.0
     };
-    let core_w = bough_core::compute_universal_card_width(
+    let core_w = bough_core::compute_universal_card_width_with_spacing(
         spec,
         inner_budget_avail,
         adj_max,
+        EGUI_HEADER_ITEM_SPACING,
         Some(&measurer),
     );
     (core_w + EGUI_CARD_BORDER_SLACK).min(avail_stream_w.max(160.0))
@@ -170,17 +175,54 @@ fn note_inner_response_consumption(ctx: &egui::Context, resp: &egui::Response) {
     }
 }
 
+/// Renders an inline non-selectable pill badge with exact glyph + padding bounds so it
+/// participates natively in `ui.horizontal_wrapped` without inflating row height.
+#[allow(clippy::too_many_arguments)]
+pub fn universal_card_colored_pill(
+    ui: &mut Ui,
+    label: &str,
+    font_size: f32,
+    pad: Vec2,
+    corner_radius: u8,
+    fill: Color32,
+    stroke: Stroke,
+    fg: Color32,
+) -> egui::Response {
+    let galley = ui.fonts_mut(|f| {
+        f.layout_no_wrap(
+            label.to_string(),
+            egui::FontId::proportional(font_size.max(8.0)),
+            fg,
+        )
+    });
+    let desired_size = (galley.size() + pad * 2.0).ceil();
+    let (pill_rect, resp) = ui.allocate_exact_size(desired_size, Sense::hover());
+    if ui.is_rect_visible(pill_rect) {
+        ui.painter().rect(
+            pill_rect,
+            CornerRadius::same(corner_radius),
+            fill,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().galley(pill_rect.min + pad, galley, fg);
+    }
+    resp
+}
+
 /// Renders a standard themed pill badge inside a [`UniversalCard`] header.
 pub fn universal_card_pill(ui: &mut Ui, label: &str, palette: &AppPalette) {
     let p = *palette;
-    Frame::NONE
-        .fill(p.bg_card_alt)
-        .stroke(Stroke::new(1.0, p.border_subtle))
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(Margin::symmetric(6, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(label).size(11.0).color(p.text_primary));
-        });
+    let _ = universal_card_colored_pill(
+        ui,
+        label,
+        11.0,
+        egui::vec2(5.0, 1.0),
+        4,
+        p.bg_card_alt,
+        Stroke::new(1.0, p.border_subtle),
+        p.text_primary,
+    );
 }
 
 /// Renders a compact clickable badge pill inside a [`UniversalCard`] header.
@@ -190,11 +232,15 @@ pub fn universal_card_clickable_pill(
     palette: &AppPalette,
 ) -> egui::Response {
     let p = *palette;
+    let prev_pad = ui.spacing().button_padding;
+    ui.spacing_mut().button_padding = egui::vec2(5.0, 1.0);
     let btn = egui::Button::new(RichText::new(label).size(11.0).color(p.text_secondary))
+        .small()
         .fill(p.bg_card_alt)
         .stroke(Stroke::new(1.0, p.border_subtle))
         .corner_radius(CornerRadius::same(4));
     let resp = ui.add(btn);
+    ui.spacing_mut().button_padding = prev_pad;
     note_inner_response_consumption(ui.ctx(), &resp);
     resp
 }
@@ -208,11 +254,15 @@ pub fn universal_card_action_button(
 ) -> egui::Response {
     let p = *palette;
     let fg = if enabled { p.text_primary } else { p.text_muted };
+    let prev_pad = ui.spacing().button_padding;
+    ui.spacing_mut().button_padding = egui::vec2(7.0, 2.0);
     let btn = egui::Button::new(RichText::new(label).size(12.0).color(fg))
+        .small()
         .fill(p.bg_input)
         .stroke(Stroke::new(1.0, p.border_color))
         .corner_radius(CornerRadius::same(4));
     let resp = ui.add_enabled(enabled, btn);
+    ui.spacing_mut().button_padding = prev_pad;
     note_inner_response_consumption(ui.ctx(), &resp);
     resp
 }
@@ -557,9 +607,10 @@ impl<'a> UniversalCard<'a> {
         let is_compact = self.is_compact;
         let scale = self.font_scale;
         let s_sub = ((if is_compact { 13.0 } else { 15.0 }) * scale).round();
-        let header_body_gap = if is_compact { 6.0 } else { 8.0 };
+        let base_row_h = ((if is_compact { 14.0 } else { 16.0 }) * scale).round();
+        let header_body_gap = if is_compact { 4.0 } else { 6.0 };
         let col_gap = if is_compact { 10.0 } else { 12.0 };
-        let right_spacing = if is_compact { 4.0 } else { 6.0 };
+        let right_spacing = if is_compact { 3.0 } else { 5.0 };
 
         let avail_stream_w = ui.available_width().max(160.0);
         let target_outer_w = self
@@ -623,9 +674,11 @@ impl<'a> UniversalCard<'a> {
             let root_cui = &mut prepared.content_ui;
             root_cui.set_min_width(target_inner_w);
             root_cui.set_max_width(target_inner_w);
+            root_cui.spacing_mut().item_spacing.y = 0.0;
             root_cui.vertical(|cui| {
                 cui.set_min_width(target_inner_w);
                 cui.set_max_width(target_inner_w);
+                cui.spacing_mut().item_spacing.y = 0.0;
 
                 let body_top = cui.cursor().min;
 
@@ -634,12 +687,12 @@ impl<'a> UniversalCard<'a> {
                 if has_header {
                     let render_left_and_match =
                         |ui: &mut Ui, left_fn: Option<UiSlot<'_>>, min_row_h: f32| {
-                            if min_row_h > ui.spacing().interact_size.y {
-                                ui.spacing_mut().interact_size.y = min_row_h;
-                            }
+                            ui.spacing_mut().interact_size =
+                                Vec2::new(0.0, min_row_h.max(base_row_h));
                             let row_w = ui.available_width();
                             ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                                ui.spacing_mut().item_spacing =
+                                    egui::vec2(EGUI_HEADER_ITEM_SPACING, 2.0);
                                 if row_w >= 200.0 {
                                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                                 }
@@ -648,21 +701,16 @@ impl<'a> UniversalCard<'a> {
                                 }
                                 if show_match {
                                     let match_fg = contrast_text_on_highlight(&p);
-                                    Frame::NONE
-                                        .fill(p.match_highlight)
-                                        .corner_radius(CornerRadius::same(3))
-                                        .inner_margin(Margin::symmetric(5, 1))
-                                        .show(ui, |ui| {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new("MATCH")
-                                                        .size(10.0)
-                                                        .strong()
-                                                        .color(match_fg),
-                                                )
-                                                .selectable(false),
-                                            );
-                                        });
+                                    let _ = universal_card_colored_pill(
+                                        ui,
+                                        "MATCH",
+                                        10.0,
+                                        egui::vec2(4.0, 1.0),
+                                        3,
+                                        p.match_highlight,
+                                        Stroke::NONE,
+                                        match_fg,
+                                    );
                                 }
                             });
                         };
@@ -674,24 +722,36 @@ impl<'a> UniversalCard<'a> {
                         let mut right_ui = cui.new_child(
                             UiBuilder::new()
                                 .max_rect(right_max_rect)
-                                .layout(Layout::right_to_left(Align::Center)),
+                                .layout(Layout::right_to_left(Align::Min)),
                         );
-                        right_ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                        right_ui.spacing_mut().interact_size = Vec2::ZERO;
+                        right_ui.spacing_mut().item_spacing =
+                            egui::vec2(EGUI_HEADER_ITEM_SPACING, 2.0);
                         right_fn(&mut right_ui);
                         let right_rect = right_ui.min_rect();
-                        let right_used_w = (right_max_rect.max.x - right_rect.min.x).max(0.0);
+                        let right_has_items = right_rect.is_positive();
+                        let right_h = if right_has_items {
+                            right_rect.height().max(0.0)
+                        } else {
+                            0.0
+                        };
+                        let right_used_w = if right_has_items {
+                            (right_max_rect.max.x - right_rect.min.x).max(0.0)
+                        } else {
+                            0.0
+                        };
 
                         if header_left_fn.is_some() || show_match {
-                            let side_avail_w = target_inner_w - right_used_w - 8.0;
+                            let side_avail_w = if right_used_w > 0.0 {
+                                target_inner_w - right_used_w - EGUI_HEADER_ITEM_SPACING
+                            } else {
+                                target_inner_w
+                            };
                             let (left_origin, left_w, min_row_h) = if side_avail_w >= 110.0 {
-                                (
-                                    header_origin,
-                                    side_avail_w,
-                                    right_rect.height().max(0.0),
-                                )
+                                (header_origin, side_avail_w, right_h)
                             } else {
                                 (
-                                    Pos2::new(header_origin.x, right_rect.max.y + 4.0),
+                                    Pos2::new(header_origin.x, right_rect.max.y + 2.0),
                                     target_inner_w,
                                     0.0,
                                 )
@@ -704,19 +764,30 @@ impl<'a> UniversalCard<'a> {
                                     .layout(Layout::top_down(Align::Min)),
                             );
                             left_ui.set_max_width(left_w);
+                            left_ui.spacing_mut().item_spacing.y = 0.0;
                             render_left_and_match(&mut left_ui, header_left_fn, min_row_h);
-                            let combined = left_ui.min_rect().union(right_rect);
+                            let combined = if right_has_items {
+                                left_ui.min_rect().union(right_rect)
+                            } else {
+                                left_ui.min_rect()
+                            };
                             cui.advance_cursor_after_rect(combined);
-                        } else {
+                        } else if right_has_items {
                             cui.advance_cursor_after_rect(right_rect);
                         }
                     } else {
-                        render_left_and_match(cui, header_left_fn, 0.0);
+                        cui.scope(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            render_left_and_match(ui, header_left_fn, 0.0);
+                        });
                     }
                 }
 
-                for sub_fn in sub_headers {
-                    cui.add_space(2.0);
+                let has_sub_headers = !sub_headers.is_empty();
+                for (sub_idx, sub_fn) in sub_headers.into_iter().enumerate() {
+                    if has_header || sub_idx > 0 {
+                        cui.add_space(1.0);
+                    }
                     sub_fn(cui);
                 }
 
@@ -725,11 +796,12 @@ impl<'a> UniversalCard<'a> {
                     || !matches!(body_slot, CardBodySlot::None)
                     || footer.is_some();
 
-                if has_header && (media_slot.is_some() || has_right_items) {
+                if (has_header || has_sub_headers) && (media_slot.is_some() || has_right_items) {
                     cui.add_space(header_body_gap);
                 }
 
                 let mut render_right_column = |ui: &mut Ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     let mut first = true;
                     let mut sep = |ui: &mut Ui| {
                         if !first {
@@ -806,8 +878,9 @@ impl<'a> UniversalCard<'a> {
                         }
                     } else if has_right_items {
                         cui.horizontal_top(|ui| {
-                            ui.spacing_mut().item_spacing.x = col_gap;
+                            ui.spacing_mut().item_spacing = egui::vec2(col_gap, 0.0);
                             let m_resp = ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
                                 media_fn(ui);
                             });
                             media_rect = Some(m_resp.response.rect);
@@ -820,6 +893,7 @@ impl<'a> UniversalCard<'a> {
                         });
                     } else {
                         let m_resp = cui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
                             media_fn(ui);
                         });
                         media_rect = Some(m_resp.response.rect);
@@ -835,7 +909,7 @@ impl<'a> UniversalCard<'a> {
                 );
 
                 if let Some(extra_fn) = extra_children {
-                    cui.add_space(10.0);
+                    cui.add_space(8.0);
                     extra_fn(cui);
                 }
             });

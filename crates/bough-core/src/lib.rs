@@ -20,7 +20,8 @@ pub use universal_card::{
     TextMeasurer, UniversalCardSpec, WrappedPillsSpec, compute_aspect_fitted_size_2d,
     compute_collapsible_metrics, compute_fitted_expanded_image_dims,
     compute_thumbnail_pixel_dims, compute_universal_card_geometry, compute_universal_card_width,
-    is_expanded_image_oversized, min_side_by_side_text_width, resolve_effective_intrinsic_dims,
+    compute_universal_card_width_with_spacing, is_expanded_image_oversized,
+    min_side_by_side_text_width, resolve_effective_intrinsic_dims,
     should_push_down_expanded_media,
 };
 

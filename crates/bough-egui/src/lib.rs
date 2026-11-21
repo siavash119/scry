@@ -83,8 +83,8 @@ pub use universal_card::{
     card_padding_to_margin, card_rect_by_id, compute_egui_card_geometry, compute_egui_card_width,
     mark_card_pointer_consumed, mark_middle_press_consumed, reset_card_interaction_flags,
     resolve_card_outer_width, show_collapsible_body, universal_card_action_button,
-    universal_card_clickable_pill, universal_card_pill, was_card_pointer_consumed,
-    was_middle_press_consumed,
+    universal_card_clickable_pill, universal_card_colored_pill, universal_card_pill,
+    was_card_pointer_consumed, was_middle_press_consumed,
 };
 pub use virtual_stream::{
     CardSlotRects, EguiVirtualStreamState, MiddleClickAutoScroll, compute_egui_stream_geometry_key,
