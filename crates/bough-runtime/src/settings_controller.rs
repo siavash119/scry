@@ -426,6 +426,26 @@ pub trait SettingsPluginHost {
         settings: &ShellSettings,
         write_fn: &mut dyn FnMut(&Path, &str),
     );
+    fn plugin_cookie_store(&self, _plugin_id: &str) -> Option<crate::cookies::SharedCookieStore> {
+        None
+    }
+    fn plugin_cookie_domains(&self, _plugin_id: &str) -> Vec<bough_core::CookieDomainSpec> {
+        Vec::new()
+    }
+    fn notify_plugin_cookies_updated(&mut self, _plugin_id: &str) {}
+    #[allow(clippy::type_complexity)]
+    fn enabled_plugin_cookie_targets(
+        &self,
+        _settings: &ShellSettings,
+        _is_standalone: bool,
+    ) -> Vec<(
+        String,
+        String,
+        crate::cookies::SharedCookieStore,
+        Vec<bough_core::CookieDomainSpec>,
+    )> {
+        Vec::new()
+    }
 }
 
 enum SettingsIoFuture<T> {

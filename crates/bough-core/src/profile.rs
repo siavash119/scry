@@ -20,6 +20,8 @@ pub const DEFAULT_TAB_FONT_SIZE_PT: u16 = 12;
 pub const MIN_TAB_FONT_SIZE_PT: u16 = 9;
 pub const MAX_TAB_FONT_SIZE_PT: u16 = 22;
 pub const SETTINGS_BUNDLE_VERSION: u32 = 1;
+pub const DEFAULT_SHELL_USER_AGENT: &str =
+    "Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0";
 
 /// Normalizes an application-wide UI & font zoom factor into `[MIN_UI_SCALE, MAX_UI_SCALE]`
 /// rounded to `0.05` precision (`1.0` fallback on non-finite values).
@@ -91,6 +93,10 @@ fn default_bundle_version() -> u32 {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_shell_user_agent() -> String {
+    DEFAULT_SHELL_USER_AGENT.to_string()
 }
 
 fn default_dockable_panel_width() -> f32 {
@@ -260,6 +266,10 @@ pub struct ShellSettings {
     pub dockable_panels: HashMap<String, DockablePanelPrefs>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_browser_command: Option<String>,
+    #[serde(default = "default_shell_user_agent")]
+    pub default_user_agent: String,
+    #[serde(default)]
+    pub use_account_cookies_in_private_tabs: bool,
     #[serde(default = "default_true")]
     pub unified_feed_newest_first: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -295,6 +305,8 @@ impl Default for ShellSettings {
             settings_window_height: default_settings_window_height(),
             dockable_panels: HashMap::new(),
             fallback_browser_command: None,
+            default_user_agent: default_shell_user_agent(),
+            use_account_cookies_in_private_tabs: false,
             unified_feed_newest_first: true,
             custom_config_dir: None,
             custom_data_dir: None,
@@ -313,10 +325,26 @@ impl ShellSettings {
         self.window_height = self.window_height.max(360.0);
         self.settings_window_width = self.settings_window_width.max(MIN_SETTINGS_WINDOW_WIDTH);
         self.settings_window_height = self.settings_window_height.max(MIN_SETTINGS_WINDOW_HEIGHT);
+        let sanitized_ua: String = self
+            .default_user_agent
+            .chars()
+            .filter(|&c| c != '\r' && c != '\n')
+            .collect();
+        let trimmed_ua = sanitized_ua.trim();
+        self.default_user_agent = if trimmed_ua.is_empty() {
+            default_shell_user_agent()
+        } else {
+            trimmed_ua.to_string()
+        };
         for prefs in self.dockable_panels.values_mut() {
             *prefs = std::mem::take(prefs).normalized();
         }
         self
+    }
+
+    /// Resets `default_user_agent` to [`DEFAULT_SHELL_USER_AGENT`].
+    pub fn reset_default_user_agent(&mut self) {
+        self.default_user_agent = default_shell_user_agent();
     }
 
     /// Steps `ui_scale` by `delta` (e.g. `+0.1` or `-0.1`), clamping to `[MIN_UI_SCALE, MAX_UI_SCALE]`

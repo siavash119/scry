@@ -333,6 +333,10 @@ trait ErasedPluginCore: Send + 'static {
         subcommand: &str,
         args: &[String],
     ) -> Result<(), i32>;
+
+    fn cookie_store(&self) -> Option<crate::cookies::SharedCookieStore>;
+    fn cookie_domains(&self) -> Vec<bough_core::CookieDomainSpec>;
+    fn on_cookies_updated(&mut self);
 }
 
 struct CoreSlotWrapper<C: PluginCore> {
@@ -744,6 +748,9 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         self.tabs.purge_all_private();
         self.last_routes
             .retain(|id, _| self.tabs.contains_live(*id) || self.tabs.contains_stashed(*id));
+        if let Some(store) = self.core.cookie_store() {
+            store.clear_private_overlay();
+        }
         let topology = PluginTopology::new(
             workspace,
             self.core.id(),
@@ -832,6 +839,9 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
                 self.last_routes.retain(|id, _| {
                     self.tabs.contains_live(*id) || self.tabs.contains_stashed(*id)
                 });
+                if let Some(store) = self.core.cookie_store() {
+                    store.clear_private_overlay();
+                }
             }
             _ => {}
         }
@@ -936,6 +946,18 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         args: &[String],
     ) -> Result<(), i32> {
         self.core.execute_cli(ctx, subcommand, args)
+    }
+
+    fn cookie_store(&self) -> Option<crate::cookies::SharedCookieStore> {
+        self.core.cookie_store()
+    }
+
+    fn cookie_domains(&self) -> Vec<bough_core::CookieDomainSpec> {
+        self.core.cookie_domains()
+    }
+
+    fn on_cookies_updated(&mut self) {
+        self.core.on_cookies_updated();
     }
 }
 
@@ -1085,6 +1107,62 @@ impl RuntimeRouter {
             .iter()
             .find(|e| e.plugin.id() == plugin_id)
             .map(|e| e.plugin.name())
+    }
+
+    pub fn plugin_cookie_store(
+        &self,
+        plugin_id: &str,
+    ) -> Option<crate::cookies::SharedCookieStore> {
+        self.entries
+            .iter()
+            .find(|e| e.plugin.id() == plugin_id)
+            .and_then(|e| e.plugin.cookie_store())
+    }
+
+    pub fn plugin_cookie_domains(&self, plugin_id: &str) -> Vec<bough_core::CookieDomainSpec> {
+        self.entries
+            .iter()
+            .find(|e| e.plugin.id() == plugin_id)
+            .map(|e| e.plugin.cookie_domains())
+            .unwrap_or_default()
+    }
+
+    pub fn notify_plugin_cookies_updated(&mut self, plugin_id: &str) {
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == plugin_id) {
+            entry.plugin.on_cookies_updated();
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub fn enabled_plugin_cookie_targets(
+        &self,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> Vec<(
+        String,
+        String,
+        crate::cookies::SharedCookieStore,
+        Vec<bough_core::CookieDomainSpec>,
+    )> {
+        let reg_ids = self.registered_ids();
+        let ordered = shell_settings.effective_plugin_order(&reg_ids);
+        let mut out = Vec::new();
+        for pid in ordered {
+            if !self.is_plugin_enabled(&pid, shell_settings, is_standalone) {
+                continue;
+            }
+            if let Some(entry) = self.entries.iter().find(|e| e.plugin.id() == pid)
+                && let Some(store) = entry.plugin.cookie_store()
+            {
+                out.push((
+                    pid,
+                    entry.plugin.name().to_string(),
+                    store,
+                    entry.plugin.cookie_domains(),
+                ));
+            }
+        }
+        out
     }
 
     pub fn is_plugin_enabled(
@@ -2202,6 +2280,31 @@ impl SettingsPluginHost for RuntimeRouter {
         self.reset_all_plugin_settings_with_writer(profile, settings, |p, j| {
             write_fn(p, j);
         });
+    }
+
+    fn plugin_cookie_store(&self, plugin_id: &str) -> Option<crate::cookies::SharedCookieStore> {
+        self.plugin_cookie_store(plugin_id)
+    }
+
+    fn plugin_cookie_domains(&self, plugin_id: &str) -> Vec<bough_core::CookieDomainSpec> {
+        self.plugin_cookie_domains(plugin_id)
+    }
+
+    fn notify_plugin_cookies_updated(&mut self, plugin_id: &str) {
+        self.notify_plugin_cookies_updated(plugin_id);
+    }
+
+    fn enabled_plugin_cookie_targets(
+        &self,
+        settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> Vec<(
+        String,
+        String,
+        crate::cookies::SharedCookieStore,
+        Vec<bough_core::CookieDomainSpec>,
+    )> {
+        self.enabled_plugin_cookie_targets(settings, is_standalone)
     }
 }
 

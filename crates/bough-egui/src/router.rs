@@ -761,6 +761,36 @@ impl ViewRouter {
         }
         out
     }
+
+    pub fn plugin_cookie_store(
+        &self,
+        plugin_id: &str,
+    ) -> Option<bough_runtime::SharedCookieStore> {
+        self.runtime.plugin_cookie_store(plugin_id)
+    }
+
+    pub fn plugin_cookie_domains(&self, plugin_id: &str) -> Vec<bough_core::CookieDomainSpec> {
+        self.runtime.plugin_cookie_domains(plugin_id)
+    }
+
+    pub fn notify_plugin_cookies_updated(&mut self, plugin_id: &str) {
+        self.runtime.notify_plugin_cookies_updated(plugin_id);
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub fn enabled_plugin_cookie_targets(
+        &self,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> Vec<(
+        String,
+        String,
+        bough_runtime::SharedCookieStore,
+        Vec<bough_core::CookieDomainSpec>,
+    )> {
+        self.runtime
+            .enabled_plugin_cookie_targets(shell_settings, is_standalone)
+    }
 }
 
 impl CliDispatchHost for ViewRouter {
@@ -847,5 +877,31 @@ impl SettingsPluginHost for ViewRouter {
     ) {
         self.runtime
             .reset_all_plugin_settings_with_writer(profile, settings, write_fn);
+    }
+
+    fn plugin_cookie_store(&self, plugin_id: &str) -> Option<bough_runtime::SharedCookieStore> {
+        self.runtime.plugin_cookie_store(plugin_id)
+    }
+
+    fn plugin_cookie_domains(&self, plugin_id: &str) -> Vec<bough_core::CookieDomainSpec> {
+        self.runtime.plugin_cookie_domains(plugin_id)
+    }
+
+    fn notify_plugin_cookies_updated(&mut self, plugin_id: &str) {
+        self.runtime.notify_plugin_cookies_updated(plugin_id);
+    }
+
+    fn enabled_plugin_cookie_targets(
+        &self,
+        settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> Vec<(
+        String,
+        String,
+        bough_runtime::SharedCookieStore,
+        Vec<bough_core::CookieDomainSpec>,
+    )> {
+        self.runtime
+            .enabled_plugin_cookie_targets(settings, is_standalone)
     }
 }

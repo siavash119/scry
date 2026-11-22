@@ -3,6 +3,7 @@
 //! unified feed projections, `VirtualStream` window/hydration planning, `ShellSettings`,
 //! CLI/IPC open requests, and keybinding sequence compilation.
 
+pub mod cookie;
 pub mod feed;
 pub mod keybind;
 pub mod palette;
@@ -12,6 +13,12 @@ pub mod tab_store;
 pub mod universal_card;
 pub mod virtual_stream;
 pub mod workspace;
+
+pub use cookie::{
+    CookieClass, CookieDomainSpec, CookieImportBatch, CookieImportFormat, CookieStore,
+    ImportedCookieEntry, OriginCookieJar, StoredCookie, extract_url_host, format_cookie_expiry,
+    host_matches_domain, normalize_cookie_domain, parse_cookie_import_input, resolve_domain_key,
+};
 
 pub use universal_card::{
     CardMediaSpec, CardOuterWidth, CardPadding, CollapsibleMetrics,
@@ -52,9 +59,9 @@ pub use palette::{
     CustomColors, PluginThemeOverride, ThemePreset, parse_hex_rgba, resolve_theme_colors,
 };
 pub use profile::{
-    DEFAULT_SETTINGS_WINDOW_HEIGHT, DEFAULT_SETTINGS_WINDOW_WIDTH, DEFAULT_TAB_FONT_SIZE_PT,
-    DEFAULT_UI_FONT_SIZE_PT, DEFAULT_UI_SCALE, DockablePanelPrefs, ExternalOpenRequest,
-    ImageScalingMode, MAX_TAB_FONT_SIZE_PT, MAX_UI_FONT_SIZE_PT, MAX_UI_SCALE,
+    DEFAULT_SETTINGS_WINDOW_HEIGHT, DEFAULT_SETTINGS_WINDOW_WIDTH, DEFAULT_SHELL_USER_AGENT,
+    DEFAULT_TAB_FONT_SIZE_PT, DEFAULT_UI_FONT_SIZE_PT, DEFAULT_UI_SCALE, DockablePanelPrefs,
+    ExternalOpenRequest, ImageScalingMode, MAX_TAB_FONT_SIZE_PT, MAX_UI_FONT_SIZE_PT, MAX_UI_SCALE,
     MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH, MIN_TAB_FONT_SIZE_PT,
     MIN_UI_FONT_SIZE_PT, MIN_UI_SCALE, ParsedShellCli, PluginCliSubcommand,
     SETTINGS_BUNDLE_VERSION, ScrollPrefs, SettingsBundle, ShellSettings, TestSandbox,

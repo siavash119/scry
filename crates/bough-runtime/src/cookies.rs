@@ -1,0 +1,1942 @@
+//! Thread-safe per-plugin [`SharedCookieStore`] (`<plugin_data_dir>/cookies.json` with `0600`
+//! Unix permissions) and read-only SQLite snapshot cookie importers for Gecko (`Firefox`,
+//! `LibreWolf`, `Zen`) and Linux Chromium (`Chrome`, `Brave`, `Chromium`) profiles.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use aes::cipher::{BlockCipherDecrypt, KeyInit};
+use bough_core::{
+    CookieClass, CookieDomainSpec, CookieImportBatch, CookieStore, ImportedCookieEntry,
+    StoredCookie, normalize_cookie_domain, parse_cookie_import_input, resolve_domain_key,
+};
+
+const WEBKIT_TO_UNIX_EPOCH_SECS: i64 = 11_644_473_600;
+static TEMP_SNAPSHOT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Returns the current wall-clock Unix timestamp in seconds.
+pub fn current_unix_timestamp() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Supported local desktop browser families for SQLite cookie snapshot import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BrowserKind {
+    Firefox,
+    LibreWolf,
+    Zen,
+    Chrome,
+    Brave,
+    Chromium,
+}
+
+impl BrowserKind {
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Firefox => "Firefox",
+            Self::LibreWolf => "LibreWolf",
+            Self::Zen => "Zen",
+            Self::Chrome => "Google Chrome",
+            Self::Brave => "Brave",
+            Self::Chromium => "Chromium",
+        }
+    }
+
+    pub const fn secret_tool_application(self) -> Option<&'static str> {
+        match self {
+            Self::Chrome => Some("chrome"),
+            Self::Brave => Some("brave"),
+            Self::Chromium => Some("chromium"),
+            Self::Firefox | Self::LibreWolf | Self::Zen => None,
+        }
+    }
+}
+
+/// Summary and extracted [`CookieImportBatch`] produced by local browser SQLite snapshot discovery.
+#[derive(Debug, Clone, Default)]
+pub struct BrowserCookieImportReport {
+    pub batch: CookieImportBatch,
+    pub imported_count: usize,
+    pub scanned_profiles: Vec<String>,
+    pub diagnostics: Vec<String>,
+}
+
+impl BrowserCookieImportReport {
+    fn push_diagnostic_unique(&mut self, msg: String) {
+        if !self.diagnostics.contains(&msg) {
+            self.diagnostics.push(msg);
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SharedCookieStoreInner {
+    store: CookieStore,
+    cookie_path: Option<PathBuf>,
+    legacy_fallback_domain: String,
+    domain_specs: Vec<CookieDomainSpec>,
+    cf_challenged_domains: HashSet<String>,
+}
+
+/// Thread-safe handle wrapping [`CookieStore`], per-plugin `cookies.json` persistence, and
+/// transient Cloudflare challenge tracking.
+#[derive(Debug, Clone)]
+pub struct SharedCookieStore {
+    inner: Arc<RwLock<SharedCookieStoreInner>>,
+}
+
+impl Default for SharedCookieStore {
+    fn default() -> Self {
+        Self::in_memory()
+    }
+}
+
+impl SharedCookieStore {
+    pub fn in_memory() -> Self {
+        Self::in_memory_with_specs("", &[])
+    }
+
+    pub fn in_memory_with_specs(
+        legacy_fallback_domain: &str,
+        domain_specs: &[CookieDomainSpec],
+    ) -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(SharedCookieStoreInner {
+                store: CookieStore::new(),
+                cookie_path: None,
+                legacy_fallback_domain: legacy_fallback_domain.to_string(),
+                domain_specs: domain_specs.to_vec(),
+                cf_challenged_domains: HashSet::new(),
+            })),
+        }
+    }
+
+    /// Loads [`CookieStore`] from `path` (migrating legacy flat `cookies.json` into
+    /// `legacy_fallback_domain` when encountered), or initializes an empty store bound to `path`.
+    pub fn load_from_path(
+        path: impl AsRef<Path>,
+        legacy_fallback_domain: &str,
+        domain_specs: &[CookieDomainSpec],
+    ) -> Self {
+        let path_buf = path.as_ref().to_path_buf();
+        let store = match std::fs::read_to_string(&path_buf) {
+            Ok(raw) => CookieStore::load_or_migrate(&raw, legacy_fallback_domain, domain_specs)
+                .unwrap_or_default(),
+            Err(_) => CookieStore::new(),
+        };
+        Self {
+            inner: Arc::new(RwLock::new(SharedCookieStoreInner {
+                store,
+                cookie_path: Some(path_buf),
+                legacy_fallback_domain: legacy_fallback_domain.to_string(),
+                domain_specs: domain_specs.to_vec(),
+                cf_challenged_domains: HashSet::new(),
+            })),
+        }
+    }
+
+    pub fn cookie_path(&self) -> Option<PathBuf> {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        guard.cookie_path.clone()
+    }
+
+    pub fn set_cookie_path(&self, path: Option<PathBuf>) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        guard.cookie_path = path;
+    }
+
+    pub fn legacy_fallback_domain(&self) -> String {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        guard.legacy_fallback_domain.clone()
+    }
+
+    pub fn domain_specs(&self) -> Vec<CookieDomainSpec> {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        guard.domain_specs.clone()
+    }
+
+    pub fn set_domain_specs(&self, domain_specs: Vec<CookieDomainSpec>) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        guard.domain_specs = domain_specs;
+    }
+
+    pub fn snapshot(&self) -> CookieStore {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        guard.store.clone()
+    }
+
+    pub fn read<R>(&self, f: impl FnOnce(&CookieStore) -> R) -> R {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        f(&guard.store)
+    }
+
+    pub fn write<R>(&self, f: impl FnOnce(&mut CookieStore) -> R) -> R {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        f(&mut guard.store)
+    }
+
+    /// Atomically persists the underlying [`CookieStore`] to `cookie_path` with `0600` Unix
+    /// permissions (excluding `private_overlay`). No-op when `cookie_path` is `None`.
+    pub fn save(&self) -> Result<(), String> {
+        let (path_opt, json) = {
+            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+            let Some(ref p) = guard.cookie_path else {
+                return Ok(());
+            };
+            let serialized = serde_json::to_string_pretty(&guard.store)
+                .map_err(|e| format!("Failed to serialize CookieStore: {e}"))?;
+            (Some(p.clone()), serialized)
+        };
+        let Some(path) = path_opt else {
+            return Ok(());
+        };
+        write_atomic_0600(&path, json.as_bytes())
+    }
+
+    /// Clears all ephemeral `PrivateTab` `Set-Cookie` mutations from memory.
+    pub fn clear_private_overlay(&self) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        guard.store.clear_private_overlay();
+    }
+
+    pub fn clear_domain(&self, domain_key: &str) -> bool {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let norm = resolve_domain_key(domain_key, &guard.domain_specs);
+        guard.cf_challenged_domains.remove(&norm);
+        guard.store.clear_domain(&norm)
+    }
+
+    pub fn clear_all(&self) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        guard.cf_challenged_domains.clear();
+        guard.store.clear_all();
+    }
+
+    pub fn metadata_value(&self, key: &str) -> Option<String> {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        guard.store.metadata.get(key).cloned()
+    }
+
+    pub fn set_metadata_value(&self, key: impl Into<String>, value: Option<String>) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let k = key.into();
+        match value.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+            Some(v) => {
+                guard.store.metadata.insert(k, v);
+            }
+            None => {
+                guard.store.metadata.remove(&k);
+            }
+        }
+    }
+
+    /// Records that `domain` returned a Cloudflare `403`/`503` challenge.
+    pub fn mark_cf_challenged(&self, domain: &str) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let norm = resolve_domain_key(domain, &guard.domain_specs);
+        if !norm.is_empty() {
+            guard.cf_challenged_domains.insert(norm);
+        }
+    }
+
+    /// Clears transient Cloudflare challenge state for `domain`.
+    pub fn clear_cf_challenged(&self, domain: &str) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let norm = resolve_domain_key(domain, &guard.domain_specs);
+        guard.cf_challenged_domains.remove(&norm);
+    }
+
+    /// Returns `true` if `domain` is currently marked as blocked by a Cloudflare challenge.
+    pub fn is_cf_challenged(&self, domain: &str) -> bool {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let norm = resolve_domain_key(domain, &guard.domain_specs);
+        guard.cf_challenged_domains.contains(&norm)
+    }
+
+    pub fn cf_challenged_domains(&self) -> Vec<String> {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let mut list: Vec<String> = guard.cf_challenged_domains.iter().cloned().collect();
+        list.sort();
+        list
+    }
+
+    pub fn cookie_header_for_url(
+        &self,
+        url: &str,
+        is_private: bool,
+        allow_account_in_private: bool,
+    ) -> Option<String> {
+        self.cookie_header_for_url_at(
+            url,
+            current_unix_timestamp(),
+            is_private,
+            allow_account_in_private,
+        )
+    }
+
+    pub fn cookie_header_for_url_at(
+        &self,
+        url: &str,
+        now_unix: u64,
+        is_private: bool,
+        allow_account_in_private: bool,
+    ) -> Option<String> {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        guard.store.cookie_header_for_url(
+            url,
+            now_unix,
+            is_private,
+            allow_account_in_private,
+            &guard.domain_specs,
+        )
+    }
+
+    pub fn user_agent_for_url(&self, url: &str, fallback_ua: &str) -> String {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        guard
+            .store
+            .user_agent_for_url(url, fallback_ua, &guard.domain_specs)
+    }
+
+    pub fn has_unverified_clearance_ua(&self, domain_key: &str) -> bool {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let norm = resolve_domain_key(domain_key, &guard.domain_specs);
+        guard.store.has_unverified_clearance_ua(&norm)
+    }
+
+    pub fn ingest_set_cookie_headers_for_url(
+        &self,
+        url: &str,
+        set_cookies: &[String],
+        is_successful: bool,
+        is_private: bool,
+    ) -> bool {
+        let now = current_unix_timestamp();
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let specs = guard.domain_specs.clone();
+        if is_successful
+            && let Some(host) = bough_core::extract_url_host(url)
+        {
+            let norm = resolve_domain_key(&host, &specs);
+            guard.cf_challenged_domains.remove(&norm);
+        }
+        guard.store.ingest_set_cookie_headers_for_url(
+            url,
+            set_cookies,
+            is_successful,
+            is_private,
+            now,
+            &specs,
+        )
+    }
+
+    pub fn apply_import_batch(&self, batch: &CookieImportBatch) -> usize {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let specs = guard.domain_specs.clone();
+        let count = guard.store.apply_import_batch(batch, &specs);
+        for entry in &batch.entries {
+            let norm = resolve_domain_key(&entry.cookie.domain, &specs);
+            guard.cf_challenged_domains.remove(&norm);
+        }
+        count
+    }
+
+    pub fn import_from_str(
+        &self,
+        raw: &str,
+        fallback_domain: Option<&str>,
+        bare_token_cookie_name: &str,
+        strict_domain_filter: bool,
+    ) -> (usize, CookieImportBatch) {
+        let specs = self.domain_specs();
+        let parsed =
+            parse_cookie_import_input(raw, fallback_domain, bare_token_cookie_name, &specs);
+        let batch = if strict_domain_filter {
+            parsed.filtered_to_specs(&specs)
+        } else {
+            parsed
+        };
+        let count = self.apply_import_batch(&batch);
+        (count, batch)
+    }
+
+    pub fn import_from_browser_dirs(&self, dirs: &[PathBuf]) -> BrowserCookieImportReport {
+        let specs = self.domain_specs();
+        let mut report = import_cookies_from_browser_dirs(dirs, &specs);
+        report.imported_count = self.apply_import_batch(&report.batch);
+        report
+    }
+
+    pub fn import_from_local_browsers(&self, is_sandboxed: bool) -> BrowserCookieImportReport {
+        let specs = self.domain_specs();
+        let mut report = import_from_local_browsers(&specs, is_sandboxed);
+        report.imported_count = self.apply_import_batch(&report.batch);
+        report
+    }
+}
+
+fn write_atomic_0600(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
+    }
+
+    let seq = TEMP_SNAPSHOT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("cookies.json");
+    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{pid}.{seq}"));
+
+    let write_res = (|| -> Result<(), String> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts
+            .open(&tmp_path)
+            .map_err(|e| format!("Failed to open temp cookie file {}: {e}", tmp_path.display()))?;
+        file.write_all(bytes)
+            .map_err(|e| format!("Failed to write temp cookie file {}: {e}", tmp_path.display()))?;
+        let _ = file.sync_all();
+        drop(file);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+        }
+
+        std::fs::rename(&tmp_path, path).map_err(|e| {
+            format!(
+                "Failed to atomically rename {} to {}: {e}",
+                tmp_path.display(),
+                path.display()
+            )
+        })
+    })();
+
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    write_res
+}
+
+/// RAII temporary snapshot directory ensuring copied browser SQLite files (`cookies.sqlite`,
+/// `Cookies`, `-wal`, `-shm`) are always deleted on drop.
+struct TempSnapshotDir {
+    path: PathBuf,
+}
+
+impl TempSnapshotDir {
+    fn new(tag: &str) -> Result<Self, String> {
+        let base = if bough_core::is_test_env() {
+            bough_core::test_process_temp_dir()
+        } else {
+            std::env::temp_dir()
+        };
+        let seq = TEMP_SNAPSHOT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let dir = base.join(format!("bough-cookie-snap-{tag}-{pid}-{seq}"));
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Failed to create temp snapshot dir {}: {e}", dir.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+        Ok(Self { path: dir })
+    }
+
+    fn copy_sqlite_with_wal(&self, src_db: &Path, dst_name: &str) -> Result<PathBuf, String> {
+        let dst_db = self.path.join(dst_name);
+        std::fs::copy(src_db, &dst_db).map_err(|e| {
+            format!(
+                "Failed to snapshot SQLite file {} -> {}: {e}",
+                src_db.display(),
+                dst_db.display()
+            )
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dst_db, std::fs::Permissions::from_mode(0o600));
+        }
+
+        if let Some(src_name) = src_db.file_name().and_then(|s| s.to_str()) {
+            for suffix in ["-wal", "-shm"] {
+                let src_sidecar = src_db.with_file_name(format!("{src_name}{suffix}"));
+                if src_sidecar.is_file() {
+                    let dst_sidecar = self.path.join(format!("{dst_name}{suffix}"));
+                    if std::fs::copy(&src_sidecar, &dst_sidecar).is_ok() {
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            let _ = std::fs::set_permissions(
+                                &dst_sidecar,
+                                std::fs::Permissions::from_mode(0o600),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Ok(dst_db)
+    }
+}
+
+impl Drop for TempSnapshotDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn open_snapshot_connection(snap_db: &Path) -> Result<rusqlite::Connection, String> {
+    use rusqlite::OpenFlags;
+
+    let ro_flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    if let Ok(conn) = rusqlite::Connection::open_with_flags(snap_db, ro_flags) {
+        // Probe schema read to ensure WAL index works in read-only mode; if `-wal` was copied
+        // without `-shm`, fallback to opening our private temp snapshot with `PRAGMA query_only = ON`.
+        let probe_ok = conn
+            .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))
+            .is_ok();
+        if probe_ok {
+            return Ok(conn);
+        }
+    }
+
+    let rw_snap_flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = rusqlite::Connection::open_with_flags(snap_db, rw_snap_flags)
+        .map_err(|e| format!("Failed to open SQLite snapshot {}: {e}", snap_db.display()))?;
+    let _ = conn.execute_batch("PRAGMA query_only = ON;");
+    Ok(conn)
+}
+
+/// Discovers standard local Gecko and Linux Chromium browser roots on the current machine.
+/// Returns an empty list whenever `is_sandboxed` is `true` or inside `TestSandbox` test environments.
+pub fn discover_local_browser_roots(is_sandboxed: bool) -> Vec<(BrowserKind, PathBuf)> {
+    if is_sandboxed || bough_core::is_test_env() {
+        return Vec::new();
+    }
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let config_base = dirs::config_dir().unwrap_or_else(|| home.join(".config"));
+
+    let candidates: [(BrowserKind, PathBuf); 15] = [
+        // Gecko native + Flatpak + Snap
+        (BrowserKind::Firefox, home.join(".mozilla/firefox")),
+        (
+            BrowserKind::Firefox,
+            home.join(".var/app/org.mozilla.firefox/.mozilla/firefox"),
+        ),
+        (
+            BrowserKind::Firefox,
+            home.join("snap/firefox/common/.mozilla/firefox"),
+        ),
+        (BrowserKind::LibreWolf, home.join(".librewolf")),
+        (
+            BrowserKind::LibreWolf,
+            home.join(".var/app/io.gitlab.librewolf-community/.librewolf"),
+        ),
+        (BrowserKind::Zen, home.join(".zen")),
+        (
+            BrowserKind::Zen,
+            home.join(".var/app/app.zen_browser.zen/.zen"),
+        ),
+        // Chromium native + Flatpak + Snap
+        (BrowserKind::Chrome, config_base.join("google-chrome")),
+        (
+            BrowserKind::Chrome,
+            home.join(".var/app/com.google.Chrome/config/google-chrome"),
+        ),
+        (
+            BrowserKind::Brave,
+            config_base.join("BraveSoftware/Brave-Browser"),
+        ),
+        (
+            BrowserKind::Brave,
+            home.join(".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser"),
+        ),
+        (
+            BrowserKind::Brave,
+            home.join("snap/brave/current/.config/BraveSoftware/Brave-Browser"),
+        ),
+        (BrowserKind::Chromium, config_base.join("chromium")),
+        (
+            BrowserKind::Chromium,
+            home.join(".var/app/org.chromium.Chromium/config/chromium"),
+        ),
+        (
+            BrowserKind::Chromium,
+            home.join("snap/chromium/common/chromium"),
+        ),
+    ];
+
+    candidates
+        .into_iter()
+        .filter(|(_, p)| p.is_dir())
+        .collect()
+}
+
+/// Imports cookies matching `domain_specs` from local desktop browsers when `!is_sandboxed`.
+pub fn import_from_local_browsers(
+    domain_specs: &[CookieDomainSpec],
+    is_sandboxed: bool,
+) -> BrowserCookieImportReport {
+    if is_sandboxed || bough_core::is_test_env() {
+        let mut rep = BrowserCookieImportReport::default();
+        rep.diagnostics.push(
+            "Automatic local browser discovery is disabled in sandboxed profiles.".to_string(),
+        );
+        return rep;
+    }
+    let roots = discover_local_browser_roots(false);
+    if roots.is_empty() {
+        let mut rep = BrowserCookieImportReport::default();
+        rep.diagnostics.push(
+            "No supported local Firefox/LibreWolf/Zen or Chrome/Brave/Chromium profiles found."
+                .to_string(),
+        );
+        return rep;
+    }
+
+    let dirs: Vec<PathBuf> = roots.into_iter().map(|(_, p)| p).collect();
+    import_cookies_from_browser_dirs_with_secret_provider(
+        &dirs,
+        domain_specs,
+        lookup_linux_secret_tool_password,
+    )
+}
+
+/// Imports cookies matching `domain_specs` from explicit browser profile or root directories
+/// (safe for `TestSandbox` fixtures as well as `--from-browser <dir>` CLI invocations).
+pub fn import_cookies_from_browser_dirs(
+    dirs: &[PathBuf],
+    domain_specs: &[CookieDomainSpec],
+) -> BrowserCookieImportReport {
+    let is_test = bough_core::is_test_env();
+    import_cookies_from_browser_dirs_with_secret_provider(dirs, domain_specs, move |kind| {
+        if is_test {
+            Ok(None)
+        } else {
+            lookup_linux_secret_tool_password(kind)
+        }
+    })
+}
+
+/// Imports cookies matching `domain_specs` from explicit browser directories using a customizable
+/// Chromium `v11` keyring password lookup callback.
+pub fn import_cookies_from_browser_dirs_with_secret_provider<F>(
+    dirs: &[PathBuf],
+    domain_specs: &[CookieDomainSpec],
+    mut secret_provider: F,
+) -> BrowserCookieImportReport
+where
+    F: FnMut(BrowserKind) -> Result<Option<String>, String>,
+{
+    let mut report = BrowserCookieImportReport::default();
+    if domain_specs.is_empty() || dirs.is_empty() {
+        return report;
+    }
+
+    let mut discovered_targets: Vec<DiscoveredProfileDb> = Vec::new();
+    for dir in dirs {
+        discover_profile_dbs_under(dir, &mut discovered_targets);
+    }
+
+    let mut secret_cache: HashMap<BrowserKind, Option<String>> = HashMap::new();
+    // Deduplicate cookies by `(domain_key, cookie_name)` preferring later/fresher expiries.
+    let mut merged_entries: BTreeMap<(String, String), ImportedCookieEntry> = BTreeMap::new();
+
+    for target in discovered_targets {
+        match target {
+            DiscoveredProfileDb::Gecko {
+                kind,
+                profile_dir,
+                cookies_sqlite,
+            } => {
+                report.scanned_profiles.push(format!(
+                    "{} ({})",
+                    kind.display_name(),
+                    profile_dir.display()
+                ));
+                import_gecko_profile(
+                    kind,
+                    &profile_dir,
+                    &cookies_sqlite,
+                    domain_specs,
+                    &mut merged_entries,
+                    &mut report,
+                );
+            }
+            DiscoveredProfileDb::Chromium {
+                kind,
+                browser_root,
+                profile_dir,
+                cookies_db,
+            } => {
+                report.scanned_profiles.push(format!(
+                    "{} ({})",
+                    kind.display_name(),
+                    profile_dir.display()
+                ));
+                import_chromium_profile(
+                    kind,
+                    &browser_root,
+                    &profile_dir,
+                    &cookies_db,
+                    domain_specs,
+                    &mut secret_provider,
+                    &mut secret_cache,
+                    &mut merged_entries,
+                    &mut report,
+                );
+            }
+        }
+    }
+
+    report.batch.entries = merged_entries.into_values().collect();
+    report.imported_count = report.batch.entries.len();
+    report
+}
+
+enum DiscoveredProfileDb {
+    Gecko {
+        kind: BrowserKind,
+        profile_dir: PathBuf,
+        cookies_sqlite: PathBuf,
+    },
+    Chromium {
+        kind: BrowserKind,
+        browser_root: PathBuf,
+        profile_dir: PathBuf,
+        cookies_db: PathBuf,
+    },
+}
+
+fn infer_gecko_kind(path: &Path) -> BrowserKind {
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    if lower.contains("librewolf") {
+        BrowserKind::LibreWolf
+    } else if lower.contains("zen") {
+        BrowserKind::Zen
+    } else {
+        BrowserKind::Firefox
+    }
+}
+
+fn infer_chromium_kind(path: &Path) -> BrowserKind {
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    if lower.contains("brave") {
+        BrowserKind::Brave
+    } else if lower.contains("chromium") {
+        BrowserKind::Chromium
+    } else {
+        BrowserKind::Chrome
+    }
+}
+
+fn discover_profile_dbs_under(dir: &Path, out: &mut Vec<DiscoveredProfileDb>) {
+    if !dir.exists() {
+        return;
+    }
+
+    // Direct SQLite file passed
+    if dir.is_file() {
+        let fname = dir.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        let parent = dir.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+        if fname == "cookies.sqlite" {
+            out.push(DiscoveredProfileDb::Gecko {
+                kind: infer_gecko_kind(dir),
+                profile_dir: parent,
+                cookies_sqlite: dir.to_path_buf(),
+            });
+        } else if fname == "Cookies" {
+            let prof_dir = if parent.file_name().and_then(|s| s.to_str()) == Some("Network") {
+                parent
+                    .parent()
+                    .unwrap_or(parent.as_path())
+                    .to_path_buf()
+            } else {
+                parent
+            };
+            let root = prof_dir.parent().unwrap_or(prof_dir.as_path()).to_path_buf();
+            out.push(DiscoveredProfileDb::Chromium {
+                kind: infer_chromium_kind(dir),
+                browser_root: root,
+                profile_dir: prof_dir,
+                cookies_db: dir.to_path_buf(),
+            });
+        }
+        return;
+    }
+
+    // 1. Direct Gecko profile directory (`<dir>/cookies.sqlite`)
+    let direct_gecko = dir.join("cookies.sqlite");
+    if direct_gecko.is_file() {
+        out.push(DiscoveredProfileDb::Gecko {
+            kind: infer_gecko_kind(dir),
+            profile_dir: dir.to_path_buf(),
+            cookies_sqlite: direct_gecko,
+        });
+        return;
+    }
+
+    // 2. Direct Chromium profile directory (`<dir>/Cookies` or `<dir>/Network/Cookies`)
+    for rel in ["Cookies", "Network/Cookies"] {
+        let direct_cr = dir.join(rel);
+        if direct_cr.is_file() {
+            let root = dir.parent().unwrap_or(dir).to_path_buf();
+            out.push(DiscoveredProfileDb::Chromium {
+                kind: infer_chromium_kind(dir),
+                browser_root: root,
+                profile_dir: dir.to_path_buf(),
+                cookies_db: direct_cr,
+            });
+            return;
+        }
+    }
+
+    // 3. Browser root directory: check `profiles.ini` (Gecko) and immediate subdirectories
+    let mut seen_profile_dirs: HashSet<PathBuf> = HashSet::new();
+    let profiles_ini = dir.join("profiles.ini");
+    if profiles_ini.is_file()
+        && let Ok(ini_text) = std::fs::read_to_string(&profiles_ini)
+    {
+        for p in parse_gecko_profiles_ini(dir, &ini_text) {
+            let db = p.join("cookies.sqlite");
+            if db.is_file() && seen_profile_dirs.insert(p.clone()) {
+                out.push(DiscoveredProfileDb::Gecko {
+                    kind: infer_gecko_kind(&p),
+                    profile_dir: p,
+                    cookies_sqlite: db,
+                });
+            }
+        }
+    }
+
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut subdirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    subdirs.sort();
+
+    for sub in subdirs {
+        let gecko_db = sub.join("cookies.sqlite");
+        if gecko_db.is_file() && seen_profile_dirs.insert(sub.clone()) {
+            out.push(DiscoveredProfileDb::Gecko {
+                kind: infer_gecko_kind(&sub),
+                profile_dir: sub,
+                cookies_sqlite: gecko_db,
+            });
+            continue;
+        }
+
+        let sub_name = sub.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if sub_name == "Default"
+            || sub_name.starts_with("Profile ")
+            || sub.join("Cookies").is_file()
+            || sub.join("Network/Cookies").is_file()
+        {
+            for rel in ["Cookies", "Network/Cookies"] {
+                let cr_db = sub.join(rel);
+                if cr_db.is_file() && seen_profile_dirs.insert(sub.clone()) {
+                    out.push(DiscoveredProfileDb::Chromium {
+                        kind: infer_chromium_kind(dir),
+                        browser_root: dir.to_path_buf(),
+                        profile_dir: sub.clone(),
+                        cookies_db: cr_db,
+                    });
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn parse_gecko_profiles_ini(root: &Path, ini_text: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut cur_path: Option<String> = None;
+    let mut cur_is_rel = true;
+
+    let flush = |path_opt: Option<String>, is_rel: bool, dest: &mut Vec<PathBuf>| {
+        if let Some(p) = path_opt
+            && !p.is_empty()
+        {
+            let resolved = if is_rel {
+                root.join(p)
+            } else {
+                PathBuf::from(p)
+            };
+            dest.push(resolved);
+        }
+    };
+
+    for line in ini_text.lines() {
+        let l = line.trim();
+        if l.starts_with('[') && l.ends_with(']') {
+            flush(cur_path.take(), cur_is_rel, &mut out);
+            cur_is_rel = true;
+            continue;
+        }
+        if let Some((k, v)) = l.split_once('=') {
+            let key = k.trim();
+            let val = v.trim();
+            if key.eq_ignore_ascii_case("Path") {
+                cur_path = Some(val.to_string());
+            } else if key.eq_ignore_ascii_case("IsRelative") {
+                cur_is_rel = val != "0";
+            }
+        }
+    }
+    flush(cur_path, cur_is_rel, &mut out);
+    out
+}
+
+fn build_sql_host_filter(col_name: &str, domain_specs: &[CookieDomainSpec]) -> (String, Vec<String>) {
+    let mut clauses = Vec::new();
+    let mut params = Vec::new();
+    for spec in domain_specs {
+        for dom in spec.all_domains() {
+            if dom.is_empty() {
+                continue;
+            }
+            let p_exact_idx = params.len() + 1;
+            params.push(dom.clone());
+            let p_sub_idx = params.len() + 1;
+            params.push(format!("%.{}", dom));
+            clauses.push(format!(
+                "(LOWER(LTRIM({col_name}, '.')) = ?{p_exact_idx} OR LOWER(LTRIM({col_name}, '.')) LIKE ?{p_sub_idx})"
+            ));
+        }
+    }
+    if clauses.is_empty() {
+        ("1 = 0".to_string(), params)
+    } else {
+        (clauses.join(" OR "), params)
+    }
+}
+
+fn derive_gecko_user_agent(profile_dir: &Path) -> Option<String> {
+    let compat_path = profile_dir.join("compatibility.ini");
+    let text = std::fs::read_to_string(compat_path).ok()?;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some((k, v)) = trimmed.split_once('=')
+            && k.trim().eq_ignore_ascii_case("LastVersion")
+        {
+            let major_str = v.trim().split(['.', '_']).next().unwrap_or("").trim();
+            if !major_str.is_empty()
+                && major_str.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(major) = major_str.parse::<u32>()
+                && major > 0
+            {
+                return Some(format!(
+                    "Mozilla/5.0 (X11; Linux x86_64; rv:{major}.0) Gecko/20100101 Firefox/{major}.0"
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn derive_chromium_user_agent(browser_root: &Path, profile_dir: &Path) -> Option<String> {
+    for candidate in [
+        browser_root.join("Last Version"),
+        profile_dir.join("Last Version"),
+    ] {
+        if let Ok(text) = std::fs::read_to_string(candidate) {
+            let major_str = text.trim().split('.').next().unwrap_or("").trim();
+            if !major_str.is_empty()
+                && major_str.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(major) = major_str.parse::<u32>()
+                && major > 0
+            {
+                return Some(format!(
+                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn import_gecko_profile(
+    kind: BrowserKind,
+    profile_dir: &Path,
+    cookies_sqlite: &Path,
+    domain_specs: &[CookieDomainSpec],
+    merged_entries: &mut BTreeMap<(String, String), ImportedCookieEntry>,
+    report: &mut BrowserCookieImportReport,
+) {
+    let snap = match TempSnapshotDir::new("gecko") {
+        Ok(s) => s,
+        Err(e) => {
+            report.push_diagnostic_unique(e);
+            return;
+        }
+    };
+    let snap_db = match snap.copy_sqlite_with_wal(cookies_sqlite, "cookies.sqlite") {
+        Ok(p) => p,
+        Err(e) => {
+            report.push_diagnostic_unique(e);
+            return;
+        }
+    };
+    let conn = match open_snapshot_connection(&snap_db) {
+        Ok(c) => c,
+        Err(e) => {
+            report.push_diagnostic_unique(format!("{}: {e}", kind.display_name()));
+            return;
+        }
+    };
+
+    let (where_sql, sql_params) = build_sql_host_filter("host", domain_specs);
+    let query = format!(
+        "SELECT name, value, host, path, expiry, isSecure FROM moz_cookies WHERE {where_sql}"
+    );
+    let mut stmt = match conn.prepare(&query) {
+        Ok(s) => s,
+        Err(e) => {
+            report.push_diagnostic_unique(format!(
+                "{} query failed on {}: {e}",
+                kind.display_name(),
+                profile_dir.display()
+            ));
+            return;
+        }
+    };
+
+    let derived_ua = derive_gecko_user_agent(profile_dir);
+    let rows_res = stmt.query_map(rusqlite::params_from_iter(sql_params.iter()), |row| {
+        Ok((
+            row.get::<_, String>(0).unwrap_or_default(),
+            row.get::<_, String>(1).unwrap_or_default(),
+            row.get::<_, String>(2).unwrap_or_default(),
+            row.get::<_, String>(3).unwrap_or_else(|_| "/".to_string()),
+            row.get::<_, i64>(4).unwrap_or(0),
+            row.get::<_, i64>(5).unwrap_or(0),
+        ))
+    });
+
+    let Ok(rows) = rows_res else {
+        return;
+    };
+
+    for (name, value, raw_host, raw_path, expiry_raw, is_sec) in rows.flatten() {
+        let clean_name = name.trim();
+        let clean_val = value.trim();
+        if clean_name.is_empty() || clean_val.is_empty() {
+            continue;
+        }
+        let norm_dom = normalize_cookie_domain(&raw_host);
+        if norm_dom.is_empty() || !domain_specs.iter().any(|s| s.matches_host(&norm_dom)) {
+            continue;
+        }
+        let host_only = !raw_host.trim().starts_with('.');
+        let path = if raw_path.starts_with('/') {
+            raw_path
+        } else {
+            "/".to_string()
+        };
+        let expires_at = if expiry_raw <= 0 {
+            None
+        } else if expiry_raw > 100_000_000_000 {
+            // Firefox 128+ millisecond schema support alongside Unix seconds
+            Some((expiry_raw / 1_000) as u64)
+        } else {
+            Some(expiry_raw as u64)
+        };
+        let domain_key = resolve_domain_key(&norm_dom, domain_specs);
+        let class = CookieClass::classify_default(clean_name, &domain_key, domain_specs);
+
+        if let Some(ref ua) = derived_ua {
+            report
+                .batch
+                .user_agents
+                .insert(domain_key.clone(), ua.clone());
+            if !report.batch.verified_ua_domains.contains(&domain_key) {
+                report.batch.verified_ua_domains.push(domain_key.clone());
+            }
+        }
+
+        insert_fresher_entry(
+            merged_entries,
+            ImportedCookieEntry {
+                domain_key,
+                cookie: StoredCookie {
+                    name: clean_name.to_string(),
+                    value: clean_val.to_string(),
+                    domain: norm_dom,
+                    host_only,
+                    path,
+                    secure: is_sec != 0,
+                    expires_at,
+                    class,
+                    class_overridden: false,
+                },
+            },
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn import_chromium_profile<F>(
+    kind: BrowserKind,
+    browser_root: &Path,
+    profile_dir: &Path,
+    cookies_db: &Path,
+    domain_specs: &[CookieDomainSpec],
+    secret_provider: &mut F,
+    secret_cache: &mut HashMap<BrowserKind, Option<String>>,
+    merged_entries: &mut BTreeMap<(String, String), ImportedCookieEntry>,
+    report: &mut BrowserCookieImportReport,
+) where
+    F: FnMut(BrowserKind) -> Result<Option<String>, String>,
+{
+    let snap = match TempSnapshotDir::new("chromium") {
+        Ok(s) => s,
+        Err(e) => {
+            report.push_diagnostic_unique(e);
+            return;
+        }
+    };
+    let snap_db = match snap.copy_sqlite_with_wal(cookies_db, "Cookies") {
+        Ok(p) => p,
+        Err(e) => {
+            report.push_diagnostic_unique(e);
+            return;
+        }
+    };
+    let conn = match open_snapshot_connection(&snap_db) {
+        Ok(c) => c,
+        Err(e) => {
+            report.push_diagnostic_unique(format!("{}: {e}", kind.display_name()));
+            return;
+        }
+    };
+
+    let db_version = read_chromium_meta_version(&conn);
+    let (where_sql, sql_params) = build_sql_host_filter("host_key", domain_specs);
+    let query = format!(
+        "SELECT host_key, name, value, encrypted_value, path, expires_utc, is_secure FROM cookies WHERE {where_sql}"
+    );
+    let mut stmt = match conn.prepare(&query) {
+        Ok(s) => s,
+        Err(e) => {
+            report.push_diagnostic_unique(format!(
+                "{} query failed on {}: {e}",
+                kind.display_name(),
+                profile_dir.display()
+            ));
+            return;
+        }
+    };
+
+    let derived_ua = derive_chromium_user_agent(browser_root, profile_dir);
+    let rows_res = stmt.query_map(rusqlite::params_from_iter(sql_params.iter()), |row| {
+        Ok((
+            row.get::<_, String>(0).unwrap_or_default(),
+            row.get::<_, String>(1).unwrap_or_default(),
+            row.get::<_, String>(2).unwrap_or_default(),
+            row.get::<_, Vec<u8>>(3).unwrap_or_default(),
+            row.get::<_, String>(4).unwrap_or_else(|_| "/".to_string()),
+            row.get::<_, i64>(5).unwrap_or(0),
+            row.get::<_, i64>(6).unwrap_or(0),
+        ))
+    });
+
+    let Ok(rows) = rows_res else {
+        return;
+    };
+
+    for (raw_host, name, plain_val, enc_val, raw_path, expires_utc, is_sec) in rows.flatten() {
+        let clean_name = name.trim();
+        if clean_name.is_empty() {
+            continue;
+        }
+        let norm_dom = normalize_cookie_domain(&raw_host);
+        if norm_dom.is_empty() || !domain_specs.iter().any(|s| s.matches_host(&norm_dom)) {
+            continue;
+        }
+
+        let resolved_val = if !plain_val.is_empty() && enc_val.is_empty() {
+            plain_val
+        } else if let Some(ciphertext) = enc_val.strip_prefix(b"v10") {
+            match decrypt_chromium_aes_cbc(b"peanuts", ciphertext, db_version >= 24) {
+                Ok(v) => v,
+                Err(err) => {
+                    report.push_diagnostic_unique(format!(
+                        "{} v10 cookie decryption failed for {}: {err}",
+                        kind.display_name(),
+                        clean_name
+                    ));
+                    continue;
+                }
+            }
+        } else if let Some(ciphertext) = enc_val.strip_prefix(b"v11") {
+            let secret_opt = if let Some(cached) = secret_cache.get(&kind) {
+                cached.clone()
+            } else {
+                let fetched = match secret_provider(kind) {
+                    Ok(opt) => opt.filter(|s| !s.is_empty()),
+                    Err(err) => {
+                        report.push_diagnostic_unique(format!(
+                            "{} v11 keyring lookup failed ({err}); unlock keyring or import via Copy as cURL / Cookie-Editor.",
+                            kind.display_name()
+                        ));
+                        None
+                    }
+                };
+                secret_cache.insert(kind, fetched.clone());
+                fetched
+            };
+
+            let Some(secret) = secret_opt else {
+                report.push_diagnostic_unique(format!(
+                    "{} v11 Safe Storage secret unavailable; unlock desktop keyring or import via Copy as cURL / Cookie-Editor.",
+                    kind.display_name()
+                ));
+                continue;
+            };
+
+            match decrypt_chromium_aes_cbc(secret.as_bytes(), ciphertext, db_version >= 24) {
+                Ok(v) => v,
+                Err(err) => {
+                    report.push_diagnostic_unique(format!(
+                        "{} v11 cookie decryption failed ({err}); import via Copy as cURL or Cookie-Editor.",
+                        kind.display_name()
+                    ));
+                    continue;
+                }
+            }
+        } else if enc_val.is_empty() {
+            plain_val
+        } else {
+            let prefix_disp = String::from_utf8_lossy(&enc_val[..enc_val.len().min(3)]);
+            report.push_diagnostic_unique(format!(
+                "{} cookie encryption '{}' is not supported directly; import via Copy as cURL or Cookie-Editor.",
+                kind.display_name(),
+                prefix_disp
+            ));
+            continue;
+        };
+
+        if resolved_val.trim().is_empty() {
+            continue;
+        }
+
+        let expires_at = if expires_utc <= 0 {
+            None
+        } else {
+            let unix_secs = (expires_utc / 1_000_000) - WEBKIT_TO_UNIX_EPOCH_SECS;
+            if unix_secs <= 0 {
+                Some(0)
+            } else {
+                Some(unix_secs as u64)
+            }
+        };
+
+        let host_only = !raw_host.trim().starts_with('.');
+        let path = if raw_path.starts_with('/') {
+            raw_path
+        } else {
+            "/".to_string()
+        };
+        let domain_key = resolve_domain_key(&norm_dom, domain_specs);
+        let class = CookieClass::classify_default(clean_name, &domain_key, domain_specs);
+
+        if let Some(ref ua) = derived_ua {
+            report
+                .batch
+                .user_agents
+                .insert(domain_key.clone(), ua.clone());
+            if !report.batch.verified_ua_domains.contains(&domain_key) {
+                report.batch.verified_ua_domains.push(domain_key.clone());
+            }
+        }
+
+        insert_fresher_entry(
+            merged_entries,
+            ImportedCookieEntry {
+                domain_key,
+                cookie: StoredCookie {
+                    name: clean_name.to_string(),
+                    value: resolved_val,
+                    domain: norm_dom,
+                    host_only,
+                    path,
+                    secure: is_sec != 0,
+                    expires_at,
+                    class,
+                    class_overridden: false,
+                },
+            },
+        );
+    }
+}
+
+fn insert_fresher_entry(
+    merged: &mut BTreeMap<(String, String), ImportedCookieEntry>,
+    candidate: ImportedCookieEntry,
+) {
+    let key = (candidate.domain_key.clone(), candidate.cookie.name.clone());
+    if let Some(existing) = merged.get(&key) {
+        let existing_exp = existing.cookie.expires_at.unwrap_or(u64::MAX);
+        let cand_exp = candidate.cookie.expires_at.unwrap_or(u64::MAX);
+        if existing_exp > cand_exp {
+            return;
+        }
+    }
+    merged.insert(key, candidate);
+}
+
+fn read_chromium_meta_version(conn: &rusqlite::Connection) -> i64 {
+    conn.query_row(
+        "SELECT value FROM meta WHERE key = 'version'",
+        [],
+        |row| {
+            let val: rusqlite::types::Value = row.get(0)?;
+            let parsed = match val {
+                rusqlite::types::Value::Integer(n) => n,
+                rusqlite::types::Value::Text(s) => s.trim().parse::<i64>().unwrap_or(0),
+                _ => 0,
+            };
+            Ok(parsed)
+        },
+    )
+    .unwrap_or(0)
+}
+
+/// Decrypts Linux Chromium `v10` / `v11` AES-128-CBC ciphertext (`PBKDF2-HMAC-SHA1(password, "saltysalt", 1, 16)`,
+/// `IV = [0x20; 16]`, PKCS#7 padding), stripping the leading 32-byte SHA-256 host digest when `strip_v24_digest` is `true`.
+fn decrypt_chromium_aes_cbc(
+    password: &[u8],
+    ciphertext: &[u8],
+    strip_v24_digest: bool,
+) -> Result<String, String> {
+    if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(16) {
+        return Err("invalid AES-128-CBC ciphertext block length".to_string());
+    }
+    let mut key = [0u8; 16];
+    pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password, b"saltysalt", 1, &mut key);
+    let cipher = aes::Aes128::new((&key).into());
+
+    let mut prev_block = [0x20u8; 16];
+    let mut plaintext = Vec::with_capacity(ciphertext.len());
+    for &cur_ct in ciphertext.as_chunks::<16>().0 {
+        let mut block = aes::Block::from(cur_ct);
+        cipher.decrypt_block(&mut block);
+        let mut dec: [u8; 16] = block.into();
+        for i in 0..16 {
+            dec[i] ^= prev_block[i];
+        }
+        plaintext.extend_from_slice(&dec);
+        prev_block = cur_ct;
+    }
+
+    let Some(&pad_byte) = plaintext.last() else {
+        return Err("empty decrypted payload".to_string());
+    };
+    let pad_len = usize::from(pad_byte);
+    if !(1..=16).contains(&pad_len) || pad_len > plaintext.len() {
+        return Err("invalid PKCS#7 padding length".to_string());
+    }
+    let unpadded_end = plaintext.len() - pad_len;
+    if !plaintext[unpadded_end..].iter().all(|&b| b == pad_byte) {
+        return Err("invalid PKCS#7 padding bytes".to_string());
+    }
+    plaintext.truncate(unpadded_end);
+
+    let value_slice = if strip_v24_digest && plaintext.len() >= 32 {
+        &plaintext[32..]
+    } else {
+        &plaintext[..]
+    };
+
+    std::str::from_utf8(value_slice)
+        .map(str::to_string)
+        .map_err(|_| "decrypted cookie value is not valid UTF-8".to_string())
+}
+
+fn lookup_linux_secret_tool_password(kind: BrowserKind) -> Result<Option<String>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let Some(app_name) = kind.secret_tool_application() else {
+            return Ok(None);
+        };
+        let output = std::process::Command::new("secret-tool")
+            .args(["lookup", "application", app_name])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .map_err(|e| format!("secret-tool unavailable: {e}"))?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let secret = String::from_utf8_lossy(&output.stdout)
+            .trim_end_matches(['\r', '\n'])
+            .to_string();
+        if secret.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(secret))
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = kind;
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aes::cipher::{BlockCipherEncrypt, KeyInit};
+    use bough_core::{CookieClass, TestSandbox};
+    use sha2::{Digest, Sha256};
+
+    const WEBKIT_EPOCH_OFFSET_SECS: i64 = 11_644_473_600;
+
+    fn encrypt_chromium_cookie_value(
+        prefix: &[u8; 3],
+        password: &[u8],
+        host_key_for_v24: Option<&str>,
+        plaintext_val: &str,
+    ) -> Vec<u8> {
+        let mut key = [0u8; 16];
+        pbkdf2::pbkdf2_hmac::<sha1::Sha1>(password, b"saltysalt", 1, &mut key);
+
+        let mut payload = Vec::new();
+        if let Some(host) = host_key_for_v24 {
+            let digest = Sha256::digest(host.as_bytes());
+            payload.extend_from_slice(&digest);
+        }
+        payload.extend_from_slice(plaintext_val.as_bytes());
+
+        // PKCS#7 pad to 16-byte block size
+        let pad_len = 16 - (payload.len() % 16);
+        payload.extend(std::iter::repeat_n(pad_len as u8, pad_len));
+
+        // AES-128-CBC encrypt with IV = [0x20; 16]
+        let cipher = aes::Aes128::new((&key).into());
+        let mut prev_block = [0x20u8; 16];
+        let mut out = Vec::with_capacity(3 + payload.len());
+        out.extend_from_slice(prefix);
+        for chunk in payload.as_chunks::<16>().0 {
+            let mut block = [0u8; 16];
+            for i in 0..16 {
+                block[i] = chunk[i] ^ prev_block[i];
+            }
+            let mut ga = aes::Block::from(block);
+            cipher.encrypt_block(&mut ga);
+            let encrypted: [u8; 16] = ga.into();
+            out.extend_from_slice(&encrypted);
+            prev_block = encrypted;
+        }
+        out
+    }
+
+    #[test]
+    fn test_slice4_shared_cookie_store_0600_persistence_cf_tracking_and_gecko_chromium_sqlite_snapshots()
+     {
+        let sandbox = TestSandbox::new("bough_runtime_cookies_sqlite");
+        let specs = vec![
+            CookieDomainSpec::new("primary-board.example").with_aliases(["alt-board.example"]),
+            CookieDomainSpec::new("desuarchive.org"),
+            CookieDomainSpec::new("archive.4plebs.org"),
+        ];
+
+        // 1. Legacy migration on load + atomic 0600 save + CF challenge tracking
+        let chan_cookie_path = sandbox.join("plugins/chan/cookies.json");
+        std::fs::create_dir_all(chan_cookie_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &chan_cookie_path,
+            r#"{"cookies":{"cf_clearance":"leg_cf","user_pass":"leg_pass"},"captcha_ticket":"tkt_1"}"#,
+        )
+        .unwrap();
+
+        let shared =
+            SharedCookieStore::load_from_path(&chan_cookie_path, "primary-board.example", &specs);
+        assert_eq!(
+            shared.read(|s| s.metadata.get("captcha_ticket").cloned()),
+            Some("tkt_1".to_string())
+        );
+        shared.mark_cf_challenged("boards.desuarchive.org");
+        assert!(shared.is_cf_challenged("desuarchive.org"));
+        shared.save().expect("atomic 0600 save");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&chan_cookie_path)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "cookies.json must have 0600 permissions");
+        }
+
+        // 2. Gecko (`Firefox`) live WAL `cookies.sqlite` + `compatibility.ini` fixture
+        let ff_profile = sandbox.join("firefox_root/abcd1234.default-release");
+        std::fs::create_dir_all(&ff_profile).unwrap();
+        std::fs::write(
+            ff_profile.join("compatibility.ini"),
+            "[Compatibility]\nLastVersion=136.0.2_20250318120000/20250318120000\nLastOSABI=Linux_x86_64-gcc3\n",
+        )
+        .unwrap();
+        let ff_db_path = ff_profile.join("cookies.sqlite");
+        // Keep connection open in WAL mode with uncheckpointed WAL frames to simulate a running Firefox instance!
+        let ff_live_conn = rusqlite::Connection::open(&ff_db_path).unwrap();
+        ff_live_conn
+            .execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 PRAGMA wal_autocheckpoint = 0;
+                 CREATE TABLE moz_cookies (
+                     id INTEGER PRIMARY KEY,
+                     name TEXT,
+                     value TEXT,
+                     host TEXT,
+                     path TEXT,
+                     expiry INTEGER,
+                     isSecure INTEGER
+                 );
+                 INSERT INTO moz_cookies (name, value, host, path, expiry, isSecure) VALUES
+                     ('cf_clearance', 'ff_desu_cf', '.desuarchive.org', '/', 1900000000, 1),
+                     ('__cf_bm', 'ff_desu_bm', '.desuarchive.org', '/', 1900000000, 1),
+                     ('bank_session', 'top_secret_bank', '.mybank.example', '/', 1900000000, 1);",
+            )
+            .unwrap();
+
+        let ff_report =
+            import_cookies_from_browser_dirs(&[sandbox.join("firefox_root")], &specs);
+        assert_eq!(ff_report.batch.entries.len(), 2, "must import only matching domain_specs");
+        assert_eq!(
+            ff_report.batch.user_agents.get("desuarchive.org").map(String::as_str),
+            Some("Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0")
+        );
+        assert!(
+            ff_report
+                .batch
+                .verified_ua_domains
+                .contains(&"desuarchive.org".to_string())
+        );
+        // Importing batch into `shared` automatically clears `cf_challenged_domains` for `desuarchive.org`!
+        assert_eq!(shared.apply_import_batch(&ff_report.batch), 2);
+        assert!(!shared.is_cf_challenged("desuarchive.org"));
+        drop(ff_live_conn);
+
+        // 3. Linux Chromium (`Chrome` / `Brave`) DB version 24 (32-byte SHA-256 host digest prefix!)
+        //    with plaintext, `v10` ("peanuts"), `v11` (keyring secret), WebKit `expires_utc`, and `Last Version` UA
+        let chrome_root = sandbox.join("google-chrome");
+        let chrome_default = chrome_root.join("Default");
+        std::fs::create_dir_all(&chrome_default).unwrap();
+        std::fs::write(chrome_root.join("Last Version"), "134.0.6998.88\n").unwrap();
+
+        let chrome_db_path = chrome_default.join("Cookies");
+        let chrome_conn = rusqlite::Connection::open(&chrome_db_path).unwrap();
+        chrome_conn
+            .execute_batch(
+                "CREATE TABLE meta (key LONGVARCHAR NOT NULL UNIQUE PRIMARY KEY, value LONGVARCHAR);
+                 INSERT INTO meta (key, value) VALUES ('version', '24');
+                 CREATE TABLE cookies (
+                     host_key TEXT NOT NULL,
+                     name TEXT NOT NULL,
+                     value TEXT NOT NULL,
+                     encrypted_value BLOB NOT NULL,
+                     path TEXT NOT NULL,
+                     expires_utc INTEGER NOT NULL,
+                     is_secure INTEGER NOT NULL
+                 );",
+            )
+            .unwrap();
+
+        let target_unix_exp: i64 = 1_850_000_000;
+        let webkit_exp_utc: i64 = (target_unix_exp + WEBKIT_EPOCH_OFFSET_SECS) * 1_000_000;
+
+        let v10_blob = encrypt_chromium_cookie_value(
+            b"v10",
+            b"peanuts",
+            Some(".archive.4plebs.org"),
+            "v10_plebs_cf_val",
+        );
+        let v11_blob = encrypt_chromium_cookie_value(
+            b"v11",
+            b"my_gnome_keyring_secret",
+            Some(".alt-board.example"),
+            "v11_board_pass_val",
+        );
+        let unrelated_blob = encrypt_chromium_cookie_value(
+            b"v10",
+            b"peanuts",
+            Some(".google.com"),
+            "should_never_be_imported",
+        );
+
+        chrome_conn
+            .execute(
+                "INSERT INTO cookies (host_key, name, value, encrypted_value, path, expires_utc, is_secure)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![
+                    ".archive.4plebs.org",
+                    "cf_clearance",
+                    "",
+                    v10_blob,
+                    "/",
+                    webkit_exp_utc,
+                    1i64
+                ],
+            )
+            .unwrap();
+        chrome_conn
+            .execute(
+                "INSERT INTO cookies (host_key, name, value, encrypted_value, path, expires_utc, is_secure)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![
+                    ".alt-board.example",
+                    "posting_pass",
+                    "",
+                    v11_blob,
+                    "/",
+                    webkit_exp_utc,
+                    1i64
+                ],
+            )
+            .unwrap();
+        chrome_conn
+            .execute(
+                "INSERT INTO cookies (host_key, name, value, encrypted_value, path, expires_utc, is_secure)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![
+                    "archive.4plebs.org",
+                    "plain_gate",
+                    "plain_val",
+                    Vec::<u8>::new(),
+                    "/",
+                    0i64,
+                    1i64
+                ],
+            )
+            .unwrap();
+        chrome_conn
+            .execute(
+                "INSERT INTO cookies (host_key, name, value, encrypted_value, path, expires_utc, is_secure)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![
+                    ".google.com",
+                    "SID",
+                    "",
+                    unrelated_blob,
+                    "/",
+                    webkit_exp_utc,
+                    1i64
+                ],
+            )
+            .unwrap();
+        drop(chrome_conn);
+
+        // 3a. With v11 secret provider available -> decrypts both v10 and v11 + strips 32-byte DB v24 SHA-256 host digest!
+        let cr_report = import_cookies_from_browser_dirs_with_secret_provider(
+            std::slice::from_ref(&chrome_root),
+            &specs,
+            |kind| {
+                assert_eq!(kind, BrowserKind::Chrome);
+                Ok(Some("my_gnome_keyring_secret".to_string()))
+            },
+        );
+        assert_eq!(cr_report.batch.entries.len(), 3);
+        assert_eq!(
+            cr_report
+                .batch
+                .user_agents
+                .get("archive.4plebs.org")
+                .map(String::as_str),
+            Some("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
+        );
+
+        let mut check_store = CookieStore::new();
+        assert_eq!(check_store.apply_import_batch(&cr_report.batch, &specs), 3);
+        let plebs_cf = check_store
+            .origins
+            .get("archive.4plebs.org")
+            .and_then(|j| j.cookies.get("cf_clearance"))
+            .expect("v10 decrypted cf_clearance");
+        assert_eq!(plebs_cf.value, "v10_plebs_cf_val");
+        assert_eq!(plebs_cf.expires_at, Some(target_unix_exp as u64));
+        assert_eq!(plebs_cf.class, CookieClass::Access);
+        assert!(!check_store.has_unverified_clearance_ua("archive.4plebs.org"));
+
+        let board_pass = check_store
+            .origins
+            .get("primary-board.example")
+            .and_then(|j| j.cookies.get("posting_pass"))
+            .expect("v11 decrypted posting_pass mapped to primary-board.example");
+        assert_eq!(board_pass.value, "v11_board_pass_val");
+        assert_eq!(board_pass.class, CookieClass::Account);
+
+        // 3b. When v11 secret is unavailable -> v10 + plaintext still succeed AND report includes helpful fallback hint!
+        let cr_no_secret = import_cookies_from_browser_dirs_with_secret_provider(
+            std::slice::from_ref(&chrome_root),
+            &specs,
+            |_| Ok(None),
+        );
+        assert_eq!(cr_no_secret.batch.entries.len(), 2);
+        assert!(
+            cr_no_secret
+                .diagnostics
+                .iter()
+                .any(|d| d.contains("v11") && d.contains("Copy as cURL")),
+            "expected helpful v11 fallback hint, got {:?}",
+            cr_no_secret.diagnostics
+        );
+
+        // 4. Sandbox isolation: `import_from_local_browsers(..., is_sandboxed: true)` never touches host ~/.mozilla or ~/.config
+        let sandboxed_auto = import_from_local_browsers(&specs, true);
+        assert!(sandboxed_auto.batch.entries.is_empty());
+        assert!(sandboxed_auto.scanned_profiles.is_empty());
+    }
+
+    #[test]
+    fn test_slice5_plugin_core_cookie_hooks_per_plugin_file_isolation_and_all_private_closed_purge()
+    {
+        use crate::{
+            MediaStore, PluginContext, PluginCore, PluginOutcome, PluginRouteMeta, PluginStateRef,
+            PluginTask, PluginUpdateContext, RuntimeRouter, RuntimeWindowId, ShellProfile,
+            ShellWorkspace,
+        };
+        use bough_core::{
+            KeyModifiers, NavAction, PluginTabStore, ShellSettings, ShellTabKind, TabTree,
+            WindowGeometry,
+        };
+        use serde::{Deserialize, Serialize};
+
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+        struct DummyRoute(String);
+
+        struct CookieTestPlugin {
+            id: &'static str,
+            name: &'static str,
+            prefix: &'static str,
+            domains: Vec<CookieDomainSpec>,
+            store: SharedCookieStore,
+            cookies_updated_count: usize,
+        }
+
+        impl CookieTestPlugin {
+            fn new(id: &'static str, name: &'static str, prefix: &'static str, domain: &str) -> Self {
+                let specs = vec![CookieDomainSpec::new(domain)];
+                Self {
+                    id,
+                    name,
+                    prefix,
+                    domains: specs.clone(),
+                    store: SharedCookieStore::in_memory_with_specs(domain, &specs),
+                    cookies_updated_count: 0,
+                }
+            }
+        }
+
+        impl PluginCore for CookieTestPlugin {
+            type Route = DummyRoute;
+            type Settings = ();
+            type Message = ();
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                self.id
+            }
+
+            fn name(&self) -> &'static str {
+                self.name
+            }
+
+            fn init(
+                &mut self,
+                ctx: &PluginContext,
+                _settings: Self::Settings,
+                _tabs: &mut PluginTabStore<Self::TabState>,
+            ) -> PluginTask<Self::Message> {
+                self.store = SharedCookieStore::load_from_path(
+                    ctx.plugin_data_dir.join("cookies.json"),
+                    &self.domains[0].primary_domain,
+                    &self.domains,
+                );
+                PluginTask::none()
+            }
+
+            fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("{}{}", self.prefix, route.0)),
+                    default_title: route.0.clone(),
+                    icon: "🍪".to_string(),
+                    display_type: "CookieTest".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active_route: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                let rest = input.strip_prefix(self.prefix)?;
+                Some((
+                    NavAction::OpenNew {
+                        route: DummyRoute(rest.to_string()),
+                        title: rest.to_string(),
+                    },
+                    PluginTask::none(),
+                ))
+            }
+
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                PluginOutcome::none()
+            }
+
+            fn cookie_store(&self) -> Option<SharedCookieStore> {
+                Some(self.store.clone())
+            }
+
+            fn cookie_domains(&self) -> Vec<CookieDomainSpec> {
+                self.domains.clone()
+            }
+
+            fn on_cookies_updated(&mut self) {
+                self.cookies_updated_count += 1;
+            }
+        }
+
+        let sandbox = TestSandbox::new("bough_runtime_router_cookies");
+        let profile = ShellProfile::sandboxed("bough-test", "Bough", false, &sandbox);
+        let shell_settings = ShellSettings::default();
+
+        let mut router = RuntimeRouter::new();
+        router.register_plugin(CookieTestPlugin::new(
+            "alpha",
+            "Alpha",
+            "alpha://",
+            "alpha.example",
+        ));
+        router.register_plugin(CookieTestPlugin::new(
+            "beta",
+            "Beta",
+            "beta://",
+            "beta.example",
+        ));
+        let _ = router.init_all(&profile, &shell_settings);
+
+        let targets = router.enabled_plugin_cookie_targets(&shell_settings, false);
+        assert_eq!(targets.len(), 2);
+
+        // Multi-plugin Cookie-Editor JSON dispatched across enabled targets isolates each plugin's `cookies.json`!
+        let mixed_export = r#"[
+            {"domain": ".alpha.example", "name": "cf_clearance", "value": "alpha_cf", "path": "/", "secure": true},
+            {"domain": ".beta.example", "name": "cf_clearance", "value": "beta_cf", "path": "/", "secure": true},
+            {"domain": ".unclaimed.example", "name": "cf_clearance", "value": "ignored_cf", "path": "/", "secure": true}
+        ]"#;
+        for (pid, _pname, store, domains) in &targets {
+            let (cnt, _) = store.import_from_str(mixed_export, None, "cf_clearance", true);
+            assert_eq!(cnt, 1, "each plugin should import only its own domain");
+            assert_eq!(domains.len(), 1);
+            store.save().expect("save plugin cookies.json");
+            router.notify_plugin_cookies_updated(pid);
+        }
+
+        let alpha_file = sandbox.path().join("data/plugins/alpha/cookies.json");
+        let beta_file = sandbox.path().join("data/plugins/beta/cookies.json");
+        assert!(alpha_file.is_file());
+        assert!(beta_file.is_file());
+        let alpha_disk = std::fs::read_to_string(&alpha_file).unwrap();
+        let beta_disk = std::fs::read_to_string(&beta_file).unwrap();
+        assert!(alpha_disk.contains("alpha_cf") && !alpha_disk.contains("beta_cf"));
+        assert!(beta_disk.contains("beta_cf") && !beta_disk.contains("alpha_cf"));
+        assert_eq!(
+            router.plugin::<CookieTestPlugin>("alpha").unwrap().cookies_updated_count,
+            1
+        );
+        assert_eq!(
+            router.plugin::<CookieTestPlugin>("beta").unwrap().cookies_updated_count,
+            1
+        );
+
+        // Export SettingsBundle and verify credentials (`alpha_cf` / `beta_cf`) are 100% excluded!
+        let bundle = bough_core::SettingsBundle::new(
+            shell_settings.for_portable_export(),
+            router.export_all_plugin_settings(),
+        );
+        let bundle_json = bundle.to_json_pretty().unwrap();
+        assert!(!bundle_json.contains("alpha_cf"));
+        assert!(!bundle_json.contains("beta_cf"));
+
+        // PrivateTab Set-Cookie rotation lives in RAM overlay until last PrivateTab closes (`AllPrivateClosed`)!
+        let alpha_store = router.plugin_cookie_store("alpha").expect("alpha store");
+        alpha_store.ingest_set_cookie_headers_for_url(
+            "https://alpha.example/page",
+            &["__cf_bm=priv_rolling_bm; Domain=.alpha.example; Path=/; Secure".to_string()],
+            false,
+            true,
+        );
+        assert_eq!(
+            alpha_store
+                .cookie_header_for_url("https://alpha.example/page", true, false)
+                .as_deref(),
+            Some("__cf_bm=priv_rolling_bm; cf_clearance=alpha_cf")
+        );
+
+        let wid = RuntimeWindowId::unique();
+        let mut tree = TabTree::new();
+        tree.add_tab(None, "Home".to_string(), ShellTabKind::Blank);
+        let (mut ws, _) = ShellWorkspace::from_single_tree(wid, tree, WindowGeometry::default());
+
+        let priv_wid = RuntimeWindowId::unique();
+        let mut priv_tree = TabTree::new_private_window();
+        priv_tree.add_private_tab(None, "Secret".to_string(), ShellTabKind::Blank);
+        let _ = ws.open_window(priv_wid, priv_tree, WindowGeometry::default(), false);
+        let close_fx = ws.close_window(priv_wid);
+        assert!(close_fx.all_private_closed);
+
+        let mut media = MediaStore::new();
+        let _ = router.reconcile(
+            &ws,
+            &close_fx,
+            KeyModifiers::default(),
+            &mut media,
+            &shell_settings,
+            false,
+        );
+
+        // `AllPrivateClosed` automatically purged `private_overlay` while preserving persisted `alpha_cf`!
+        assert_eq!(
+            alpha_store
+                .cookie_header_for_url("https://alpha.example/page", true, false)
+                .as_deref(),
+            Some("cf_clearance=alpha_cf")
+        );
+    }
+}
