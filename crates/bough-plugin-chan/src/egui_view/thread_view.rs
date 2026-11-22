@@ -809,11 +809,19 @@ pub(crate) fn render_single_gallery_card(
 
     let border_col = if is_focused { p.accent } else { p.border_color };
     let border_w: f32 = if is_focused { 2.0 } else { 1.0 };
-    let inner_w = (190.0 - 16.0 - 2.0 * border_w).max(150.0);
+    let custom_border = border_w > 1.0;
+    let inner_w: f32 = 190.0 - 16.0 - 2.0;
 
     let mut prepared = Frame::NONE
         .fill(p.bg_card)
-        .stroke(Stroke::new(border_w, border_col))
+        .stroke(Stroke::new(
+            1.0,
+            if custom_border {
+                egui::Color32::TRANSPARENT
+            } else {
+                border_col
+            },
+        ))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::same(8))
         .begin(ui);
@@ -841,29 +849,20 @@ pub(crate) fn render_single_gallery_card(
                 ui.set_min_width(inner_w);
                 ui.set_max_width(inner_w);
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if !for_screenshot {
-                    let chk_lbl = if is_selected { "✓" } else { "☐" };
-                    let chk_fg = if is_selected {
-                        p.text_primary
-                    } else {
-                        p.text_muted
-                    };
-                    let chk_bg = if is_selected {
-                        p.accent
-                    } else {
-                        egui::Color32::TRANSPARENT
-                    };
-                    let btn = egui::Button::new(RichText::new(chk_lbl).size(10.0).color(chk_fg))
-                        .fill(chk_bg)
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(2));
-                    if ui.add(btn).clicked() {
-                        inner_btn_clicked = true;
-                        mark_card_pointer_consumed(ui.ctx());
-                        out_messages.push(Message::PostStream(
-                            PostStreamMessage::ToggleSelectPost(p_no),
-                        ));
-                    }
+                if !for_screenshot
+                    && crate::egui_view::post_card::render_post_select_checkbox(
+                        ui,
+                        is_selected,
+                        10.0,
+                        2,
+                        &p,
+                    )
+                    .clicked()
+                {
+                    inner_btn_clicked = true;
+                    out_messages.push(Message::PostStream(
+                        PostStreamMessage::ToggleSelectPost(p_no),
+                    ));
                 }
 
                 if is_container {
@@ -1102,6 +1101,15 @@ pub(crate) fn render_single_gallery_card(
 
     let outer = prepared.end(ui);
     let card_rect = outer.rect;
+
+    if custom_border {
+        ui.painter().rect_stroke(
+            card_rect,
+            CornerRadius::same(6),
+            Stroke::new(border_w, border_col),
+            egui::StrokeKind::Inside,
+        );
+    }
 
     if let Some(tid) = tab_id {
         let gid = egui_gallery_card_id(tid, p_no);

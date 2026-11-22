@@ -646,12 +646,18 @@ impl<'a> UniversalCard<'a> {
         } else {
             (p.border_color, 1.0)
         };
-        let target_inner_w = (target_outer_w - h_pad - border_width * 2.0).max(80.0);
+        let target_inner_w = (target_outer_w - h_pad - 2.0).max(80.0);
         let radius = CornerRadius::same(if is_compact { 4 } else { 6 });
+        let custom_border = (border_width - 1.0).abs() > 0.01;
+        let frame_border_color = if custom_border {
+            Color32::TRANSPARENT
+        } else {
+            border_color
+        };
 
         let mut prepared = Frame::NONE
             .fill(bg)
-            .stroke(Stroke::new(border_width, border_color))
+            .stroke(Stroke::new(1.0, frame_border_color))
             .corner_radius(radius)
             .inner_margin(margin)
             .begin(ui);
@@ -917,6 +923,15 @@ impl<'a> UniversalCard<'a> {
 
         let outer_resp = prepared.end(ui);
         let card_rect = outer_resp.rect;
+
+        if custom_border && border_width > 0.0 {
+            ui.painter().rect_stroke(
+                card_rect,
+                radius,
+                Stroke::new(border_width, border_color),
+                egui::StrokeKind::Inside,
+            );
+        }
 
         if let Some(cid) = self.card_id {
             ui.ctx().data_mut(|d| d.insert_temp(cid, card_rect));
