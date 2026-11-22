@@ -813,9 +813,10 @@ fn compute_nested_children_min_inner_width(
             match env.session.cross_quote_states.get(&quoted_no) {
                 Some(
                     crate::model::session::CrossQuoteState::Loading { .. }
-                    | crate::model::session::CrossQuoteState::NotFound { .. },
+                    | crate::model::session::CrossQuoteState::NotFound { .. }
+                    | crate::model::session::CrossQuoteState::CloudflareChallenge { .. },
                 ) => {
-                    let est_w = 420.0_f32.min(nested_avail_w);
+                    let est_w = 520.0_f32.min(nested_avail_w);
                     max_row_w = max_row_w.max(est_w + 20.0);
                     continue;
                 }
@@ -985,6 +986,89 @@ fn render_nested_replies_recursive(
         child_path.push(quoted_no);
 
         if is_cross {
+            if let Some(crate::model::session::CrossQuoteState::CloudflareChallenge {
+                board_code,
+                post_key,
+                domain,
+                url,
+                ..
+            }) = env.session.cross_quote_states.get(&quoted_no)
+            {
+                let disp = crate::model::api::post::format_post_key_display(*post_key);
+                let quote_hdr = format!("↳ /{board_code}/#{disp}");
+                let has_unverified_ua = env
+                    .client
+                    .cookie_store()
+                    .has_unverified_clearance_ua(domain);
+                ui.horizontal_top(|ui| {
+                    ui.add_space(20.0);
+                    let card_rect = ui
+                        .vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(quote_hdr).size(s_body).color(p.accent));
+                                if !for_screenshot {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
+                                            let btn = egui::Button::new(
+                                                RichText::new("✕")
+                                                    .size(10.0)
+                                                    .color(p.text_primary),
+                                            )
+                                            .small()
+                                            .fill(p.danger)
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(3));
+                                            if ui.add(btn).clicked() {
+                                                mark_card_pointer_consumed(ui.ctx());
+                                                out_messages.push(Message::PostStream(
+                                                    PostStreamMessage::QuoteLeftClicked {
+                                                        path: parent_path.to_vec(),
+                                                        target: QuoteTarget::Local(quoted_no),
+                                                    },
+                                                ));
+                                            }
+                                        },
+                                    );
+                                }
+                            });
+                            if !for_screenshot {
+                                crate::egui_view::thread_view::render_cf_challenge_banner_egui(
+                                    ui,
+                                    domain,
+                                    url,
+                                    has_unverified_ua,
+                                    Some(quoted_no),
+                                    env.font_scale,
+                                    &p,
+                                    out_messages,
+                                );
+                            } else {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Cloudflare Clearance Required ({domain})"
+                                    ))
+                                    .size(s_body)
+                                    .color(p.accent_orange),
+                                );
+                            }
+                        })
+                        .response
+                        .rect;
+                    nested_slot_sink.push((
+                        root_no,
+                        Some(child_path.clone()),
+                        CardSlotRects {
+                            card_rect,
+                            body_rect: card_rect,
+                            media_rect: None,
+                        },
+                    ));
+                });
+                continue;
+            }
+
             let status_card_opt: Option<(String, bool)> = match env
                 .session
                 .cross_quote_states
@@ -1008,7 +1092,10 @@ fn render_nested_replies_recursive(
                         true,
                     ))
                 }
-                Some(crate::model::session::CrossQuoteState::Resolved { .. }) => None,
+                Some(
+                    crate::model::session::CrossQuoteState::Resolved { .. }
+                    | crate::model::session::CrossQuoteState::CloudflareChallenge { .. },
+                ) => None,
                 None => continue,
             };
 

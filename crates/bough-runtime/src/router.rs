@@ -337,6 +337,7 @@ trait ErasedPluginCore: Send + 'static {
     fn cookie_store(&self) -> Option<crate::cookies::SharedCookieStore>;
     fn cookie_domains(&self) -> Vec<bough_core::CookieDomainSpec>;
     fn on_cookies_updated(&mut self);
+    fn on_shell_settings_changed(&mut self, settings: &ShellSettings);
 }
 
 struct CoreSlotWrapper<C: PluginCore> {
@@ -959,6 +960,10 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
     fn on_cookies_updated(&mut self) {
         self.core.on_cookies_updated();
     }
+
+    fn on_shell_settings_changed(&mut self, settings: &ShellSettings) {
+        self.core.on_shell_settings_changed(settings);
+    }
 }
 
 struct RuntimePluginSlot {
@@ -1187,8 +1192,15 @@ impl RuntimeRouter {
         for entry in &mut self.entries {
             let ctx = profile.plugin_context_for(entry.plugin.id(), shell_settings);
             tasks.extend(entry.plugin.init_from_disk(&ctx));
+            entry.plugin.on_shell_settings_changed(shell_settings);
         }
         tasks
+    }
+
+    pub fn sync_shell_settings(&mut self, shell_settings: &ShellSettings) {
+        for entry in &mut self.entries {
+            entry.plugin.on_shell_settings_changed(shell_settings);
+        }
     }
 
     pub fn cli_subcommand_specs(&self) -> Vec<(&'static str, &'static [PluginCliSubcommand])> {
@@ -2292,6 +2304,10 @@ impl SettingsPluginHost for RuntimeRouter {
 
     fn notify_plugin_cookies_updated(&mut self, plugin_id: &str) {
         self.notify_plugin_cookies_updated(plugin_id);
+    }
+
+    fn sync_shell_settings(&mut self, settings: &ShellSettings) {
+        self.sync_shell_settings(settings);
     }
 
     fn enabled_plugin_cookie_targets(

@@ -108,6 +108,7 @@ impl ChanCore {
         tab_id: TabId,
         outcome: MediaToggleOutcome,
     ) -> PluginTask<Message> {
+        let is_private = self.is_tab_private(tabs, topo, tab_id);
         match outcome {
             MediaToggleOutcome::None | MediaToggleOutcome::Collapsed => PluginTask::none(),
             MediaToggleOutcome::OpenVideo {
@@ -115,7 +116,7 @@ impl ChanCore {
                 thread_no,
                 board_code,
             } => {
-                let client = self.client.clone();
+                let client = self.client.for_tab(is_private);
                 let store = self
                     .archive_for_tab(tabs, topo, tab_id)
                     .filter(|s| {
@@ -170,7 +171,7 @@ impl ChanCore {
                 {
                     return PluginTask::none();
                 }
-                let client = self.client.clone();
+                let client = self.client.for_tab(is_private);
                 let store = store_ref.cloned();
                 let op_time =
                     self.op_time_for_thread(tabs, topo, tab_id, &board_code, thread_no, post.time);

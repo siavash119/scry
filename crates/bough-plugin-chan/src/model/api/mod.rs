@@ -38,11 +38,45 @@ pub enum ApiError {
     Json(serde_json::Error),
     InvalidFormat(String),
     NotFound(String),
+    CloudflareChallenge {
+        domain: String,
+        url: String,
+        message: String,
+    },
 }
 
 impl ApiError {
     pub fn is_not_found(&self) -> bool {
         matches!(self, ApiError::NotFound(_))
+    }
+
+    pub fn is_cloudflare_challenge(&self) -> bool {
+        matches!(self, ApiError::CloudflareChallenge { .. })
+    }
+
+    pub fn cloudflare_challenge_details(&self) -> Option<(&str, &str, &str)> {
+        match self {
+            ApiError::CloudflareChallenge {
+                domain,
+                url,
+                message,
+            } => Some((domain.as_str(), url.as_str(), message.as_str())),
+            _ => None,
+        }
+    }
+
+    /// Parses a formatted [`ApiError::CloudflareChallenge`] display string back into
+    /// `(domain, url, message)`.
+    pub fn parse_cloudflare_challenge_error(err: &str) -> Option<(String, String, String)> {
+        let rest = err.strip_prefix("Cloudflare challenge on ")?;
+        let (domain, after_dom) = rest.split_once(" (")?;
+        let (url, message) = after_dom.split_once("): ")?;
+        let domain = domain.trim();
+        let url = url.trim();
+        if domain.is_empty() || url.is_empty() {
+            return None;
+        }
+        Some((domain.to_string(), url.to_string(), message.to_string()))
     }
 }
 
@@ -52,6 +86,11 @@ impl fmt::Display for ApiError {
             ApiError::Json(err) => write!(f, "JSON parse error: {}", err),
             ApiError::InvalidFormat(msg) => write!(f, "Invalid API format: {}", msg),
             ApiError::NotFound(msg) => write!(f, "404 Not Found: {}", msg),
+            ApiError::CloudflareChallenge {
+                domain,
+                url,
+                message,
+            } => write!(f, "Cloudflare challenge on {domain} ({url}): {message}"),
         }
     }
 }
@@ -60,8 +99,9 @@ impl std::error::Error for ApiError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             ApiError::Json(err) => Some(err),
-            ApiError::InvalidFormat(_) => None,
-            ApiError::NotFound(_) => None,
+            ApiError::InvalidFormat(_)
+            | ApiError::NotFound(_)
+            | ApiError::CloudflareChallenge { .. } => None,
         }
     }
 }

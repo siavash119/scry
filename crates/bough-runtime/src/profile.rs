@@ -240,7 +240,12 @@ impl ShellProfile {
     }
 
     pub fn plugin_context(&self, plugin_id: &str) -> PluginContext {
-        self.build_plugin_context(plugin_id, ThemePreset::Dark.colors())
+        self.build_plugin_context(
+            plugin_id,
+            ThemePreset::Dark.colors(),
+            bough_core::DEFAULT_SHELL_USER_AGENT.to_string(),
+            false,
+        )
     }
 
     pub fn plugin_context_for(
@@ -248,7 +253,12 @@ impl ShellProfile {
         plugin_id: &str,
         shell_settings: &ShellSettings,
     ) -> PluginContext {
-        self.build_plugin_context(plugin_id, shell_settings.resolve_plugin_theme(plugin_id))
+        self.build_plugin_context(
+            plugin_id,
+            shell_settings.resolve_plugin_theme(plugin_id),
+            shell_settings.default_user_agent.clone(),
+            shell_settings.use_account_cookies_in_private_tabs,
+        )
     }
 
     /// Loads `shell.json` (including relocated custom config/data directory overrides) and resolves
@@ -262,6 +272,8 @@ impl ShellProfile {
         &self,
         plugin_id: &str,
         effective_theme: bough_core::CustomColors,
+        default_user_agent: String,
+        use_account_cookies_in_private_tabs: bool,
     ) -> PluginContext {
         PluginContext {
             plugin_id: plugin_id.to_string(),
@@ -277,6 +289,8 @@ impl ShellProfile {
             plugin_data_dir: self.data_dir.join("plugins").join(plugin_id),
             plugin_cache_dir: self.cache_dir.join("plugins").join(plugin_id),
             effective_theme,
+            default_user_agent,
+            use_account_cookies_in_private_tabs,
         }
     }
 }
@@ -294,6 +308,8 @@ pub struct PluginContext {
     pub plugin_data_dir: PathBuf,
     pub plugin_cache_dir: PathBuf,
     pub effective_theme: bough_core::CustomColors,
+    pub default_user_agent: String,
+    pub use_account_cookies_in_private_tabs: bool,
 }
 
 impl PluginContext {

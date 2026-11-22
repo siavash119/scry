@@ -357,7 +357,7 @@ fn default_post_card_max_width() -> f32 {
 }
 
 pub fn default_user_agent() -> String {
-    "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0".to_string()
+    bough_core::DEFAULT_SHELL_USER_AGENT.to_string()
 }
 
 pub fn generate_default_password() -> String {
@@ -738,6 +738,15 @@ impl AppSettings {
     }
 }
 
+/// Per-domain cookie, Cloudflare challenge, and verified `User-Agent` status summary for settings badges.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DomainCookieStatus {
+    pub has_cf_clearance: bool,
+    pub is_cf_challenged: bool,
+    pub has_unverified_ua: bool,
+    pub cookie_count: usize,
+}
+
 /// Pure domain state machine for `ChanPlugin` settings form inputs, generic over the comment/filter
 /// editor buffer `C` (`String` by default, `()` in minimal unit tests).
 #[derive(Debug, Clone)]
@@ -788,6 +797,7 @@ pub struct ChanSettingsState<C = String> {
     pub has_active_pass: bool,
     pub has_posting_cookie: bool,
     pub has_captcha_ticket: bool,
+    pub domain_cookie_status: HashMap<String, DomainCookieStatus>,
 }
 
 impl<C: CommentContent> Default for ChanSettingsState<C> {
@@ -900,6 +910,7 @@ impl<C: CommentContent> ChanSettingsState<C> {
             has_active_pass: false,
             has_posting_cookie: false,
             has_captcha_ticket: false,
+            domain_cookie_status: HashMap::new(),
         }
     }
 
@@ -1117,10 +1128,54 @@ impl<C: CommentContent> ChanSettingsState<C> {
         self.active_cookie_names = cookie_store.cookie_names();
         self.has_active_pass = cookie_store.has_active_pass();
         self.has_posting_cookie = cookie_store.has_posting_cookie();
-        self.has_captcha_ticket = cookie_store
-            .captcha_ticket
-            .as_ref()
-            .is_some_and(|t| !t.trim().is_empty());
+        self.has_captcha_ticket = cookie_store.captcha_ticket().is_some();
+
+        let shared = cookie_store.shared();
+        let snap = shared.snapshot();
+        let specs = shared.domain_specs();
+        let challenged = shared.cf_challenged_domains();
+        let mut domains: std::collections::BTreeSet<String> = specs
+            .iter()
+            .map(|s| bough_core::normalize_cookie_domain(&s.primary_domain))
+            .filter(|d| !d.is_empty())
+            .collect();
+        for origin_key in snap.origins.keys() {
+            let d = bough_core::normalize_cookie_domain(origin_key);
+            if !d.is_empty() {
+                domains.insert(d);
+            }
+        }
+        for c_dom in &challenged {
+            let d = bough_core::normalize_cookie_domain(c_dom);
+            if !d.is_empty() {
+                domains.insert(d);
+            }
+        }
+
+        let mut next_status = HashMap::with_capacity(domains.len());
+        for dom in domains {
+            let (cookie_count, has_cf_clearance) = match snap.origins.get(&dom) {
+                Some(origin) => {
+                    let count = origin.cookies.len();
+                    let has_cf = origin
+                        .cookies
+                        .get("cf_clearance")
+                        .is_some_and(|c| !c.value.trim().is_empty());
+                    (count, has_cf)
+                }
+                None => (0, false),
+            };
+            next_status.insert(
+                dom.clone(),
+                DomainCookieStatus {
+                    has_cf_clearance,
+                    is_cf_challenged: shared.is_cf_challenged(&dom),
+                    has_unverified_ua: shared.has_unverified_clearance_ua(&dom),
+                    cookie_count,
+                },
+            );
+        }
+        self.domain_cookie_status = next_status;
     }
 
     pub fn sync_screenshot_filename_inputs(&mut self, settings: &AppSettings) {
@@ -1463,7 +1518,7 @@ impl<C: CommentContent> ChanSettingsState<C> {
 
     /// Removes a single cookie by name from `cookie_store` and refreshes cookie status badges.
     pub fn remove_cookie(&mut self, cookie_store: &mut CookieStore, name: &str) {
-        cookie_store.cookies.remove(name.trim());
+        let _ = cookie_store.remove_chan_cookie(name.trim());
         self.sync_cookies(cookie_store);
     }
 
@@ -2620,6 +2675,49 @@ pub enum SettingsMessage {
     ArchivesJsonPasteChanged(String),
     ImportArchivesJsonPasted,
     ClearArchivesJsonPaste,
+    PasteDomainCookiesFromClipboard {
+        domain: String,
+    },
+    ImportDomainCookiesFromBrowser {
+        domain: String,
+    },
+    OpenPrivacySettings,
+}
+
+fn domain_cookie_status_badge(
+    label_prefix: &str,
+    domain: &str,
+    status: Option<&DomainCookieStatus>,
+) -> bough_runtime::SettingsBadgeSpec {
+    use bough_runtime::{SettingsBadgeSpec, SettingsTone};
+
+    let st = status.cloned().unwrap_or_default();
+    if st.is_cf_challenged {
+        SettingsBadgeSpec::new(
+            format!("{label_prefix}: ⚠ CF Challenge ({domain})"),
+            SettingsTone::Danger,
+        )
+    } else if st.has_cf_clearance && st.has_unverified_ua {
+        SettingsBadgeSpec::new(
+            format!("{label_prefix}: ⚠ Unmatched UA ({domain})"),
+            SettingsTone::Warning,
+        )
+    } else if st.has_cf_clearance {
+        SettingsBadgeSpec::new(
+            format!("{label_prefix}: ✓ cf_clearance ({domain})"),
+            SettingsTone::Success,
+        )
+    } else if st.cookie_count > 0 {
+        SettingsBadgeSpec::new(
+            format!("{label_prefix}: ✓ {} Cookie(s) ({domain})", st.cookie_count),
+            SettingsTone::Info,
+        )
+    } else {
+        SettingsBadgeSpec::new(
+            format!("{label_prefix}: ○ No Cookies ({domain})"),
+            SettingsTone::Muted,
+        )
+    }
 }
 
 /// Builds the 100% declarative [`bough_runtime::SettingsSectionSpec`] for any of the six
@@ -2838,6 +2936,22 @@ fn build_external_archives_section_spec(
         .collect();
 
     let mut registry_controls = Vec::new();
+    if !settings.external_archives.is_empty() {
+        let cookie_badges: Vec<SettingsBadgeSpec> = settings
+            .external_archives
+            .iter()
+            .map(|p| {
+                let dom = p
+                    .cookie_domain_spec()
+                    .map(|s| s.primary_domain)
+                    .unwrap_or_else(|| bough_core::normalize_cookie_domain(&p.domain));
+                domain_cookie_status_badge(&p.name, &dom, state.domain_cookie_status.get(&dom))
+            })
+            .collect();
+        registry_controls.push(SettingsControlSpec::StatusBadges {
+            badges: cookie_badges,
+        });
+    }
     if !provider_choices.is_empty() {
         registry_controls.push(SettingsControlSpec::SegmentedChoices {
             label: Some("Prioritized Providers (queried in order on 404)".to_string()),
@@ -2850,6 +2964,35 @@ fn build_external_archives_section_spec(
             reset: None,
         });
     }
+
+    let cookie_target_domain = selected_provider
+        .and_then(|p| p.cookie_domain_spec().map(|s| s.primary_domain))
+        .unwrap_or_else(|| settings.site.primary_cookie_domain());
+    registry_controls.push(SettingsControlSpec::ButtonRow {
+        label: Some("Cloudflare Clearance & Origin Cookies".to_string()),
+        description: Some(
+            "Import clearance cookies for the selected ExternalArchive provider or inspect per-origin cookies in Session & Privacy."
+                .to_string(),
+        ),
+        buttons: vec![
+            SettingsButtonSpec::secondary(
+                "📋 Paste Cookies",
+                SettingsMessage::PasteDomainCookiesFromClipboard {
+                    domain: cookie_target_domain.clone(),
+                },
+            ),
+            SettingsButtonSpec::secondary(
+                "📥 Import from Browser",
+                SettingsMessage::ImportDomainCookiesFromBrowser {
+                    domain: cookie_target_domain,
+                },
+            ),
+            SettingsButtonSpec::secondary(
+                "🔒 Manage in Session & Privacy →",
+                SettingsMessage::OpenPrivacySettings,
+            ),
+        ],
+    });
 
     if let (Some(idx), Some(p)) = (selected_idx, selected_provider) {
         let can_up = idx > 0;
@@ -3692,6 +3835,13 @@ fn build_auth_section_spec(
         "To bypass IP range blocks, verify your email at {signin_display}, paste your '4chan_pass' cookie or Request Headers JSON below, and click Import Cookies."
     );
 
+    let site_domain = settings.site.primary_cookie_domain();
+    let site_cookie_badge = domain_cookie_status_badge(
+        &settings.site.name,
+        &site_domain,
+        state.domain_cookie_status.get(&site_domain),
+    );
+
     let cookies_card = SettingsCardSpec::new(
         "Email Verification & Cookie Jar",
         vec![
@@ -3735,6 +3885,9 @@ fn build_auth_section_spec(
                     ),
                 ],
             },
+            SettingsControlSpec::StatusBadges {
+                badges: vec![site_cookie_badge],
+            },
             SettingsControlSpec::InfoCallout {
                 text: cookie_list_str,
                 tone: SettingsTone::Muted,
@@ -3763,6 +3916,22 @@ fn build_auth_section_spec(
                     SettingsButtonSpec::secondary(
                         format!("🌐 Open {signin_display}"),
                         SettingsMessage::OpenEmailVerificationSignIn,
+                    ),
+                    SettingsButtonSpec::secondary(
+                        "📋 Paste Cookies",
+                        SettingsMessage::PasteDomainCookiesFromClipboard {
+                            domain: site_domain.clone(),
+                        },
+                    ),
+                    SettingsButtonSpec::secondary(
+                        "📥 Import from Browser",
+                        SettingsMessage::ImportDomainCookiesFromBrowser {
+                            domain: site_domain,
+                        },
+                    ),
+                    SettingsButtonSpec::secondary(
+                        "🔒 Manage in Session & Privacy →",
+                        SettingsMessage::OpenPrivacySettings,
                     ),
                     SettingsButtonSpec::danger(
                         "🗑 Clear Cookies",

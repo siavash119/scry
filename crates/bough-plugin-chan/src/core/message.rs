@@ -23,6 +23,11 @@ pub enum CrossQuoteFetchOutcome {
         thread: Thread,
         board_you_posts: std::collections::HashMap<u64, String>,
     },
+    CloudflareChallenge {
+        thread_no: Option<u64>,
+        domain: String,
+        url: String,
+    },
     NotFound,
 }
 /// Toolkit-free scroll viewport snapshot reported by a scrollable stream view.
@@ -179,6 +184,19 @@ pub enum PostStreamMessage {
     ClearSelectedPosts,
     ScreenshotSelectedPosts,
     ScreenshotThread,
+    CfOpenInBrowser {
+        url: String,
+    },
+    CfImportFromBrowser {
+        cross_child_key: Option<u64>,
+    },
+    CfPasteFromClipboard {
+        cross_child_key: Option<u64>,
+    },
+    CfRetry {
+        cross_child_key: Option<u64>,
+    },
+    CfOpenPrivacySettings,
     QuickReply(QuickReplyMessage),
 }
 
@@ -369,5 +387,23 @@ pub enum Message {
         post_no: u64,
         result: Result<MediaKey, String>,
         clipboard_payload: Option<ClipboardPayload>,
+    },
+    CfClipboardRead {
+        tab_id: TabId,
+        cross_child_key: Option<u64>,
+        domain: String,
+        text: Option<String>,
+    },
+    CfBrowserCookiesImported {
+        tab_id: TabId,
+        cross_child_key: Option<u64>,
+        report: bough_runtime::BrowserCookieImportReport,
+    },
+    SettingsDomainClipboardRead {
+        domain: String,
+        text: Option<String>,
+    },
+    SettingsBrowserCookiesImported {
+        report: bough_runtime::BrowserCookieImportReport,
     },
 }

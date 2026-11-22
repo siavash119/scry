@@ -2,10 +2,17 @@ use std::path::PathBuf;
 use crate::model::api::client::ChanClient;
 use crate::model::api::endpoint::{ParsedTarget, parse_target_url_with_archives};
 use crate::model::archive_store::ArchiveStore;
+use crate::model::cookie_store::CookieStore;
 use crate::model::session::ThreadViewMode;
 use crate::model::settings::AppSettings;
 
-pub const CHAN_CLI_SUBCOMMANDS: &[&str] = &["download", "screenshot", "rescan", "rebuild-db"];
+pub const CHAN_CLI_SUBCOMMANDS: &[&str] = &[
+    "download",
+    "screenshot",
+    "import-cookies",
+    "rescan",
+    "rebuild-db",
+];
 
 pub const CHAN_CLI_SUBCOMMAND_SPECS: &[bough_core::PluginCliSubcommand] = &[
     bough_core::PluginCliSubcommand {
@@ -19,6 +26,11 @@ pub const CHAN_CLI_SUBCOMMAND_SPECS: &[bough_core::PluginCliSubcommand] = &[
         summary: "Render a PNG screenshot of a thread or selected posts",
     },
     bough_core::PluginCliSubcommand {
+        name: "import-cookies",
+        args_synopsis: "[--from-browser [DIR]] [--file <FILE>] [--domain <DOMAIN>] [<INPUT>]",
+        summary: "Import Cloudflare clearance or account cookies into cookies.json",
+    },
+    bough_core::PluginCliSubcommand {
         name: "rescan",
         args_synopsis: "[-d <DIR>] [--rebuild]",
         summary: "Scan the local archive directory and update archive.db",
@@ -29,6 +41,22 @@ pub const CHAN_CLI_SUBCOMMAND_SPECS: &[bough_core::PluginCliSubcommand] = &[
         summary: "Wipe and rebuild the local archive SQLite database from disk",
     },
 ];
+
+#[derive(Debug, Clone, Default)]
+pub struct CliExecutionOptions {
+    pub cookie_file: Option<PathBuf>,
+    pub shell_default_user_agent: Option<String>,
+    pub is_sandboxed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CookieImportSummary {
+    pub imported_count: usize,
+    pub cookie_file: PathBuf,
+    pub domains: Vec<String>,
+    pub bound_user_agents: Vec<(String, String)>,
+    pub diagnostics: Vec<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliArgs {
@@ -49,6 +77,12 @@ pub enum CliCommand {
         width: u32,
         output: Option<PathBuf>,
         clipboard: bool,
+    },
+    ImportCookies {
+        from_browser: Option<Option<PathBuf>>,
+        file: Option<PathBuf>,
+        domain: Option<String>,
+        raw_input: Option<String>,
     },
     Rescan { rebuild: bool },
     Help,
@@ -161,6 +195,9 @@ impl CliArgs {
         let mut width: u32 = 960;
         let mut output: Option<PathBuf> = None;
         let mut clipboard = false;
+        let mut from_browser: Option<Option<PathBuf>> = None;
+        let mut cookie_import_file: Option<PathBuf> = None;
+        let mut cookie_domain: Option<String> = None;
         let mut positional = Vec::new();
 
         let parse_posts_csv = |s: &str| -> Result<Vec<u64>, String> {
@@ -191,7 +228,7 @@ impl CliArgs {
             }
         };
 
-        let mut iter = slice.iter();
+        let mut iter = slice.iter().peekable();
         while let Some(arg) = iter.next() {
             if arg == "-h" || arg == "--help" || arg == "help" {
                 return Ok(CliArgs {
@@ -208,6 +245,32 @@ impl CliArgs {
                 expand_images = true;
             } else if arg == "--clipboard" {
                 clipboard = true;
+            } else if arg == "--from-browser" {
+                let take_dir = iter
+                    .peek()
+                    .is_some_and(|next| !next.starts_with('-') && next.as_str() != "import-cookies");
+                if take_dir {
+                    from_browser = Some(iter.next().map(PathBuf::from));
+                } else {
+                    from_browser = Some(None);
+                }
+            } else if let Some(val) = arg.strip_prefix("--from-browser=") {
+                let trimmed = val.trim();
+                from_browser = Some((!trimmed.is_empty()).then(|| PathBuf::from(trimmed)));
+            } else if arg == "-f" || arg == "--file" {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| "Missing value for --file argument".to_string())?;
+                cookie_import_file = Some(PathBuf::from(val));
+            } else if let Some(val) = arg.strip_prefix("--file=") {
+                cookie_import_file = Some(PathBuf::from(val));
+            } else if arg == "--domain" {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| "Missing value for --domain argument".to_string())?;
+                cookie_domain = Some(val.trim().to_string());
+            } else if let Some(val) = arg.strip_prefix("--domain=") {
+                cookie_domain = Some(val.trim().to_string());
             } else if arg == "--posts" {
                 let val = iter
                     .next()
@@ -291,6 +354,23 @@ impl CliArgs {
                         ));
                     }
                 }
+                "import-cookies" => {
+                    let raw_input = (positional.len() > 1)
+                        .then(|| positional[1..].join(" "))
+                        .filter(|s| !s.trim().is_empty());
+                    if from_browser.is_none() && cookie_import_file.is_none() && raw_input.is_none()
+                    {
+                        return Err(format!(
+                            "Missing input for 'import-cookies'. Example: {cmd_prefix} import-cookies --from-browser  OR  {cmd_prefix} import-cookies --file cookies.txt"
+                        ));
+                    }
+                    command = Some(CliCommand::ImportCookies {
+                        from_browser,
+                        file: cookie_import_file,
+                        domain: cookie_domain,
+                        raw_input,
+                    });
+                }
                 "rescan" | "rebuild-db" | "scan" => {
                     let is_rebuild = rebuild || positional.iter().any(|p| p == "--rebuild" || p == "rebuild") || positional[0] == "rebuild-db";
                     command = Some(CliCommand::Rescan {
@@ -298,7 +378,7 @@ impl CliArgs {
                     });
                 }
                 cmd => {
-                    return Err(format!("Unknown command '{}'. Supported commands: 'download', 'screenshot', 'rescan', 'rebuild-db', '--help'", cmd));
+                    return Err(format!("Unknown command '{}'. Supported commands: 'download', 'screenshot', 'import-cookies', 'rescan', 'rebuild-db', '--help'", cmd));
                 }
             }
         } else if rebuild {
@@ -339,6 +419,7 @@ USAGE:\n\
 {standalone_usage}\
     {cmd_prefix} download <TARGET> [OPTIONS]\n\
     {cmd_prefix} screenshot <TARGET> [OPTIONS]\n\
+    {cmd_prefix} import-cookies [--from-browser [DIR]] [--file <FILE>] [<INPUT>]\n\
     {cmd_prefix} rescan [OPTIONS]\n\
     {cmd_prefix} rebuild-db [OPTIONS]\n\n\
 COMMANDS:\n\
@@ -348,10 +429,15 @@ COMMANDS:\n\
                            - /g/110203754 or g/110203754\n\
                            - /g/thread/110203754\n\
     screenshot <TARGET>  Render a PNG screenshot of a thread or selected posts.\n\
+    import-cookies       Import Cloudflare clearance (cf_clearance + User-Agent) or account\n\
+                         cookies from a local browser profile, cookies.txt/JSON file, or cURL.\n\
     rescan, rebuild-db   Scan the local archive directory and build/update the local SQLite database.\n\
     help, -h, --help     Print this help message\n\n\
 OPTIONS:\n\
 {standalone_opts}\
+    --from-browser [DIR]      Import matching cookies from local Firefox/LibreWolf/Zen/Chromium\n\
+    -f, --file <FILE>         Import cookies from a Netscape cookies.txt, JSON, or cURL file\n\
+    --domain <DOMAIN>         Fallback cookie domain for hostless header pastes\n\
     --posts <P1,P2,...>       Comma-separated post numbers to include in screenshot\n\
     --mode <all|images|gallery> View mode for screenshot rendering (default: all)\n\
     --expand-images           Expand full-size images inline when rendering screenshot\n\
@@ -398,6 +484,127 @@ pub fn run_cli_rescan_with_fallback(
     crate::model::archive_store::ArchiveStore::new(&storage_dir).rescan_archive(rebuild)
 }
 
+fn configure_cli_client(
+    client: &mut ChanClient,
+    settings: &AppSettings,
+    opts: &CliExecutionOptions,
+) {
+    let cookies = match &opts.cookie_file {
+        Some(path) => CookieStore::load_from_path_with_site(
+            path,
+            &settings.site,
+            &settings.external_archives,
+        ),
+        None => {
+            let cs = CookieStore::in_memory();
+            cs.sync_domain_specs(&settings.site, &settings.external_archives);
+            cs
+        }
+    };
+    client.set_cookie_store(cookies.shared().clone());
+    client.set_is_sandboxed(opts.is_sandboxed);
+    let eff_ua = if !settings.user_agent.trim().is_empty()
+        && settings.user_agent != bough_core::DEFAULT_SHELL_USER_AGENT
+    {
+        settings.user_agent.clone()
+    } else {
+        opts.shell_default_user_agent
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(bough_core::DEFAULT_SHELL_USER_AGENT)
+            .to_string()
+    };
+    client.set_default_user_agent(eff_ua);
+    settings.apply_to_client(client);
+}
+
+/// Executes the CLI `import-cookies` command and atomically persists `cookies.json` (`0600`).
+pub fn run_cli_import_cookies(
+    args: CliArgs,
+    fallback_settings: Option<AppSettings>,
+    opts: &CliExecutionOptions,
+) -> Result<CookieImportSummary, String> {
+    let (from_browser, file, domain, raw_input) = match args.command {
+        Some(CliCommand::ImportCookies {
+            from_browser,
+            file,
+            domain,
+            raw_input,
+        }) => (from_browser, file, domain, raw_input),
+        _ => return Err("Expected 'import-cookies' command".to_string()),
+    };
+
+    let settings = if let Some(ref config_path) = args.config_file {
+        AppSettings::load_from(config_path)
+            .ok_or_else(|| format!("Failed to load configuration from {}", config_path.display()))?
+    } else {
+        fallback_settings.unwrap_or_default()
+    };
+
+    let cookie_file = opts
+        .cookie_file
+        .clone()
+        .unwrap_or_else(CookieStore::os_default_cookie_file_path);
+    let cookies = CookieStore::load_from_path_with_site(
+        &cookie_file,
+        &settings.site,
+        &settings.external_archives,
+    );
+
+    let mut imported_count = 0usize;
+    let mut diagnostics = Vec::new();
+
+    if let Some(browser_dir_opt) = from_browser {
+        let report = match browser_dir_opt {
+            Some(dir) => cookies.shared().import_from_browser_dirs(&[dir]),
+            None => cookies
+                .shared()
+                .import_from_local_browsers(opts.is_sandboxed),
+        };
+        imported_count += report.imported_count;
+        diagnostics.extend(report.diagnostics);
+    }
+
+    if let Some(ref file_path) = file {
+        let content = std::fs::read_to_string(file_path).map_err(|e| {
+            format!(
+                "Failed to read cookie file {}: {}",
+                file_path.display(),
+                e
+            )
+        })?;
+        let (cnt, _) = cookies.import_for_domain(&content, domain.as_deref());
+        imported_count += cnt;
+    }
+
+    if let Some(ref raw) = raw_input {
+        let (cnt, _) = cookies.import_for_domain(raw, domain.as_deref());
+        imported_count += cnt;
+    }
+
+    cookies.save()?;
+
+    let snap = cookies.shared().snapshot();
+    let mut domains = Vec::new();
+    let mut bound_user_agents = Vec::new();
+    for (dom, jar) in &snap.origins {
+        if !jar.cookies.is_empty() || jar.user_agent.is_some() {
+            domains.push(dom.clone());
+        }
+        if let Some(ref ua) = jar.user_agent {
+            bound_user_agents.push((dom.clone(), ua.clone()));
+        }
+    }
+
+    Ok(CookieImportSummary {
+        imported_count,
+        cookie_file,
+        domains,
+        bound_user_agents,
+        diagnostics,
+    })
+}
+
 /// Executes the CLI download command for the specified target.
 pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> {
     run_cli_download_with_fallback(args, None).await
@@ -408,10 +615,31 @@ pub async fn run_cli_download_with_fallback(
     args: CliArgs,
     fallback_settings: Option<AppSettings>,
 ) -> Result<DownloadSummary, String> {
+    run_cli_download_with_options(
+        args,
+        fallback_settings,
+        &CliExecutionOptions {
+            cookie_file: None,
+            shell_default_user_agent: None,
+            is_sandboxed: true,
+        },
+    )
+    .await
+}
+
+/// Executes the CLI download command with explicit cookie store and shell User-Agent context.
+pub async fn run_cli_download_with_options(
+    args: CliArgs,
+    fallback_settings: Option<AppSettings>,
+    opts: &CliExecutionOptions,
+) -> Result<DownloadSummary, String> {
     let target = match args.command {
         Some(CliCommand::Download { target }) => target,
         Some(CliCommand::Screenshot { .. }) => {
             return Err("Command 'screenshot' cannot be used with run_cli_download".to_string());
+        }
+        Some(CliCommand::ImportCookies { .. }) => {
+            return Err("Command 'import-cookies' cannot be used with run_cli_download".to_string());
         }
         Some(CliCommand::Help) => {
             print_help();
@@ -447,9 +675,9 @@ pub async fn run_cli_download_with_fallback(
         .map_err(|e| format!("Failed to create storage directory {}: {}", storage_dir.display(), e))?;
 
     let store = ArchiveStore::new(&storage_dir);
-    let client =
+    let mut client =
         ChanClient::new_with_rate_limits(settings.site.clone(), settings.rate_limit_config());
-    settings.apply_to_client(&client);
+    configure_cli_client(&mut client, &settings, opts);
     // CLI `download` explicitly saves to ArchiveStore regardless of GUI `auto_archive`
     client.set_auto_archive(true);
 
@@ -641,6 +869,23 @@ pub async fn prepare_cli_screenshot_with_fallback(
     args: CliArgs,
     fallback_settings: Option<AppSettings>,
 ) -> Result<PreparedScreenshotInput, String> {
+    prepare_cli_screenshot_with_options(
+        args,
+        fallback_settings,
+        &CliExecutionOptions {
+            cookie_file: None,
+            shell_default_user_agent: None,
+            is_sandboxed: true,
+        },
+    )
+    .await
+}
+
+pub async fn prepare_cli_screenshot_with_options(
+    args: CliArgs,
+    fallback_settings: Option<AppSettings>,
+    opts: &CliExecutionOptions,
+) -> Result<PreparedScreenshotInput, String> {
     let (target, posts, mode, expand_images, width, output, clipboard) = match args.command {
         Some(CliCommand::Screenshot {
             target,
@@ -674,9 +919,9 @@ pub async fn prepare_cli_screenshot_with_fallback(
 
     let persistent_dir = settings.storage_directory.clone();
     let persistent_store = ArchiveStore::new(&persistent_dir);
-    let client =
+    let mut client =
         ChanClient::new_with_rate_limits(settings.site.clone(), settings.rate_limit_config());
-    settings.apply_to_client(&client);
+    configure_cli_client(&mut client, &settings, opts);
 
     let (board_code, thread_no) = match parsed {
         ParsedTarget::Thread {

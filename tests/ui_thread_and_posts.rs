@@ -2206,7 +2206,7 @@ fn test_quick_reply_detached_window_and_auth_settings() {
     )));
     let _ = app.send(Message::Settings(SettingsMessage::ImportRawCookies));
     assert_eq!(
-        app.chan().cookie_store.cookies.get("cf_clearance").map(|s| s.as_str()),
+        app.chan().cookie_store.chan_cookie_value("cf_clearance").as_deref(),
         Some("cf_token_999")
     );
 }
@@ -2304,11 +2304,11 @@ fn test_kuroba_multi_task_captcha_ticket_and_firefox_headers_import() {
         "Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0"
     );
     assert_eq!(
-        app.chan().cookie_store.cookies.get("cf_clearance").map(|s| s.as_str()),
+        app.chan().cookie_store.chan_cookie_value("cf_clearance").as_deref(),
         Some("cf_live_token")
     );
     assert_eq!(
-        app.chan().cookie_store.cookies.get("_tcs").map(|s| s.as_str()),
+        app.chan().cookie_store.chan_cookie_value("_tcs").as_deref(),
         Some("tcs_live_token")
     );
 
@@ -2325,7 +2325,7 @@ fn test_kuroba_multi_task_captcha_ticket_and_firefox_headers_import() {
         result: Ok(challenge),
     }));
 
-    assert_eq!(app.chan().cookie_store.captcha_ticket.as_deref(), Some("tkt_777"));
+    assert_eq!(app.chan().cookie_store.captcha_ticket().as_deref(), Some("tkt_777"));
     let _ = app.view();
 
     // 3. Select image 2 in task 0 and image 1 in task 1 -> solution is "21"

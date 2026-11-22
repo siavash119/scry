@@ -821,6 +821,7 @@ impl<C: PluginCore, V: PluginView<C>> ErasedViewPlugin for PairedPluginWrapper<C
     }
 
     fn on_shell_settings_changed(&mut self, settings: &ShellSettings) {
+        self.core.on_shell_settings_changed(settings);
         self.view.on_shell_settings_changed(settings);
     }
 

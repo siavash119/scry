@@ -72,7 +72,7 @@ impl ChanCore {
                     let existing_in_ram = state.thread_data().cloned();
                     let b = board_code;
                     let t_no = thread_no;
-                    let client = self.client.clone();
+                    let client = self.client.for_tab(is_private);
                     let store = (!is_private).then(|| self.archive.clone());
                     tasks.push(PluginTask::perform(
                         async move {
@@ -462,12 +462,17 @@ impl ChanCore {
                                     post_key,
                                 },
                             );
-                            // Also resolve any sibling Loading cross-quotes in this tab that belong to the newly fetched thread
+                            // Also resolve any sibling Loading or CloudflareChallenge cross-quotes in this tab that belong to the newly fetched thread
                             let sibling_keys: Vec<(u64, u64)> = state
                                 .cross_quote_states
                                 .iter()
                                 .filter_map(|(&ck, cs)| match cs {
                                     CrossQuoteState::Loading {
+                                        board_code: b,
+                                        post_key: pk,
+                                        ..
+                                    }
+                                    | CrossQuoteState::CloudflareChallenge {
                                         board_code: b,
                                         post_key: pk,
                                         ..
@@ -487,6 +492,32 @@ impl ChanCore {
                                     },
                                 );
                             }
+                            self.settings_state.sync_cookies(&self.cookie_store);
+                            self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
+                            self.push_view_hint(ViewSyncHint::RebuildComments {
+                                tab_id,
+                                is_private,
+                            });
+                            self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
+                        }
+                    }
+                    CrossQuoteFetchOutcome::CloudflareChallenge {
+                        thread_no,
+                        domain,
+                        url,
+                    } => {
+                        self.settings_state.sync_cookies(&self.cookie_store);
+                        if let Some(state) = tabs.get_mut(tab_id) {
+                            state.set_cross_quote_state(
+                                child_key,
+                                CrossQuoteState::CloudflareChallenge {
+                                    board_code: clean_board,
+                                    thread_no,
+                                    post_key,
+                                    domain,
+                                    url,
+                                },
+                            );
                             self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
                             self.push_view_hint(ViewSyncHint::RebuildComments {
                                 tab_id,
@@ -567,10 +598,20 @@ impl ChanCore {
                 result,
             } => {
                 let is_private = self.is_tab_private(tabs, topo, tab_id);
+                let lookup_key = (board_code.trim_matches('/').to_lowercase(), post_no);
                 let target_post = self
                     .pending_route_target_posts
-                    .remove(&(board_code.trim_matches('/').to_lowercase(), post_no))
+                    .remove(&lookup_key)
                     .unwrap_or(post_no);
+                if resolved_thread_no == post_no
+                    && result.as_ref().is_err_and(|e| {
+                        crate::model::api::ApiError::parse_cloudflare_challenge_error(e).is_some()
+                    })
+                {
+                    self.pending_post_url_lookups.insert(lookup_key.clone());
+                    self.pending_route_target_posts
+                        .insert(lookup_key, target_post);
+                }
                 {
                     let st = tabs.entry_or_default(tab_id, is_private);
                     st.show_archive_subposts = self.settings.show_archive_subposts;
@@ -801,6 +842,102 @@ impl ChanCore {
             Message::QuickReply(qr_msg) => self.handle_quick_reply_message(tabs, topo, out, qr_msg),
             Message::QuickReplyForTab(tab_id, qr_msg) => {
                 self.handle_quick_reply_message_for_tab(tabs, topo, out, Some(tab_id), qr_msg)
+            }
+            Message::CfClipboardRead {
+                tab_id,
+                cross_child_key,
+                domain,
+                text,
+            } => {
+                let Some(raw) = text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+                    return PluginTask::none();
+                };
+                self.sync_cookie_and_privacy_to_client();
+                let bare_name = if domain.eq_ignore_ascii_case(&self.settings.site.primary_cookie_domain()) {
+                    "4chan_pass"
+                } else {
+                    "cf_clearance"
+                };
+                let (imported_count, batch) = self.cookie_store.shared().import_from_str(
+                    &raw,
+                    Some(&domain),
+                    bare_name,
+                    true,
+                );
+                let is_private = self.is_tab_private(tabs, topo, tab_id);
+                if !is_private && (imported_count > 0 || !batch.user_agents.is_empty()) {
+                    self.cookie_store.save_nonblocking(self.is_sandboxed());
+                }
+                self.settings_state.sync_cookies(&self.cookie_store);
+                self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
+                if imported_count > 0 || !batch.user_agents.is_empty() {
+                    return self.trigger_cf_retry(tabs, topo, out, tab_id, cross_child_key);
+                }
+                PluginTask::none()
+            }
+            Message::CfBrowserCookiesImported {
+                tab_id,
+                cross_child_key,
+                report,
+            } => {
+                let is_private = self.is_tab_private(tabs, topo, tab_id);
+                if !is_private && report.imported_count > 0 {
+                    self.cookie_store.save_nonblocking(self.is_sandboxed());
+                }
+                self.settings_state.sync_cookies(&self.cookie_store);
+                self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
+                if report.imported_count > 0 {
+                    return self.trigger_cf_retry(tabs, topo, out, tab_id, cross_child_key);
+                }
+                PluginTask::none()
+            }
+            Message::SettingsDomainClipboardRead { domain, text } => {
+                let Some(raw) = text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+                    out.settings_status = Some(bough_runtime::SettingsStatus::Error(
+                        "Clipboard does not contain cookie text, headers, or cURL command."
+                            .to_string(),
+                    ));
+                    return PluginTask::none();
+                };
+                self.sync_cookie_and_privacy_to_client();
+                let bare_name = if domain.eq_ignore_ascii_case(&self.settings.site.primary_cookie_domain()) {
+                    "4chan_pass"
+                } else {
+                    "cf_clearance"
+                };
+                let (imported_count, batch) = self.cookie_store.shared().import_from_str(
+                    &raw,
+                    Some(&domain),
+                    bare_name,
+                    true,
+                );
+                if imported_count > 0 || !batch.user_agents.is_empty() {
+                    self.cookie_store.save_nonblocking(self.is_sandboxed());
+                    self.settings_state.sync_cookies(&self.cookie_store);
+                    out.settings_status = Some(bough_runtime::SettingsStatus::Success(format!(
+                        "Imported {imported_count} cookie(s) for {domain}."
+                    )));
+                } else {
+                    out.settings_status = Some(bough_runtime::SettingsStatus::Error(format!(
+                        "No matching cookies found in clipboard for {domain}."
+                    )));
+                }
+                PluginTask::none()
+            }
+            Message::SettingsBrowserCookiesImported { report } => {
+                if report.imported_count > 0 {
+                    self.cookie_store.save_nonblocking(self.is_sandboxed());
+                    self.settings_state.sync_cookies(&self.cookie_store);
+                    out.settings_status = Some(bough_runtime::SettingsStatus::Success(format!(
+                        "Imported {} cookie(s) from local browser profiles.",
+                        report.imported_count
+                    )));
+                } else {
+                    out.settings_status = Some(bough_runtime::SettingsStatus::Error(
+                        "No matching cookies found in local browser profiles.".to_string(),
+                    ));
+                }
+                PluginTask::none()
             }
         }
     }

@@ -55,6 +55,11 @@ pub enum TransportOutcome {
     Ok(String),
     NotFound,
     RateLimited(String),
+    CloudflareChallenge {
+        domain: String,
+        url: String,
+        status: u16,
+    },
     Unavailable,
 }
 
@@ -65,7 +70,8 @@ enum TransportBackend {
 }
 
 /// Instance-owned imageboard client parameterized over [`ChanSite`], [`TransportBackend`]
-/// (`Reqwest` vs offline `Fixture`), in-flight download tracking, and ephemeral private-tab media bytes.
+/// (`Reqwest` vs offline `Fixture`), origin-scoped [`bough_runtime::SharedCookieStore`],
+/// in-flight download tracking, and ephemeral private-tab media bytes.
 #[derive(Debug, Clone)]
 pub struct ChanClient {
     transport: TransportBackend,
@@ -75,6 +81,11 @@ pub struct ChanClient {
     rate_limiter: Arc<RateLimiter>,
     external_archives: Arc<RwLock<Vec<ExternalArchiveProvider>>>,
     auto_archive: Arc<AtomicBool>,
+    cookie_store: bough_runtime::SharedCookieStore,
+    default_user_agent: Arc<RwLock<String>>,
+    use_account_cookies_in_private_tabs: Arc<AtomicBool>,
+    is_sandboxed: Arc<AtomicBool>,
+    is_private_scope: bool,
 }
 
 /// Helper to log outgoing HTTP requests with tracing.
@@ -168,32 +179,240 @@ impl ChanClient {
 
     pub fn new_with_rate_limits(site: ChanSite, rate_limits: RateLimitConfig) -> Self {
         let client = reqwest::Client::builder()
-            .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 rschan/0.1.0")
+            .user_agent(bough_core::DEFAULT_SHELL_USER_AGENT)
             .build()
             .unwrap_or_default();
+        let default_archives = default_external_archive_providers();
+        let specs = site.all_cookie_domain_specs(&default_archives);
+        let fallback_dom = site.primary_cookie_domain();
         Self {
             transport: TransportBackend::Reqwest(client),
             site,
             tracker: Arc::new(DownloadTracker::default()),
             private_bytes: Arc::new(RwLock::new(HashMap::new())),
             rate_limiter: Arc::new(RateLimiter::new(rate_limits)),
-            external_archives: Arc::new(RwLock::new(default_external_archive_providers())),
+            external_archives: Arc::new(RwLock::new(default_archives)),
             auto_archive: Arc::new(AtomicBool::new(true)),
+            cookie_store: bough_runtime::SharedCookieStore::in_memory_with_specs(
+                &fallback_dom,
+                &specs,
+            ),
+            default_user_agent: Arc::new(RwLock::new(
+                bough_core::DEFAULT_SHELL_USER_AGENT.to_string(),
+            )),
+            use_account_cookies_in_private_tabs: Arc::new(AtomicBool::new(false)),
+            is_sandboxed: Arc::new(AtomicBool::new(false)),
+            is_private_scope: false,
         }
     }
 
     /// Creates an offline fixture-backed client that resolves resources exclusively from local
     /// `ArchiveStore` or bundled fixtures without network I/O.
     pub fn with_fixtures(site: ChanSite) -> Self {
+        let default_archives = default_external_archive_providers();
+        let specs = site.all_cookie_domain_specs(&default_archives);
+        let fallback_dom = site.primary_cookie_domain();
         Self {
             transport: TransportBackend::Fixture,
             site,
             tracker: Arc::new(DownloadTracker::default()),
             private_bytes: Arc::new(RwLock::new(HashMap::new())),
             rate_limiter: Arc::new(RateLimiter::default()),
-            external_archives: Arc::new(RwLock::new(default_external_archive_providers())),
+            external_archives: Arc::new(RwLock::new(default_archives)),
             auto_archive: Arc::new(AtomicBool::new(true)),
+            cookie_store: bough_runtime::SharedCookieStore::in_memory_with_specs(
+                &fallback_dom,
+                &specs,
+            ),
+            default_user_agent: Arc::new(RwLock::new(
+                bough_core::DEFAULT_SHELL_USER_AGENT.to_string(),
+            )),
+            use_account_cookies_in_private_tabs: Arc::new(AtomicBool::new(false)),
+            is_sandboxed: Arc::new(AtomicBool::new(true)),
+            is_private_scope: false,
         }
+    }
+
+    /// Returns a cloned [`ChanClient`] handle scoped to `is_private` (`PrivateTab` vs normal tab),
+    /// sharing all rate-limiters, cookie stores, `User-Agent` state, and media buffers.
+    pub fn for_tab(&self, is_private: bool) -> Self {
+        let mut cloned = self.clone();
+        cloned.is_private_scope = is_private;
+        cloned
+    }
+
+    pub fn is_private_scope(&self) -> bool {
+        self.is_private_scope
+    }
+
+    pub fn cookie_store(&self) -> &bough_runtime::SharedCookieStore {
+        &self.cookie_store
+    }
+
+    pub fn set_cookie_store(&mut self, store: bough_runtime::SharedCookieStore) {
+        self.cookie_store = store;
+    }
+
+    pub fn default_user_agent(&self) -> String {
+        self.default_user_agent
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn set_default_user_agent(&self, ua: impl Into<String>) {
+        let cleaned = ua
+            .into()
+            .chars()
+            .filter(|&c| c != '\r' && c != '\n')
+            .collect::<String>();
+        let trimmed = cleaned.trim();
+        let next = if trimmed.is_empty() {
+            bough_core::DEFAULT_SHELL_USER_AGENT.to_string()
+        } else {
+            trimmed.to_string()
+        };
+        let mut guard = self
+            .default_user_agent
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = next;
+    }
+
+    pub fn use_account_cookies_in_private_tabs(&self) -> bool {
+        self.use_account_cookies_in_private_tabs
+            .load(Ordering::Acquire)
+    }
+
+    pub fn set_use_account_cookies_in_private_tabs(&self, enabled: bool) {
+        self.use_account_cookies_in_private_tabs
+            .store(enabled, Ordering::Release);
+    }
+
+    pub fn is_sandboxed(&self) -> bool {
+        self.is_sandboxed.load(Ordering::Acquire)
+    }
+
+    pub fn set_is_sandboxed(&self, sandboxed: bool) {
+        self.is_sandboxed.store(sandboxed, Ordering::Release);
+    }
+
+    /// Resolves the outgoing `User-Agent` for `url`, preferring any per-domain bound `User-Agent`
+    /// in [`bough_runtime::SharedCookieStore`] over `default_user_agent`.
+    pub fn effective_user_agent_for_url(&self, url: &str) -> String {
+        let fallback = self.default_user_agent();
+        self.cookie_store.user_agent_for_url(url, &fallback)
+    }
+
+    /// Resolves the outgoing RFC 6265 domain-matched `Cookie` header for `url` under this handle's
+    /// `(is_private_scope, use_account_cookies_in_private_tabs)` policy.
+    pub fn effective_cookie_header_for_url(&self, url: &str) -> Option<String> {
+        self.cookie_store.cookie_header_for_url(
+            url,
+            self.is_private_scope,
+            self.use_account_cookies_in_private_tabs(),
+        )
+    }
+
+    fn cookie_domain_for_url(&self, url: &str) -> String {
+        let specs = self.cookie_store.domain_specs();
+        if let Some(host) = bough_core::extract_url_host(url) {
+            let resolved = bough_core::resolve_domain_key(&host, &specs);
+            if !resolved.is_empty() {
+                return resolved;
+            }
+        }
+        self.site.primary_cookie_domain()
+    }
+
+    fn ingest_response_cookies_from_headers(
+        &self,
+        url: &str,
+        headers: &reqwest::header::HeaderMap,
+        is_successful: bool,
+    ) {
+        let set_cookies: Vec<String> = headers
+            .get_all(reqwest::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(str::to_string))
+            .collect();
+        let mutated = self.cookie_store.ingest_set_cookie_headers_for_url(
+            url,
+            &set_cookies,
+            is_successful,
+            self.is_private_scope,
+        );
+        if mutated && !self.is_private_scope {
+            self.cookie_store.save_nonblocking(self.is_sandboxed());
+        }
+    }
+
+    fn is_cloudflare_challenge_response(
+        status: reqwest::StatusCode,
+        headers: &reqwest::header::HeaderMap,
+        body: &str,
+    ) -> bool {
+        if status != reqwest::StatusCode::FORBIDDEN
+            && status != reqwest::StatusCode::SERVICE_UNAVAILABLE
+        {
+            return false;
+        }
+        if headers
+            .get("cf-mitigated")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.to_ascii_lowercase().contains("challenge"))
+        {
+            return true;
+        }
+        body.contains("Just a moment...")
+            || body.contains("__cf_chl_opt")
+            || body.contains("_cf_chl_opt")
+            || body.contains("cf-browser-verification")
+            || body.contains("Attention Required! | Cloudflare")
+            || body.contains("challenge-platform")
+    }
+
+    fn resolve_archive_media_headers(
+        &self,
+        url: &str,
+        archive_source_domain: Option<&str>,
+    ) -> (String, String) {
+        if let Some(src_dom) = archive_source_domain
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let norm_src = bough_core::normalize_cookie_domain(src_dom);
+            let archives = self.external_archives();
+            let base = archives
+                .iter()
+                .find(|p| {
+                    bough_core::normalize_cookie_domain(&p.domain) == norm_src
+                        || bough_core::normalize_cookie_domain(&p.base_url) == norm_src
+                })
+                .map(|p| p.base_url.trim().trim_end_matches('/').to_string())
+                .filter(|b| !b.is_empty())
+                .unwrap_or_else(|| format!("https://{norm_src}"));
+            let archive_ua = self
+                .cookie_store
+                .user_agent_for_url(&base, &self.default_user_agent());
+            let ua = self.cookie_store.user_agent_for_url(url, &archive_ua);
+            let referer = format!("{base}/");
+            (ua, referer)
+        } else {
+            (
+                self.effective_user_agent_for_url(url),
+                self.site.board_referer_url(""),
+            )
+        }
+    }
+
+    pub fn share_session_state_from(&mut self, other: &ChanClient) {
+        self.rate_limiter = Arc::clone(&other.rate_limiter);
+        self.cookie_store = other.cookie_store.clone();
+        self.default_user_agent = Arc::clone(&other.default_user_agent);
+        self.use_account_cookies_in_private_tabs =
+            Arc::clone(&other.use_account_cookies_in_private_tabs);
+        self.is_sandboxed = Arc::clone(&other.is_sandboxed);
     }
 
     pub fn set_external_archives(&self, archives: Vec<ExternalArchiveProvider>) {
@@ -646,7 +865,15 @@ impl ChanClient {
                         self.rate_limiter.acquire_api_slot(origin, eff_prio).await;
                     }
 
-                    let mut req = client.get(url);
+                    let ua = self.effective_user_agent_for_url(url);
+                    let mut req = client
+                        .get(url)
+                        .header("User-Agent", ua)
+                        .header("Accept", "application/json, text/javascript, */*; q=0.01")
+                        .header("Accept-Language", "en-US,en;q=0.9");
+                    if let Some(cookie_hdr) = self.effective_cookie_header_for_url(url) {
+                        req = req.header("Cookie", cookie_hdr);
+                    }
                     if let Some(ref ims_val) = ims {
                         req = req.header("If-Modified-Since", ims_val.as_str());
                     }
@@ -660,14 +887,46 @@ impl ChanClient {
 
                     match net_result {
                         Ok(resp)
-                            if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+                            if resp.status() == reqwest::StatusCode::FORBIDDEN
                                 || resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE =>
                         {
                             let status = resp.status();
-                            let retry_after = resp
-                                .headers()
+                            let headers = resp.headers().clone();
+                            let retry_after = headers
+                                .get("retry-after")
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::to_string);
+                            let body = resp.text().await.unwrap_or_default();
+                            self.ingest_response_cookies_from_headers(url, &headers, false);
+                            if Self::is_cloudflare_challenge_response(status, &headers, &body) {
+                                let domain = self.cookie_domain_for_url(url);
+                                self.cookie_store.mark_cf_challenged(&domain);
+                                return TransportOutcome::CloudflareChallenge {
+                                    domain,
+                                    url: url.to_string(),
+                                    status: status.as_u16(),
+                                };
+                            }
+                            if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+                                self.rate_limiter
+                                    .record_rate_limit_backoff(origin, retry_after.as_deref());
+                                if attempt == 0 {
+                                    continue;
+                                }
+                                return TransportOutcome::RateLimited(format!(
+                                    "HTTP {} rate limited for {}",
+                                    status, url
+                                ));
+                            }
+                            return TransportOutcome::Unavailable;
+                        }
+                        Ok(resp) if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS => {
+                            let status = resp.status();
+                            let headers = resp.headers().clone();
+                            let retry_after = headers
                                 .get("retry-after")
                                 .and_then(|v| v.to_str().ok());
+                            self.ingest_response_cookies_from_headers(url, &headers, false);
                             self.rate_limiter
                                 .record_rate_limit_backoff(origin, retry_after);
                             if attempt == 0 {
@@ -679,10 +938,12 @@ impl ChanClient {
                             ));
                         }
                         Ok(resp) if resp.status() == reqwest::StatusCode::NOT_MODIFIED => {
+                            self.ingest_response_cookies_from_headers(url, resp.headers(), true);
                             self.rate_limiter.record_success(origin);
                             return TransportOutcome::NotModified;
                         }
                         Ok(resp) if resp.status().is_success() => {
+                            self.ingest_response_cookies_from_headers(url, resp.headers(), true);
                             self.rate_limiter.record_success(origin);
                             return match resp.text().await {
                                 Ok(text) => TransportOutcome::Ok(text),
@@ -690,10 +951,17 @@ impl ChanClient {
                             };
                         }
                         Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
+                            self.ingest_response_cookies_from_headers(url, resp.headers(), false);
+                            let domain = self.cookie_domain_for_url(url);
+                            self.cookie_store.clear_cf_challenged(&domain);
                             self.rate_limiter.record_success(origin);
                             return TransportOutcome::NotFound;
                         }
-                        _ => return TransportOutcome::Unavailable,
+                        Ok(resp) => {
+                            self.ingest_response_cookies_from_headers(url, resp.headers(), false);
+                            return TransportOutcome::Unavailable;
+                        }
+                        Err(_) => return TransportOutcome::Unavailable,
                     }
                 }
                 TransportOutcome::Unavailable
@@ -741,6 +1009,17 @@ impl ChanClient {
             }
             TransportOutcome::RateLimited(msg) => {
                 return Err(ApiError::InvalidFormat(msg));
+            }
+            TransportOutcome::CloudflareChallenge {
+                domain,
+                url,
+                status,
+            } => {
+                return Err(ApiError::CloudflareChallenge {
+                    domain,
+                    url,
+                    message: format!("HTTP {status} Cloudflare challenge"),
+                });
             }
             TransportOutcome::NotFound | TransportOutcome::Unavailable => {}
         }
@@ -853,6 +1132,7 @@ impl ChanClient {
             board: clean_board.clone(),
             thread_no,
             has_store: store.is_some(),
+            is_private: self.is_private_scope,
         };
         let client_cloned = self.clone();
         let store_cloned = store.cloned();
@@ -888,6 +1168,7 @@ impl ChanClient {
         let clean_board = ArchiveStore::clean_board(board);
         let archives = self.external_archives();
         let any_files_archive = archives.iter().any(|p| p.covers_files(&clean_board));
+        let mut first_cf_challenge: Option<ApiError> = None;
         let mut last_err: Option<ApiError> = None;
 
         for provider in archives.iter().filter(|p| p.covers_board(&clean_board)) {
@@ -909,11 +1190,28 @@ impl ChanClient {
                         Err(e) => last_err = Some(e),
                     }
                 }
+                TransportOutcome::CloudflareChallenge {
+                    domain,
+                    url,
+                    status,
+                } => {
+                    if first_cf_challenge.is_none() {
+                        first_cf_challenge = Some(ApiError::CloudflareChallenge {
+                            domain,
+                            url,
+                            message: format!("HTTP {status} Cloudflare challenge"),
+                        });
+                    }
+                }
                 TransportOutcome::RateLimited(msg) => {
                     last_err = Some(ApiError::InvalidFormat(msg));
                 }
                 TransportOutcome::NotFound | TransportOutcome::Unavailable | TransportOutcome::NotModified => {}
             }
+        }
+
+        if let Some(cf_err) = first_cf_challenge {
+            return Err(cf_err);
         }
 
         Err(last_err.unwrap_or_else(|| {
@@ -939,6 +1237,7 @@ impl ChanClient {
         }
         let clean_board = ArchiveStore::clean_board(board);
         let archives = self.external_archives();
+        let mut first_cf_challenge: Option<ApiError> = None;
         let mut last_err: Option<ApiError> = None;
 
         for provider in archives.iter().filter(|p| {
@@ -955,14 +1254,34 @@ impl ChanClient {
                 .await
             {
                 TransportOutcome::Ok(body) => match parse_foolfuuka_post_response(&body, &clean_board) {
-                    Ok(lookup) => return Ok((lookup, provider.domain.clone())),
+                    Ok(mut lookup) => {
+                        lookup.post.archive_source_domain = Some(provider.domain.clone());
+                        return Ok((lookup, provider.domain.clone()));
+                    }
                     Err(e) => last_err = Some(e),
                 },
+                TransportOutcome::CloudflareChallenge {
+                    domain,
+                    url,
+                    status,
+                } => {
+                    if first_cf_challenge.is_none() {
+                        first_cf_challenge = Some(ApiError::CloudflareChallenge {
+                            domain,
+                            url,
+                            message: format!("HTTP {status} Cloudflare challenge"),
+                        });
+                    }
+                }
                 TransportOutcome::RateLimited(msg) => {
                     last_err = Some(ApiError::InvalidFormat(msg));
                 }
                 _ => {}
             }
+        }
+
+        if let Some(cf_err) = first_cf_challenge {
+            return Err(cf_err);
         }
 
         Err(last_err.unwrap_or_else(|| {
@@ -1007,11 +1326,13 @@ impl ChanClient {
             }
         }
 
-        if let Ok((lookup, _)) = self
+        match self
             .resolve_post_from_external_archives(&clean_board, raw_no, false, priority)
             .await
         {
-            return Ok(lookup.thread_no);
+            Ok((lookup, _)) => return Ok(lookup.thread_no),
+            Err(e @ ApiError::CloudflareChallenge { .. }) => return Err(e),
+            Err(_) => {}
         }
 
         Err(ApiError::NotFound(format!(
@@ -1129,26 +1450,33 @@ impl ChanClient {
                 Ok(merged)
             }
             TransportOutcome::NotFound => {
-                if let Ok(ext_t) = self
+                match self
                     .fetch_from_external_archives(&clean_board, thread_no, priority)
                     .await
                 {
-                    let mut merged = match &base_existing {
-                        Some(prev) => super::merge_thread_posts(prev, &ext_t),
-                        None => ext_t,
-                    };
-                    if let Some(op) = merged.posts.first_mut() {
-                        op.archived = Some(1);
+                    Ok(ext_t) => {
+                        let mut merged = match &base_existing {
+                            Some(prev) => super::merge_thread_posts(prev, &ext_t),
+                            None => ext_t,
+                        };
+                        if let Some(op) = merged.posts.first_mut() {
+                            op.archived = Some(1);
+                        }
+                        merged.external_archive_synced = true;
+                        let save_store = store.filter(|s| {
+                            self.auto_archive()
+                                || s.find_thread_dir(&clean_board, thread_no).is_some()
+                        });
+                        if let Some(ss) = save_store {
+                            let _ = ss.save_thread(&clean_board, thread_no, &merged);
+                        }
+                        self.download_thread_thumbnails(save_store, &clean_board, &merged);
+                        return Ok(merged);
                     }
-                    merged.external_archive_synced = true;
-                    let save_store = store.filter(|s| {
-                        self.auto_archive() || s.find_thread_dir(&clean_board, thread_no).is_some()
-                    });
-                    if let Some(ss) = save_store {
-                        let _ = ss.save_thread(&clean_board, thread_no, &merged);
+                    Err(e @ ApiError::CloudflareChallenge { .. }) if base_existing.is_none() => {
+                        return Err(e);
                     }
-                    self.download_thread_thumbnails(save_store, &clean_board, &merged);
-                    return Ok(merged);
+                    Err(_) => {}
                 }
                 if let Some(mut prev) = base_existing {
                     if let Some(op) = prev.posts.first_mut() {
@@ -1166,6 +1494,15 @@ impl ChanClient {
                     "Thread /{clean_board}/{thread_no} returned 404 Not Found"
                 )))
             }
+            TransportOutcome::CloudflareChallenge {
+                domain,
+                url,
+                status,
+            } => Err(ApiError::CloudflareChallenge {
+                domain,
+                url,
+                message: format!("HTTP {status} Cloudflare challenge"),
+            }),
             TransportOutcome::RateLimited(msg) => Err(ApiError::InvalidFormat(msg)),
             TransportOutcome::NotModified | TransportOutcome::Unavailable => {
                 base_existing.ok_or_else(|| {
@@ -1304,20 +1641,31 @@ impl ChanClient {
                 }
 
                 // Cold-404: not in local ArchiveStore or TabSession RAM -> query ExternalArchives
-                if !matches!(self.transport, TransportBackend::Fixture)
-                    && let Ok(mut archive_thread) = self
+                if !matches!(self.transport, TransportBackend::Fixture) {
+                    match self
                         .fetch_from_external_archives(clean_board, thread_no, priority)
                         .await
-                {
-                    if let Some(op) = archive_thread.posts.first_mut() {
-                        op.archived = Some(1);
+                    {
+                        Ok(mut archive_thread) => {
+                            if let Some(op) = archive_thread.posts.first_mut() {
+                                op.archived = Some(1);
+                            }
+                            archive_thread.external_archive_synced = true;
+                            if let Some(s) = save_store {
+                                let _ = s.save_thread(clean_board, thread_no, &archive_thread);
+                            }
+                            self.download_thread_thumbnails(
+                                save_store,
+                                clean_board,
+                                &archive_thread,
+                            );
+                            return Ok(archive_thread);
+                        }
+                        Err(e @ ApiError::CloudflareChallenge { .. }) => {
+                            return Err(e);
+                        }
+                        Err(_) => {}
                     }
-                    archive_thread.external_archive_synced = true;
-                    if let Some(s) = save_store {
-                        let _ = s.save_thread(clean_board, thread_no, &archive_thread);
-                    }
-                    self.download_thread_thumbnails(save_store, clean_board, &archive_thread);
-                    return Ok(archive_thread);
                 }
 
                 if let Some(thread) =
@@ -1329,6 +1677,17 @@ impl ChanClient {
                 return Err(ApiError::NotFound(format!(
                     "Thread /{clean_board}/{thread_no} returned 404 Not Found"
                 )));
+            }
+            TransportOutcome::CloudflareChallenge {
+                domain,
+                url,
+                status,
+            } => {
+                return Err(ApiError::CloudflareChallenge {
+                    domain,
+                    url,
+                    message: format!("HTTP {status} Cloudflare challenge"),
+                });
             }
             TransportOutcome::RateLimited(msg) => {
                 return Err(ApiError::InvalidFormat(msg));
@@ -1643,17 +2002,25 @@ impl ChanClient {
         store: Option<&ArchiveStore>,
         retries: usize,
     ) -> Result<MediaKey, ApiError> {
-        self.download_bytes_with_priority(url, dest, store, retries, RequestPriority::Background)
-            .await
+        self.download_bytes_with_priority_and_source(
+            url,
+            dest,
+            store,
+            retries,
+            RequestPriority::Background,
+            None,
+        )
+        .await
     }
 
-    async fn download_bytes_with_priority(
+    async fn download_bytes_with_priority_and_source(
         &self,
         url: &str,
         dest: &MediaKey,
         store: Option<&ArchiveStore>,
         retries: usize,
         priority: RequestPriority,
+        archive_source_domain: Option<&str>,
     ) -> Result<MediaKey, ApiError> {
         let TransportBackend::Reqwest(ref client) = self.transport else {
             return Err(ApiError::InvalidFormat(
@@ -1673,11 +2040,16 @@ impl ChanClient {
                 .rate_limiter
                 .acquire_media_permit(&origin, priority)
                 .await;
-            let req = client
+            let (ua, referer) = self.resolve_archive_media_headers(url, archive_source_domain);
+            let mut req = client
                 .get(url)
-                .header("Referer", "https://boards.4channel.org/")
-                .header("Accept", "*/*")
+                .header("User-Agent", ua)
+                .header("Referer", referer)
+                .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
                 .header("Accept-Language", "en-US,en;q=0.9");
+            if let Some(cookie_hdr) = self.effective_cookie_header_for_url(url) {
+                req = req.header("Cookie", cookie_hdr);
+            }
 
             log_web_request("GET", url);
             let send_res = req.send().await;
@@ -1690,6 +2062,7 @@ impl ChanClient {
                 Ok(res) => {
                     let status = res.status();
                     if status.is_success() {
+                        self.ingest_response_cookies_from_headers(url, res.headers(), true);
                         let bytes = res.bytes().await.map_err(|e| {
                             ApiError::InvalidFormat(format!("Failed reading response stream: {}", e))
                         })?;
@@ -1711,13 +2084,42 @@ impl ChanClient {
                             }
                         }
                         return Ok(dest.clone());
-                    } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                    } else if status == reqwest::StatusCode::FORBIDDEN
                         || status == reqwest::StatusCode::SERVICE_UNAVAILABLE
                     {
-                        let retry_after = res
-                            .headers()
+                        let headers = res.headers().clone();
+                        let retry_after = headers
+                            .get("retry-after")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string);
+                        let body = res.text().await.unwrap_or_default();
+                        self.ingest_response_cookies_from_headers(url, &headers, false);
+                        drop(permit);
+                        if Self::is_cloudflare_challenge_response(status, &headers, &body) {
+                            let domain = self.cookie_domain_for_url(url);
+                            self.cookie_store.mark_cf_challenged(&domain);
+                            return Err(ApiError::CloudflareChallenge {
+                                domain,
+                                url: url.to_string(),
+                                message: format!("HTTP {status} Cloudflare challenge"),
+                            });
+                        }
+                        if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+                            self.rate_limiter
+                                .record_rate_limit_backoff(&origin, retry_after.as_deref());
+                            if !rate_limit_retried {
+                                rate_limit_retried = true;
+                                continue;
+                            }
+                        }
+                        last_err = format!("HTTP {} (attempt {})", status, attempts);
+                        break;
+                    } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                        let headers = res.headers().clone();
+                        let retry_after = headers
                             .get("retry-after")
                             .and_then(|v| v.to_str().ok());
+                        self.ingest_response_cookies_from_headers(url, &headers, false);
                         drop(permit);
                         self.rate_limiter
                             .record_rate_limit_backoff(&origin, retry_after);
@@ -1728,6 +2130,7 @@ impl ChanClient {
                         last_err = format!("HTTP {} (attempt {})", status, attempts);
                         break;
                     } else {
+                        self.ingest_response_cookies_from_headers(url, res.headers(), false);
                         drop(permit);
                         last_err = format!("HTTP {}", status);
                         break;
@@ -1796,6 +2199,29 @@ impl ChanClient {
         filename: &str,
         store: Option<&ArchiveStore>,
     ) -> Result<MediaKey, ApiError> {
+        self.download_and_save_thumbnail_with_source(
+            board,
+            thread_no,
+            op_time,
+            media_url,
+            filename,
+            store,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn download_and_save_thumbnail_with_source(
+        &self,
+        board: &str,
+        thread_no: u64,
+        op_time: u64,
+        media_url: &str,
+        filename: &str,
+        store: Option<&ArchiveStore>,
+        archive_source_domain: Option<&str>,
+    ) -> Result<MediaKey, ApiError> {
         let Some(s) = store else {
             let dest = Self::private_thread_thumbnail_filename_key(board, thread_no, filename);
             if self.has_valid_private_media(&dest) {
@@ -1809,7 +2235,16 @@ impl ChanClient {
                 self.store_private_media(dest.clone(), bytes);
                 return Ok(dest);
             }
-            return self.download_bytes(media_url, &dest, None, 1).await;
+            return self
+                .download_bytes_with_priority_and_source(
+                    media_url,
+                    &dest,
+                    None,
+                    1,
+                    RequestPriority::Background,
+                    archive_source_domain,
+                )
+                .await;
         };
 
         let thread_dir = s.resolve_thread_dir(board, op_time, thread_no);
@@ -1840,7 +2275,16 @@ impl ChanClient {
             }
         }
 
-        let res = self.download_bytes(media_url, &dest, Some(s), 1).await;
+        let res = self
+            .download_bytes_with_priority_and_source(
+                media_url,
+                &dest,
+                Some(s),
+                1,
+                RequestPriority::Background,
+                archive_source_domain,
+            )
+            .await;
         if res.is_ok() {
             s.sync_thread_in_db(board, thread_no);
         }
@@ -1870,13 +2314,14 @@ impl ChanClient {
         if let Some(ref arch_thumb) = post.archive_thumb_url
             && !arch_thumb.is_empty()
             && let Ok(key) = self
-                .download_and_save_thumbnail(
+                .download_and_save_thumbnail_with_source(
                     &clean_board,
                     thread_no,
                     op_time,
                     arch_thumb,
                     &thumb_fname,
                     store,
+                    post.archive_source_domain.as_deref(),
                 )
                 .await
         {
@@ -1915,13 +2360,14 @@ impl ChanClient {
                 && let Some(ref alt_thumb) = lookup.post.archive_thumb_url
                 && post.archive_thumb_url.as_ref() != Some(alt_thumb)
                 && let Ok(key) = self
-                    .download_and_save_thumbnail(
+                    .download_and_save_thumbnail_with_source(
                         &clean_board,
                         thread_no,
                         op_time,
                         alt_thumb,
                         &thumb_fname,
                         store,
+                        Some(&provider.domain),
                     )
                     .await
             {
@@ -1958,13 +2404,14 @@ impl ChanClient {
         if let Some(ref arch_media) = post.archive_media_url
             && !arch_media.is_empty()
             && let Ok(key) = self
-                .download_and_save_original(
+                .download_and_save_original_with_source(
                     &clean_board,
                     thread_no,
                     eff_op_time,
                     arch_media,
                     &filename,
                     store,
+                    post.archive_source_domain.as_deref(),
                 )
                 .await
         {
@@ -2011,13 +2458,14 @@ impl ChanClient {
                 && !alt_media.is_empty()
                 && post.archive_media_url.as_ref() != Some(alt_media)
                 && let Ok(key) = self
-                    .download_and_save_original(
+                    .download_and_save_original_with_source(
                         &clean_board,
                         thread_no,
                         eff_op_time,
                         alt_media,
                         &filename,
                         store,
+                        Some(&provider.domain),
                     )
                     .await
             {
@@ -2040,6 +2488,29 @@ impl ChanClient {
         media_url: &str,
         filename: &str,
         store: Option<&ArchiveStore>,
+    ) -> Result<MediaKey, ApiError> {
+        self.download_and_save_original_with_source(
+            board,
+            thread_no,
+            op_time,
+            media_url,
+            filename,
+            store,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn download_and_save_original_with_source(
+        &self,
+        board: &str,
+        thread_no: u64,
+        op_time: u64,
+        media_url: &str,
+        filename: &str,
+        store: Option<&ArchiveStore>,
+        archive_source_domain: Option<&str>,
     ) -> Result<MediaKey, ApiError> {
         let dest = match store {
             Some(s) => MediaKey::Disk(
@@ -2089,12 +2560,13 @@ impl ChanClient {
         };
 
         let res = self
-            .download_bytes_with_priority(
+            .download_bytes_with_priority_and_source(
                 media_url,
                 &dest,
                 store,
                 3,
                 RequestPriority::Interactive,
+                archive_source_domain,
             )
             .await;
         if res.is_ok()
@@ -2188,28 +2660,33 @@ impl ChanClient {
                     .acquire_api_slot(&RateLimitOrigin::ChanSite, RequestPriority::Interactive)
                     .await;
                 log_web_request("GET", &url);
+                let eff_ua = if user_agent.trim().is_empty() {
+                    self.effective_user_agent_for_url(&url)
+                } else {
+                    user_agent.to_string()
+                };
+                let eff_cookies = cookie_header
+                    .map(str::to_string)
+                    .or_else(|| self.effective_cookie_header_for_url(&url));
                 let mut req = client
                     .get(&url)
-                    .header("User-Agent", user_agent)
-                    .header("Accept-Language", "en-US,en;q=0.5")
+                    .header("User-Agent", eff_ua)
+                    .header("Accept-Language", "en-US,en;q=0.9")
                     .header("Accept", "application/json, text/html, */*")
-                    .header(
-                        "Referer",
-                        format!("https://boards.4chan.org/{}/", board.trim_matches('/')),
-                    );
-                if let Some(cookies) = cookie_header
+                    .header("Referer", self.site.board_referer_url(board));
+                if let Some(ref cookies) = eff_cookies
                     && !cookies.trim().is_empty()
                 {
-                    req = req.header("Cookie", cookies);
+                    req = req.header("Cookie", cookies.as_str());
                 }
                 let resp = req.send().await.map_err(|e| {
                     log_web_error("GET", &url, &e);
                     format!("Failed to load captcha: {}", e)
                 })?;
                 let status = resp.status();
+                let headers = resp.headers().clone();
                 log_web_response("GET", &url, status);
-                let set_cookies: Vec<String> = resp
-                    .headers()
+                let set_cookies: Vec<String> = headers
                     .get_all("set-cookie")
                     .iter()
                     .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
@@ -2221,11 +2698,17 @@ impl ChanClient {
                 if status == reqwest::StatusCode::FORBIDDEN
                     || status == reqwest::StatusCode::SERVICE_UNAVAILABLE
                 {
+                    self.ingest_response_cookies_from_headers(&url, &headers, false);
+                    if Self::is_cloudflare_challenge_response(status, &headers, &body) {
+                        let domain = self.cookie_domain_for_url(&url);
+                        self.cookie_store.mark_cf_challenged(&domain);
+                    }
                     return Err(format!(
                         "HTTP {} (Cloudflare challenge) — copy your browser's requestHeaders / cf_clearance and matching User-Agent into Settings → Auth & Posting.",
                         status
                     ));
                 }
+                self.ingest_response_cookies_from_headers(&url, &headers, status.is_success());
                 let mut challenge = super::posting::parse_captcha_json(&body)?;
                 challenge.set_cookies = set_cookies;
                 Ok(challenge)
@@ -2292,34 +2775,43 @@ impl ChanClient {
                     .acquire_api_slot(&RateLimitOrigin::ChanSite, RequestPriority::Interactive)
                     .await;
                 log_web_request("POST", &url);
+                let eff_ua = if user_agent.trim().is_empty() {
+                    self.effective_user_agent_for_url(&url)
+                } else {
+                    user_agent.to_string()
+                };
+                let eff_cookies = cookie_header
+                    .map(str::to_string)
+                    .or_else(|| self.effective_cookie_header_for_url(&url));
                 let mut req = client
                     .post(&url)
-                    .header("User-Agent", user_agent)
+                    .header("User-Agent", eff_ua)
                     .header(
                         "Accept",
                         "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
                     )
-                    .header("Accept-Language", "en-US,en;q=0.5")
+                    .header("Accept-Language", "en-US,en;q=0.9")
                     .header("Content-Type", content_type)
-                    .header("Origin", "https://boards.4chan.org")
+                    .header("Origin", self.site.site_origin_url())
                     .header("Referer", &url)
                     .header("Sec-Fetch-Dest", "document")
                     .header("Sec-Fetch-Mode", "navigate")
                     .header("Sec-Fetch-Site", "none")
                     .header("Sec-Fetch-User", "?1")
                     .body(body_bytes);
-                if let Some(cookies) = cookie_header
+                if let Some(ref cookies) = eff_cookies
                     && !cookies.trim().is_empty()
                 {
-                    req = req.header("Cookie", cookies);
+                    req = req.header("Cookie", cookies.as_str());
                 }
                 let resp = req.send().await.map_err(|e| {
                     log_web_error("POST", &url, &e);
                     format!("Post submission failed: {}", e)
                 })?;
-                log_web_response("POST", &url, resp.status());
-                let set_cookies: Vec<String> = resp
-                    .headers()
+                let status = resp.status();
+                let headers = resp.headers().clone();
+                log_web_response("POST", &url, status);
+                let set_cookies: Vec<String> = headers
                     .get_all("set-cookie")
                     .iter()
                     .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
@@ -2328,6 +2820,13 @@ impl ChanClient {
                     .text()
                     .await
                     .map_err(|e| format!("Failed to read post response: {}", e))?;
+                if Self::is_cloudflare_challenge_response(status, &headers, &html) {
+                    self.ingest_response_cookies_from_headers(&url, &headers, false);
+                    let domain = self.cookie_domain_for_url(&url);
+                    self.cookie_store.mark_cf_challenged(&domain);
+                } else {
+                    self.ingest_response_cookies_from_headers(&url, &headers, status.is_success());
+                }
                 super::posting::parse_post_response_html(
                     &post_req.board,
                     post_req.resto,
@@ -2358,9 +2857,10 @@ impl ChanClient {
                 if token.trim().is_empty() || pin.trim().is_empty() {
                     return Err("Error: You have left one or more fields blank.".to_string());
                 }
+                let dom = self.site.primary_cookie_domain();
                 let set_cookies = vec![
-                    format!("pass_id={}_session; Path=/; Domain=.4chan.org", token.trim()),
-                    "pass_enabled=1; Path=/; Domain=.4chan.org".to_string(),
+                    format!("pass_id={}_session; Path=/; Domain=.{dom}", token.trim()),
+                    format!("pass_enabled=1; Path=/; Domain=.{dom}"),
                 ];
                 super::posting::parse_pass_auth_response(
                     r#"{"status":"SUCCESS","message":"Your device is now authorized."}"#,
@@ -2372,25 +2872,36 @@ impl ChanClient {
                     .acquire_api_slot(&RateLimitOrigin::ChanSite, RequestPriority::Interactive)
                     .await;
                 log_web_request("POST", &url);
+                let eff_ua = if user_agent.trim().is_empty() {
+                    self.effective_user_agent_for_url(&url)
+                } else {
+                    user_agent.to_string()
+                };
+                let eff_cookies = cookie_header
+                    .map(str::to_string)
+                    .or_else(|| self.effective_cookie_header_for_url(&url));
                 let mut req = client
                     .post(&url)
-                    .header("User-Agent", user_agent)
+                    .header("User-Agent", eff_ua)
+                    .header("Accept", "application/json, text/html, */*; q=0.8")
+                    .header("Accept-Language", "en-US,en;q=0.9")
                     .header("Content-Type", "application/x-www-form-urlencoded")
                     .header("Origin", &self.site.sys_base)
                     .header("Referer", &url)
                     .body(form_body);
-                if let Some(cookies) = cookie_header
+                if let Some(ref cookies) = eff_cookies
                     && !cookies.trim().is_empty()
                 {
-                    req = req.header("Cookie", cookies);
+                    req = req.header("Cookie", cookies.as_str());
                 }
                 let resp = req.send().await.map_err(|e| {
                     log_web_error("POST", &url, &e);
                     format!("4chan Pass request failed: {}", e)
                 })?;
-                log_web_response("POST", &url, resp.status());
-                let set_cookies: Vec<String> = resp
-                    .headers()
+                let status = resp.status();
+                let headers = resp.headers().clone();
+                log_web_response("POST", &url, status);
+                let set_cookies: Vec<String> = headers
                     .get_all("set-cookie")
                     .iter()
                     .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
@@ -2399,6 +2910,13 @@ impl ChanClient {
                     .text()
                     .await
                     .map_err(|e| format!("Failed to read auth response: {}", e))?;
+                if Self::is_cloudflare_challenge_response(status, &headers, &body) {
+                    self.ingest_response_cookies_from_headers(&url, &headers, false);
+                    let domain = self.cookie_domain_for_url(&url);
+                    self.cookie_store.mark_cf_challenged(&domain);
+                } else {
+                    self.ingest_response_cookies_from_headers(&url, &headers, status.is_success());
+                }
                 super::posting::parse_pass_auth_response(&body, set_cookies)
             }
         }
@@ -2427,33 +2945,46 @@ impl ChanClient {
                     .acquire_api_slot(&RateLimitOrigin::ChanSite, RequestPriority::Interactive)
                     .await;
                 log_web_request("POST", &url);
+                let eff_ua = if user_agent.trim().is_empty() {
+                    self.effective_user_agent_for_url(&url)
+                } else {
+                    user_agent.to_string()
+                };
+                let eff_cookies = cookie_header
+                    .map(str::to_string)
+                    .or_else(|| self.effective_cookie_header_for_url(&url));
                 let mut req = client
                     .post(&url)
-                    .header("User-Agent", user_agent)
+                    .header("User-Agent", eff_ua)
+                    .header("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+                    .header("Accept-Language", "en-US,en;q=0.9")
                     .header("Content-Type", "application/x-www-form-urlencoded")
-                    .header("Origin", "https://boards.4chan.org")
-                    .header(
-                        "Referer",
-                        format!(
-                            "https://boards.4chan.org/{}/",
-                            del_req.board.trim_matches('/')
-                        ),
-                    )
+                    .header("Origin", self.site.site_origin_url())
+                    .header("Referer", self.site.board_referer_url(&del_req.board))
                     .body(form_body);
-                if let Some(cookies) = cookie_header
+                if let Some(ref cookies) = eff_cookies
                     && !cookies.trim().is_empty()
                 {
-                    req = req.header("Cookie", cookies);
+                    req = req.header("Cookie", cookies.as_str());
                 }
                 let resp = req.send().await.map_err(|e| {
                     log_web_error("POST", &url, &e);
                     format!("Delete request failed: {}", e)
                 })?;
-                log_web_response("POST", &url, resp.status());
+                let status = resp.status();
+                let headers = resp.headers().clone();
+                log_web_response("POST", &url, status);
                 let html = resp
                     .text()
                     .await
                     .map_err(|e| format!("Failed to read delete response: {}", e))?;
+                if Self::is_cloudflare_challenge_response(status, &headers, &html) {
+                    self.ingest_response_cookies_from_headers(&url, &headers, false);
+                    let domain = self.cookie_domain_for_url(&url);
+                    self.cookie_store.mark_cf_challenged(&domain);
+                } else {
+                    self.ingest_response_cookies_from_headers(&url, &headers, status.is_success());
+                }
                 super::posting::parse_delete_response_html(&html)
             }
         }

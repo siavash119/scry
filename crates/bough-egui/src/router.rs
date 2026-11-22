@@ -891,6 +891,10 @@ impl SettingsPluginHost for ViewRouter {
         self.runtime.notify_plugin_cookies_updated(plugin_id);
     }
 
+    fn sync_shell_settings(&mut self, settings: &ShellSettings) {
+        self.runtime.sync_shell_settings(settings);
+    }
+
     fn enabled_plugin_cookie_targets(
         &self,
         settings: &ShellSettings,

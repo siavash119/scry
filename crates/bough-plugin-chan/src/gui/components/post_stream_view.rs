@@ -31,6 +31,186 @@ use crate::model::tab::{ChanRoute, TabKind};
 
 const THREAD_PLACEHOLDER_KEY: u64 = PLACEHOLDER_KEY - 1;
 const CONTAINER_PLACEHOLDER_KEY: u64 = PLACEHOLDER_KEY - 2;
+const CF_BANNER_KEY: u64 = PLACEHOLDER_KEY - 3;
+
+fn cf_scope_suffix(cross_child_key: Option<u64>) -> String {
+    match cross_child_key {
+        Some(ck) => format!("cross_{ck}"),
+        None => "thread".to_string(),
+    }
+}
+
+pub fn cf_challenge_banner_id(cross_child_key: Option<u64>) -> Id {
+    Id::from(format!("chan_cf_banner_{}", cf_scope_suffix(cross_child_key)))
+}
+
+pub fn cf_challenge_unmatched_ua_id(cross_child_key: Option<u64>) -> Id {
+    Id::from(format!(
+        "chan_cf_unmatched_ua_{}",
+        cf_scope_suffix(cross_child_key)
+    ))
+}
+
+pub fn cf_challenge_open_browser_btn_id(cross_child_key: Option<u64>) -> Id {
+    Id::from(format!(
+        "chan_cf_open_browser_btn_{}",
+        cf_scope_suffix(cross_child_key)
+    ))
+}
+
+pub fn cf_challenge_import_browser_btn_id(cross_child_key: Option<u64>) -> Id {
+    Id::from(format!(
+        "chan_cf_import_browser_btn_{}",
+        cf_scope_suffix(cross_child_key)
+    ))
+}
+
+pub fn cf_challenge_paste_btn_id(cross_child_key: Option<u64>) -> Id {
+    Id::from(format!(
+        "chan_cf_paste_btn_{}",
+        cf_scope_suffix(cross_child_key)
+    ))
+}
+
+pub fn cf_challenge_retry_btn_id(cross_child_key: Option<u64>) -> Id {
+    Id::from(format!(
+        "chan_cf_retry_btn_{}",
+        cf_scope_suffix(cross_child_key)
+    ))
+}
+
+pub fn cf_challenge_privacy_btn_id(cross_child_key: Option<u64>) -> Id {
+    Id::from(format!(
+        "chan_cf_privacy_btn_{}",
+        cf_scope_suffix(cross_child_key)
+    ))
+}
+
+pub(crate) fn render_cf_challenge_banner_iced<'a>(
+    domain: &str,
+    url: &str,
+    has_unverified_ua: bool,
+    cross_child_key: Option<u64>,
+    font_scale: f32,
+    palette: &bough_iced::AppPalette,
+) -> Element<'a, PostStreamMessage> {
+    let p = *palette;
+    let scale = font_scale.clamp(0.5, 3.0);
+    let s_title = (14.0 * scale).round();
+    let s_body = (12.0 * scale).round();
+    let s_btn = (12.0 * scale).round();
+
+    let mut col = column![
+        text(format!("🛡 Cloudflare Clearance Required ({domain})"))
+            .size(s_title)
+            .color(p.accent_orange)
+            .boxed(),
+        text(
+            "Solve the challenge in your browser on the same network, then click Import from Local Browser or Copy as cURL -> Paste from Clipboard."
+        )
+        .size(s_body)
+        .color(p.text_secondary)
+        .boxed(),
+    ]
+    .spacing(8);
+
+    if has_unverified_ua {
+        let ua_callout = container(
+            text(
+                "⚠ Unmatched User-Agent: cf_clearance is present for this domain without a verified matching User-Agent. Import via Copy as cURL or set your browser's exact User-Agent in Session & Privacy.",
+            )
+            .size((11.5 * scale).round())
+            .color(p.accent_orange),
+        )
+        .id(cf_challenge_unmatched_ua_id(cross_child_key))
+        .padding([8, 10])
+        .width(Length::Fill)
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(p.bg_input.into()),
+            border: iced::Border {
+                color: p.accent_orange,
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            ..Default::default()
+        });
+        col = col.push(ua_callout.boxed());
+    }
+
+    let make_btn = |id: Id, label: &'static str, primary: bool, msg: PostStreamMessage| {
+        container(
+            button(text(label).size(s_btn).wrapping(Wrapping::None))
+                .padding([5, 10])
+                .style(move |_theme, _status| iced::widget::button::Style {
+                    background: Some((if primary { p.accent } else { p.bg_input }).into()),
+                    text_color: p.text_primary,
+                    border: iced::Border {
+                        color: if primary { p.accent } else { p.border_subtle },
+                        width: 1.0,
+                        radius: 5.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .on_press(msg),
+        )
+        .id(id)
+        .boxed()
+    };
+
+    let buttons = row![
+        make_btn(
+            cf_challenge_open_browser_btn_id(cross_child_key),
+            "🌐 Open in Browser",
+            false,
+            PostStreamMessage::CfOpenInBrowser {
+                url: url.to_string(),
+            },
+        ),
+        make_btn(
+            cf_challenge_import_browser_btn_id(cross_child_key),
+            "📥 Import from Local Browser",
+            true,
+            PostStreamMessage::CfImportFromBrowser { cross_child_key },
+        ),
+        make_btn(
+            cf_challenge_paste_btn_id(cross_child_key),
+            "📋 Paste from Clipboard",
+            true,
+            PostStreamMessage::CfPasteFromClipboard { cross_child_key },
+        ),
+        make_btn(
+            cf_challenge_retry_btn_id(cross_child_key),
+            "↻ Retry",
+            false,
+            PostStreamMessage::CfRetry { cross_child_key },
+        ),
+        make_btn(
+            cf_challenge_privacy_btn_id(cross_child_key),
+            "🔒 Session & Privacy…",
+            false,
+            PostStreamMessage::CfOpenPrivacySettings,
+        ),
+    ]
+    .spacing(8)
+    .wrap();
+
+    col = col.push(buttons.boxed());
+
+    container(col)
+        .id(cf_challenge_banner_id(cross_child_key))
+        .padding([14, 16])
+        .width(Length::Fill)
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(p.bg_card.into()),
+            border: iced::Border {
+                color: p.accent_orange,
+                width: 1.5,
+                radius: 8.0.into(),
+            },
+            ..Default::default()
+        })
+        .boxed()
+}
 
 /// Identifies whether `PostStreamView` is rendering a single thread or a merged container stream.
 #[derive(Clone, Copy)]
@@ -406,6 +586,26 @@ impl PostStreamView {
             .padding(12.0)
             .cache_item_layouts(true);
 
+            if let Some(ref cf) = ctx.tab_state.cf_challenge {
+                let banner = render_cf_challenge_banner_iced(
+                    &cf.domain,
+                    &cf.url,
+                    ctx.client
+                        .cookie_store()
+                        .has_unverified_clearance_ua(&cf.domain),
+                    None,
+                    ctx.font_scale,
+                    palette,
+                );
+                post_list.push(
+                    CF_BANNER_KEY,
+                    container(banner)
+                        .padding(if stream.is_some() { 4 } else { 20 })
+                        .center_x(Length::Fill)
+                        .boxed(),
+                );
+            }
+
             if let Some(ref stream) = stream {
                 let replies_map = &stream_index.replies_map;
                 let vis = ctx
@@ -491,7 +691,7 @@ impl PostStreamView {
                         .boxed(),
                     );
                 }
-            } else {
+            } else if ctx.tab_state.cf_challenge.is_none() {
                 match variant {
                     PostStreamVariant::Thread { is_dead, .. } => {
                         let empty_msg = if is_dead {

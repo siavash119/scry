@@ -306,8 +306,34 @@ pub async fn execute_cli_screenshot_with_theme_and_fallback(
     effective_theme: Option<bough_core::CustomColors>,
     fallback_settings: Option<crate::model::settings::AppSettings>,
 ) -> Result<crate::cli::ScreenshotSummary, String> {
-    execute_cli_screenshot_with_context_options(args, effective_theme, fallback_settings, false)
-        .await
+    execute_cli_screenshot_with_execution_options(
+        args,
+        effective_theme,
+        fallback_settings,
+        &crate::cli::CliExecutionOptions::default(),
+        false,
+    )
+    .await
+}
+
+/// Executes the `rschan screenshot` CLI command end-to-end with explicit [`crate::cli::CliExecutionOptions`]
+/// and sandbox control for external clipboard utilities.
+pub async fn execute_cli_screenshot_with_execution_options(
+    args: crate::cli::CliArgs,
+    effective_theme: Option<bough_core::CustomColors>,
+    fallback_settings: Option<crate::model::settings::AppSettings>,
+    cli_opts: &crate::cli::CliExecutionOptions,
+    skip_system_clipboard: bool,
+) -> Result<crate::cli::ScreenshotSummary, String> {
+    crate::core::screenshot::execute_cli_screenshot_with_renderer_and_options(
+        args,
+        effective_theme,
+        fallback_settings,
+        cli_opts,
+        skip_system_clipboard,
+        |job| ScreenshotRenderJob::from_core_job(&job).execute(),
+    )
+    .await
 }
 
 /// Executes the `rschan screenshot` CLI command end-to-end with explicit sandbox control for
@@ -318,12 +344,12 @@ pub async fn execute_cli_screenshot_with_context_options(
     fallback_settings: Option<crate::model::settings::AppSettings>,
     skip_system_clipboard: bool,
 ) -> Result<crate::cli::ScreenshotSummary, String> {
-    crate::core::screenshot::execute_cli_screenshot_with_renderer(
+    execute_cli_screenshot_with_execution_options(
         args,
         effective_theme,
         fallback_settings,
+        &crate::cli::CliExecutionOptions::default(),
         skip_system_clipboard,
-        |job| ScreenshotRenderJob::from_core_job(&job).execute(),
     )
     .await
 }

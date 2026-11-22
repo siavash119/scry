@@ -18,6 +18,9 @@ pub struct ChanSite {
     pub sys_base: String,
 }
 
+/// Default primary cookie domain key for 4chan (`4chan.org`).
+pub const DEFAULT_CHAN_COOKIE_DOMAIN: &str = "4chan.org";
+
 fn default_sys_base() -> String {
     "https://sys.4chan.org".to_string()
 }
@@ -51,16 +54,116 @@ impl ChanSite {
         }
     }
 
-    /// Returns `true` when `api_base` targets a local loopback HTTP endpoint (`127.0.0.1`, `[::1]`, or `localhost`).
+    /// Returns `true` when `api_base` targets a local loopback HTTP endpoint (`127.*`, `[::1]`, or `localhost`).
     pub fn is_loopback(&self) -> bool {
         let lower = self.api_base.trim().trim_end_matches('/').to_ascii_lowercase();
         if lower.ends_with(":9") {
             return false;
         }
-        lower.starts_with("http://127.0.0.1:")
-            || lower == "http://127.0.0.1"
+        lower.starts_with("http://127.")
             || lower.starts_with("http://[::1]:")
+            || lower == "http://[::1]"
             || lower.starts_with("http://localhost:")
+            || lower == "http://localhost"
+    }
+
+    /// Primary normalized cookie domain key for this [`ChanSite`].
+    pub fn primary_cookie_domain(&self) -> String {
+        let sys_dom = bough_core::normalize_cookie_domain(&self.sys_base);
+        let api_dom = bough_core::normalize_cookie_domain(&self.api_base);
+        for d in [&sys_dom, &api_dom] {
+            if d == "4chan.org"
+                || d.ends_with(".4chan.org")
+                || d == "4channel.org"
+                || d.ends_with(".4channel.org")
+                || d == "4cdn.org"
+                || d.ends_with(".4cdn.org")
+            {
+                return DEFAULT_CHAN_COOKIE_DOMAIN.to_string();
+            }
+        }
+        if !api_dom.is_empty() {
+            api_dom
+        } else if !sys_dom.is_empty() {
+            sys_dom
+        } else {
+            DEFAULT_CHAN_COOKIE_DOMAIN.to_string()
+        }
+    }
+
+    /// Builds the [`bough_core::CookieDomainSpec`] grouping this [`ChanSite`]'s API, media, static,
+    /// and posting domains (`4chan.org` + `4channel.org` + `4cdn.org` for standard 4chan).
+    pub fn cookie_domain_spec(&self) -> bough_core::CookieDomainSpec {
+        let primary = self.primary_cookie_domain();
+        if primary == DEFAULT_CHAN_COOKIE_DOMAIN {
+            return bough_core::CookieDomainSpec::new(DEFAULT_CHAN_COOKIE_DOMAIN)
+                .with_aliases(["4channel.org", "4cdn.org"]);
+        }
+        let mut aliases = Vec::new();
+        for base in [
+            &self.api_base,
+            &self.image_base,
+            &self.static_base,
+            &self.sys_base,
+        ] {
+            let norm = bough_core::normalize_cookie_domain(base);
+            if !norm.is_empty() && norm != primary && !aliases.contains(&norm) {
+                aliases.push(norm);
+            }
+        }
+        bough_core::CookieDomainSpec::new(primary).with_aliases(aliases)
+    }
+
+    /// Board referer URL used on `ChanSite` media and posting requests.
+    pub fn board_referer_url(&self, board: &str) -> String {
+        let b = board.trim().trim_matches('/');
+        if self.primary_cookie_domain() == DEFAULT_CHAN_COOKIE_DOMAIN {
+            if b.is_empty() {
+                "https://boards.4channel.org/".to_string()
+            } else {
+                format!("https://boards.4chan.org/{b}/")
+            }
+        } else {
+            let base = self.api_base.trim().trim_end_matches('/');
+            if b.is_empty() {
+                format!("{base}/")
+            } else {
+                format!("{base}/{b}/")
+            }
+        }
+    }
+
+    /// Site `Origin` header value used on `ChanSite` POST/delete requests.
+    pub fn site_origin_url(&self) -> String {
+        if self.primary_cookie_domain() == DEFAULT_CHAN_COOKIE_DOMAIN {
+            "https://boards.4chan.org".to_string()
+        } else {
+            self.sys_base.trim().trim_end_matches('/').to_string()
+        }
+    }
+
+    /// 4chan blocked IP FAQ URL.
+    pub const fn blocked_faq_url() -> &'static str {
+        "https://www.4chan.org/faq#blocked"
+    }
+
+    /// Builds the full list of [`bough_core::CookieDomainSpec`]s for `ChanSite` plus all configured
+    /// `ExternalArchive` providers.
+    pub fn all_cookie_domain_specs(
+        &self,
+        external_archives: &[ExternalArchiveProvider],
+    ) -> Vec<bough_core::CookieDomainSpec> {
+        let mut out = Vec::with_capacity(1 + external_archives.len());
+        let chan_spec = self.cookie_domain_spec();
+        out.push(chan_spec);
+        for arch in external_archives {
+            if let Some(spec) = arch.cookie_domain_spec()
+                && !out.iter().any(|s| s.primary_domain == spec.primary_domain)
+            {
+                out.push(spec);
+            }
+        }
+        out
     }
 
     /// URL for boards list endpoint: `/boards.json`

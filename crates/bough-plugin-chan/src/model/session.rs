@@ -63,6 +63,15 @@ pub struct MergedPostItem {
 /// Ordered sequence of post numbers (or synthetic cross-thread child keys) from a root post down through inline-expanded quotes.
 pub type NestedReplyPath = Vec<u64>;
 
+/// Inline recovery banner state when a thread fetch or refresh hits a Cloudflare `403`/`503` challenge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudflareChallengeBanner {
+    pub domain: String,
+    pub url: String,
+    pub message: String,
+    pub status_note: Option<String>,
+}
+
 /// Inline display and resolution state for a cross-thread or cross-board quote child
 /// keyed by [`crate::model::api::post::encode_cross_thread_child_key`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +86,13 @@ pub enum CrossQuoteState {
         thread_no: u64,
         post_key: u64,
     },
+    CloudflareChallenge {
+        board_code: String,
+        thread_no: Option<u64>,
+        post_key: u64,
+        domain: String,
+        url: String,
+    },
     NotFound {
         board_code: String,
         post_key: u64,
@@ -88,6 +104,7 @@ impl CrossQuoteState {
         match self {
             Self::Loading { board_code, .. }
             | Self::Resolved { board_code, .. }
+            | Self::CloudflareChallenge { board_code, .. }
             | Self::NotFound { board_code, .. } => board_code,
         }
     }
@@ -96,6 +113,7 @@ impl CrossQuoteState {
         match self {
             Self::Loading { post_key, .. }
             | Self::Resolved { post_key, .. }
+            | Self::CloudflareChallenge { post_key, .. }
             | Self::NotFound { post_key, .. } => *post_key,
         }
     }
@@ -103,7 +121,9 @@ impl CrossQuoteState {
     pub fn resolved_thread_no(&self) -> Option<u64> {
         match self {
             Self::Resolved { thread_no, .. } => Some(*thread_no),
-            Self::Loading { thread_no, .. } => *thread_no,
+            Self::Loading { thread_no, .. } | Self::CloudflareChallenge { thread_no, .. } => {
+                *thread_no
+            }
             Self::NotFound { .. } => None,
         }
     }
@@ -622,6 +642,7 @@ pub struct TabSession {
     pub selected_posts: std::collections::BTreeSet<u64>,
     pub screenshot_status: Option<String>,
     pub screenshot_status_set_at: Option<std::time::Instant>,
+    pub cf_challenge: Option<CloudflareChallengeBanner>,
     pub show_archive_subposts: bool,
     pub cross_quote_states: HashMap<u64, CrossQuoteState>,
     pub cross_threads: HashMap<(String, u64), std::sync::Arc<Thread>>,
@@ -673,6 +694,7 @@ impl Default for TabSession {
             selected_posts: std::collections::BTreeSet::new(),
             screenshot_status: None,
             screenshot_status_set_at: None,
+            cf_challenge: None,
             show_archive_subposts: true,
             cross_quote_states: HashMap::new(),
             cross_threads: HashMap::new(),
@@ -995,6 +1017,9 @@ impl TabSession {
     }
 
     pub fn set_thread_data(&mut self, thread: Option<Thread>) {
+        if thread.is_some() {
+            self.cf_challenge = None;
+        }
         self.thread_session_mut().thread = thread;
         self.bump_body_pool_clear_epoch();
     }

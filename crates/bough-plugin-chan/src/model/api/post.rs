@@ -190,6 +190,8 @@ pub struct Post {
     pub archive_thumb_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_media_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_source_domain: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub archive_media_unavailable: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -281,6 +283,8 @@ struct PostWire {
     #[serde(default)]
     archive_media_url: Option<String>,
     #[serde(default)]
+    archive_source_domain: Option<String>,
+    #[serde(default)]
     archive_media_unavailable: bool,
     #[serde(default)]
     quote_targets: Vec<QuoteLinkTarget>,
@@ -340,6 +344,7 @@ impl<'de> Deserialize<'de> for Post {
             archived_on: wire.archived_on,
             archive_thumb_url: wire.archive_thumb_url,
             archive_media_url: wire.archive_media_url,
+            archive_source_domain: wire.archive_source_domain,
             archive_media_unavailable: wire.archive_media_unavailable,
             quote_targets: wire.quote_targets,
         })
@@ -927,6 +932,9 @@ pub fn merge_thread_posts(existing: &Thread, remote: &Thread) -> Thread {
                     updated.tn_h = existing_post.tn_h;
                     updated.fsize = existing_post.fsize;
                     updated.md5 = existing_post.md5.clone();
+                }
+                if updated.archive_source_domain.is_none() {
+                    updated.archive_source_domain = existing_post.archive_source_domain.clone();
                 }
                 merged_posts.push(updated);
             } else {

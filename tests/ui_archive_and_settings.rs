@@ -2343,7 +2343,7 @@ fn test_cargo_test_never_modifies_user_live_config_or_session() {
     assert!(
         app.chan()
             .cookie_store
-            .cookie_path
+            .cookie_path()
             .as_ref()
             .is_some_and(|p| p.starts_with(&temp))
     );

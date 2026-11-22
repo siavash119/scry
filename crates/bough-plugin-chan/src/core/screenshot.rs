@@ -265,8 +265,31 @@ pub async fn execute_cli_screenshot_with_renderer(
     skip_system_clipboard: bool,
     render_fn: impl FnOnce(ChanScreenshotJob) -> Result<RenderedScreenshot, String>,
 ) -> Result<crate::cli::ScreenshotSummary, String> {
+    execute_cli_screenshot_with_renderer_and_options(
+        args,
+        effective_theme,
+        fallback_settings,
+        &crate::cli::CliExecutionOptions {
+            cookie_file: None,
+            shell_default_user_agent: None,
+            is_sandboxed: skip_system_clipboard,
+        },
+        skip_system_clipboard,
+        render_fn,
+    )
+    .await
+}
+
+pub async fn execute_cli_screenshot_with_renderer_and_options(
+    args: crate::cli::CliArgs,
+    effective_theme: Option<CustomColors>,
+    fallback_settings: Option<AppSettings>,
+    cli_opts: &crate::cli::CliExecutionOptions,
+    skip_system_clipboard: bool,
+    render_fn: impl FnOnce(ChanScreenshotJob) -> Result<RenderedScreenshot, String>,
+) -> Result<crate::cli::ScreenshotSummary, String> {
     let mut prep =
-        crate::cli::prepare_cli_screenshot_with_fallback(args, fallback_settings).await?;
+        crate::cli::prepare_cli_screenshot_with_options(args, fallback_settings, cli_opts).await?;
     if let Some(theme) = effective_theme {
         prep.effective_theme = theme;
     }

@@ -584,6 +584,7 @@ pub trait SettingsPluginHost {
         Vec::new()
     }
     fn notify_plugin_cookies_updated(&mut self, _plugin_id: &str) {}
+    fn sync_shell_settings(&mut self, _settings: &ShellSettings) {}
     #[allow(clippy::type_complexity)]
     fn enabled_plugin_cookie_targets(
         &self,
@@ -2089,6 +2090,7 @@ impl SettingsController {
         self.refresh_cached_colors();
         self.recompile_shell_keybinds();
         host.recompile_plugin_keybinds(&self.settings);
+        host.sync_shell_settings(&self.settings);
         self.persist_shell_settings();
         self.status = Some(SettingsBackupStatus::Success(format!(
             "Imported Browser Shell settings and {} plugin profile(s) from {}",
@@ -2379,6 +2381,7 @@ impl SettingsController {
         self.refresh_cached_colors();
         self.recompile_shell_keybinds();
         host.recompile_plugin_keybinds(&self.settings);
+        host.sync_shell_settings(&self.settings);
         self.persist_shell_settings();
 
         let mut out = SettingsOutcome::none();
@@ -2665,14 +2668,17 @@ impl SettingsController {
             }
             ShellSettingsMessage::ToggleUseAccountCookiesInPrivateTabs(enabled) => {
                 self.set_use_account_cookies_in_private_tabs(enabled);
+                host.sync_shell_settings(&self.settings);
                 SettingsOutcome::none()
             }
             ShellSettingsMessage::SetDefaultUserAgent(ua) => {
                 self.set_default_user_agent(ua);
+                host.sync_shell_settings(&self.settings);
                 SettingsOutcome::none()
             }
             ShellSettingsMessage::ResetDefaultUserAgent => {
                 self.reset_default_user_agent();
+                host.sync_shell_settings(&self.settings);
                 SettingsOutcome::none()
             }
             ShellSettingsMessage::SelectCookieImportScope(scope) => {
