@@ -1309,30 +1309,8 @@ fn render_post_header_left(
     ui.spacing_mut().button_padding = egui::vec2(3.0, 1.0);
 
     if !for_screenshot && show_select_checkbox {
-        let chk_label = if is_selected { "✓" } else { "☐" };
-        let chk_fg = if is_selected {
-            p.text_primary
-        } else {
-            p.text_muted
-        };
-        let chk_bg = if is_selected {
-            p.accent
-        } else {
-            egui::Color32::TRANSPARENT
-        };
-        let chk_stroke = if is_selected {
-            Stroke::new(1.0, p.accent)
-        } else {
-            Stroke::NONE
-        };
-        let btn = egui::Button::new(RichText::new(chk_label).size(11.0).color(chk_fg))
-            .small()
-            .fill(chk_bg)
-            .stroke(chk_stroke)
-            .corner_radius(CornerRadius::same(3));
-        let resp = ui.add(btn);
+        let resp = render_post_select_checkbox(ui, is_selected, 11.0, 3, &p);
         if resp.clicked() {
-            mark_card_pointer_consumed(ui.ctx());
             out_messages.push(Message::PostStream(PostStreamMessage::ToggleSelectPost(
                 post.no,
             )));
@@ -1474,6 +1452,72 @@ fn render_post_header_left(
     if let Some(ref now) = post.now {
         ui.label(RichText::new(now).size(s_meta).color(p.text_muted));
     }
+}
+
+pub(crate) fn render_post_select_checkbox(
+    ui: &mut Ui,
+    is_selected: bool,
+    font_size: f32,
+    corner_radius: u8,
+    palette: &AppPalette,
+) -> egui::Response {
+    let p = *palette;
+    let chk_fg = if is_selected {
+        p.text_primary
+    } else {
+        p.text_muted
+    };
+    let font_id = egui::FontId::proportional(font_size.max(8.0));
+    let (galley, fixed_text_size) = ui.fonts_mut(|f| {
+        let g_box = f.layout_no_wrap("☐".to_string(), font_id.clone(), chk_fg);
+        let g_chk = f.layout_no_wrap("✓".to_string(), font_id, chk_fg);
+        let max_sz = g_box.size().max(g_chk.size());
+        let active = if is_selected { g_chk } else { g_box };
+        (active, max_sz)
+    });
+    let pad = egui::vec2(3.0, 1.0);
+    let desired_size = (fixed_text_size + pad * 2.0).ceil();
+    let (chk_rect, resp) = ui.allocate_exact_size(desired_size, egui::Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        if ui.ctx().input(|i| {
+            i.pointer.button_pressed(PointerButton::Primary)
+                || i.pointer.button_released(PointerButton::Primary)
+                || i.pointer.button_pressed(PointerButton::Secondary)
+                || i.pointer.button_released(PointerButton::Secondary)
+        }) {
+            mark_card_pointer_consumed(ui.ctx());
+        }
+    }
+    if resp.clicked() || resp.secondary_clicked() {
+        mark_card_pointer_consumed(ui.ctx());
+    }
+    if ui.is_rect_visible(chk_rect) {
+        let fill = if is_selected {
+            p.accent
+        } else if resp.hovered() {
+            p.bg_card_hover
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        let stroke = if is_selected {
+            Stroke::new(1.0, p.accent)
+        } else if resp.hovered() {
+            Stroke::new(1.0, p.border_subtle)
+        } else {
+            Stroke::NONE
+        };
+        ui.painter().rect(
+            chk_rect,
+            CornerRadius::same(corner_radius),
+            fill,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+        let text_pos = chk_rect.center() - galley.size() * 0.5;
+        ui.painter().galley(text_pos, galley, chk_fg);
+    }
+    resp
 }
 
 pub(crate) fn render_status_pill(

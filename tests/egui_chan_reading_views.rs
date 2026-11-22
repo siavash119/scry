@@ -6212,6 +6212,669 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
     );
 }
 
+#[test]
+fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_views() {
+    use bough_core::ShellCommand;
+    use rschan::core::{PostStreamMessage, SettingsMessage};
+    use rschan::egui_view::ChanEguiView;
+    use rschan::model::api::catalog::{CatalogPage, CatalogThread};
+    use rschan::model::db::ArchivedThreadRecord;
+    use rschan::model::session::ThreadViewMode;
+    use rschan::model::settings::PostCardWidthMode;
+
+    fn card_text_layout_snapshot(
+        output: &egui::FullOutput,
+        card_rect: egui::Rect,
+    ) -> Vec<(String, egui::Pos2, egui::Vec2)> {
+        fn walk(
+            shape: &egui::epaint::Shape,
+            clip: egui::Rect,
+            card_rect: egui::Rect,
+            out: &mut Vec<(String, egui::Pos2, egui::Vec2)>,
+        ) {
+            match shape {
+                egui::epaint::Shape::Text(t) => {
+                    let txt = t.galley.text();
+                    if txt == "☐" || txt == "✓" {
+                        return;
+                    }
+                    let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                    if rect.intersects(clip) && card_rect.contains(rect.center()) {
+                        out.push((txt.to_string(), t.pos, t.galley.size()));
+                    }
+                }
+                egui::epaint::Shape::Vec(shapes) => {
+                    for s in shapes {
+                        walk(s, clip, card_rect, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, clipped.clip_rect, card_rect, &mut out);
+        }
+        out
+    }
+
+    fn assert_zero_card_shift(
+        label: &str,
+        rect_before: egui::Rect,
+        texts_before: &[(String, egui::Pos2, egui::Vec2)],
+        rect_after: egui::Rect,
+        texts_after: &[(String, egui::Pos2, egui::Vec2)],
+    ) {
+        assert_eq!(
+            (rect_before.min, rect_before.max),
+            (rect_after.min, rect_after.max),
+            "[{label}] card outer rect shifted on focus/selection: before={rect_before:?} after={rect_after:?}"
+        );
+        assert!(
+            !texts_before.is_empty(),
+            "[{label}] expected non-empty inner text shapes inside {rect_before:?}"
+        );
+        assert_eq!(
+            texts_before, texts_after,
+            "[{label}] inner text positions or sizes shifted on focus/selection!\nbefore={texts_before:#?}\nafter={texts_after:#?}"
+        );
+    }
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_zero_layout_shift_on_focus_and_select");
+    let wid = shell.workspace().focused_id().expect("primary window");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 960.0));
+    let raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+    let settle = |shell: &mut BrowserShell, ctx: &egui::Context| -> egui::FullOutput {
+        let mut last = shell.run_headless_frame(ctx, raw());
+        for _ in 0..2 {
+            last = shell.run_headless_frame(ctx, raw());
+        }
+        last
+    };
+    let press_key = |shell: &mut BrowserShell,
+                     ctx: &egui::Context,
+                     key: egui::Key,
+                     shift: bool|
+     -> egui::FullOutput {
+        let _ = shell.run_headless_frame(
+            ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers {
+                        shift,
+                        ..Default::default()
+                    },
+                }],
+                ..Default::default()
+            },
+        );
+        settle(shell, ctx)
+    };
+
+    // Open a Container tab first, then open `/g/thread/995000` inside it so we test both Thread and Merged Container views!
+    shell.execute_shell_command(Some(wid), ShellCommand::NewContainer);
+    let container_tab = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("container_tab");
+    shell.execute_shell_command(Some(wid), ShellCommand::CloseOverlay);
+
+    let thread_tab = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/995000");
+    let posts = vec![
+        Post {
+            no: 995_000,
+            resto: 0,
+            time: 1_717_000_000,
+            now: Some("11/21/26(Sat)16:00:00".to_string()),
+            name: "Anonymous".to_string(),
+            sub: Some("Zero Shift Thread".to_string()),
+            com: Some("Opening post body with prose that stays completely still.".to_string()),
+            tim: Some(1_717_000_000_000),
+            filename: Some("op_sample".to_string()),
+            ext: Some(".png".to_string()),
+            w: Some(800),
+            h: Some(600),
+            tn_w: Some(120),
+            tn_h: Some(90),
+            fsize: Some(96_000),
+            ..Default::default()
+        },
+        Post {
+            no: 995_001,
+            resto: 995_000,
+            time: 1_717_000_010,
+            now: Some("11/21/26(Sat)16:00:10".to_string()),
+            name: "Anonymous".to_string(),
+            com: Some(
+                "<a href=\"#p995000\" class=\"quotelink\">&gt;&gt;995000</a><br>\
+                 First reply body testing focus highlight and checkbox selection."
+                    .to_string(),
+            ),
+            tim: Some(1_717_000_000_001),
+            filename: Some("reply_one".to_string()),
+            ext: Some(".png".to_string()),
+            w: Some(800),
+            h: Some(600),
+            tn_w: Some(120),
+            tn_h: Some(90),
+            fsize: Some(84_000),
+            ..Default::default()
+        },
+        Post {
+            no: 995_002,
+            resto: 995_000,
+            time: 1_717_000_020,
+            now: Some("11/21/26(Sat)16:00:20".to_string()),
+            name: "Anonymous".to_string(),
+            com: Some("Second reply below #995001 to verify zero neighbor push-down.".to_string()),
+            tim: Some(1_717_000_000_002),
+            filename: Some("reply_two".to_string()),
+            ext: Some(".png".to_string()),
+            w: Some(800),
+            h: Some(600),
+            tn_w: Some(120),
+            tn_h: Some(90),
+            fsize: Some(72_000),
+            ..Default::default()
+        },
+    ];
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id: thread_tab,
+            result: Ok(Thread { posts }),
+        },
+    );
+
+    // 1. Thread View (`Tight` and `Expand` modes): focusing (`j`/`k`), multi-selecting (`☐` -> `✓`), and inline nested reply focusing (`c` + `J`/`K`)!
+    for mode in [PostCardWidthMode::Tight, PostCardWidthMode::Expand] {
+        shell.send_plugin_message::<ChanPlugin>(
+            CHAN_PLUGIN_ID,
+            Message::Settings(SettingsMessage::PostCardWidthModeSelected(mode)),
+        );
+        // Ensure focus starts at OP (#995000)
+        let out_op_focused = press_key(&mut shell, &ctx, egui::Key::G, false);
+
+        let r0_focused =
+            bough_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(thread_tab, 995_000))
+                .expect("OP card");
+        let r1_unfocused =
+            bough_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(thread_tab, 995_001))
+                .expect("reply 1 card unfocused");
+        let r2_unfocused =
+            bough_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(thread_tab, 995_002))
+                .expect("reply 2 card unfocused");
+        let num1_unfocused = bough_egui::card_rect_by_id(
+            &ctx,
+            rschan::egui_view::egui_post_number_id(Some(thread_tab), 995_001, false),
+        )
+        .expect("#995001 number rect unfocused");
+        let media1_unfocused = shell
+            .router()
+            .plugin_view::<ChanEguiView>(CHAN_PLUGIN_ID)
+            .and_then(|v| v.post_stream_media_rect(thread_tab, 995_001, None))
+            .expect("#995001 media rect unfocused");
+        let t0_focused = card_text_layout_snapshot(&out_op_focused, r0_focused);
+        let t1_unfocused = card_text_layout_snapshot(&out_op_focused, r1_unfocused);
+        let t2_unfocused = card_text_layout_snapshot(&out_op_focused, r2_unfocused);
+
+        // Press `j` -> unfocuses #995000 and focuses #995001!
+        let out_r1_focused = press_key(&mut shell, &ctx, egui::Key::J, false);
+        let r0_unfocused =
+            bough_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(thread_tab, 995_000))
+                .expect("OP card unfocused");
+        let r1_focused =
+            bough_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(thread_tab, 995_001))
+                .expect("reply 1 card focused");
+        let r2_after_j =
+            bough_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(thread_tab, 995_002))
+                .expect("reply 2 card after j");
+        let num1_focused = bough_egui::card_rect_by_id(
+            &ctx,
+            rschan::egui_view::egui_post_number_id(Some(thread_tab), 995_001, false),
+        )
+        .expect("#995001 number rect focused");
+        let media1_focused = shell
+            .router()
+            .plugin_view::<ChanEguiView>(CHAN_PLUGIN_ID)
+            .and_then(|v| v.post_stream_media_rect(thread_tab, 995_001, None))
+            .expect("#995001 media rect focused");
+
+        assert_zero_card_shift(
+            &format!("Thread {mode:?} OP unfocus"),
+            r0_focused,
+            &t0_focused,
+            r0_unfocused,
+            &card_text_layout_snapshot(&out_r1_focused, r0_unfocused),
+        );
+        assert_zero_card_shift(
+            &format!("Thread {mode:?} #995001 focus"),
+            r1_unfocused,
+            &t1_unfocused,
+            r1_focused,
+            &card_text_layout_snapshot(&out_r1_focused, r1_focused),
+        );
+        assert_zero_card_shift(
+            &format!("Thread {mode:?} #995002 neighbor stability"),
+            r2_unfocused,
+            &t2_unfocused,
+            r2_after_j,
+            &card_text_layout_snapshot(&out_r1_focused, r2_after_j),
+        );
+        assert_eq!(num1_unfocused, num1_focused, "Thread {mode:?} #post_no rect shifted on focus");
+        assert_eq!(media1_unfocused, media1_focused, "Thread {mode:?} media_rect shifted on focus");
+
+        // Multi-select #995001 (`☐` -> `✓`) and deselect (`✓` -> `☐`)!
+        shell.send_plugin_message::<ChanPlugin>(
+            CHAN_PLUGIN_ID,
+            Message::PostStream(PostStreamMessage::ToggleSelectPost(995_001)),
+        );
+        let out_r1_selected = settle(&mut shell, &ctx);
+        let r1_selected =
+            bough_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(thread_tab, 995_001))
+                .expect("reply 1 card selected");
+        let num1_selected = bough_egui::card_rect_by_id(
+            &ctx,
+            rschan::egui_view::egui_post_number_id(Some(thread_tab), 995_001, false),
+        )
+        .expect("#995001 number rect selected");
+        assert_zero_card_shift(
+            &format!("Thread {mode:?} #995001 checkbox select"),
+            r1_focused,
+            &t1_unfocused,
+            r1_selected,
+            &card_text_layout_snapshot(&out_r1_selected, r1_selected),
+        );
+        assert_eq!(
+            num1_focused, num1_selected,
+            "Thread {mode:?} #post_no rect shifted when toggling selection checkbox `☐` -> `✓`"
+        );
+        shell.send_plugin_message::<ChanPlugin>(
+            CHAN_PLUGIN_ID,
+            Message::PostStream(PostStreamMessage::ToggleSelectPost(995_001)),
+        );
+        let _ = settle(&mut shell, &ctx);
+
+        // Expand inline nested reply on #995001 (`c`), then focus nested reply (`J`) and unfocus (`K`)!
+        let out_nested_unfocused = press_key(&mut shell, &ctx, egui::Key::C, false);
+        let nested_id = rschan::egui_view::egui_nested_post_card_id(thread_tab, &[995_001, 995_000]);
+        let rn_unfocused =
+            bough_egui::card_rect_by_id(&ctx, nested_id).expect("nested card unfocused");
+        let tn_unfocused = card_text_layout_snapshot(&out_nested_unfocused, rn_unfocused);
+
+        let out_nested_focused = press_key(&mut shell, &ctx, egui::Key::J, true);
+        let rn_focused =
+            bough_egui::card_rect_by_id(&ctx, nested_id).expect("nested card focused");
+        assert_zero_card_shift(
+            &format!("Thread {mode:?} inline nested reply focus (`J`)"),
+            rn_unfocused,
+            &tn_unfocused,
+            rn_focused,
+            &card_text_layout_snapshot(&out_nested_focused, rn_focused),
+        );
+        // Collapse inline nested reply (`C`)
+        let _ = press_key(&mut shell, &ctx, egui::Key::C, true);
+    }
+
+    // 2. Gallery Mode: focusing (`j`) and multi-selecting (`☐` -> `✓`)!
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::ViewModeChanged(ThreadViewMode::Gallery)),
+    );
+    let out_gal_0 = press_key(&mut shell, &ctx, egui::Key::G, false);
+    let g0_focused =
+        bough_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_gallery_card_id(thread_tab, 995_000))
+            .expect("gallery card 0 focused");
+    let g1_unfocused =
+        bough_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_gallery_card_id(thread_tab, 995_001))
+            .expect("gallery card 1 unfocused");
+    let tg0_focused = card_text_layout_snapshot(&out_gal_0, g0_focused);
+    let tg1_unfocused = card_text_layout_snapshot(&out_gal_0, g1_unfocused);
+
+    let out_gal_1 = press_key(&mut shell, &ctx, egui::Key::J, false);
+    let g0_unfocused =
+        bough_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_gallery_card_id(thread_tab, 995_000))
+            .expect("gallery card 0 unfocused");
+    let g1_focused =
+        bough_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_gallery_card_id(thread_tab, 995_001))
+            .expect("gallery card 1 focused");
+    assert_zero_card_shift(
+        "Gallery #995000 unfocus",
+        g0_focused,
+        &tg0_focused,
+        g0_unfocused,
+        &card_text_layout_snapshot(&out_gal_1, g0_unfocused),
+    );
+    assert_zero_card_shift(
+        "Gallery #995001 focus",
+        g1_unfocused,
+        &tg1_unfocused,
+        g1_focused,
+        &card_text_layout_snapshot(&out_gal_1, g1_focused),
+    );
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::ToggleSelectPost(995_001)),
+    );
+    let out_gal_1_sel = settle(&mut shell, &ctx);
+    let g1_selected =
+        bough_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_gallery_card_id(thread_tab, 995_001))
+            .expect("gallery card 1 selected");
+    assert_zero_card_shift(
+        "Gallery #995001 checkbox select",
+        g1_focused,
+        &tg1_unfocused,
+        g1_selected,
+        &card_text_layout_snapshot(&out_gal_1_sel, g1_selected),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::ToggleSelectPost(995_001)),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::ViewModeChanged(ThreadViewMode::All)),
+    );
+    let _ = settle(&mut shell, &ctx);
+
+    // 3. Container Merged Stream View: switch to parent `container_tab`, test focusing (`j`) and multi-selecting!
+    shell.execute_shell_command(Some(wid), ShellCommand::SwitchParentTab);
+    assert_eq!(
+        shell.focused_tree().and_then(|t| t.active_tab_id),
+        Some(container_tab)
+    );
+    let out_cont_0 = press_key(&mut shell, &ctx, egui::Key::G, false);
+    let c1_unfocused = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(container_tab, 995_001),
+    )
+    .expect("container card #995001 unfocused");
+    let tc1_unfocused = card_text_layout_snapshot(&out_cont_0, c1_unfocused);
+
+    let out_cont_1 = press_key(&mut shell, &ctx, egui::Key::J, false);
+    let c1_focused = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(container_tab, 995_001),
+    )
+    .expect("container card #995001 focused");
+    assert_zero_card_shift(
+        "Container Merged #995001 focus",
+        c1_unfocused,
+        &tc1_unfocused,
+        c1_focused,
+        &card_text_layout_snapshot(&out_cont_1, c1_focused),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::ToggleSelectPost(995_001)),
+    );
+    let out_cont_1_sel = settle(&mut shell, &ctx);
+    let c1_selected = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(container_tab, 995_001),
+    )
+    .expect("container card #995001 selected");
+    assert_zero_card_shift(
+        "Container Merged #995001 checkbox select",
+        c1_focused,
+        &tc1_unfocused,
+        c1_selected,
+        &card_text_layout_snapshot(&out_cont_1_sel, c1_selected),
+    );
+
+    // 4. Board Index View: OP focus (`j`) and preview reply focus (`J`)!
+    let board_tab = open_url_and_settle(&mut shell, &ctx, screen, "/g/");
+    let board_threads = (0..2_u64)
+        .map(|ti| {
+            let op_no = 996_000 + ti * 10;
+            rschan::model::api::PageThread {
+                posts: vec![
+                    Post {
+                        no: op_no,
+                        resto: 0,
+                        time: 1_717_100_000 + ti * 10,
+                        now: Some("11/21/26(Sat)16:10:00".to_string()),
+                        name: "Anonymous".to_string(),
+                        sub: Some(format!("Board Topic {ti}")),
+                        com: Some(format!("Board OP body #{ti} with invariant layout.")),
+                        replies: Some(5),
+                        images: Some(1),
+                        ..Default::default()
+                    },
+                    Post {
+                        no: op_no + 1,
+                        resto: op_no,
+                        time: 1_717_100_001 + ti * 10,
+                        now: Some("11/21/26(Sat)16:10:05".to_string()),
+                        name: "Anonymous".to_string(),
+                        com: Some(format!("Preview reply body #{ti}.")),
+                        ..Default::default()
+                    },
+                ],
+            }
+        })
+        .collect();
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::BoardLoaded {
+            tab_id: board_tab,
+            result: Ok(rschan::model::api::IndexPage {
+                threads: board_threads,
+            }),
+        },
+    );
+    let out_brd_0 = press_key(&mut shell, &ctx, egui::Key::G, false);
+    let bop0_focused = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_board_thread_card_id(board_tab, 996_000),
+    )
+    .expect("board OP 0 focused");
+    let brep0_unfocused = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_nested_post_card_id(board_tab, &[996_000, 996_001]),
+    )
+    .expect("board preview reply 0 unfocused");
+    let bop1_unfocused = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_board_thread_card_id(board_tab, 996_010),
+    )
+    .expect("board OP 1 unfocused");
+    let tbop0_focused = card_text_layout_snapshot(&out_brd_0, bop0_focused);
+    let tbrep0_unfocused = card_text_layout_snapshot(&out_brd_0, brep0_unfocused);
+    let tbop1_unfocused = card_text_layout_snapshot(&out_brd_0, bop1_unfocused);
+
+    // Press `J` -> focuses preview reply #996001!
+    let out_brd_rep = press_key(&mut shell, &ctx, egui::Key::J, true);
+    let bop0_after_big_j = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_board_thread_card_id(board_tab, 996_000),
+    )
+    .expect("board OP 0 after J");
+    let brep0_focused = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_nested_post_card_id(board_tab, &[996_000, 996_001]),
+    )
+    .expect("board preview reply 0 focused");
+    assert_zero_card_shift(
+        "Board OP #996000 unfocus on `J`",
+        bop0_focused,
+        &tbop0_focused,
+        bop0_after_big_j,
+        &card_text_layout_snapshot(&out_brd_rep, bop0_after_big_j),
+    );
+    assert_zero_card_shift(
+        "Board Preview Reply #996001 focus on `J`",
+        brep0_unfocused,
+        &tbrep0_unfocused,
+        brep0_focused,
+        &card_text_layout_snapshot(&out_brd_rep, brep0_focused),
+    );
+
+    // Press `j` -> focuses next thread OP #996010!
+    let out_brd_1 = press_key(&mut shell, &ctx, egui::Key::J, false);
+    let bop1_focused = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_board_thread_card_id(board_tab, 996_010),
+    )
+    .expect("board OP 1 focused");
+    assert_zero_card_shift(
+        "Board OP #996010 focus on `j`",
+        bop1_unfocused,
+        &tbop1_unfocused,
+        bop1_focused,
+        &card_text_layout_snapshot(&out_brd_1, bop1_focused),
+    );
+
+    // 5. Catalog View: focusing (`j`)!
+    let cat_tab = open_url_and_settle(&mut shell, &ctx, screen, "/g/catalog");
+    let cat_threads = (0..4_u64)
+        .map(|i| CatalogThread {
+            no: 997_000 + i,
+            time: 1_717_200_000 + i * 60,
+            sub: Some(format!("Catalog Card {i}")),
+            com: Some(format!("Catalog teaser prose for item #{i}.")),
+            replies: Some(12),
+            images: Some(4),
+            ..Default::default()
+        })
+        .collect();
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CatalogLoaded {
+            tab_id: cat_tab,
+            result: Ok(vec![CatalogPage {
+                page: 1,
+                threads: cat_threads,
+            }]),
+        },
+    );
+    let out_cat_0 = press_key(&mut shell, &ctx, egui::Key::G, false);
+    let cat0_focused = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_catalog_card_id(cat_tab, 997_000),
+    )
+    .expect("catalog card 0 focused");
+    let cat1_unfocused = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_catalog_card_id(cat_tab, 997_001),
+    )
+    .expect("catalog card 1 unfocused");
+    let tcat0_focused = card_text_layout_snapshot(&out_cat_0, cat0_focused);
+    let tcat1_unfocused = card_text_layout_snapshot(&out_cat_0, cat1_unfocused);
+
+    let out_cat_1 = press_key(&mut shell, &ctx, egui::Key::J, false);
+    let cat0_unfocused = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_catalog_card_id(cat_tab, 997_000),
+    )
+    .expect("catalog card 0 unfocused");
+    let cat1_focused = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_catalog_card_id(cat_tab, 997_001),
+    )
+    .expect("catalog card 1 focused");
+    assert_zero_card_shift(
+        "Catalog #997000 unfocus",
+        cat0_focused,
+        &tcat0_focused,
+        cat0_unfocused,
+        &card_text_layout_snapshot(&out_cat_1, cat0_unfocused),
+    );
+    assert_zero_card_shift(
+        "Catalog #997001 focus",
+        cat1_unfocused,
+        &tcat1_unfocused,
+        cat1_focused,
+        &card_text_layout_snapshot(&out_cat_1, cat1_focused),
+    );
+
+    // 6. Archive Explorer View: focusing (`j`)!
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::OpenArchive { board_code: None },
+    );
+    let _ = settle(&mut shell, &ctx);
+    let archive_tab = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("archive tab");
+    let records: Vec<ArchivedThreadRecord> = (0..3_u64)
+        .map(|i| ArchivedThreadRecord {
+            board: "g".to_string(),
+            thread_no: 998_000 + i,
+            op_time: 1_717_300_000 + i * 60,
+            last_modified: 1_717_310_000 + i * 60,
+            subject: Some(format!("Archived Topic #{i}")),
+            comment: Some(format!("Archived body summary #{i} staying motionless.")),
+            author: Some("Anonymous".to_string()),
+            replies_count: 20 + i as u32,
+            images_count: 5,
+            is_fully_archived: true,
+            folder_path: format!("g/2026-11/{}", 998_000 + i),
+            ..Default::default()
+        })
+        .collect();
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ArchiveThreadsLoaded {
+            tab_id: archive_tab,
+            result: Ok((records, vec!["g".to_string()])),
+        },
+    );
+    let out_arc_0 = press_key(&mut shell, &ctx, egui::Key::G, false);
+    let arc0_focused = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_archive_card_id(archive_tab, 998_000),
+    )
+    .expect("archive card 0 focused");
+    let arc1_unfocused = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_archive_card_id(archive_tab, 998_001),
+    )
+    .expect("archive card 1 unfocused");
+    let tarc0_focused = card_text_layout_snapshot(&out_arc_0, arc0_focused);
+    let tarc1_unfocused = card_text_layout_snapshot(&out_arc_0, arc1_unfocused);
+
+    let out_arc_1 = press_key(&mut shell, &ctx, egui::Key::J, false);
+    let arc0_unfocused = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_archive_card_id(archive_tab, 998_000),
+    )
+    .expect("archive card 0 unfocused");
+    let arc1_focused = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_archive_card_id(archive_tab, 998_001),
+    )
+    .expect("archive card 1 focused");
+    assert_zero_card_shift(
+        "Archive #998000 unfocus",
+        arc0_focused,
+        &tarc0_focused,
+        arc0_unfocused,
+        &card_text_layout_snapshot(&out_arc_1, arc0_unfocused),
+    );
+    assert_zero_card_shift(
+        "Archive #998001 focus",
+        arc1_unfocused,
+        &tarc1_unfocused,
+        arc1_focused,
+        &card_text_layout_snapshot(&out_arc_1, arc1_focused),
+    );
+}
+
+
 
 
 

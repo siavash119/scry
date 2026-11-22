@@ -250,16 +250,24 @@ fn render_catalog_card(
     } else {
         p.border_color
     };
-    let border_w = if is_matched || is_focused { 2.0 } else { 1.0 };
+    let border_w: f32 = if is_matched || is_focused { 2.0 } else { 1.0 };
+    let custom_border = border_w > 1.0;
 
     let mut prepared = Frame::NONE
         .fill(p.bg_card)
-        .stroke(Stroke::new(border_w, border_col))
+        .stroke(Stroke::new(
+            1.0,
+            if custom_border {
+                egui::Color32::TRANSPARENT
+            } else {
+                border_col
+            },
+        ))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::same(8))
         .begin(ui);
 
-    let inner_w = (186.0 - 16.0 - 2.0 * border_w).max(150.0);
+    let inner_w: f32 = 186.0 - 16.0 - 2.0;
     let text_wrap_w = (inner_w - 4.0).max(140.0);
 
     {
@@ -425,6 +433,14 @@ fn render_catalog_card(
 
     let outer = prepared.end(ui);
     let card_rect = outer.rect;
+    if custom_border {
+        ui.painter().rect_stroke(
+            card_rect,
+            CornerRadius::same(6),
+            Stroke::new(border_w, border_col),
+            egui::StrokeKind::Inside,
+        );
+    }
     let cid = egui_catalog_card_id(tab_id, thread.no);
     ui.ctx().data_mut(|d| d.insert_temp(cid, card_rect));
 
