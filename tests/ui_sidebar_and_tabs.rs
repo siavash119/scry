@@ -2097,3 +2097,173 @@ fn test_per_tab_route_history_back_and_forward_via_sidebar_and_commands() {
             .can_go_forward()
     );
 }
+
+#[test]
+fn test_url_visited_thread_uses_same_auto_default_title_as_catalog_and_board_index_and_preserves_custom_rename() {
+    use rschan::model::api::catalog::CatalogThread;
+    use rschan::model::api::{Post, Thread};
+
+    let mut app = create_test_app();
+
+    // Case 1: Thread with OP subject -> URL visit matches Board Index & Catalog title ("/g/ - Daily Rust Thread")
+    let op_with_sub = Post {
+        no: 610_000,
+        resto: 0,
+        time: 1_715_000_000,
+        name: "Anonymous".to_string(),
+        sub: Some("Daily Rust Thread".to_string()),
+        com: Some("Discuss Rust crates and compilers.".to_string()),
+        ..Default::default()
+    };
+    let cat_with_sub = CatalogThread {
+        no: 610_000,
+        time: 1_715_000_000,
+        sub: op_with_sub.sub.clone(),
+        com: op_with_sub.com.clone(),
+        ..Default::default()
+    };
+    let board_expected_sub = format!("/g/ - {}", op_with_sub.tab_title(36));
+    let catalog_expected_sub = format!("/g/ - {}", cat_with_sub.display_title());
+    assert_eq!(board_expected_sub, "/g/ - Daily Rust Thread");
+    assert_eq!(catalog_expected_sub, board_expected_sub);
+
+    let _ = app.sidebar(SidebarMessage::UrlInputChanged(
+        "https://boards.4chan.org/g/thread/610000".to_string(),
+    ));
+    let _ = app.sidebar(SidebarMessage::UrlSubmitted);
+    let url_tab_sub = app.active_tab_id().unwrap();
+    assert_eq!(app.tree().get_node(url_tab_sub).unwrap().title, "/g/ - #610000");
+
+    let _ = app.send(Message::ThreadLoaded {
+        tab_id: url_tab_sub,
+        result: Ok(Thread::new(vec![op_with_sub.clone()])),
+    });
+    assert_eq!(
+        app.tree().get_node(url_tab_sub).unwrap().title,
+        board_expected_sub,
+        "URL-visited thread with subject must auto-update to match Catalog and Board Index title"
+    );
+
+    // Case 2: Thread with NO OP subject and long OP body (> 36 chars) -> matches Board Index & Catalog ("/g/ - <36 chars>…")
+    let op_body_only = Post {
+        no: 610_001,
+        resto: 0,
+        time: 1_715_000_100,
+        name: "Anonymous".to_string(),
+        sub: None,
+        com: Some(
+            "Just bought a ThinkPad T480 and installed Debian 12 with XFCE, what are essential packages?"
+                .to_string(),
+        ),
+        ..Default::default()
+    };
+    let cat_body_only = CatalogThread {
+        no: 610_001,
+        time: 1_715_000_100,
+        sub: None,
+        com: op_body_only.com.clone(),
+        ..Default::default()
+    };
+    let board_expected_body = format!("/g/ - {}", op_body_only.tab_title(36));
+    let catalog_expected_body = format!("/g/ - {}", cat_body_only.display_title());
+    assert_eq!(board_expected_body, "/g/ - Just bought a ThinkPad T480 and inst…");
+    assert_eq!(catalog_expected_body, board_expected_body);
+
+    let _ = app.sidebar(SidebarMessage::UrlInputChanged("/g/thread/610001".to_string()));
+    let _ = app.sidebar(SidebarMessage::UrlSubmitted);
+    let url_tab_body = app.active_tab_id().unwrap();
+    let _ = app.send(Message::ThreadLoaded {
+        tab_id: url_tab_body,
+        result: Ok(Thread::new(vec![op_body_only.clone()])),
+    });
+    assert_eq!(
+        app.tree().get_node(url_tab_body).unwrap().title,
+        board_expected_body,
+        "URL-visited thread without subject must truncate OP comment with ellipsis matching Catalog and Board Index"
+    );
+
+    // Case 3: Manual user rename must NOT be overwritten by subsequent auto-updates
+    let _ = app.shell.modify_focused_tab(rschan::bough_core::TabModifyOp::Rename {
+        tab_id: url_tab_body,
+        title: "Pinned ThinkPad Notes".to_string(),
+    });
+    assert_eq!(
+        app.tree().get_node(url_tab_body).unwrap().title,
+        "Pinned ThinkPad Notes"
+    );
+    let _ = app.send(Message::ThreadAutoUpdated {
+        tab_id: url_tab_body,
+        board_code: "g".to_string(),
+        thread_no: 610_001,
+        result: Ok(Thread::new(vec![
+            op_body_only,
+            Post {
+                no: 610_002,
+                resto: 610_001,
+                time: 1_715_000_120,
+                name: "Anonymous".to_string(),
+                com: Some("New reply".to_string()),
+                ..Default::default()
+            },
+        ])),
+    });
+    assert_eq!(
+        app.tree().get_node(url_tab_body).unwrap().title,
+        "Pinned ThinkPad Notes",
+        "Auto-updates must preserve manual user tab renames"
+    );
+
+    // Case 4: Tabs opened from URL open as siblings to the current tab (not children),
+    // both at root level (`parent_id == None`) and when nested under a parent tab (`parent_id == Some(parent)`),
+    // while preserving `is_private` when submitted from a root PrivateTab!
+    assert_eq!(
+        app.tree().get_node(url_tab_sub).unwrap().parent_id,
+        None,
+        "Submitting URL from a root tab must open as a root sibling, not a child"
+    );
+    assert_eq!(
+        app.tree().get_node(url_tab_body).unwrap().parent_id,
+        None,
+        "Submitting another URL from that root sibling must also stay at root level"
+    );
+
+    let nested_child = app.add_tab(
+        Some(url_tab_sub),
+        "/g/ - Child Thread",
+        TabKind::thread("g", 610_500, "Child Thread", "4chan"),
+    );
+    assert_eq!(
+        app.tree().get_node(nested_child).unwrap().parent_id,
+        Some(url_tab_sub)
+    );
+    let _ = app.select_tab(nested_child);
+    let _ = app.sidebar(SidebarMessage::UrlInputChanged("/v/thread/777888".to_string()));
+    let _ = app.sidebar(SidebarMessage::UrlSubmitted);
+    let sibling_of_nested = app.active_tab_id().unwrap();
+    assert_ne!(sibling_of_nested, nested_child);
+    assert_eq!(
+        app.tree().get_node(sibling_of_nested).unwrap().parent_id,
+        Some(url_tab_sub),
+        "Submitting URL while a child tab is active must open as a sibling under the same parent, not a grandchild"
+    );
+
+    let root_priv = app.add_private_tab(
+        None,
+        "/g/ - Private Root",
+        TabKind::board("g", "4chan"),
+    );
+    let _ = app.select_tab(root_priv);
+    let _ = app.sidebar(SidebarMessage::UrlInputChanged("/a/thread/333444".to_string()));
+    let _ = app.sidebar(SidebarMessage::UrlSubmitted);
+    let sibling_priv = app.active_tab_id().unwrap();
+    assert_ne!(sibling_priv, root_priv);
+    let sibling_priv_node = app.tree().get_node(sibling_priv).unwrap();
+    assert_eq!(
+        sibling_priv_node.parent_id, None,
+        "URL submitted from a root PrivateTab must open as a root sibling"
+    );
+    assert!(
+        sibling_priv_node.is_private,
+        "Sibling opened from a root PrivateTab must preserve private context"
+    );
+}

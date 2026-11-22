@@ -579,12 +579,11 @@ impl ChanCore {
                 if resolved_thread_no != post_no {
                     let clean_b = board_code.trim_matches('/').to_lowercase();
                     let new_title = match &result {
-                        Ok(t) => t
-                            .op()
-                            .map(|op| format!("/{clean_b}/ - {} (#{resolved_thread_no})", op.tab_title(48)))
-                            .unwrap_or_else(|| format!("/{clean_b}/ - #{resolved_thread_no}")),
+                        Ok(t) => t.default_tab_title(&clean_b, resolved_thread_no),
                         Err(_) => format!("/{clean_b}/ - #{resolved_thread_no}"),
                     };
+                    tabs.entry_or_default(tab_id, is_private)
+                        .set_last_auto_thread_title(Some(new_title.clone()));
                     out.route_updates.push(RouteInPlaceUpdate {
                         tab_id,
                         route: ChanRoute::Thread {

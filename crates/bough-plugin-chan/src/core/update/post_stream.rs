@@ -28,6 +28,56 @@ pub(crate) fn build_chan_badge(unread: usize, unread_you: usize, is_dead: bool) 
 }
 
 impl ChanCore {
+    pub(crate) fn is_placeholder_thread_tab_title(
+        current_title: &str,
+        board_code: &str,
+        thread_no: u64,
+    ) -> bool {
+        let trimmed = current_title.trim();
+        if trimmed.is_empty() {
+            return true;
+        }
+        let clean_board = board_code.trim_matches('/').to_lowercase();
+        let p1 = format!("/{clean_board}/ - #{thread_no}");
+        let p2 = format!("/{clean_board}/ - Thread #{thread_no}");
+        let p3 = format!("/{clean_board}/thread/{thread_no}");
+        let p4 = format!("/{clean_board}/{thread_no}");
+        trimmed.eq_ignore_ascii_case(&p1)
+            || trimmed.eq_ignore_ascii_case(&p2)
+            || trimmed.eq_ignore_ascii_case(&p3)
+            || trimmed.eq_ignore_ascii_case(&p4)
+    }
+
+    pub(crate) fn sync_loaded_thread_tab_title(
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        out: &mut ChanOutcome,
+        tab_id: TabId,
+        board_code: &str,
+        thread_no: u64,
+        thread: &Thread,
+    ) {
+        let Some(cur) = topo.tab_title(tab_id) else {
+            return;
+        };
+        let matches_last_auto = tabs
+            .get(tab_id)
+            .and_then(|s| s.last_auto_thread_title())
+            .is_some_and(|auto| auto == cur);
+        if !matches_last_auto
+            && !Self::is_placeholder_thread_tab_title(cur, board_code, thread_no)
+        {
+            return;
+        }
+        let is_private = topo.is_tab_private(tab_id) || tabs.is_tab_private(tab_id);
+        let next_title = thread.default_tab_title(board_code, thread_no);
+        tabs.entry_or_default(tab_id, is_private)
+            .set_last_auto_thread_title(Some(next_title.clone()));
+        if next_title != cur {
+            out.title_updates.push((tab_id, next_title));
+        }
+    }
+
     pub(crate) fn sync_tab_unread_badges(
         &self,
         tabs: &PluginTabStore<TabSession>,
@@ -80,13 +130,32 @@ impl ChanCore {
                 let is_active = topo.active_tab == Some(tab_id);
                 let node_unread = Self::tab_unread_count(topo, tab_id);
 
-                let (target_post, is_initial_load) = {
+                let (target_post, is_initial_load, loaded_for_title) = {
                     let state = tabs.entry_or_default(tab_id, is_private);
                     state.show_archive_subposts = self.settings.show_archive_subposts;
                     let (_is_dead, _unread, target_post, is_initial_load) =
                         state.apply_loaded_thread(remote_thread, is_active, node_unread);
-                    (target_post, is_initial_load)
+                    (target_post, is_initial_load, state.thread_data().cloned())
                 };
+                if let (
+                    Some(TabKind::View(ChanRoute::Thread {
+                        board_code,
+                        thread_no,
+                        ..
+                    })),
+                    Some(loaded_thread),
+                ) = (Self::tab_kind(topo, tab_id), loaded_for_title.as_ref())
+                {
+                    Self::sync_loaded_thread_tab_title(
+                        tabs,
+                        topo,
+                        out,
+                        tab_id,
+                        &board_code,
+                        thread_no,
+                        loaded_thread,
+                    );
+                }
                 self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
 
                 let mut affected_containers = Vec::new();
@@ -140,12 +209,13 @@ impl ChanCore {
             }
             Err(err_msg) => {
                 let fallback_kind = Self::tab_kind(topo, tab_id);
-                let became_404 = {
+                let (became_404, cached_for_title) = {
                     let state = tabs.entry_or_default(tab_id, is_private);
                     state.set_is_auto_updating(false);
                     state.reset_refresh_timer();
                     if err_msg.contains("404") || err_msg.contains("Not Found") {
                         state.mark_dead();
+                        let mut loaded_cached = None;
                         if !is_private
                             && state.thread_data().is_none()
                             && let Some(TabKind::View(ChanRoute::Thread {
@@ -161,14 +231,27 @@ impl ChanCore {
                                 board_code,
                                 &cached_thread,
                             );
+                            loaded_cached =
+                                Some((board_code.clone(), *thread_no, cached_thread.clone()));
                             state.set_thread_data(Some(cached_thread));
                             self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
                         }
-                        true
+                        (true, loaded_cached)
                     } else {
-                        false
+                        (false, None)
                     }
                 };
+                if let Some((b_code, t_no, cached_thread)) = cached_for_title {
+                    Self::sync_loaded_thread_tab_title(
+                        tabs,
+                        topo,
+                        out,
+                        tab_id,
+                        &b_code,
+                        t_no,
+                        &cached_thread,
+                    );
+                }
                 if became_404 {
                     self.sync_tab_unread_badges(tabs, topo, out, tab_id);
                 }

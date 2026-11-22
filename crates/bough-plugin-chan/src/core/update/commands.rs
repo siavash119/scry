@@ -158,8 +158,7 @@ impl ChanCore {
                             thread_no,
                             subject,
                         } => {
-                            let clean_sub: String = subject.chars().take(36).collect();
-                            let title = format!("/{}/ - {}", board_code, clean_sub);
+                            let title = format!("/{}/ - {}", board_code, subject);
                             return self.open_child_thread_tab(
                                 topo, out, board_code, thread_no, title,
                             );
@@ -177,8 +176,7 @@ impl ChanCore {
                         .entry_or_default(id, is_priv)
                         .resolve_open_thread_target(&tab_kind, &self.compiled_filters);
                     if let Some((board_code, thread_no, subject)) = target {
-                        let clean_sub: String = subject.chars().take(36).collect();
-                        let title = format!("/{}/ - {}", board_code, clean_sub);
+                        let title = format!("/{}/ - {}", board_code, subject);
                         return self.open_child_thread_tab_in_background(
                             topo, out, board_code, thread_no, title,
                         );

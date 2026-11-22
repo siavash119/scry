@@ -1714,11 +1714,12 @@ fn test_auto_archiving_and_loading_local_files() {
         .expect("Should load archived thread");
     assert!(loaded_content.contains("Local Archived Subject"));
 
-    // 2. Open thread in App: because network will fail for dummy 888999, it automatically falls back to local archive!
+    // 2. Open thread in App: because network will fail for dummy 888999, it automatically falls back to local archive
+    // and auto-populates the tab title from the OP just like Catalog / Board Index!
     let _ = app.sidebar(SidebarMessage::UrlInputChanged("g/888999".to_string()));
     let _ = app.sidebar(SidebarMessage::UrlSubmitted);
     let active = app.tree().get_active_tab().unwrap();
-    assert_eq!(active.title, "/g/ - #888999");
+    assert_eq!(active.title, "/g/ - Local Archived Subject");
 
     // 3. Verify list_archived_threads sees the thread
     let archived = store.list_archived_threads();

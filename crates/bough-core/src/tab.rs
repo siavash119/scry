@@ -564,6 +564,27 @@ impl<R> TabTree<R> {
             .is_some_and(|n| n.kind.is_blank() && n.children.is_empty())
     }
 
+    /// Resolves `(target_parent_id, force_private)` when submitting a URL from the address bar:
+    /// - Replaceable `Blank` tabs return `Some(active_id)` so they navigate in-place.
+    /// - `Container` tabs return `Some(active_id)` so URLs submitted on a folder open inside it.
+    /// - Regular `View` tabs (and non-replaceable `Blank` tabs with children) return
+    ///   `active_node.parent_id` so the new tab opens as a **sibling** to the current tab,
+    ///   preserving private context even when the active tab is a root `PrivateTab`.
+    pub fn url_bar_nav_target(&self) -> (Option<TabId>, bool) {
+        let active_id = self.active_tab_id;
+        let is_priv = self.is_private_context(active_id);
+        let target_parent = match active_id {
+            Some(aid) if self.is_replaceable_blank_tab(aid) => Some(aid),
+            Some(aid) => match self.nodes.get(&aid) {
+                Some(node) if node.is_container() => Some(aid),
+                Some(node) => node.parent_id,
+                None => None,
+            },
+            None => None,
+        };
+        (target_parent, is_priv)
+    }
+
     pub fn can_go_back(&self, id: TabId) -> bool {
         self.nodes
             .get(&id)
@@ -1624,9 +1645,19 @@ impl<R: Clone + PartialEq> TabTree<R> {
         action: NavAction<R>,
         routes_match: impl Fn(&R, &R) -> bool,
     ) -> NavOutcome {
+        self.apply_nav_action_with_privacy(parent_id, false, action, routes_match)
+    }
+
+    pub fn apply_nav_action_with_privacy(
+        &mut self,
+        parent_id: Option<TabId>,
+        force_private: bool,
+        action: NavAction<R>,
+        routes_match: impl Fn(&R, &R) -> bool,
+    ) -> NavOutcome {
+        let want_private = force_private || self.is_private_context(parent_id);
         match action {
             NavAction::OpenNew { title, route } => {
-                let want_private = self.is_private_context(parent_id);
                 let kind = ShellTabKind::View(route);
                 if let Some(pid) = parent_id
                     && self.is_replaceable_blank_tab(pid)
@@ -1658,7 +1689,6 @@ impl<R: Clone + PartialEq> TabTree<R> {
                 }
             }
             NavAction::OpenBackground { title, route } => {
-                let want_private = self.is_private_context(parent_id);
                 let tab_id = self.add_tab_unfocused(parent_id, title, ShellTabKind::View(route));
                 if want_private
                     && let Some(node) = self.nodes.get_mut(&tab_id)
@@ -1677,7 +1707,6 @@ impl<R: Clone + PartialEq> TabTree<R> {
                 route,
                 focus,
             } => {
-                let want_private = self.is_private_context(parent_id);
                 let existing = self.nodes.iter().find_map(|(&tid, node)| {
                     if (self.is_private_window || node.is_private) != want_private {
                         return None;
@@ -1704,21 +1733,22 @@ impl<R: Clone + PartialEq> TabTree<R> {
                         removed_blank_tab,
                     }
                 } else if focus {
-                    self.apply_nav_action(
+                    self.apply_nav_action_with_privacy(
                         parent_id,
+                        want_private,
                         NavAction::OpenNew { title, route },
                         routes_match,
                     )
                 } else {
-                    self.apply_nav_action(
+                    self.apply_nav_action_with_privacy(
                         parent_id,
+                        want_private,
                         NavAction::OpenBackground { title, route },
                         routes_match,
                     )
                 }
             }
             NavAction::ReplaceActive { title, route } => {
-                let want_private = self.is_private_context(parent_id);
                 let target = parent_id.or(self.active_tab_id);
                 let kind = ShellTabKind::View(route);
                 if let Some(tid) = target

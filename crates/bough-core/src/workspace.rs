@@ -1309,6 +1309,25 @@ impl<W: Copy + Eq + Hash, R: Clone + PartialEq> WindowWorkspace<W, R> {
         routes_match: impl Fn(&R, &R) -> bool,
         update_matched_in_place: bool,
     ) -> WorkspaceEffects<W, R> {
+        self.navigate_in_window_with_privacy(
+            wid,
+            source_tab,
+            false,
+            action,
+            routes_match,
+            update_matched_in_place,
+        )
+    }
+
+    pub fn navigate_in_window_with_privacy(
+        &mut self,
+        wid: W,
+        source_tab: Option<TabId>,
+        force_private: bool,
+        action: NavAction<R>,
+        routes_match: impl Fn(&R, &R) -> bool,
+        update_matched_in_place: bool,
+    ) -> WorkspaceEffects<W, R> {
         let mut fx = WorkspaceEffects::default();
         if !self.windows.contains_key(&wid) {
             return fx;
@@ -1337,7 +1356,7 @@ impl<W: Copy + Eq + Hash, R: Clone + PartialEq> WindowWorkspace<W, R> {
                 eff_src.filter(|&tid| win.tab_tree.is_replaceable_blank_tab(tid))
                 && !matches!(action, NavAction::FocusOrOpen { .. })
             {
-                let want_priv = win.tab_tree.is_private_context(Some(active_blank));
+                let want_priv = force_private || win.tab_tree.is_private_context(Some(active_blank));
                 let tid = win.tab_tree.open_or_replace_blank(
                     Some(active_blank),
                     target_title_and_route.0.clone(),
@@ -1355,8 +1374,12 @@ impl<W: Copy + Eq + Hash, R: Clone + PartialEq> WindowWorkspace<W, R> {
                     removed_blank_tab: None,
                 }
             } else {
-                win.tab_tree
-                    .apply_nav_action(eff_src, action, routes_match)
+                win.tab_tree.apply_nav_action_with_privacy(
+                    eff_src,
+                    force_private,
+                    action,
+                    routes_match,
+                )
             };
 
             if let Some(discarded) = nav_out.removed_blank_tab {
