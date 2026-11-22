@@ -62,7 +62,14 @@ mod tests {
         ] {
             settings.screenshot_storage_mode = storage_mode;
             for detail_w in [380.0_f32, 760.0_f32] {
-                for section_id in ["general", "auth", "storage", "screenshots", "filters"] {
+                for section_id in [
+                    "general",
+                    "auth",
+                    "storage",
+                    "external_archives",
+                    "screenshots",
+                    "filters",
+                ] {
                     let spec = chan_settings_section_spec(
                         section_id,
                         &state,

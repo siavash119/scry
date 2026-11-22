@@ -1,4 +1,6 @@
 use super::post::Post;
+use super::rate_limiter::{CoalesceThreadKey, InflightThreadHandle};
+pub use super::rate_limiter::{RateLimitConfig, RateLimitOrigin, RateLimiter, RequestPriority};
 use super::{
     parse_archive, parse_boards, parse_catalog, parse_index_page, parse_thread, ApiError, Archive,
     BoardsResponse, CatalogPage, CatalogResponse, ChanSite, IndexPage, Thread,
@@ -48,6 +50,7 @@ pub enum TransportOutcome {
     NotModified,
     Ok(String),
     NotFound,
+    RateLimited(String),
     Unavailable,
 }
 
@@ -65,6 +68,7 @@ pub struct ChanClient {
     pub site: ChanSite,
     tracker: Arc<DownloadTracker>,
     private_bytes: EphemeralMediaBytes,
+    rate_limiter: Arc<RateLimiter>,
 }
 
 /// Helper to log outgoing HTTP requests with tracing.
@@ -153,6 +157,10 @@ impl Default for ChanClient {
 
 impl ChanClient {
     pub fn new(site: ChanSite) -> Self {
+        Self::new_with_rate_limits(site, RateLimitConfig::default())
+    }
+
+    pub fn new_with_rate_limits(site: ChanSite, rate_limits: RateLimitConfig) -> Self {
         let client = reqwest::Client::builder()
             .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 rschan/0.1.0")
             .build()
@@ -162,6 +170,7 @@ impl ChanClient {
             site,
             tracker: Arc::new(DownloadTracker::default()),
             private_bytes: Arc::new(RwLock::new(HashMap::new())),
+            rate_limiter: Arc::new(RateLimiter::new(rate_limits)),
         }
     }
 
@@ -173,6 +182,51 @@ impl ChanClient {
             site,
             tracker: Arc::new(DownloadTracker::default()),
             private_bytes: Arc::new(RwLock::new(HashMap::new())),
+            rate_limiter: Arc::new(RateLimiter::default()),
+        }
+    }
+
+    pub fn apply_rate_limits(&self, config: RateLimitConfig) {
+        self.rate_limiter.update_config(config);
+    }
+
+    pub fn rate_limit_config(&self) -> RateLimitConfig {
+        self.rate_limiter.config()
+    }
+
+    pub fn rate_limiter(&self) -> &Arc<RateLimiter> {
+        &self.rate_limiter
+    }
+
+    pub fn share_rate_limiter_from(&mut self, other: &ChanClient) {
+        self.rate_limiter = Arc::clone(&other.rate_limiter);
+    }
+
+    pub fn origin_for_url(&self, url: &str) -> RateLimitOrigin {
+        let trimmed = url.trim();
+        for base in [
+            &self.site.api_base,
+            &self.site.image_base,
+            &self.site.static_base,
+            &self.site.sys_base,
+        ] {
+            let b = base.trim().trim_end_matches('/');
+            if !b.is_empty() && trimmed.starts_with(b) {
+                return RateLimitOrigin::ChanSite;
+            }
+        }
+        let host = trimmed
+            .strip_prefix("https://")
+            .or_else(|| trimmed.strip_prefix("http://"))
+            .unwrap_or(trimmed)
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if host.is_empty() {
+            RateLimitOrigin::ChanSite
+        } else {
+            RateLimitOrigin::ExternalArchive(host)
         }
     }
 
@@ -516,34 +570,98 @@ impl ChanClient {
     }
 
     async fn send_conditional_get(&self, url: &str, ims: Option<String>) -> TransportOutcome {
+        let origin = self.origin_for_url(url);
+        self.send_conditional_get_with_origin(&origin, url, ims, RequestPriority::Interactive)
+            .await
+    }
+
+    pub async fn send_conditional_get_with_origin(
+        &self,
+        origin: &RateLimitOrigin,
+        url: &str,
+        ims: Option<String>,
+        priority: RequestPriority,
+    ) -> TransportOutcome {
+        self.send_conditional_get_internal(origin, url, ims, priority, None)
+            .await
+    }
+
+    async fn send_conditional_get_internal(
+        &self,
+        origin: &RateLimitOrigin,
+        url: &str,
+        ims: Option<String>,
+        priority: RequestPriority,
+        inflight: Option<&InflightThreadHandle>,
+    ) -> TransportOutcome {
         match &self.transport {
             TransportBackend::Fixture => TransportOutcome::Unavailable,
             TransportBackend::Reqwest(client) => {
-                let mut req = client.get(url);
-                if let Some(ims_val) = ims {
-                    req = req.header("If-Modified-Since", ims_val);
-                }
-
-                log_web_request("GET", url);
-                let net_result = req.send().await;
-                match &net_result {
-                    Ok(resp) => log_web_response("GET", url, resp.status()),
-                    Err(e) => log_web_error("GET", url, e),
-                }
-
-                match net_result {
-                    Ok(resp) if resp.status() == reqwest::StatusCode::NOT_MODIFIED => {
-                        TransportOutcome::NotModified
+                for attempt in 0..2_u8 {
+                    if attempt == 0
+                        && let Some(handle) = inflight
+                    {
+                        self.rate_limiter
+                            .acquire_api_slot_for_inflight(handle, priority)
+                            .await;
+                    } else {
+                        let eff_prio = inflight
+                            .map(|h| h.effective_priority(priority))
+                            .unwrap_or(priority);
+                        self.rate_limiter.acquire_api_slot(origin, eff_prio).await;
                     }
-                    Ok(resp) if resp.status().is_success() => match resp.text().await {
-                        Ok(text) => TransportOutcome::Ok(text),
-                        Err(_) => TransportOutcome::Unavailable,
-                    },
-                    Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
-                        TransportOutcome::NotFound
+
+                    let mut req = client.get(url);
+                    if let Some(ref ims_val) = ims {
+                        req = req.header("If-Modified-Since", ims_val.as_str());
                     }
-                    _ => TransportOutcome::Unavailable,
+
+                    log_web_request("GET", url);
+                    let net_result = req.send().await;
+                    match &net_result {
+                        Ok(resp) => log_web_response("GET", url, resp.status()),
+                        Err(e) => log_web_error("GET", url, e),
+                    }
+
+                    match net_result {
+                        Ok(resp)
+                            if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+                                || resp.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE =>
+                        {
+                            let status = resp.status();
+                            let retry_after = resp
+                                .headers()
+                                .get("retry-after")
+                                .and_then(|v| v.to_str().ok());
+                            self.rate_limiter
+                                .record_rate_limit_backoff(origin, retry_after);
+                            if attempt == 0 {
+                                continue;
+                            }
+                            return TransportOutcome::RateLimited(format!(
+                                "HTTP {} rate limited for {}",
+                                status, url
+                            ));
+                        }
+                        Ok(resp) if resp.status() == reqwest::StatusCode::NOT_MODIFIED => {
+                            self.rate_limiter.record_success(origin);
+                            return TransportOutcome::NotModified;
+                        }
+                        Ok(resp) if resp.status().is_success() => {
+                            self.rate_limiter.record_success(origin);
+                            return match resp.text().await {
+                                Ok(text) => TransportOutcome::Ok(text),
+                                Err(_) => TransportOutcome::Unavailable,
+                            };
+                        }
+                        Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
+                            self.rate_limiter.record_success(origin);
+                            return TransportOutcome::NotFound;
+                        }
+                        _ => return TransportOutcome::Unavailable,
+                    }
                 }
+                TransportOutcome::Unavailable
             }
         }
     }
@@ -585,6 +703,9 @@ impl ChanClient {
                     }
                     return Ok(parsed);
                 }
+            }
+            TransportOutcome::RateLimited(msg) => {
+                return Err(ApiError::InvalidFormat(msg));
             }
             TransportOutcome::NotFound | TransportOutcome::Unavailable => {}
         }
@@ -662,43 +783,107 @@ impl ChanClient {
         thread_no: u64,
         store: Option<&ArchiveStore>,
     ) -> Result<Thread, ApiError> {
+        self.fetch_thread_with_priority(board, thread_no, store, RequestPriority::Interactive)
+            .await
+    }
+
+    pub async fn fetch_thread_with_priority(
+        &self,
+        board: &str,
+        thread_no: u64,
+        store: Option<&ArchiveStore>,
+        priority: RequestPriority,
+    ) -> Result<Thread, ApiError> {
         let clean_board = ArchiveStore::clean_board(board);
-        let url = self.site.thread_url(&clean_board, thread_no);
+        if matches!(self.transport, TransportBackend::Fixture) {
+            return self
+                .fetch_thread_inner(&clean_board, thread_no, store, priority, None)
+                .await;
+        }
+
+        let key = CoalesceThreadKey {
+            origin: RateLimitOrigin::ChanSite,
+            board: clean_board.clone(),
+            thread_no,
+            has_store: store.is_some(),
+        };
+        let client_cloned = self.clone();
+        let store_cloned = store.cloned();
+        self.rate_limiter
+            .coalesce_thread_fetch(key, priority, move |handle| async move {
+                client_cloned
+                    .fetch_thread_inner(
+                        &clean_board,
+                        thread_no,
+                        store_cloned.as_ref(),
+                        priority,
+                        Some(&handle),
+                    )
+                    .await
+            })
+            .await
+    }
+
+    async fn fetch_thread_inner(
+        &self,
+        clean_board: &str,
+        thread_no: u64,
+        store: Option<&ArchiveStore>,
+        priority: RequestPriority,
+        inflight: Option<&InflightThreadHandle>,
+    ) -> Result<Thread, ApiError> {
+        if !matches!(self.transport, TransportBackend::Fixture) {
+            self.rate_limiter
+                .await_same_thread_poll_guard(clean_board, thread_no, priority, inflight)
+                .await;
+        }
+        let url = self.site.thread_url(clean_board, thread_no);
         let ims = store
-            .and_then(|s| s.find_thread_dir(&clean_board, thread_no))
+            .and_then(|s| s.find_thread_dir(clean_board, thread_no))
             .and_then(|d| ArchiveStore::if_modified_since(&d.join("thread.json")));
 
-        match self.send_conditional_get(&url, ims).await {
+        match self
+            .send_conditional_get_internal(
+                &RateLimitOrigin::ChanSite,
+                &url,
+                ims,
+                priority,
+                inflight,
+            )
+            .await
+        {
             TransportOutcome::NotModified => {
+                self.rate_limiter.record_thread_poll(clean_board, thread_no);
                 if let Some(s) = store
-                    && let Some(thread) = s.load_thread(&clean_board, thread_no)
+                    && let Some(thread) = s.load_thread(clean_board, thread_no)
                 {
-                    s.promote_board_thumbnails_for_thread(&clean_board, &thread);
-                    self.download_thread_thumbnails(Some(s), &clean_board, &thread);
+                    s.promote_board_thumbnails_for_thread(clean_board, &thread);
+                    self.download_thread_thumbnails(Some(s), clean_board, &thread);
                     return Ok(thread);
                 }
             }
             TransportOutcome::Ok(text) => {
+                self.rate_limiter.record_thread_poll(clean_board, thread_no);
                 if let Ok(remote_thread) = parse_thread(&text) {
                     let final_thread = if let Some(s) = store {
-                        if let Some(existing_thread) = s.load_thread(&clean_board, thread_no) {
+                        if let Some(existing_thread) = s.load_thread(clean_board, thread_no) {
                             let merged =
                                 super::merge_thread_posts(&existing_thread, &remote_thread);
-                            if s.save_thread(&clean_board, thread_no, &merged).is_none() {
-                                s.save_thread_json(&clean_board, thread_no, &text);
+                            if s.save_thread(clean_board, thread_no, &merged).is_none() {
+                                s.save_thread_json(clean_board, thread_no, &text);
                             }
                             merged
                         } else {
-                            s.save_thread_json(&clean_board, thread_no, &text);
+                            s.save_thread_json(clean_board, thread_no, &text);
                             remote_thread
                         }
                     } else {
                         remote_thread
                     };
 
-                    self.download_thread_thumbnails(store, &clean_board, &final_thread);
+                    self.download_thread_thumbnails(store, clean_board, &final_thread);
                     if let Some(s) = store
-                        && let Some(loaded) = s.load_thread(&clean_board, thread_no)
+                        && let Some(loaded) = s.load_thread(clean_board, thread_no)
                     {
                         return Ok(loaded);
                     }
@@ -707,18 +892,18 @@ impl ChanClient {
             }
             TransportOutcome::NotFound => {
                 if let Some(s) = store
-                    && let Some(mut thread) = s.load_thread(&clean_board, thread_no)
+                    && let Some(mut thread) = s.load_thread(clean_board, thread_no)
                 {
                     if let Some(op) = thread.posts.first_mut() {
                         op.archived = Some(1);
                     }
-                    let _ = s.save_thread(&clean_board, thread_no, &thread);
-                    self.download_thread_thumbnails(Some(s), &clean_board, &thread);
+                    let _ = s.save_thread(clean_board, thread_no, &thread);
+                    self.download_thread_thumbnails(Some(s), clean_board, &thread);
                     return Ok(thread);
                 }
 
                 if let Some(thread) =
-                    self.load_bundled_thread_fixture(store, &clean_board, thread_no)
+                    self.load_bundled_thread_fixture(store, clean_board, thread_no)
                 {
                     return Ok(thread);
                 }
@@ -727,18 +912,21 @@ impl ChanClient {
                     "Thread /{clean_board}/{thread_no} returned 404 Not Found"
                 )));
             }
+            TransportOutcome::RateLimited(msg) => {
+                return Err(ApiError::InvalidFormat(msg));
+            }
             TransportOutcome::Unavailable => {}
         }
 
         if let Some(s) = store
-            && let Some(thread) = s.load_thread(&clean_board, thread_no)
+            && let Some(thread) = s.load_thread(clean_board, thread_no)
         {
-            s.promote_board_thumbnails_for_thread(&clean_board, &thread);
-            self.download_thread_thumbnails(Some(s), &clean_board, &thread);
+            s.promote_board_thumbnails_for_thread(clean_board, &thread);
+            self.download_thread_thumbnails(Some(s), clean_board, &thread);
             return Ok(thread);
         }
 
-        if let Some(thread) = self.load_bundled_thread_fixture(store, &clean_board, thread_no) {
+        if let Some(thread) = self.load_bundled_thread_fixture(store, clean_board, thread_no) {
             return Ok(thread);
         }
 
@@ -753,12 +941,12 @@ impl ChanClient {
             post.no = thread_no + (post.no % 100);
         }
         if let Some(s) = store {
-            let _ = s.save_thread(&clean_board, thread_no, &fallback_thread);
-            self.download_thread_thumbnails(Some(s), &clean_board, &fallback_thread);
-            s.save_mock_thread_media(&clean_board, thread_no);
+            let _ = s.save_thread(clean_board, thread_no, &fallback_thread);
+            self.download_thread_thumbnails(Some(s), clean_board, &fallback_thread);
+            s.save_mock_thread_media(clean_board, thread_no);
         } else {
-            self.download_thread_thumbnails(None, &clean_board, &fallback_thread);
-            self.populate_private_mock_thread_media(&clean_board, thread_no, &fallback_thread);
+            self.download_thread_thumbnails(None, clean_board, &fallback_thread);
+            self.populate_private_mock_thread_media(clean_board, thread_no, &fallback_thread);
         }
         Ok(fallback_thread)
     }
@@ -1040,17 +1228,36 @@ impl ChanClient {
         store: Option<&ArchiveStore>,
         retries: usize,
     ) -> Result<MediaKey, ApiError> {
+        self.download_bytes_with_priority(url, dest, store, retries, RequestPriority::Background)
+            .await
+    }
+
+    async fn download_bytes_with_priority(
+        &self,
+        url: &str,
+        dest: &MediaKey,
+        store: Option<&ArchiveStore>,
+        retries: usize,
+        priority: RequestPriority,
+    ) -> Result<MediaKey, ApiError> {
         let TransportBackend::Reqwest(ref client) = self.transport else {
             return Err(ApiError::InvalidFormat(
                 "Offline fixture transport".to_string(),
             ));
         };
 
+        let origin = self.origin_for_url(url);
         let mut attempts = 0;
-        let mut last_err = String::new();
+        let max_attempts = retries.max(1);
+        let mut rate_limit_retried = false;
+        let last_err: String;
 
-        while attempts < retries.max(1) {
+        loop {
             attempts += 1;
+            let permit = self
+                .rate_limiter
+                .acquire_media_permit(&origin, priority)
+                .await;
             let req = client
                 .get(url)
                 .header("Referer", "https://boards.4channel.org/")
@@ -1071,6 +1278,8 @@ impl ChanClient {
                         let bytes = res.bytes().await.map_err(|e| {
                             ApiError::InvalidFormat(format!("Failed reading response stream: {}", e))
                         })?;
+                        drop(permit);
+                        self.rate_limiter.record_success(&origin);
                         match (dest, store) {
                             (MediaKey::Disk(path), Some(s)) => {
                                 s.write_media_file(path, &bytes)
@@ -1087,20 +1296,36 @@ impl ChanClient {
                             }
                         }
                         return Ok(dest.clone());
-                    } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS && attempts < retries
+                    } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                        || status == reqwest::StatusCode::SERVICE_UNAVAILABLE
                     {
-                        last_err = format!("HTTP 429 Too Many Requests (attempt {})", attempts);
-                        tokio::time::sleep(tokio::time::Duration::from_millis(1500)).await;
+                        let retry_after = res
+                            .headers()
+                            .get("retry-after")
+                            .and_then(|v| v.to_str().ok());
+                        drop(permit);
+                        self.rate_limiter
+                            .record_rate_limit_backoff(&origin, retry_after);
+                        if !rate_limit_retried {
+                            rate_limit_retried = true;
+                            continue;
+                        }
+                        last_err = format!("HTTP {} (attempt {})", status, attempts);
+                        break;
                     } else {
+                        drop(permit);
                         last_err = format!("HTTP {}", status);
                         break;
                     }
                 }
                 Err(e) => {
-                    last_err = format!("Network error: {}", e);
-                    if attempts < retries {
+                    drop(permit);
+                    if attempts < max_attempts {
                         tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+                        continue;
                     }
+                    last_err = format!("Network error: {}", e);
+                    break;
                 }
             }
         }
@@ -1265,7 +1490,15 @@ impl ChanClient {
             dest: dest.clone(),
         };
 
-        let res = self.download_bytes(media_url, &dest, store, 3).await;
+        let res = self
+            .download_bytes_with_priority(
+                media_url,
+                &dest,
+                store,
+                3,
+                RequestPriority::Interactive,
+            )
+            .await;
         if res.is_ok()
             && let Some(s) = store
         {
@@ -1353,6 +1586,9 @@ impl ChanClient {
                 super::posting::parse_captcha_json(&json)
             }
             TransportBackend::Reqwest(client) => {
+                self.rate_limiter
+                    .acquire_api_slot(&RateLimitOrigin::ChanSite, RequestPriority::Interactive)
+                    .await;
                 log_web_request("GET", &url);
                 let mut req = client
                     .get(&url)
@@ -1454,6 +1690,9 @@ impl ChanClient {
                 )
             }
             TransportBackend::Reqwest(client) => {
+                self.rate_limiter
+                    .acquire_api_slot(&RateLimitOrigin::ChanSite, RequestPriority::Interactive)
+                    .await;
                 log_web_request("POST", &url);
                 let mut req = client
                     .post(&url)
@@ -1531,6 +1770,9 @@ impl ChanClient {
                 )
             }
             TransportBackend::Reqwest(client) => {
+                self.rate_limiter
+                    .acquire_api_slot(&RateLimitOrigin::ChanSite, RequestPriority::Interactive)
+                    .await;
                 log_web_request("POST", &url);
                 let mut req = client
                     .post(&url)
@@ -1583,6 +1825,9 @@ impl ChanClient {
                 super::posting::parse_delete_response_html("<html><body></body></html>")
             }
             TransportBackend::Reqwest(client) => {
+                self.rate_limiter
+                    .acquire_api_slot(&RateLimitOrigin::ChanSite, RequestPriority::Interactive)
+                    .await;
                 log_web_request("POST", &url);
                 let mut req = client
                     .post(&url)

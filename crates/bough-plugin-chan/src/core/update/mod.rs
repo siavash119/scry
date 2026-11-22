@@ -76,7 +76,12 @@ impl ChanCore {
                     tasks.push(PluginTask::perform(
                         async move {
                             let res = client
-                                .fetch_thread(&b, t_no, store.as_ref())
+                                .fetch_thread_with_priority(
+                                    &b,
+                                    t_no,
+                                    store.as_ref(),
+                                    crate::model::api::RequestPriority::Background,
+                                )
                                 .await
                                 .map_err(|e| e.to_string());
                             (tab_id, b, t_no, res)

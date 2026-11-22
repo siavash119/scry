@@ -69,6 +69,7 @@ fn test_egui_all_5_chan_settings_sections_notes_settings_and_321_item_cross_plug
         "chan:general",
         "chan:auth",
         "chan:storage",
+        "chan:external_archives",
         "chan:screenshots",
         "chan:filters",
         "notes:general",
@@ -630,4 +631,98 @@ fn test_egui_ui_scale_general_setting_and_shortcuts_never_mismatch_pixels_per_po
     assert_output_tessellates_without_ppp_mismatch(&ctx, &out_settled_zero, "settled settings Ctrl+0");
     assert!((shell.settings().shell_settings().ui_scale - 1.0).abs() < 1e-4);
     assert!((ctx.zoom_factor() - 1.0).abs() < 1e-4);
+}
+
+#[test]
+fn test_egui_external_archives_and_network_settings_section_mutates_rate_limiter_live() {
+    let sandbox = TestSandbox::new("egui_external_archives_network_settings");
+    let profile =
+        ShellProfile::sandboxed("rschan-egui", "rschan", true, &sandbox).with_toolkit_id("egui");
+    let router = ViewRouter::new().with_plugin(ChanPlugin::new_plugin());
+    let mut shell = BrowserShell::new(profile, router);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    shell.run_headless_frame(&ctx, raw());
+    shell.open_settings_tab(Some("chan:external_archives"));
+    let out = shell.run_headless_frame(&ctx, raw());
+
+    fn collect_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        let mut texts = Vec::new();
+        for clipped in shapes {
+            if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                texts.push(t.galley.text().to_string());
+            } else if let egui::epaint::Shape::Vec(inner) = &clipped.shape {
+                for s in inner {
+                    if let egui::epaint::Shape::Text(t) = s {
+                        texts.push(t.galley.text().to_string());
+                    }
+                }
+            }
+        }
+        texts
+    }
+
+    let rendered = collect_texts(&out.shapes);
+    for expected in [
+        "External Archives & Network",
+        "Enforce Request Rate Limits",
+        "ChanSite API Min Interval",
+        "ChanSite Media Max Concurrent",
+        "ExternalArchive API Min Interval",
+        "ExternalArchive Media Max Concurrent",
+        "1050ms",
+        "1500ms",
+    ] {
+        assert!(
+            rendered.iter().any(|t| t.contains(expected)),
+            "Expected '{expected}' in rendered egui External Archives & Network section; got: {rendered:?}"
+        );
+    }
+
+    for msg in [
+        rschan::model::settings::SettingsMessage::ToggleEnforceRateLimits,
+        rschan::model::settings::SettingsMessage::IncreaseChanApiMinInterval,
+        rschan::model::settings::SettingsMessage::IncreaseChanMediaMaxConcurrent,
+        rschan::model::settings::SettingsMessage::DecreaseArchiveApiMinInterval,
+        rschan::model::settings::SettingsMessage::IncreaseArchiveMediaMaxConcurrent,
+    ] {
+        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, rschan::Message::Settings(msg));
+    }
+    shell.run_headless_frame(&ctx, raw());
+
+    let chan = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan");
+    assert!(!chan.settings.enforce_rate_limits);
+    assert_eq!(chan.settings.chan_api_min_interval_ms, 1100);
+    assert_eq!(chan.settings.chan_media_max_concurrent, 7);
+    assert_eq!(chan.settings.archive_api_min_interval_ms, 1400);
+    assert_eq!(chan.settings.archive_media_max_concurrent, 4);
+
+    let live_cfg = chan.client.rate_limit_config();
+    assert!(!live_cfg.enforce_rate_limits);
+    assert_eq!(live_cfg.chan_api_min_interval_ms, 1100);
+    assert_eq!(live_cfg.chan_media_max_concurrent, 7);
+    assert_eq!(live_cfg.archive_api_min_interval_ms, 1400);
+    assert_eq!(live_cfg.archive_media_max_concurrent, 4);
+
+    // Reset back to defaults
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        rschan::Message::Settings(rschan::model::settings::SettingsMessage::ResetRateLimits),
+    );
+    let chan = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan");
+    assert!(chan.settings.enforce_rate_limits);
+    assert_eq!(chan.settings.chan_api_min_interval_ms, 1050);
+    assert_eq!(chan.settings.chan_media_max_concurrent, 6);
+    assert_eq!(chan.settings.archive_api_min_interval_ms, 1500);
+    assert_eq!(chan.settings.archive_media_max_concurrent, 3);
+    assert_eq!(
+        chan.client.rate_limit_config(),
+        chan.settings.rate_limit_config()
+    );
 }

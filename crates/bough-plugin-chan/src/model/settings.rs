@@ -5,6 +5,10 @@ pub use bough_core::{CardWidthMode, CustomColors, TestSandbox};
 use serde::{Deserialize, Serialize};
 
 use crate::model::api::endpoint::ChanSite;
+use crate::model::api::rate_limiter::{
+    DEFAULT_ARCHIVE_API_MIN_INTERVAL_MS, DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT,
+    DEFAULT_CHAN_API_MIN_INTERVAL_MS, DEFAULT_CHAN_MEDIA_MAX_CONCURRENT, RateLimitConfig,
+};
 use crate::model::archive_store::ArchiveStore;
 use crate::model::cookie_store::CookieStore;
 pub use crate::model::screenshot_filename::{
@@ -69,6 +73,11 @@ pub struct AppSettings {
     pub screenshots_directory_override: Option<PathBuf>,
     pub screenshot_storage_mode: ScreenshotStorageMode,
     pub screenshot_filename_config: ScreenshotFilenameConfig,
+    pub enforce_rate_limits: bool,
+    pub chan_api_min_interval_ms: u64,
+    pub chan_media_max_concurrent: usize,
+    pub archive_api_min_interval_ms: u64,
+    pub archive_media_max_concurrent: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,6 +122,16 @@ struct AppSettingsWire {
     screenshot_storage_mode: ScreenshotStorageMode,
     #[serde(default)]
     screenshot_filename_config: ScreenshotFilenameConfig,
+    #[serde(default = "default_true")]
+    enforce_rate_limits: bool,
+    #[serde(default = "default_chan_api_min_interval_ms")]
+    chan_api_min_interval_ms: u64,
+    #[serde(default = "default_chan_media_max_concurrent")]
+    chan_media_max_concurrent: usize,
+    #[serde(default = "default_archive_api_min_interval_ms")]
+    archive_api_min_interval_ms: u64,
+    #[serde(default = "default_archive_media_max_concurrent")]
+    archive_media_max_concurrent: usize,
 }
 
 impl From<AppSettings> for AppSettingsWire {
@@ -152,6 +171,19 @@ impl From<AppSettings> for AppSettingsWire {
             screenshots_directory,
             screenshot_storage_mode: s.screenshot_storage_mode,
             screenshot_filename_config: s.screenshot_filename_config,
+            enforce_rate_limits: s.enforce_rate_limits,
+            chan_api_min_interval_ms: AppSettings::clamp_api_min_interval_ms(
+                s.chan_api_min_interval_ms,
+            ),
+            chan_media_max_concurrent: AppSettings::clamp_media_max_concurrent(
+                s.chan_media_max_concurrent,
+            ),
+            archive_api_min_interval_ms: AppSettings::clamp_api_min_interval_ms(
+                s.archive_api_min_interval_ms,
+            ),
+            archive_media_max_concurrent: AppSettings::clamp_media_max_concurrent(
+                s.archive_media_max_concurrent,
+            ),
         }
     }
 }
@@ -221,6 +253,19 @@ impl From<AppSettingsWire> for AppSettings {
             screenshots_directory_override,
             screenshot_storage_mode: w.screenshot_storage_mode,
             screenshot_filename_config: w.screenshot_filename_config,
+            enforce_rate_limits: w.enforce_rate_limits,
+            chan_api_min_interval_ms: AppSettings::clamp_api_min_interval_ms(
+                w.chan_api_min_interval_ms,
+            ),
+            chan_media_max_concurrent: AppSettings::clamp_media_max_concurrent(
+                w.chan_media_max_concurrent,
+            ),
+            archive_api_min_interval_ms: AppSettings::clamp_api_min_interval_ms(
+                w.archive_api_min_interval_ms,
+            ),
+            archive_media_max_concurrent: AppSettings::clamp_media_max_concurrent(
+                w.archive_media_max_concurrent,
+            ),
         }
     }
 }
@@ -248,6 +293,27 @@ pub const MAX_OP_COMMENT_MAX_HEIGHT: f32 = 2000.0;
 pub const DEFAULT_POST_CARD_MAX_WIDTH: f32 = 0.0;
 pub const MIN_POST_CARD_MAX_WIDTH: f32 = 240.0;
 pub const STEP_START_POST_CARD_MAX_WIDTH: f32 = 800.0;
+
+pub const MIN_API_MIN_INTERVAL_MS: u64 = 50;
+pub const MAX_API_MIN_INTERVAL_MS: u64 = 60_000;
+pub const MIN_MEDIA_MAX_CONCURRENT: usize = 1;
+pub const MAX_MEDIA_MAX_CONCURRENT: usize = 32;
+
+fn default_chan_api_min_interval_ms() -> u64 {
+    DEFAULT_CHAN_API_MIN_INTERVAL_MS
+}
+
+fn default_chan_media_max_concurrent() -> usize {
+    DEFAULT_CHAN_MEDIA_MAX_CONCURRENT
+}
+
+fn default_archive_api_min_interval_ms() -> u64 {
+    DEFAULT_ARCHIVE_API_MIN_INTERVAL_MS
+}
+
+fn default_archive_media_max_concurrent() -> usize {
+    DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT
+}
 
 fn default_auto_update_interval_secs() -> u64 {
     DEFAULT_AUTO_UPDATE_INTERVAL_SECS
@@ -307,6 +373,11 @@ impl Default for AppSettings {
             screenshots_directory_override: None,
             screenshot_storage_mode: ScreenshotStorageMode::HardPath,
             screenshot_filename_config: ScreenshotFilenameConfig::default(),
+            enforce_rate_limits: true,
+            chan_api_min_interval_ms: DEFAULT_CHAN_API_MIN_INTERVAL_MS,
+            chan_media_max_concurrent: DEFAULT_CHAN_MEDIA_MAX_CONCURRENT,
+            archive_api_min_interval_ms: DEFAULT_ARCHIVE_API_MIN_INTERVAL_MS,
+            archive_media_max_concurrent: DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT,
         }
     }
 }
@@ -378,6 +449,41 @@ impl AppSettings {
     /// Returns the effective post card max/fixed width in pixels (`0.0` if unlimited/expand, or `>= 240.0` with no upper cap).
     pub fn effective_post_card_max_width(&self) -> f32 {
         Self::clamp_post_card_max_width(self.post_card_max_width)
+    }
+
+    pub fn clamp_api_min_interval_ms(ms: u64) -> u64 {
+        ms.clamp(MIN_API_MIN_INTERVAL_MS, MAX_API_MIN_INTERVAL_MS)
+    }
+
+    pub fn clamp_media_max_concurrent(count: usize) -> usize {
+        count.clamp(MIN_MEDIA_MAX_CONCURRENT, MAX_MEDIA_MAX_CONCURRENT)
+    }
+
+    pub fn effective_chan_api_min_interval_ms(&self) -> u64 {
+        Self::clamp_api_min_interval_ms(self.chan_api_min_interval_ms)
+    }
+
+    pub fn effective_chan_media_max_concurrent(&self) -> usize {
+        Self::clamp_media_max_concurrent(self.chan_media_max_concurrent)
+    }
+
+    pub fn effective_archive_api_min_interval_ms(&self) -> u64 {
+        Self::clamp_api_min_interval_ms(self.archive_api_min_interval_ms)
+    }
+
+    pub fn effective_archive_media_max_concurrent(&self) -> usize {
+        Self::clamp_media_max_concurrent(self.archive_media_max_concurrent)
+    }
+
+    pub fn rate_limit_config(&self) -> RateLimitConfig {
+        RateLimitConfig {
+            enforce_rate_limits: self.enforce_rate_limits,
+            chan_api_min_interval_ms: self.effective_chan_api_min_interval_ms(),
+            chan_media_max_concurrent: self.effective_chan_media_max_concurrent(),
+            archive_api_min_interval_ms: self.effective_archive_api_min_interval_ms(),
+            archive_media_max_concurrent: self.effective_archive_media_max_concurrent(),
+            archive_interval_overrides_ms: HashMap::new(),
+        }
     }
 
     fn bind_dir_field(
@@ -609,6 +715,10 @@ pub struct ChanSettingsState<C = String> {
     pub screenshot_target_single_input: String,
     pub screenshot_target_selected_input: String,
     pub screenshot_target_full_input: String,
+    pub chan_api_min_interval_input: String,
+    pub chan_media_max_concurrent_input: String,
+    pub archive_api_min_interval_input: String,
+    pub archive_media_max_concurrent_input: String,
     pub is_authenticating_pass: bool,
     pub active_cookie_names: Vec<String>,
     pub has_active_pass: bool,
@@ -674,6 +784,16 @@ impl<C: CommentContent> ChanSettingsState<C> {
                 .screenshot_filename_config
                 .effective_target_full_stream()
                 .to_string(),
+            chan_api_min_interval_input: settings.effective_chan_api_min_interval_ms().to_string(),
+            chan_media_max_concurrent_input: settings
+                .effective_chan_media_max_concurrent()
+                .to_string(),
+            archive_api_min_interval_input: settings
+                .effective_archive_api_min_interval_ms()
+                .to_string(),
+            archive_media_max_concurrent_input: settings
+                .effective_archive_media_max_concurrent()
+                .to_string(),
             is_authenticating_pass: false,
             active_cookie_names: Vec::new(),
             has_active_pass: false,
@@ -702,12 +822,129 @@ impl<C: CommentContent> ChanSettingsState<C> {
             (settings.effective_op_comment_max_height().round() as u32).to_string();
         self.post_card_max_width_input =
             (settings.effective_post_card_max_width().round() as u32).to_string();
+        self.sync_rate_limit_inputs(settings);
         self.sync_screenshot_filename_inputs(settings);
         self.filter_inputs.clear();
         for (cat, text) in &settings.post_filters {
             self.filter_inputs
                 .insert(cat.clone(), C::from_plain_text(text));
         }
+    }
+
+    pub fn sync_rate_limit_inputs(&mut self, settings: &AppSettings) {
+        self.chan_api_min_interval_input =
+            settings.effective_chan_api_min_interval_ms().to_string();
+        self.chan_media_max_concurrent_input = settings
+            .effective_chan_media_max_concurrent()
+            .to_string();
+        self.archive_api_min_interval_input =
+            settings.effective_archive_api_min_interval_ms().to_string();
+        self.archive_media_max_concurrent_input = settings
+            .effective_archive_media_max_concurrent()
+            .to_string();
+    }
+
+    pub fn step_chan_api_min_interval(&mut self, settings: &mut AppSettings, delta: i64) {
+        let cur = settings.effective_chan_api_min_interval_ms();
+        let raw = if delta >= 0 {
+            cur.saturating_add(delta as u64)
+        } else {
+            cur.saturating_sub(delta.unsigned_abs())
+        };
+        let next = AppSettings::clamp_api_min_interval_ms(raw);
+        settings.chan_api_min_interval_ms = next;
+        self.chan_api_min_interval_input = next.to_string();
+    }
+
+    pub fn apply_chan_api_min_interval_input(&mut self, settings: &mut AppSettings) -> bool {
+        if let Ok(parsed) = self.chan_api_min_interval_input.trim().parse::<u64>() {
+            settings.chan_api_min_interval_ms = AppSettings::clamp_api_min_interval_ms(parsed);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn step_chan_media_max_concurrent(&mut self, settings: &mut AppSettings, delta: isize) {
+        let cur = settings.effective_chan_media_max_concurrent();
+        let raw = if delta >= 0 {
+            cur.saturating_add(delta as usize)
+        } else {
+            cur.saturating_sub(delta.unsigned_abs())
+        };
+        let next = AppSettings::clamp_media_max_concurrent(raw);
+        settings.chan_media_max_concurrent = next;
+        self.chan_media_max_concurrent_input = next.to_string();
+    }
+
+    pub fn apply_chan_media_max_concurrent_input(&mut self, settings: &mut AppSettings) -> bool {
+        if let Ok(parsed) = self.chan_media_max_concurrent_input.trim().parse::<usize>()
+            && parsed > 0
+        {
+            settings.chan_media_max_concurrent = AppSettings::clamp_media_max_concurrent(parsed);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn step_archive_api_min_interval(&mut self, settings: &mut AppSettings, delta: i64) {
+        let cur = settings.effective_archive_api_min_interval_ms();
+        let raw = if delta >= 0 {
+            cur.saturating_add(delta as u64)
+        } else {
+            cur.saturating_sub(delta.unsigned_abs())
+        };
+        let next = AppSettings::clamp_api_min_interval_ms(raw);
+        settings.archive_api_min_interval_ms = next;
+        self.archive_api_min_interval_input = next.to_string();
+    }
+
+    pub fn apply_archive_api_min_interval_input(&mut self, settings: &mut AppSettings) -> bool {
+        if let Ok(parsed) = self.archive_api_min_interval_input.trim().parse::<u64>() {
+            settings.archive_api_min_interval_ms = AppSettings::clamp_api_min_interval_ms(parsed);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn step_archive_media_max_concurrent(&mut self, settings: &mut AppSettings, delta: isize) {
+        let cur = settings.effective_archive_media_max_concurrent();
+        let raw = if delta >= 0 {
+            cur.saturating_add(delta as usize)
+        } else {
+            cur.saturating_sub(delta.unsigned_abs())
+        };
+        let next = AppSettings::clamp_media_max_concurrent(raw);
+        settings.archive_media_max_concurrent = next;
+        self.archive_media_max_concurrent_input = next.to_string();
+    }
+
+    pub fn apply_archive_media_max_concurrent_input(
+        &mut self,
+        settings: &mut AppSettings,
+    ) -> bool {
+        if let Ok(parsed) = self
+            .archive_media_max_concurrent_input
+            .trim()
+            .parse::<usize>()
+            && parsed > 0
+        {
+            settings.archive_media_max_concurrent = AppSettings::clamp_media_max_concurrent(parsed);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn reset_rate_limits(&mut self, settings: &mut AppSettings) {
+        settings.enforce_rate_limits = true;
+        settings.chan_api_min_interval_ms = DEFAULT_CHAN_API_MIN_INTERVAL_MS;
+        settings.chan_media_max_concurrent = DEFAULT_CHAN_MEDIA_MAX_CONCURRENT;
+        settings.archive_api_min_interval_ms = DEFAULT_ARCHIVE_API_MIN_INTERVAL_MS;
+        settings.archive_media_max_concurrent = DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT;
+        self.sync_rate_limit_inputs(settings);
     }
 
     pub fn sync_site_inputs(&mut self, settings: &AppSettings) {
@@ -1572,6 +1809,107 @@ impl<C: CommentContent> ChanSettingsState<C> {
                     ..SettingsEffect::none()
                 }
             }
+            SettingsEdit::ToggleEnforceRateLimits => {
+                settings.enforce_rate_limits = !settings.enforce_rate_limits;
+                SettingsEffect::save_rate_limits()
+            }
+            SettingsEdit::ChanApiMinIntervalInputChanged(val) => {
+                self.chan_api_min_interval_input = val;
+                if self.apply_chan_api_min_interval_input(settings) {
+                    SettingsEffect::save_rate_limits()
+                } else {
+                    SettingsEffect::none()
+                }
+            }
+            SettingsEdit::IncreaseChanApiMinInterval => {
+                self.step_chan_api_min_interval(settings, 50);
+                SettingsEffect::save_rate_limits()
+            }
+            SettingsEdit::DecreaseChanApiMinInterval => {
+                self.step_chan_api_min_interval(settings, -50);
+                SettingsEffect::save_rate_limits()
+            }
+            SettingsEdit::ResetChanApiMinInterval => {
+                settings.chan_api_min_interval_ms = DEFAULT_CHAN_API_MIN_INTERVAL_MS;
+                self.chan_api_min_interval_input = DEFAULT_CHAN_API_MIN_INTERVAL_MS.to_string();
+                SettingsEffect::save_rate_limits_ok("Reset ChanSite API min interval to 1050ms.")
+            }
+            SettingsEdit::ChanMediaMaxConcurrentInputChanged(val) => {
+                self.chan_media_max_concurrent_input = val;
+                if self.apply_chan_media_max_concurrent_input(settings) {
+                    SettingsEffect::save_rate_limits()
+                } else {
+                    SettingsEffect::none()
+                }
+            }
+            SettingsEdit::IncreaseChanMediaMaxConcurrent => {
+                self.step_chan_media_max_concurrent(settings, 1);
+                SettingsEffect::save_rate_limits()
+            }
+            SettingsEdit::DecreaseChanMediaMaxConcurrent => {
+                self.step_chan_media_max_concurrent(settings, -1);
+                SettingsEffect::save_rate_limits()
+            }
+            SettingsEdit::ResetChanMediaMaxConcurrent => {
+                settings.chan_media_max_concurrent = DEFAULT_CHAN_MEDIA_MAX_CONCURRENT;
+                self.chan_media_max_concurrent_input =
+                    DEFAULT_CHAN_MEDIA_MAX_CONCURRENT.to_string();
+                SettingsEffect::save_rate_limits_ok("Reset ChanSite media concurrency to 6.")
+            }
+            SettingsEdit::ArchiveApiMinIntervalInputChanged(val) => {
+                self.archive_api_min_interval_input = val;
+                if self.apply_archive_api_min_interval_input(settings) {
+                    SettingsEffect::save_rate_limits()
+                } else {
+                    SettingsEffect::none()
+                }
+            }
+            SettingsEdit::IncreaseArchiveApiMinInterval => {
+                self.step_archive_api_min_interval(settings, 100);
+                SettingsEffect::save_rate_limits()
+            }
+            SettingsEdit::DecreaseArchiveApiMinInterval => {
+                self.step_archive_api_min_interval(settings, -100);
+                SettingsEffect::save_rate_limits()
+            }
+            SettingsEdit::ResetArchiveApiMinInterval => {
+                settings.archive_api_min_interval_ms = DEFAULT_ARCHIVE_API_MIN_INTERVAL_MS;
+                self.archive_api_min_interval_input =
+                    DEFAULT_ARCHIVE_API_MIN_INTERVAL_MS.to_string();
+                SettingsEffect::save_rate_limits_ok(
+                    "Reset ExternalArchive API min interval to 1500ms.",
+                )
+            }
+            SettingsEdit::ArchiveMediaMaxConcurrentInputChanged(val) => {
+                self.archive_media_max_concurrent_input = val;
+                if self.apply_archive_media_max_concurrent_input(settings) {
+                    SettingsEffect::save_rate_limits()
+                } else {
+                    SettingsEffect::none()
+                }
+            }
+            SettingsEdit::IncreaseArchiveMediaMaxConcurrent => {
+                self.step_archive_media_max_concurrent(settings, 1);
+                SettingsEffect::save_rate_limits()
+            }
+            SettingsEdit::DecreaseArchiveMediaMaxConcurrent => {
+                self.step_archive_media_max_concurrent(settings, -1);
+                SettingsEffect::save_rate_limits()
+            }
+            SettingsEdit::ResetArchiveMediaMaxConcurrent => {
+                settings.archive_media_max_concurrent = DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT;
+                self.archive_media_max_concurrent_input =
+                    DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT.to_string();
+                SettingsEffect::save_rate_limits_ok(
+                    "Reset ExternalArchive media concurrency to 3.",
+                )
+            }
+            SettingsEdit::ResetRateLimits => {
+                self.reset_rate_limits(settings);
+                SettingsEffect::save_rate_limits_ok(
+                    "Reset network rate limits and concurrency to defaults.",
+                )
+            }
         }
     }
 }
@@ -1586,6 +1924,7 @@ pub struct SettingsEffect {
     pub recompile_filters: bool,
     pub rebind_archive: bool,
     pub rebind_client: bool,
+    pub update_rate_limits: bool,
     pub ensure_dirs: Vec<PathBuf>,
     pub status: Option<Result<String, String>>,
 }
@@ -1598,8 +1937,26 @@ impl SettingsEffect {
             recompile_filters: false,
             rebind_archive: false,
             rebind_client: false,
+            update_rate_limits: false,
             ensure_dirs: Vec::new(),
             status: None,
+        }
+    }
+
+    pub fn save_rate_limits() -> Self {
+        Self {
+            save_settings: true,
+            update_rate_limits: true,
+            ..Self::none()
+        }
+    }
+
+    pub fn save_rate_limits_ok(msg: impl Into<String>) -> Self {
+        Self {
+            save_settings: true,
+            update_rate_limits: true,
+            status: Some(Ok(msg.into())),
+            ..Self::none()
         }
     }
 
@@ -1691,6 +2048,24 @@ pub enum SettingsEdit {
     SiteSysBaseChanged(String),
     SaveSiteConfig,
     ResetSiteConfig,
+    ToggleEnforceRateLimits,
+    ChanApiMinIntervalInputChanged(String),
+    IncreaseChanApiMinInterval,
+    DecreaseChanApiMinInterval,
+    ResetChanApiMinInterval,
+    ChanMediaMaxConcurrentInputChanged(String),
+    IncreaseChanMediaMaxConcurrent,
+    DecreaseChanMediaMaxConcurrent,
+    ResetChanMediaMaxConcurrent,
+    ArchiveApiMinIntervalInputChanged(String),
+    IncreaseArchiveApiMinInterval,
+    DecreaseArchiveApiMinInterval,
+    ResetArchiveApiMinInterval,
+    ArchiveMediaMaxConcurrentInputChanged(String),
+    IncreaseArchiveMediaMaxConcurrent,
+    DecreaseArchiveMediaMaxConcurrent,
+    ResetArchiveMediaMaxConcurrent,
+    ResetRateLimits,
 }
 
 /// Toolkit-free settings message emitted by [`chan_settings_section_spec`] and handled by `ChanPlugin`.
@@ -1764,10 +2139,28 @@ pub enum SettingsMessage {
     SiteSysBaseChanged(String),
     SaveSiteConfig,
     ResetSiteConfig,
+    ToggleEnforceRateLimits,
+    ChanApiMinIntervalInputChanged(String),
+    IncreaseChanApiMinInterval,
+    DecreaseChanApiMinInterval,
+    ResetChanApiMinInterval,
+    ChanMediaMaxConcurrentInputChanged(String),
+    IncreaseChanMediaMaxConcurrent,
+    DecreaseChanMediaMaxConcurrent,
+    ResetChanMediaMaxConcurrent,
+    ArchiveApiMinIntervalInputChanged(String),
+    IncreaseArchiveApiMinInterval,
+    DecreaseArchiveApiMinInterval,
+    ResetArchiveApiMinInterval,
+    ArchiveMediaMaxConcurrentInputChanged(String),
+    IncreaseArchiveMediaMaxConcurrent,
+    DecreaseArchiveMediaMaxConcurrent,
+    ResetArchiveMediaMaxConcurrent,
+    ResetRateLimits,
 }
 
-/// Builds the 100% declarative [`bough_runtime::SettingsSectionSpec`] for any of the five
-/// `ChanPlugin` settings sections (`general`, `auth`, `storage`, `screenshots`, `filters`).
+/// Builds the 100% declarative [`bough_runtime::SettingsSectionSpec`] for any of the six
+/// `ChanPlugin` settings sections (`general`, `auth`, `storage`, `external_archives`, `screenshots`, `filters`).
 pub fn chan_settings_section_spec(
     section_id: &str,
     state: &ChanSettingsState<String>,
@@ -1778,10 +2171,174 @@ pub fn chan_settings_section_spec(
     match section_id {
         "auth" => build_auth_section_spec(state, settings),
         "storage" => build_storage_section_spec(state, settings, default_storage_dir),
+        "external_archives" => build_external_archives_section_spec(state, settings),
         "screenshots" => build_screenshots_section_spec(state, settings, default_screenshots_dir),
         "filters" => build_filters_section_spec(state, settings),
         _ => build_general_section_spec(state, settings),
     }
+}
+
+fn build_external_archives_section_spec(
+    state: &ChanSettingsState<String>,
+    settings: &AppSettings,
+) -> bough_runtime::SettingsSectionSpec<SettingsMessage> {
+    use bough_runtime::{
+        SettingsBadgeSpec, SettingsButtonSpec, SettingsCardSpec, SettingsControlSpec,
+        SettingsInlineInput, SettingsSectionSpec, SettingsTone,
+    };
+
+    let eff_chan_ms = settings.effective_chan_api_min_interval_ms();
+    let eff_chan_conc = settings.effective_chan_media_max_concurrent();
+    let eff_arch_ms = settings.effective_archive_api_min_interval_ms();
+    let eff_arch_conc = settings.effective_archive_media_max_concurrent();
+
+    let is_modified = !settings.enforce_rate_limits
+        || eff_chan_ms != DEFAULT_CHAN_API_MIN_INTERVAL_MS
+        || eff_chan_conc != DEFAULT_CHAN_MEDIA_MAX_CONCURRENT
+        || eff_arch_ms != DEFAULT_ARCHIVE_API_MIN_INTERVAL_MS
+        || eff_arch_conc != DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT;
+
+    let status_badge = if settings.enforce_rate_limits {
+        SettingsBadgeSpec::new(
+            "✓ Enforcing Per-Origin Pacing",
+            SettingsTone::Success,
+        )
+    } else {
+        SettingsBadgeSpec::new(
+            "⚡ Bypassing Client Spacing (429 Retry-After Active)",
+            SettingsTone::Warning,
+        )
+    };
+
+    let mut pacing_card = SettingsCardSpec::new(
+        "Request Rate Limiting & Concurrency",
+        vec![
+            SettingsControlSpec::StatusBadges {
+                badges: vec![
+                    status_badge,
+                    SettingsBadgeSpec::new("Interactive > Background Lanes", SettingsTone::Muted),
+                    SettingsBadgeSpec::new("In-Flight Thread Coalescing", SettingsTone::Muted),
+                ],
+            },
+            SettingsControlSpec::toggle(
+                "Enforce Request Rate Limits",
+                Some(
+                    "Pace API JSON requests and bound CDN concurrency per origin (disabling bypasses client spacing delays while preserving HTTP 429 / 503 Retry-After backoff)."
+                        .to_string(),
+                ),
+                settings.enforce_rate_limits,
+                |_| SettingsMessage::ToggleEnforceRateLimits,
+            ),
+            SettingsControlSpec::Stepper {
+                label: "ChanSite API Min Interval".to_string(),
+                description: Some(
+                    "Minimum spacing in milliseconds between live imageboard JSON API requests (default 1050ms; repeated background polls of the same thread also enforce >= 10s)."
+                        .to_string(),
+                ),
+                value_display: format!("{eff_chan_ms}ms"),
+                inline_input: Some(SettingsInlineInput::new(
+                    &state.chan_api_min_interval_input,
+                    "1050",
+                    64.0,
+                    SettingsMessage::ChanApiMinIntervalInputChanged,
+                )),
+                decrement_label: "−50ms".to_string(),
+                on_decrement: (eff_chan_ms > MIN_API_MIN_INTERVAL_MS)
+                    .then_some(SettingsMessage::DecreaseChanApiMinInterval),
+                increment_label: "+50ms".to_string(),
+                on_increment: (eff_chan_ms < MAX_API_MIN_INTERVAL_MS)
+                    .then_some(SettingsMessage::IncreaseChanApiMinInterval),
+                extra_chips: Vec::new(),
+                reset: (eff_chan_ms != DEFAULT_CHAN_API_MIN_INTERVAL_MS).then(|| {
+                    SettingsButtonSpec::chip("Reset", SettingsMessage::ResetChanApiMinInterval)
+                }),
+            },
+            SettingsControlSpec::Stepper {
+                label: "ChanSite Media Max Concurrent".to_string(),
+                description: Some(
+                    "Maximum simultaneous thumbnail and original media downloads from the primary imageboard CDN (default 6)."
+                        .to_string(),
+                ),
+                value_display: format!("{eff_chan_conc}"),
+                inline_input: Some(SettingsInlineInput::new(
+                    &state.chan_media_max_concurrent_input,
+                    "6",
+                    48.0,
+                    SettingsMessage::ChanMediaMaxConcurrentInputChanged,
+                )),
+                decrement_label: "−1".to_string(),
+                on_decrement: (eff_chan_conc > MIN_MEDIA_MAX_CONCURRENT)
+                    .then_some(SettingsMessage::DecreaseChanMediaMaxConcurrent),
+                increment_label: "+1".to_string(),
+                on_increment: (eff_chan_conc < MAX_MEDIA_MAX_CONCURRENT)
+                    .then_some(SettingsMessage::IncreaseChanMediaMaxConcurrent),
+                extra_chips: Vec::new(),
+                reset: (eff_chan_conc != DEFAULT_CHAN_MEDIA_MAX_CONCURRENT).then(|| {
+                    SettingsButtonSpec::chip("Reset", SettingsMessage::ResetChanMediaMaxConcurrent)
+                }),
+            },
+            SettingsControlSpec::Stepper {
+                label: "ExternalArchive API Min Interval".to_string(),
+                description: Some(
+                    "Default minimum spacing in milliseconds per third-party ExternalArchive JSON API domain (default 1500ms, burst 2)."
+                        .to_string(),
+                ),
+                value_display: format!("{eff_arch_ms}ms"),
+                inline_input: Some(SettingsInlineInput::new(
+                    &state.archive_api_min_interval_input,
+                    "1500",
+                    64.0,
+                    SettingsMessage::ArchiveApiMinIntervalInputChanged,
+                )),
+                decrement_label: "−100ms".to_string(),
+                on_decrement: (eff_arch_ms > MIN_API_MIN_INTERVAL_MS)
+                    .then_some(SettingsMessage::DecreaseArchiveApiMinInterval),
+                increment_label: "+100ms".to_string(),
+                on_increment: (eff_arch_ms < MAX_API_MIN_INTERVAL_MS)
+                    .then_some(SettingsMessage::IncreaseArchiveApiMinInterval),
+                extra_chips: Vec::new(),
+                reset: (eff_arch_ms != DEFAULT_ARCHIVE_API_MIN_INTERVAL_MS).then(|| {
+                    SettingsButtonSpec::chip("Reset", SettingsMessage::ResetArchiveApiMinInterval)
+                }),
+            },
+            SettingsControlSpec::Stepper {
+                label: "ExternalArchive Media Max Concurrent".to_string(),
+                description: Some(
+                    "Maximum simultaneous thumbnail and media downloads per ExternalArchive host (default 3)."
+                        .to_string(),
+                ),
+                value_display: format!("{eff_arch_conc}"),
+                inline_input: Some(SettingsInlineInput::new(
+                    &state.archive_media_max_concurrent_input,
+                    "3",
+                    48.0,
+                    SettingsMessage::ArchiveMediaMaxConcurrentInputChanged,
+                )),
+                decrement_label: "−1".to_string(),
+                on_decrement: (eff_arch_conc > MIN_MEDIA_MAX_CONCURRENT)
+                    .then_some(SettingsMessage::DecreaseArchiveMediaMaxConcurrent),
+                increment_label: "+1".to_string(),
+                on_increment: (eff_arch_conc < MAX_MEDIA_MAX_CONCURRENT)
+                    .then_some(SettingsMessage::IncreaseArchiveMediaMaxConcurrent),
+                extra_chips: Vec::new(),
+                reset: (eff_arch_conc != DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT).then(|| {
+                    SettingsButtonSpec::chip(
+                        "Reset",
+                        SettingsMessage::ResetArchiveMediaMaxConcurrent,
+                    )
+                }),
+            },
+        ],
+    )
+    .with_subtitle(
+        "Two-lane priority traffic coordinator separating JSON API spacing from concurrent media CDN transfers.",
+    );
+
+    if is_modified {
+        pacing_card = pacing_card.with_reset("Reset Defaults", SettingsMessage::ResetRateLimits);
+    }
+
+    SettingsSectionSpec::new(vec![pacing_card])
 }
 
 fn site_text_input(

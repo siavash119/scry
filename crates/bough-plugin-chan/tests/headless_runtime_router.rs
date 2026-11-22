@@ -1281,7 +1281,14 @@ async fn test_headless_chan_core_declarative_settings_and_screenshot_pipeline() 
         .collect();
     assert_eq!(
         section_ids,
-        vec!["general", "auth", "storage", "screenshots", "filters"]
+        vec![
+            "general",
+            "auth",
+            "storage",
+            "external_archives",
+            "screenshots",
+            "filters"
+        ]
     );
     for sec in &section_ids {
         let spec = h

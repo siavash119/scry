@@ -6,12 +6,14 @@ pub mod endpoint;
 pub mod index;
 pub mod post;
 pub mod posting;
+pub mod rate_limiter;
 
 pub use archive::Archive;
 pub use board::{Board, BoardCooldowns, BoardsResponse};
 pub use catalog::{CatalogExt, CatalogPage, CatalogResponse, CatalogThread};
 pub use client::ChanClient;
 pub use endpoint::ChanSite;
+pub use rate_limiter::{RateLimitConfig, RateLimitOrigin, RateLimiter, RequestPriority};
 pub use index::{IndexPage, PageThread, PageThreadStub, ThreadsIndexResponse, ThreadsPage};
 pub use post::{
     annotate_you_quotes, clean_html_comment, decode_html_entities, merge_thread_posts,

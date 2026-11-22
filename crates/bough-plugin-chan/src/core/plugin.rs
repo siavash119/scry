@@ -39,6 +39,11 @@ impl ChanCore {
         if self.client.site != self.settings.site || self.client.is_fixture() != self.is_sandboxed()
         {
             self.rebuild_client();
+        } else {
+            let desired = self.settings.rate_limit_config();
+            if self.client.rate_limit_config() != desired {
+                self.client.apply_rate_limits(desired);
+            }
         }
         self.client.bind_private_bytes(media.private_bytes().clone());
     }
@@ -1019,6 +1024,10 @@ impl PluginCore for ChanCore {
             PluginSettingsSection {
                 id: "storage".to_string(),
                 label: "Archives & Storage".to_string(),
+            },
+            PluginSettingsSection {
+                id: "external_archives".to_string(),
+                label: "External Archives & Network".to_string(),
             },
             PluginSettingsSection {
                 id: "screenshots".to_string(),
