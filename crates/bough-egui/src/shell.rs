@@ -594,6 +594,21 @@ impl BrowserShell {
         &mut self.settings
     }
 
+    /// Runs a [`SettingsController`] state transition against `self.router` and coordinates all
+    /// resulting [`SettingsOutcome`] side effects.
+    pub fn apply_settings(
+        &mut self,
+        f: impl FnOnce(&mut SettingsController, &mut ViewRouter) -> SettingsOutcome,
+    ) {
+        let out = f(&mut self.settings, &mut self.router);
+        self.apply_settings_outcome(out);
+    }
+
+    /// Stages text in the in-memory sandbox clipboard when running under a sandboxed [`ShellProfile`].
+    pub fn set_sandbox_clipboard_text(&mut self, text: impl Into<String>) {
+        self.write_clipboard(ClipboardPayload::Text(text.into()));
+    }
+
     pub fn workspace(&self) -> &ShellWorkspace {
         &self.workspace
     }
@@ -1691,6 +1706,49 @@ impl BrowserShell {
     }
 
     pub(crate) fn apply_settings_outcome(&mut self, out: SettingsOutcome) {
+        if let Some(payload) = out.clipboard_write {
+            self.write_clipboard(payload);
+        }
+
+        if let Some(read_req) = out.clipboard_read {
+            if self.settings.profile().is_sandboxed {
+                let data = self.read_sandbox_clipboard(read_req.kind);
+                let sev = (read_req.on_read)(data);
+                let next = self.settings.handle(sev, &mut self.router);
+                self.apply_settings_outcome(next);
+            } else if let Some(rt) = shared_tokio_runtime() {
+                let tx = self.async_tx.clone();
+                let repaint = Arc::clone(&self.repaint_ctx);
+                let handle = rt.spawn(async move {
+                    let kind = read_req.kind;
+                    let data = tokio::task::spawn_blocking(move || {
+                        let mut res = ClipboardReadData::default();
+                        if let Ok(mut cb) = arboard::Clipboard::new()
+                            && matches!(
+                                kind,
+                                ClipboardReadKind::Text | ClipboardReadKind::TextOrImage
+                            )
+                            && let Ok(t) = cb.get_text()
+                            && !t.is_empty()
+                        {
+                            res.text = Some(t);
+                        }
+                        res
+                    })
+                    .await
+                    .unwrap_or_default();
+                    let sev = (read_req.on_read)(data);
+                    let _ = tx.send(AsyncShellEvent::Settings(sev));
+                    if let Ok(guard) = repaint.lock()
+                        && let Some(ref ctx) = *guard
+                    {
+                        ctx.request_repaint();
+                    }
+                });
+                self.task_aborts.push(handle.abort_handle());
+            }
+        }
+
         if let Some(fut) = out.async_task
             && let Some(rt) = shared_tokio_runtime()
         {
@@ -1714,6 +1772,9 @@ impl BrowserShell {
                     SettingsPickerKind::BackupFile { .. } => SettingsEvent::backup_file_picked(None),
                     SettingsPickerKind::ExportFile { .. } => SettingsEvent::export_file_picked(None),
                     SettingsPickerKind::ImportFile { .. } => SettingsEvent::import_file_picked(None),
+                    SettingsPickerKind::CookieImportFile { .. } => {
+                        SettingsEvent::cookie_import_file_picked(None)
+                    }
                     SettingsPickerKind::ProfilePath { kind, .. } => {
                         SettingsEvent::profile_path_picked(kind, None)
                     }
@@ -1753,6 +1814,17 @@ impl BrowserShell {
                         );
                         self.spawn_os_file_dialog(spec, |p| {
                             AsyncShellEvent::Settings(SettingsEvent::import_file_picked(p))
+                        });
+                    }
+                    SettingsPickerKind::CookieImportFile { start_dir } => {
+                        let spec = FileDialogSpec::open_file(
+                            "Import Cookies",
+                            Some(start_dir),
+                            "Cookie & Browser Files",
+                            ["txt", "json", "curl", "sqlite", "sqlite3", "db"],
+                        );
+                        self.spawn_os_file_dialog(spec, |p| {
+                            AsyncShellEvent::Settings(SettingsEvent::cookie_import_file_picked(p))
                         });
                     }
                     SettingsPickerKind::ProfilePath { kind, start } => {

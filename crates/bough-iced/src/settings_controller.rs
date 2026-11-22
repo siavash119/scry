@@ -8,9 +8,11 @@ use bough_core::{
 use iced::{Element, Size, Task, Widget};
 
 pub use bough_runtime::{
-    ColorDraftKey, KeybindDraftKey, PendingSettingsReset, PluginSettingsSummary, ProfilePathKind,
-    SettingsAsyncFuture, SettingsBackupStatus, SettingsController, SettingsEvent, SettingsOutcome,
-    SettingsPickerKind, SettingsPluginHost, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
+    ALL_PLUGINS_COOKIE_SCOPE, ColorDraftKey, KeybindDraftKey, PendingSettingsReset,
+    PluginSettingsSummary, PrivacyCookieDomainSummary, PrivacyCookieTargetSummary,
+    PrivacyCookiesViewModel, PrivacyStoredCookieRow, ProfilePathKind, SettingsAsyncFuture,
+    SettingsBackupStatus, SettingsController, SettingsEvent, SettingsOutcome, SettingsPickerKind,
+    SettingsPluginHost, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
     ordered_settings_sections,
 };
 
@@ -18,7 +20,8 @@ use crate::input_capture::capture_focused_keyboard;
 use crate::media::MediaCache;
 use crate::plugin::{PluginOutcome, PluginRoute, PluginUpdateContext};
 use crate::profile::{
-    pick_directory, pick_open_settings_file, pick_save_file, pick_save_settings_file,
+    pick_directory, pick_open_cookie_import_file, pick_open_settings_file, pick_save_file,
+    pick_save_settings_file,
 };
 use crate::router::{RouterMessage, ViewRouter};
 use crate::settings_view::{
@@ -155,6 +158,7 @@ impl SettingsControllerIcedExt for SettingsController {
             status: self.status(),
             is_standalone_window,
         };
+        let privacy_vm = self.privacy_cookies_view_model(router);
         let settings_ctx = SettingsViewContext {
             active_section: sec,
             surface_size,
@@ -171,6 +175,7 @@ impl SettingsControllerIcedExt for SettingsController {
             custom_color_drafts: self.custom_color_drafts(),
             keybind_drafts: self.keybind_drafts(),
             fallback_browser_draft: self.fallback_browser_draft(),
+            privacy_vm: &privacy_vm,
             backup_ui,
             plugins: &summaries,
             collisions: &collisions,
@@ -412,6 +417,10 @@ pub(crate) fn run_settings_picker_task(req: SettingsPickerKind) -> Task<Settings
         SettingsPickerKind::ImportFile { default_path } => Task::perform(
             pick_open_settings_file(default_path),
             SettingsEvent::import_file_picked,
+        ),
+        SettingsPickerKind::CookieImportFile { start_dir } => Task::perform(
+            pick_open_cookie_import_file(start_dir),
+            SettingsEvent::cookie_import_file_picked,
         ),
         SettingsPickerKind::ProfilePath { kind, start } => match kind {
             ProfilePathKind::ConfigDir => Task::perform(

@@ -1,21 +1,24 @@
 use std::collections::HashMap;
 
 use bough_core::{
-    CustomColors, ImageScalingMode, KeybindCollision, ShellCommand, ShellSettings, ThemePreset,
-    default_shell_keybinds, default_stream_keybind_specs, parse_keybind_sequence_csv,
+    CookieClass, CustomColors, DEFAULT_SHELL_USER_AGENT, ImageScalingMode, KeybindCollision,
+    ShellCommand, ShellSettings, ThemePreset, default_shell_keybinds, default_stream_keybind_specs,
+    parse_keybind_sequence_csv,
 };
-use iced::widget::{Space, button, column, container, row, scrollable, text, text_input};
-use iced::{Alignment, Element, Length, Size, Widget};
+use iced::widget::{Space, button, checkbox, column, container, row, scrollable, text, text_input};
+use iced::{Alignment, Border, Element, Length, Size, Widget};
 
 use crate::input_capture::capture_focused_keyboard;
 use crate::page_layout::PageLayout;
 pub use crate::plugin::SettingsStatus;
 use crate::profile::ShellProfile;
 use crate::settings_form::{
-    SettingsPathRowSpec, settings_card, settings_danger_button, settings_path_row,
-    settings_reset_chip, settings_row, settings_toggle_row,
+    SETTINGS_ROW_STACK_BREAKPOINT, SettingsPathRowSpec, settings_card, settings_danger_button,
+    settings_path_row, settings_reset_chip, settings_row, settings_toggle_row,
 };
-use crate::theme::{AppPalette, hex_to_color, text_input_style, validated_text_input_style};
+use crate::theme::{
+    AppPalette, checkbox_style, hex_to_color, text_input_style, validated_text_input_style,
+};
 use crate::toolbar::{
     Toolbar, toolbar_button, toolbar_disabled_button_style, toolbar_pill, toolbar_toggle_button,
 };
@@ -47,10 +50,55 @@ pub fn settings_smooth_keyboard_scrolling_id() -> iced::widget::Id {
     iced::widget::Id::new("bough_settings_smooth_keyboard_scrolling")
 }
 
+/// Stable widget identifier for the Privacy & HTTP User-Agent Policy card in `Session & Privacy`.
+pub fn settings_privacy_policy_card_id() -> iced::widget::Id {
+    iced::widget::Id::new("bough_settings_privacy_policy_card")
+}
+
+/// Stable widget identifier for the Import Cookies & Browser Clearance card in `Session & Privacy`.
+pub fn settings_privacy_import_card_id() -> iced::widget::Id {
+    iced::widget::Id::new("bough_settings_privacy_import_card")
+}
+
+/// Stable widget identifier for the Stored Cookies & Per-Domain User-Agent card in `Session & Privacy`.
+pub fn settings_privacy_inspector_card_id() -> iced::widget::Id {
+    iced::widget::Id::new("bough_settings_privacy_inspector_card")
+}
+
+/// Stable widget identifier for the `"Use Account Cookies in Private Tabs"` checkbox in `Session & Privacy`.
+pub fn settings_privacy_account_in_private_toggle_id() -> iced::widget::Id {
+    iced::widget::Id::new("bough_settings_privacy_account_in_private_toggle")
+}
+
+/// Stable widget identifier for the `"Paste & Import Clipboard"` button in `Session & Privacy`.
+pub fn settings_privacy_paste_import_button_id() -> iced::widget::Id {
+    iced::widget::Id::new("bough_settings_privacy_paste_import_btn")
+}
+
+/// Stable widget identifier for the `"Import from Local Browser"` button in `Session & Privacy`.
+pub fn settings_privacy_local_browser_import_button_id() -> iced::widget::Id {
+    iced::widget::Id::new("bough_settings_privacy_local_browser_import_btn")
+}
+
+/// Stable widget identifier for the missing-`User-Agent` warning callout in `Session & Privacy`.
+pub fn settings_privacy_unmatched_ua_warning_id() -> iced::widget::Id {
+    iced::widget::Id::new("bough_settings_privacy_unmatched_ua_warning")
+}
+
+/// Stable widget identifier for a stored cookie's `Access` / `Account` class toggle button.
+pub fn settings_privacy_cookie_class_button_id(cookie_name: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("bough_settings_cookie_class_{cookie_name}"))
+}
+
+/// Stable widget identifier for the `"Clear Domain"` button in `Session & Privacy`.
+pub fn settings_privacy_clear_domain_button_id() -> iced::widget::Id {
+    iced::widget::Id::new("bough_settings_privacy_clear_domain_btn")
+}
+
 pub use bough_runtime::{
-    ColorDraftKey, KeybindDraftKey, PendingSettingsReset, PluginSettingsSummary,
-    SettingsBackupStatus, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
-    ordered_settings_sections,
+    ALL_PLUGINS_COOKIE_SCOPE, ColorDraftKey, KeybindDraftKey, PendingSettingsReset,
+    PluginSettingsSummary, PrivacyCookiesViewModel, SettingsBackupStatus, ShellSettingsMessage,
+    UNIFIED_FEED_KEYBIND_SCOPE, ordered_settings_sections,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -77,6 +125,7 @@ pub(crate) struct SettingsViewContext<'a> {
     pub custom_color_drafts: &'a HashMap<ColorDraftKey, String>,
     pub keybind_drafts: &'a HashMap<KeybindDraftKey, String>,
     pub fallback_browser_draft: &'a str,
+    pub privacy_vm: &'a PrivacyCookiesViewModel,
     pub backup_ui: SettingsBackupUiState<'a>,
     pub plugins: &'a [PluginSettingsSummary],
     pub collisions: &'a [KeybindCollision],
@@ -1621,19 +1670,512 @@ fn view_keybindings_section<'a>(
         .boxed()
 }
 
+fn privacy_colored_pill<'a, M: 'a>(
+    label: impl Into<String>,
+    fg_and_border: iced::Color,
+    palette: &AppPalette,
+) -> Element<'a, M> {
+    let p = *palette;
+    container(
+        text(label.into())
+            .size(11)
+            .wrapping(iced::widget::text::Wrapping::None)
+            .color(fg_and_border),
+    )
+    .padding([3, 8])
+    .style(move |_theme| container::Style {
+        background: Some(p.bg_input.into()),
+        border: Border {
+            color: fg_and_border,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..Default::default()
+    })
+    .boxed()
+}
+
 fn view_privacy_section<'a>(
     ctx: &SettingsViewContext<'_>,
     detail_width: f32,
     palette: &AppPalette,
 ) -> Element<'a, ShellSettingsMessage> {
     let p = *palette;
-    let fallback_val = ctx.fallback_browser_draft.to_string();
-    let input_w = if detail_width < 500.0 {
+    let vm = ctx.privacy_vm;
+    let input_w = if detail_width < SETTINGS_ROW_STACK_BREAKPOINT {
         Length::Fill
     } else {
         Length::Fixed(320.0)
     };
 
+    // 1. Privacy & HTTP User-Agent Policy Card
+    let acct_state_label = if vm.use_account_cookies_in_private_tabs {
+        "Enabled"
+    } else {
+        "Disabled"
+    };
+    let acct_checkbox = container(
+        checkbox(vm.use_account_cookies_in_private_tabs)
+            .label(acct_state_label)
+            .size(15)
+            .text_size(12)
+            .style(move |_theme, status| checkbox_style(&p, status))
+            .on_toggle(ShellSettingsMessage::ToggleUseAccountCookiesInPrivateTabs),
+    )
+    .id(settings_privacy_account_in_private_toggle_id())
+    .boxed();
+    let acct_row = settings_row(
+        "Use Account Cookies in Private Tabs",
+        Some(
+            "Allow Private Tabs and Private Windows to send AccountCookies (login and session tokens). Set-Cookie updates in Private Tabs remain ephemeral in RAM and are never written to disk.",
+        ),
+        acct_checkbox,
+        detail_width,
+        &p,
+    );
+
+    let default_ua_input = text_input(
+        DEFAULT_SHELL_USER_AGENT,
+        vm.default_user_agent_draft.clone(),
+    )
+    .size(12)
+    .padding([6, 10])
+    .width(input_w)
+    .style(move |_theme, status| text_input_style(&p, status))
+    .on_input(ShellSettingsMessage::SetDefaultUserAgent)
+    .boxed();
+
+    let reset_ua_btn: Element<'a, ShellSettingsMessage> = if vm.is_default_user_agent_modified {
+        settings_reset_chip("Reset", &p, ShellSettingsMessage::ResetDefaultUserAgent)
+    } else {
+        button(
+            text("Reset")
+                .size(11)
+                .wrapping(iced::widget::text::Wrapping::None),
+        )
+        .padding([4, 8])
+        .style(move |_theme, _status| toolbar_disabled_button_style(&p))
+        .boxed()
+    };
+
+    let ua_controls = row![default_ua_input, reset_ua_btn]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .wrap()
+        .boxed();
+
+    let default_ua_row = settings_row(
+        "Global Default HTTP User-Agent",
+        Some(
+            "Standard browser User-Agent sent when a domain does not have an imported or custom User-Agent binding.",
+        ),
+        ua_controls,
+        detail_width,
+        &p,
+    );
+
+    let policy_card = container(settings_card(
+        "Privacy & HTTP User-Agent Policy",
+        Some(
+            "Control how AccountCookies behave in Private Tabs and configure the global fallback HTTP User-Agent.",
+        ),
+        None,
+        column![acct_row, default_ua_row]
+            .spacing(12)
+            .width(Length::Fill)
+            .boxed(),
+        &p,
+    ))
+    .id(settings_privacy_policy_card_id())
+    .width(Length::Fill)
+    .boxed();
+
+    // 2. Import Cookies & Browser Clearance Card
+    let mut scope_row = row![toolbar_toggle_button(
+        "All Enabled Plugins",
+        vm.import_scope == ALL_PLUGINS_COOKIE_SCOPE,
+        &p,
+        ShellSettingsMessage::SelectCookieImportScope(ALL_PLUGINS_COOKIE_SCOPE.to_string()),
+    )]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    for target in &vm.targets {
+        scope_row = scope_row.push(toolbar_toggle_button(
+            target.plugin_name.clone(),
+            vm.import_scope == target.plugin_id,
+            &p,
+            ShellSettingsMessage::SelectCookieImportScope(target.plugin_id.clone()),
+        ));
+    }
+
+    let mut dom_scope_row = row![toolbar_toggle_button(
+        "Auto-detect",
+        vm.import_domain_draft.trim().is_empty(),
+        &p,
+        ShellSettingsMessage::SetCookieImportDomain(String::new()),
+    )]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    for dom in &vm.import_domain_pills {
+        dom_scope_row = dom_scope_row.push(toolbar_toggle_button(
+            dom.clone(),
+            vm.import_domain_draft.trim().eq_ignore_ascii_case(dom),
+            &p,
+            ShellSettingsMessage::SetCookieImportDomain(dom.clone()),
+        ));
+    }
+    dom_scope_row = dom_scope_row.push(
+        text_input("e.g. desuarchive.org", vm.import_domain_draft.clone())
+            .size(12)
+            .padding([5, 8])
+            .width(Length::Fixed(180.0))
+            .style(move |_theme, status| text_input_style(&p, status))
+            .on_input(ShellSettingsMessage::SetCookieImportDomain)
+            .boxed(),
+    );
+
+    let import_text_box = text_input(
+        "Paste Copy as cURL, Request Headers, Cookie-Editor JSON, or cookies.txt…",
+        vm.import_text_draft.clone(),
+    )
+    .size(12)
+    .padding([6, 10])
+    .width(Length::Fill)
+    .style(move |_theme, status| text_input_style(&p, status))
+    .on_input(ShellSettingsMessage::SetCookieImportText)
+    .on_submit(ShellSettingsMessage::ImportCookiesFromText)
+    .boxed();
+
+    let import_text_btn: Element<'a, ShellSettingsMessage> = if !vm.import_text_draft.trim().is_empty()
+    {
+        toolbar_toggle_button(
+            "Import Text",
+            true,
+            &p,
+            ShellSettingsMessage::ImportCookiesFromText,
+        )
+    } else {
+        button(
+            text("Import Text")
+                .size(12)
+                .wrapping(iced::widget::text::Wrapping::None),
+        )
+        .padding([4, 8])
+        .style(move |_theme, _status| toolbar_disabled_button_style(&p))
+        .boxed()
+    };
+
+    let paste_btn = container(toolbar_button(
+        "📋 Paste & Import Clipboard",
+        &p,
+        ShellSettingsMessage::PasteAndImportCookies,
+    ))
+    .id(settings_privacy_paste_import_button_id())
+    .boxed();
+
+    let file_btn = toolbar_button(
+        "📂 Import Cookie File…",
+        &p,
+        ShellSettingsMessage::BrowseCookieImportFile,
+    );
+
+    let local_browser_btn = container(toolbar_button(
+        "🌐 Import from Local Browser",
+        &p,
+        ShellSettingsMessage::ImportCookiesFromLocalBrowser,
+    ))
+    .id(settings_privacy_local_browser_import_button_id())
+    .boxed();
+
+    let import_actions_row = row![import_text_btn, paste_btn, file_btn, local_browser_btn]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .wrap()
+        .boxed();
+
+    let import_body = column![
+        text("Target Plugin Scope")
+            .size(13)
+            .color(p.text_primary)
+            .boxed(),
+        scope_row.wrap().boxed(),
+        text("Optional Domain Scope (for hostless Cookie: strings)")
+            .size(11)
+            .color(p.text_muted)
+            .boxed(),
+        dom_scope_row.wrap().boxed(),
+        import_text_box,
+        import_actions_row,
+    ]
+    .spacing(8)
+    .width(Length::Fill)
+    .boxed();
+
+    let import_card = container(settings_card(
+        "Import Cookies & Browser Clearance",
+        Some(
+            "Import Cloudflare clearance and session cookies from DevTools Copy as cURL, HTTP headers, Cookie-Editor JSON, Netscape cookies.txt, or local Firefox and Chromium profiles.",
+        ),
+        None,
+        import_body,
+        &p,
+    ))
+    .id(settings_privacy_import_card_id())
+    .width(Length::Fill)
+    .boxed();
+
+    // 3. Stored Cookies & Per-Domain User-Agent Card
+    let inspector_body: Element<'a, ShellSettingsMessage> = if vm.targets.is_empty() {
+        text("No enabled plugins use cookie storage.")
+            .size(12)
+            .color(p.text_muted)
+            .boxed()
+    } else {
+        let mut insp_col: iced::widget::Column<Element<'a, ShellSettingsMessage>> =
+            column![].spacing(10).width(Length::Fill);
+
+        let mut plug_row = row![].spacing(6).align_y(Alignment::Center);
+        for target in &vm.targets {
+            let is_active = vm.active_plugin_id.as_deref() == Some(target.plugin_id.as_str());
+            let warn_suffix = if target.has_warning { " ⚠" } else { "" };
+            let lbl = format!(
+                "{} ({}){}",
+                target.plugin_name, target.total_cookies, warn_suffix
+            );
+            plug_row = plug_row.push(toolbar_toggle_button(
+                lbl,
+                is_active,
+                &p,
+                ShellSettingsMessage::SelectCookieInspectorPlugin(target.plugin_id.clone()),
+            ));
+        }
+        if let Some(ref pid) = vm.active_plugin_id
+            && vm.active_plugin_total_cookies > 0
+        {
+            plug_row = plug_row.push(settings_danger_button(
+                "Clear Plugin Cookies",
+                &p,
+                ShellSettingsMessage::ClearPluginCookies {
+                    plugin_id: pid.clone(),
+                },
+            ));
+        }
+        insp_col = insp_col.push(plug_row.wrap().boxed());
+
+        if !vm.domains.is_empty() {
+            let mut dom_row = row![].spacing(6).align_y(Alignment::Center);
+            for dom in &vm.domains {
+                let is_active = vm.active_domain.as_deref() == Some(dom.domain_key.as_str());
+                let flag = if dom.is_cf_challenged {
+                    " ⚠ CF"
+                } else if dom.has_unverified_clearance_ua {
+                    " ⚠ UA"
+                } else {
+                    ""
+                };
+                let lbl = format!("{} ({}){}", dom.domain_key, dom.cookie_count, flag);
+                dom_row = dom_row.push(toolbar_toggle_button(
+                    lbl,
+                    is_active,
+                    &p,
+                    ShellSettingsMessage::SelectCookieInspectorDomain(dom.domain_key.clone()),
+                ));
+            }
+            insp_col = insp_col.push(dom_row.wrap().boxed());
+        }
+
+        if let (Some(pid), Some(dom)) = (&vm.active_plugin_id, &vm.active_domain) {
+            let mut badges_row = row![toolbar_pill(dom.clone(), &p)]
+                .spacing(6)
+                .align_y(Alignment::Center);
+            if vm.active_domain_is_cf_challenged {
+                badges_row = badges_row.push(privacy_colored_pill("⚠ CF Challenge", p.danger, &p));
+            }
+            if vm.active_domain_has_unverified_clearance_ua {
+                badges_row = badges_row.push(privacy_colored_pill(
+                    "⚠ Unmatched UA",
+                    p.accent_orange,
+                    &p,
+                ));
+            } else if vm.active_domain_has_custom_ua {
+                badges_row = badges_row.push(privacy_colored_pill(
+                    "✓ Bound User-Agent",
+                    p.accent_green,
+                    &p,
+                ));
+            } else {
+                badges_row = badges_row.push(toolbar_pill("Global Default User-Agent", &p));
+            }
+            insp_col = insp_col.push(badges_row.wrap().boxed());
+
+            if vm.active_domain_has_unverified_clearance_ua {
+                let warn_box = container(
+                    text(format!(
+                        "⚠ cf_clearance is stored for {dom} without a matched browser User-Agent. Cloudflare binds cf_clearance to the exact User-Agent that solved the challenge — set this domain's User-Agent below or re-import via Copy as cURL or Import from Local Browser."
+                    ))
+                    .size(11)
+                    .color(p.accent_orange),
+                )
+                .id(settings_privacy_unmatched_ua_warning_id())
+                .width(Length::Fill)
+                .padding(10)
+                .style(move |_theme| container::Style {
+                    background: Some(p.bg_input.into()),
+                    border: Border {
+                        color: p.accent_orange,
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .boxed();
+                insp_col = insp_col.push(warn_box);
+            }
+
+            let pid_for_ua = pid.clone();
+            let dom_for_ua = dom.clone();
+            let dom_ua_input = text_input(
+                "Uses global default HTTP User-Agent",
+                vm.active_domain_user_agent_draft.clone(),
+            )
+            .size(12)
+            .padding([6, 10])
+            .width(if detail_width < SETTINGS_ROW_STACK_BREAKPOINT {
+                Length::Fill
+            } else {
+                Length::Fixed(260.0)
+            })
+            .style(move |_theme, status| text_input_style(&p, status))
+            .on_input(move |val| ShellSettingsMessage::SetCookieDomainUserAgent {
+                plugin_id: pid_for_ua.clone(),
+                domain_key: dom_for_ua.clone(),
+                user_agent: val,
+            })
+            .boxed();
+
+            let mut dom_ua_ctrl_row = row![dom_ua_input].spacing(6).align_y(Alignment::Center);
+            if vm.active_domain_has_custom_ua || !vm.active_domain_user_agent_draft.is_empty() {
+                dom_ua_ctrl_row = dom_ua_ctrl_row.push(settings_reset_chip(
+                    "Clear UA",
+                    &p,
+                    ShellSettingsMessage::ClearCookieDomainUserAgent {
+                        plugin_id: pid.clone(),
+                        domain_key: dom.clone(),
+                    },
+                ));
+            }
+            insp_col = insp_col.push(settings_row(
+                "Domain HTTP User-Agent",
+                Some("Overrides the global User-Agent strictly for requests to this domain."),
+                dom_ua_ctrl_row.wrap().boxed(),
+                detail_width,
+                &p,
+            ));
+
+            if vm.cookies.is_empty() {
+                insp_col = insp_col.push(
+                    text(format!("No cookies stored for {dom}."))
+                        .size(12)
+                        .color(p.text_muted)
+                        .boxed(),
+                );
+            } else {
+                let mut cookies_col: iced::widget::Column<Element<'a, ShellSettingsMessage>> =
+                    column![].spacing(6).width(Length::Fill);
+                for cookie in &vm.cookies {
+                    let class_btn = container(toolbar_toggle_button(
+                        cookie.class.label(),
+                        cookie.class == CookieClass::Access,
+                        &p,
+                        ShellSettingsMessage::ToggleCookieClass {
+                            plugin_id: pid.clone(),
+                            domain_key: dom.clone(),
+                            cookie_name: cookie.name.clone(),
+                        },
+                    ))
+                    .id(settings_privacy_cookie_class_button_id(&cookie.name))
+                    .boxed();
+
+                    let exp_pill = if cookie.is_expired {
+                        privacy_colored_pill("⚠ Expired", p.danger, &p)
+                    } else {
+                        toolbar_pill(cookie.expiry_label.clone(), &p)
+                    };
+
+                    let del_btn = settings_reset_chip(
+                        "✕",
+                        &p,
+                        ShellSettingsMessage::DeleteStoredCookie {
+                            plugin_id: pid.clone(),
+                            domain_key: dom.clone(),
+                            cookie_name: cookie.name.clone(),
+                        },
+                    );
+
+                    let mut crow = row![
+                        text(cookie.name.clone()).size(13).color(p.text_primary),
+                        text(cookie.value_preview.clone())
+                            .size(11)
+                            .color(p.text_muted),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
+                    if cookie.path != "/" {
+                        crow = crow.push(toolbar_pill(cookie.path.clone(), &p));
+                    }
+                    crow = crow.push(class_btn).push(exp_pill).push(del_btn);
+
+                    let cookie_box = container(crow.wrap())
+                        .width(Length::Fill)
+                        .padding([6, 10])
+                        .style(move |_theme| container::Style {
+                            background: Some(p.bg_surface.into()),
+                            border: Border {
+                                color: p.border_subtle,
+                                width: 1.0,
+                                radius: 4.0.into(),
+                            },
+                            ..Default::default()
+                        })
+                        .boxed();
+                    cookies_col = cookies_col.push(cookie_box);
+                }
+                insp_col = insp_col.push(cookies_col.boxed());
+            }
+
+            if !vm.cookies.is_empty() || vm.active_domain_has_custom_ua {
+                let clear_dom_btn = container(toolbar_button(
+                    "Clear Domain",
+                    &p,
+                    ShellSettingsMessage::ClearCookieDomain {
+                        plugin_id: pid.clone(),
+                        domain_key: dom.clone(),
+                    },
+                ))
+                .id(settings_privacy_clear_domain_button_id())
+                .boxed();
+                insp_col = insp_col.push(clear_dom_btn);
+            }
+        }
+
+        insp_col.boxed()
+    };
+
+    let inspector_card = container(settings_card(
+        "Stored Cookies & Per-Domain User-Agent",
+        Some(
+            "Inspect per-plugin origin jars, verify Cloudflare User-Agent bindings, and toggle cookies between Access and Account privacy classes.",
+        ),
+        None,
+        inspector_body,
+        &p,
+    ))
+    .id(settings_privacy_inspector_card_id())
+    .width(Length::Fill)
+    .boxed();
+
+    // 4. Fallback External Browser Command Card
+    let fallback_val = ctx.fallback_browser_draft.to_string();
     let browser_input = text_input("e.g. firefox --new-tab %u", fallback_val)
         .size(13)
         .padding([6, 10])
@@ -1644,7 +2186,9 @@ fn view_privacy_section<'a>(
 
     let browser_card = settings_card(
         "Fallback External Browser Command",
-        Some("Used when opening unclaimed links and prevents recursive OS default-browser loops when Bough handles HTTP links."),
+        Some(
+            "Used when opening unclaimed links and prevents recursive OS default-browser loops when Bough handles HTTP links.",
+        ),
         None,
         settings_row(
             "Browser Command",
@@ -1656,9 +2200,12 @@ fn view_privacy_section<'a>(
         &p,
     );
 
+    // 5. Closed Tabs & Windows History Card
     let history_card = settings_card(
         "Closed Tabs & Windows History",
-        Some("Private tabs and private windows never touch disk and automatically purge RAM caches when closed."),
+        Some(
+            "Private tabs and private windows never touch disk and automatically purge RAM caches when closed.",
+        ),
         None,
         settings_row(
             "Recently Closed History",
@@ -1675,9 +2222,15 @@ fn view_privacy_section<'a>(
     );
 
     scrollable(
-        column![browser_card, history_card]
-            .spacing(14)
-            .padding(20),
+        column![
+            policy_card,
+            import_card,
+            inspector_card,
+            browser_card,
+            history_card
+        ]
+        .spacing(14)
+        .padding(20),
     )
     .auto_scroll(true)
     .smooth_scroll(ctx.shell_settings.smooth_wheel_scrolling)

@@ -16,6 +16,7 @@ pub use cookies::{
     BrowserCookieImportReport, BrowserKind, SharedCookieStore, current_unix_timestamp,
     discover_local_browser_roots, import_cookies_from_browser_dirs,
     import_cookies_from_browser_dirs_with_secret_provider, import_from_local_browsers,
+    is_sqlite_cookie_file, seed_sandbox_chromium_profile, seed_sandbox_gecko_profile,
 };
 
 pub use ipc::{
@@ -52,12 +53,14 @@ pub use router::{
     resolve_and_dispatch_cli,
 };
 pub use settings_controller::{
-    ColorDraftKey, DISPLAY_TYPOGRAPHY_CARD_SUBTITLE, DISPLAY_TYPOGRAPHY_CARD_TITLE,
-    DisplayTypographyViewModel, KeybindDraftKey, PendingSettingsReset, PluginSettingsSummary,
-    ProfilePathKind, SettingsAsyncFuture, SettingsBackupStatus, SettingsController, SettingsEvent,
-    SettingsOutcome, SettingsPickerKind, SettingsPluginHost, ShellSettingsMessage,
-    TAB_FONT_ROW_DESC, TAB_FONT_ROW_LABEL, UI_FONT_ROW_DESC, UI_FONT_ROW_LABEL, UI_SCALE_ROW_DESC,
-    UI_SCALE_ROW_LABEL, UNIFIED_FEED_KEYBIND_SCOPE, ordered_settings_sections,
+    ALL_PLUGINS_COOKIE_SCOPE, ColorDraftKey, DISPLAY_TYPOGRAPHY_CARD_SUBTITLE,
+    DISPLAY_TYPOGRAPHY_CARD_TITLE, DisplayTypographyViewModel, KeybindDraftKey,
+    PendingSettingsReset, PluginSettingsSummary, PrivacyCookieDomainSummary,
+    PrivacyCookieTargetSummary, PrivacyCookiesViewModel, PrivacyStoredCookieRow, ProfilePathKind,
+    SettingsAsyncFuture, SettingsBackupStatus, SettingsController, SettingsEvent, SettingsOutcome,
+    SettingsPickerKind, SettingsPluginHost, ShellSettingsMessage, TAB_FONT_ROW_DESC,
+    TAB_FONT_ROW_LABEL, UI_FONT_ROW_DESC, UI_FONT_ROW_LABEL, UI_SCALE_ROW_DESC, UI_SCALE_ROW_LABEL,
+    UNIFIED_FEED_KEYBIND_SCOPE, ordered_settings_sections,
 };
 pub use settings_spec::{
     FileDialogKind, FileDialogRequest, FileDialogSpec, SettingsBadgeSpec, SettingsButtonKind,
