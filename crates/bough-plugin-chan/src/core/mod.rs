@@ -136,6 +136,7 @@ impl ChanCore {
         let settings_state = ChanSettingsState::new(&settings);
         let compiled_filters = settings.compile_filters();
         let client = ChanClient::with_fixtures(settings.site.clone());
+        client.apply_rate_limits(settings.rate_limit_config());
         let archive = ArchiveStore::new(&settings.storage_directory);
         let default_state = TabSession {
             stream: bough_core::VirtualStream {
@@ -194,8 +195,13 @@ impl ChanCore {
         let mut next = if self.is_sandboxed() {
             ChanClient::with_fixtures(self.settings.site.clone())
         } else {
-            ChanClient::new(self.settings.site.clone())
+            ChanClient::new_with_rate_limits(
+                self.settings.site.clone(),
+                self.settings.rate_limit_config(),
+            )
         };
+        next.share_rate_limiter_from(&self.client);
+        next.apply_rate_limits(self.settings.rate_limit_config());
         next.bind_private_bytes(prev_private);
         self.client = next;
     }

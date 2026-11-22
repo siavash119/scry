@@ -440,7 +440,8 @@ pub async fn run_cli_download_with_fallback(
     // 4. Fetch thread JSON and archive it
     tracing::info!("fetching thread metadata");
     let store = ArchiveStore::new(&storage_dir);
-    let client = ChanClient::new(settings.site.clone());
+    let client =
+        ChanClient::new_with_rate_limits(settings.site.clone(), settings.rate_limit_config());
     let thread = client
         .fetch_thread(&clean_board, thread_no, Some(&store))
         .await
@@ -635,7 +636,8 @@ pub async fn prepare_cli_screenshot_with_fallback(
 
     let clean_board = ArchiveStore::clean_board(&board_code);
     let store = ArchiveStore::new(&storage_dir);
-    let client = ChanClient::new(settings.site.clone());
+    let client =
+        ChanClient::new_with_rate_limits(settings.site.clone(), settings.rate_limit_config());
 
     let thread = if let Some(cached) = store.load_thread(&clean_board, thread_no) {
         cached

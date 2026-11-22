@@ -34,6 +34,9 @@ impl ChanCore {
         }
         if effect.rebind_client {
             self.rebuild_client();
+        } else if effect.update_rate_limits {
+            self.client
+                .apply_rate_limits(self.settings.rate_limit_config());
         }
         if effect.recompile_filters {
             self.compiled_filters = self.settings.compile_filters();
@@ -252,6 +255,48 @@ impl ChanCore {
             SettingsMessage::DefaultNameChanged(v) => SettingsEdit::DefaultNameChanged(v),
             SettingsMessage::DeletionPasswordChanged(v) => SettingsEdit::DeletionPasswordChanged(v),
             SettingsMessage::SavePostingDefaults => SettingsEdit::SavePostingDefaults,
+            SettingsMessage::ToggleEnforceRateLimits => SettingsEdit::ToggleEnforceRateLimits,
+            SettingsMessage::ChanApiMinIntervalInputChanged(v) => {
+                SettingsEdit::ChanApiMinIntervalInputChanged(v)
+            }
+            SettingsMessage::IncreaseChanApiMinInterval => SettingsEdit::IncreaseChanApiMinInterval,
+            SettingsMessage::DecreaseChanApiMinInterval => SettingsEdit::DecreaseChanApiMinInterval,
+            SettingsMessage::ResetChanApiMinInterval => SettingsEdit::ResetChanApiMinInterval,
+            SettingsMessage::ChanMediaMaxConcurrentInputChanged(v) => {
+                SettingsEdit::ChanMediaMaxConcurrentInputChanged(v)
+            }
+            SettingsMessage::IncreaseChanMediaMaxConcurrent => {
+                SettingsEdit::IncreaseChanMediaMaxConcurrent
+            }
+            SettingsMessage::DecreaseChanMediaMaxConcurrent => {
+                SettingsEdit::DecreaseChanMediaMaxConcurrent
+            }
+            SettingsMessage::ResetChanMediaMaxConcurrent => {
+                SettingsEdit::ResetChanMediaMaxConcurrent
+            }
+            SettingsMessage::ArchiveApiMinIntervalInputChanged(v) => {
+                SettingsEdit::ArchiveApiMinIntervalInputChanged(v)
+            }
+            SettingsMessage::IncreaseArchiveApiMinInterval => {
+                SettingsEdit::IncreaseArchiveApiMinInterval
+            }
+            SettingsMessage::DecreaseArchiveApiMinInterval => {
+                SettingsEdit::DecreaseArchiveApiMinInterval
+            }
+            SettingsMessage::ResetArchiveApiMinInterval => SettingsEdit::ResetArchiveApiMinInterval,
+            SettingsMessage::ArchiveMediaMaxConcurrentInputChanged(v) => {
+                SettingsEdit::ArchiveMediaMaxConcurrentInputChanged(v)
+            }
+            SettingsMessage::IncreaseArchiveMediaMaxConcurrent => {
+                SettingsEdit::IncreaseArchiveMediaMaxConcurrent
+            }
+            SettingsMessage::DecreaseArchiveMediaMaxConcurrent => {
+                SettingsEdit::DecreaseArchiveMediaMaxConcurrent
+            }
+            SettingsMessage::ResetArchiveMediaMaxConcurrent => {
+                SettingsEdit::ResetArchiveMediaMaxConcurrent
+            }
+            SettingsMessage::ResetRateLimits => SettingsEdit::ResetRateLimits,
         };
 
         let default_storage = self.default_storage_directory();

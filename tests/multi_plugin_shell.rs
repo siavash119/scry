@@ -1557,6 +1557,7 @@ async fn test_settings_window_5_chan_sections_scrollable_responsive_top_bar_and_
             "chan:general",
             "chan:auth",
             "chan:storage",
+            "chan:external_archives",
             "chan:screenshots",
             "chan:filters",
             "notes:general",

@@ -4193,6 +4193,7 @@ async fn test_chan_declarative_settings_sections_text_area_and_sandboxed_browse_
         "chan:general",
         "chan:auth",
         "chan:storage",
+        "chan:external_archives",
         "chan:screenshots",
         "chan:filters",
     ] {
@@ -4281,6 +4282,83 @@ async fn test_chan_declarative_settings_sections_text_area_and_sandboxed_browse_
         "Screenshots Directory",
     );
     assert_eq!(app.chan().settings.screenshots_directory, shots_before);
+}
+
+#[tokio::test]
+async fn test_iced_external_archives_and_network_settings_section_renders_and_mutates_rate_limiter_live() {
+    use iced::Size;
+    use iced::advanced::Widget as _;
+    use iced::advanced::layout;
+    use iced::advanced::renderer::{self, Headless};
+    use iced::advanced::widget::tree::Tree;
+    use rschan::bough_runtime::PluginCore as _;
+
+    let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+        .await
+        .expect("headless renderer");
+
+    let mut app = create_test_app();
+
+    let sections = app.chan().settings_sections();
+    assert!(
+        sections
+            .iter()
+            .any(|s| s.id == "external_archives" && s.label == "External Archives & Network"),
+        "ChanPlugin must register External Archives & Network section ('external_archives')"
+    );
+
+    let _ = app.open_settings(Some("chan:external_archives"));
+    let settings_wid = app.settings_window_id().expect("settings window id");
+    {
+        let mut win_el = app.view_window(settings_wid);
+        let mut win_tree = Tree::empty();
+        win_tree.diff(&mut win_el);
+        win_el.layout(
+            &mut win_tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(960.0, 720.0)),
+        );
+        assert!(win_tree.size.width > 400.0 && win_tree.size.height > 200.0);
+    }
+
+    let _ = app.send(Message::Settings(SettingsMessage::ToggleEnforceRateLimits));
+    let _ = app.send(Message::Settings(
+        SettingsMessage::ChanApiMinIntervalInputChanged("750".to_string()),
+    ));
+    let _ = app.send(Message::Settings(
+        SettingsMessage::ChanMediaMaxConcurrentInputChanged("9".to_string()),
+    ));
+    let _ = app.send(Message::Settings(
+        SettingsMessage::ArchiveApiMinIntervalInputChanged("1800".to_string()),
+    ));
+    let _ = app.send(Message::Settings(
+        SettingsMessage::ArchiveMediaMaxConcurrentInputChanged("5".to_string()),
+    ));
+
+    assert!(!app.chan().settings.enforce_rate_limits);
+    assert_eq!(app.chan().settings.chan_api_min_interval_ms, 750);
+    assert_eq!(app.chan().settings.chan_media_max_concurrent, 9);
+    assert_eq!(app.chan().settings.archive_api_min_interval_ms, 1800);
+    assert_eq!(app.chan().settings.archive_media_max_concurrent, 5);
+    assert_eq!(
+        app.chan().client.rate_limit_config(),
+        app.chan().settings.rate_limit_config(),
+        "ChanClient rate limiter must reflect live Settings mutations in Iced shell"
+    );
+
+    // Re-layout bough://settings tab after mutations
+    let _ = app.open_settings_tab(Some("chan:external_archives"));
+    {
+        let mut tab_el = app.view();
+        let mut tab_tree = Tree::empty();
+        tab_tree.diff(&mut tab_el);
+        tab_el.layout(
+            &mut tab_tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(960.0, 720.0)),
+        );
+        assert!(tab_tree.size.width > 400.0 && tab_tree.size.height > 200.0);
+    }
 }
 
 
