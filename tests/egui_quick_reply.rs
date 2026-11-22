@@ -2002,6 +2002,147 @@ fn test_quick_reply_detached_panel_declares_post_window_instance_and_rschan_clas
     );
 }
 
+#[test]
+fn test_egui_quoting_posts_inserts_at_cursor_position_not_at_end() {
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_qr_quote_at_cursor_position");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/7500");
+    let posts = vec![
+        Post {
+            no: 7500,
+            resto: 0,
+            sub: Some("Cursor Quote Thread".to_string()),
+            com: Some("OP 7500".to_string()),
+            ..Default::default()
+        },
+        Post {
+            no: 7501,
+            resto: 7500,
+            com: Some("Reply 7501".to_string()),
+            ..Default::default()
+        },
+        Post {
+            no: 7502,
+            resto: 7500,
+            com: Some("Reply 7502".to_string()),
+            ..Default::default()
+        },
+    ];
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(Thread { posts }),
+        },
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReply(QuickReplyMessage::Open),
+    );
+    shell.run_headless_frame(&ctx, raw());
+    shell.run_headless_frame(&ctx, raw());
+
+    // Enter two lines `"First line\nSecond line"` in the focused Quick Reply comment editor
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![
+                egui::Event::Text("First line".to_string()),
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: Some(egui::Key::Enter),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Text("Second line".to_string()),
+            ],
+            ..Default::default()
+        },
+    );
+    shell.run_headless_frame(&ctx, raw());
+
+    // Move cursor to the start of `"Second line"` (`Home` on line 2 = byte 11)
+    press_key(&mut shell, &ctx, screen, egui::Key::Home, egui::Modifiers::NONE);
+    shell.run_headless_frame(&ctx, raw());
+
+    // Click `#7501` in the post stream -> must insert `>>7501\n` between `"First line\n"` and `"Second line"`!
+    let num_7501_rect = bough_egui::card_rect_by_id(
+        &ctx,
+        bough_plugin_chan::egui_view::egui_post_number_id(Some(tab_id), 7501, false),
+    )
+    .expect("#7501 post number rect");
+    click_at(&mut shell, &ctx, screen, num_7501_rect.center());
+    shell.run_headless_frame(&ctx, raw());
+
+    let draft_mid = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| s.draft.comment.clone())
+        .unwrap_or_default();
+    assert_eq!(
+        draft_mid, "First line\n>>7501\nSecond line",
+        "Clicking #7501 with cursor at start of line 2 must insert at cursor, not at end"
+    );
+
+    // Typing immediately after quoting must continue at the cursor position right after `>>7501\n`!
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![
+                egui::Event::Text("Middle reply".to_string()),
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: Some(egui::Key::Enter),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    shell.run_headless_frame(&ctx, raw());
+
+    // Move cursor to very beginning of document (3x ArrowUp + Home -> byte 0) and click `#7502`!
+    for _ in 0..4 {
+        press_key(&mut shell, &ctx, screen, egui::Key::ArrowUp, egui::Modifiers::NONE);
+    }
+    press_key(&mut shell, &ctx, screen, egui::Key::Home, egui::Modifiers::NONE);
+    shell.run_headless_frame(&ctx, raw());
+
+    let num_7502_rect = bough_egui::card_rect_by_id(
+        &ctx,
+        bough_plugin_chan::egui_view::egui_post_number_id(Some(tab_id), 7502, false),
+    )
+    .expect("#7502 post number rect");
+    click_at(&mut shell, &ctx, screen, num_7502_rect.center());
+    shell.run_headless_frame(&ctx, raw());
+
+    let draft_top = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| s.draft.comment.clone())
+        .unwrap_or_default();
+    assert_eq!(
+        draft_top,
+        ">>7502\nFirst line\n>>7501\nMiddle reply\nSecond line",
+        "Clicking #7502 with cursor at document start must insert at byte 0, not at end"
+    );
+}
+
+
 
 
 

@@ -184,6 +184,10 @@ pub enum QuickReplyMessage {
     ToggleSage,
     SubjectChanged(String),
     CommentChanged(String),
+    CommentCursorChanged {
+        start_byte: usize,
+        end_byte: usize,
+    },
     AppendCommentNewline,
     QuotePost(u64),
     QuotePostWithContext {
