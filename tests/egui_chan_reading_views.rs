@@ -6874,6 +6874,105 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
     );
 }
 
+#[test]
+fn test_egui_settings_4chan_x_filters_active_rules_pill_wraps_cleanly_inside_card() {
+    use bough_runtime::{SettingsEvent, ShellSettingsMessage};
+
+    fn find_text_rect(output: &egui::FullOutput, needle: &str) -> Option<(egui::Rect, usize)> {
+        fn walk(
+            shape: &egui::epaint::Shape,
+            clip: egui::Rect,
+            needle: &str,
+        ) -> Option<(egui::Rect, usize)> {
+            match shape {
+                egui::epaint::Shape::Text(t) => {
+                    if t.galley.text().contains(needle) {
+                        let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                        if rect.intersects(clip) {
+                            return Some((rect, t.galley.rows.len()));
+                        }
+                    }
+                    None
+                }
+                egui::epaint::Shape::Vec(shapes) => {
+                    for s in shapes {
+                        if let Some(found) = walk(s, clip, needle) {
+                            return Some(found);
+                        }
+                    }
+                    None
+                }
+                _ => None,
+            }
+        }
+        for clipped in &output.shapes {
+            if let Some(found) = walk(&clipped.shape, clipped.clip_rect, needle) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_settings_4chan_x_active_rules_pill_wrap");
+    let _ = open_url_and_settle(
+        &mut shell,
+        &ctx,
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 720.0)),
+        "bough://settings",
+    );
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::SelectSection(format!("{CHAN_PLUGIN_ID}:filters")),
+        false,
+    ));
+
+    // Test across widths where category buttons + `↺ Clear Category` fill row 1 and force
+    // `"0 total active rules"` to wrap onto the next row (`760px`, `860px`, `900px`, and narrow `520px`).
+    for width in [520.0_f32, 760.0_f32, 860.0_f32, 900.0_f32] {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 760.0));
+        let _ = shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                ..Default::default()
+            },
+        );
+        let out = shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                ..Default::default()
+            },
+        );
+
+        let (subject_rect, _) = find_text_rect(&out, "Subject")
+            .unwrap_or_else(|| panic!("missing 'Subject' button at width {width}"));
+        let (pill_rect, pill_rows) = find_text_rect(&out, "total active rules")
+            .unwrap_or_else(|| panic!("missing 'total active rules' pill at width {width}"));
+
+        // 1. The pill text itself must stay on 1 intact horizontal line (never squished word-per-line at row end).
+        assert_eq!(
+            pill_rows, 1,
+            "Active rules pill squished into {pill_rows} vertical lines instead of wrapping whole pill at width {width}: {pill_rect:?}"
+        );
+        // 2. Pill must stay strictly inside the settings viewport/card right boundary (16px outer + 16px card margin).
+        assert!(
+            pill_rect.max.x <= width - 20.0,
+            "Active rules pill overflowed card right edge at width {width}: pill_rect={pill_rect:?}"
+        );
+        // 3. When wrapped to a subsequent row (`pill_rect.min.y > subject_rect.max.y`), it must wrap back to the left edge!
+        if pill_rect.min.y > subject_rect.max.y - 2.0 {
+            assert!(
+                pill_rect.min.x <= subject_rect.max.x + 40.0,
+                "Wrapped active rules pill did not start near row left at width {width}: subject={subject_rect:?}, pill={pill_rect:?}"
+            );
+        }
+    }
+}
+
+
 
 
 
