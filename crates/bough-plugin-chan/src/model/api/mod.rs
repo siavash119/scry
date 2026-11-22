@@ -22,9 +22,9 @@ pub use external_archive::{
 pub use rate_limiter::{RateLimitConfig, RateLimitOrigin, RateLimiter, RequestPriority};
 pub use index::{IndexPage, PageThread, PageThreadStub, ThreadsIndexResponse, ThreadsPage};
 pub use post::{
-    annotate_you_quotes, clean_html_comment, decode_html_entities, merge_thread_posts,
-    quote_target_at_col, tokenize_comment_line, tokenize_comment_spans, CommentSpan, CommentToken,
-    Post, Thread,
+    annotate_you_quotes, clean_html_comment, decode_html_entities, extract_html_quote_targets,
+    merge_thread_posts, quote_target_at_col, tokenize_comment_line, tokenize_comment_spans,
+    CommentSpan, CommentToken, Post, QuoteLinkTarget, ResolvedQuote, Thread,
 };
 pub use posting::{
     CaptchaChallenge, CaptchaTask, DeletePostRequest, PassAuthOutcome, PostSubmissionOutcome,

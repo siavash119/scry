@@ -256,9 +256,30 @@ fn test_cross_thread_quote_opens_sibling_tab_and_selects_post() {
     );
     let _ = app.select_tab(current_thread_id);
 
-    // Left-click cross reply to >>>/v/999#p9999
+    // 1. Left-click cross reply to >>>/v/999#p9999 expands inline inside the current thread tab
     let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![301],
+        target: rschan::model::api::post::QuoteTarget::CrossThread {
+            board_code: "v".to_string(),
+            thread_no: 999,
+            post_no: Some(9999),
+        },
+    }));
+    let expected_child_key = rschan::model::api::post::encode_cross_thread_child_key("v", 9999);
+    assert_eq!(
+        app.tree().get_active_tab().unwrap().id,
+        current_thread_id,
+        "Left-click on cross-thread post quote must stay on current tab and expand inline"
+    );
+    assert!(
+        app.tab(current_thread_id)
+            .nested_quotes
+            .contains(&(vec![301], expected_child_key)),
+        "Left-click must register cross-thread child key in nested_quotes"
+    );
+
+    // 2. Right-click cross reply to >>>/v/999#p9999 opens sibling tab and scrolls to post 9999
+    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteRightClicked {
         target: rschan::model::api::post::QuoteTarget::CrossThread {
             board_code: "v".to_string(),
             thread_no: 999,

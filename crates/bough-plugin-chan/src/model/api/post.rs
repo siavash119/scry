@@ -5,6 +5,60 @@ use serde::{Deserialize, Serialize};
 /// strictly below `bough_core::VIRTUAL_STREAM_SENTINEL_START`.
 pub const ARCHIVE_SUBPOST_KEY_TAG: u64 = 1_u64 << 62;
 
+/// Non-sentinel high bit tag encoding cross-thread / cross-board inline quote child keys
+/// strictly below [`ARCHIVE_SUBPOST_KEY_TAG`] and `bough_core::VIRTUAL_STREAM_SENTINEL_START`.
+pub const CROSS_THREAD_KEY_TAG: u64 = 1_u64 << 61;
+
+/// Returns `true` when `key` is a synthetic cross-thread inline child key minted by
+/// [`encode_cross_thread_child_key`].
+pub fn is_cross_thread_child_key(key: u64) -> bool {
+    (key & CROSS_THREAD_KEY_TAG) != 0
+        && (key & ARCHIVE_SUBPOST_KEY_TAG) == 0
+        && key < (1_u64 << 63)
+}
+
+/// Encodes `(board_code, post_key)` into a deterministic, collision-free `u64` inline child key
+/// strictly below [`ARCHIVE_SUBPOST_KEY_TAG`] and `bough_core::VIRTUAL_STREAM_SENTINEL_START`.
+pub fn encode_cross_thread_child_key(board_code: &str, post_key: u64) -> u64 {
+    let board = board_code.trim().trim_matches('/').to_ascii_lowercase();
+    let (raw_no, subnum) = decode_archive_subpost_key(post_key).unwrap_or((post_key, 0));
+    if !board.is_empty() && board.len() <= 5 && subnum == 0 && raw_no < (1_u64 << 33) {
+        let mut board_packed = 0_u64;
+        let mut ok = true;
+        for b in board.bytes() {
+            let digit = match b {
+                b'a'..=b'z' => u64::from(b - b'a' + 1),
+                b'0'..=b'9' => u64::from(b - b'0' + 27),
+                _ => {
+                    ok = false;
+                    break;
+                }
+            };
+            board_packed = board_packed * 37 + digit;
+        }
+        if ok && board_packed < (1_u64 << 27) {
+            return CROSS_THREAD_KEY_TAG | (board_packed << 33) | raw_no;
+        }
+    }
+
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in board.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h ^= 0xFF;
+    h = h.wrapping_mul(0x0100_0000_01b3);
+    for b in raw_no.to_le_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    for b in subnum.to_le_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    CROSS_THREAD_KEY_TAG | (1_u64 << 60) | (h & ((1_u64 << 60) - 1))
+}
+
 /// Encodes `(no, subnum)` into a deterministic, collision-free `u64` stream key strictly below
 /// `bough_core::VIRTUAL_STREAM_SENTINEL_START`. Standard posts (`subnum == 0`) keep `no`.
 pub fn encode_archive_subpost_key(no: u64, subnum: u64) -> u64 {
@@ -43,7 +97,16 @@ fn is_false(v: &bool) -> bool {
     !*v
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// Preserved `(board_code, thread_no, post_no)` target extracted from an HTML `<a href="…">`
+/// quote anchor before HTML tag stripping.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct QuoteLinkTarget {
+    pub board_code: String,
+    pub thread_no: u64,
+    pub post_no: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 pub struct Post {
     pub no: u64,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
@@ -93,7 +156,7 @@ pub struct Post {
     pub tn_h: Option<u32>,
     #[serde(default)]
     pub filedeleted: Option<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_optional_u8_or_bool")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted: Option<u8>,
     #[serde(default)]
     pub spoiler: Option<u8>,
@@ -129,6 +192,158 @@ pub struct Post {
     pub archive_media_url: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub archive_media_unavailable: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quote_targets: Vec<QuoteLinkTarget>,
+}
+
+#[derive(Deserialize)]
+struct PostWire {
+    no: u64,
+    #[serde(default)]
+    subnum: u64,
+    #[serde(default)]
+    resto: u64,
+    #[serde(default)]
+    sticky: Option<u8>,
+    #[serde(default)]
+    closed: Option<u8>,
+    #[serde(default)]
+    now: Option<String>,
+    time: u64,
+    #[serde(default = "default_name")]
+    name: String,
+    #[serde(default)]
+    trip: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    capcode: Option<String>,
+    #[serde(default)]
+    country: Option<String>,
+    #[serde(default)]
+    country_name: Option<String>,
+    #[serde(default)]
+    sub: Option<String>,
+    #[serde(default)]
+    com: Option<String>,
+    #[serde(default)]
+    tim: Option<u64>,
+    #[serde(default)]
+    filename: Option<String>,
+    #[serde(default)]
+    ext: Option<String>,
+    #[serde(default)]
+    fsize: Option<u64>,
+    #[serde(default)]
+    md5: Option<String>,
+    #[serde(default)]
+    w: Option<u32>,
+    #[serde(default)]
+    h: Option<u32>,
+    #[serde(default)]
+    tn_w: Option<u32>,
+    #[serde(default)]
+    tn_h: Option<u32>,
+    #[serde(default)]
+    filedeleted: Option<u8>,
+    #[serde(default, deserialize_with = "deserialize_optional_u8_or_bool")]
+    deleted: Option<u8>,
+    #[serde(default)]
+    spoiler: Option<u8>,
+    #[serde(default)]
+    custom_spoiler: Option<u8>,
+    #[serde(default)]
+    omitted_posts: Option<u32>,
+    #[serde(default)]
+    omitted_images: Option<u32>,
+    #[serde(default)]
+    replies: Option<u32>,
+    #[serde(default)]
+    images: Option<u32>,
+    #[serde(default)]
+    bumplimit: Option<u8>,
+    #[serde(default)]
+    imagelimit: Option<u8>,
+    #[serde(default)]
+    tag: Option<String>,
+    #[serde(default)]
+    semantic_url: Option<String>,
+    #[serde(default)]
+    since4pass: Option<u32>,
+    #[serde(default)]
+    unique_ips: Option<u32>,
+    #[serde(default)]
+    archived: Option<u8>,
+    #[serde(default)]
+    archived_on: Option<u64>,
+    #[serde(default)]
+    archive_thumb_url: Option<String>,
+    #[serde(default)]
+    archive_media_url: Option<String>,
+    #[serde(default)]
+    archive_media_unavailable: bool,
+    #[serde(default)]
+    quote_targets: Vec<QuoteLinkTarget>,
+}
+
+impl<'de> Deserialize<'de> for Post {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let mut wire = PostWire::deserialize(deserializer)?;
+        if wire.quote_targets.is_empty()
+            && let Some(ref com) = wire.com
+        {
+            wire.quote_targets = extract_html_quote_targets(com);
+        }
+        Ok(Post {
+            no: wire.no,
+            subnum: wire.subnum,
+            resto: wire.resto,
+            sticky: wire.sticky,
+            closed: wire.closed,
+            now: wire.now,
+            time: wire.time,
+            name: wire.name,
+            trip: wire.trip,
+            id: wire.id,
+            capcode: wire.capcode,
+            country: wire.country,
+            country_name: wire.country_name,
+            sub: wire.sub,
+            com: wire.com,
+            tim: wire.tim,
+            filename: wire.filename,
+            ext: wire.ext,
+            fsize: wire.fsize,
+            md5: wire.md5,
+            w: wire.w,
+            h: wire.h,
+            tn_w: wire.tn_w,
+            tn_h: wire.tn_h,
+            filedeleted: wire.filedeleted,
+            deleted: wire.deleted,
+            spoiler: wire.spoiler,
+            custom_spoiler: wire.custom_spoiler,
+            omitted_posts: wire.omitted_posts,
+            omitted_images: wire.omitted_images,
+            replies: wire.replies,
+            images: wire.images,
+            bumplimit: wire.bumplimit,
+            imagelimit: wire.imagelimit,
+            tag: wire.tag,
+            semantic_url: wire.semantic_url,
+            since4pass: wire.since4pass,
+            unique_ips: wire.unique_ips,
+            archived: wire.archived,
+            archived_on: wire.archived_on,
+            archive_thumb_url: wire.archive_thumb_url,
+            archive_media_url: wire.archive_media_url,
+            archive_media_unavailable: wire.archive_media_unavailable,
+            quote_targets: wire.quote_targets,
+        })
+    }
 }
 
 fn default_name() -> String {
@@ -242,14 +457,165 @@ impl Post {
     pub fn extract_quote_targets(&self) -> Vec<QuoteTarget> {
         let mut targets = Vec::new();
         if let Some(clean) = self.clean_com() {
-            for word in clean.split_whitespace() {
-                if let Some(target) = parse_quote_target(word)
-                    && !targets.contains(&target) {
+            for line in clean.lines() {
+                for span in tokenize_comment_spans(line) {
+                    if let CommentToken::Quote { target, .. } = span.token
+                        && !targets.contains(&target)
+                    {
                         targets.push(target);
                     }
+                }
             }
         }
         targets
+    }
+
+    /// Returns preserved `<a href="…">` quote link targets, falling back to scanning `self.com`
+    /// when `self.quote_targets` was left empty (e.g. struct-literal construction).
+    pub fn effective_quote_link_targets(&self) -> std::borrow::Cow<'_, [QuoteLinkTarget]> {
+        if !self.quote_targets.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.quote_targets);
+        }
+        match self.com.as_deref() {
+            Some(raw) if raw.contains("<a") || raw.contains("<A") => {
+                std::borrow::Cow::Owned(extract_html_quote_targets(raw))
+            }
+            _ => std::borrow::Cow::Borrowed(&[]),
+        }
+    }
+
+    /// Resolves a raw [`QuoteTarget`] against this post's preserved `<a href="…">` targets and
+    /// `(current_board, current_thread_no)` context.
+    pub fn resolve_quote_target(
+        &self,
+        current_board: &str,
+        current_thread_no: u64,
+        thread_has_local_post: impl Fn(u64) -> bool,
+        raw_target: &QuoteTarget,
+    ) -> ResolvedQuote {
+        let clean_cur_board = current_board.trim().trim_matches('/').to_ascii_lowercase();
+        let links = self.effective_quote_link_targets();
+
+        match raw_target {
+            QuoteTarget::Url(url) => ResolvedQuote::Url(url.clone()),
+            QuoteTarget::CrossBoard(b) => {
+                ResolvedQuote::CrossBoard(b.trim().trim_matches('/').to_ascii_lowercase())
+            }
+            QuoteTarget::Local(post_key) => {
+                let raw_no = decode_archive_subpost_key(*post_key)
+                    .map(|(n, _)| n)
+                    .unwrap_or(*post_key);
+
+                if let Some(link) = links.iter().find(|l| {
+                    l.post_no == raw_no
+                        && (l.board_code.is_empty()
+                            || l.board_code.eq_ignore_ascii_case(&clean_cur_board))
+                }) {
+                    if link.thread_no > 0 && link.thread_no != current_thread_no {
+                        let b = if link.board_code.is_empty() {
+                            clean_cur_board
+                        } else {
+                            link.board_code.clone()
+                        };
+                        return ResolvedQuote::CrossThread {
+                            board_code: b,
+                            thread_no: Some(link.thread_no),
+                            post_key: *post_key,
+                        };
+                    }
+                    if thread_has_local_post(*post_key) {
+                        return ResolvedQuote::Local(*post_key);
+                    }
+                }
+
+                if thread_has_local_post(*post_key) {
+                    ResolvedQuote::Local(*post_key)
+                } else {
+                    ResolvedQuote::CrossThread {
+                        board_code: clean_cur_board,
+                        thread_no: None,
+                        post_key: *post_key,
+                    }
+                }
+            }
+            QuoteTarget::CrossThread {
+                board_code,
+                thread_no,
+                post_no,
+            } => {
+                let clean_b = board_code.trim().trim_matches('/').to_ascii_lowercase();
+                if let Some(p_no) = post_no {
+                    if *thread_no == current_thread_no
+                        && clean_b == clean_cur_board
+                        && thread_has_local_post(*p_no)
+                    {
+                        return ResolvedQuote::Local(*p_no);
+                    }
+                    return ResolvedQuote::CrossThread {
+                        board_code: clean_b,
+                        thread_no: (*thread_no > 0).then_some(*thread_no),
+                        post_key: *p_no,
+                    };
+                }
+
+                // Bare `>>>/board/<target_post_no>` where `post_no` was None
+                let target_post_no = *thread_no;
+                if let Some(link) = links
+                    .iter()
+                    .find(|l| l.board_code.eq_ignore_ascii_case(&clean_b) && l.post_no == target_post_no)
+                {
+                    if link.thread_no == current_thread_no
+                        && clean_b == clean_cur_board
+                        && thread_has_local_post(target_post_no)
+                    {
+                        return ResolvedQuote::Local(target_post_no);
+                    }
+                    return ResolvedQuote::CrossThread {
+                        board_code: clean_b,
+                        thread_no: (link.thread_no > 0).then_some(link.thread_no),
+                        post_key: target_post_no,
+                    };
+                }
+
+                if clean_b == clean_cur_board && thread_has_local_post(target_post_no) {
+                    return ResolvedQuote::Local(target_post_no);
+                }
+
+                ResolvedQuote::CrossThread {
+                    board_code: clean_b,
+                    thread_no: None,
+                    post_key: target_post_no,
+                }
+            }
+        }
+    }
+
+    /// Extracts all unique [`ResolvedQuote`] references from this post's comment in display order.
+    pub fn extract_resolved_quotes(
+        &self,
+        current_board: &str,
+        current_thread_no: u64,
+        thread_has_local_post: impl Fn(u64) -> bool,
+    ) -> Vec<ResolvedQuote> {
+        let mut out = Vec::new();
+        if let Some(clean) = self.clean_com() {
+            for line in clean.lines() {
+                for span in tokenize_comment_spans(line) {
+                    if let CommentToken::Quote { target, .. } = span.token {
+                        let resolved = self.resolve_quote_target(
+                            current_board,
+                            current_thread_no,
+                            &thread_has_local_post,
+                            &target,
+                        );
+                        if !out.contains(&resolved) {
+                            out.push(resolved);
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Returns the decoded poster name with all HTML entities resolved.
@@ -606,6 +972,153 @@ pub fn merge_thread_posts(existing: &Thread, remote: &Thread) -> Thread {
             .or_else(|| existing.external_archive_source.clone()),
         external_archive_synced: existing.external_archive_synced || remote.external_archive_synced,
     }
+}
+
+/// Context-resolved quote target inside `(current_board, current_thread_no)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedQuote {
+    Local(u64),
+    CrossThread {
+        board_code: String,
+        thread_no: Option<u64>,
+        post_key: u64,
+    },
+    CrossBoard(String),
+    Url(String),
+}
+
+fn extract_anchor_href(open_tag: &str) -> Option<&str> {
+    let lower = open_tag.to_ascii_lowercase();
+    let idx = lower.find("href=")?;
+    let after = open_tag.get(idx + 5..)?.trim_start();
+    if let Some(rest) = after.strip_prefix('"') {
+        let end = rest.find('"')?;
+        rest.get(..end)
+    } else if let Some(rest) = after.strip_prefix('\'') {
+        let end = rest.find('\'')?;
+        rest.get(..end)
+    } else {
+        let end = after
+            .find(|c: char| c.is_whitespace() || c == '>')
+            .unwrap_or(after.len());
+        after.get(..end)
+    }
+}
+
+fn parse_quote_href_target(raw_href: &str) -> Option<QuoteLinkTarget> {
+    let decoded = decode_html_entities(raw_href);
+    let trimmed = decoded.trim().trim_matches(['"', '\'']);
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+
+    let path_and_frag = if let Some(rest) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .or_else(|| trimmed.strip_prefix("//"))
+    {
+        let slash_idx = rest.find('/')?;
+        rest.get(slash_idx..)?
+    } else if trimmed.starts_with('/') {
+        trimmed
+    } else {
+        return None;
+    };
+
+    let (path_part, frag_opt) = match path_and_frag.split_once('#') {
+        Some((p, f)) => (p, Some(f)),
+        None => (path_and_frag, None),
+    };
+    let path_clean = path_part.split('?').next().unwrap_or(path_part);
+    let segs: Vec<&str> = path_clean
+        .split('/')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let [board_raw, "thread", thread_str, ..] = segs.as_slice() else {
+        return None;
+    };
+    let board_code = board_raw.to_ascii_lowercase();
+    if board_code.is_empty()
+        || !board_code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return None;
+    }
+    let thread_no = thread_str.parse::<u64>().ok().filter(|&n| n > 0)?;
+    let post_no = frag_opt
+        .and_then(|frag| {
+            let stripped = frag
+                .trim()
+                .trim_start_matches('#')
+                .trim_start_matches(['p', 'P', 'q', 'Q']);
+            let d_len = stripped
+                .as_bytes()
+                .iter()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+            (d_len > 0)
+                .then(|| stripped.get(..d_len))
+                .flatten()
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|&n| n > 0)
+        })
+        .unwrap_or(thread_no);
+
+    Some(QuoteLinkTarget {
+        board_code,
+        thread_no,
+        post_no,
+    })
+}
+
+/// Extracts `(board_code, thread_no, post_no)` targets from `<a href="…">` quote anchors in raw
+/// 4chan or normalized FoolFuuka HTML before tags are stripped.
+pub fn extract_html_quote_targets(raw_html: &str) -> Vec<QuoteLinkTarget> {
+    if !raw_html.contains("<a") && !raw_html.contains("<A") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < raw_html.len() {
+        let Some(rem) = raw_html.get(cursor..) else {
+            break;
+        };
+        let Some(rel_a) = rem.find("<a ").or_else(|| rem.find("<A ")) else {
+            break;
+        };
+        let a_start = cursor + rel_a;
+        let Some(after_a) = raw_html.get(a_start..) else {
+            break;
+        };
+        let Some(open_end_rel) = after_a.find('>') else {
+            break;
+        };
+        let Some(open_tag) = after_a.get(..=open_end_rel) else {
+            break;
+        };
+        let body_start = a_start + open_end_rel + 1;
+        let Some(after_open) = raw_html.get(body_start..) else {
+            break;
+        };
+        let Some(close_rel) = after_open.find("</a>").or_else(|| after_open.find("</A>")) else {
+            cursor = body_start;
+            continue;
+        };
+        let inner_html = after_open.get(..close_rel).unwrap_or("");
+        let inner_clean = clean_html_comment(inner_html);
+        if inner_clean.trim().starts_with(">>")
+            && let Some(href) = extract_anchor_href(open_tag)
+            && let Some(target) = parse_quote_href_target(href)
+            && !out.contains(&target)
+        {
+            out.push(target);
+        }
+        cursor = body_start + close_rel + 4;
+    }
+    out
 }
 
 /// Cleans raw 4chan HTML comment into formatted text with newlines and all HTML entities decoded.

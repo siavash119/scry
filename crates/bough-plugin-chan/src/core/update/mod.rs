@@ -141,6 +141,13 @@ impl ChanCore {
                             tab_id,
                             post_no,
                         });
+                        if state
+                            .expanded_media_paths()
+                            .iter()
+                            .any(|p| p.len() > 1)
+                        {
+                            self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
+                        }
                     }
                 }
                 if let Ok(key) = &result {
@@ -170,7 +177,15 @@ impl ChanCore {
                     } else if let Some(exp_path) = state
                         .expanded_media_paths()
                         .into_iter()
-                        .find(|p| p.last() == Some(&post_no))
+                        .find(|p| {
+                            p.last().is_some_and(|&last_k| {
+                                last_k == post_no
+                                    || state
+                                        .cross_quote_states
+                                        .get(&last_k)
+                                        .is_some_and(|cs| cs.post_key() == post_no)
+                            })
+                        })
                     {
                         let matches_pending_check = match &state.stream.pending_post_layout_check {
                             Some(bough_core::StreamPostLayoutCheck::ExpandedMedia {
@@ -324,6 +339,97 @@ impl ChanCore {
             }
             Message::ThreadLoaded { tab_id, result } => {
                 self.apply_thread_fetch_result(tabs, topo, out, tab_id, result, false)
+            }
+            Message::CrossQuoteResolved {
+                tab_id,
+                child_key,
+                board_code,
+                post_key,
+                outcome,
+            } => {
+                use crate::core::message::CrossQuoteFetchOutcome;
+                use crate::model::api::post::decode_archive_subpost_key;
+                use crate::model::session::CrossQuoteState;
+
+                let is_private = self.is_tab_private(tabs, topo, tab_id);
+                let clean_board = ArchiveStore::clean_board(&board_code);
+                let raw_no = decode_archive_subpost_key(post_key)
+                    .map(|(n, _)| n)
+                    .unwrap_or(post_key);
+
+                match outcome {
+                    CrossQuoteFetchOutcome::Resolved { thread_no, thread } => {
+                        let arc_thread = std::sync::Arc::new(thread);
+                        if !is_private {
+                            self.index_public_thread(&clean_board, thread_no, &arc_thread);
+                        }
+                        if let Some(state) = tabs.get_mut(tab_id) {
+                            state.insert_cross_thread(
+                                &clean_board,
+                                thread_no,
+                                std::sync::Arc::clone(&arc_thread),
+                            );
+                            state.set_cross_quote_state(
+                                child_key,
+                                CrossQuoteState::Resolved {
+                                    board_code: clean_board.clone(),
+                                    thread_no,
+                                    post_key,
+                                },
+                            );
+                            // Also resolve any sibling Loading cross-quotes in this tab that belong to the newly fetched thread
+                            let sibling_keys: Vec<(u64, u64)> = state
+                                .cross_quote_states
+                                .iter()
+                                .filter_map(|(&ck, cs)| match cs {
+                                    CrossQuoteState::Loading {
+                                        board_code: b,
+                                        post_key: pk,
+                                        ..
+                                    } if b == &clean_board && arc_thread.find_post(*pk).is_some() => {
+                                        Some((ck, *pk))
+                                    }
+                                    _ => None,
+                                })
+                                .collect();
+                            for (ck, pk) in sibling_keys {
+                                state.set_cross_quote_state(
+                                    ck,
+                                    CrossQuoteState::Resolved {
+                                        board_code: clean_board.clone(),
+                                        thread_no,
+                                        post_key: pk,
+                                    },
+                                );
+                            }
+                            self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
+                            self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
+                        }
+                    }
+                    CrossQuoteFetchOutcome::NotFound => {
+                        if !is_private {
+                            self.public_negative_cross_posts
+                                .insert((clean_board.clone(), raw_no));
+                        }
+                        if let Some(state) = tabs.get_mut(tab_id) {
+                            if is_private {
+                                state
+                                    .negative_cross_posts
+                                    .insert((clean_board.clone(), raw_no));
+                            }
+                            state.set_cross_quote_state(
+                                child_key,
+                                CrossQuoteState::NotFound {
+                                    board_code: clean_board,
+                                    post_key,
+                                },
+                            );
+                            self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
+                            self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
+                        }
+                    }
+                }
+                PluginTask::none()
             }
             Message::ArchivePostThreadResolved {
                 tab_id,

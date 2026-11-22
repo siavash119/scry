@@ -5,9 +5,10 @@ use std::sync::Arc;
 use bough_core::MediaKey;
 use bough_runtime::{ClipboardPayload, PluginTask, open_native_media_player};
 
-use crate::core::message::Message;
+use crate::core::message::{CrossQuoteFetchOutcome, Message};
+use crate::model::api::RequestPriority;
 use crate::model::api::client::ChanClient;
-use crate::model::api::post::Post;
+use crate::model::api::post::{Post, Thread, decode_archive_subpost_key};
 use crate::model::archive_store::ArchiveStore;
 use crate::model::tab::{ChildThreadInfo, TabId};
 
@@ -264,6 +265,77 @@ pub fn fetch_thread_from_post_url(
             post_no,
             resolved_thread_no,
             result,
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_and_fetch_cross_quote(
+    client: ChanClient,
+    store: Option<ArchiveStore>,
+    tab_id: TabId,
+    child_key: u64,
+    board_code: String,
+    known_thread_no: Option<u64>,
+    post_key: u64,
+    existing_in_ram: Option<Thread>,
+    force_refresh: bool,
+    priority: RequestPriority,
+) -> PluginTask<Message> {
+    let clean_board = ArchiveStore::clean_board(&board_code);
+    PluginTask::perform(
+        async move {
+            let raw_no = decode_archive_subpost_key(post_key)
+                .map(|(n, _)| n)
+                .unwrap_or(post_key);
+
+            let resolved_thread_no = match known_thread_no.filter(|&t| t > 0) {
+                Some(t_no) => t_no,
+                None => {
+                    if client.is_fixture() {
+                        raw_no
+                    } else {
+                        match client
+                            .resolve_post_thread_no(&clean_board, post_key, store.as_ref(), priority)
+                            .await
+                        {
+                            Ok(t_no) => t_no,
+                            Err(_) => {
+                                return (clean_board, CrossQuoteFetchOutcome::NotFound);
+                            }
+                        }
+                    }
+                }
+            };
+
+            match client
+                .fetch_thread_for_cross_quote(
+                    &clean_board,
+                    resolved_thread_no,
+                    post_key,
+                    store.as_ref(),
+                    existing_in_ram,
+                    force_refresh,
+                    priority,
+                )
+                .await
+            {
+                Ok(thread) if thread.find_post(post_key).is_some() => (
+                    clean_board,
+                    CrossQuoteFetchOutcome::Resolved {
+                        thread_no: resolved_thread_no,
+                        thread,
+                    },
+                ),
+                _ => (clean_board, CrossQuoteFetchOutcome::NotFound),
+            }
+        },
+        move |(board_code, outcome)| Message::CrossQuoteResolved {
+            tab_id,
+            child_key,
+            board_code,
+            post_key,
+            outcome,
         },
     )
 }

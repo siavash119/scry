@@ -431,6 +431,7 @@ pub fn ui_post_stream(
     (view_mode as u8).hash(&mut filter_hasher);
     session.search_filter.hash(&mut filter_hasher);
     session.show_archive_subposts.hash(&mut filter_hasher);
+    session.cross_quote_generation.hash(&mut filter_hasher);
     let geom_key = filter_hasher.finish();
 
     tab_cache
@@ -441,6 +442,7 @@ pub fn ui_post_stream(
     geom_key.hash(&mut est_hasher);
     session.stream.expansion_state_hash().hash(&mut est_hasher);
     session.nested_quotes.len().hash(&mut est_hasher);
+    session.cross_quote_generation.hash(&mut est_hasher);
     session.you_posts.len().hash(&mut est_hasher);
     session
         .delete_confirm

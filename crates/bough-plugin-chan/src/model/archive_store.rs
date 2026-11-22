@@ -826,6 +826,16 @@ impl ArchiveStore {
         ArchiveDatabase::open_or_create(&self.storage_dir)
     }
 
+    /// Looks up the parent `thread_no` for `(board, post_no)` in SQLite `post_index`.
+    pub fn lookup_thread_no_for_post(&self, board: &str, post_no: u64) -> Option<u64> {
+        let db_path = self.storage_dir.join("archive.db");
+        if !db_path.exists() {
+            return None;
+        }
+        let db = self.open_db().ok()?;
+        db.lookup_thread_no_for_post(board, post_no).ok().flatten()
+    }
+
     /// Ensures that the thread directory and `thumbnails/` subdirectory exist and promotes any board-index thumbnails.
     pub fn ensure_thread_archive_media(&self, board: &str, thread: &Thread) {
         let clean_board = Self::clean_board(board);

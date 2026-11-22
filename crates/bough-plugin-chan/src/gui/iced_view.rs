@@ -553,6 +553,9 @@ pub fn map_post_stream_ui_message(msg: UiPostStreamMessage) -> ChanIcedEvent {
         UiPostStreamMessage::QuoteRightClicked { target } => ViewEvent::Core(Message::PostStream(
             CorePostStreamMessage::QuoteRightClicked { target },
         )),
+        UiPostStreamMessage::QuoteRightClickedAt { path, target } => ViewEvent::Core(
+            Message::PostStream(CorePostStreamMessage::QuoteRightClickedAt { path, target }),
+        ),
         UiPostStreamMessage::CommentAction {
             path,
             post_no,
@@ -1397,7 +1400,7 @@ impl ChanIcedView {
                 core,
                 ctx,
                 state,
-                Message::PostStream(CorePostStreamMessage::QuoteRightClicked { target }),
+                Message::PostStream(CorePostStreamMessage::QuoteRightClickedAt { path, target }),
             ),
             CommentInteractionOutcome::ScrollDelta(delta) => {
                 let scroller_id = if is_container {
@@ -2063,6 +2066,7 @@ impl PluginView<ChanCore> for ChanIcedView {
                 let active_kind = active_id.and_then(|id| ChanCore::tab_kind(topo, id));
                 if let Some(id) = active_id {
                     let is_private = core.is_tab_private(state.tabs, topo, id);
+                    let path_for_core = path.clone();
                     let target_opt = {
                         let s = state.tabs.entry_or_default(id, is_private);
                         self.view_caches
@@ -2074,7 +2078,8 @@ impl PluginView<ChanCore> for ChanIcedView {
                             core,
                             ctx,
                             state,
-                            Message::PostStream(CorePostStreamMessage::QuoteRightClicked {
+                            Message::PostStream(CorePostStreamMessage::QuoteRightClickedAt {
+                                path: path_for_core,
                                 target,
                             }),
                         );

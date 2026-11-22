@@ -80,6 +80,7 @@ pub enum QuoteAction {
         target: QuoteTarget,
     },
     RightClicked {
+        path: Vec<u64>,
         target: QuoteTarget,
     },
 }
@@ -129,8 +130,8 @@ pub fn render_selectable_comment<'a>(
                 QuoteAction::LeftClicked { path, target } => {
                     PostStreamMessage::QuoteLeftClicked { path, target }
                 }
-                QuoteAction::RightClicked { target } => {
-                    PostStreamMessage::QuoteRightClicked { target }
+                QuoteAction::RightClicked { path, target } => {
+                    PostStreamMessage::QuoteRightClickedAt { path, target }
                 }
             },
         )
@@ -282,7 +283,10 @@ pub fn render_cleaned_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
                         path: current_path.to_vec(),
                         target: target.clone(),
                     }))
-                    .on_right_press(map_action(QuoteAction::RightClicked { target }))
+                    .on_right_press(map_action(QuoteAction::RightClicked {
+                        path: current_path.to_vec(),
+                        target,
+                    }))
                     .interaction(iced::mouse::Interaction::Pointer);
 
                     line_row = line_row.push(quote_link.boxed());
@@ -446,10 +450,11 @@ pub fn render_reply_backlinks_with_you<'a, Message: 'a + Clone>(
                 }),
         )
         .on_press(map_action(QuoteAction::LeftClicked {
-            path,
+            path: path.clone(),
             target: crate::model::api::post::QuoteTarget::Local(reply_no),
         }))
         .on_right_press(map_action(QuoteAction::RightClicked {
+            path,
             target: crate::model::api::post::QuoteTarget::Local(reply_no),
         }))
         .interaction(iced::mouse::Interaction::Pointer);

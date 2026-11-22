@@ -165,6 +165,15 @@ impl ArchiveDatabase {
             );
 
             CREATE INDEX IF NOT EXISTS idx_user_posts_thread ON user_posts(board, thread_no);
+
+            CREATE TABLE IF NOT EXISTS post_index (
+                board TEXT NOT NULL,
+                post_no INTEGER NOT NULL,
+                thread_no INTEGER NOT NULL,
+                PRIMARY KEY (board, post_no)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_post_index_thread ON post_index(board, thread_no);
             "#,
         )?;
 
@@ -327,7 +336,7 @@ impl ArchiveDatabase {
         Ok(())
     }
 
-    /// Parses a thread from JSON text and upserts it into the SQLite database.
+    /// Parses a thread from JSON text and upserts it (and all its post IDs in `post_index`) into the SQLite database.
     pub fn upsert_thread_from_json(
         &self,
         board: &str,
@@ -342,8 +351,55 @@ impl ArchiveDatabase {
         let record = create_thread_record(board, &thread, thread_folder, storage_dir)?;
         self.upsert_thread(&record)
             .map_err(|e| format!("Database upsert error for /{}/{}: {}", board, thread_no, e))?;
+        self.upsert_post_index_for_thread(&record.board, record.thread_no, &thread)
+            .map_err(|e| format!("Post index upsert error for /{}/{}: {}", board, thread_no, e))?;
 
         Ok(record)
+    }
+
+    /// Batch-inserts `(board, post_no) -> thread_no` mappings into `post_index` for all posts in `thread`.
+    pub fn upsert_post_index_for_thread(
+        &self,
+        board: &str,
+        thread_no: u64,
+        thread: &Thread,
+    ) -> SqlResult<()> {
+        let clean = board.trim_matches('/').to_lowercase();
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                r#"
+                INSERT INTO post_index (board, post_no, thread_no)
+                VALUES (?1, ?2, ?3)
+                ON CONFLICT(board, post_no) DO UPDATE SET thread_no = excluded.thread_no;
+                "#,
+            )?;
+            for post in &thread.posts {
+                if post.no > 0 {
+                    stmt.execute(params![&clean, post.no as i64, thread_no as i64])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Looks up the parent `thread_no` for `(board, post_no)` in SQLite `post_index`.
+    pub fn lookup_thread_no_for_post(&self, board: &str, post_no: u64) -> SqlResult<Option<u64>> {
+        let clean = board.trim_matches('/').to_lowercase();
+        let raw_no = crate::model::api::post::decode_archive_subpost_key(post_no)
+            .map(|(n, _)| n)
+            .unwrap_or(post_no);
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT thread_no FROM post_index WHERE board = ?1 AND post_no = ?2;",
+        )?;
+        let mut rows = stmt.query(params![clean, raw_no as i64])?;
+        if let Some(row) = rows.next()? {
+            let t_no: i64 = row.get(0)?;
+            Ok((t_no > 0).then_some(t_no as u64))
+        } else {
+            Ok(None)
+        }
     }
 
     /// Retrieves an archived thread by its board and thread number.
@@ -503,9 +559,13 @@ impl ArchiveDatabase {
         Ok(boards)
     }
 
-    /// Deletes a thread entry from the database.
+    /// Deletes a thread entry (and its `post_index` rows) from the database.
     pub fn delete_thread(&self, board: &str, thread_no: u64) -> SqlResult<bool> {
         let clean = board.trim_matches('/').to_lowercase();
+        let _ = self.conn.execute(
+            "DELETE FROM post_index WHERE board = ?1 AND thread_no = ?2;",
+            params![&clean, thread_no as i64],
+        )?;
         let rows_affected = self.conn.execute(
             "DELETE FROM threads WHERE board = ?1 AND thread_no = ?2;",
             params![clean, thread_no as i64],
@@ -525,7 +585,7 @@ impl ArchiveDatabase {
 
         if clean_rebuild {
             self.conn
-                .execute_batch("DELETE FROM threads;")
+                .execute_batch("DELETE FROM post_index; DELETE FROM threads;")
                 .map_err(|e| format!("Failed to clear threads table for rebuild: {}", e))?;
         }
 
@@ -587,6 +647,16 @@ impl ArchiveDatabase {
         let mut check_stmt = tx
             .prepare_cached("SELECT 1 FROM threads WHERE board = ?1 AND thread_no = ?2;")
             .map_err(|e| format!("Failed to prepare check statement: {}", e))?;
+
+        let mut post_idx_stmt = tx
+            .prepare_cached(
+                r#"
+                INSERT INTO post_index (board, post_no, thread_no)
+                VALUES (?1, ?2, ?3)
+                ON CONFLICT(board, post_no) DO UPDATE SET thread_no = excluded.thread_no;
+                "#,
+            )
+            .map_err(|e| format!("Failed to prepare post_index statement: {}", e))?;
 
         for (board, folder) in thread_dirs {
             let json_file = folder.join("thread.json");
@@ -651,6 +721,15 @@ impl ArchiveDatabase {
 
             match exec_res {
                 Ok(_) => {
+                    for post in &thread.posts {
+                        if post.no > 0 {
+                            let _ = post_idx_stmt.execute(params![
+                                &record.board,
+                                post.no as i64,
+                                record.thread_no as i64,
+                            ]);
+                        }
+                    }
                     if exists {
                         report.threads_updated += 1;
                     } else {
@@ -664,6 +743,7 @@ impl ArchiveDatabase {
             }
         }
 
+        drop(post_idx_stmt);
         drop(upsert_stmt);
         drop(check_stmt);
 

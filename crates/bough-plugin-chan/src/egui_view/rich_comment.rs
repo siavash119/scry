@@ -24,6 +24,7 @@ pub enum CommentSpanInteraction {
         target: QuoteTarget,
     },
     QuoteRightClick {
+        path: Vec<u64>,
         target: QuoteTarget,
     },
 }
@@ -355,6 +356,7 @@ pub fn render_selectable_rich_comment(
     {
         mark_card_pointer_consumed(ui.ctx());
         return Some(CommentSpanInteraction::QuoteRightClick {
+            path: current_path.to_vec(),
             target: target.clone(),
         });
     }

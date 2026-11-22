@@ -928,6 +928,12 @@ impl ChanCore {
                 {
                     let state = tabs.entry_or_default(target_id, is_priv);
                     let auto_set = !state.draft.is_open || state.draft.is_content_empty();
+                    if (state.draft.destination.is_none()
+                        || (auto_set && effective_thread_no == 0))
+                        && let Some(dest) = default_dest
+                    {
+                        state.draft.set_destination(dest);
+                    }
                     state.quote_post_with_context_into_draft(
                         post_no,
                         &board_code,
@@ -935,12 +941,6 @@ impl ChanCore {
                         None,
                         &default_name,
                     );
-                    if (state.draft.destination.is_none()
-                        || (auto_set && effective_thread_no == 0))
-                        && let Some(dest) = default_dest
-                    {
-                        state.draft.set_destination(dest);
-                    }
                     state.draft.captcha_focused = false;
                 }
                 let prep_task = self.prepare_quick_reply_for_tab(tabs, topo, target_id);
