@@ -262,7 +262,7 @@ async fn test_chan_client_loopback_cf_challenge_multi_archive_fallback_private_i
         RateLimitConfig,
     };
     use bough_plugin_chan::model::archive_store::{ArchiveStore, VALID_1X1_PNG};
-    use bough_plugin_chan::model::cookie_store::CookieStore;
+    use bough_plugin_chan::model::cookie_store::ChanCookieStore;
 
     let sandbox = bough_core::TestSandbox::new("chan_client_cf_loopback");
     let cookie_file = sandbox.join("cookies.json");
@@ -406,7 +406,7 @@ async fn test_chan_client_loopback_cf_challenge_multi_archive_fallback_private_i
         },
     ];
 
-    let mut cookies = CookieStore::load_from_path_with_site(&cookie_file, &site, &archives);
+    let mut cookies = ChanCookieStore::load_from_path_with_site(&cookie_file, &site, &archives);
     cookies.set("4chan_pass", "chan_account_secret");
     cookies.set("cf_clearance", "chan_access_ok");
     cookies.save().expect("save initial cookies");
@@ -637,7 +637,7 @@ fn test_cli_import_cookies_file_browser_curl_and_cf_gated_download() {
         ChanSite, ExternalArchiveKind, ExternalArchiveProvider,
     };
     use bough_plugin_chan::model::archive_store::VALID_1X1_PNG;
-    use bough_plugin_chan::model::cookie_store::CookieStore;
+    use bough_plugin_chan::model::cookie_store::ChanCookieStore;
     use bough_plugin_chan::model::settings::AppSettings;
     use bough_plugin_chan::{CHAN_CLI_SUBCOMMAND_SPECS, CHAN_CLI_SUBCOMMANDS, execute_plugin_cli};
 
@@ -807,7 +807,7 @@ fn test_cli_import_cookies_file_browser_curl_and_cf_gated_download() {
     execute_plugin_cli(&profile, "import-cookies", &[curl_arg])
         .expect("CLI import-cookies <raw_curl>");
 
-    let reloaded = CookieStore::load_from_path_with_site(
+    let reloaded = ChanCookieStore::load_from_path_with_site(
         &cookie_json_path,
         &settings.site,
         &settings.external_archives,
@@ -835,6 +835,496 @@ fn test_cli_import_cookies_file_browser_curl_and_cf_gated_download() {
         Some(format!("{}/", archive_server.base_url()).as_str())
     );
     assert!(!last_cdn.headers.contains_key("cookie"));
+}
+
+#[test]
+fn test_cli_raw_flag_sqlite_file_default_path_isolation_bare_tokens_and_strict_domain_filtering() {
+    use bough_plugin_chan::cli::{CliArgs, CliExecutionOptions, run_cli_import_cookies};
+    use bough_plugin_chan::core::{Message, SettingsMessage};
+    use bough_plugin_chan::execute_plugin_cli;
+    use bough_plugin_chan::model::cookie_store::ChanCookieStore;
+
+    let sandbox = bough_core::TestSandbox::new("chan_cookie_review_regressions");
+    let profile = ShellProfile::sandboxed("bough", "bough", false, sandbox.path());
+
+    // 1. Default CLI options (`cookie_file: None`) MUST resolve inside `test_process_temp_dir()`
+    //    and NEVER touch `~/.local/share/rschan/cookies.json`!
+    let parsed_raw = CliArgs::parse([
+        "rschan",
+        "import-cookies",
+        "--raw",
+        "curl 'https://desuarchive.org/g/' -H 'User-Agent: RawFlagUA/1.0' -H 'Cookie: cf_clearance=raw_flag_tok'",
+    ])
+    .expect("parse import-cookies --raw");
+    let summary_default_opts =
+        run_cli_import_cookies(parsed_raw, None, &CliExecutionOptions::default())
+            .expect("run_cli_import_cookies with default options");
+    assert_eq!(summary_default_opts.imported_count, 1);
+    assert!(
+        summary_default_opts
+            .cookie_file
+            .starts_with(bough_core::test_process_temp_dir()),
+        "Default CLI cookie_file must stay inside test_process_temp_dir(), got: {}",
+        summary_default_opts.cookie_file.display()
+    );
+
+    // 2. CLI `--raw=<input>` and `--file <cookies.sqlite>` into sandboxed profile
+    execute_plugin_cli(
+        &profile,
+        "import-cookies",
+        &["--raw=curl 'https://desuarchive.org/g/' -H 'Cookie: cf_clearance=eq_raw_tok'".to_string()],
+    )
+    .expect("CLI import-cookies --raw=...");
+
+    let gecko_prof = sandbox.join("cli_sqlite_prof");
+    bough_runtime::seed_sandbox_gecko_profile(
+        &gecko_prof,
+        "139.0",
+        &[
+            ("cf_clearance", "sqlite_file_desu_cf", ".desuarchive.org", "/", 1_999_999_999, true),
+            ("gh_sess", "must_never_import", ".github.com", "/", 1_999_999_999, true),
+        ],
+    )
+    .expect("seed sqlite profile");
+    let sqlite_file = gecko_prof.join("cookies.sqlite");
+    execute_plugin_cli(
+        &profile,
+        "import-cookies",
+        &[
+            "--file".to_string(),
+            sqlite_file.to_string_lossy().to_string(),
+        ],
+    )
+    .expect("CLI import-cookies --file <cookies.sqlite>");
+
+    let chan_cookie_path = profile
+        .data_dir
+        .join("plugins")
+        .join(CHAN_PLUGIN_ID)
+        .join("cookies.json");
+    let loaded_cli = ChanCookieStore::load_from_path(&chan_cookie_path);
+    let cli_snap = loaded_cli.shared().snapshot();
+    assert_eq!(
+        cli_snap.origins["desuarchive.org"].cookies["cf_clearance"].value,
+        "sqlite_file_desu_cf"
+    );
+    assert!(
+        !cli_snap.origins.contains_key("github.com"),
+        "SQLite --file import must strictly exclude undeclared github.com!"
+    );
+
+    // 3. Bare-token fallback names: `4chan.org`, `4channel.org`, and `boards.4chan.org` -> `4chan_pass` (`Account`),
+    //    while `desuarchive.org` -> `cf_clearance` (`Access`), in BOTH `SettingsController` and `ChanPlugin`!
+    for chan_dom in ["4chan.org", "4channel.org", "boards.4chan.org"] {
+        let store = ChanCookieStore::in_memory();
+        let (cnt, _) = store.import_for_domain("bare_pass_token_xyz", Some(chan_dom));
+        assert_eq!(cnt, 1, "bare token for {chan_dom} should import 1 cookie");
+        let snap = store.shared().snapshot();
+        let c = &snap.origins["4chan.org"].cookies["4chan_pass"];
+        assert_eq!(c.value, "bare_pass_token_xyz");
+        assert_eq!(c.class, CookieClass::Account);
+    }
+    {
+        let store = ChanCookieStore::in_memory();
+        let (cnt, _) = store.import_for_domain("bare_desu_cf_token", Some("desuarchive.org"));
+        assert_eq!(cnt, 1);
+        let snap = store.shared().snapshot();
+        let c = &snap.origins["desuarchive.org"].cookies["cf_clearance"];
+        assert_eq!(c.value, "bare_desu_cf_token");
+        assert_eq!(c.class, CookieClass::Access);
+    }
+
+    // Verify the exact same bare-token resolution through `SettingsController` (`Session & Privacy`)!
+    let mut ctrl = SettingsController::load(profile.clone());
+    let mut router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
+    let _ = router.init_all(ctrl.profile(), ctrl.shell_settings());
+    router
+        .plugin_cookie_store(CHAN_PLUGIN_ID)
+        .expect("chan store")
+        .clear_all();
+
+    for chan_dom in ["4chan.org", "4channel.org", "boards.4chan.org"] {
+        router
+            .plugin_cookie_store(CHAN_PLUGIN_ID)
+            .expect("chan store")
+            .clear_all();
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::SelectCookieImportScope(CHAN_PLUGIN_ID.to_string()),
+                false,
+            ),
+            &mut router,
+        );
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::SetCookieImportDomain(chan_dom.to_string()),
+                false,
+            ),
+            &mut router,
+        );
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::SetCookieImportText(format!("ctrl_bare_{chan_dom}")),
+                false,
+            ),
+            &mut router,
+        );
+        let _ = ctrl.handle(
+            SettingsEvent::ui(ShellSettingsMessage::ImportCookiesFromText, false),
+            &mut router,
+        );
+        let snap = router
+            .plugin_cookie_store(CHAN_PLUGIN_ID)
+            .expect("chan store")
+            .snapshot();
+        let c = snap.origins["4chan.org"]
+            .cookies
+            .get("4chan_pass")
+            .unwrap_or_else(|| panic!("SettingsController bare token for {chan_dom} must import as 4chan_pass"));
+        assert_eq!(c.value, format!("ctrl_bare_{chan_dom}"));
+        assert_eq!(c.class, CookieClass::Account);
+    }
+    {
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::SetCookieImportDomain("desuarchive.org".to_string()),
+                false,
+            ),
+            &mut router,
+        );
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::SetCookieImportText("ctrl_bare_desu_cf".to_string()),
+                false,
+            ),
+            &mut router,
+        );
+        let _ = ctrl.handle(
+            SettingsEvent::ui(ShellSettingsMessage::ImportCookiesFromText, false),
+            &mut router,
+        );
+        let snap = router
+            .plugin_cookie_store(CHAN_PLUGIN_ID)
+            .expect("chan store")
+            .snapshot();
+        let c = &snap.origins["desuarchive.org"].cookies["cf_clearance"];
+        assert_eq!(c.value, "ctrl_bare_desu_cf");
+        assert_eq!(c.class, CookieClass::Access);
+    }
+
+    // 4. Multi-site Netscape cookies.txt & Cookie-Editor JSON strict filtering:
+    //    `github.com` is NEVER persisted into `plugins/chan/cookies.json`, and single-domain
+    //    `ImportDomainCookiesFromBrowser { domain }` imports ONLY that target domain!
+    let multi_site_txt = concat!(
+        "# Netscape HTTP Cookie File\n",
+        ".github.com\tTRUE\t/\tTRUE\t1999999999\tuser_session\tgh_secret_leak\n",
+        ".desuarchive.org\tTRUE\t/\tTRUE\t1999999999\tcf_clearance\tdesu_multi_cf\n",
+        ".4chan.org\tTRUE\t/\tTRUE\t1999999999\t4chan_pass\tchan_multi_pass\n",
+    );
+    let multi_site_json = r#"[
+        {"domain": ".github.com", "name": "logged_in", "value": "yes", "path": "/", "secure": true},
+        {"domain": ".desuarchive.org", "name": "__cf_bm", "value": "desu_json_bm", "path": "/", "secure": true},
+        {"domain": ".4chan.org", "name": "pass_id", "value": "json_pass_1", "path": "/", "secure": true}
+    ]"#;
+    let strict_path = sandbox.join("strict_chan_cookies.json");
+    let mut strict_store = ChanCookieStore::load_from_path(&strict_path);
+    let (txt_cnt, _) = strict_store.import_headers_or_cookies(multi_site_txt);
+    assert_eq!(txt_cnt, 2, "must import desuarchive.org + 4chan.org and drop github.com");
+    let (json_cnt, _) = strict_store.import_for_domain(multi_site_json, Some("desuarchive.org"));
+    assert_eq!(
+        json_cnt, 1,
+        "targeting Some(\"desuarchive.org\") must import ONLY desuarchive.org and skip both github.com and 4chan.org"
+    );
+    strict_store.save().expect("save strict_chan_cookies.json");
+    let strict_disk = std::fs::read_to_string(&strict_path).expect("read strict_chan_cookies.json");
+    assert!(!strict_disk.contains("github.com") && !strict_disk.contains("gh_secret_leak"));
+    assert!(!strict_disk.contains("json_pass_1"));
+    assert!(strict_disk.contains("desu_multi_cf") && strict_disk.contains("desu_json_bm"));
+
+    // Verify `SettingsMessage::ImportDomainCookiesFromBrowser { domain: "desuarchive.org" }` imports ONLY `desuarchive.org`!
+    let multi_gecko = sandbox.join("multi_domain_gecko");
+    bough_runtime::seed_sandbox_gecko_profile(
+        &multi_gecko,
+        "139.0",
+        &[
+            ("4chan_pass", "browser_chan_pass", ".4chan.org", "/", 1_999_999_999, true),
+            ("cf_clearance", "browser_desu_only_cf", ".desuarchive.org", "/", 1_999_999_999, true),
+            ("gh_tok", "browser_gh_leak", ".github.com", "/", 1_999_999_999, true),
+        ],
+    )
+    .expect("seed multi_gecko");
+    {
+        let chan = router.plugin_mut::<ChanCore>(CHAN_PLUGIN_ID).expect("chan mut");
+        chan.cookie_store.clear();
+        chan.set_sandbox_browser_dirs(vec![multi_gecko]);
+    }
+    let wid = bough_runtime::RuntimeWindowId::unique();
+    let mut tree = bough_core::TabTree::new();
+    let blank_tid = tree.add_tab(None, "Blank".to_string(), bough_core::ShellTabKind::Blank);
+    let (ws, _) = bough_runtime::ShellWorkspace::from_single_tree(
+        wid,
+        tree,
+        bough_core::WindowGeometry::default(),
+    );
+    let mut media = bough_runtime::MediaStore::new();
+    let upd_ctx = bough_runtime::PluginUpdateContext {
+        active_tab: Some(blank_tid),
+        is_private: false,
+        current_window: Some(wid),
+        window_size: bough_core::Size2D::new(1280.0, 800.0),
+        modifiers: bough_core::KeyModifiers::EMPTY,
+    };
+    let _ = router.send_plugin_message::<ChanCore>(
+        &ws,
+        upd_ctx,
+        &mut media,
+        CHAN_PLUGIN_ID,
+        Message::Settings(SettingsMessage::ImportDomainCookiesFromBrowser {
+            domain: "desuarchive.org".to_string(),
+        }),
+    );
+    let targeted_snap = router
+        .plugin_cookie_store(CHAN_PLUGIN_ID)
+        .expect("chan store")
+        .snapshot();
+    assert!(
+        targeted_snap.origins.contains_key("desuarchive.org"),
+        "desuarchive.org must be imported"
+    );
+    assert!(
+        !targeted_snap.origins.contains_key("4chan.org"),
+        "Single-domain ImportDomainCookiesFromBrowser(desuarchive.org) must NOT import 4chan.org!"
+    );
+    assert!(
+        !targeted_snap.origins.contains_key("github.com"),
+        "github.com must NEVER be imported!"
+    );
+}
+
+#[test]
+fn test_private_tab_inline_banner_imports_stay_in_ephemeral_overlay_and_purge_on_all_private_closed() {
+    use bough_core::{KeyModifiers, ShellSettings, ShellTabKind, TabTree, WindowGeometry};
+    use bough_plugin_chan::core::{Message, PostStreamMessage};
+    use bough_plugin_chan::model::api::ChanTaskError;
+    use bough_plugin_chan::model::tab::ChanRoute;
+    use bough_runtime::{
+        MediaStore, PluginRoute, PluginRouteMeta, PluginUpdateContext, RuntimeWindowId,
+        ShellWorkspace,
+    };
+
+    let sandbox = bough_core::TestSandbox::new("chan_private_banner_overlay");
+    let profile = ShellProfile::sandboxed("bough", "bough", false, sandbox.path());
+    let shell_settings = ShellSettings::default();
+
+    let mut router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
+    let _ = router.init_all(&profile, &shell_settings);
+
+    let gecko_dir = sandbox.join("priv_gecko");
+    bough_runtime::seed_sandbox_gecko_profile(
+        &gecko_dir,
+        "140.0",
+        &[(
+            "__cf_bm",
+            "priv_browser_bm",
+            ".archive.4plebs.org",
+            "/",
+            1_999_999_999,
+            true,
+        )],
+    )
+    .expect("seed priv_gecko");
+    router
+        .plugin_mut::<ChanCore>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .set_sandbox_browser_dirs(vec![gecko_dir]);
+
+    let route = ChanRoute::Thread {
+        board_code: "g".to_string(),
+        thread_no: 777001,
+        title: String::new(),
+        site: "4chan".to_string(),
+    };
+    let encoded = PluginRoute::from_typed(
+        CHAN_PLUGIN_ID,
+        PluginRouteMeta {
+            canonical_uri: Some("https://desuarchive.org/g/thread/777001/".to_string()),
+            default_title: "/g/ - #777001".to_string(),
+            icon: "💬".to_string(),
+            display_type: "Thread".to_string(),
+        },
+        &route,
+    )
+    .expect("encode route");
+
+    // Create a normal window + a PrivateWindow holding `priv_tid`
+    let pub_wid = RuntimeWindowId::unique();
+    let mut pub_tree = TabTree::new();
+    let _pub_tid = pub_tree.add_tab(None, "Normal".to_string(), ShellTabKind::Blank);
+    let (mut ws, _) = ShellWorkspace::from_single_tree(pub_wid, pub_tree, WindowGeometry::default());
+
+    let priv_wid = RuntimeWindowId::unique();
+    let _ = ws.open_window(
+        priv_wid,
+        TabTree::new_private_window(),
+        WindowGeometry::default(),
+        true,
+    );
+    let add_fx = ws.modify_tab(
+        priv_wid,
+        bough_core::TabModifyOp::AddTab {
+            parent_id: None,
+            title: "/g/ - #777001".to_string(),
+            kind: ShellTabKind::View(encoded),
+            force_private: true,
+            select: true,
+        },
+    );
+    let priv_tid = ws
+        .window(priv_wid)
+        .and_then(|w| w.active_tab_id())
+        .expect("added private tab in PrivateWindow");
+    let mut media = MediaStore::new();
+    let _ = router.reconcile(
+        &ws,
+        &add_fx,
+        KeyModifiers::default(),
+        &mut media,
+        &shell_settings,
+        false,
+    );
+
+    let upd_ctx = PluginUpdateContext {
+        active_tab: Some(priv_tid),
+        is_private: true,
+        current_window: Some(priv_wid),
+        window_size: bough_core::Size2D::new(1280.0, 800.0),
+        modifiers: KeyModifiers::EMPTY,
+    };
+
+    // Deliver CloudflareChallenge error to `priv_tid`
+    let _ = router.send_plugin_message::<ChanCore>(
+        &ws,
+        upd_ctx,
+        &mut media,
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id: priv_tid,
+            result: Err(ChanTaskError::CloudflareChallenge {
+                domain: "desuarchive.org".to_string(),
+                url: "https://desuarchive.org/g/thread/777001/".to_string(),
+                message: "Challenge".to_string(),
+            }),
+        },
+    );
+
+    // 1. Trigger `CfClipboardRead` (Paste from Clipboard) AND `CfImportFromBrowser` on `PrivateTab`!
+    let priv_ua = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) PrivateBannerUA/140.0";
+    let _ = router.send_plugin_message::<ChanCore>(
+        &ws,
+        upd_ctx,
+        &mut media,
+        CHAN_PLUGIN_ID,
+        Message::CfClipboardRead {
+            tab_id: priv_tid,
+            cross_child_key: None,
+            domain: "desuarchive.org".to_string(),
+            text: Some(format!(
+                "curl 'https://desuarchive.org/g/thread/777001/' -H 'User-Agent: {priv_ua}' -H 'Cookie: cf_clearance=priv_banner_cf'"
+            )),
+        },
+    );
+    let _ = router.send_plugin_message::<ChanCore>(
+        &ws,
+        upd_ctx,
+        &mut media,
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::CfImportFromBrowser {
+            cross_child_key: None,
+        }),
+    );
+
+    // Verify PrivateTab sees `cf_clearance`, `__cf_bm`, AND bound `User-Agent`!
+    let chan = router.plugin::<ChanCore>(CHAN_PLUGIN_ID).expect("chan");
+    let priv_client = chan.client.for_tab(true);
+    let pub_client = chan.client.for_tab(false);
+    assert_eq!(
+        priv_client
+            .effective_cookie_header_for_url("https://desuarchive.org/g/thread/777001/")
+            .as_deref(),
+        Some("cf_clearance=priv_banner_cf")
+    );
+    assert_eq!(
+        priv_client.effective_user_agent_for_url("https://desuarchive.org/g/thread/777001/"),
+        priv_ua
+    );
+    assert_eq!(
+        priv_client
+            .effective_cookie_header_for_url("https://archive.4plebs.org/g/thread/777001/")
+            .as_deref(),
+        Some("__cf_bm=priv_browser_bm")
+    );
+
+    // 2. Normal tabs' `origins` are 100% untouched AND normal-tab `save()` NEVER writes PrivateTab cookies/UA to disk!
+    assert_eq!(
+        pub_client.effective_cookie_header_for_url("https://desuarchive.org/g/thread/777001/"),
+        None,
+        "Normal tab must NOT see PrivateTab-imported cf_clearance!"
+    );
+    assert_eq!(
+        pub_client.effective_user_agent_for_url("https://desuarchive.org/g/thread/777001/"),
+        DEFAULT_SHELL_USER_AGENT,
+        "Normal tab must NOT see PrivateTab-imported User-Agent!"
+    );
+    assert!(
+        chan.cookie_store.shared().snapshot().origins.is_empty(),
+        "Persisted CookieStore.origins must remain completely empty after PrivateTab imports!"
+    );
+
+    // Trigger a normal-tab save and verify `cookies.json` on disk has ZERO PrivateTab cookies or User-Agent!
+    chan.cookie_store.save().expect("normal save()");
+    let cookie_json_path = profile
+        .data_dir
+        .join("plugins")
+        .join(CHAN_PLUGIN_ID)
+        .join("cookies.json");
+    let disk_json = std::fs::read_to_string(&cookie_json_path).expect("read cookies.json");
+    assert!(
+        !disk_json.contains("priv_banner_cf")
+            && !disk_json.contains("PrivateBannerUA")
+            && !disk_json.contains("priv_browser_bm"),
+        "Normal save() must NEVER flush PrivateTab overlay cookies or User-Agent to cookies.json! Got: {disk_json}"
+    );
+
+    // 3. Closing the PrivateWindow (`AllPrivateClosed`) purges `private_overlay` and `private_user_agents` completely!
+    let close_fx = ws.close_window(priv_wid);
+    assert!(close_fx.all_private_closed);
+    let _ = router.reconcile(
+        &ws,
+        &close_fx,
+        KeyModifiers::default(),
+        &mut media,
+        &shell_settings,
+        false,
+    );
+
+    let chan_after = router.plugin::<ChanCore>(CHAN_PLUGIN_ID).expect("chan");
+    let priv_client_after = chan_after.client.for_tab(true);
+    assert_eq!(
+        priv_client_after.effective_cookie_header_for_url("https://desuarchive.org/g/thread/777001/"),
+        None,
+        "AllPrivateClosed must purge PrivateTab cf_clearance!"
+    );
+    assert_eq!(
+        priv_client_after.effective_user_agent_for_url("https://desuarchive.org/g/thread/777001/"),
+        DEFAULT_SHELL_USER_AGENT,
+        "AllPrivateClosed must purge PrivateTab bound User-Agent!"
+    );
+    assert_eq!(
+        priv_client_after
+            .effective_cookie_header_for_url("https://archive.4plebs.org/g/thread/777001/"),
+        None,
+        "AllPrivateClosed must purge PrivateTab browser-imported cookies!"
+    );
 }
 
 

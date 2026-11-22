@@ -955,7 +955,7 @@ impl ChanCore {
                             crate::model::api::RequestPriority::Interactive,
                         )
                         .await
-                        .map_err(|e| e.to_string());
+                        .map_err(crate::model::api::ChanTaskError::from);
                     (tab_id, b, t_no, res)
                 },
                 |(tab_id, board_code, thread_no, result)| Message::ThreadAutoUpdated {

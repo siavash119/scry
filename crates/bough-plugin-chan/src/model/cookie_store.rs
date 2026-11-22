@@ -13,26 +13,26 @@ const CAPTCHA_TICKET_METADATA_KEY: &str = "captcha_ticket";
 /// providing `ChanSite` authentication helpers (`has_active_pass`, `has_posting_cookie`,
 /// `captcha_ticket`, `update_captcha_ticket`) and seamless migration of legacy flat `cookies.json` files.
 #[derive(Debug, Clone)]
-pub struct CookieStore {
+pub struct ChanCookieStore {
     shared: SharedCookieStore,
 }
 
-impl Default for CookieStore {
+impl Default for ChanCookieStore {
     fn default() -> Self {
         Self::in_memory()
     }
 }
 
-impl PartialEq for CookieStore {
+impl PartialEq for ChanCookieStore {
     fn eq(&self, other: &Self) -> bool {
         self.shared.snapshot() == other.shared.snapshot()
             && self.shared.cookie_path() == other.shared.cookie_path()
     }
 }
 
-impl Eq for CookieStore {}
+impl Eq for ChanCookieStore {}
 
-impl CookieStore {
+impl ChanCookieStore {
     pub fn default_domain_specs() -> Vec<CookieDomainSpec> {
         ChanSite::four_chan().all_cookie_domain_specs(
             &crate::model::api::default_external_archive_providers(),
@@ -54,8 +54,15 @@ impl CookieStore {
         &self.shared
     }
 
-    /// Returns the OS-native machine-local standalone data path (`dirs::data_local_dir()/rschan/cookies.json`).
+    /// Returns the OS-native machine-local standalone data path (`dirs::data_local_dir()/rschan/cookies.json`),
+    /// strictly isolated inside `bough_core::test_process_temp_dir()` during test runs.
     pub fn os_default_cookie_file_path() -> PathBuf {
+        if bough_core::is_test_env() {
+            return bough_core::test_process_temp_dir()
+                .join("plugins")
+                .join("chan")
+                .join("cookies.json");
+        }
         if let Some(data_dir) = dirs::data_local_dir() {
             return data_dir.join("rschan").join("cookies.json");
         }
@@ -69,7 +76,7 @@ impl CookieStore {
         PathBuf::from("cookies.json")
     }
 
-    /// Loads [`CookieStore`] from an explicit file path, automatically migrating legacy flat
+    /// Loads [`ChanCookieStore`] from an explicit file path, automatically migrating legacy flat
     /// `{"cookies": {...}, "captcha_ticket": "..."}` files into the `4chan.org` origin scope.
     pub fn load_from_path(path: &Path) -> Self {
         let specs = Self::default_domain_specs();
@@ -78,7 +85,7 @@ impl CookieStore {
         }
     }
 
-    /// Loads [`CookieStore`] from `path` with explicit `ChanSite` and `ExternalArchive` domain specs.
+    /// Loads [`ChanCookieStore`] from `path` with explicit `ChanSite` and `ExternalArchive` domain specs.
     pub fn load_from_path_with_site(
         path: &Path,
         site: &ChanSite,
@@ -232,32 +239,84 @@ impl CookieStore {
         (!parts.is_empty()).then(|| parts.join("; "))
     }
 
+    /// Resolves the strict [`CookieDomainSpec`] filter list for `target_domain`:
+    /// - When `target_domain` is `None` (or empty), returns all declared `ChanPlugin` domain specs.
+    /// - When `target_domain` is `Some(domain)`, returns only the declared `CookieDomainSpec`(s)
+    ///   matching `domain` (or empty if `domain` is not claimed by `ChanPlugin`).
+    pub fn domain_specs_for_target(&self, target_domain: Option<&str>) -> Vec<CookieDomainSpec> {
+        let all_specs = self.shared.domain_specs();
+        let Some(dom) = target_domain
+            .map(bough_core::normalize_cookie_domain)
+            .filter(|s| !s.is_empty())
+        else {
+            return all_specs;
+        };
+        all_specs
+            .into_iter()
+            .filter(|s| s.matches_host(&dom))
+            .collect()
+    }
+
     /// Imports cookies/headers/cURL/JSON/`cookies.txt` into the shared origin-scoped store
-    /// (defaulting hostless pastes to `ChanSite` and bare tokens to `4chan_pass`).
+    /// (defaulting hostless pastes to `ChanSite` and bare tokens to `CookieDomainSpec::default_bare_cookie_name`),
+    /// strictly filtered to `ChanPlugin`'s declared domain specs.
     /// Returns `(number_of_cookies_imported, extracted_chan_user_agent)`.
     pub fn import_headers_or_cookies(&mut self, raw: &str) -> (usize, Option<String>) {
         self.import_for_domain(raw, None)
     }
 
-    /// Imports cookies/headers/cURL/JSON/`cookies.txt` using `fallback_domain` when hostless.
+    /// Imports cookies/headers/cURL/JSON/`cookies.txt` using `fallback_domain` when hostless,
+    /// strictly filtering to `ChanPlugin`'s declared `CookieDomainSpec`s (and strictly to the
+    /// matching `CookieDomainSpec` when `fallback_domain` is `Some(...)`).
     pub fn import_for_domain(
         &self,
         raw: &str,
         fallback_domain: Option<&str>,
     ) -> (usize, Option<String>) {
+        self.import_for_domain_with_privacy(raw, fallback_domain, false)
+    }
+
+    /// Context-aware variant of [`Self::import_for_domain`]: when `is_private == true`, routes
+    /// imported cookies and bound `User-Agent`s into `CookieStore`'s ephemeral `private_overlay`
+    /// without mutating persisted `origins`.
+    pub fn import_for_domain_with_privacy(
+        &self,
+        raw: &str,
+        fallback_domain: Option<&str>,
+        is_private: bool,
+    ) -> (usize, Option<String>) {
+        self.import_raw_with_specs(
+            raw,
+            fallback_domain,
+            &self.domain_specs_for_target(fallback_domain),
+            is_private,
+        )
+    }
+
+    /// Imports cookies/headers/cURL/JSON/`cookies.txt` using `fallback_domain` for hostless inputs
+    /// while filtering strictly against `filter_specs`.
+    pub fn import_raw_with_specs(
+        &self,
+        raw: &str,
+        fallback_domain: Option<&str>,
+        filter_specs: &[CookieDomainSpec],
+        is_private: bool,
+    ) -> (usize, Option<String>) {
         let primary = self.primary_chan_domain();
+        let all_specs = self.shared.domain_specs();
         let eff_fallback = fallback_domain
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(&primary);
-        let bare_name = if eff_fallback == DEFAULT_CHAN_COOKIE_DOMAIN {
-            "4chan_pass"
-        } else {
-            "cf_clearance"
-        };
-        let (count, batch) =
-            self.shared
-                .import_from_str(raw, Some(eff_fallback), bare_name, false);
+        let bare_name = bough_core::resolve_bare_cookie_name(Some(eff_fallback), &all_specs);
+        let parsed = bough_core::parse_cookie_import_input(
+            raw,
+            Some(eff_fallback),
+            bare_name,
+            &all_specs,
+        );
+        let batch = parsed.filtered_to_specs(filter_specs);
+        let count = self.shared.apply_import_batch_with_privacy(&batch, is_private);
         let extracted_ua = batch
             .user_agents
             .get(&primary)
@@ -266,8 +325,61 @@ impl CookieStore {
         (count, extracted_ua)
     }
 
+    /// Imports matching cookies from explicit browser profile directories, strictly filtered to
+    /// `target_domain` (when `Some`) or all declared `ChanPlugin` domains (`None`).
+    pub fn import_browser_dirs_for_domain(
+        &self,
+        dirs: &[PathBuf],
+        target_domain: Option<&str>,
+        is_private: bool,
+    ) -> bough_runtime::BrowserCookieImportReport {
+        let filter_specs = self.domain_specs_for_target(target_domain);
+        self.shared
+            .import_from_browser_dirs_with_specs(dirs, &filter_specs, is_private)
+    }
+
+    /// Imports matching cookies from discovered local desktop browser profiles, strictly filtered
+    /// to `target_domain` (when `Some`) or all declared `ChanPlugin` domains (`None`).
+    pub fn import_local_browsers_for_domain(
+        &self,
+        target_domain: Option<&str>,
+        is_sandboxed: bool,
+        is_private: bool,
+    ) -> bough_runtime::BrowserCookieImportReport {
+        let filter_specs = self.domain_specs_for_target(target_domain);
+        self.shared
+            .import_from_local_browsers_with_specs(&filter_specs, is_sandboxed, is_private)
+    }
+
+    /// Imports matching cookies from a single browser SQLite database file (`cookies.sqlite` or
+    /// Chromium `Cookies`), strictly filtered to `target_domain` (when `Some`) or all declared
+    /// `ChanPlugin` domains (`None`).
+    pub fn import_sqlite_file_for_domain(
+        &self,
+        file_path: &Path,
+        target_domain: Option<&str>,
+        is_private: bool,
+    ) -> bough_runtime::BrowserCookieImportReport {
+        let filter_specs = self.domain_specs_for_target(target_domain);
+        let mut report = bough_runtime::import_cookies_from_sqlite_file(file_path, &filter_specs);
+        let filtered = report.batch.filtered_to_specs(&filter_specs);
+        report.imported_count = self
+            .shared
+            .apply_import_batch_with_privacy(&filtered, is_private);
+        report.batch = filtered;
+        report
+    }
+
     pub fn import_email_verification_or_headers(&mut self, raw: &str) -> (usize, Option<String>) {
         self.import_headers_or_cookies(raw)
+    }
+
+    pub fn import_email_verification_or_headers_for_tab(
+        &self,
+        raw: &str,
+        is_private: bool,
+    ) -> (usize, Option<String>) {
+        self.import_for_domain_with_privacy(raw, None, is_private)
     }
 
     pub fn import_raw_cookie_header(&mut self, raw: &str) -> usize {
@@ -373,7 +485,7 @@ mod tests {
     fn test_cookie_store_parse_save_and_pass_detection() {
         let sandbox = crate::model::settings::TestSandbox::new("cookie");
         let tmp = sandbox.join("cookies.json");
-        let mut store = CookieStore::load_from_path(&tmp);
+        let mut store = ChanCookieStore::load_from_path(&tmp);
         assert!(!store.has_active_pass());
         assert_eq!(store.cookie_header_value(), None);
 
@@ -385,14 +497,14 @@ mod tests {
         );
 
         store.save().expect("Should save cookies.json");
-        let reloaded = CookieStore::load_from_path(&tmp);
+        let reloaded = ChanCookieStore::load_from_path(&tmp);
         assert_eq!(reloaded.chan_cookies_map(), store.chan_cookies_map());
         assert!(reloaded.has_active_pass());
     }
 
     #[test]
     fn test_cookie_store_imports_firefox_devtools_request_headers_json() {
-        let mut store = CookieStore::default();
+        let mut store = ChanCookieStore::default();
         let raw_json = r#"{
 	"requestHeaders": {
 		"headers": [
@@ -428,12 +540,21 @@ mod tests {
     }
 
     #[test]
-    fn test_cookie_store_os_default_and_unbound_in_memory_save() {
-        let os_path = CookieStore::os_default_cookie_file_path();
-        if let Some(local_data) = dirs::data_local_dir() {
-            assert_eq!(os_path, local_data.join("rschan").join("cookies.json"));
-        }
-        let mut in_mem = CookieStore::default();
+    fn test_cookie_store_os_default_test_isolation_and_unbound_in_memory_save() {
+        let os_path = ChanCookieStore::os_default_cookie_file_path();
+        assert!(
+            os_path.starts_with(bough_core::test_process_temp_dir()),
+            "os_default_cookie_file_path() MUST resolve inside test_process_temp_dir() during tests, got: {}",
+            os_path.display()
+        );
+        assert_eq!(
+            os_path,
+            bough_core::test_process_temp_dir()
+                .join("plugins")
+                .join("chan")
+                .join("cookies.json")
+        );
+        let mut in_mem = ChanCookieStore::default();
         in_mem.set("4chan_pass", "tok");
         assert!(in_mem.cookie_path().is_none());
         assert!(in_mem.save().is_ok());

@@ -777,17 +777,11 @@ impl ViewRouter {
         self.runtime.notify_plugin_cookies_updated(plugin_id);
     }
 
-    #[allow(clippy::type_complexity)]
     pub fn enabled_plugin_cookie_targets(
         &self,
         shell_settings: &ShellSettings,
         is_standalone: bool,
-    ) -> Vec<(
-        String,
-        String,
-        bough_runtime::SharedCookieStore,
-        Vec<bough_core::CookieDomainSpec>,
-    )> {
+    ) -> Vec<bough_runtime::PluginCookieTarget> {
         self.runtime
             .enabled_plugin_cookie_targets(shell_settings, is_standalone)
     }
@@ -899,12 +893,7 @@ impl SettingsPluginHost for ViewRouter {
         &self,
         settings: &ShellSettings,
         is_standalone: bool,
-    ) -> Vec<(
-        String,
-        String,
-        bough_runtime::SharedCookieStore,
-        Vec<bough_core::CookieDomainSpec>,
-    )> {
+    ) -> Vec<bough_runtime::PluginCookieTarget> {
         self.runtime
             .enabled_plugin_cookie_targets(settings, is_standalone)
     }

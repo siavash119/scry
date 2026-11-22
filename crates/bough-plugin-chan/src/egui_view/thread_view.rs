@@ -78,8 +78,8 @@ impl<'a> EguiPostStreamVariant<'a> {
 }
 
 /// Renders an inline Cloudflare `403`/`503` clearance recovery card with 1-click browser open,
-/// local browser cookie import, clipboard `cURL`/`cookies.txt` paste, manual retry, and `Session & Privacy`
-/// shortcut (shared between thread streams and inline cross-thread quote cards).
+/// local browser cookie import, clipboard `cURL`/`cookies.txt` paste, and manual retry
+/// (shared between thread streams and inline cross-thread quote cards).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_cf_challenge_banner_egui(
     ui: &mut Ui,
@@ -176,12 +176,6 @@ pub(crate) fn render_cf_challenge_banner_egui(
                         out_messages.push(Message::PostStream(PostStreamMessage::CfRetry {
                             cross_child_key,
                         }));
-                    }
-                    if ui.add(make_btn("🔒 Session & Privacy…", false)).clicked() {
-                        mark_card_pointer_consumed(ui.ctx());
-                        out_messages.push(Message::PostStream(
-                            PostStreamMessage::CfOpenPrivacySettings,
-                        ));
                     }
                 });
             });
@@ -476,7 +470,10 @@ pub fn ui_post_stream(
                     &cf.url,
                     core.cookie_store
                         .shared()
-                        .has_unverified_clearance_ua(&cf.domain),
+                        .has_unverified_clearance_ua_in_context(
+                            &cf.domain,
+                            core.is_tab_private(snap.tabs, snap.topology(), tab_id),
+                        ),
                     None,
                     font_scale,
                     &p,
@@ -497,7 +494,10 @@ pub fn ui_post_stream(
                         &cf.url,
                         core.cookie_store
                             .shared()
-                            .has_unverified_clearance_ua(&cf.domain),
+                            .has_unverified_clearance_ua_in_context(
+                                &cf.domain,
+                                core.is_tab_private(snap.tabs, snap.topology(), tab_id),
+                            ),
                         None,
                         font_scale,
                         &p,

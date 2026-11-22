@@ -15,7 +15,7 @@ use crate::model::api::rate_limiter::{
     DEFAULT_CHAN_API_MIN_INTERVAL_MS, DEFAULT_CHAN_MEDIA_MAX_CONCURRENT, RateLimitConfig,
 };
 use crate::model::archive_store::ArchiveStore;
-use crate::model::cookie_store::CookieStore;
+use crate::model::cookie_store::ChanCookieStore;
 pub use crate::model::screenshot_filename::{
     DEFAULT_SCREENSHOT_CONTAINER_TEMPLATE, DEFAULT_SCREENSHOT_TARGET_FULL_STREAM,
     DEFAULT_SCREENSHOT_TARGET_SELECTED_POSTS, DEFAULT_SCREENSHOT_TARGET_SINGLE_POST,
@@ -914,7 +914,7 @@ impl<C: CommentContent> ChanSettingsState<C> {
         }
     }
 
-    pub fn new_with(settings: &AppSettings, cookie_store: &CookieStore) -> Self {
+    pub fn new_with(settings: &AppSettings, cookie_store: &ChanCookieStore) -> Self {
         let mut state = Self::new(settings);
         state.sync_cookies(cookie_store);
         state
@@ -1124,7 +1124,7 @@ impl<C: CommentContent> ChanSettingsState<C> {
         site
     }
 
-    pub fn sync_cookies(&mut self, cookie_store: &CookieStore) {
+    pub fn sync_cookies(&mut self, cookie_store: &ChanCookieStore) {
         self.active_cookie_names = cookie_store.cookie_names();
         self.has_active_pass = cookie_store.has_active_pass();
         self.has_posting_cookie = cookie_store.has_posting_cookie();
@@ -1489,7 +1489,7 @@ impl<C: CommentContent> ChanSettingsState<C> {
     pub fn apply_imported_cookies(
         &mut self,
         settings: &mut AppSettings,
-        cookie_store: &mut CookieStore,
+        cookie_store: &mut ChanCookieStore,
     ) -> bool {
         let (count, extracted_ua) = cookie_store.import_headers_or_cookies(&self.raw_cookie_input);
         self.sync_cookies(cookie_store);
@@ -1508,7 +1508,7 @@ impl<C: CommentContent> ChanSettingsState<C> {
     /// Inserts or updates a single cookie in `cookie_store` and refreshes cookie status badges.
     pub fn add_or_update_cookie(
         &mut self,
-        cookie_store: &mut CookieStore,
+        cookie_store: &mut ChanCookieStore,
         name: &str,
         value: &str,
     ) {
@@ -1517,13 +1517,13 @@ impl<C: CommentContent> ChanSettingsState<C> {
     }
 
     /// Removes a single cookie by name from `cookie_store` and refreshes cookie status badges.
-    pub fn remove_cookie(&mut self, cookie_store: &mut CookieStore, name: &str) {
+    pub fn remove_cookie(&mut self, cookie_store: &mut ChanCookieStore, name: &str) {
         let _ = cookie_store.remove_chan_cookie(name.trim());
         self.sync_cookies(cookie_store);
     }
 
     /// Clears all cookies from `cookie_store`.
-    pub fn clear_all_cookies(&mut self, cookie_store: &mut CookieStore) {
+    pub fn clear_all_cookies(&mut self, cookie_store: &mut ChanCookieStore) {
         cookie_store.clear();
         self.sync_cookies(cookie_store);
     }
@@ -1532,7 +1532,7 @@ impl<C: CommentContent> ChanSettingsState<C> {
     /// Returns `true` if `cookie_store` was updated and should be saved.
     pub fn apply_pass_auth_outcome(
         &mut self,
-        cookie_store: &mut CookieStore,
+        cookie_store: &mut ChanCookieStore,
         result: Result<crate::model::api::PassAuthOutcome, String>,
     ) -> bool {
         self.is_authenticating_pass = false;
@@ -1587,7 +1587,7 @@ impl<C: CommentContent> ChanSettingsState<C> {
     pub fn apply_edit(
         &mut self,
         settings: &mut AppSettings,
-        cookie_store: &mut CookieStore,
+        cookie_store: &mut ChanCookieStore,
         default_storage: &Path,
         default_screenshots: &Path,
         edit: SettingsEdit,
@@ -4296,7 +4296,7 @@ mod tests {
         assert!(!default_json.contains("\"storage_directory\""));
         assert!(!default_json.contains("\"screenshots_directory\""));
 
-        let mut cookie_store = CookieStore::load_from_path(&sandbox.join("cookies.json"));
+        let mut cookie_store = ChanCookieStore::load_from_path(&sandbox.join("cookies.json"));
         let mut modal: ChanSettingsState<()> =
             ChanSettingsState::new_with(&settings, &cookie_store);
 
@@ -4431,7 +4431,7 @@ mod tests {
             "# comment\n/general/i; boards:g;\n/hiring/i;".to_string(),
         );
 
-        let mut cookie_store = CookieStore::default();
+        let mut cookie_store = ChanCookieStore::default();
         cookie_store.set("4chan_pass", "verified_tok");
         let mut state: ChanSettingsState<String> =
             ChanSettingsState::new_with(&settings, &cookie_store);

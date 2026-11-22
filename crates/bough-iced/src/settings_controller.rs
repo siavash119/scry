@@ -531,12 +531,7 @@ impl SettingsPluginHost for ViewRouter {
         &self,
         settings: &bough_core::ShellSettings,
         is_standalone: bool,
-    ) -> Vec<(
-        String,
-        String,
-        bough_runtime::SharedCookieStore,
-        Vec<bough_core::CookieDomainSpec>,
-    )> {
+    ) -> Vec<bough_runtime::PluginCookieTarget> {
         self.enabled_plugin_cookie_targets(settings, is_standalone)
     }
 }

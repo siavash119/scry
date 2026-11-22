@@ -15,8 +15,7 @@ pub mod chan_settings;
 use bough_iced::AppPalette;
 pub use post_stream_view::{
     cf_challenge_banner_id, cf_challenge_import_browser_btn_id, cf_challenge_open_browser_btn_id,
-    cf_challenge_paste_btn_id, cf_challenge_privacy_btn_id, cf_challenge_retry_btn_id,
-    cf_challenge_unmatched_ua_id,
+    cf_challenge_paste_btn_id, cf_challenge_retry_btn_id, cf_challenge_unmatched_ua_id,
 };
 use iced::Widget;
 use iced::widget::{container, image, text, tooltip};
@@ -178,7 +177,6 @@ pub enum PostStreamMessage {
     CfRetry {
         cross_child_key: Option<u64>,
     },
-    CfOpenPrivacySettings,
     QuickReply(crate::gui::components::quick_reply::QuickReplyMessage),
 }
 

@@ -79,13 +79,6 @@ pub fn cf_challenge_retry_btn_id(cross_child_key: Option<u64>) -> Id {
     ))
 }
 
-pub fn cf_challenge_privacy_btn_id(cross_child_key: Option<u64>) -> Id {
-    Id::from(format!(
-        "chan_cf_privacy_btn_{}",
-        cf_scope_suffix(cross_child_key)
-    ))
-}
-
 pub(crate) fn render_cf_challenge_banner_iced<'a>(
     domain: &str,
     url: &str,
@@ -183,12 +176,6 @@ pub(crate) fn render_cf_challenge_banner_iced<'a>(
             "↻ Retry",
             false,
             PostStreamMessage::CfRetry { cross_child_key },
-        ),
-        make_btn(
-            cf_challenge_privacy_btn_id(cross_child_key),
-            "🔒 Session & Privacy…",
-            false,
-            PostStreamMessage::CfOpenPrivacySettings,
         ),
     ]
     .spacing(8)
@@ -592,7 +579,10 @@ impl PostStreamView {
                     &cf.url,
                     ctx.client
                         .cookie_store()
-                        .has_unverified_clearance_ua(&cf.domain),
+                        .has_unverified_clearance_ua_in_context(
+                            &cf.domain,
+                            ctx.client.is_private_scope(),
+                        ),
                     None,
                     ctx.font_scale,
                     palette,

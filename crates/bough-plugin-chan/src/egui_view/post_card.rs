@@ -999,7 +999,10 @@ fn render_nested_replies_recursive(
                 let has_unverified_ua = env
                     .client
                     .cookie_store()
-                    .has_unverified_clearance_ua(domain);
+                    .has_unverified_clearance_ua_in_context(
+                        domain,
+                        env.client.is_private_scope(),
+                    );
                 ui.horizontal_top(|ui| {
                     ui.add_space(20.0);
                     let card_rect = ui

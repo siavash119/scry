@@ -71,7 +71,7 @@ impl CookieClass {
     }
 }
 
-/// Plugin-declared origin domain group and custom `AccessCookie` names.
+/// Plugin-declared origin domain group, custom `AccessCookie` names, and optional bare-token fallback cookie name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct CookieDomainSpec {
     pub primary_domain: String,
@@ -79,6 +79,8 @@ pub struct CookieDomainSpec {
     pub alias_domains: Vec<String>,
     #[serde(default)]
     pub access_cookie_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_bare_cookie_name: Option<String>,
 }
 
 impl CookieDomainSpec {
@@ -87,6 +89,7 @@ impl CookieDomainSpec {
             primary_domain: normalize_cookie_domain(&primary_domain.into()),
             alias_domains: Vec::new(),
             access_cookie_names: Vec::new(),
+            default_bare_cookie_name: None,
         }
     }
 
@@ -113,6 +116,12 @@ impl CookieDomainSpec {
             .map(|s| s.into().trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
+        self
+    }
+
+    pub fn with_default_bare_cookie_name(mut self, name: impl Into<String>) -> Self {
+        let trimmed = name.into().trim().to_string();
+        self.default_bare_cookie_name = (!trimmed.is_empty()).then_some(trimmed);
         self
     }
 
@@ -286,6 +295,8 @@ pub struct CookieStore {
     pub metadata: BTreeMap<String, String>,
     #[serde(skip)]
     pub private_overlay: BTreeMap<String, BTreeMap<String, StoredCookie>>,
+    #[serde(skip)]
+    pub private_user_agents: BTreeMap<String, String>,
 }
 
 impl CookieStore {
@@ -341,21 +352,6 @@ impl CookieStore {
         Some(cookie.class)
     }
 
-    /// Resets a manual [`CookieClass`] override back to automatic classification.
-    pub fn reset_cookie_class_override(
-        &mut self,
-        domain_key: &str,
-        cookie_name: &str,
-        domain_specs: &[CookieDomainSpec],
-    ) -> Option<CookieClass> {
-        let norm_key = resolve_domain_key(domain_key, domain_specs);
-        let jar = self.origins.get_mut(&norm_key)?;
-        let cookie = jar.cookies.get_mut(cookie_name)?;
-        cookie.class = CookieClass::classify_default(&cookie.name, &norm_key, domain_specs);
-        cookie.class_overridden = false;
-        Some(cookie.class)
-    }
-
     pub fn remove_cookie(&mut self, domain_key: &str, cookie_name: &str) -> bool {
         let norm_key = normalize_cookie_domain(domain_key);
         let Some(jar) = self.origins.get_mut(&norm_key) else {
@@ -368,13 +364,15 @@ impl CookieStore {
         let norm_key = normalize_cookie_domain(domain_key);
         let removed_jar = self.origins.remove(&norm_key).is_some();
         let removed_ov = self.private_overlay.remove(&norm_key).is_some();
-        removed_jar || removed_ov
+        let removed_ua = self.private_user_agents.remove(&norm_key).is_some();
+        removed_jar || removed_ov || removed_ua
     }
 
     pub fn clear_all(&mut self) {
         self.origins.clear();
         self.metadata.clear();
         self.private_overlay.clear();
+        self.private_user_agents.clear();
     }
 
     /// Sets or clears the bound `User-Agent` for `domain_key`. Non-empty `User-Agent`s mark
@@ -415,7 +413,46 @@ impl CookieStore {
     /// Returns `true` when `domain_key` stores a non-empty `cf_clearance` cookie while lacking a
     /// verified or explicitly configured per-domain `User-Agent`.
     pub fn has_unverified_clearance_ua(&self, domain_key: &str) -> bool {
+        self.has_unverified_clearance_ua_in_context(domain_key, false)
+    }
+
+    /// Context-aware variant of [`Self::has_unverified_clearance_ua`] that also inspects
+    /// `private_overlay` and `private_user_agents` when `is_private` is `true`.
+    pub fn has_unverified_clearance_ua_in_context(&self, domain_key: &str, is_private: bool) -> bool {
         let norm_key = normalize_cookie_domain(domain_key);
+        if is_private {
+            let ov_clearance = self
+                .private_overlay
+                .get(&norm_key)
+                .and_then(|m| m.get("cf_clearance"));
+            let has_clearance = match ov_clearance {
+                Some(c) => !c.value.trim().is_empty(),
+                None => self
+                    .origins
+                    .get(&norm_key)
+                    .and_then(|j| j.cookies.get("cf_clearance"))
+                    .is_some_and(|c| !c.value.trim().is_empty()),
+            };
+            if !has_clearance {
+                return false;
+            }
+            let has_priv_ua = self
+                .private_user_agents
+                .get(&norm_key)
+                .is_some_and(|ua| !ua.trim().is_empty());
+            if has_priv_ua {
+                return false;
+            }
+            let Some(jar) = self.origins.get(&norm_key) else {
+                return true;
+            };
+            let has_domain_ua = jar
+                .user_agent
+                .as_deref()
+                .is_some_and(|ua| !ua.trim().is_empty());
+            return !jar.ua_verified && !has_domain_ua;
+        }
+
         let Some(jar) = self.origins.get(&norm_key) else {
             return false;
         };
@@ -556,11 +593,34 @@ impl CookieStore {
         fallback_ua: &str,
         domain_specs: &[CookieDomainSpec],
     ) -> String {
+        self.user_agent_for_url_in_context(url, fallback_ua, false, domain_specs)
+    }
+
+    /// Resolves the bound `User-Agent` for `url` under `(is_private)`, checking ephemeral
+    /// `private_user_agents` first when `is_private == true` (and ignoring `private_user_agents`
+    /// completely on normal non-private requests).
+    pub fn user_agent_for_url_in_context(
+        &self,
+        url: &str,
+        fallback_ua: &str,
+        is_private: bool,
+        domain_specs: &[CookieDomainSpec],
+    ) -> String {
         let Some((req_host, _, _)) = extract_url_parts(url) else {
             return fallback_ua.to_string();
         };
         if let Some(spec) = domain_specs.iter().find(|s| s.matches_host(&req_host)) {
             let primary = normalize_cookie_domain(&spec.primary_domain);
+            if is_private
+                && let Some(priv_ua) = self
+                    .private_user_agents
+                    .get(&primary)
+                    .map(String::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                return priv_ua.to_string();
+            }
             if let Some(ua) = self
                 .origins
                 .get(&primary)
@@ -573,7 +633,26 @@ impl CookieStore {
             return fallback_ua.to_string();
         }
 
-        // Longest suffix-matching non-spec origin jar
+        // Longest suffix-matching non-spec origin jar (preferring private_user_agents when is_private)
+        if is_private {
+            let mut best_priv: Option<(&str, &str)> = None;
+            for (key, ua_val) in &self.private_user_agents {
+                if domain_specs.iter().any(|s| s.matches_host(key)) {
+                    continue;
+                }
+                let ua = ua_val.trim();
+                if !ua.is_empty()
+                    && host_matches_domain(&req_host, key)
+                    && best_priv.is_none_or(|(prev_k, _)| key.len() > prev_k.len())
+                {
+                    best_priv = Some((key.as_str(), ua));
+                }
+            }
+            if let Some((_, ua)) = best_priv {
+                return ua.to_string();
+            }
+        }
+
         let mut best_match: Option<(&str, &str)> = None;
         for (key, jar) in &self.origins {
             if domain_specs.iter().any(|s| s.matches_host(key)) {
@@ -800,9 +879,10 @@ impl CookieStore {
         )
     }
 
-    /// Purges all ephemeral `PrivateTab` `Set-Cookie` rotations and deletion tombstones.
+    /// Purges all ephemeral `PrivateTab` `Set-Cookie` rotations, imported cookies, and `User-Agent` bindings.
     pub fn clear_private_overlay(&mut self) {
         self.private_overlay.clear();
+        self.private_user_agents.clear();
     }
 
     /// Applies a [`CookieImportBatch`] into this store, preserving manual `class_overridden`
@@ -812,6 +892,88 @@ impl CookieStore {
         batch: &CookieImportBatch,
         domain_specs: &[CookieDomainSpec],
     ) -> usize {
+        self.apply_import_batch_with_privacy(batch, domain_specs, false)
+    }
+
+    /// Applies a [`CookieImportBatch`] either into persisted `origins` (`is_private == false`)
+    /// or exclusively into ephemeral `private_overlay` + `private_user_agents` (`is_private == true`).
+    pub fn apply_import_batch_with_privacy(
+        &mut self,
+        batch: &CookieImportBatch,
+        domain_specs: &[CookieDomainSpec],
+        is_private: bool,
+    ) -> usize {
+        if is_private {
+            for (dom, ua) in &batch.user_agents {
+                let norm_key = resolve_domain_key(dom, domain_specs);
+                let cleaned: String = ua
+                    .chars()
+                    .filter(|&c| c != '\r' && c != '\n')
+                    .collect::<String>()
+                    .trim()
+                    .to_string();
+                if !norm_key.is_empty() && !cleaned.is_empty() {
+                    self.private_user_agents.insert(norm_key, cleaned);
+                }
+            }
+
+            let mut count = 0usize;
+            for entry in &batch.entries {
+                let norm_dom = normalize_cookie_domain(&entry.cookie.domain);
+                let norm_key = resolve_domain_key(&norm_dom, domain_specs);
+                let clean_name = entry.cookie.name.trim().to_string();
+                if norm_key.is_empty() || norm_dom.is_empty() || clean_name.is_empty() {
+                    continue;
+                }
+                let path = if entry.cookie.path.trim().is_empty()
+                    || !entry.cookie.path.starts_with('/')
+                {
+                    "/".to_string()
+                } else {
+                    entry.cookie.path.clone()
+                };
+                let (resolved_class, resolved_override) = if entry.cookie.class_overridden {
+                    (entry.cookie.class, true)
+                } else {
+                    self.resolve_existing_or_default_class(&norm_key, &clean_name, true, domain_specs)
+                };
+                let ov_jar = self.private_overlay.entry(norm_key).or_default();
+                if entry.cookie.value.is_empty() || entry.cookie.value.eq_ignore_ascii_case("deleted") {
+                    ov_jar.insert(
+                        clean_name.clone(),
+                        StoredCookie {
+                            name: clean_name,
+                            value: String::new(),
+                            domain: norm_dom,
+                            host_only: entry.cookie.host_only,
+                            path,
+                            secure: entry.cookie.secure,
+                            expires_at: Some(0),
+                            class: resolved_class,
+                            class_overridden: resolved_override,
+                        },
+                    );
+                } else {
+                    ov_jar.insert(
+                        clean_name.clone(),
+                        StoredCookie {
+                            name: clean_name,
+                            value: entry.cookie.value.clone(),
+                            domain: norm_dom,
+                            host_only: entry.cookie.host_only,
+                            path,
+                            secure: entry.cookie.secure,
+                            expires_at: entry.cookie.expires_at,
+                            class: resolved_class,
+                            class_overridden: resolved_override,
+                        },
+                    );
+                    count += 1;
+                }
+            }
+            return count;
+        }
+
         for (dom, ua) in &batch.user_agents {
             let norm_key = resolve_domain_key(dom, domain_specs);
             if !norm_key.is_empty() && !ua.trim().is_empty() {
@@ -863,6 +1025,25 @@ impl CookieStore {
         domain_specs: &[CookieDomainSpec],
         strict_domain_filter: bool,
     ) -> (usize, CookieImportBatch) {
+        self.import_from_str_with_privacy(
+            raw,
+            fallback_domain,
+            bare_token_cookie_name,
+            domain_specs,
+            strict_domain_filter,
+            false,
+        )
+    }
+
+    pub fn import_from_str_with_privacy(
+        &mut self,
+        raw: &str,
+        fallback_domain: Option<&str>,
+        bare_token_cookie_name: &str,
+        domain_specs: &[CookieDomainSpec],
+        strict_domain_filter: bool,
+        is_private: bool,
+    ) -> (usize, CookieImportBatch) {
         let parsed =
             parse_cookie_import_input(raw, fallback_domain, bare_token_cookie_name, domain_specs);
         let batch = if strict_domain_filter {
@@ -870,7 +1051,7 @@ impl CookieStore {
         } else {
             parsed
         };
-        let count = self.apply_import_batch(&batch, domain_specs);
+        let count = self.apply_import_batch_with_privacy(&batch, domain_specs, is_private);
         (count, batch)
     }
 
@@ -961,6 +1142,7 @@ impl CookieStore {
             origins: BTreeMap::new(),
             metadata: raw_store.metadata,
             private_overlay: BTreeMap::new(),
+            private_user_agents: BTreeMap::new(),
         };
         for (raw_key, jar) in raw_store.origins {
             let key_source = if jar.domain_key.trim().is_empty() {
@@ -1308,6 +1490,28 @@ pub fn resolve_domain_key(host_or_domain: &str, domain_specs: &[CookieDomainSpec
         }
     }
     norm
+}
+
+/// Resolves the cookie name to assign to a bare single-token paste (`!input.contains('=')`)
+/// for `target_domain`, preferring [`CookieDomainSpec::default_bare_cookie_name`] on the matching
+/// domain spec and defaulting to `"cf_clearance"`.
+pub fn resolve_bare_cookie_name<'a>(
+    target_domain: Option<&str>,
+    domain_specs: &'a [CookieDomainSpec],
+) -> &'a str {
+    if let Some(dom) = target_domain
+        .map(normalize_cookie_domain)
+        .filter(|d| !d.is_empty())
+        && let Some(spec) = domain_specs.iter().find(|s| s.matches_host(&dom))
+        && let Some(name) = spec
+            .default_bare_cookie_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        return name;
+    }
+    "cf_clearance"
 }
 
 /// Formats a cookie expiration timestamp (`Option<u64>` Unix seconds) relative to `now_unix`.
@@ -2132,7 +2336,7 @@ fn parse_hostless_cookie_or_bare_token(
         let clean_tok = trimmed.trim_matches('"').trim_matches('\'');
         if !clean_tok.is_empty() {
             let eff_name = if bare_token_cookie_name.trim().is_empty() {
-                "cf_clearance"
+                resolve_bare_cookie_name(Some(&fb), domain_specs)
             } else {
                 bare_token_cookie_name.trim()
             };

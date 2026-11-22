@@ -1138,17 +1138,11 @@ impl RuntimeRouter {
         }
     }
 
-    #[allow(clippy::type_complexity)]
     pub fn enabled_plugin_cookie_targets(
         &self,
         shell_settings: &ShellSettings,
         is_standalone: bool,
-    ) -> Vec<(
-        String,
-        String,
-        crate::cookies::SharedCookieStore,
-        Vec<bough_core::CookieDomainSpec>,
-    )> {
+    ) -> Vec<crate::cookies::PluginCookieTarget> {
         let reg_ids = self.registered_ids();
         let ordered = shell_settings.effective_plugin_order(&reg_ids);
         let mut out = Vec::new();
@@ -1159,12 +1153,12 @@ impl RuntimeRouter {
             if let Some(entry) = self.entries.iter().find(|e| e.plugin.id() == pid)
                 && let Some(store) = entry.plugin.cookie_store()
             {
-                out.push((
-                    pid,
-                    entry.plugin.name().to_string(),
+                out.push(crate::cookies::PluginCookieTarget {
+                    plugin_id: pid,
+                    plugin_name: entry.plugin.name().to_string(),
                     store,
-                    entry.plugin.cookie_domains(),
-                ));
+                    domains: entry.plugin.cookie_domains(),
+                });
             }
         }
         out
@@ -2314,12 +2308,7 @@ impl SettingsPluginHost for RuntimeRouter {
         &self,
         settings: &ShellSettings,
         is_standalone: bool,
-    ) -> Vec<(
-        String,
-        String,
-        crate::cookies::SharedCookieStore,
-        Vec<bough_core::CookieDomainSpec>,
-    )> {
+    ) -> Vec<crate::cookies::PluginCookieTarget> {
         self.enabled_plugin_cookie_targets(settings, is_standalone)
     }
 }

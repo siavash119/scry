@@ -220,7 +220,7 @@ pub fn fetch_thread_with_existing(
                     RequestPriority::Interactive,
                 )
                 .await
-                .map_err(|e| e.to_string());
+                .map_err(crate::model::api::ChanTaskError::from);
             if let (Ok(thread), Some(s)) = (&res, store) {
                 let b_warm = b.clone();
                 let posts = thread.posts.clone();
@@ -260,14 +260,14 @@ pub fn fetch_thread_from_post_url(
             {
                 Ok(t_no) => t_no,
                 Err(e) if e.is_cloudflare_challenge() => {
-                    return (b, post_no, Err(e.to_string()));
+                    return (b, post_no, Err(crate::model::api::ChanTaskError::from(e)));
                 }
                 Err(_) => post_no,
             };
             let res = client
                 .fetch_thread(&b, resolved_thread_no, store.as_ref())
                 .await
-                .map_err(|e| e.to_string());
+                .map_err(crate::model::api::ChanTaskError::from);
             if let (Ok(thread), Some(s)) = (&res, store) {
                 let b_warm = b.clone();
                 let posts = thread.posts.clone();

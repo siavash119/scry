@@ -13,10 +13,13 @@ pub mod settings_spec;
 pub mod workspace;
 
 pub use cookies::{
-    BrowserCookieImportReport, BrowserKind, SharedCookieStore, current_unix_timestamp,
-    discover_local_browser_roots, import_cookies_from_browser_dirs,
-    import_cookies_from_browser_dirs_with_secret_provider, import_from_local_browsers,
-    is_sqlite_cookie_file, seed_sandbox_chromium_profile, seed_sandbox_gecko_profile,
+    BrowserCookieImportReport, BrowserKind, PluginCookieTarget, SharedCookieStore,
+    browser_root_candidates_for_os, current_unix_timestamp, derive_chromium_user_agent_for_os,
+    derive_gecko_user_agent_for_os, discover_local_browser_roots,
+    format_chromium_user_agent_for_os, format_gecko_user_agent_for_os,
+    import_cookies_from_browser_dirs, import_cookies_from_browser_dirs_with_secret_provider,
+    import_cookies_from_sqlite_file, import_from_local_browsers, is_sqlite_cookie_file,
+    seed_sandbox_chromium_profile, seed_sandbox_gecko_profile,
 };
 
 pub use ipc::{

@@ -99,7 +99,7 @@ impl ChanCore {
         topo: ChanTopology<'_>,
         out: &mut ChanOutcome,
         tab_id: TabId,
-        result: Result<Thread, String>,
+        result: Result<Thread, crate::model::api::ChanTaskError>,
         is_auto_update: bool,
     ) -> PluginTask<Message> {
         if !is_auto_update {
@@ -209,9 +209,12 @@ impl ChanCore {
                     });
                 }
             }
-            Err(err_msg) => {
-                if let Some((domain, url, message)) =
-                    crate::model::api::ApiError::parse_cloudflare_challenge_error(&err_msg)
+            Err(task_err) => {
+                if let crate::model::api::ChanTaskError::CloudflareChallenge {
+                    domain,
+                    url,
+                    message,
+                } = task_err
                 {
                     let state = tabs.entry_or_default(tab_id, is_private);
                     state.set_is_auto_updating(false);
@@ -220,7 +223,6 @@ impl ChanCore {
                         domain,
                         url,
                         message,
-                        status_note: None,
                     });
                     self.settings_state.sync_cookies(&self.cookie_store);
                     self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
@@ -233,7 +235,7 @@ impl ChanCore {
                     let state = tabs.entry_or_default(tab_id, is_private);
                     state.set_is_auto_updating(false);
                     state.reset_refresh_timer();
-                    if err_msg.contains("404") || err_msg.contains("Not Found") {
+                    if task_err.is_not_found() {
                         state.mark_dead();
                         let mut loaded_cached = None;
                         if !is_private
@@ -953,10 +955,6 @@ impl ChanCore {
                 });
                 PluginTask::none()
             }
-            PostStreamMessage::CfOpenPrivacySettings => {
-                out.open_settings_section = Some("privacy".to_string());
-                PluginTask::none()
-            }
             PostStreamMessage::CfRetry { cross_child_key } => {
                 let Some(id) = active_id else {
                     return PluginTask::none();
@@ -1001,12 +999,13 @@ impl ChanCore {
                     return PluginTask::none();
                 };
                 self.sync_cookie_and_privacy_to_client();
+                let is_private = self.is_tab_private(tabs, topo, id);
                 if self.is_sandboxed() || !self.sandbox_browser_dirs.is_empty() {
-                    let report = self
-                        .cookie_store
-                        .shared()
-                        .import_from_browser_dirs(&self.sandbox_browser_dirs);
-                    let is_private = self.is_tab_private(tabs, topo, id);
+                    let report = self.cookie_store.import_browser_dirs_for_domain(
+                        &self.sandbox_browser_dirs,
+                        None,
+                        is_private,
+                    );
                     if !is_private && report.imported_count > 0 {
                         self.cookie_store.save_nonblocking(self.is_sandboxed());
                     }
@@ -1017,12 +1016,14 @@ impl ChanCore {
                     }
                     return PluginTask::none();
                 }
-                let shared = self.cookie_store.shared().clone();
+                let specs = self.cookie_store.domain_specs_for_target(None);
                 PluginTask::perform(
                     async move {
-                        tokio::task::spawn_blocking(move || shared.import_from_local_browsers(false))
-                            .await
-                            .unwrap_or_default()
+                        tokio::task::spawn_blocking(move || {
+                            bough_runtime::import_from_local_browsers(&specs, false)
+                        })
+                        .await
+                        .unwrap_or_default()
                     },
                     move |report| Message::CfBrowserCookiesImported {
                         tab_id: id,

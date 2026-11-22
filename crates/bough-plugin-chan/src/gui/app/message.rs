@@ -69,7 +69,7 @@ pub enum Message {
         tab_id: TabId,
         board_code: String,
         thread_no: u64,
-        result: Result<Thread, String>,
+        result: Result<Thread, crate::model::api::ChanTaskError>,
     },
     ScreenshotCompleted {
         tab_id: TabId,
@@ -91,7 +91,7 @@ pub enum Message {
     },
     ThreadLoaded {
         tab_id: TabId,
-        result: Result<Thread, String>,
+        result: Result<Thread, crate::model::api::ChanTaskError>,
     },
     MergedLoaded {
         tab_id: TabId,

@@ -85,7 +85,7 @@ impl ChanCore {
                                     crate::model::api::RequestPriority::Background,
                                 )
                                 .await
-                                .map_err(|e| e.to_string());
+                                .map_err(crate::model::api::ChanTaskError::from);
                             (tab_id, b, t_no, res)
                         },
                         |(tab_id, board_code, thread_no, result)| Message::ThreadAutoUpdated {
@@ -604,9 +604,7 @@ impl ChanCore {
                     .remove(&lookup_key)
                     .unwrap_or(post_no);
                 if resolved_thread_no == post_no
-                    && result.as_ref().is_err_and(|e| {
-                        crate::model::api::ApiError::parse_cloudflare_challenge_error(e).is_some()
-                    })
+                    && result.as_ref().is_err_and(|e| e.is_cloudflare_challenge())
                 {
                     self.pending_post_url_lookups.insert(lookup_key.clone());
                     self.pending_route_target_posts
@@ -853,24 +851,20 @@ impl ChanCore {
                     return PluginTask::none();
                 };
                 self.sync_cookie_and_privacy_to_client();
-                let bare_name = if domain.eq_ignore_ascii_case(&self.settings.site.primary_cookie_domain()) {
-                    "4chan_pass"
-                } else {
-                    "cf_clearance"
-                };
-                let (imported_count, batch) = self.cookie_store.shared().import_from_str(
+                let is_private = self.is_tab_private(tabs, topo, tab_id);
+                let filter_specs = self.cookie_store.domain_specs_for_target(None);
+                let (imported_count, extracted_ua) = self.cookie_store.import_raw_with_specs(
                     &raw,
                     Some(&domain),
-                    bare_name,
-                    true,
+                    &filter_specs,
+                    is_private,
                 );
-                let is_private = self.is_tab_private(tabs, topo, tab_id);
-                if !is_private && (imported_count > 0 || !batch.user_agents.is_empty()) {
+                if !is_private && (imported_count > 0 || extracted_ua.is_some()) {
                     self.cookie_store.save_nonblocking(self.is_sandboxed());
                 }
                 self.settings_state.sync_cookies(&self.cookie_store);
                 self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
-                if imported_count > 0 || !batch.user_agents.is_empty() {
+                if imported_count > 0 || extracted_ua.is_some() {
                     return self.trigger_cf_retry(tabs, topo, out, tab_id, cross_child_key);
                 }
                 PluginTask::none()
@@ -881,12 +875,18 @@ impl ChanCore {
                 report,
             } => {
                 let is_private = self.is_tab_private(tabs, topo, tab_id);
-                if !is_private && report.imported_count > 0 {
+                let filter_specs = self.cookie_store.domain_specs_for_target(None);
+                let filtered = report.batch.filtered_to_specs(&filter_specs);
+                let imported_count = self
+                    .cookie_store
+                    .shared()
+                    .apply_import_batch_with_privacy(&filtered, is_private);
+                if !is_private && imported_count > 0 {
                     self.cookie_store.save_nonblocking(self.is_sandboxed());
                 }
                 self.settings_state.sync_cookies(&self.cookie_store);
                 self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
-                if report.imported_count > 0 {
+                if imported_count > 0 {
                     return self.trigger_cf_retry(tabs, topo, out, tab_id, cross_child_key);
                 }
                 PluginTask::none()
@@ -900,18 +900,9 @@ impl ChanCore {
                     return PluginTask::none();
                 };
                 self.sync_cookie_and_privacy_to_client();
-                let bare_name = if domain.eq_ignore_ascii_case(&self.settings.site.primary_cookie_domain()) {
-                    "4chan_pass"
-                } else {
-                    "cf_clearance"
-                };
-                let (imported_count, batch) = self.cookie_store.shared().import_from_str(
-                    &raw,
-                    Some(&domain),
-                    bare_name,
-                    true,
-                );
-                if imported_count > 0 || !batch.user_agents.is_empty() {
+                let (imported_count, extracted_ua) =
+                    self.cookie_store.import_for_domain(&raw, Some(&domain));
+                if imported_count > 0 || extracted_ua.is_some() {
                     self.cookie_store.save_nonblocking(self.is_sandboxed());
                     self.settings_state.sync_cookies(&self.cookie_store);
                     out.settings_status = Some(bough_runtime::SettingsStatus::Success(format!(
@@ -924,18 +915,20 @@ impl ChanCore {
                 }
                 PluginTask::none()
             }
-            Message::SettingsBrowserCookiesImported { report } => {
-                if report.imported_count > 0 {
+            Message::SettingsBrowserCookiesImported { domain, report } => {
+                let filter_specs = self.cookie_store.domain_specs_for_target(Some(&domain));
+                let filtered = report.batch.filtered_to_specs(&filter_specs);
+                let imported_count = self.cookie_store.shared().apply_import_batch(&filtered);
+                if imported_count > 0 {
                     self.cookie_store.save_nonblocking(self.is_sandboxed());
                     self.settings_state.sync_cookies(&self.cookie_store);
                     out.settings_status = Some(bough_runtime::SettingsStatus::Success(format!(
-                        "Imported {} cookie(s) from local browser profiles.",
-                        report.imported_count
+                        "Imported {imported_count} cookie(s) for {domain} from local browser profiles."
                     )));
                 } else {
-                    out.settings_status = Some(bough_runtime::SettingsStatus::Error(
-                        "No matching cookies found in local browser profiles.".to_string(),
-                    ));
+                    out.settings_status = Some(bough_runtime::SettingsStatus::Error(format!(
+                        "No matching cookies found for {domain} in local browser profiles."
+                    )));
                 }
                 PluginTask::none()
             }

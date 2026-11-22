@@ -9,7 +9,7 @@ use crate::core::screenshot::{ChanScreenshotJob, RenderedScreenshot};
 use crate::model::api::catalog::CatalogResponse;
 use crate::model::api::index::IndexPage;
 use crate::model::api::post::QuoteTarget;
-use crate::model::api::{CaptchaChallenge, PostSubmissionOutcome, Thread};
+use crate::model::api::{CaptchaChallenge, ChanTaskError, PostSubmissionOutcome, Thread};
 use crate::model::command::AppCommand;
 use crate::model::db::{ArchivedThreadRecord, ScanReport};
 use crate::model::session::{CatalogSort, MergedPostItem, PostDestination, ThreadViewMode};
@@ -196,7 +196,6 @@ pub enum PostStreamMessage {
     CfRetry {
         cross_child_key: Option<u64>,
     },
-    CfOpenPrivacySettings,
     QuickReply(QuickReplyMessage),
 }
 
@@ -309,7 +308,7 @@ pub enum Message {
         tab_id: TabId,
         board_code: String,
         thread_no: u64,
-        result: Result<Thread, String>,
+        result: Result<Thread, ChanTaskError>,
     },
     ExecuteScreenshotCapture(Box<ChanScreenshotJob>),
     ScreenshotCompleted {
@@ -332,14 +331,14 @@ pub enum Message {
     },
     ThreadLoaded {
         tab_id: TabId,
-        result: Result<Thread, String>,
+        result: Result<Thread, ChanTaskError>,
     },
     ArchivePostThreadResolved {
         tab_id: TabId,
         board_code: String,
         post_no: u64,
         resolved_thread_no: u64,
-        result: Result<Thread, String>,
+        result: Result<Thread, ChanTaskError>,
     },
     CrossQuoteResolved {
         tab_id: TabId,
@@ -404,6 +403,7 @@ pub enum Message {
         text: Option<String>,
     },
     SettingsBrowserCookiesImported {
+        domain: String,
         report: bough_runtime::BrowserCookieImportReport,
     },
 }

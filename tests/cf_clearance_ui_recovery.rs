@@ -449,13 +449,16 @@ fn test_egui_cf_clearance_banner_paste_clipboard_browser_import_cross_quote_and_
         "Import from Local Browser",
         "Paste from Clipboard",
         "Retry",
-        "Session & Privacy",
     ] {
         assert!(
             contains_rendered_substr(&out, btn_label),
             "CF banner in ChanEguiView must render button {btn_label:?}"
         );
     }
+    assert!(
+        !contains_rendered_substr(&out, "🔒 Session & Privacy…"),
+        "Inline CF banner must expose only the 4 spec actions without a 5th Session & Privacy button"
+    );
 
     // Click "Open in Browser" -> records external URL in sandbox without launching host browser!
     out = click_rendered_label(&mut shell, &ctx, screen, &out, "🌐 Open in Browser");
@@ -610,8 +613,8 @@ async fn test_iced_cf_clearance_banner_paste_clipboard_browser_import_and_settin
     use rschan::gui::app::Message;
     use rschan::gui::components::{
         cf_challenge_banner_id, cf_challenge_import_browser_btn_id,
-        cf_challenge_open_browser_btn_id, cf_challenge_paste_btn_id,
-        cf_challenge_privacy_btn_id, cf_challenge_unmatched_ua_id,
+        cf_challenge_open_browser_btn_id, cf_challenge_paste_btn_id, cf_challenge_retry_btn_id,
+        cf_challenge_unmatched_ua_id,
     };
     use rschan::model::tab::{ChanTabKindExt, TabKind};
 
@@ -666,7 +669,7 @@ async fn test_iced_cf_clearance_banner_paste_clipboard_browser_import_and_settin
     let _ = app.select_tab(tab_id);
     let _ = app.send(Message::ThreadLoaded {
         tab_id,
-        result: Err(cf_err.to_string()),
+        result: Err(cf_err.into()),
     });
 
     let renderer = <iced::Renderer as Headless>::new(
@@ -751,7 +754,7 @@ async fn test_iced_cf_clearance_banner_paste_clipboard_browser_import_and_settin
         "ChanIcedView must mount cf_challenge_banner_id(None) when thread hits CF challenge"
     );
 
-    // 2. Click "Open in Browser" & "Session & Privacy…" in ChanIcedView
+    // 2. Click "Open in Browser" & verify all 4 inline banner action buttons are mounted in ChanIcedView
     click_id(&mut app, cf_challenge_open_browser_btn_id(None));
     assert!(
         app.external_urls_launched()
@@ -759,10 +762,10 @@ async fn test_iced_cf_clearance_banner_paste_clipboard_browser_import_and_settin
             .any(|u| u.contains(&rig.archive_domain)),
         "Clicking Open in Browser in ChanIcedView must record external URL"
     );
-
-    click_id(&mut app, cf_challenge_privacy_btn_id(None));
-    assert!(app.is_settings_window_open());
-    assert_eq!(app.settings_window_section(), "privacy");
+    assert!(
+        check_mounted(&app, cf_challenge_retry_btn_id(None)).is_some(),
+        "ChanIcedView inline CF banner must mount Retry button"
+    );
 
     // 3. Stage cookies.txt without UA -> click "Paste from Clipboard" -> mounts Unmatched UA warning!
     let unverified_txt = format!(

@@ -12,13 +12,14 @@ use bough_core::{
     PluginKeybindSpec, PluginThemeOverride, SequenceMatchOutcome, SettingsBundle, ShellCommand,
     ShellSettings, ThemePreset, assign_plugin_keybind_exclusive, assign_shell_keybind_exclusive,
     default_stream_keybind_specs, format_cookie_expiry, normalize_cookie_domain,
-    parse_cookie_import_input, parse_keybind_sequence_csv, resolve_domain_key,
-    resolve_theme_colors,
+    parse_cookie_import_input, parse_keybind_sequence_csv, resolve_bare_cookie_name,
+    resolve_domain_key, resolve_theme_colors,
 };
 
 use crate::cookies::{
-    BrowserCookieImportReport, SharedCookieStore, current_unix_timestamp,
-    import_cookies_from_browser_dirs, import_from_local_browsers, is_sqlite_cookie_file,
+    BrowserCookieImportReport, PluginCookieTarget, SharedCookieStore, current_unix_timestamp,
+    import_cookies_from_browser_dirs, import_cookies_from_sqlite_file, import_from_local_browsers,
+    is_sqlite_cookie_file,
 };
 use crate::plugin::{ClipboardPayload, ClipboardReadKind, ClipboardReadRequest};
 use crate::profile::{ShellProfile, launch_external_url, open_local_folder, persist_file_nonblocking};
@@ -585,18 +586,40 @@ pub trait SettingsPluginHost {
     }
     fn notify_plugin_cookies_updated(&mut self, _plugin_id: &str) {}
     fn sync_shell_settings(&mut self, _settings: &ShellSettings) {}
-    #[allow(clippy::type_complexity)]
     fn enabled_plugin_cookie_targets(
         &self,
         _settings: &ShellSettings,
         _is_standalone: bool,
-    ) -> Vec<(
-        String,
-        String,
-        crate::cookies::SharedCookieStore,
-        Vec<bough_core::CookieDomainSpec>,
-    )> {
+    ) -> Vec<PluginCookieTarget> {
         Vec::new()
+    }
+}
+
+fn load_cookie_import_file_sync(
+    path: PathBuf,
+    domain_specs: &[CookieDomainSpec],
+) -> Result<CookieFileImportPayload, String> {
+    if is_sqlite_cookie_file(&path) {
+        let report = import_cookies_from_sqlite_file(&path, domain_specs);
+        Ok(CookieFileImportPayload::BrowserDb { path, report })
+    } else {
+        std::fs::read_to_string(&path)
+            .map(|content| CookieFileImportPayload::Text {
+                path: path.clone(),
+                content,
+            })
+            .map_err(|e| format!("Failed to read cookie file {}: {e}", path.display()))
+    }
+}
+
+fn load_browser_cookies_sync(
+    custom_dirs: Option<Vec<PathBuf>>,
+    domain_specs: &[CookieDomainSpec],
+    is_sandboxed: bool,
+) -> BrowserCookieImportReport {
+    match custom_dirs {
+        Some(dirs) => import_cookies_from_browser_dirs(&dirs, domain_specs),
+        None => import_from_local_browsers(domain_specs, is_sandboxed),
     }
 }
 
@@ -708,24 +731,9 @@ impl SettingsIo for OsSettingsIo {
         domain_specs: Vec<CookieDomainSpec>,
     ) -> SettingsIoFuture<CookieFileImportPayload> {
         SettingsIoFuture::Async(Box::pin(async move {
-            let p_probe = path.clone();
-            let is_sqlite = tokio::task::spawn_blocking(move || is_sqlite_cookie_file(&p_probe))
+            tokio::task::spawn_blocking(move || load_cookie_import_file_sync(path, &domain_specs))
                 .await
-                .unwrap_or(false);
-            if is_sqlite {
-                let p_db = path.clone();
-                let report = tokio::task::spawn_blocking(move || {
-                    import_cookies_from_browser_dirs(&[p_db], &domain_specs)
-                })
-                .await
-                .map_err(|e| format!("Background SQLite cookie import failed: {e}"))?;
-                Ok(CookieFileImportPayload::BrowserDb { path, report })
-            } else {
-                let content = tokio::fs::read_to_string(&path).await.map_err(|e| {
-                    format!("Failed to read cookie file {}: {e}", path.display())
-                })?;
-                Ok(CookieFileImportPayload::Text { path, content })
-            }
+                .map_err(|e| format!("Background cookie file import failed: {e}"))?
         }))
     }
 
@@ -736,9 +744,8 @@ impl SettingsIo for OsSettingsIo {
         is_sandboxed: bool,
     ) -> SettingsIoFuture<BrowserCookieImportReport> {
         SettingsIoFuture::Async(Box::pin(async move {
-            tokio::task::spawn_blocking(move || match custom_dirs {
-                Some(dirs) => import_cookies_from_browser_dirs(&dirs, &domain_specs),
-                None => import_from_local_browsers(&domain_specs, is_sandboxed),
+            tokio::task::spawn_blocking(move || {
+                load_browser_cookies_sync(custom_dirs, &domain_specs, is_sandboxed)
             })
             .await
             .map_err(|e| format!("Background browser cookie import failed: {e}"))
@@ -826,15 +833,7 @@ impl SettingsIo for SandboxedFsIo {
         path: PathBuf,
         domain_specs: Vec<CookieDomainSpec>,
     ) -> SettingsIoFuture<CookieFileImportPayload> {
-        let res = if is_sqlite_cookie_file(&path) {
-            let report = import_cookies_from_browser_dirs(std::slice::from_ref(&path), &domain_specs);
-            Ok(CookieFileImportPayload::BrowserDb { path, report })
-        } else {
-            std::fs::read_to_string(&path)
-                .map(|content| CookieFileImportPayload::Text { path: path.clone(), content })
-                .map_err(|e| format!("Failed to read cookie file {}: {e}", path.display()))
-        };
-        SettingsIoFuture::Immediate(res)
+        SettingsIoFuture::Immediate(load_cookie_import_file_sync(path, &domain_specs))
     }
 
     fn load_browser_cookies(
@@ -843,11 +842,11 @@ impl SettingsIo for SandboxedFsIo {
         domain_specs: Vec<CookieDomainSpec>,
         is_sandboxed: bool,
     ) -> SettingsIoFuture<BrowserCookieImportReport> {
-        let report = match custom_dirs {
-            Some(dirs) => import_cookies_from_browser_dirs(&dirs, &domain_specs),
-            None => import_from_local_browsers(&domain_specs, is_sandboxed),
-        };
-        SettingsIoFuture::Immediate(Ok(report))
+        SettingsIoFuture::Immediate(Ok(load_browser_cookies_sync(
+            custom_dirs,
+            &domain_specs,
+            is_sandboxed,
+        )))
     }
 
     fn open_folder(&mut self, folder: PathBuf) -> Result<(), String> {
@@ -949,15 +948,7 @@ impl SettingsIo for InMemorySettingsIo {
         path: PathBuf,
         domain_specs: Vec<CookieDomainSpec>,
     ) -> SettingsIoFuture<CookieFileImportPayload> {
-        let res = if is_sqlite_cookie_file(&path) {
-            let report = import_cookies_from_browser_dirs(std::slice::from_ref(&path), &domain_specs);
-            Ok(CookieFileImportPayload::BrowserDb { path, report })
-        } else {
-            std::fs::read_to_string(&path)
-                .map(|content| CookieFileImportPayload::Text { path: path.clone(), content })
-                .map_err(|e| format!("Failed to read cookie file {}: {e}", path.display()))
-        };
-        SettingsIoFuture::Immediate(res)
+        SettingsIoFuture::Immediate(load_cookie_import_file_sync(path, &domain_specs))
     }
 
     fn load_browser_cookies(
@@ -966,11 +957,11 @@ impl SettingsIo for InMemorySettingsIo {
         domain_specs: Vec<CookieDomainSpec>,
         is_sandboxed: bool,
     ) -> SettingsIoFuture<BrowserCookieImportReport> {
-        let report = match custom_dirs {
-            Some(dirs) => import_cookies_from_browser_dirs(&dirs, &domain_specs),
-            None => import_from_local_browsers(&domain_specs, is_sandboxed),
-        };
-        SettingsIoFuture::Immediate(Ok(report))
+        SettingsIoFuture::Immediate(Ok(load_browser_cookies_sync(
+            custom_dirs,
+            &domain_specs,
+            is_sandboxed,
+        )))
     }
 
     fn open_folder(&mut self, folder: PathBuf) -> Result<(), String> {
@@ -3030,10 +3021,10 @@ impl SettingsController {
     ) -> Vec<CookieDomainSpec> {
         let mut out: Vec<CookieDomainSpec> = Vec::new();
         if scope == ALL_PLUGINS_COOKIE_SCOPE {
-            for (_pid, _pname, store, specs) in
+            for target in
                 host.enabled_plugin_cookie_targets(&self.settings, self.profile.is_standalone)
             {
-                for spec in Self::effective_plugin_specs(&store, &specs) {
+                for spec in Self::effective_plugin_specs(&target.store, &target.domains) {
                     if !out.contains(&spec) {
                         out.push(spec);
                     }
@@ -3136,7 +3127,8 @@ impl SettingsController {
         fallback_domain: Option<&str>,
         specs: &[CookieDomainSpec],
     ) -> bough_core::CookieImportBatch {
-        let mut parsed = parse_cookie_import_input(raw, fallback_domain, "cf_clearance", specs);
+        let bare_name = resolve_bare_cookie_name(fallback_domain, specs);
+        let mut parsed = parse_cookie_import_input(raw, fallback_domain, bare_name, specs);
         if parsed.entries.is_empty()
             && parsed.user_agents.is_empty()
             && parsed.metadata.is_empty()
@@ -3203,8 +3195,8 @@ impl SettingsController {
             let mut first_hit: Option<(String, Option<String>)> = None;
             let mut warnings: Vec<String> = Vec::new();
 
-            for (pid, _pname, store, specs) in targets {
-                let eff_specs = Self::effective_plugin_specs(&store, &specs);
+            for target in targets {
+                let eff_specs = Self::effective_plugin_specs(&target.store, &target.domains);
                 let parsed =
                     Self::parse_batch_with_store_json_fallback(raw, fallback_domain, &eff_specs);
                 for w in &parsed.warnings {
@@ -3213,21 +3205,21 @@ impl SettingsController {
                     }
                 }
                 let filtered = parsed.filtered_to_specs(&eff_specs);
-                let count = store.apply_import_batch(&filtered);
+                let count = target.store.apply_import_batch(&filtered);
                 if count > 0 {
                     for dom in filtered.user_agents.keys() {
                         self.domain_user_agent_drafts
-                            .remove(&(pid.clone(), dom.clone()));
+                            .remove(&(target.plugin_id.clone(), dom.clone()));
                     }
-                    store.save_nonblocking(self.profile.is_sandboxed);
-                    host.notify_plugin_cookies_updated(&pid);
+                    target.store.save_nonblocking(self.profile.is_sandboxed);
+                    host.notify_plugin_cookies_updated(&target.plugin_id);
                     if first_hit.is_none() {
                         let first_dom = filtered
                             .entries
                             .first()
                             .map(|e| resolve_domain_key(&e.cookie.domain, &eff_specs))
                             .or_else(|| filtered.user_agents.keys().next().cloned());
-                        first_hit = Some((pid.clone(), first_dom));
+                        first_hit = Some((target.plugin_id.clone(), first_dom));
                     }
                     total_applied = total_applied.saturating_add(count);
                     plugin_hits = plugin_hits.saturating_add(1);
@@ -3345,24 +3337,24 @@ impl SettingsController {
             let mut plugin_hits = 0usize;
             let mut first_hit: Option<(String, Option<String>)> = None;
 
-            for (pid, _pname, store, specs) in targets {
-                let eff_specs = Self::effective_plugin_specs(&store, &specs);
+            for target in targets {
+                let eff_specs = Self::effective_plugin_specs(&target.store, &target.domains);
                 let filtered = report.batch.filtered_to_specs(&eff_specs);
-                let count = store.apply_import_batch(&filtered);
+                let count = target.store.apply_import_batch(&filtered);
                 if count > 0 {
                     for dom in filtered.user_agents.keys() {
                         self.domain_user_agent_drafts
-                            .remove(&(pid.clone(), dom.clone()));
+                            .remove(&(target.plugin_id.clone(), dom.clone()));
                     }
-                    store.save_nonblocking(self.profile.is_sandboxed);
-                    host.notify_plugin_cookies_updated(&pid);
+                    target.store.save_nonblocking(self.profile.is_sandboxed);
+                    host.notify_plugin_cookies_updated(&target.plugin_id);
                     if first_hit.is_none() {
                         let first_dom = filtered
                             .entries
                             .first()
                             .map(|e| resolve_domain_key(&e.cookie.domain, &eff_specs))
                             .or_else(|| filtered.user_agents.keys().next().cloned());
-                        first_hit = Some((pid.clone(), first_dom));
+                        first_hit = Some((target.plugin_id.clone(), first_dom));
                     }
                     total_applied = total_applied.saturating_add(count);
                     plugin_hits = plugin_hits.saturating_add(1);
@@ -3567,10 +3559,10 @@ impl SettingsController {
         let mut targets: Vec<PrivacyCookieTargetSummary> = Vec::with_capacity(raw_targets.len());
         let mut import_domain_pills: Vec<String> = Vec::new();
 
-        for (pid, pname, store, specs) in &raw_targets {
-            let eff_specs = Self::effective_plugin_specs(store, specs);
-            let snap = store.snapshot();
-            let challenged = store.cf_challenged_domains();
+        for target in &raw_targets {
+            let eff_specs = Self::effective_plugin_specs(&target.store, &target.domains);
+            let snap = target.store.snapshot();
+            let challenged = target.store.cf_challenged_domains();
             let total_cookies: usize = snap.origins.values().map(|j| j.cookies.len()).sum();
             let has_warning = !challenged.is_empty()
                 || snap
@@ -3579,14 +3571,14 @@ impl SettingsController {
                     .any(|dk| snap.has_unverified_clearance_ua(dk));
 
             targets.push(PrivacyCookieTargetSummary {
-                plugin_id: pid.clone(),
-                plugin_name: pname.clone(),
+                plugin_id: target.plugin_id.clone(),
+                plugin_name: target.plugin_name.clone(),
                 total_cookies,
                 has_warning,
             });
 
             if self.cookie_import_scope == ALL_PLUGINS_COOKIE_SCOPE
-                || self.cookie_import_scope == *pid
+                || self.cookie_import_scope == target.plugin_id
             {
                 for spec in &eff_specs {
                     let dom = normalize_cookie_domain(&spec.primary_domain);
@@ -3605,7 +3597,7 @@ impl SettingsController {
         let eff_import_scope = if self.cookie_import_scope == ALL_PLUGINS_COOKIE_SCOPE
             || raw_targets
                 .iter()
-                .any(|(pid, _, _, _)| pid == &self.cookie_import_scope)
+                .any(|t| t.plugin_id == self.cookie_import_scope)
         {
             self.cookie_import_scope.clone()
         } else {
@@ -3615,7 +3607,7 @@ impl SettingsController {
         let resolved_plugin = self
             .cookie_inspector_plugin_id
             .as_ref()
-            .and_then(|sel| raw_targets.iter().find(|(pid, _, _, _)| pid == sel))
+            .and_then(|sel| raw_targets.iter().find(|t| &t.plugin_id == sel))
             .or_else(|| raw_targets.first());
 
         let mut domains: Vec<PrivacyCookieDomainSummary> = Vec::new();
@@ -3630,7 +3622,11 @@ impl SettingsController {
         let mut active_domain_has_custom_ua = false;
         let mut cookies: Vec<PrivacyStoredCookieRow> = Vec::new();
 
-        if let Some((pid, pname, store, specs)) = resolved_plugin {
+        if let Some(target) = resolved_plugin {
+            let pid = &target.plugin_id;
+            let pname = &target.plugin_name;
+            let store = &target.store;
+            let specs = &target.domains;
             active_plugin_id = Some(pid.clone());
             active_plugin_name = Some(pname.clone());
             let eff_specs = Self::effective_plugin_specs(store, specs);
