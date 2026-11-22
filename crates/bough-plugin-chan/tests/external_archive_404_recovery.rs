@@ -4,8 +4,8 @@ use bough_plugin_chan::model::api::{ExternalArchiveKind, ExternalArchiveProvider
 use bough_plugin_chan::model::settings::{AppSettings, SettingsMessage};
 use bough_runtime::MediaStore;
 
-#[test]
-fn test_builtin_external_archive_registry_crud_reorder_interval_override_and_4chan_x_import() {
+#[tokio::test]
+async fn test_builtin_external_archive_registry_crud_reorder_interval_override_and_4chan_x_import() {
     let sandbox = TestSandbox::new("ext_archive_registry_and_import");
     let defaults = AppSettings::default();
 
@@ -45,8 +45,8 @@ fn test_builtin_external_archive_registry_crud_reorder_interval_override_and_4ch
 
     // Exercise SettingsMessage CRUD, reorder, custom add (files defaults to boards), interval override, and 4chan X import through ChanCore
     let mut core = ChanCore::new_plugin();
-    let mut tabs = PluginTabStore::new();
-    let mut media = MediaStore::new();
+    let tabs = std::cell::RefCell::new(PluginTabStore::new());
+    let media = std::cell::RefCell::new(MediaStore::new());
     let ws = bough_runtime::ShellWorkspace::new();
     let panels = Vec::new();
     let ctx = bough_runtime::PluginUpdateContext {
@@ -57,14 +57,19 @@ fn test_builtin_external_archive_registry_crud_reorder_interval_override_and_4ch
         window_size: bough_core::Size2D::new(1280.0, 840.0),
     };
 
-    let mut send_settings = |core: &mut ChanCore, msg: SettingsMessage| -> ChanOutcome {
+    let send_msg = |core: &mut ChanCore, msg: Message| -> ChanOutcome {
         use bough_runtime::PluginCore as _;
+        let mut t = tabs.borrow_mut();
+        let mut m = media.borrow_mut();
         let state_ref = bough_runtime::PluginStateRef {
-            tabs: &mut tabs,
-            media: &mut media,
+            tabs: &mut *t,
+            media: &mut *m,
             topology: ChanTopology::new(&ws, "chan", None, &panels),
         };
-        core.update(ctx, state_ref, Message::Settings(msg))
+        core.update(ctx, state_ref, msg)
+    };
+    let send_settings = |core: &mut ChanCore, msg: SettingsMessage| -> ChanOutcome {
+        send_msg(core, Message::Settings(msg))
     };
 
     // 1. Toggle show_archive_subposts
@@ -177,7 +182,18 @@ fn test_builtin_external_archive_registry_crud_reorder_interval_override_and_4ch
         &mut core,
         SettingsMessage::ArchivesJsonPathChanged(archives_json_path.to_string_lossy().into_owned()),
     );
-    let import_out = send_settings(&mut core, SettingsMessage::ImportArchivesJsonFromFile);
+    let import_initial = send_settings(&mut core, SettingsMessage::ImportArchivesJsonFromFile);
+    assert!(
+        import_initial.settings_status.is_none(),
+        "ImportArchivesJsonFromFile must not perform synchronous std::fs::read_to_string inside update()"
+    );
+    let async_msgs = import_initial.tasks.collect_all().await;
+    assert_eq!(
+        async_msgs.len(),
+        1,
+        "ImportArchivesJsonFromFile must spawn async file read task"
+    );
+    let import_out = send_msg(&mut core, async_msgs.into_iter().next().expect("msg"));
     match import_out.settings_status {
         Some(bough_runtime::SettingsStatus::Success(ref msg)) => {
             assert!(
@@ -187,6 +203,23 @@ fn test_builtin_external_archive_registry_crud_reorder_interval_override_and_4ch
         }
         other => panic!("expected SettingsStatus::Success on valid archives.json import, got {other:?}"),
     }
+
+    // Also verify ArchivesJsonFilePicked spawns async file read task off UI thread
+    let picked_initial = send_settings(
+        &mut core,
+        SettingsMessage::ArchivesJsonFilePicked(Some(archives_json_path.clone())),
+    );
+    assert!(
+        picked_initial.settings_status.is_none(),
+        "ArchivesJsonFilePicked must read file asynchronously off UI thread"
+    );
+    let picked_msgs = picked_initial.tasks.collect_all().await;
+    assert_eq!(picked_msgs.len(), 1);
+    let picked_out = send_msg(&mut core, picked_msgs.into_iter().next().expect("msg"));
+    assert!(matches!(
+        picked_out.settings_status,
+        Some(bough_runtime::SettingsStatus::Success(_))
+    ));
 
     let waka = core
         .settings
@@ -1537,5 +1570,730 @@ async fn test_warm_404_catchup_ghost_preservation_files_fallback_null_media_and_
     text_arch_srv.abort();
     files_arch_srv.abort();
 }
+
+#[test]
+fn test_sandboxed_chan_core_never_leaks_non_loopback_external_archives_across_updates() {
+    use bough_core::{ShellSettings, WindowGeometry};
+    use bough_plugin_chan::CHAN_PLUGIN_ID;
+    use bough_runtime::{PluginEvent, RuntimeRouter, RuntimeWindowId, ShellProfile, ShellWorkspace};
+
+    let sandbox = TestSandbox::new("sandbox_no_live_archives_leak");
+    let profile = ShellProfile::sandboxed("rschan", "rschan", false, &sandbox);
+
+    let mut settings = AppSettings::default();
+    assert!(
+        settings
+            .external_archives
+            .iter()
+            .any(|p| !p.is_loopback()),
+        "default settings include live external archives"
+    );
+    settings.external_archives.insert(
+        0,
+        ExternalArchiveProvider {
+            id: "loopback-test".into(),
+            name: "Loopback Test".into(),
+            domain: "127.0.0.1:45123".into(),
+            base_url: "http://127.0.0.1:45123".into(),
+            boards: vec!["g".into()],
+            files: vec!["g".into()],
+            kind: ExternalArchiveKind::FoolFuuka,
+            enabled: true,
+            min_interval_ms_override: None,
+        },
+    );
+    settings.storage_directory = sandbox.path().join("archives");
+    settings
+        .save_to(&profile.plugin_context(CHAN_PLUGIN_ID).config_file)
+        .expect("save sandbox settings");
+
+    let core = ChanCore::with_settings(settings);
+    let init_non_loopback: Vec<_> = core
+        .client
+        .external_archives()
+        .into_iter()
+        .filter(|p| !p.is_loopback())
+        .collect();
+
+    let shell_settings = ShellSettings::default();
+    let mut router = RuntimeRouter::new().with_plugin(core);
+    let _ = router.init_all(&profile, &shell_settings);
+
+    let mut workspace = ShellWorkspace::new();
+    let win_id = RuntimeWindowId::unique();
+    let fx = workspace.open_window(
+        win_id,
+        router.default_tree(true),
+        WindowGeometry::default(),
+        false,
+    );
+    let mut media = MediaStore::new();
+    let _ = router.reconcile(
+        &workspace,
+        &fx,
+        bough_core::KeyModifiers::EMPTY,
+        &mut media,
+        &shell_settings,
+        true,
+    );
+
+    assert!(
+        init_non_loopback.is_empty(),
+        "ChanCore::with_settings (sandboxed by default before init) must never expose non-loopback archives on client, got: {init_non_loopback:?}"
+    );
+
+    for tick in 0..3 {
+        let active_tab = workspace.window(win_id).and_then(|w| w.active_tab_id());
+        let _ = router.dispatch_event(
+            &workspace,
+            CHAN_PLUGIN_ID,
+            bough_runtime::PluginUpdateContext {
+                active_tab,
+                is_private: false,
+                current_window: Some(win_id),
+                window_size: bough_core::Size2D::new(1280.0, 840.0),
+                modifiers: bough_core::KeyModifiers::EMPTY,
+            },
+            &mut media,
+            PluginEvent::WindowResized {
+                active_tab,
+                content_width: 1024.0,
+                content_height: 768.0,
+            },
+        );
+        let client_archives = router
+            .plugin::<ChanCore>(CHAN_PLUGIN_ID)
+            .expect("core")
+            .client
+            .external_archives();
+        assert_eq!(
+            client_archives.len(),
+            1,
+            "tick {tick}: sandboxed client must retain only loopback archive, got {client_archives:?}"
+        );
+        assert!(
+            client_archives.iter().all(|p| p.is_loopback()),
+            "tick {tick}: sandboxed client leaked live external archive domains: {client_archives:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_quote_right_click_deadlink_resolves_post_index_asynchronously_off_ui_thread() {
+    use bough_core::{NavAction, ShellSettings, TabModifyOp, WindowGeometry};
+    use bough_plugin_chan::CHAN_PLUGIN_ID;
+    use bough_plugin_chan::core::PostStreamMessage;
+    use bough_plugin_chan::model::api::post::{Post, QuoteTarget, Thread};
+    use bough_plugin_chan::model::archive_store::ArchiveStore;
+    use bough_plugin_chan::model::tab::ChanRoute;
+    use bough_runtime::{PluginCore as _, RuntimeRouter, RuntimeWindowId, ShellProfile, ShellWorkspace};
+
+    let sandbox = TestSandbox::new("async_right_click_deadlink");
+    let profile = ShellProfile::sandboxed("rschan", "rschan", false, &sandbox);
+    let storage_dir = sandbox.path().join("archives");
+    let store = ArchiveStore::new(&storage_dir);
+
+    // Seed archived thread /g/700 containing reply #705 in SQLite post_index only (not in ChanCore RAM!)
+    let archived_700 = Thread {
+        posts: vec![
+            Post {
+                no: 700,
+                resto: 0,
+                time: 1_710_000_000,
+                name: "Anonymous".into(),
+                com: Some("Archived OP".into()),
+                ..Default::default()
+            },
+            Post {
+                no: 705,
+                resto: 700,
+                time: 1_710_000_010,
+                name: "Anonymous".into(),
+                com: Some("Indexed reply 705".into()),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    store
+        .save_thread("g", 700, &archived_700)
+        .expect("seed /g/700");
+
+    let settings = AppSettings {
+        storage_directory: storage_dir,
+        ..Default::default()
+    };
+    settings
+        .save_to(&profile.plugin_context(CHAN_PLUGIN_ID).config_file)
+        .expect("save settings");
+
+    let shell_settings = ShellSettings::default();
+    let mut router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
+    let _ = router.init_all(&profile, &shell_settings);
+
+    let win_id = RuntimeWindowId::unique();
+    let mut workspace = ShellWorkspace::new();
+    let mut media = MediaStore::new();
+    let fx = workspace.open_window(
+        win_id,
+        router.default_tree(true),
+        WindowGeometry::default(),
+        false,
+    );
+    let _ = router.reconcile(
+        &workspace,
+        &fx,
+        bough_core::KeyModifiers::EMPTY,
+        &mut media,
+        &shell_settings,
+        true,
+    );
+
+    let (nav_100, _) = router
+        .parse_url(
+            "https://boards.4chan.org/g/thread/100",
+            None,
+            false,
+            &shell_settings,
+            false,
+        )
+        .expect("parse 100");
+    let route_100 = match nav_100 {
+        NavAction::FocusOrOpen { route, .. } | NavAction::OpenNew { route, .. } => route,
+        other => panic!("unexpected {other:?}"),
+    };
+    let fx_100 = workspace.modify_tab(
+        win_id,
+        TabModifyOp::AddTab {
+            parent_id: None,
+            title: "/g/ - #100".into(),
+            kind: bough_core::ShellTabKind::View(route_100),
+            force_private: false,
+            select: true,
+        },
+    );
+    let _ = router.reconcile(
+        &workspace,
+        &fx_100,
+        bough_core::KeyModifiers::EMPTY,
+        &mut media,
+        &shell_settings,
+        true,
+    );
+    let tid_100 = workspace
+        .window(win_id)
+        .and_then(|w| w.active_tab_id())
+        .expect("active tab 100");
+
+    // Seed host thread /g/100 in memory with plain deadlink >>705 (no <a href> thread_no!)
+    let mut core = ChanCore::with_settings(settings.clone());
+    let mut tabs = PluginTabStore::new();
+    let _ = core.init(&profile.plugin_context(CHAN_PLUGIN_ID), settings, &mut tabs);
+    tabs.entry_or_default(tid_100, false).set_thread_data(Some(Thread {
+        posts: vec![Post {
+            no: 100,
+            resto: 0,
+            time: 1_710_000_100,
+            name: "Anonymous".into(),
+            com: Some("&gt;&gt;705".into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    let panels = Vec::new();
+    let upd_ctx = bough_runtime::PluginUpdateContext {
+        active_tab: Some(tid_100),
+        is_private: false,
+        current_window: Some(win_id),
+        window_size: bough_core::Size2D::new(1280.0, 840.0),
+        modifiers: bough_core::KeyModifiers::EMPTY,
+    };
+
+    let right_click_out = core.update(
+        upd_ctx,
+        bough_runtime::PluginStateRef {
+            tabs: &mut tabs,
+            media: &mut media,
+            topology: ChanTopology::new(&workspace, CHAN_PLUGIN_ID, Some(tid_100), &panels),
+        },
+        Message::PostStream(PostStreamMessage::QuoteRightClickedAt {
+            path: vec![100],
+            target: QuoteTarget::Local(705),
+        }),
+    );
+    assert!(
+        right_click_out.nav_actions.is_empty(),
+        "QuoteRightClickedAt must NOT synchronously query SQLite post_index inside PluginCore::update; got immediate nav_actions: {:?}",
+        right_click_out.nav_actions
+    );
+    let resolved_msgs = right_click_out.tasks.collect_all().await;
+    assert_eq!(
+        resolved_msgs.len(),
+        1,
+        "QuoteRightClickedAt on uncached deadlink must spawn background resolution task"
+    );
+
+    let nav_out = core.update(
+        upd_ctx,
+        bough_runtime::PluginStateRef {
+            tabs: &mut tabs,
+            media: &mut media,
+            topology: ChanTopology::new(&workspace, CHAN_PLUGIN_ID, Some(tid_100), &panels),
+        },
+        resolved_msgs.into_iter().next().expect("resolved msg"),
+    );
+    assert_eq!(nav_out.nav_actions.len(), 1);
+    match &nav_out.nav_actions[0].1 {
+        NavAction::FocusOrOpen { route, focus: true, .. } => {
+            assert!(
+                matches!(route, ChanRoute::Thread { board_code, thread_no: 700, .. } if board_code == "g"),
+                "expected resolved thread /g/700, got {route:?}"
+            );
+        }
+        other => panic!("unexpected nav action: {other:?}"),
+    }
+    assert_eq!(
+        core.pending_route_target_posts.get(&("g".to_string(), 700)),
+        Some(&705)
+    );
+}
+
+#[tokio::test]
+async fn test_warm_404_catchup_in_private_tab_and_without_auto_archive_preserves_ghosts_and_sync_flag() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+    use bough_core::{NavAction, ShellSettings, TabModifyOp, WindowGeometry};
+    use bough_plugin_chan::CHAN_PLUGIN_ID;
+    use bough_plugin_chan::model::api::ChanSite;
+    use bough_plugin_chan::model::archive_store::ArchiveStore;
+    use bough_runtime::{RuntimeRouter, RuntimeWindowId, ShellProfile, ShellWorkspace};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn read_req_path(stream: &mut tokio::net::TcpStream) -> String {
+        let mut buf = Vec::with_capacity(1024);
+        let mut chunk = [0_u8; 512];
+        loop {
+            match stream.read(&mut chunk).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 8192 {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        String::from_utf8_lossy(&buf)
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .unwrap_or("/")
+            .to_string()
+    }
+
+    // phase 1: 71000 has [71000, 71001, 71002], 72000 has [72000]
+    // phase 2: 71000 has [71000, 71002] (71001 deleted on 4chan -> GhostPost!)
+    // phase 3: both 71000 and 72000 return 404 on 4chan!
+    let phase = Arc::new(AtomicU8::new(1));
+    let phase_srv = Arc::clone(&phase);
+    let chan_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind chan");
+    let chan_base = format!("http://{}", chan_listener.local_addr().expect("addr"));
+    let chan_hits = Arc::new(AtomicUsize::new(0));
+    let chan_hits_srv = Arc::clone(&chan_hits);
+    let chan_srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = chan_listener.accept().await {
+            let hits = Arc::clone(&chan_hits_srv);
+            let ph = Arc::clone(&phase_srv);
+            tokio::spawn(async move {
+                let path = read_req_path(&mut sock).await;
+                hits.fetch_add(1, Ordering::SeqCst);
+                let cur_ph = ph.load(Ordering::SeqCst);
+                if path.ends_with("/g/thread/71000.json") && cur_ph == 1 {
+                    let body = r#"{"posts":[
+                        {"no":71000,"resto":0,"time":1710000000,"name":"Anonymous","com":"OP"},
+                        {"no":71001,"resto":71000,"time":1710000010,"name":"Anon","com":"Soon deleted"},
+                        {"no":71002,"resto":71000,"time":1710000020,"name":"Anon","com":"Kept reply"}
+                    ]}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                } else if path.ends_with("/g/thread/71000.json") && cur_ph == 2 {
+                    let body = r#"{"posts":[
+                        {"no":71000,"resto":0,"time":1710000000,"name":"Anonymous","com":"OP"},
+                        {"no":71002,"resto":71000,"time":1710000020,"name":"Anon","com":"Kept reply"}
+                    ]}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                } else if path.ends_with("/g/thread/72000.json") && cur_ph <= 2 {
+                    let body = r#"{"posts":[
+                        {"no":72000,"resto":0,"time":1710000050,"name":"Anonymous","com":"Unarchived live OP"}
+                    ]}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                } else {
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                }
+            });
+        }
+    });
+
+    let arch_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind arch");
+    let arch_base = format!("http://{}", arch_listener.local_addr().expect("addr"));
+    let arch_hits = Arc::new(AtomicUsize::new(0));
+    let arch_hits_srv = Arc::clone(&arch_hits);
+    let arch_srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = arch_listener.accept().await {
+            let hits = Arc::clone(&arch_hits_srv);
+            tokio::spawn(async move {
+                let path = read_req_path(&mut sock).await;
+                hits.fetch_add(1, Ordering::SeqCst);
+                if path.starts_with("/_/api/chan/thread/") && path.contains("num=71000") {
+                    let body = r#"{
+                        "71000": {
+                            "op": {
+                                "num": "71000", "subnum": "0", "thread_num": "71000", "op": "1",
+                                "timestamp": 1710000000, "name": "Anonymous", "comment_processed": "OP"
+                            },
+                            "posts": {
+                                "71001": {
+                                    "num": "71001", "subnum": "0", "thread_num": "71000", "op": "0",
+                                    "timestamp": 1710000010, "deleted": "0", "name": "Anon",
+                                    "comment_processed": "Soon deleted"
+                                },
+                                "71002": {
+                                    "num": "71002", "subnum": "0", "thread_num": "71000", "op": "0",
+                                    "timestamp": 1710000020, "name": "Anon", "comment_processed": "Kept reply"
+                                },
+                                "71003": {
+                                    "num": "71003", "subnum": "0", "thread_num": "71000", "op": "0",
+                                    "timestamp": 1710000030, "name": "Tail", "comment_processed": "Archive tail reply"
+                                }
+                            }
+                        }
+                    }"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                } else {
+                    let body = r#"{"error":"Thread not found."}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            });
+        }
+    });
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_scenario(
+        label: &str,
+        is_private: bool,
+        auto_archive: bool,
+        chan_base: &str,
+        arch_base: &str,
+        phase: &AtomicU8,
+        chan_hits: &AtomicUsize,
+        arch_hits: &AtomicUsize,
+    ) {
+        phase.store(1, Ordering::SeqCst);
+        let sandbox = TestSandbox::new(&format!("warm_404_ram_{label}"));
+        let profile = ShellProfile::sandboxed("rschan", "rschan", false, &sandbox);
+        let storage_dir = sandbox.path().join("archives");
+        let store = ArchiveStore::new(&storage_dir);
+
+        let settings = AppSettings {
+            auto_archive,
+            enforce_rate_limits: false,
+            storage_directory: storage_dir,
+            site: ChanSite {
+                name: "4chan".into(),
+                api_base: chan_base.to_string(),
+                image_base: chan_base.to_string(),
+                static_base: chan_base.to_string(),
+                sys_base: chan_base.to_string(),
+            },
+            external_archives: vec![ExternalArchiveProvider {
+                id: "arch-local".into(),
+                name: "ArchLocal".into(),
+                domain: arch_base.trim_start_matches("http://").to_string(),
+                base_url: arch_base.to_string(),
+                kind: ExternalArchiveKind::FoolFuuka,
+                enabled: true,
+                boards: vec!["g".into()],
+                files: vec!["g".into()],
+                min_interval_ms_override: None,
+            }],
+            ..Default::default()
+        };
+        settings
+            .save_to(&profile.plugin_context(CHAN_PLUGIN_ID).config_file)
+            .expect("save settings");
+
+        let shell_settings = ShellSettings::default();
+        let mut router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
+        let _ = router.init_all(&profile, &shell_settings);
+        let win_id = RuntimeWindowId::unique();
+        let mut workspace = ShellWorkspace::new();
+        let mut media = MediaStore::new();
+        let fx_init = workspace.open_window(
+            win_id,
+            router.default_tree(true),
+            WindowGeometry::default(),
+            is_private,
+        );
+        let init_outs: Vec<_> = router
+            .reconcile(
+                &workspace,
+                &fx_init,
+                bough_core::KeyModifiers::EMPTY,
+                &mut media,
+                &shell_settings,
+                true,
+            )
+            .into_iter()
+            .map(|(_, o)| o)
+            .collect();
+
+        async fn pump(
+            router: &mut RuntimeRouter,
+            workspace: &mut ShellWorkspace,
+            media: &mut MediaStore,
+            win_id: RuntimeWindowId,
+            is_private: bool,
+            mut queue: Vec<bough_runtime::PluginOutcome<bough_runtime::PluginRoute, bough_runtime::RouterMessage>>,
+        ) {
+            while let Some(out) = queue.pop() {
+                for (tid, badge) in &out.badge_updates {
+                    let _ = workspace.modify_tab_by_id(
+                        *tid,
+                        TabModifyOp::SetBadge {
+                            tab_id: *tid,
+                            badge: badge.clone(),
+                        },
+                    );
+                }
+                for rmsg in out.tasks.collect_all().await {
+                    let active_tab = workspace.window(win_id).and_then(|w| w.active_tab_id());
+                    let next = router.update_plugin(
+                        workspace,
+                        bough_runtime::PluginUpdateContext {
+                            active_tab,
+                            is_private,
+                            current_window: Some(win_id),
+                            window_size: bough_core::Size2D::new(1280.0, 840.0),
+                            modifiers: bough_core::KeyModifiers::EMPTY,
+                        },
+                        media,
+                        rmsg,
+                    );
+                    queue.push(next);
+                }
+            }
+        }
+        pump(&mut router, &mut workspace, &mut media, win_id, is_private, init_outs).await;
+
+        let open_thread = |router: &mut RuntimeRouter,
+                           workspace: &mut ShellWorkspace,
+                           media: &mut MediaStore,
+                           url: &str| {
+            let (nav, _) = router
+                .parse_url(url, None, is_private, &shell_settings, false)
+                .expect("parse url");
+            let route = match nav {
+                NavAction::FocusOrOpen { route, .. } | NavAction::OpenNew { route, .. } => route,
+                other => panic!("unexpected {other:?}"),
+            };
+            let fx = workspace.modify_tab(
+                win_id,
+                TabModifyOp::AddTab {
+                    parent_id: None,
+                    title: url.to_string(),
+                    kind: bough_core::ShellTabKind::View(route),
+                    force_private: is_private,
+                    select: true,
+                },
+            );
+            let outs: Vec<_> = router
+                .reconcile(
+                    workspace,
+                    &fx,
+                    bough_core::KeyModifiers::EMPTY,
+                    media,
+                    &shell_settings,
+                    true,
+                )
+                .into_iter()
+                .map(|(_, o)| o)
+                .collect();
+            let tid = workspace.window(win_id).and_then(|w| w.active_tab_id()).expect("tid");
+            (tid, outs)
+        };
+
+        let refresh_active = |router: &mut RuntimeRouter,
+                              workspace: &ShellWorkspace,
+                              media: &mut MediaStore,
+                              active_tab: bough_core::TabId| {
+            router.dispatch_event(
+                workspace,
+                CHAN_PLUGIN_ID,
+                bough_runtime::PluginUpdateContext {
+                    active_tab: Some(active_tab),
+                    is_private,
+                    current_window: Some(win_id),
+                    window_size: bough_core::Size2D::new(1280.0, 840.0),
+                    modifiers: bough_core::KeyModifiers::EMPTY,
+                },
+                media,
+                bough_runtime::PluginEvent::KeybindAction("refresh_view".to_string()),
+            )
+        };
+
+        // Phase 1: open live 71000 & 72000
+        let (tid_72000, outs_72) = open_thread(
+            &mut router,
+            &mut workspace,
+            &mut media,
+            "https://boards.4chan.org/g/thread/72000",
+        );
+        pump(&mut router, &mut workspace, &mut media, win_id, is_private, outs_72).await;
+
+        let (tid_71000, outs_71) = open_thread(
+            &mut router,
+            &mut workspace,
+            &mut media,
+            "https://boards.4chan.org/g/thread/71000",
+        );
+        pump(&mut router, &mut workspace, &mut media, win_id, is_private, outs_71).await;
+
+        // Phase 2: 71001 deleted on 4chan -> retained as GhostPost in RAM!
+        phase.store(2, Ordering::SeqCst);
+        let out_p2 = refresh_active(&mut router, &workspace, &mut media, tid_71000);
+        pump(&mut router, &mut workspace, &mut media, win_id, is_private, vec![out_p2]).await;
+
+        let td_p2 = router
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tid_71000))
+            .and_then(|s| s.thread_data())
+            .expect("71000 in RAM after phase 2");
+        assert!(
+            td_p2.find_post(71001).is_some_and(|p| p.is_deleted()),
+            "[{label}] phase 2 must retain deleted post #71001 as GhostPost in RAM"
+        );
+
+        // Phase 3: 4chan returns 404 -> Warm-404 catch-up merges #71003 while preserving GhostPost #71001!
+        phase.store(3, Ordering::SeqCst);
+        let out_p3 = refresh_active(&mut router, &workspace, &mut media, tid_71000);
+        pump(&mut router, &mut workspace, &mut media, win_id, is_private, vec![out_p3]).await;
+
+        let td_p3 = router
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tid_71000))
+            .and_then(|s| s.thread_data())
+            .expect("71000 in RAM after warm-404");
+        assert!(td_p3.is_dead() && td_p3.external_archive_synced);
+        assert!(
+            td_p3.find_post(71001).is_some_and(|p| p.is_deleted()),
+            "[{label}] warm-404 catch-up must preserve in-memory GhostPost #71001"
+        );
+        assert!(
+            td_p3.find_post(71003).is_some(),
+            "[{label}] warm-404 catch-up must merge tail post #71003 from ExternalArchive"
+        );
+
+        // Phase 4: subsequent manual refresh on synced dead 71000 makes ZERO network polls!
+        let c_before = chan_hits.load(Ordering::SeqCst);
+        let a_before = arch_hits.load(Ordering::SeqCst);
+        let out_p4 = refresh_active(&mut router, &workspace, &mut media, tid_71000);
+        pump(&mut router, &mut workspace, &mut media, win_id, is_private, vec![out_p4]).await;
+        assert_eq!(
+            chan_hits.load(Ordering::SeqCst),
+            c_before,
+            "[{label}] synced dead thread in RAM must make 0 ChanSite polls on subsequent refresh"
+        );
+        assert_eq!(
+            arch_hits.load(Ordering::SeqCst),
+            a_before,
+            "[{label}] synced dead thread in RAM must make 0 ExternalArchive polls on subsequent refresh"
+        );
+
+        // Also refresh unarchived 72000 on 404 -> marks dead + external_archive_synced in RAM, then stops polling!
+        let _ = workspace.modify_tab(win_id, TabModifyOp::Select(tid_72000));
+        let out_72_404 = refresh_active(&mut router, &workspace, &mut media, tid_72000);
+        pump(&mut router, &mut workspace, &mut media, win_id, is_private, vec![out_72_404]).await;
+        let td_72 = router
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tid_72000))
+            .and_then(|s| s.thread_data())
+            .expect("72000 in RAM");
+        assert!(
+            td_72.is_dead() && td_72.external_archive_synced,
+            "[{label}] unarchived warm-404 must retain external_archive_synced=true in RAM"
+        );
+        let a_before_72 = arch_hits.load(Ordering::SeqCst);
+        let out_72_again = refresh_active(&mut router, &workspace, &mut media, tid_72000);
+        pump(&mut router, &mut workspace, &mut media, win_id, is_private, vec![out_72_again]).await;
+        assert_eq!(
+            arch_hits.load(Ordering::SeqCst),
+            a_before_72,
+            "[{label}] unarchived warm-404 must not re-poll ExternalArchive on subsequent refresh"
+        );
+
+        // Zero files written to ArchiveStore in both PrivateTab and !auto_archive!
+        assert!(
+            store.find_thread_dir("g", 71000).is_none() && store.find_thread_dir("g", 72000).is_none(),
+            "[{label}] must write zero thread directories to ArchiveStore"
+        );
+    }
+
+    run_scenario(
+        "private_tab",
+        true,
+        true,
+        &chan_base,
+        &arch_base,
+        &phase,
+        &chan_hits,
+        &arch_hits,
+    )
+    .await;
+    run_scenario(
+        "public_auto_archive_false",
+        false,
+        false,
+        &chan_base,
+        &arch_base,
+        &phase,
+        &chan_hits,
+        &arch_hits,
+    )
+    .await;
+
+    chan_srv.abort();
+    arch_srv.abort();
+}
+
 
 

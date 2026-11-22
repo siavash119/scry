@@ -96,6 +96,24 @@ pub fn render_selectable_comment<'a>(
     post_no: u64,
     base_font_size: f32,
 ) -> Element<'a, PostStreamMessage> {
+    render_selectable_comment_with_you(
+        ctx,
+        raw_com,
+        current_path,
+        post_no,
+        base_font_size,
+        &ctx.tab_state.you_posts,
+    )
+}
+
+pub fn render_selectable_comment_with_you<'a>(
+    ctx: ViewContext<'a, '_>,
+    raw_com: &str,
+    current_path: &[u64],
+    post_no: u64,
+    base_font_size: f32,
+    you_posts: &std::collections::HashMap<u64, String>,
+) -> Element<'a, PostStreamMessage> {
     if let Some(entry) = ctx.view_cache.comment_contents.entry(current_path) {
         let path_vec = current_path.to_vec();
         build_selectable_body(
@@ -116,10 +134,10 @@ pub fn render_selectable_comment<'a>(
             .get(&post_no)
             .cloned()
             .unwrap_or_else(|| crate::model::api::clean_html_comment(raw_com));
-        let annotated = if ctx.tab_state.you_posts.is_empty() {
+        let annotated = if you_posts.is_empty() {
             clean
         } else {
-            crate::model::api::annotate_you_quotes(&clean, &ctx.tab_state.you_posts)
+            crate::model::api::annotate_you_quotes(&clean, you_posts)
         };
         render_cleaned_comment_with_clickable_quotes(
             &annotated,

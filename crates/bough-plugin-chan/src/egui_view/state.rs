@@ -22,7 +22,7 @@ pub struct RichCommentCacheKey {
     pub wrap_width_px: u32,
     pub font_size_tenths: u32,
     pub palette_sig: u64,
-    pub you_posts_len: usize,
+    pub you_posts_sig: u64,
     pub clear_epoch: u64,
 }
 

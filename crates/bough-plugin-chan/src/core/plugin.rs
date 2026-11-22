@@ -47,9 +47,9 @@ impl ChanCore {
             if self.client.rate_limit_config() != desired {
                 self.client.apply_rate_limits(desired);
             }
-            if self.client.external_archives() != self.settings.external_archives {
-                self.client
-                    .set_external_archives(self.settings.external_archives.clone());
+            let desired_archives = self.effective_client_external_archives();
+            if self.client.external_archives() != desired_archives {
+                self.client.set_external_archives(desired_archives);
             }
             if self.client.auto_archive() != self.settings.auto_archive {
                 self.client.set_auto_archive(self.settings.auto_archive);

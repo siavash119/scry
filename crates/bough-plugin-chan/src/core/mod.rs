@@ -118,6 +118,7 @@ pub struct ChanCore {
     pub public_cross_threads: HashMap<(String, u64), std::sync::Arc<crate::model::api::Thread>>,
     pub public_post_to_thread: HashMap<(String, u64), u64>,
     pub public_negative_cross_posts: std::collections::HashSet<(String, u64)>,
+    pub public_board_you_posts: HashMap<String, HashMap<u64, String>>,
     view_hints: Mutex<Vec<ViewSyncHint>>,
 }
 
@@ -141,6 +142,14 @@ impl ChanCore {
         let compiled_filters = settings.compile_filters();
         let client = ChanClient::with_fixtures(settings.site.clone());
         settings.apply_to_client(&client);
+        client.set_external_archives(
+            settings
+                .external_archives
+                .iter()
+                .filter(|p| p.is_loopback())
+                .cloned()
+                .collect(),
+        );
         let archive = ArchiveStore::new(&settings.storage_directory);
         let default_state = TabSession {
             show_archive_subposts: settings.show_archive_subposts,
@@ -171,6 +180,7 @@ impl ChanCore {
             public_cross_threads: HashMap::new(),
             public_post_to_thread: HashMap::new(),
             public_negative_cross_posts: std::collections::HashSet::new(),
+            public_board_you_posts: HashMap::new(),
             view_hints: Mutex::new(Vec::new()),
         }
     }
@@ -559,8 +569,18 @@ impl ChanCore {
         });
 
         if let (Some(t_no), Some(th_arc)) = (resolved_thread_no, cached_arc) {
-            if th_arc.find_post(post_key).is_some() {
+            let has_board_you =
+                is_private || self.public_board_you_posts.contains_key(&clean_board);
+            if th_arc.find_post(post_key).is_some() && has_board_you {
                 let st = tabs.entry_or_default(tab_id, is_private);
+                if !is_private
+                    && let Some(byou) = self.public_board_you_posts.get(&clean_board)
+                {
+                    let prev = st.cross_board_you_posts.insert(clean_board.clone(), byou.clone());
+                    if prev.as_ref() != Some(byou) {
+                        st.bump_body_pool_clear_epoch();
+                    }
+                }
                 st.insert_cross_thread(&clean_board, t_no, th_arc);
                 st.set_cross_quote_state(
                     child_key,

@@ -927,7 +927,13 @@ impl PostStreamView {
                 })
         };
 
-        crate::gui::components::nested_replies::render_nested_replies_with_width(
+        let host_board = if is_container {
+            ""
+        } else {
+            stream.get(0).map(|i| i.board_code).unwrap_or("")
+        };
+        crate::gui::components::nested_replies::render_nested_replies_with_width_and_board(
+            host_board,
             current_path,
             &find_post,
             replies_map,

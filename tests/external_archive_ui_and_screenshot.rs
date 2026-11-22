@@ -243,7 +243,8 @@ fn test_egui_external_archive_404_provenance_subposts_toggle_readonly_destinatio
     use bough_egui::{BrowserShell, PluginRoute, ShellProfile, ViewRouter};
     use bough_runtime::{SettingsEvent, ShellSettingsMessage};
     use rschan::cli::{CliArgs, CliCommand};
-    use rschan::core::PostStreamMessage;
+    use rschan::core::{PostStreamMessage, QuickReplyMessage};
+    use rschan::model::command::AppCommand;
     use rschan::model::session::{PostDestination, ThreadViewMode};
     use rschan::model::settings::{AppSettings, SettingsMessage};
     use rschan::{CHAN_PLUGIN_ID, ChanPlugin, Message};
@@ -441,6 +442,62 @@ fn test_egui_external_archive_404_provenance_subposts_toggle_readonly_destinatio
     );
     assert!(contains_rendered_substr(&out_qr, "New Thread"));
 
+    // 3b. Focusing root `ArchiveSubpost` `#77702,1`, expanding nested replies (`c`), stepping `J`/`K`
+    //     through `navigate_nested`, and pressing `q` (`QuoteSelectedPost`) must use `stream_key()` (`>>77702,1`)!
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReply(QuickReplyMessage::CommentChanged(String::new())),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::PostFocused(2)),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::TogglePostNesting),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::NavigateNextNested),
+    );
+    let _ = shell.run_headless_frame(&ctx, frame_input());
+    let nested_after_j = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .and_then(|s| s.focused_nested_path().map(|p| p.to_vec()));
+    assert_eq!(
+        nested_after_j,
+        Some(vec![subpost_key, 77702]),
+        "NavigateNextNested (J) on root ArchiveSubpost #77702,1 must step into its nested child [subpost_key, 77702]"
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::NavigatePrevNested),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::QuoteSelectedPost),
+    );
+    let _ = shell.run_headless_frame(&ctx, frame_input());
+    let (nested_after_k, quoted_via_q) = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| {
+            (
+                s.focused_nested_path().map(|p| p.to_vec()),
+                s.draft.comment.clone(),
+            )
+        })
+        .expect("tab state after K + q");
+    assert_eq!(
+        nested_after_k, None,
+        "NavigatePrevNested (K) must step back to root ArchiveSubpost #77702,1"
+    );
+    assert!(
+        quoted_via_q.contains(">>77702,1"),
+        "QuoteSelectedPost (q) on root ArchiveSubpost #77702,1 must insert >>77702,1, got: {quoted_via_q:?}"
+    );
+
     // 4. Open `bough://settings` -> `"chan:external_archives"` section renders provider list, CRUD, and 4chan X import!
     shell.submit_url("bough://settings");
     let _ = shell.run_headless_frame(&ctx, frame_input());
@@ -521,8 +578,9 @@ async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_dest
     use iced::{Rectangle, Size};
     use rschan::bough_iced::scroll_ops::find_bounds;
     use rschan::cli::{CliArgs, CliCommand};
-    use rschan::core::PostStreamMessage;
+    use rschan::core::{PostStreamMessage, QuickReplyMessage};
     use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::command::AppCommand;
     use rschan::gui::components::thread_view::post_card_id;
     use rschan::model::session::{PostDestination, ThreadViewMode};
     use rschan::model::settings::{AppSettings, TestSandbox};
@@ -649,6 +707,32 @@ async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_dest
     );
     assert!(app.tab(tab_id).draft.comment.contains(">>77702,1"));
 
+    // 3b. Focusing root `ArchiveSubpost` `#77702,1`, expanding nested replies (`c`), stepping `J`/`K`
+    //     through `navigate_nested`, and pressing `q` (`QuoteSelectedPost`) must use `stream_key()` (`>>77702,1`)!
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::CommentChanged(
+        String::new(),
+    )));
+    let _ = app.send(Message::PostStream(PostStreamMessage::PostFocused(2)));
+    let _ = app.send(Message::CommandTriggered(AppCommand::TogglePostNesting));
+    let _ = app.send(Message::CommandTriggered(AppCommand::NavigateNextNested));
+    assert_eq!(
+        app.tab(tab_id).focused_nested_path(),
+        Some(&[subpost_key, 77702][..]),
+        "NavigateNextNested (J) on root ArchiveSubpost #77702,1 must step into [subpost_key, 77702]"
+    );
+    let _ = app.send(Message::CommandTriggered(AppCommand::NavigatePrevNested));
+    assert_eq!(
+        app.tab(tab_id).focused_nested_path(),
+        None,
+        "NavigatePrevNested (K) must step back to root ArchiveSubpost #77702,1"
+    );
+    let _ = app.send(Message::CommandTriggered(AppCommand::QuoteSelectedPost));
+    assert!(
+        app.tab(tab_id).draft.comment.contains(">>77702,1"),
+        "QuoteSelectedPost (q) on root ArchiveSubpost #77702,1 must insert >>77702,1, got: {:?}",
+        app.tab(tab_id).draft.comment
+    );
+
     // 4. Open dedicated `SettingsWindow` at `"chan:external_archives"` and lay out without panic/overflow!
     let _ = app.open_settings(Some("chan:external_archives"));
     let settings_wid = app.settings_window_id().expect("settings window open");
@@ -710,4 +794,136 @@ async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_dest
     assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     let decoded = image::load_from_memory(&png_bytes).expect("decode iced screenshot PNG");
     assert!(decoded.width() >= 900 && decoded.height() >= 250);
+}
+
+#[cfg(feature = "iced")]
+#[tokio::test]
+async fn test_cli_screenshot_warm_404_catchup_finds_tail_post_and_honors_auto_archive_false() {
+    use rschan::cli::{CliArgs, CliCommand};
+    use rschan::model::api::post::{Post, Thread};
+    use rschan::model::archive_store::ArchiveStore;
+    use rschan::model::session::ThreadViewMode;
+    use rschan::model::settings::{AppSettings, TestSandbox};
+
+    let rig = spawn_loopback_404_and_foolfuuka();
+
+    // Part 1: Previously cached live thread `/g/77700` containing ONLY `[OP #77700]` on disk!
+    // `ChanSite` now returns 404 while FoolFuuka archive has tail reply `#77703`.
+    // Running CLI `screenshot /g/77700 --posts 77703` MUST perform warm-404 catch-up and find `#77703`!
+    let warm_sandbox = TestSandbox::new("cli_shot_warm_404_tail");
+    let warm_storage_dir = warm_sandbox.path().join("archives");
+    let warm_store = ArchiveStore::new(&warm_storage_dir);
+    warm_store
+        .save_thread(
+            "g",
+            77700,
+            &Thread {
+                posts: vec![Post {
+                    no: 77700,
+                    resto: 0,
+                    time: 1_710_000_000,
+                    name: "Anonymous".into(),
+                    com: Some("Early cached OP before 404".into()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .expect("seed early cached live thread");
+
+    let warm_out_png = warm_sandbox.path().join("warm_tail_77702.png");
+    let warm_settings = AppSettings {
+        auto_archive: true,
+        enforce_rate_limits: false,
+        storage_directory: warm_storage_dir.clone(),
+        screenshots_directory: warm_sandbox.path().join("screenshots"),
+        site: ChanSite::custom(
+            "loopback",
+            &rig.chan_base,
+            &rig.chan_base,
+            &rig.chan_base,
+        ),
+        external_archives: vec![loopback_desu_provider(&rig.archive_base)],
+        ..Default::default()
+    };
+
+    let warm_summary = rschan::gui::screenshot::execute_cli_screenshot_with_context_options(
+        CliArgs {
+            command: Some(CliCommand::Screenshot {
+                target: "/g/77700".to_string(),
+                posts: vec![77703],
+                mode: ThreadViewMode::All,
+                expand_images: false,
+                width: 960,
+                output: Some(warm_out_png.clone()),
+                clipboard: false,
+            }),
+            config_file: None,
+            directory: None,
+            private: false,
+        },
+        None,
+        Some(warm_settings),
+        true,
+    )
+    .await
+    .expect("CLI screenshot on warm-404 cached thread must catch up tail post #77703");
+
+    assert_eq!(warm_summary.post_count, 1);
+    assert!(warm_out_png.exists());
+    let updated_cached = warm_store.load_thread("g", 77700).expect("updated cached");
+    assert!(updated_cached.is_dead() && updated_cached.external_archive_synced);
+    assert!(updated_cached.find_post(77703).is_some());
+
+    // Part 2: When `settings.auto_archive == false` and the thread is NOT already archived on disk,
+    // CLI `screenshot` must render using an ephemeral temp directory and NOT write thread.json/media/archive.db into `storage_directory`!
+    let eph_sandbox = TestSandbox::new("cli_shot_auto_archive_false");
+    let untouched_storage_dir = eph_sandbox.path().join("untouched_archives");
+    let eph_out_png = eph_sandbox.path().join("ephemeral_shot.png");
+    let no_arch_settings = AppSettings {
+        auto_archive: false,
+        enforce_rate_limits: false,
+        storage_directory: untouched_storage_dir.clone(),
+        screenshots_directory: eph_sandbox.path().join("screenshots"),
+        site: ChanSite::custom(
+            "loopback",
+            &rig.chan_base,
+            &rig.chan_base,
+            &rig.chan_base,
+        ),
+        external_archives: vec![loopback_desu_provider(&rig.archive_base)],
+        ..Default::default()
+    };
+
+    let eph_summary = rschan::gui::screenshot::execute_cli_screenshot_with_context_options(
+        CliArgs {
+            command: Some(CliCommand::Screenshot {
+                target: "/g/77700".to_string(),
+                posts: vec![77700],
+                mode: ThreadViewMode::All,
+                expand_images: true,
+                width: 960,
+                output: Some(eph_out_png.clone()),
+                clipboard: false,
+            }),
+            config_file: None,
+            directory: None,
+            private: false,
+        },
+        None,
+        Some(no_arch_settings),
+        true,
+    )
+    .await
+    .expect("CLI screenshot with auto_archive=false must succeed");
+
+    assert_eq!(eph_summary.post_count, 1);
+    assert!(eph_out_png.exists());
+    let untouched_store = ArchiveStore::new(&untouched_storage_dir);
+    assert!(
+        !untouched_storage_dir.exists()
+            || (untouched_store.find_thread_dir("g", 77700).is_none()
+                && !untouched_storage_dir.join("archive.db").exists()),
+        "CLI screenshot with auto_archive=false must NEVER persist new thread folders or archive.db into storage_directory"
+    );
 }

@@ -738,36 +738,12 @@ impl Post {
         }
         let mut quotes = Vec::new();
 
-        let parse_after_prefix = |after: &str| -> Option<u64> {
-            let d_len = after.as_bytes().iter().take_while(|b| b.is_ascii_digit()).count();
-            if d_len == 0 {
-                return None;
-            }
-            let num = after[..d_len].parse::<u64>().ok()?;
-            let rest = &after[d_len..];
-            if let Some(after_comma) = rest.strip_prefix(',') {
-                let s_len = after_comma
-                    .as_bytes()
-                    .iter()
-                    .take_while(|b| b.is_ascii_digit())
-                    .count();
-                if s_len > 0
-                    && s_len <= 5
-                    && let Ok(sub) = after_comma[..s_len].parse::<u64>()
-                    && sub > 0
-                {
-                    return Some(encode_archive_subpost_key(num, sub));
-                }
-            }
-            Some(num)
-        };
-
         // 1. Scan for &gt;&gt;12345678[,sub]
         let mut remainder = comment.as_str();
         while let Some(pos) = remainder.find("&gt;&gt;") {
             let after = &remainder[pos + 8..];
             if !after.starts_with("&gt;")
-                && let Some(key) = parse_after_prefix(after)
+                && let Some((key, _)) = parse_post_key_prefix(after)
                 && !quotes.contains(&key)
             {
                 quotes.push(key);
@@ -780,7 +756,7 @@ impl Post {
         while let Some(pos) = remainder.find(">>") {
             let after = &remainder[pos + 2..];
             if !after.starts_with('>')
-                && let Some(key) = parse_after_prefix(after)
+                && let Some((key, _)) = parse_post_key_prefix(after)
                 && !quotes.contains(&key)
             {
                 quotes.push(key);
@@ -987,7 +963,22 @@ pub enum ResolvedQuote {
     Url(String),
 }
 
-fn extract_anchor_href(open_tag: &str) -> Option<&str> {
+pub(crate) enum HtmlAnchorStep<'a> {
+    Complete {
+        a_start: usize,
+        after_anchor: usize,
+        open_tag: &'a str,
+        href: Option<&'a str>,
+        inner_html: &'a str,
+    },
+    UnclosedOpenTag {
+        a_start: usize,
+        body_start: usize,
+        open_tag: &'a str,
+    },
+}
+
+pub(crate) fn extract_anchor_href(open_tag: &str) -> Option<&str> {
     let lower = open_tag.to_ascii_lowercase();
     let idx = lower.find("href=")?;
     let after = open_tag.get(idx + 5..)?.trim_start();
@@ -1003,6 +994,71 @@ fn extract_anchor_href(open_tag: &str) -> Option<&str> {
             .unwrap_or(after.len());
         after.get(..end)
     }
+}
+
+pub(crate) fn next_html_anchor(html: &str, from: usize) -> Option<HtmlAnchorStep<'_>> {
+    let rem = html.get(from..)?;
+    let rel_a = match (rem.find("<a "), rem.find("<A ")) {
+        (Some(a), Some(b)) => a.min(b),
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        (None, None) => return None,
+    };
+    let a_start = from + rel_a;
+    let after_a = html.get(a_start..)?;
+    let open_end_rel = after_a.find('>')?;
+    let open_tag = after_a.get(..=open_end_rel)?;
+    let body_start = a_start + open_end_rel + 1;
+    let after_open = html.get(body_start..)?;
+    let close_rel = match (after_open.find("</a>"), after_open.find("</A>")) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    if let Some(close_rel_idx) = close_rel {
+        let inner_html = after_open.get(..close_rel_idx).unwrap_or("");
+        let after_anchor = body_start + close_rel_idx + 4;
+        Some(HtmlAnchorStep::Complete {
+            a_start,
+            after_anchor,
+            open_tag,
+            href: extract_anchor_href(open_tag),
+            inner_html,
+        })
+    } else {
+        Some(HtmlAnchorStep::UnclosedOpenTag {
+            a_start,
+            body_start,
+            open_tag,
+        })
+    }
+}
+
+/// Parses `<post_no>[,<subnum>]` from the start of `s`, returning `(encoded_post_key, consumed_bytes)`.
+fn parse_post_key_prefix(s: &str) -> Option<(u64, usize)> {
+    let d_len = s.as_bytes().iter().take_while(|b| b.is_ascii_digit()).count();
+    if d_len == 0 {
+        return None;
+    }
+    let no = s.get(..d_len)?.parse::<u64>().ok()?;
+    let rest = s.get(d_len..)?;
+    if let Some(after_comma) = rest.strip_prefix(',') {
+        let s_len = after_comma
+            .as_bytes()
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if s_len > 0
+            && s_len <= 5
+            && let Some(sub_str) = after_comma.get(..s_len)
+            && let Ok(sub) = sub_str.parse::<u64>()
+            && sub > 0
+        {
+            return Some((encode_archive_subpost_key(no, sub), d_len + 1 + s_len));
+        }
+    }
+    Some((no, d_len))
 }
 
 fn parse_quote_href_target(raw_href: &str) -> Option<QuoteLinkTarget> {
@@ -1082,41 +1138,27 @@ pub fn extract_html_quote_targets(raw_html: &str) -> Vec<QuoteLinkTarget> {
     }
     let mut out = Vec::new();
     let mut cursor = 0usize;
-    while cursor < raw_html.len() {
-        let Some(rem) = raw_html.get(cursor..) else {
-            break;
-        };
-        let Some(rel_a) = rem.find("<a ").or_else(|| rem.find("<A ")) else {
-            break;
-        };
-        let a_start = cursor + rel_a;
-        let Some(after_a) = raw_html.get(a_start..) else {
-            break;
-        };
-        let Some(open_end_rel) = after_a.find('>') else {
-            break;
-        };
-        let Some(open_tag) = after_a.get(..=open_end_rel) else {
-            break;
-        };
-        let body_start = a_start + open_end_rel + 1;
-        let Some(after_open) = raw_html.get(body_start..) else {
-            break;
-        };
-        let Some(close_rel) = after_open.find("</a>").or_else(|| after_open.find("</A>")) else {
-            cursor = body_start;
-            continue;
-        };
-        let inner_html = after_open.get(..close_rel).unwrap_or("");
-        let inner_clean = clean_html_comment(inner_html);
-        if inner_clean.trim().starts_with(">>")
-            && let Some(href) = extract_anchor_href(open_tag)
-            && let Some(target) = parse_quote_href_target(href)
-            && !out.contains(&target)
-        {
-            out.push(target);
+    while let Some(step) = next_html_anchor(raw_html, cursor) {
+        match step {
+            HtmlAnchorStep::Complete {
+                after_anchor,
+                href,
+                inner_html,
+                ..
+            } => {
+                if clean_html_comment(inner_html).trim().starts_with(">>")
+                    && let Some(href) = href
+                    && let Some(target) = parse_quote_href_target(href)
+                    && !out.contains(&target)
+                {
+                    out.push(target);
+                }
+                cursor = after_anchor;
+            }
+            HtmlAnchorStep::UnclosedOpenTag { body_start, .. } => {
+                cursor = body_start;
+            }
         }
-        cursor = body_start + close_rel + 4;
     }
     out
 }
@@ -1430,31 +1472,8 @@ pub fn tokenize_comment_spans<'a>(line: &'a str) -> Vec<CommentSpan<'a>> {
 
         if kind == ">>" && !match_str.starts_with(">>>") {
             let after_prefix = &match_str[2..];
-            let digit_len: usize = after_prefix
-                .chars()
-                .take_while(|c| c.is_ascii_digit())
-                .map(|c| c.len_utf8())
-                .sum();
-            if digit_len > 0
-                && let Ok(post_no) = after_prefix[..digit_len].parse::<u64>()
-            {
-                let mut token_len = 2 + digit_len;
-                let mut target_key = post_no;
-                if let Some(after_comma) = match_str[token_len..].strip_prefix(',') {
-                    let sub_len: usize = after_comma
-                        .chars()
-                        .take_while(|c| c.is_ascii_digit())
-                        .map(char::len_utf8)
-                        .sum();
-                    if sub_len > 0
-                        && sub_len <= 5
-                        && let Ok(sub) = after_comma[..sub_len].parse::<u64>()
-                        && sub > 0
-                    {
-                        target_key = encode_archive_subpost_key(post_no, sub);
-                        token_len += 1 + sub_len;
-                    }
-                }
+            if let Some((target_key, consumed)) = parse_post_key_prefix(after_prefix) {
+                let mut token_len = 2 + consumed;
                 if match_str[token_len..].starts_with(" (You)") {
                     token_len += " (You)".len();
                 }
@@ -1609,30 +1628,8 @@ pub fn parse_quote_target(text: &str) -> Option<QuoteTarget> {
         }
         return Some(QuoteTarget::CrossBoard(board));
     } else if let Some(remainder) = s.strip_prefix(">>") {
-        let d_len = remainder
-            .as_bytes()
-            .iter()
-            .take_while(|b| b.is_ascii_digit())
-            .count();
-        if d_len > 0
-            && let Ok(no) = remainder[..d_len].parse::<u64>()
-        {
-            let rest = &remainder[d_len..];
-            if let Some(after_comma) = rest.strip_prefix(',') {
-                let s_len = after_comma
-                    .as_bytes()
-                    .iter()
-                    .take_while(|b| b.is_ascii_digit())
-                    .count();
-                if s_len > 0
-                    && s_len <= 5
-                    && let Ok(sub) = after_comma[..s_len].parse::<u64>()
-                    && sub > 0
-                {
-                    return Some(QuoteTarget::Local(encode_archive_subpost_key(no, sub)));
-                }
-            }
-            return Some(QuoteTarget::Local(no));
+        if let Some((key, _)) = parse_post_key_prefix(remainder) {
+            return Some(QuoteTarget::Local(key));
         }
     } else if s.starts_with("http://") || s.starts_with("https://") {
         // Strip common trailing punctuation (e.g., periods, commas, closing parens/brackets)

@@ -407,7 +407,7 @@ impl ChanCore {
                             state.stream.sub_focus.clone().or_else(|| {
                                 state
                                     .focused_post_with_context(&tab_kind, &self.compiled_filters)
-                                    .map(|(p, _, _)| vec![p.no])
+                                    .map(|(p, _, _)| vec![p.stream_key()])
                             })
                         }
                     };
@@ -431,7 +431,7 @@ impl ChanCore {
                         state.stream.sub_focus.clone().or_else(|| {
                             state
                                 .focused_post_with_context(&tab_kind, &self.compiled_filters)
-                                .map(|(p, _, _)| vec![p.no])
+                                .map(|(p, _, _)| vec![p.stream_key()])
                         })
                     };
                     if let Some(path) = target_path {
@@ -818,7 +818,9 @@ impl ChanCore {
                         let state = tabs.entry_or_default(id, is_priv);
                         state
                             .focused_post_with_context(&tab_kind, &self.compiled_filters)
-                            .map(|(p, thread_no, board_code)| (board_code, thread_no, p.no))
+                            .map(|(p, thread_no, board_code)| {
+                                (board_code, thread_no, p.stream_key())
+                            })
                     };
                     if let Some((board_code, thread_no, post_no)) = target_ctx {
                         return self.handle_quick_reply_message(
@@ -1084,13 +1086,14 @@ impl ChanCore {
                             }
                             PostStream::MergedContainer(items) => {
                                 for other in items {
+                                    let other_key = other.post.stream_key();
                                     for quote in other.post.extract_quote_targets() {
                                         if let QuoteTarget::Local(q_no) = quote
                                             && q_no == root_key
-                                            && other.post.no != root_key
-                                            && !local_targets.contains(&other.post.no)
+                                            && other_key != root_key
+                                            && !local_targets.contains(&other_key)
                                         {
-                                            local_targets.push(other.post.no);
+                                            local_targets.push(other_key);
                                         }
                                     }
                                 }
@@ -1256,13 +1259,14 @@ impl ChanCore {
                             state.post_stream(tab_kind)
                         {
                             for other in items {
+                                let other_key = other.post.stream_key();
                                 for quote in other.post.extract_quote_targets() {
                                     if let QuoteTarget::Local(q_no) = quote
                                         && q_no == p_key
-                                        && !target_path.contains(&other.post.no)
-                                        && !local_targets.contains(&other.post.no)
+                                        && !target_path.contains(&other_key)
+                                        && !local_targets.contains(&other_key)
                                     {
-                                        local_targets.push(other.post.no);
+                                        local_targets.push(other_key);
                                     }
                                 }
                             }

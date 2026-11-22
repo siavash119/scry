@@ -399,13 +399,19 @@ async fn test_sqlite_post_index_save_rescan_delete_and_three_step_thread_no_reso
     assert_eq!(t_ff, 999000);
     assert_eq!(arch_hits.load(Ordering::SeqCst), 1);
 
-    // Step C: Live OP 555000 not yet on FoolFuuka -> final live-ChanSite OP check resolves 555000!
-    let t_live_op = client
+    // Step C: Unindexed deadlink missing from FoolFuuka returns NotFound with ZERO speculative ChanSite probes!
+    let deadlink_res = client
         .resolve_post_thread_no("v", 555000, Some(&store), RequestPriority::Interactive)
-        .await
-        .expect("resolve live OP from ChanSite");
-    assert_eq!(t_live_op, 555000);
-    assert!(chan_hits.load(Ordering::SeqCst) >= 1);
+        .await;
+    assert!(
+        matches!(deadlink_res, Err(bough_plugin_chan::model::api::ApiError::NotFound(_))),
+        "unindexed deadlink missing from ExternalArchive must return NotFound without probing ChanSite, got: {deadlink_res:?}"
+    );
+    assert_eq!(
+        chan_hits.load(Ordering::SeqCst),
+        0,
+        "resolve_post_thread_no must NEVER send speculative GET /{{board}}/thread/{{raw_no}}.json probes to ChanSite"
+    );
 }
 
 #[tokio::test]

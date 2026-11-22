@@ -225,12 +225,15 @@ pub fn render_selectable_rich_comment(
     let font_size = (base_font_size * scale).round().max(9.0);
     let wrap_width_px = avail_w.round().max(40.0) as u32;
     let font_size_tenths = (font_size * 10.0).round() as u32;
+    let you_posts_sig = you_posts.keys().fold(you_posts.len() as u64, |acc, &no| {
+        acc ^ no.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    });
     let cache_key = RichCommentCacheKey {
         path: current_path.to_vec(),
         wrap_width_px,
         font_size_tenths,
         palette_sig: palette_comment_signature(palette),
-        you_posts_len: you_posts.len(),
+        you_posts_sig,
         clear_epoch,
     };
 
