@@ -77,6 +77,117 @@ impl<'a> EguiPostStreamVariant<'a> {
     }
 }
 
+/// Renders an inline Cloudflare `403`/`503` clearance recovery card with 1-click browser open,
+/// local browser cookie import, clipboard `cURL`/`cookies.txt` paste, manual retry, and `Session & Privacy`
+/// shortcut (shared between thread streams and inline cross-thread quote cards).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_cf_challenge_banner_egui(
+    ui: &mut Ui,
+    domain: &str,
+    url: &str,
+    has_unverified_ua: bool,
+    cross_child_key: Option<u64>,
+    font_scale: f32,
+    p: &AppPalette,
+    out_messages: &mut Vec<Message>,
+) {
+    let scale = font_scale.clamp(0.5, 3.0);
+    let s_title = (14.0 * scale).round();
+    let s_body = (12.0 * scale).round();
+    let s_btn = (12.0 * scale).round();
+
+    Frame::NONE
+        .fill(p.bg_card)
+        .stroke(Stroke::new(1.5, p.accent_orange))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(16, 14))
+        .show(ui, |ui| {
+            ui.set_max_width(ui.available_width().clamp(260.0, 760.0));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                ui.label(
+                    RichText::new(format!("🛡 Cloudflare Clearance Required ({domain})"))
+                        .size(s_title)
+                        .strong()
+                        .color(p.accent_orange),
+                );
+                ui.label(
+                    RichText::new(
+                        "Solve the challenge in your browser on the same network, then click Import from Local Browser or Copy as cURL -> Paste from Clipboard.",
+                    )
+                    .size(s_body)
+                    .color(p.text_secondary),
+                );
+
+                if has_unverified_ua {
+                    Frame::NONE
+                        .fill(p.bg_input)
+                        .stroke(Stroke::new(1.0, p.accent_orange))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(
+                                    "⚠ Unmatched User-Agent: cf_clearance is present for this domain without a verified matching User-Agent. Import via Copy as cURL or set your browser's exact User-Agent in Session & Privacy.",
+                                )
+                                .size((11.5 * scale).round())
+                                .color(p.accent_orange),
+                            );
+                        });
+                }
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                    let make_btn = |label: &str, primary: bool| {
+                        egui::Button::new(RichText::new(label).size(s_btn).color(p.text_primary))
+                            .fill(if primary { p.accent } else { p.bg_input })
+                            .stroke(Stroke::new(
+                                1.0,
+                                if primary { p.accent } else { p.border_subtle },
+                            ))
+                            .corner_radius(CornerRadius::same(5))
+                    };
+
+                    if ui.add(make_btn("🌐 Open in Browser", false)).clicked() {
+                        mark_card_pointer_consumed(ui.ctx());
+                        out_messages.push(Message::PostStream(
+                            PostStreamMessage::CfOpenInBrowser {
+                                url: url.to_string(),
+                            },
+                        ));
+                    }
+                    if ui
+                        .add(make_btn("📥 Import from Local Browser", true))
+                        .clicked()
+                    {
+                        mark_card_pointer_consumed(ui.ctx());
+                        out_messages.push(Message::PostStream(
+                            PostStreamMessage::CfImportFromBrowser { cross_child_key },
+                        ));
+                    }
+                    if ui.add(make_btn("📋 Paste from Clipboard", true)).clicked() {
+                        mark_card_pointer_consumed(ui.ctx());
+                        out_messages.push(Message::PostStream(
+                            PostStreamMessage::CfPasteFromClipboard { cross_child_key },
+                        ));
+                    }
+                    if ui.add(make_btn("↻ Retry", false)).clicked() {
+                        mark_card_pointer_consumed(ui.ctx());
+                        out_messages.push(Message::PostStream(PostStreamMessage::CfRetry {
+                            cross_child_key,
+                        }));
+                    }
+                    if ui.add(make_btn("🔒 Session & Privacy…", false)).clicked() {
+                        mark_card_pointer_consumed(ui.ctx());
+                        out_messages.push(Message::PostStream(
+                            PostStreamMessage::CfOpenPrivacySettings,
+                        ));
+                    }
+                });
+            });
+        });
+}
+
 /// Renders a `Thread` or `PluginMerged` `Container` tab surface, including the top toolbar,
 /// view-mode switcher (`All`, `ImagesOnly`, `Gallery`, `SelectedOnly`), in-page search match
 /// highlights, virtualized `VirtualList` stream, and `MiddleClickAutoScroll`.
@@ -352,8 +463,49 @@ pub fn ui_post_stream(
         return;
     }
 
-    // 3. Empty / Loading / 404 States when stream is None
+    // 2.5 Inline Cloudflare Challenge Banner (when a previously loaded thread hits a CF challenge on refresh)
+    if stream_opt.is_some()
+        && let Some(ref cf) = session.cf_challenge
+    {
+        egui::Frame::NONE
+            .inner_margin(Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                render_cf_challenge_banner_egui(
+                    ui,
+                    &cf.domain,
+                    &cf.url,
+                    core.cookie_store
+                        .shared()
+                        .has_unverified_clearance_ua(&cf.domain),
+                    None,
+                    font_scale,
+                    &p,
+                    out_messages,
+                );
+            });
+    }
+
+    // 3. Empty / Loading / 404 / Cloudflare Challenge States when stream is None
     let Some(ref stream) = stream_opt else {
+        if let Some(ref cf) = session.cf_challenge {
+            egui::Frame::NONE
+                .inner_margin(Margin::symmetric(24, 28))
+                .show(ui, |ui| {
+                    render_cf_challenge_banner_egui(
+                        ui,
+                        &cf.domain,
+                        &cf.url,
+                        core.cookie_store
+                            .shared()
+                            .has_unverified_clearance_ua(&cf.domain),
+                        None,
+                        font_scale,
+                        &p,
+                        out_messages,
+                    );
+                });
+            return;
+        }
         ui.vertical_centered(|ui| {
             ui.add_space(48.0);
             match variant {

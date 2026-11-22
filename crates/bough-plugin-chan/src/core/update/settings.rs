@@ -44,6 +44,7 @@ impl ChanCore {
                     .set_external_archives(self.effective_client_external_archives());
             }
             self.client.set_auto_archive(self.settings.auto_archive);
+            self.sync_cookie_and_privacy_to_client();
         }
         if effect.recompile_filters || effect.sync_archive_subpost_visibility {
             if effect.recompile_filters {
@@ -406,6 +407,57 @@ impl ChanCore {
             }
             SettingsMessage::ImportArchivesJsonPasted => SettingsEdit::ImportArchivesJsonPasted,
             SettingsMessage::ClearArchivesJsonPaste => SettingsEdit::ClearArchivesJsonPaste,
+            SettingsMessage::OpenPrivacySettings => {
+                out.open_settings_section = Some("privacy".to_string());
+                return PluginTask::none();
+            }
+            SettingsMessage::PasteDomainCookiesFromClipboard { domain } => {
+                out.clipboard_reads.push(bough_runtime::ClipboardReadRequest::new(
+                    bough_runtime::ClipboardReadKind::Text,
+                    move |data| Message::SettingsDomainClipboardRead {
+                        domain: domain.clone(),
+                        text: data.text,
+                    },
+                ));
+                return PluginTask::none();
+            }
+            SettingsMessage::ImportDomainCookiesFromBrowser { .. } => {
+                self.sync_cookie_and_privacy_to_client();
+                if self.is_sandboxed() || !self.sandbox_browser_dirs.is_empty() {
+                    let report = self
+                        .cookie_store
+                        .shared()
+                        .import_from_browser_dirs(&self.sandbox_browser_dirs);
+                    if report.imported_count > 0 {
+                        self.cookie_store.save_nonblocking(self.is_sandboxed());
+                    }
+                    self.settings_state.sync_cookies(&self.cookie_store);
+                    if report.imported_count > 0 {
+                        Self::set_settings_ok(
+                            out,
+                            format!(
+                                "Imported {} cookie(s) from local browser profiles.",
+                                report.imported_count
+                            ),
+                        );
+                    } else {
+                        Self::set_settings_err(
+                            out,
+                            "No matching cookies found in local browser profiles.",
+                        );
+                    }
+                    return PluginTask::none();
+                }
+                let shared = self.cookie_store.shared().clone();
+                return PluginTask::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || shared.import_from_local_browsers(false))
+                            .await
+                            .unwrap_or_default()
+                    },
+                    |report| Message::SettingsBrowserCookiesImported { report },
+                );
+            }
         };
 
         let default_storage = self.default_storage_directory();

@@ -104,14 +104,35 @@ fn slugify_provider_id(raw: &str) -> String {
 }
 
 impl ExternalArchiveProvider {
-    /// Returns `true` when `self.base_url` targets a local loopback HTTP endpoint (`127.0.0.1`, `[::1]`, or `localhost`).
+    /// Returns `true` when `self.base_url` targets a local loopback HTTP endpoint (`127.*`, `[::1]`, or `localhost`).
     pub fn is_loopback(&self) -> bool {
         let lower = self.base_url.trim().to_ascii_lowercase();
-        lower.starts_with("http://127.0.0.1:")
-            || lower.starts_with("http://127.0.0.1/")
-            || lower == "http://127.0.0.1"
+        lower.starts_with("http://127.")
             || lower.starts_with("http://[::1]:")
+            || lower == "http://[::1]"
             || lower.starts_with("http://localhost:")
+            || lower == "http://localhost"
+    }
+
+    /// Returns the isolated [`bough_core::CookieDomainSpec`] for this `ExternalArchive` provider
+    /// (with zero cross-domain aliases so third-party archives never share cookies).
+    pub fn cookie_domain_spec(&self) -> Option<bough_core::CookieDomainSpec> {
+        let dom = bough_core::normalize_cookie_domain(if !self.domain.trim().is_empty() {
+            &self.domain
+        } else {
+            &self.base_url
+        });
+        if dom.is_empty() {
+            return None;
+        }
+        let base_host = bough_core::normalize_cookie_domain(&self.base_url);
+        let mut spec = bough_core::CookieDomainSpec::new(dom.clone());
+        if !base_host.is_empty() && base_host != dom && bough_core::host_matches_domain(&base_host, &dom) {
+            // Subdomains like `archive.palanq.win` already match `palanq.win`; no extra alias needed.
+        } else if !base_host.is_empty() && base_host != dom {
+            spec = spec.with_aliases([base_host]);
+        }
+        Some(spec)
     }
 
     /// Returns `true` when this provider is enabled and archives post/thread JSON (`boards`) for `board`.
@@ -926,6 +947,7 @@ fn parse_foolfuuka_post_object(
         archived_on: None,
         archive_thumb_url,
         archive_media_url,
+        archive_source_domain: None,
         archive_media_unavailable,
         quote_targets,
     };
@@ -1022,6 +1044,12 @@ pub fn parse_foolfuuka_thread_response(
 
     posts.sort_by_key(|p| (u8::from(!p.is_op()), p.no, p.subnum));
     posts.dedup_by_key(|p| (p.no, p.subnum));
+    let clean_source = source_domain.trim();
+    if !clean_source.is_empty() {
+        for p in &mut posts {
+            p.archive_source_domain = Some(clean_source.to_string());
+        }
+    }
 
     Ok(super::post::Thread {
         posts,

@@ -294,7 +294,7 @@ impl ChanCore {
                                     );
                                 }
                             } else {
-                                let client = self.client.clone();
+                                let client = self.client.for_tab(is_priv);
                                 let store_cloned = store.cloned();
                                 let op_time = self.op_time_for_tab(tabs, id, post.time);
                                 return PluginTask::perform(
@@ -451,7 +451,7 @@ impl ChanCore {
                         let tasks: Vec<_> = to_download
                             .into_iter()
                             .map(|(post, t_no, b_code)| {
-                                let client = self.client.clone();
+                                let client = self.client.for_tab(is_priv);
                                 let store = store_template.clone();
                                 let op_time = self.op_time_for_tab(tabs, id, post.time);
                                 PluginTask::perform(
@@ -784,7 +784,7 @@ impl ChanCore {
                                 return PluginTask::none();
                             }
                         } else {
-                            let client = self.client.clone();
+                            let client = self.client.for_tab(is_priv);
                             let store_cloned = store.cloned();
                             let op_time = self.op_time_for_tab(tabs, id, post.time);
                             return PluginTask::perform(

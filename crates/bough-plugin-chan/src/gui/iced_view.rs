@@ -633,6 +633,21 @@ pub fn map_post_stream_ui_message(msg: UiPostStreamMessage) -> ChanIcedEvent {
         UiPostStreamMessage::ScreenshotThread => {
             ViewEvent::Core(Message::PostStream(CorePostStreamMessage::ScreenshotThread))
         }
+        UiPostStreamMessage::CfOpenInBrowser { url } => ViewEvent::Core(Message::PostStream(
+            CorePostStreamMessage::CfOpenInBrowser { url },
+        )),
+        UiPostStreamMessage::CfImportFromBrowser { cross_child_key } => ViewEvent::Core(
+            Message::PostStream(CorePostStreamMessage::CfImportFromBrowser { cross_child_key }),
+        ),
+        UiPostStreamMessage::CfPasteFromClipboard { cross_child_key } => ViewEvent::Core(
+            Message::PostStream(CorePostStreamMessage::CfPasteFromClipboard { cross_child_key }),
+        ),
+        UiPostStreamMessage::CfRetry { cross_child_key } => ViewEvent::Core(Message::PostStream(
+            CorePostStreamMessage::CfRetry { cross_child_key },
+        )),
+        UiPostStreamMessage::CfOpenPrivacySettings => ViewEvent::Core(Message::PostStream(
+            CorePostStreamMessage::CfOpenPrivacySettings,
+        )),
         UiPostStreamMessage::QuickReply(qr) => map_quick_reply_ui_message(None, qr),
     }
 }

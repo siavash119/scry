@@ -22,7 +22,7 @@ pub type ChanPlugin = ChanCore;
 
 /// CLI subcommands registered by [`ChanPlugin`] for standalone (`rschan <subcommand>`) and
 /// multi-plugin (`bough chan <subcommand>`) dispatch.
-pub const CHAN_CLI_SUBCOMMANDS: &[&str] = &["download", "screenshot", "rescan", "rebuild-db"];
+pub const CHAN_CLI_SUBCOMMANDS: &[&str] = cli::CHAN_CLI_SUBCOMMANDS;
 
 /// Capability diagnostic printed when `screenshot` CLI subcommand is invoked in a zero-GUI build.
 pub const NO_UI_RENDERER_SCREENSHOT_ERROR: &str =
@@ -81,10 +81,45 @@ pub fn execute_cli_with_context(
         fallback_settings = Some(settings);
     }
 
+    let cli_opts = cli::CliExecutionOptions {
+        cookie_file: Some(ctx.plugin_data_dir.join("cookies.json")),
+        shell_default_user_agent: Some(ctx.default_user_agent.clone()),
+        is_sandboxed: ctx.is_sandboxed,
+    };
+
     match cli_args.command.clone() {
         Some(cli::CliCommand::Help) | None => {
             cli::print_help_for(&cmd_prefix, ctx.is_standalone);
             Ok(())
+        }
+        Some(cli::CliCommand::ImportCookies { .. }) => {
+            cli_args.private = false;
+            match cli::run_cli_import_cookies(cli_args, fallback_settings, &cli_opts) {
+                Ok(summary) => {
+                    println!(
+                        "Imported {} cookie(s) into {} (active domains: {})",
+                        summary.imported_count,
+                        summary.cookie_file.display(),
+                        if summary.domains.is_empty() {
+                            "none".to_string()
+                        } else {
+                            summary.domains.join(", ")
+                        }
+                    );
+                    for (dom, ua) in &summary.bound_user_agents {
+                        println!("  Bound User-Agent [{dom}]: {ua}");
+                    }
+                    for diag in &summary.diagnostics {
+                        eprintln!("  Note: {diag}");
+                    }
+                    Ok(())
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "import-cookies failed");
+                    eprintln!("Error: {}", e);
+                    Err(1)
+                }
+            }
         }
         Some(cli::CliCommand::Download { .. }) => {
             let rt = tokio::runtime::Builder::new_multi_thread()
@@ -96,9 +131,10 @@ pub fn execute_cli_with_context(
                     1
                 })?;
             cli_args.private = false;
-            match rt.block_on(cli::run_cli_download_with_fallback(
+            match rt.block_on(cli::run_cli_download_with_options(
                 cli_args,
                 fallback_settings,
+                &cli_opts,
             )) {
                 Ok(summary) => {
                     tracing::info!(
@@ -114,6 +150,7 @@ pub fn execute_cli_with_context(
                 }
                 Err(e) => {
                     tracing::error!(error = %e, "download failed");
+                    eprintln!("Error: {}", e);
                     Err(1)
                 }
             }
@@ -139,17 +176,18 @@ pub fn execute_cli_with_context(
                 #[cfg(feature = "egui")]
                 {
                     rt.block_on(
-                        egui_view::screenshot::execute_cli_screenshot_with_context_options(
+                        egui_view::screenshot::execute_cli_screenshot_with_execution_options(
                             cli_args,
                             theme,
                             fallback_settings,
+                            &cli_opts,
                             ctx.is_sandboxed,
                         ),
                     )
                 }
                 #[cfg(not(feature = "egui"))]
                 {
-                    let _ = (cli_args, theme, fallback_settings);
+                    let _ = (cli_args, theme, fallback_settings, &cli_opts);
                     Err(
                         "Toolkit 'egui' is not compiled into this binary (enable Cargo feature `egui`)"
                             .to_string(),
@@ -159,17 +197,18 @@ pub fn execute_cli_with_context(
                 #[cfg(feature = "iced")]
                 {
                     rt.block_on(
-                        gui::screenshot::execute_cli_screenshot_with_context_options(
+                        gui::screenshot::execute_cli_screenshot_with_execution_options(
                             cli_args,
                             theme,
                             fallback_settings,
+                            &cli_opts,
                             ctx.is_sandboxed,
                         ),
                     )
                 }
                 #[cfg(not(feature = "iced"))]
                 {
-                    let _ = (cli_args, theme, fallback_settings);
+                    let _ = (cli_args, theme, fallback_settings, &cli_opts);
                     Err(
                         "Toolkit 'iced' is not compiled into this binary (enable Cargo feature `iced`)"
                             .to_string(),

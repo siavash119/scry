@@ -206,12 +206,18 @@ pub struct CoalesceThreadKey {
     pub board: String,
     pub thread_no: u64,
     pub has_store: bool,
+    pub is_private: bool,
 }
 
 #[derive(Debug, Clone)]
 enum SharedThreadError {
     NotFound(String),
     InvalidFormat(String),
+    CloudflareChallenge {
+        domain: String,
+        url: String,
+        message: String,
+    },
 }
 
 impl From<ApiError> for SharedThreadError {
@@ -220,6 +226,15 @@ impl From<ApiError> for SharedThreadError {
             ApiError::NotFound(m) => Self::NotFound(m),
             ApiError::Json(e) => Self::InvalidFormat(e.to_string()),
             ApiError::InvalidFormat(m) => Self::InvalidFormat(m),
+            ApiError::CloudflareChallenge {
+                domain,
+                url,
+                message,
+            } => Self::CloudflareChallenge {
+                domain,
+                url,
+                message,
+            },
         }
     }
 }
@@ -229,6 +244,15 @@ impl From<SharedThreadError> for ApiError {
         match err {
             SharedThreadError::NotFound(m) => Self::NotFound(m),
             SharedThreadError::InvalidFormat(m) => Self::InvalidFormat(m),
+            SharedThreadError::CloudflareChallenge {
+                domain,
+                url,
+                message,
+            } => Self::CloudflareChallenge {
+                domain,
+                url,
+                message,
+            },
         }
     }
 }

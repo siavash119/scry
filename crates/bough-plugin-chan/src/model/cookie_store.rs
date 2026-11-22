@@ -1,19 +1,60 @@
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Persistent cookie jar for imageboard authentication (`pass_id`, `pass_enabled`, `4chan_pass`, `cf_clearance`, etc.).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+use bough_core::{CookieClass, CookieDomainSpec, StoredCookie};
+use bough_runtime::SharedCookieStore;
+
+use crate::model::api::ExternalArchiveProvider;
+use crate::model::api::endpoint::{ChanSite, DEFAULT_CHAN_COOKIE_DOMAIN};
+
+const CAPTCHA_TICKET_METADATA_KEY: &str = "captcha_ticket";
+
+/// Per-plugin cookie store wrapper over Bough's [`SharedCookieStore`] (`plugins/chan/cookies.json`),
+/// providing `ChanSite` authentication helpers (`has_active_pass`, `has_posting_cookie`,
+/// `captcha_ticket`, `update_captcha_ticket`) and seamless migration of legacy flat `cookies.json` files.
+#[derive(Debug, Clone)]
 pub struct CookieStore {
-    pub cookies: BTreeMap<String, String>,
-    #[serde(default)]
-    pub captcha_ticket: Option<String>,
-    #[serde(skip)]
-    pub cookie_path: Option<PathBuf>,
+    shared: SharedCookieStore,
 }
 
+impl Default for CookieStore {
+    fn default() -> Self {
+        Self::in_memory()
+    }
+}
+
+impl PartialEq for CookieStore {
+    fn eq(&self, other: &Self) -> bool {
+        self.shared.snapshot() == other.shared.snapshot()
+            && self.shared.cookie_path() == other.shared.cookie_path()
+    }
+}
+
+impl Eq for CookieStore {}
+
 impl CookieStore {
-    /// Returns the OS-native machine-local data path (`dirs::data_local_dir()/rschan/cookies.json`).
+    pub fn default_domain_specs() -> Vec<CookieDomainSpec> {
+        ChanSite::four_chan().all_cookie_domain_specs(
+            &crate::model::api::default_external_archive_providers(),
+        )
+    }
+
+    pub fn in_memory() -> Self {
+        let specs = Self::default_domain_specs();
+        Self {
+            shared: SharedCookieStore::in_memory_with_specs(DEFAULT_CHAN_COOKIE_DOMAIN, &specs),
+        }
+    }
+
+    pub fn from_shared(shared: SharedCookieStore) -> Self {
+        Self { shared }
+    }
+
+    pub fn shared(&self) -> &SharedCookieStore {
+        &self.shared
+    }
+
+    /// Returns the OS-native machine-local standalone data path (`dirs::data_local_dir()/rschan/cookies.json`).
     pub fn os_default_cookie_file_path() -> PathBuf {
         if let Some(data_dir) = dirs::data_local_dir() {
             return data_dir.join("rschan").join("cookies.json");
@@ -28,274 +69,299 @@ impl CookieStore {
         PathBuf::from("cookies.json")
     }
 
-    /// Loads `CookieStore` from an explicit file path.
+    /// Loads [`CookieStore`] from an explicit file path, automatically migrating legacy flat
+    /// `{"cookies": {...}, "captcha_ticket": "..."}` files into the `4chan.org` origin scope.
     pub fn load_from_path(path: &Path) -> Self {
-        if let Ok(content) = std::fs::read_to_string(path)
-            && let Ok(mut store) = serde_json::from_str::<Self>(&content)
-        {
-            store.cookie_path = Some(path.to_path_buf());
-            return store;
-        }
+        let specs = Self::default_domain_specs();
         Self {
-            cookies: BTreeMap::new(),
-            captcha_ticket: None,
-            cookie_path: Some(path.to_path_buf()),
+            shared: SharedCookieStore::load_from_path(path, DEFAULT_CHAN_COOKIE_DOMAIN, &specs),
         }
     }
 
+    /// Loads [`CookieStore`] from `path` with explicit `ChanSite` and `ExternalArchive` domain specs.
+    pub fn load_from_path_with_site(
+        path: &Path,
+        site: &ChanSite,
+        external_archives: &[ExternalArchiveProvider],
+    ) -> Self {
+        let specs = site.all_cookie_domain_specs(external_archives);
+        let fallback = site.primary_cookie_domain();
+        Self {
+            shared: SharedCookieStore::load_from_path(path, &fallback, &specs),
+        }
+    }
+
+    pub fn cookie_path(&self) -> Option<PathBuf> {
+        self.shared.cookie_path()
+    }
+
+    pub fn set_cookie_path(&self, path: Option<PathBuf>) {
+        self.shared.set_cookie_path(path);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.shared.read(|s| {
+            s.origins.values().all(|j| j.cookies.is_empty() && j.user_agent.is_none())
+                && s.metadata.is_empty()
+        })
+    }
+
+    pub fn sync_domain_specs(
+        &self,
+        site: &ChanSite,
+        external_archives: &[ExternalArchiveProvider],
+    ) {
+        self.shared
+            .set_domain_specs(site.all_cookie_domain_specs(external_archives));
+    }
+
+    pub fn primary_chan_domain(&self) -> String {
+        self.shared
+            .domain_specs()
+            .first()
+            .map(|s| s.primary_domain.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| DEFAULT_CHAN_COOKIE_DOMAIN.to_string())
+    }
+
     /// Persists the cookie store to its bound `cookie_path` with `0600` permissions on Unix.
-    /// When `cookie_path` is `None` (in-memory store), succeeds without touching the filesystem.
     pub fn save(&self) -> Result<(), String> {
-        let Some(path) = self.cookie_path.as_ref() else {
-            return Ok(());
-        };
-        self.save_to(path)
+        self.shared.save()
+    }
+
+    pub fn save_nonblocking(&self, is_sandboxed: bool) {
+        self.shared.save_nonblocking(is_sandboxed);
     }
 
     /// Persists the cookie store to an explicit file path with `0600` permissions on Unix.
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(path, json).map_err(|e| e.to_string())?;
+        let prev = self.shared.cookie_path();
+        self.shared.set_cookie_path(Some(path.to_path_buf()));
+        let res = self.shared.save();
+        self.shared.set_cookie_path(prev);
+        res
+    }
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-        }
+    /// Returns the stored value of `name` inside the primary `ChanSite` origin jar (`4chan.org`).
+    pub fn chan_cookie_value(&self, name: &str) -> Option<String> {
+        let target = self.primary_chan_domain();
+        self.shared.read(|store| {
+            store
+                .origins
+                .get(&target)
+                .and_then(|jar| jar.cookies.get(name.trim()))
+                .map(|c| c.value.clone())
+        })
+    }
 
-        Ok(())
+    /// Returns all non-empty cookies in the primary `ChanSite` origin jar as a `BTreeMap`.
+    pub fn chan_cookies_map(&self) -> BTreeMap<String, String> {
+        let target = self.primary_chan_domain();
+        self.shared.read(|store| {
+            store
+                .origins
+                .get(&target)
+                .map(|jar| {
+                    jar.cookies
+                        .iter()
+                        .filter(|(_, c)| !c.value.trim().is_empty())
+                        .map(|(k, c)| (k.clone(), c.value.clone()))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
     }
 
     /// Returns `true` if paid 4chan Pass cookies (`pass_id` with `pass_enabled=1`) are present.
-    /// Note: `4chan_pass` is 4chan's posting/email-verification cookie (`POSTING_COOKIE` in KurobaEx),
-    /// not a paid 4chan Pass (`pass_id`), so users with `4chan_pass` still request `/captcha`.
     pub fn has_active_pass(&self) -> bool {
-        let has_pass_id = self
-            .cookies
+        let map = self.chan_cookies_map();
+        let has_pass_id = map
             .get("pass_id")
-            .map(|v| !v.trim().is_empty() && v != "0" && v != "deleted")
-            .unwrap_or(false);
-        let pass_enabled = self
-            .cookies
+            .is_some_and(|v| !v.trim().is_empty() && v != "0" && v != "deleted");
+        let pass_enabled = map
             .get("pass_enabled")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(true);
         has_pass_id && pass_enabled
     }
 
-    /// Returns `true` if 4chan's `4chan_pass` posting/email-verification cookie is present.
-    pub fn has_posting_cookie(&self) -> bool {
-        self.cookies
-            .get("4chan_pass")
-            .map(|v| !v.trim().is_empty() && v != "0" && v != "deleted")
-            .unwrap_or(false)
+    /// Returns `true` if paid 4chan Pass cookies are available for `(is_private, allow_account_in_private)`.
+    pub fn has_active_pass_for_tab(&self, is_private: bool, allow_account_in_private: bool) -> bool {
+        if is_private && !allow_account_in_private {
+            return false;
+        }
+        self.has_active_pass()
     }
 
-    /// Formats all stored cookies as an HTTP `Cookie` request header value (`k1=v1; k2=v2`).
-    pub fn cookie_header_value(&self) -> Option<String> {
-        if self.cookies.is_empty() {
+    /// Returns `true` if 4chan's `4chan_pass` posting/email-verification cookie is present.
+    pub fn has_posting_cookie(&self) -> bool {
+        self.chan_cookie_value("4chan_pass")
+            .is_some_and(|v| !v.trim().is_empty() && v != "0" && v != "deleted")
+    }
+
+    /// Returns the persisted 4chan CAPTCHA `ticket` metadata token (`Some(...)` when non-empty).
+    pub fn captcha_ticket(&self) -> Option<String> {
+        self.shared
+            .metadata_value(CAPTCHA_TICKET_METADATA_KEY)
+            .filter(|t| !t.trim().is_empty())
+    }
+
+    /// Returns the persisted 4chan CAPTCHA `ticket` token if allowed for `(is_private, allow_account_in_private)`.
+    pub fn captcha_ticket_for_tab(
+        &self,
+        is_private: bool,
+        allow_account_in_private: bool,
+    ) -> Option<String> {
+        if is_private && !allow_account_in_private {
             return None;
         }
-        let parts: Vec<String> = self
-            .cookies
-            .iter()
+        self.captcha_ticket()
+    }
+
+    /// Formats all stored primary `ChanSite` cookies as an HTTP `Cookie` request header value.
+    pub fn cookie_header_value(&self) -> Option<String> {
+        let map = self.chan_cookies_map();
+        if map.is_empty() {
+            return None;
+        }
+        let parts: Vec<String> = map
+            .into_iter()
             .filter(|(k, v)| !k.trim().is_empty() && !v.trim().is_empty())
             .map(|(k, v)| format!("{}={}", k.trim(), v.trim()))
             .collect();
-        if parts.is_empty() {
-            None
-        } else {
-            Some(parts.join("; "))
-        }
+        (!parts.is_empty()).then(|| parts.join("; "))
     }
 
-    /// Imports a raw `Cookie:` header string, multi-line HTTP headers, or Firefox DevTools `requestHeaders` JSON.
-    /// Returns `(number_of_cookies_imported, extracted_user_agent)`.
+    /// Imports cookies/headers/cURL/JSON/`cookies.txt` into the shared origin-scoped store
+    /// (defaulting hostless pastes to `ChanSite` and bare tokens to `4chan_pass`).
+    /// Returns `(number_of_cookies_imported, extracted_chan_user_agent)`.
     pub fn import_headers_or_cookies(&mut self, raw: &str) -> (usize, Option<String>) {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return (0, None);
-        }
-
-        // 1. Check if input is Firefox DevTools `requestHeaders` JSON (`{"requestHeaders":{"headers":[...]}}` or `{"headers":[...]}`)
-        if trimmed.starts_with('{')
-            && let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
-        {
-            let headers_arr = val
-                .get("requestHeaders")
-                .and_then(|rh| rh.get("headers"))
-                .and_then(|h| h.as_array())
-                .or_else(|| val.get("headers").and_then(|h| h.as_array()));
-            if let Some(arr) = headers_arr {
-                let mut total_cookies = 0;
-                let mut found_ua = None;
-                for item in arr {
-                    let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                    let value = item.get("value").and_then(|v| v.as_str()).unwrap_or("");
-                    if name.eq_ignore_ascii_case("cookie") {
-                        total_cookies += self.import_cookie_pairs(value);
-                    } else if name.eq_ignore_ascii_case("user-agent") && !value.trim().is_empty() {
-                        found_ua = Some(value.trim().to_string());
-                    }
-                }
-                return (total_cookies, found_ua);
-            }
-        }
-
-        // 2. Check if input contains multi-line HTTP headers (e.g. `Cookie: ...\nUser-Agent: ...`)
-        if trimmed.contains('\n') {
-            let mut total_cookies = 0;
-            let mut found_ua = None;
-            for line in trimmed.lines() {
-                let l = line.trim();
-                if let Some((h_name, h_val)) = l.split_once(':') {
-                    let hn = h_name.trim();
-                    let hv = h_val.trim().trim_matches('"').trim_matches('\'');
-                    if hn.eq_ignore_ascii_case("cookie") {
-                        total_cookies += self.import_cookie_pairs(hv);
-                    } else if hn.eq_ignore_ascii_case("user-agent") && !hv.is_empty() {
-                        found_ua = Some(hv.to_string());
-                    }
-                }
-            }
-            if total_cookies > 0 || found_ua.is_some() {
-                return (total_cookies, found_ua);
-            }
-        }
-
-        // 3. Fallback: single-line `Cookie: k1=v1; k2=v2` or `k1=v1; k2=v2`
-        let count = self.import_cookie_pairs(trimmed);
-        if count == 0 && !trimmed.contains('=') && !trimmed.contains(char::is_whitespace) {
-            // Treat a bare single-token string (e.g. copied from DevTools Storage -> Cookies -> 4chan_pass Value)
-            // as the `4chan_pass` email-verification cookie.
-            let clean_val = trimmed.trim_matches('"').trim_matches('\'');
-            if !clean_val.is_empty() {
-                self.cookies
-                    .insert("4chan_pass".to_string(), clean_val.to_string());
-                return (1, None);
-            }
-        }
-        (count, None)
+        self.import_for_domain(raw, None)
     }
 
-    /// Imports a `4chan_pass` email-verification cookie (either a bare token value from DevTools Storage,
-    /// `4chan_pass=...`, `Cookie: ...`, or Firefox DevTools `requestHeaders` JSON).
+    /// Imports cookies/headers/cURL/JSON/`cookies.txt` using `fallback_domain` when hostless.
+    pub fn import_for_domain(
+        &self,
+        raw: &str,
+        fallback_domain: Option<&str>,
+    ) -> (usize, Option<String>) {
+        let primary = self.primary_chan_domain();
+        let eff_fallback = fallback_domain
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&primary);
+        let bare_name = if eff_fallback == DEFAULT_CHAN_COOKIE_DOMAIN {
+            "4chan_pass"
+        } else {
+            "cf_clearance"
+        };
+        let (count, batch) =
+            self.shared
+                .import_from_str(raw, Some(eff_fallback), bare_name, false);
+        let extracted_ua = batch
+            .user_agents
+            .get(&primary)
+            .cloned()
+            .or_else(|| batch.user_agents.values().next().cloned());
+        (count, extracted_ua)
+    }
+
     pub fn import_email_verification_or_headers(&mut self, raw: &str) -> (usize, Option<String>) {
         self.import_headers_or_cookies(raw)
     }
 
-    /// Imports a raw `Cookie:` header string (e.g. `"cf_clearance=abc; pass_id=xyz; pass_enabled=1"`).
-    /// Returns the number of cookies imported.
     pub fn import_raw_cookie_header(&mut self, raw: &str) -> usize {
         self.import_headers_or_cookies(raw).0
     }
 
-    fn import_cookie_pairs(&mut self, raw: &str) -> usize {
-        let mut count = 0;
-        let cleaned = raw
-            .trim()
-            .strip_prefix("Cookie:")
-            .or_else(|| raw.trim().strip_prefix("cookie:"))
-            .unwrap_or(raw)
-            .trim();
-        for pair in cleaned.split(';') {
-            let pair = pair.trim();
-            if pair.is_empty() {
-                continue;
-            }
-            if let Some((k, v)) = pair.split_once('=') {
-                let key = k.trim();
-                let val = v.trim().trim_matches('"').trim_matches('\'');
-                // Skip cookie attributes if someone pasted a Set-Cookie string
-                if matches!(
-                    key.to_ascii_lowercase().as_str(),
-                    "path" | "domain" | "expires" | "max-age" | "samesite" | "secure" | "httponly"
-                ) {
-                    continue;
-                }
-                if matches!(
-                    key.to_ascii_lowercase().as_str(),
-                    "4chan-ticket" | "captcha_ticket" | "ticket"
-                ) {
-                    if val.is_empty() || val == "deleted" {
-                        self.captcha_ticket = None;
-                    } else {
-                        self.captcha_ticket = Some(val.to_string());
-                        count += 1;
-                    }
-                    continue;
-                }
-                if !key.is_empty() {
-                    if val.is_empty() || val == "deleted" {
-                        self.cookies.remove(key);
-                    } else {
-                        self.cookies.insert(key.to_string(), val.to_string());
-                        count += 1;
-                    }
-                }
-            }
-        }
-        count
-    }
-
-    /// Sets a single cookie key/value pair.
+    /// Sets a single cookie key/value pair inside the primary `ChanSite` origin jar.
     pub fn set(&mut self, key: impl Into<String>, value: impl Into<String>) {
-        self.cookies.insert(key.into(), value.into());
+        let name = key.into().trim().to_string();
+        let val = value.into();
+        if name.is_empty() {
+            return;
+        }
+        let target = self.primary_chan_domain();
+        let specs = self.shared.domain_specs();
+        let class = CookieClass::classify_default(&name, &target, &specs);
+        let secure = !target.starts_with("127.") && target != "localhost" && target != "::1";
+        self.shared.write(|store| {
+            store.upsert_cookie(
+                StoredCookie {
+                    name,
+                    value: val,
+                    domain: target,
+                    host_only: false,
+                    path: "/".to_string(),
+                    secure,
+                    expires_at: None,
+                    class,
+                    class_overridden: false,
+                },
+                &specs,
+            );
+        });
     }
 
-    /// Returns the sorted list of stored cookie names.
+    pub fn remove_chan_cookie(&mut self, name: &str) -> bool {
+        let target = self.primary_chan_domain();
+        self.shared
+            .write(|store| store.remove_cookie(&target, name.trim()))
+    }
+
+    /// Returns the sorted list of stored cookie names in the primary `ChanSite` origin jar.
     pub fn cookie_names(&self) -> Vec<String> {
-        self.cookies.keys().cloned().collect()
+        self.chan_cookies_map().into_keys().collect()
     }
 
-    /// Ingests `Set-Cookie` header values returned by the server.
+    /// Ingests `Set-Cookie` header values returned by `ChanSite` (`sys.4chan.org`).
     pub fn ingest_set_cookie_headers(&mut self, set_cookies: &[String]) {
         self.ingest_response_cookies(set_cookies, true);
     }
 
-    /// Ingests `Set-Cookie` headers from an HTTP response, following KurobaEx's Cloudflare & 4chan cookie rules:
-    /// - `cf_clearance` is only updated on successful (`2xx`) responses so a 403 challenge response never overwrites a working clearance.
-    /// - Session cookies (`__cf_bm`, `_tcs`) are accepted from any response (including 403 challenge responses).
-    /// - `4chan_pass`, `pass_id`, `pass_enabled`, and other cookies are updated on successful responses.
+    /// Ingests `Set-Cookie` headers from a `ChanSite` response on a normal (non-private) tab.
     pub fn ingest_response_cookies(&mut self, set_cookies: &[String], is_successful: bool) {
-        for raw_sc in set_cookies {
-            let first_segment = raw_sc.split(';').next().unwrap_or("").trim();
-            if let Some((k, v)) = first_segment.split_once('=') {
-                let key = k.trim();
-                let val = v.trim();
-                if key.is_empty() {
-                    continue;
-                }
-                if !is_successful && !matches!(key, "__cf_bm" | "_tcs") {
-                    continue;
-                }
-                if val.is_empty() || val == "deleted" || val == "\"\"" {
-                    self.cookies.remove(key);
-                } else {
-                    self.cookies.insert(key.to_string(), val.to_string());
-                }
-            }
-        }
+        self.ingest_response_cookies_for_tab(set_cookies, is_successful, false);
     }
 
-    /// Updates or removes the persisted 4chan captcha `ticket` token (`LoadChan4CaptchaUseCase.updateCaptchaTicket`).
-    pub fn update_captcha_ticket(&mut self, new_ticket: Option<&str>, remove_ticket: bool) {
+    /// Ingests `Set-Cookie` headers from a `ChanSite` response, routing `PrivateTab` mutations
+    /// exclusively to the ephemeral RAM overlay.
+    pub fn ingest_response_cookies_for_tab(
+        &self,
+        set_cookies: &[String],
+        is_successful: bool,
+        is_private: bool,
+    ) -> bool {
+        let target = self.primary_chan_domain();
+        let synthetic_url = if target.starts_with("127.") || target == "localhost" {
+            format!("http://{target}/")
+        } else {
+            format!("https://{target}/")
+        };
+        self.shared.ingest_set_cookie_headers_for_url(
+            &synthetic_url,
+            set_cookies,
+            is_successful,
+            is_private,
+        )
+    }
+
+    /// Updates or removes the persisted 4chan captcha `ticket` token.
+    pub fn update_captcha_ticket(&self, new_ticket: Option<&str>, remove_ticket: bool) {
         if remove_ticket {
-            self.captcha_ticket = None;
+            self.shared
+                .set_metadata_value(CAPTCHA_TICKET_METADATA_KEY, None);
         } else if let Some(t) = new_ticket
             && !t.trim().is_empty()
         {
-            self.captcha_ticket = Some(t.trim().to_string());
+            self.shared
+                .set_metadata_value(CAPTCHA_TICKET_METADATA_KEY, Some(t.trim().to_string()));
         }
     }
 
-    /// Clears all stored cookies and captcha tickets.
-    pub fn clear(&mut self) {
-        self.cookies.clear();
-        self.captcha_ticket = None;
+    /// Clears all stored cookies and captcha tickets across all origins in this plugin's store.
+    pub fn clear(&self) {
+        self.shared.clear_all();
     }
 }
 
@@ -320,7 +386,7 @@ mod tests {
 
         store.save().expect("Should save cookies.json");
         let reloaded = CookieStore::load_from_path(&tmp);
-        assert_eq!(reloaded.cookies, store.cookies);
+        assert_eq!(reloaded.chan_cookies_map(), store.chan_cookies_map());
         assert!(reloaded.has_active_pass());
     }
 
@@ -348,15 +414,15 @@ mod tests {
             Some("Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0")
         );
         assert_eq!(
-            store.cookies.get("cf_clearance").map(|s| s.as_str()),
+            store.chan_cookie_value("cf_clearance").as_deref(),
             Some("cf_token_123")
         );
         assert_eq!(
-            store.cookies.get("__cf_bm").map(|s| s.as_str()),
+            store.chan_cookie_value("__cf_bm").as_deref(),
             Some("bm_token_456")
         );
         assert_eq!(
-            store.cookies.get("_tcs").map(|s| s.as_str()),
+            store.chan_cookie_value("_tcs").as_deref(),
             Some("tcs_789")
         );
     }
@@ -369,7 +435,7 @@ mod tests {
         }
         let mut in_mem = CookieStore::default();
         in_mem.set("4chan_pass", "tok");
-        assert!(in_mem.cookie_path.is_none());
+        assert!(in_mem.cookie_path().is_none());
         assert!(in_mem.save().is_ok());
     }
 }

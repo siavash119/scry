@@ -147,21 +147,40 @@ pub fn render_cli_thread_screenshot(
 }
 
 /// Called by `execute_cli_with_context` in `crates/bough-plugin-chan/src/lib.rs` when `egui` is active.
+pub async fn execute_cli_screenshot_with_execution_options(
+    args: crate::cli::CliArgs,
+    effective_theme: Option<bough_core::CustomColors>,
+    fallback_settings: Option<crate::model::settings::AppSettings>,
+    cli_opts: &crate::cli::CliExecutionOptions,
+    skip_system_clipboard: bool,
+) -> Result<crate::cli::ScreenshotSummary, String> {
+    crate::core::screenshot::execute_cli_screenshot_with_renderer_and_options(
+        args,
+        effective_theme,
+        fallback_settings,
+        cli_opts,
+        skip_system_clipboard,
+        |job| {
+            let raw = render_chan_screenshot_job(&job)?;
+            job.persist_rendered(raw)
+        },
+    )
+    .await
+}
+
+/// Executes the CLI `screenshot` command via `bough-egui` with explicit sandbox control for external clipboard utilities.
 pub async fn execute_cli_screenshot_with_context_options(
     args: crate::cli::CliArgs,
     effective_theme: Option<bough_core::CustomColors>,
     fallback_settings: Option<crate::model::settings::AppSettings>,
     skip_system_clipboard: bool,
 ) -> Result<crate::cli::ScreenshotSummary, String> {
-    crate::core::screenshot::execute_cli_screenshot_with_renderer(
+    execute_cli_screenshot_with_execution_options(
         args,
         effective_theme,
         fallback_settings,
+        &crate::cli::CliExecutionOptions::default(),
         skip_system_clipboard,
-        |job| {
-            let raw = render_chan_screenshot_job(&job)?;
-            job.persist_rendered(raw)
-        },
     )
     .await
 }
@@ -172,8 +191,14 @@ pub async fn execute_cli_screenshot_with_theme_and_fallback(
     effective_theme: Option<bough_core::CustomColors>,
     fallback_settings: Option<crate::model::settings::AppSettings>,
 ) -> Result<crate::cli::ScreenshotSummary, String> {
-    execute_cli_screenshot_with_context_options(args, effective_theme, fallback_settings, false)
-        .await
+    execute_cli_screenshot_with_execution_options(
+        args,
+        effective_theme,
+        fallback_settings,
+        &crate::cli::CliExecutionOptions::default(),
+        false,
+    )
+    .await
 }
 
 /// Executes the CLI `screenshot` command via `bough-egui` with an optional theme override.

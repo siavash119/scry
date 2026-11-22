@@ -132,11 +132,13 @@ impl ChanCore {
 
                 let (target_post, is_initial_load, loaded_for_title) = {
                     let state = tabs.entry_or_default(tab_id, is_private);
+                    state.cf_challenge = None;
                     state.show_archive_subposts = self.settings.show_archive_subposts;
                     let (_is_dead, _unread, target_post, is_initial_load) =
                         state.apply_loaded_thread(remote_thread, is_active, node_unread);
                     (target_post, is_initial_load, state.thread_data().cloned())
                 };
+                self.settings_state.sync_cookies(&self.cookie_store);
                 if let (
                     Some(TabKind::View(ChanRoute::Thread {
                         board_code,
@@ -208,6 +210,24 @@ impl ChanCore {
                 }
             }
             Err(err_msg) => {
+                if let Some((domain, url, message)) =
+                    crate::model::api::ApiError::parse_cloudflare_challenge_error(&err_msg)
+                {
+                    let state = tabs.entry_or_default(tab_id, is_private);
+                    state.set_is_auto_updating(false);
+                    state.reset_refresh_timer();
+                    state.cf_challenge = Some(crate::model::session::CloudflareChallengeBanner {
+                        domain,
+                        url,
+                        message,
+                        status_note: None,
+                    });
+                    self.settings_state.sync_cookies(&self.cookie_store);
+                    self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
+                    self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
+                    return PluginTask::none();
+                }
+
                 let fallback_kind = Self::tab_kind(topo, tab_id);
                 let (became_404, cached_for_title) = {
                     let state = tabs.entry_or_default(tab_id, is_private);
@@ -600,7 +620,7 @@ impl ChanCore {
                                 );
                             }
                         } else {
-                            let client = self.client.clone();
+                            let client = self.client.for_tab(is_private);
                             let store_cloned = store.cloned();
                             let op_time = self.op_time_for_tab(tabs, id, post.time);
                             return PluginTask::perform(
@@ -830,7 +850,7 @@ impl ChanCore {
                             self.open_cross_thread_tab(topo, out, clean_board, t_no, Some(post_key))
                         } else {
                             crate::core::tasks::resolve_cross_thread_right_click(
-                                self.client.clone(),
+                                self.client.for_tab(is_private),
                                 (!is_private).then(|| self.archive.clone()),
                                 id,
                                 clean_board,
@@ -924,6 +944,92 @@ impl ChanCore {
             }
             PostStreamMessage::ScreenshotThread => {
                 self.trigger_active_screenshot(tabs, topo, ScreenshotScope::EntireThread)
+            }
+            PostStreamMessage::CfOpenInBrowser { url } => {
+                out.cross_url_actions.push(CrossUrlRequest {
+                    source_tab: active_id,
+                    url,
+                    mode: CrossUrlMode::ForceExternal,
+                });
+                PluginTask::none()
+            }
+            PostStreamMessage::CfOpenPrivacySettings => {
+                out.open_settings_section = Some("privacy".to_string());
+                PluginTask::none()
+            }
+            PostStreamMessage::CfRetry { cross_child_key } => {
+                let Some(id) = active_id else {
+                    return PluginTask::none();
+                };
+                self.trigger_cf_retry(tabs, topo, out, id, cross_child_key)
+            }
+            PostStreamMessage::CfPasteFromClipboard { cross_child_key } => {
+                let Some(id) = active_id else {
+                    return PluginTask::none();
+                };
+                let domain = cross_child_key
+                    .and_then(|ck| {
+                        tabs.get(id)
+                            .and_then(|s| s.cross_quote_states.get(&ck))
+                            .and_then(|cs| match cs {
+                                crate::model::session::CrossQuoteState::CloudflareChallenge {
+                                    domain,
+                                    ..
+                                } => Some(domain.clone()),
+                                _ => None,
+                            })
+                    })
+                    .or_else(|| {
+                        tabs.get(id)
+                            .and_then(|s| s.cf_challenge.as_ref())
+                            .map(|c| c.domain.clone())
+                    })
+                    .unwrap_or_else(|| self.settings.site.primary_cookie_domain());
+                out.clipboard_reads.push(bough_runtime::ClipboardReadRequest::new(
+                    bough_runtime::ClipboardReadKind::Text,
+                    move |data| Message::CfClipboardRead {
+                        tab_id: id,
+                        cross_child_key,
+                        domain: domain.clone(),
+                        text: data.text,
+                    },
+                ));
+                PluginTask::none()
+            }
+            PostStreamMessage::CfImportFromBrowser { cross_child_key } => {
+                let Some(id) = active_id else {
+                    return PluginTask::none();
+                };
+                self.sync_cookie_and_privacy_to_client();
+                if self.is_sandboxed() || !self.sandbox_browser_dirs.is_empty() {
+                    let report = self
+                        .cookie_store
+                        .shared()
+                        .import_from_browser_dirs(&self.sandbox_browser_dirs);
+                    let is_private = self.is_tab_private(tabs, topo, id);
+                    if !is_private && report.imported_count > 0 {
+                        self.cookie_store.save_nonblocking(self.is_sandboxed());
+                    }
+                    self.settings_state.sync_cookies(&self.cookie_store);
+                    self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(id));
+                    if report.imported_count > 0 {
+                        return self.trigger_cf_retry(tabs, topo, out, id, cross_child_key);
+                    }
+                    return PluginTask::none();
+                }
+                let shared = self.cookie_store.shared().clone();
+                PluginTask::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || shared.import_from_local_browsers(false))
+                            .await
+                            .unwrap_or_default()
+                    },
+                    move |report| Message::CfBrowserCookiesImported {
+                        tab_id: id,
+                        cross_child_key,
+                        report,
+                    },
+                )
             }
         }
     }

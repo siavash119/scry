@@ -1165,10 +1165,18 @@ impl ChanCore {
                 }
 
                 let thread_no = thread_no_opt.unwrap_or(0);
-                let cookie_header = self.cookie_store.cookie_header_value();
-                let ticket = self.cookie_store.captcha_ticket.clone();
-                let ua = self.settings.user_agent.clone();
-                let client = self.client.clone();
+                let allow_acct = self.use_account_cookies_in_private_tabs;
+                let cookie_header = self.cookie_store.shared().cookie_header_for_url(
+                    &self.settings.site.captcha_url(&board_code, thread_no),
+                    is_priv,
+                    allow_acct,
+                );
+                let ticket = self.cookie_store.captcha_ticket_for_tab(is_priv, allow_acct);
+                let ua = self.cookie_store.shared().user_agent_for_url(
+                    &self.settings.site.captcha_url(&board_code, thread_no),
+                    &self.effective_default_user_agent(),
+                );
+                let client = self.client.for_tab(is_priv);
                 let tab_id = target_id;
                 PluginTask::perform(
                     async move {
@@ -1191,24 +1199,31 @@ impl ChanCore {
                 )
             }
             QuickReplyMessage::CaptchaLoaded { tab_id, result } => {
+                let tab_priv = self.is_tab_private(tabs, topo, tab_id);
                 if let Ok(ref challenge) = result {
-                    self.cookie_store.update_captcha_ticket(
-                        challenge.ticket.as_deref(),
-                        challenge.remove_ticket,
-                    );
+                    if !tab_priv {
+                        self.cookie_store.update_captcha_ticket(
+                            challenge.ticket.as_deref(),
+                            challenge.remove_ticket,
+                        );
+                    }
                     if !challenge.set_cookies.is_empty() {
                         self.cookie_store
-                            .ingest_response_cookies(&challenge.set_cookies, true);
+                            .ingest_response_cookies_for_tab(&challenge.set_cookies, true, tab_priv);
                     }
-                    let _ = self.cookie_store.save();
+                    if !tab_priv {
+                        self.cookie_store.save_nonblocking(self.is_sandboxed());
+                    }
                     self.settings_state.sync_cookies(&self.cookie_store);
                     if challenge.cooldown_msg.is_none() {
                         self.push_view_hint(ViewSyncHint::WarmCaptchaChallenge { tab_id });
                     }
                 }
-                let has_ticket = self.cookie_store.captcha_ticket.is_some();
+                let has_ticket = self
+                    .cookie_store
+                    .captcha_ticket_for_tab(tab_priv, self.use_account_cookies_in_private_tabs)
+                    .is_some();
                 let now = Instant::now();
-                let tab_priv = self.is_tab_private(tabs, topo, tab_id);
                 let outcome = tabs
                     .entry_or_default(tab_id, tab_priv)
                     .draft
@@ -1263,9 +1278,17 @@ impl ChanCore {
                     return PluginTask::none();
                 };
 
-                let cookie_header = self.cookie_store.cookie_header_value();
-                let ua = self.settings.user_agent.clone();
-                let client = self.client.clone();
+                let post_url = self.settings.site.post_url(&board_code);
+                let cookie_header = self.cookie_store.shared().cookie_header_for_url(
+                    &post_url,
+                    is_priv,
+                    self.use_account_cookies_in_private_tabs,
+                );
+                let ua = self
+                    .cookie_store
+                    .shared()
+                    .user_agent_for_url(&post_url, &self.effective_default_user_agent());
+                let client = self.client.for_tab(is_priv);
                 let tab_id = target_id;
                 PluginTask::perform(
                     async move {
@@ -1300,9 +1323,14 @@ impl ChanCore {
                 match result {
                     Ok(outcome) => {
                         if !outcome.set_cookies.is_empty() {
-                            self.cookie_store
-                                .ingest_set_cookie_headers(&outcome.set_cookies);
-                            let _ = self.cookie_store.save();
+                            self.cookie_store.ingest_response_cookies_for_tab(
+                                &outcome.set_cookies,
+                                true,
+                                tab_priv,
+                            );
+                            if !tab_priv {
+                                self.cookie_store.save_nonblocking(self.is_sandboxed());
+                            }
                             self.settings_state.sync_cookies(&self.cookie_store);
                         }
 
@@ -1457,9 +1485,17 @@ impl ChanCore {
                 let post_no = req.post_no;
                 let board_code = req.board.clone();
                 let actual_img_only = req.image_only;
-                let cookie_header = self.cookie_store.cookie_header_value();
-                let ua = self.settings.user_agent.clone();
-                let client = self.client.clone();
+                let del_url = self.settings.site.delete_url(&board_code);
+                let cookie_header = self.cookie_store.shared().cookie_header_for_url(
+                    &del_url,
+                    is_priv,
+                    self.use_account_cookies_in_private_tabs,
+                );
+                let ua = self
+                    .cookie_store
+                    .shared()
+                    .user_agent_for_url(&del_url, &self.effective_default_user_agent());
+                let client = self.client.for_tab(is_priv);
                 let tab_id = target_id;
                 PluginTask::perform(
                     async move {

@@ -523,6 +523,10 @@ impl SettingsPluginHost for ViewRouter {
         self.notify_plugin_cookies_updated(plugin_id);
     }
 
+    fn sync_shell_settings(&mut self, settings: &bough_core::ShellSettings) {
+        self.sync_shell_settings(settings);
+    }
+
     fn enabled_plugin_cookie_targets(
         &self,
         settings: &bough_core::ShellSettings,

@@ -111,6 +111,9 @@ pub struct ChanCore {
     pub compiled_filters: Vec<FilterRule>,
     pub media_player: ExternalMediaPlayer,
     pub cookie_store: CookieStore,
+    pub shell_default_user_agent: String,
+    pub use_account_cookies_in_private_tabs: bool,
+    pub sandbox_browser_dirs: Vec<PathBuf>,
     pub last_clipboard_payload: Option<ClipboardPayload>,
     pub plugin_ctx: Option<PluginContext>,
     pub pending_route_target_posts: HashMap<(String, u64), u64>,
@@ -140,7 +143,11 @@ impl ChanCore {
     pub fn with_settings(settings: AppSettings) -> Self {
         let settings_state = ChanSettingsState::new(&settings);
         let compiled_filters = settings.compile_filters();
-        let client = ChanClient::with_fixtures(settings.site.clone());
+        let cookie_store = CookieStore::in_memory();
+        cookie_store.sync_domain_specs(&settings.site, &settings.external_archives);
+        let mut client = ChanClient::with_fixtures(settings.site.clone());
+        client.set_cookie_store(cookie_store.shared().clone());
+        client.set_default_user_agent(&settings.user_agent);
         settings.apply_to_client(&client);
         client.set_external_archives(
             settings
@@ -160,6 +167,7 @@ impl ChanCore {
             },
             ..Default::default()
         };
+        let shell_default_user_agent = bough_core::DEFAULT_SHELL_USER_AGENT.to_string();
         Self {
             default_state,
             settings,
@@ -172,7 +180,10 @@ impl ChanCore {
             window_height: 840.0,
             compiled_filters,
             media_player: ExternalMediaPlayer::new(),
-            cookie_store: CookieStore::default(),
+            cookie_store,
+            shell_default_user_agent,
+            use_account_cookies_in_private_tabs: false,
+            sandbox_browser_dirs: Vec::new(),
             last_clipboard_payload: None,
             plugin_ctx: None,
             pending_route_target_posts: HashMap::new(),
@@ -209,6 +220,54 @@ impl ChanCore {
         self.plugin_ctx.as_ref().is_none_or(|c| c.is_sandboxed)
     }
 
+    pub fn set_sandbox_browser_dirs(&mut self, dirs: Vec<PathBuf>) {
+        self.sandbox_browser_dirs = dirs;
+    }
+
+    pub(crate) fn trigger_cf_retry(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        out: &mut ChanOutcome,
+        tab_id: TabId,
+        cross_child_key: Option<u64>,
+    ) -> bough_runtime::PluginTask<Message> {
+        if let Some(ck) = cross_child_key {
+            let target_opt = tabs
+                .get(tab_id)
+                .and_then(|s| s.cross_quote_states.get(&ck))
+                .map(|cs| {
+                    (
+                        cs.board_code().to_string(),
+                        cs.resolved_thread_no(),
+                        cs.post_key(),
+                    )
+                });
+            if let Some((board_code, thread_no, post_key)) = target_opt {
+                let clean_board = ArchiveStore::clean_board(&board_code);
+                let raw_no = crate::model::api::post::decode_archive_subpost_key(post_key)
+                    .map(|(n, _)| n)
+                    .unwrap_or(post_key);
+                self.public_negative_cross_posts
+                    .remove(&(clean_board.clone(), raw_no));
+                if let Some(st) = tabs.get_mut(tab_id) {
+                    st.negative_cross_posts.remove(&(clean_board, raw_no));
+                }
+                return self.request_cross_quote_resolution(
+                    tabs,
+                    topo,
+                    tab_id,
+                    board_code,
+                    thread_no,
+                    post_key,
+                    crate::model::api::RequestPriority::Interactive,
+                );
+            }
+            return bough_runtime::PluginTask::none();
+        }
+        self.manual_refresh_tab(tabs, topo, out, tab_id)
+    }
+
     pub fn should_use_fixture_transport(&self) -> bool {
         self.is_sandboxed() && !self.settings.site.is_loopback()
     }
@@ -228,6 +287,25 @@ impl ChanCore {
         }
     }
 
+    pub fn effective_default_user_agent(&self) -> String {
+        let chan_ua = self.settings.user_agent.trim();
+        if !chan_ua.is_empty() && chan_ua != bough_core::DEFAULT_SHELL_USER_AGENT {
+            chan_ua.to_string()
+        } else {
+            self.shell_default_user_agent.clone()
+        }
+    }
+
+    pub fn sync_cookie_and_privacy_to_client(&self) {
+        self.cookie_store
+            .sync_domain_specs(&self.settings.site, &self.settings.external_archives);
+        self.client
+            .set_default_user_agent(self.effective_default_user_agent());
+        self.client
+            .set_use_account_cookies_in_private_tabs(self.use_account_cookies_in_private_tabs);
+        self.client.set_is_sandboxed(self.is_sandboxed());
+    }
+
     pub fn rebuild_client(&mut self) {
         let prev_private = self.client.private_bytes().clone();
         let mut next = if self.should_use_fixture_transport() {
@@ -238,11 +316,13 @@ impl ChanCore {
                 self.settings.rate_limit_config(),
             )
         };
-        next.share_rate_limiter_from(&self.client);
+        next.share_session_state_from(&self.client);
+        next.set_cookie_store(self.cookie_store.shared().clone());
         self.settings.apply_to_client(&next);
         next.set_external_archives(self.effective_client_external_archives());
         next.bind_private_bytes(prev_private);
         self.client = next;
+        self.sync_cookie_and_privacy_to_client();
     }
 
     pub fn rebuild_archive(&mut self) {
@@ -628,7 +708,7 @@ impl ChanCore {
             );
             self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
             return crate::core::tasks::resolve_and_fetch_cross_quote(
-                self.client.clone(),
+                self.client.for_tab(is_private),
                 (!is_private).then(|| self.archive.clone()),
                 tab_id,
                 child_key,
@@ -652,7 +732,7 @@ impl ChanCore {
         );
         self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
         crate::core::tasks::resolve_and_fetch_cross_quote(
-            self.client.clone(),
+            self.client.for_tab(is_private),
             (!is_private).then(|| self.archive.clone()),
             tab_id,
             child_key,

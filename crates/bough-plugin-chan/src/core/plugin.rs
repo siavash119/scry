@@ -50,9 +50,24 @@ impl ChanCore {
             let desired_archives = self.effective_client_external_archives();
             if self.client.external_archives() != desired_archives {
                 self.client.set_external_archives(desired_archives);
+                self.cookie_store
+                    .sync_domain_specs(&self.settings.site, &self.settings.external_archives);
             }
             if self.client.auto_archive() != self.settings.auto_archive {
                 self.client.set_auto_archive(self.settings.auto_archive);
+            }
+            let desired_ua = self.effective_default_user_agent();
+            if self.client.default_user_agent() != desired_ua {
+                self.client.set_default_user_agent(desired_ua);
+            }
+            if self.client.use_account_cookies_in_private_tabs()
+                != self.use_account_cookies_in_private_tabs
+            {
+                self.client
+                    .set_use_account_cookies_in_private_tabs(self.use_account_cookies_in_private_tabs);
+            }
+            if self.client.is_sandboxed() != self.is_sandboxed() {
+                self.client.set_is_sandboxed(self.is_sandboxed());
             }
         }
         self.default_state.show_archive_subposts = self.settings.show_archive_subposts;
@@ -83,6 +98,8 @@ impl ChanCore {
     fn handle_profile_paths_changed(&mut self, ctx: &PluginContext) {
         let prev_data_dir = self.plugin_ctx.as_ref().map(|c| c.plugin_data_dir.clone());
         self.plugin_ctx = Some(ctx.clone());
+        self.shell_default_user_agent = ctx.default_user_agent.clone();
+        self.use_account_cookies_in_private_tabs = ctx.use_account_cookies_in_private_tabs;
         if let Some(ref prev_data) = prev_data_dir {
             self.settings.rebind_profile_data_dirs(
                 &prev_data.join("storage"),
@@ -90,8 +107,9 @@ impl ChanCore {
                 ctx.default_data_subdir("storage"),
                 ctx.default_data_subdir("screenshots"),
             );
-            if self.cookie_store.cookie_path.as_ref() == Some(&prev_data.join("cookies.json")) {
-                self.cookie_store.cookie_path = Some(ctx.plugin_data_dir.join("cookies.json"));
+            if self.cookie_store.cookie_path().as_ref() == Some(&prev_data.join("cookies.json")) {
+                self.cookie_store
+                    .set_cookie_path(Some(ctx.plugin_data_dir.join("cookies.json")));
             }
         } else {
             self.settings.bind_default_dirs(
@@ -386,14 +404,23 @@ impl PluginCore for ChanCore {
         tabs: &mut PluginTabStore<Self::TabState>,
     ) -> PluginTask<Self::Message> {
         self.plugin_ctx = Some(ctx.clone());
+        self.shell_default_user_agent = ctx.default_user_agent.clone();
+        self.use_account_cookies_in_private_tabs = ctx.use_account_cookies_in_private_tabs;
         settings.bind_default_dirs(
             ctx.default_data_subdir("storage"),
             ctx.default_data_subdir("screenshots"),
         );
 
-        if self.cookie_store.cookie_path.is_none() && self.cookie_store.cookies.is_empty() {
+        if self.cookie_store.cookie_path().is_none() && self.cookie_store.is_empty() {
             let cookie_path = ctx.plugin_data_dir.join("cookies.json");
-            self.cookie_store = CookieStore::load_from_path(&cookie_path);
+            self.cookie_store = CookieStore::load_from_path_with_site(
+                &cookie_path,
+                &settings.site,
+                &settings.external_archives,
+            );
+        } else {
+            self.cookie_store
+                .sync_domain_specs(&settings.site, &settings.external_archives);
         }
 
         self.apply_settings(settings, tabs);
@@ -677,6 +704,7 @@ impl PluginCore for ChanCore {
                 let mut out = ChanOutcome::none();
                 self.apply_pending_fragment_post(tabs, tab_id, &route, is_private);
                 let store = (!is_private).then(|| self.archive.clone());
+                let tab_client = self.client.for_tab(is_private);
                 let task = match &route {
                     ChanRoute::Thread {
                         board_code,
@@ -686,7 +714,7 @@ impl PluginCore for ChanCore {
                         let key = (board_code.trim_matches('/').to_lowercase(), *thread_no);
                         if self.pending_post_url_lookups.remove(&key) {
                             fetch_thread_from_post_url(
-                                self.client.clone(),
+                                tab_client,
                                 store,
                                 tab_id,
                                 board_code,
@@ -706,14 +734,14 @@ impl PluginCore for ChanCore {
                             );
                             PluginTask::none()
                         } else {
-                            fetch_thread(self.client.clone(), store, tab_id, board_code, *thread_no)
+                            fetch_thread(tab_client, store, tab_id, board_code, *thread_no)
                         }
                     }
                     ChanRoute::Board {
                         board_code, page, ..
-                    } => fetch_board(self.client.clone(), store, tab_id, board_code, *page),
+                    } => fetch_board(tab_client, store, tab_id, board_code, *page),
                     ChanRoute::Catalog { board_code, .. } => {
-                        fetch_catalog(self.client.clone(), store, tab_id, board_code)
+                        fetch_catalog(tab_client, store, tab_id, board_code)
                     }
                     ChanRoute::Archive { board_code } => {
                         fetch_archive_threads(self.archive.clone(), tab_id, board_code.clone())
@@ -889,6 +917,34 @@ impl PluginCore for ChanCore {
         if is_private {
             self.last_clipboard_payload = None;
         }
+    }
+
+    fn cookie_store(&self) -> Option<bough_runtime::SharedCookieStore> {
+        Some(self.cookie_store.shared().clone())
+    }
+
+    fn cookie_domains(&self) -> Vec<bough_core::CookieDomainSpec> {
+        self.settings
+            .site
+            .all_cookie_domain_specs(&self.settings.external_archives)
+    }
+
+    fn on_cookies_updated(&mut self) {
+        self.settings_state.sync_cookies(&self.cookie_store);
+        self.sync_cookie_and_privacy_to_client();
+    }
+
+    fn on_shell_settings_changed(&mut self, settings: &bough_core::ShellSettings) {
+        let prev_shell_ua = self.shell_default_user_agent.clone();
+        self.shell_default_user_agent = settings.default_user_agent.clone();
+        self.use_account_cookies_in_private_tabs = settings.use_account_cookies_in_private_tabs;
+        if self.settings.user_agent == prev_shell_ua
+            || self.settings.user_agent == bough_core::DEFAULT_SHELL_USER_AGENT
+        {
+            self.settings.user_agent = settings.default_user_agent.clone();
+            self.settings_state.user_agent_input = settings.default_user_agent.clone();
+        }
+        self.sync_cookie_and_privacy_to_client();
     }
 
     fn supports_custom_container(&self) -> bool {

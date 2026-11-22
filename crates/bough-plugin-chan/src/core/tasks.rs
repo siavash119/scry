@@ -249,7 +249,7 @@ pub fn fetch_thread_from_post_url(
     let b = board_code.to_string();
     PluginTask::perform(
         async move {
-            let resolved_thread_no = client
+            let resolved_thread_no = match client
                 .resolve_post_thread_no(
                     &b,
                     post_no,
@@ -257,7 +257,13 @@ pub fn fetch_thread_from_post_url(
                     crate::model::api::RequestPriority::Interactive,
                 )
                 .await
-                .unwrap_or(post_no);
+            {
+                Ok(t_no) => t_no,
+                Err(e) if e.is_cloudflare_challenge() => {
+                    return (b, post_no, Err(e.to_string()));
+                }
+                Err(_) => post_no,
+            };
             let res = client
                 .fetch_thread(&b, resolved_thread_no, store.as_ref())
                 .await
@@ -317,7 +323,17 @@ pub fn resolve_and_fetch_cross_quote(
                             .await
                         {
                             Ok(t_no) => t_no,
-                            Err(_) => {
+                            Err(e) => {
+                                if let Some((domain, url, _)) = e.cloudflare_challenge_details() {
+                                    return (
+                                        clean_board,
+                                        CrossQuoteFetchOutcome::CloudflareChallenge {
+                                            thread_no: None,
+                                            domain: domain.to_string(),
+                                            url: url.to_string(),
+                                        },
+                                    );
+                                }
                                 return (clean_board, CrossQuoteFetchOutcome::NotFound);
                             }
                         }
@@ -354,6 +370,20 @@ pub fn resolve_and_fetch_cross_quote(
                             board_you_posts,
                         },
                     )
+                }
+                Err(e) => {
+                    if let Some((domain, url, _)) = e.cloudflare_challenge_details() {
+                        (
+                            clean_board,
+                            CrossQuoteFetchOutcome::CloudflareChallenge {
+                                thread_no: Some(resolved_thread_no),
+                                domain: domain.to_string(),
+                                url: url.to_string(),
+                            },
+                        )
+                    } else {
+                        (clean_board, CrossQuoteFetchOutcome::NotFound)
+                    }
                 }
                 _ => (clean_board, CrossQuoteFetchOutcome::NotFound),
             }
@@ -411,7 +441,7 @@ pub fn fetch_container(
         async move {
             let mut handles = Vec::with_capacity(threads.len());
             for t in threads {
-                let c = client.clone();
+                let c = client.for_tab(t.is_private || client.is_private_scope());
                 let child_store = if t.is_private { None } else { store.clone() };
                 handles.push(tokio::spawn(async move {
                     c.fetch_thread(&t.board_code, t.thread_no, child_store.as_ref())

@@ -89,6 +89,79 @@ pub fn render_nested_replies_with_width_and_board<'a>(
         child_path.push(quoted_no);
 
         if is_cross {
+            if let Some(CrossQuoteState::CloudflareChallenge {
+                board_code,
+                post_key,
+                domain,
+                url,
+                ..
+            }) = ctx.tab_state.cross_quote_states.get(&quoted_no)
+            {
+                let disp = format_post_key_display(*post_key);
+                let quote_hdr = format!("↳ /{board_code}/#{disp}");
+                let s_body = (11.0 * ctx.font_scale.clamp(0.5, 3.0)).round();
+                let stream_avail_parent_w = (ctx.viewport_width - 24.0).max(200.0);
+                let max_parent_outer_w = ctx.effective_max_card_width(stream_avail_parent_w);
+                let depth_indent = (child_path.len().saturating_sub(1) as f32) * 40.0 + 16.0;
+                let stream_avail_nested_w = (stream_avail_parent_w - depth_indent).max(200.0);
+                let avail_nested_outer_w = (max_parent_outer_w - depth_indent).max(200.0);
+                let status_outer_w = avail_nested_outer_w.min(760.0);
+                max_row_width = max_row_width.max(status_outer_w + 24.0);
+
+                let mut hdr_row = row![text(quote_hdr).size(s_body).color(p.accent)]
+                    .spacing(8)
+                    .align_y(iced::Alignment::Center);
+                if !for_screenshot {
+                    let unnest_path = current_path.to_vec();
+                    let unnest_btn = button(text("✕").size(10).wrapping(Wrapping::None))
+                        .on_press(PostStreamMessage::QuoteLeftClicked {
+                            path: unnest_path,
+                            target: QuoteTarget::Local(quoted_no),
+                        })
+                        .padding([1, 4])
+                        .style(move |_theme, _status| iced::widget::button::Style {
+                            background: Some(p.danger.into()),
+                            text_color: p.text_primary,
+                            border: iced::Border {
+                                radius: 3.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        });
+                    hdr_row = hdr_row
+                        .push(Space::new().width(Length::Fill).boxed())
+                        .push(unnest_btn.boxed());
+                }
+
+                let body_el: Element<'a, PostStreamMessage> = if !for_screenshot {
+                    crate::gui::components::post_stream_view::render_cf_challenge_banner_iced(
+                        domain,
+                        url,
+                        ctx.client
+                            .cookie_store()
+                            .has_unverified_clearance_ua(domain),
+                        Some(quoted_no),
+                        ctx.font_scale,
+                        palette,
+                    )
+                } else {
+                    text(format!("Cloudflare Clearance Required ({domain})"))
+                        .size(s_body)
+                        .color(p.accent_orange)
+                        .boxed()
+                };
+
+                let col = iced::widget::column![hdr_row, body_el]
+                    .spacing(6)
+                    .width(Length::Fixed(stream_avail_nested_w.min(760.0)));
+                elements.push(
+                    row![Space::new().width(Length::Fixed(20.0)), col]
+                        .spacing(4)
+                        .boxed(),
+                );
+                continue;
+            }
+
             let status_opt: Option<(String, bool)> =
                 match ctx.tab_state.cross_quote_states.get(&quoted_no) {
                     Some(CrossQuoteState::Loading {
@@ -114,7 +187,10 @@ pub fn render_nested_replies_with_width_and_board<'a>(
                         ),
                         true,
                     )),
-                    Some(CrossQuoteState::Resolved { .. }) => None,
+                    Some(
+                        CrossQuoteState::Resolved { .. }
+                        | CrossQuoteState::CloudflareChallenge { .. },
+                    ) => None,
                     None => continue,
                 };
 

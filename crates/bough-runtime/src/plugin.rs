@@ -1401,6 +1401,8 @@ pub trait PluginCore: Any + Send + 'static {
 
     fn on_cookies_updated(&mut self) {}
 
+    fn on_shell_settings_changed(&mut self, _settings: &bough_core::ShellSettings) {}
+
     fn cli_subcommands(&self) -> &'static [PluginCliSubcommand] {
         &[]
     }

@@ -277,6 +277,7 @@ impl ChanCore {
             self.archive.invalidate_negative_caches();
         }
         let store_opt = (!is_private).then(|| self.archive.clone());
+        let tab_client = self.client.for_tab(is_private);
         self.load_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
         let node_unread = Self::tab_unread_count(topo, tab_id);
         let node_unread_you = Self::tab_unread_you_count(topo, tab_id);
@@ -330,7 +331,7 @@ impl ChanCore {
                     return PluginTask::none();
                 }
                 self.is_refreshing = true;
-                fetch_board(self.client.clone(), store_opt, tab_id, board_code, *page)
+                fetch_board(tab_client, store_opt, tab_id, board_code, *page)
             }
             TabKind::View(ChanRoute::Thread {
                 board_code,
@@ -341,7 +342,7 @@ impl ChanCore {
                 if self.pending_post_url_lookups.remove(&clean_key) {
                     self.is_refreshing = true;
                     return fetch_thread_from_post_url(
-                        self.client.clone(),
+                        tab_client,
                         store_opt,
                         tab_id,
                         board_code,
@@ -476,7 +477,7 @@ impl ChanCore {
                         });
                         if needs_catchup_check {
                             return fetch_thread(
-                                self.client.clone(),
+                                tab_client,
                                 store_opt,
                                 tab_id,
                                 board_code,
@@ -492,7 +493,7 @@ impl ChanCore {
                     });
                     if needs_catchup_check {
                         return fetch_thread(
-                            self.client.clone(),
+                            tab_client,
                             store_opt,
                             tab_id,
                             board_code,
@@ -503,7 +504,7 @@ impl ChanCore {
                 }
                 self.is_refreshing = true;
                 fetch_thread(
-                    self.client.clone(),
+                    tab_client,
                     store_opt,
                     tab_id,
                     board_code,
@@ -551,7 +552,7 @@ impl ChanCore {
                     return PluginTask::none();
                 }
                 self.is_refreshing = true;
-                fetch_catalog(self.client.clone(), store_opt, tab_id, board_code)
+                fetch_catalog(tab_client, store_opt, tab_id, board_code)
             }
             TabKind::Container => {
                 let all_loaded_in_memory =
@@ -568,7 +569,7 @@ impl ChanCore {
                 }
                 self.is_refreshing = true;
                 fetch_container(
-                    self.client.clone(),
+                    tab_client,
                     store_opt,
                     tab_id,
                     Self::collect_child_threads(topo, tab_id),
@@ -754,6 +755,7 @@ impl ChanCore {
         if let Some(tab_kind) = Self::tab_kind(topo, tab_id) {
             let is_private = self.is_tab_private(tabs, topo, tab_id);
             let store_opt = (!is_private).then(|| self.archive.clone());
+            let tab_client = self.client.for_tab(is_private);
             match &tab_kind {
                 TabKind::View(ChanRoute::Board {
                     board_code, page, ..
@@ -771,7 +773,7 @@ impl ChanCore {
                             op: ScrollOp::ScrollToY(0.0),
                         });
                     }
-                    return fetch_board(self.client.clone(), store_opt, tab_id, board_code, *page);
+                    return fetch_board(tab_client, store_opt, tab_id, board_code, *page);
                 }
                 TabKind::View(ChanRoute::Thread {
                     board_code,
@@ -779,6 +781,16 @@ impl ChanCore {
                     ..
                 }) => {
                     self.is_refreshing = true;
+                    let clean_key = (board_code.trim_matches('/').to_lowercase(), *thread_no);
+                    if self.pending_post_url_lookups.remove(&clean_key) {
+                        return fetch_thread_from_post_url(
+                            tab_client,
+                            store_opt,
+                            tab_id,
+                            board_code,
+                            *thread_no,
+                        );
+                    }
                     let existing_in_ram = {
                         let state = tabs.entry_or_default(tab_id, is_private);
                         state.reset_refresh_timer();
@@ -786,7 +798,7 @@ impl ChanCore {
                         state.thread_data().cloned()
                     };
                     return fetch_thread_with_existing(
-                        self.client.clone(),
+                        tab_client,
                         store_opt,
                         existing_in_ram,
                         tab_id,
@@ -808,7 +820,7 @@ impl ChanCore {
                             op: ScrollOp::ScrollToY(0.0),
                         });
                     }
-                    return fetch_catalog(self.client.clone(), store_opt, tab_id, board_code);
+                    return fetch_catalog(tab_client, store_opt, tab_id, board_code);
                 }
                 TabKind::Container => {
                     self.is_refreshing = true;
@@ -819,7 +831,7 @@ impl ChanCore {
                         child_state.reset_refresh_timer();
                         child_state.set_is_auto_updating(false);
                     }
-                    return fetch_container(self.client.clone(), store_opt, tab_id, children);
+                    return fetch_container(tab_client, store_opt, tab_id, children);
                 }
                 TabKind::View(ChanRoute::Archive { board_code }) => {
                     self.is_refreshing = true;
@@ -877,7 +889,7 @@ impl ChanCore {
             let existing_in_ram = state.thread_data().cloned();
             let store_opt = (!is_private).then(|| self.archive.clone());
             tasks.push(fetch_thread_with_existing(
-                self.client.clone(),
+                self.client.for_tab(is_private),
                 store_opt,
                 existing_in_ram,
                 other_tid,
@@ -930,7 +942,7 @@ impl ChanCore {
             let existing_in_ram = state.thread_data().cloned();
             let b = board_code;
             let t_no = thread_no;
-            let client = self.client.clone();
+            let client = self.client.for_tab(is_private);
             let store = (!is_private).then(|| self.archive.clone());
             tasks.push(PluginTask::perform(
                 async move {
