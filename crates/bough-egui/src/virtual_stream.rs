@@ -20,7 +20,10 @@ use crate::scroll_ops::{
     is_rect_substantially_visible_in_viewport,
 };
 use crate::theme::AppPalette;
-use crate::universal_card::{reset_card_interaction_flags, was_middle_press_consumed};
+use crate::universal_card::{
+    mark_card_pointer_consumed, mark_middle_press_consumed, reset_card_interaction_flags,
+    was_middle_press_consumed,
+};
 
 /// Computes a `u64` geometry cache key incorporating viewport width, optional viewport height,
 /// font scale, [`CardWidthMode`], max card width, and caller-provided state hash.
@@ -82,15 +85,23 @@ fn has_physical_wheel_event(ctx: &egui::Context) -> bool {
     })
 }
 
+const AUTOSCROLL_DRAG_THRESHOLD: f32 = 6.0;
+const AUTOSCROLL_DEADZONE: f32 = 12.0;
+
 /// Reusable middle-click velocity auto-scroll controller for `egui::ScrollArea::vertical()` streams.
 ///
-/// Yields automatically to child background-open clicks (`was_middle_press_consumed`), paints a
-/// themed 4-way origin indicator on `Order::Foreground`, advances `scroll_y` smoothly each frame,
-/// and cancels on click, wheel scroll, or any key press.
+/// Supports both middle-click toggle (click and release without dragging latches auto-scroll until
+/// clicked again) and spring-loaded hold-drag (holding middle mouse and dragging exits auto-scroll
+/// as soon as middle mouse is released). Yields automatically to child background-open clicks
+/// (`was_middle_press_consumed`), paints a themed 4-way origin indicator on `Order::Foreground`,
+/// advances `scroll_y` smoothly each frame, and cancels on click, wheel scroll, or any key press.
 #[derive(Debug, Clone, Default)]
 pub struct MiddleClickAutoScroll {
     origin: Option<Pos2>,
     last_time: Option<f64>,
+    holding_initial_press: bool,
+    dragged_while_held: bool,
+    suppress_release_click: bool,
     cancelled_this_frame: bool,
     max_scroll_y: Option<f32>,
 }
@@ -115,6 +126,8 @@ impl MiddleClickAutoScroll {
     pub fn cancel(&mut self) -> bool {
         let was_active = self.origin.take().is_some();
         self.last_time = None;
+        self.holding_initial_press = false;
+        self.dragged_while_held = false;
         if was_active {
             self.cancelled_this_frame = true;
         }
@@ -124,7 +137,73 @@ impl MiddleClickAutoScroll {
     /// Evaluates cancellation and computes the next `scroll_y` velocity step BEFORE `ScrollArea::show`.
     pub fn pre_scroll_step(&mut self, ctx: &egui::Context, current_scroll_y: f32) -> Option<f32> {
         self.cancelled_this_frame = false;
+        if self.suppress_release_click {
+            mark_card_pointer_consumed(ctx);
+            mark_middle_press_consumed(ctx);
+            if ctx.input(|i| !i.pointer.any_down()) {
+                self.suppress_release_click = false;
+            }
+        }
         let orig = self.origin?;
+
+        if self.holding_initial_press {
+            let mut released_after_drag = false;
+            let mut released_clean_click = false;
+            ctx.input(|i| {
+                for ev in &i.events {
+                    match ev {
+                        egui::Event::PointerMoved(p) if self.holding_initial_press => {
+                            if (*p - orig).length() > AUTOSCROLL_DRAG_THRESHOLD {
+                                self.dragged_while_held = true;
+                            }
+                        }
+                        egui::Event::PointerButton {
+                            pos,
+                            button: PointerButton::Middle,
+                            pressed: false,
+                            ..
+                        } if self.holding_initial_press => {
+                            if (*pos - orig).length() > AUTOSCROLL_DRAG_THRESHOLD {
+                                self.dragged_while_held = true;
+                            }
+                            self.holding_initial_press = false;
+                            if self.dragged_while_held {
+                                released_after_drag = true;
+                            } else {
+                                released_clean_click = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if self.holding_initial_press {
+                    if let Some(p) = i.pointer.latest_pos().or_else(|| i.pointer.interact_pos())
+                        && (p - orig).length() > AUTOSCROLL_DRAG_THRESHOLD
+                    {
+                        self.dragged_while_held = true;
+                    }
+                    if !i.pointer.button_down(PointerButton::Middle) {
+                        self.holding_initial_press = false;
+                        if self.dragged_while_held {
+                            released_after_drag = true;
+                        } else {
+                            released_clean_click = true;
+                        }
+                    }
+                }
+            });
+
+            if released_after_drag {
+                mark_card_pointer_consumed(ctx);
+                mark_middle_press_consumed(ctx);
+                self.cancel();
+                return None;
+            }
+            if released_clean_click {
+                mark_card_pointer_consumed(ctx);
+                mark_middle_press_consumed(ctx);
+            }
+        }
 
         let any_key = was_any_key_pressed_this_frame(ctx)
             || ctx.input(|i| {
@@ -132,17 +211,22 @@ impl MiddleClickAutoScroll {
                     .iter()
                     .any(|ev| matches!(ev, egui::Event::Key { pressed: true, .. }))
             });
-        let should_cancel = any_key
-            || has_physical_wheel_event(ctx)
-            || ctx.input(|i| {
-                i.pointer.button_pressed(PointerButton::Primary)
-                    || i.pointer.button_pressed(PointerButton::Middle)
-                    || i.pointer.button_pressed(PointerButton::Secondary)
-            });
-        if should_cancel {
+        let pointer_pressed = ctx.input(|i| {
+            i.pointer.button_pressed(PointerButton::Primary)
+                || i.pointer.button_pressed(PointerButton::Middle)
+                || i.pointer.button_pressed(PointerButton::Secondary)
+        });
+        if any_key || has_physical_wheel_event(ctx) || pointer_pressed {
+            if pointer_pressed {
+                mark_card_pointer_consumed(ctx);
+                mark_middle_press_consumed(ctx);
+                self.suppress_release_click = true;
+            }
             self.cancel();
             return None;
         }
+
+        mark_middle_press_consumed(ctx);
 
         let (pointer_opt, now, fallback_dt) = ctx.input(|i| {
             (
@@ -162,11 +246,10 @@ impl MiddleClickAutoScroll {
 
         let pos = pointer_opt?;
         let dy = pos.y - orig.y;
-        let deadzone = 12.0;
-        if dy.abs() <= deadzone {
+        if dy.abs() <= AUTOSCROLL_DEADZONE {
             return None;
         }
-        let eff = dy.abs() - deadzone;
+        let eff = dy.abs() - AUTOSCROLL_DEADZONE;
         let speed_px_per_sec = (eff.powf(1.55) * 0.85).min(65_000.0);
         let raw_next = (current_scroll_y + dy.signum() * speed_px_per_sec * dt).max(0.0);
         let next_y = self
@@ -180,18 +263,64 @@ impl MiddleClickAutoScroll {
     pub fn post_scroll_area(&mut self, ui: &mut Ui, viewport_rect: Rect, palette: &AppPalette) {
         let ctx = ui.ctx();
         if self.origin.is_none() && !self.cancelled_this_frame && !was_middle_press_consumed(ctx) {
-            let pressed_pos = ctx.input(|i| {
-                if i.pointer.button_pressed(PointerButton::Middle) {
-                    i.pointer.interact_pos().or_else(|| i.pointer.latest_pos())
-                } else {
+            let activation = ctx.input(|i| {
+                if !i.pointer.button_pressed(PointerButton::Middle) {
+                    return None;
+                }
+                let mut origin_opt: Option<Pos2> = None;
+                let mut holding = false;
+                let mut dragged = false;
+                for ev in &i.events {
+                    match ev {
+                        egui::Event::PointerButton {
+                            pos,
+                            button: PointerButton::Middle,
+                            pressed: true,
+                            ..
+                        } => {
+                            origin_opt = Some(*pos);
+                            holding = true;
+                            dragged = false;
+                        }
+                        egui::Event::PointerMoved(p) if holding => {
+                            if let Some(orig) = origin_opt
+                                && (*p - orig).length() > AUTOSCROLL_DRAG_THRESHOLD
+                            {
+                                dragged = true;
+                            }
+                        }
+                        egui::Event::PointerButton {
+                            pos,
+                            button: PointerButton::Middle,
+                            pressed: false,
+                            ..
+                        } if holding => {
+                            if let Some(orig) = origin_opt
+                                && (*pos - orig).length() > AUTOSCROLL_DRAG_THRESHOLD
+                            {
+                                dragged = true;
+                            }
+                            holding = false;
+                        }
+                        _ => {}
+                    }
+                }
+                let pos = origin_opt
+                    .or_else(|| i.pointer.interact_pos())
+                    .or_else(|| i.pointer.latest_pos())?;
+                if !holding && dragged {
                     None
+                } else {
+                    Some((pos, holding, dragged, i.time))
                 }
             });
-            if let Some(pos) = pressed_pos
+            if let Some((pos, holding, dragged, now)) = activation
                 && viewport_rect.contains(pos)
             {
                 self.origin = Some(pos);
-                self.last_time = Some(ctx.input(|i| i.time));
+                self.holding_initial_press = holding;
+                self.dragged_while_held = dragged;
+                self.last_time = Some(now);
             }
         }
 
