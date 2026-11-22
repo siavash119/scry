@@ -230,7 +230,7 @@ fn test_egui_all_5_chan_settings_sections_notes_settings_and_321_item_cross_plug
         CHAN_PLUGIN_ID,
         rschan::Message::ThreadLoaded {
             tab_id: chan_tab_id,
-            result: Ok(Thread { posts }),
+            result: Ok(Thread::new(posts)),
         },
     );
 
@@ -494,6 +494,7 @@ fn test_egui_ui_scale_general_setting_and_shortcuts_never_mismatch_pixels_per_po
                         ..Default::default()
                     },
                 ],
+                ..Default::default()
             }),
         },
     );

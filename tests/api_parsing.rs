@@ -507,6 +507,7 @@ async fn test_merge_thread_posts_preserves_deleted_posts_and_adds_new_posts() {
             Post { no: 102, resto: 100, time: 1002, name: "Anon".to_string(), com: Some("Reply 2".to_string()), ..Default::default() },
             Post { no: 103, resto: 100, time: 1003, name: "Anon".to_string(), com: Some("Reply 3".to_string()), ..Default::default() },
         ],
+        ..Default::default()
     };
 
     // Remote thread is missing post 101 (deleted on 4chan), and has added post 104 (new post)
@@ -517,6 +518,7 @@ async fn test_merge_thread_posts_preserves_deleted_posts_and_adds_new_posts() {
             Post { no: 103, resto: 100, time: 1003, name: "Anon".to_string(), com: Some("Reply 3".to_string()), ..Default::default() },
             Post { no: 104, resto: 100, time: 1004, name: "Anon".to_string(), com: Some("Reply 4 (New)".to_string()), ..Default::default() },
         ],
+        ..Default::default()
     };
 
     let merged = merge_thread_posts(&existing, &remote);
@@ -576,6 +578,7 @@ async fn test_thread_archive_json_preserves_deleted_posts_across_updates() {
             Post { no: 102, resto: 100, time: 1729325000, name: "Anonymous".to_string(), com: Some("Post 102".to_string()), ..Default::default() },
             Post { no: 103, resto: 100, time: 1729325100, name: "Anonymous".to_string(), com: Some("Post 103 (New)".to_string()), ..Default::default() },
         ],
+        ..Default::default()
     };
 
     let existing_1 = store.load_thread(board, thread_no).unwrap();
@@ -597,6 +600,7 @@ async fn test_thread_archive_json_preserves_deleted_posts_across_updates() {
             Post { no: 103, resto: 100, time: 1729325100, name: "Anonymous".to_string(), com: Some("Post 103 (New)".to_string()), ..Default::default() },
             Post { no: 104, resto: 100, time: 1729325200, name: "Anonymous".to_string(), com: Some("Post 104 (Newer)".to_string()), ..Default::default() },
         ],
+        ..Default::default()
     };
 
     let existing_2 = store.load_thread(board, thread_no).unwrap();

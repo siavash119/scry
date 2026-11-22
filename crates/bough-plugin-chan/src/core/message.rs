@@ -303,6 +303,13 @@ pub enum Message {
         tab_id: TabId,
         result: Result<Thread, String>,
     },
+    ArchivePostThreadResolved {
+        tab_id: TabId,
+        board_code: String,
+        post_no: u64,
+        resolved_thread_no: u64,
+        result: Result<Thread, String>,
+    },
     MergedLoaded {
         tab_id: TabId,
         result: Result<Vec<MergedPostItem>, String>,

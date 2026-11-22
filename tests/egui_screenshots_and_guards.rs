@@ -195,7 +195,7 @@ fn test_gui_post_and_thread_screenshots_via_shortcuts_selection_gallery_and_clip
             ..Default::default()
         },
     ];
-    let thread = Thread { posts };
+    let thread = Thread::new(posts);
     store
         .save_thread("g", 700_100, &thread)
         .expect("save thread");
@@ -495,6 +495,7 @@ fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_privat
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
     store.save_thread("g", 800_100, &thread).expect("save thread");
     let tdir = store.thread_dir("g", op_time, 800_100);
@@ -653,9 +654,7 @@ fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_privat
         CHAN_PLUGIN_ID,
         Message::ThreadLoaded {
             tab_id: priv_tid,
-            result: Ok(Thread {
-                posts: vec![priv_post],
-            }),
+            result: Ok(Thread::new(vec![priv_post])),
         },
     );
     shell.run_headless_frame(
@@ -743,6 +742,7 @@ fn test_cli_screenshot_routes_through_egui_wgpu_and_glow_diagnostic() {
                     com: Some("Rendered via execute_plugin_cli with toolkit_id=egui".to_string()),
                     ..Default::default()
                 }],
+                ..Default::default()
             },
         )
         .expect("save cli thread");
@@ -802,6 +802,7 @@ fn test_cli_screenshot_routes_through_egui_wgpu_and_glow_diagnostic() {
                             com: Some("Multi-plugin bough chan screenshot via egui".to_string()),
                             ..Default::default()
                         }],
+                        ..Default::default()
                     },
                 )
                 .expect("save bough thread");
@@ -874,6 +875,7 @@ fn test_cli_screenshot_routes_through_egui_wgpu_and_glow_diagnostic() {
                         com: Some("Glow-only screenshot diagnostic check".to_string()),
                         ..Default::default()
                     }],
+                    ..Default::default()
                 }),
             },
         );

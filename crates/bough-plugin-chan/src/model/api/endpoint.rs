@@ -1,5 +1,10 @@
 use serde::{Deserialize, Serialize};
 
+use super::external_archive::{
+    ExternalArchiveProvider, default_external_archive_providers, extract_domain_from_url,
+};
+use super::post::encode_archive_subpost_key;
+
 /// Configurable endpoint and URL resolver for imageboards.
 /// Default implementation provides 4chan (https://github.com/4chan/4chan-API),
 /// but custom URLs can be configured to support other boards (Rule 2).
@@ -44,6 +49,18 @@ impl ChanSite {
             static_base: static_base.into().trim_end_matches('/').to_string(),
             sys_base: default_sys_base(),
         }
+    }
+
+    /// Returns `true` when `api_base` targets a local loopback HTTP endpoint (`127.0.0.1`, `[::1]`, or `localhost`).
+    pub fn is_loopback(&self) -> bool {
+        let lower = self.api_base.trim().trim_end_matches('/').to_ascii_lowercase();
+        if lower.ends_with(":9") {
+            return false;
+        }
+        lower.starts_with("http://127.0.0.1:")
+            || lower == "http://127.0.0.1"
+            || lower.starts_with("http://[::1]:")
+            || lower.starts_with("http://localhost:")
     }
 
     /// URL for boards list endpoint: `/boards.json`
@@ -192,6 +209,7 @@ pub enum ParsedTarget {
     Board { board_code: String },
     Catalog { board_code: String },
     Thread { board_code: String, thread_no: u64 },
+    ArchivePost { board_code: String, post_no: u64 },
     Archive { board_code: Option<String> },
 }
 
@@ -212,6 +230,7 @@ fn strip_recognized_chan_host(s: &str) -> Option<&str> {
         "4channel.org/",
         "4chan.org/",
         "a.4cdn.org/",
+        "archive.palanq.win/",
     ] {
         if let Some(rest) = s.strip_prefix(prefix) {
             return Some(rest);
@@ -220,34 +239,96 @@ fn strip_recognized_chan_host(s: &str) -> Option<&str> {
     None
 }
 
-/// Parses an input string (full URL, shorthand `board`, or `board/thread_no`) into a board/thread target
-/// and an optional `#p<post_no>` fragment post number.
-pub fn parse_target_url_with_post(input: &str) -> Option<(ParsedTarget, Option<u64>)> {
+fn strip_recognized_archive_host<'a>(
+    s: &'a str,
+    archives: &[ExternalArchiveProvider],
+) -> Option<&'a str> {
+    let slash_idx = s.find('/')?;
+    let host_part = &s[..slash_idx];
+    let rest = &s[slash_idx + 1..];
+
+    for arch in archives {
+        let dom = extract_domain_from_url(&arch.domain);
+        let base_host = extract_domain_from_url(&arch.base_url);
+        if (!dom.is_empty()
+            && (host_part.eq_ignore_ascii_case(&dom)
+                || host_part
+                    .strip_prefix("www.")
+                    .is_some_and(|h| h.eq_ignore_ascii_case(&dom))
+                || host_part
+                    .strip_prefix("archive.")
+                    .is_some_and(|h| h.eq_ignore_ascii_case(&dom))))
+            || (!base_host.is_empty() && host_part.eq_ignore_ascii_case(&base_host))
+        {
+            return Some(rest);
+        }
+    }
+
+    for builtin in default_external_archive_providers() {
+        if host_part.eq_ignore_ascii_case(&builtin.domain)
+            || host_part
+                .strip_prefix("www.")
+                .is_some_and(|h| h.eq_ignore_ascii_case(&builtin.domain))
+        {
+            return Some(rest);
+        }
+    }
+
+    None
+}
+
+fn parse_fragment_post_key(frag: &str) -> Option<u64> {
+    let f = frag
+        .trim()
+        .trim_start_matches(['p', 'P', 'q', 'Q']);
+    if f.is_empty() {
+        return None;
+    }
+    if let Some((no_str, sub_str)) = f.split_once([',', '_']) {
+        let no = no_str.parse::<u64>().ok()?;
+        let sub = sub_str.parse::<u64>().ok().unwrap_or(0);
+        Some(encode_archive_subpost_key(no, sub))
+    } else {
+        f.parse::<u64>().ok()
+    }
+}
+
+/// Parses an input string (4chan URL, configured/built-in `ExternalArchive` URL, shorthand `board`,
+/// or `board/thread_no`) into a [`ParsedTarget`] and an optional `#p<post_no>` / `#q<post_no>` / `#<post_no>` fragment.
+pub fn parse_target_url_with_post_and_archives(
+    input: &str,
+    archives: &[ExternalArchiveProvider],
+) -> Option<(ParsedTarget, Option<u64>)> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return None;
     }
 
-    let fragment_post = trimmed.split_once('#').and_then(|(_, frag)| {
-        let f = frag.trim();
-        f.strip_prefix('p')
-            .or_else(|| f.strip_prefix('P'))
-            .unwrap_or(f)
-            .parse::<u64>()
-            .ok()
-    });
+    let fragment_post = trimmed
+        .split_once('#')
+        .and_then(|(_, frag)| parse_fragment_post_key(frag));
 
+    let mut from_external_archive = false;
     let path = if let Some(rest) = trimmed.strip_prefix("chan://") {
         rest
     } else if let Some(rest) = trimmed
         .strip_prefix("https://")
         .or_else(|| trimmed.strip_prefix("http://"))
     {
-        strip_recognized_chan_host(rest)?
+        if let Some(chan_rest) = strip_recognized_chan_host(rest) {
+            chan_rest
+        } else {
+            let arch_rest = strip_recognized_archive_host(rest, archives)?;
+            from_external_archive = true;
+            arch_rest
+        }
     } else if trimmed.contains("://") || trimmed.contains(':') {
         return None;
     } else if let Some(rest) = strip_recognized_chan_host(trimmed) {
         rest
+    } else if let Some(arch_rest) = strip_recognized_archive_host(trimmed, archives) {
+        from_external_archive = true;
+        arch_rest
     } else {
         trimmed
     };
@@ -262,67 +343,119 @@ pub fn parse_target_url_with_post(input: &str) -> Option<(ParsedTarget, Option<u
         .filter(|s| !s.is_empty())
         .collect();
 
-    let target = match segments.as_slice() {
+    let (target, implied_post) = match segments.as_slice() {
         // e.g. "archive" or "archives" or "local" -> Archive all boards
         [cmd]
-            if cmd.eq_ignore_ascii_case("archive")
-                || cmd.eq_ignore_ascii_case("archives")
-                || cmd.eq_ignore_ascii_case("local") =>
+            if !from_external_archive
+                && (cmd.eq_ignore_ascii_case("archive")
+                    || cmd.eq_ignore_ascii_case("archives")
+                    || cmd.eq_ignore_ascii_case("local")) =>
         {
-            Some(ParsedTarget::Archive { board_code: None })
+            (Some(ParsedTarget::Archive { board_code: None }), None)
         }
         // e.g. "g" -> Board
-        [board] if is_valid_board_code(board) => Some(ParsedTarget::Board {
-            board_code: board.to_lowercase(),
-        }),
+        [board] if is_valid_board_code(board) => (
+            Some(ParsedTarget::Board {
+                board_code: board.to_lowercase(),
+            }),
+            None,
+        ),
         // e.g. "g", "catalog" -> Catalog, or "g", "archive" -> Archive, or "g", "12345" -> Thread
         [board, second] => {
-            if (second.eq_ignore_ascii_case("archive") || second.eq_ignore_ascii_case("archives"))
+            if !from_external_archive
+                && (second.eq_ignore_ascii_case("archive")
+                    || second.eq_ignore_ascii_case("archives"))
                 && is_valid_board_code(board)
             {
-                Some(ParsedTarget::Archive {
-                    board_code: Some(board.to_lowercase()),
-                })
+                (
+                    Some(ParsedTarget::Archive {
+                        board_code: Some(board.to_lowercase()),
+                    }),
+                    None,
+                )
             } else if second.eq_ignore_ascii_case("catalog") && is_valid_board_code(board) {
-                Some(ParsedTarget::Catalog {
-                    board_code: board.to_lowercase(),
-                })
+                (
+                    Some(ParsedTarget::Catalog {
+                        board_code: board.to_lowercase(),
+                    }),
+                    None,
+                )
             } else if board.eq_ignore_ascii_case("catalog") && is_valid_board_code(second) {
-                Some(ParsedTarget::Catalog {
-                    board_code: second.to_lowercase(),
-                })
+                (
+                    Some(ParsedTarget::Catalog {
+                        board_code: second.to_lowercase(),
+                    }),
+                    None,
+                )
             } else if is_valid_board_code(board)
                 && let Ok(thread_no) = second.parse::<u64>()
             {
-                Some(ParsedTarget::Thread {
-                    board_code: board.to_lowercase(),
-                    thread_no,
-                })
+                (
+                    Some(ParsedTarget::Thread {
+                        board_code: board.to_lowercase(),
+                        thread_no,
+                    }),
+                    None,
+                )
             } else {
-                None
+                (None, None)
             }
         }
         // e.g. "g", "thread", "12345" or "g", "thread", "12345", "slug"
         [board, "thread", thread_no_str, ..] if is_valid_board_code(board) => {
             let clean_no = thread_no_str.strip_suffix(".json").unwrap_or(thread_no_str);
             if let Ok(thread_no) = clean_no.parse::<u64>() {
-                Some(ParsedTarget::Thread {
-                    board_code: board.to_lowercase(),
-                    thread_no,
-                })
+                (
+                    Some(ParsedTarget::Thread {
+                        board_code: board.to_lowercase(),
+                        thread_no,
+                    }),
+                    None,
+                )
             } else {
-                None
+                (None, None)
             }
         }
-        _ => None,
-    }?;
+        // e.g. FoolFuuka direct post URL: "g", "post", "77702"
+        [board, "post", post_no_str, ..] if is_valid_board_code(board) => {
+            if let Some(post_key) = parse_fragment_post_key(post_no_str) {
+                let raw_no = super::post::decode_archive_subpost_key(post_key)
+                    .map(|(no, _)| no)
+                    .unwrap_or(post_key);
+                (
+                    Some(ParsedTarget::ArchivePost {
+                        board_code: board.to_lowercase(),
+                        post_no: raw_no,
+                    }),
+                    Some(post_key),
+                )
+            } else {
+                (None, None)
+            }
+        }
+        _ => (None, None),
+    };
 
-    Some((target, fragment_post))
+    Some((target?, fragment_post.or(implied_post)))
+}
+
+/// Parses an input string (full URL, shorthand `board`, or `board/thread_no`) into a board/thread target
+/// and an optional `#p<post_no>` fragment post number.
+pub fn parse_target_url_with_post(input: &str) -> Option<(ParsedTarget, Option<u64>)> {
+    parse_target_url_with_post_and_archives(input, &[])
 }
 
 /// Parses an input string (full URL, shorthand `board`, or `board/thread_no`) into a board or thread target.
 pub fn parse_target_url(input: &str) -> Option<ParsedTarget> {
     parse_target_url_with_post(input).map(|(target, _)| target)
+}
+
+/// Parses an input string with explicit `ExternalArchive` providers into a [`ParsedTarget`].
+pub fn parse_target_url_with_archives(
+    input: &str,
+    archives: &[ExternalArchiveProvider],
+) -> Option<ParsedTarget> {
+    parse_target_url_with_post_and_archives(input, archives).map(|(target, _)| target)
 }
 
 #[cfg(test)]

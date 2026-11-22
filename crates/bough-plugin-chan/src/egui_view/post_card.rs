@@ -68,10 +68,11 @@ pub fn render_reply_backlink_pills(
 
         for &reply_no in replies {
             let is_you_reply = you_posts.contains_key(&reply_no);
+            let display_reply = crate::model::api::post::format_post_key_display(reply_no);
             let label_str = if is_you_reply {
-                format!(">>{reply_no} (You)")
+                format!(">>{display_reply} (You)")
             } else {
-                format!(">>{reply_no}")
+                format!(">>{display_reply}")
             };
             let fg = if is_you_reply {
                 p.accent_orange
@@ -203,7 +204,7 @@ pub fn build_post_card_tight_spec<'a>(
         });
     }
     header_items.push(HeaderItemSpec {
-        label: Cow::Owned(format!("{number_prefix}{}", post.no)),
+        label: Cow::Owned(format!("{number_prefix}{}", post.display_no())),
         font_size: s_body,
         horizontal_padding: 1.0,
     });
@@ -230,6 +231,13 @@ pub fn build_post_card_tight_spec<'a>(
     if show_sticky_badge && post.is_sticky() {
         header_items.push(HeaderItemSpec {
             label: Cow::Borrowed("📌 Sticky"),
+            font_size: 10.0,
+            horizontal_padding: 8.0,
+        });
+    }
+    if post.is_archive_subpost() {
+        header_items.push(HeaderItemSpec {
+            label: Cow::Borrowed("Archive"),
             font_size: 10.0,
             horizontal_padding: 8.0,
         });
@@ -393,7 +401,8 @@ pub fn render_stream_post_card(
     let s_body = (13.0 * scale).round();
     let s_meta = (12.0 * scale).round();
     let for_screenshot = env.for_screenshot;
-    let current_path = vec![post.no];
+    let post_key = post.stream_key();
+    let current_path = vec![post_key];
 
     let is_focused = !for_screenshot
         && idx == env.session.focused_idx
@@ -401,7 +410,7 @@ pub fn render_stream_post_card(
     let show_matched = !for_screenshot && is_matched;
     let is_you = env.session.is_you_post(post.no);
     let quotes_you = env.session.quotes_you_post(post);
-    let is_selected = !for_screenshot && env.session.is_post_selected(post.no);
+    let is_selected = !for_screenshot && env.session.is_post_selected(post_key);
 
     let semantic_border = if is_you {
         Some((p.accent_green, 2.0))
@@ -448,7 +457,7 @@ pub fn render_stream_post_card(
     let replies_to_this = env
         .stream_index
         .replies_map
-        .get(&post.no)
+        .get(&post_key)
         .unwrap_or(&empty_replies);
 
     let child_posts = collect_direct_nested_children(&current_path, &env.session.nested_quotes);
@@ -493,7 +502,7 @@ pub fn render_stream_post_card(
             let clean_com_str = env
                 .stream_index
                 .clean_comments
-                .get(&post.no)
+                .get(&post_key)
                 .map(String::as_str);
             let clean_fallback = if clean_com_str.is_none() {
                 post.clean_com()
@@ -551,7 +560,7 @@ pub fn render_stream_post_card(
             .sense_click(!for_screenshot);
 
         if let Some(tid) = env.tab_id {
-            card = card.id(egui_post_card_id(tid, post.no));
+            card = card.id(egui_post_card_id(tid, post_key));
         }
 
         let board_owned = board_code.to_string();
@@ -676,7 +685,7 @@ pub fn render_stream_post_card(
         }
 
         if post.com.is_some() {
-            let (com_str, is_clean) = match env.stream_index.clean_comments.get(&post_no) {
+            let (com_str, is_clean) = match env.stream_index.clean_comments.get(&post_key) {
                 Some(clean) => (clean.as_str(), true),
                 None => (post.com.as_deref().unwrap_or(""), false),
             };
@@ -706,7 +715,7 @@ pub fn render_stream_post_card(
         }
 
         if has_nested {
-            let root_no = post.no;
+            let root_no = post_key;
             let path_for_nested = current_path;
             card = card.extra_children(move |ui| {
                 let mut tmp_msgs = Vec::new();
@@ -845,7 +854,7 @@ fn compute_nested_children_min_inner_width(
         let nested_replies = env
             .stream_index
             .replies_map
-            .get(&quoted_post.no)
+            .get(&quoted_post.stream_key())
             .unwrap_or(&empty_replies);
         let deeper_min_w = compute_nested_children_min_inner_width(
             ctx,
@@ -856,7 +865,7 @@ fn compute_nested_children_min_inner_width(
         let clean_com_str = env
             .stream_index
             .clean_comments
-            .get(&quoted_post.no)
+            .get(&quoted_post.stream_key())
             .map(String::as_str);
         let clean_fb = if clean_com_str.is_none() {
             quoted_post.clean_com()
@@ -996,7 +1005,7 @@ fn render_nested_replies_recursive(
             let nested_replies = env
                 .stream_index
                 .replies_map
-                .get(&quoted_post.no)
+                .get(&quoted_post.stream_key())
                 .unwrap_or(&empty_replies);
             let deeper = collect_direct_nested_children(&child_path, &env.session.nested_quotes);
             let has_deeper = !deeper.is_empty();
@@ -1020,7 +1029,7 @@ fn render_nested_replies_recursive(
                     let clean_com_str = env
                         .stream_index
                         .clean_comments
-                        .get(&quoted_post.no)
+                        .get(&quoted_post.stream_key())
                         .map(String::as_str);
                     let clean_fb = if clean_com_str.is_none() {
                         quoted_post.clean_com()
@@ -1203,11 +1212,14 @@ fn render_nested_replies_recursive(
                 }
 
                 if quoted_post.com.is_some() {
-                    let (com_str, is_clean) =
-                        match env.stream_index.clean_comments.get(&quoted_post.no) {
-                            Some(clean) => (clean.as_str(), true),
-                            None => (quoted_post.com.as_deref().unwrap_or(""), false),
-                        };
+                    let (com_str, is_clean) = match env
+                        .stream_index
+                        .clean_comments
+                        .get(&quoted_post.stream_key())
+                    {
+                        Some(clean) => (clean.as_str(), true),
+                        None => (quoted_post.com.as_deref().unwrap_or(""), false),
+                    };
                     let path_for_com = child_path.clone();
                     let com_id = env
                         .tab_id
@@ -1306,13 +1318,14 @@ fn render_post_header_left(
 ) {
     let p = *env.palette;
     let for_screenshot = env.for_screenshot;
+    let post_key = post.stream_key();
     ui.spacing_mut().button_padding = egui::vec2(3.0, 1.0);
 
     if !for_screenshot && show_select_checkbox {
         let resp = render_post_select_checkbox(ui, is_selected, 11.0, 3, &p);
         if resp.clicked() {
             out_messages.push(Message::PostStream(PostStreamMessage::ToggleSelectPost(
-                post.no,
+                post_key,
             )));
         }
     }
@@ -1342,14 +1355,14 @@ fn render_post_header_left(
                 out_messages.push(Message::PostStream(PostStreamMessage::OpenThread {
                     board_code: board_code.to_string(),
                     thread_no,
-                    post_no: post.no,
+                    post_no: post_key,
                 }));
             } else if resp.middle_clicked() {
                 mark_middle_press_consumed(ui.ctx());
                 out_messages.push(Message::PostStream(PostStreamMessage::OpenThread {
                     board_code: board_code.to_string(),
                     thread_no,
-                    post_no: post.no,
+                    post_no: post_key,
                 }));
             }
         }
@@ -1361,11 +1374,11 @@ fn render_post_header_left(
     } else {
         p.text_primary
     };
-    let num_text = format!("{number_prefix}{}", post.no);
+    let num_text = format!("{number_prefix}{}", post.display_no());
     if for_screenshot {
         ui.label(RichText::new(num_text).size(s_body).color(num_color));
     } else {
-        let num_id = egui_post_number_id(env.tab_id, post.no, right_click_jumps_to_post);
+        let num_id = egui_post_number_id(env.tab_id, post_key, right_click_jumps_to_post);
         let lbl = egui::Label::new(RichText::new(num_text).size(s_body).color(num_color))
             .selectable(true)
             .sense(egui::Sense::click());
@@ -1379,12 +1392,12 @@ fn render_post_header_left(
             out_messages.push(Message::PostStream(PostStreamMessage::QuotePostInThread {
                 board_code: board_code.to_string(),
                 thread_no,
-                post_no: post.no,
+                post_no: post_key,
             }));
         } else if right_click_jumps_to_post && resp.secondary_clicked() {
             mark_card_pointer_consumed(ui.ctx());
             out_messages.push(Message::PostStream(PostStreamMessage::QuoteRightClicked {
-                target: QuoteTarget::Local(post.no),
+                target: QuoteTarget::Local(post_key),
             }));
         }
     }
@@ -1422,6 +1435,9 @@ fn render_post_header_left(
     }
     if show_sticky_badge && post.is_sticky() {
         render_status_pill(ui, "📌 Sticky", p.accent_green, p.text_primary);
+    }
+    if post.is_archive_subpost() {
+        render_status_pill(ui, "Archive", p.bg_card_alt, p.accent);
     }
     if show_deleted_badge && post.is_deleted() {
         render_status_pill(ui, "🗑 Deleted", p.danger, p.text_primary);

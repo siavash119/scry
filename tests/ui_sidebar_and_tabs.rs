@@ -213,6 +213,7 @@ fn test_switching_tabs_does_not_auto_refresh() {
                 resto: 0,
                 ..Default::default()
             }],
+            ..Default::default()
         }));
         state1.focused_idx = 15;
         state1.search_filter = "rust".to_string();
@@ -279,6 +280,7 @@ fn test_background_tab_auto_updates_and_shows_unread_count() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     }));
 
     // Tab 1 (board) is active, Tab 2 is in background
@@ -315,6 +317,7 @@ fn test_background_tab_auto_updates_and_shows_unread_count() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
 
     let _ = app.send(Message::ThreadAutoUpdated {
@@ -387,6 +390,7 @@ fn test_new_posts_badge_counter_lifecycle() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
 
     let _ = app.send(Message::ThreadAutoUpdated {
@@ -433,6 +437,7 @@ fn test_new_posts_badge_counter_lifecycle() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
 
     let _ = app.send(Message::ThreadAutoUpdated {
@@ -1009,7 +1014,7 @@ fn test_unread_count_decreases_as_user_scrolls_to_new_posts() {
         tab_id: t1,
         board_code: "g".to_string(),
         thread_no: 999,
-        result: Ok(rschan::model::api::Thread { posts }),
+        result: Ok(rschan::model::api::Thread::new(posts)),
     });
 
     // 4 new posts arrive (total 14 posts, unread_count = 4)
@@ -1033,9 +1038,7 @@ fn test_unread_count_decreases_as_user_scrolls_to_new_posts() {
         tab_id: t1,
         board_code: "g".to_string(),
         thread_no: 999,
-        result: Ok(rschan::model::api::Thread {
-            posts: updated_posts,
-        }),
+        result: Ok(rschan::model::api::Thread::new(updated_posts)),
     });
 
     assert_eq!(app.tab(t1).unread_count, 4);
@@ -1088,9 +1091,7 @@ fn test_switching_to_tab_with_unread_posts_preserves_badge() {
         tab_id: t1,
         board_code: "g".to_string(),
         thread_no: 100,
-        result: Ok(rschan::model::api::Thread {
-            posts: initial_posts,
-        }),
+        result: Ok(rschan::model::api::Thread::new(initial_posts)),
     });
 
     // User is positioned at post 4 (scroll_y = 200.0)
@@ -1119,9 +1120,7 @@ fn test_switching_to_tab_with_unread_posts_preserves_badge() {
         tab_id: t1,
         board_code: "g".to_string(),
         thread_no: 100,
-        result: Ok(rschan::model::api::Thread {
-            posts: updated_posts,
-        }),
+        result: Ok(rschan::model::api::Thread::new(updated_posts)),
     });
 
     // Verify unread count is 5 on both node and state
@@ -1210,7 +1209,7 @@ fn test_first_tab_switch_after_launch_preserves_unread_count() {
         .collect();
     let _ = app.send(Message::ThreadLoaded {
         tab_id: t2,
-        result: Ok(rschan::model::api::Thread { posts }),
+        result: Ok(rschan::model::api::Thread::new(posts)),
     });
 
     // Unread count MUST STILL BE 5 (user has not scrolled down yet!)

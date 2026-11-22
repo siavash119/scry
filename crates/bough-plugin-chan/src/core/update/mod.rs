@@ -120,6 +120,19 @@ impl ChanCore {
                 result,
             } => {
                 self.archive.invalidate_negative_caches();
+                if result.is_err()
+                    && let Some(state) = tabs.get_mut(tab_id)
+                    && let Some(td) = state.thread_data_mut()
+                    && td.external_archive_source.is_some()
+                    && let Some(p) = td
+                        .posts
+                        .iter_mut()
+                        .find(|p| p.stream_key() == post_no || (p.subnum == 0 && p.no == post_no))
+                {
+                    p.archive_media_unavailable = true;
+                    let _ = state.set_media_expanded_at_path(&[post_no], false);
+                    state.bump_body_pool_clear_epoch();
+                }
                 if let Some(state) = tabs.get(tab_id) {
                     if state.archive_threads().is_some() {
                         self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
@@ -310,6 +323,46 @@ impl ChanCore {
                 PluginTask::none()
             }
             Message::ThreadLoaded { tab_id, result } => {
+                self.apply_thread_fetch_result(tabs, topo, out, tab_id, result, false)
+            }
+            Message::ArchivePostThreadResolved {
+                tab_id,
+                board_code,
+                post_no,
+                resolved_thread_no,
+                result,
+            } => {
+                let is_private = self.is_tab_private(tabs, topo, tab_id);
+                let target_post = self
+                    .pending_route_target_posts
+                    .remove(&(board_code.trim_matches('/').to_lowercase(), post_no))
+                    .unwrap_or(post_no);
+                {
+                    let st = tabs.entry_or_default(tab_id, is_private);
+                    st.show_archive_subposts = self.settings.show_archive_subposts;
+                    st.set_pending_target_post(Some(target_post));
+                }
+                if resolved_thread_no != post_no {
+                    let clean_b = board_code.trim_matches('/').to_lowercase();
+                    let new_title = match &result {
+                        Ok(t) => t
+                            .op()
+                            .map(|op| format!("/{clean_b}/ - {} (#{resolved_thread_no})", op.tab_title(48)))
+                            .unwrap_or_else(|| format!("/{clean_b}/ - #{resolved_thread_no}")),
+                        Err(_) => format!("/{clean_b}/ - #{resolved_thread_no}"),
+                    };
+                    out.route_updates.push(RouteInPlaceUpdate {
+                        tab_id,
+                        route: ChanRoute::Thread {
+                            board_code: clean_b,
+                            thread_no: resolved_thread_no,
+                            title: String::new(),
+                            site: self.settings.site.name.clone(),
+                        },
+                        new_title: Some(new_title),
+                        record_history: false,
+                    });
+                }
                 self.apply_thread_fetch_result(tabs, topo, out, tab_id, result, false)
             }
             Message::MergedLoaded { tab_id, result } => {

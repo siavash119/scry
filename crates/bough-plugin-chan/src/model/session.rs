@@ -347,7 +347,10 @@ impl<'a> PostStream<'a> {
     }
 
     pub fn find_by_no(&self, post_no: u64) -> Option<StreamPostRef<'a>> {
-        self.iter().find(|item| item.post.no == post_no)
+        self.iter().find(|item| {
+            item.post.stream_key() == post_no
+                || (item.post.subnum == 0 && item.post.no == post_no)
+        })
     }
 
     pub fn position_by_no(&self, post_no: u64) -> Option<usize> {
@@ -467,6 +470,7 @@ pub struct StreamVisibilityCache {
     pub fingerprint: (usize, u64, u64, usize),
     pub board_code: String,
     pub view_mode: ThreadViewMode,
+    pub show_archive_subposts: bool,
     pub search_filter: String,
     pub selected_sig: u64,
     pub you_sig: u64,
@@ -569,6 +573,7 @@ pub struct TabSession {
     pub selected_posts: std::collections::BTreeSet<u64>,
     pub screenshot_status: Option<String>,
     pub screenshot_status_set_at: Option<std::time::Instant>,
+    pub show_archive_subposts: bool,
     pub body_pool_clear_epoch: u64,
     pub stream_index_cache: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<StreamIndexData>>>>,
     pub visibility_cache: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<StreamVisibilityCache>>>>,
@@ -610,6 +615,7 @@ impl Default for TabSession {
             selected_posts: std::collections::BTreeSet::new(),
             screenshot_status: None,
             screenshot_status_set_at: None,
+            show_archive_subposts: true,
             body_pool_clear_epoch: 0,
             stream_index_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
             visibility_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
@@ -1253,27 +1259,31 @@ impl TabSession {
 
         for item in stream.iter() {
             let post = item.post;
+            let p_key = post.stream_key();
             if post.has_file() {
                 total_images += 1;
             }
-            post_index_by_no.insert(post.no, item.index);
+            post_index_by_no.insert(p_key, item.index);
             for q in post.extract_reply_quotes() {
-                replies_map.entry(q).or_default().push(post.no);
+                replies_map.entry(q).or_default().push(p_key);
             }
             if let Some(clean) = post.clean_com() {
-                let mut local_quotes = Vec::new();
-                for word in clean.split_whitespace() {
-                    if let Some(QuoteTarget::Local(q_no)) =
-                        crate::model::api::post::parse_quote_target(word)
-                        && !local_quotes.contains(&q_no)
-                    {
-                        local_quotes.push(q_no);
+                if clean.contains(">>") {
+                    let mut local_quotes = Vec::new();
+                    for word in clean.split_whitespace() {
+                        if word.contains(">>")
+                            && let Some(QuoteTarget::Local(q_no)) =
+                                crate::model::api::post::parse_quote_target(word)
+                            && !local_quotes.contains(&q_no)
+                        {
+                            local_quotes.push(q_no);
+                        }
+                    }
+                    if !local_quotes.is_empty() {
+                        local_quotes_by_post.insert(p_key, local_quotes);
                     }
                 }
-                if !local_quotes.is_empty() {
-                    local_quotes_by_post.insert(post.no, local_quotes);
-                }
-                clean_comments.insert(post.no, clean);
+                clean_comments.insert(p_key, clean);
             }
         }
 
@@ -1296,7 +1306,7 @@ impl TabSession {
     /// Returns the cached cleaned comment for `post` in the active stream (or cleans on demand if outside the stream).
     pub fn cached_clean_comment(&self, post: &Post) -> Option<String> {
         post.com.as_ref()?;
-        if let Some(clean) = self.stream_index().clean_comments.get(&post.no) {
+        if let Some(clean) = self.stream_index().clean_comments.get(&post.stream_key()) {
             return Some(clean.clone());
         }
         post.clean_com()
@@ -1359,6 +1369,7 @@ impl TabSession {
             && cached.fingerprint == fp
             && cached.board_code == default_board
             && cached.view_mode == self.view_mode
+            && cached.show_archive_subposts == self.show_archive_subposts
             && cached.search_filter == self.search_filter
             && cached.selected_sig == selected_sig
             && cached.you_sig == you_sig
@@ -1385,6 +1396,7 @@ impl TabSession {
             fingerprint: fp,
             board_code: default_board.to_string(),
             view_mode: self.view_mode,
+            show_archive_subposts: self.show_archive_subposts,
             search_filter: self.search_filter.clone(),
             selected_sig,
             you_sig,
@@ -1588,10 +1600,11 @@ impl TabSession {
                 .as_ref()
                 .is_some_and(|dest| !dest.board_code().eq_ignore_ascii_case(&clean_board));
 
+        let display_no = crate::model::api::post::format_post_key_display(post_no);
         let quote_line = if is_cross_board {
-            format!(">>>/{}/{}", clean_board, post_no)
+            format!(">>>/{}/{}", clean_board, display_no)
         } else {
-            format!(">>{}", post_no)
+            format!(">>{}", display_no)
         };
         if self.draft.comment.is_empty() {
             self.draft.comment_cursor = None;
@@ -1838,7 +1851,7 @@ impl TabSession {
         filters: &[FilterRule],
     ) -> Option<u64> {
         if let Some(stream) = self.post_stream(tab_kind) {
-            return stream.get(idx).map(|item| item.post.no);
+            return stream.get(idx).map(|item| item.post.stream_key());
         }
         match tab_kind {
             TabKind::View(ChanRoute::Board { .. }) => self
@@ -1938,7 +1951,13 @@ impl TabSession {
         mode: ThreadViewMode,
         filters: &[FilterRule],
     ) -> bool {
-        if mode == ThreadViewMode::SelectedOnly && !self.selected_posts.contains(&post.no) {
+        if !self.show_archive_subposts && post.is_archive_subpost() {
+            return false;
+        }
+        if mode == ThreadViewMode::SelectedOnly
+            && !self.selected_posts.contains(&post.stream_key())
+            && !self.selected_posts.contains(&post.no)
+        {
             return false;
         }
         is_post_visible(post, board_code, mode, &self.search_filter, filters)
@@ -3999,7 +4018,9 @@ impl TabSession {
         let new_total = remote_thread.posts.len();
 
         if let Some(target_post) = pending_target
-            && let Some(idx) = remote_thread.posts.iter().position(|p| p.no == target_post)
+            && let Some(idx) = remote_thread.posts.iter().position(|p| {
+                p.stream_key() == target_post || (p.subnum == 0 && p.no == target_post)
+            })
         {
             self.focused_idx = idx;
             let prev_empty = prev_opt.unwrap_or(0) == 0;
@@ -4061,8 +4082,8 @@ impl TabSession {
                 });
             }
         }
-        combined.sort_by_key(|i| i.post.time);
-        combined.dedup_by_key(|i| (i.board_code.clone(), i.thread_no, i.post.no));
+        combined.sort_by_key(|i| (i.post.time, i.post.no, i.post.subnum));
+        combined.dedup_by_key(|i| (i.board_code.clone(), i.thread_no, i.post.stream_key()));
         combined
     }
 
@@ -4304,6 +4325,7 @@ pub fn is_catalog_thread_visible(
             deleted: None,
             archived: None,
             archived_on: None,
+            ..Default::default()
         };
 
         for rule in filters {
@@ -4368,6 +4390,7 @@ mod tests {
                     ..Default::default()
                 },
             ],
+            ..Default::default()
         }
     }
 
@@ -4870,6 +4893,7 @@ mod tests {
                     ..Default::default()
                 },
             ],
+            ..Default::default()
         });
         session.focused_idx = 1; // #101 is not selected
         session.toggle_post_selection(100);
@@ -5058,7 +5082,7 @@ mod tests {
             });
         }
         let kind = TabKind::thread("g", 1000, "Viewport Clamp", "4chan");
-        let mut session = TabSession::with_thread(Thread { posts });
+        let mut session = TabSession::with_thread(Thread::new(posts));
         session.viewport_width = 900.0;
         session.viewport_height = 600.0;
         session.focused_idx = 0;

@@ -77,6 +77,7 @@ impl ChanCore {
 
                 let (target_post, is_initial_load) = {
                     let state = tabs.entry_or_default(tab_id, is_private);
+                    state.show_archive_subposts = self.settings.show_archive_subposts;
                     let (_is_dead, _unread, target_post, is_initial_load) =
                         state.apply_loaded_thread(remote_thread, is_active, node_unread);
                     (target_post, is_initial_load)

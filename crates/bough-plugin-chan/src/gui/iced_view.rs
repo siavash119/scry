@@ -2355,6 +2355,7 @@ mod tests {
                             ..Default::default()
                         },
                     ],
+                    ..Default::default()
                 }),
             },
         );
@@ -2498,6 +2499,7 @@ mod tests {
                         name: "Anonymous".to_string(),
                         ..Default::default()
                     }],
+                    ..Default::default()
                 }),
             },
         );

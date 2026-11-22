@@ -152,6 +152,7 @@ async fn test_standalone_rschan_browser_shell_tabs_keybinds_stash_and_settings()
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
@@ -549,6 +550,7 @@ async fn test_three_mode_container_homogeneous_merged_and_heterogeneous_unified_
                     com: Some("Chan post at t=100".to_string()),
                     ..Default::default()
                 }],
+                ..Default::default()
             }),
         },
     );
@@ -567,6 +569,7 @@ async fn test_three_mode_container_homogeneous_merged_and_heterogeneous_unified_
                     com: Some("Chan post at t=300".to_string()),
                     ..Default::default()
                 }],
+                ..Default::default()
             }),
         },
     );
@@ -1392,9 +1395,7 @@ async fn test_code_review_regressions_ipc_socket_storage_dir_window_dims_keybind
         ext: Some(".png".to_string()),
         ..Default::default()
     };
-    let mock_thread = Thread {
-        posts: vec![mock_op.clone()],
-    };
+    let mock_thread = Thread::new(vec![mock_op.clone()]);
     store.save_thread("g", 99001, &mock_thread);
 
     // Write valid 1x1 PNG thumbnail via write_atomic so VALID_MEDIA_CACHE is warmed
@@ -2533,6 +2534,7 @@ async fn test_plugin_tab_store_route_replacement_undo_restore_and_private_purge_
                         ..Default::default()
                     },
                 ],
+                ..Default::default()
             }),
         },
     );
@@ -3038,6 +3040,7 @@ fn test_dynamic_cli_help_and_effective_theme_screenshot_rendering() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
     store.save_thread("g", 314159, &seeded_thread);
 
@@ -3568,6 +3571,7 @@ fn test_portable_chan_json_and_cli_gui_directory_parity() {
             time: 1_700_000_000,
             ..Default::default()
         }],
+        ..Default::default()
     };
     store
         .save_thread("g", 77777, &thread)
@@ -6432,6 +6436,7 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,

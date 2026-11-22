@@ -1,3 +1,7 @@
+use super::external_archive::{
+    ExternalArchiveProvider, FoolFuukaPostLookup, default_external_archive_providers,
+    parse_foolfuuka_post_response, parse_foolfuuka_thread_response,
+};
 use super::post::Post;
 use super::rate_limiter::{CoalesceThreadKey, InflightThreadHandle};
 pub use super::rate_limiter::{RateLimitConfig, RateLimitOrigin, RateLimiter, RequestPriority};
@@ -69,6 +73,8 @@ pub struct ChanClient {
     tracker: Arc<DownloadTracker>,
     private_bytes: EphemeralMediaBytes,
     rate_limiter: Arc<RateLimiter>,
+    external_archives: Arc<RwLock<Vec<ExternalArchiveProvider>>>,
+    auto_archive: Arc<AtomicBool>,
 }
 
 /// Helper to log outgoing HTTP requests with tracing.
@@ -171,6 +177,8 @@ impl ChanClient {
             tracker: Arc::new(DownloadTracker::default()),
             private_bytes: Arc::new(RwLock::new(HashMap::new())),
             rate_limiter: Arc::new(RateLimiter::new(rate_limits)),
+            external_archives: Arc::new(RwLock::new(default_external_archive_providers())),
+            auto_archive: Arc::new(AtomicBool::new(true)),
         }
     }
 
@@ -183,7 +191,30 @@ impl ChanClient {
             tracker: Arc::new(DownloadTracker::default()),
             private_bytes: Arc::new(RwLock::new(HashMap::new())),
             rate_limiter: Arc::new(RateLimiter::default()),
+            external_archives: Arc::new(RwLock::new(default_external_archive_providers())),
+            auto_archive: Arc::new(AtomicBool::new(true)),
         }
+    }
+
+    pub fn set_external_archives(&self, archives: Vec<ExternalArchiveProvider>) {
+        if let Ok(mut g) = self.external_archives.write() {
+            *g = archives;
+        }
+    }
+
+    pub fn external_archives(&self) -> Vec<ExternalArchiveProvider> {
+        match self.external_archives.read() {
+            Ok(g) => g.clone(),
+            Err(p) => p.into_inner().clone(),
+        }
+    }
+
+    pub fn set_auto_archive(&self, enabled: bool) {
+        self.auto_archive.store(enabled, Ordering::Release);
+    }
+
+    pub fn auto_archive(&self) -> bool {
+        self.auto_archive.load(Ordering::Acquire)
     }
 
     pub fn apply_rate_limits(&self, config: RateLimitConfig) {
@@ -213,6 +244,12 @@ impl ChanClient {
             let b = base.trim().trim_end_matches('/');
             if !b.is_empty() && trimmed.starts_with(b) {
                 return RateLimitOrigin::ChanSite;
+            }
+        }
+        for arch in self.external_archives() {
+            let b = arch.base_url.trim().trim_end_matches('/');
+            if !b.is_empty() && trimmed.starts_with(b) && !arch.domain.trim().is_empty() {
+                return RateLimitOrigin::external_archive(&arch.domain);
             }
         }
         let host = trimmed
@@ -398,10 +435,10 @@ impl ChanClient {
         if !post.has_file() {
             return None;
         }
-        if let Some(s) = store {
-            return s
-                .resolve_thread_thumbnail(board, thread_no, post)
-                .map(MediaKey::Disk);
+        if let Some(s) = store
+            && let Some(disk_path) = s.resolve_thread_thumbnail(board, thread_no, post)
+        {
+            return Some(MediaKey::Disk(disk_path));
         }
         let primary = Self::private_thread_thumbnail_key(board, thread_no, post);
         if self.has_valid_private_media(&primary) {
@@ -454,15 +491,13 @@ impl ChanClient {
         if !post.has_file() {
             return None;
         }
-        match store {
-            Some(s) => s
-                .get_existing_thread_media(board, thread_no, post)
-                .map(MediaKey::Disk),
-            None => {
-                let candidate = Self::private_thread_original_key(board, thread_no, post);
-                self.has_valid_private_media(&candidate).then_some(candidate)
-            }
+        if let Some(s) = store
+            && let Some(disk_path) = s.get_existing_thread_media(board, thread_no, post)
+        {
+            return Some(MediaKey::Disk(disk_path));
         }
+        let candidate = Self::private_thread_original_key(board, thread_no, post);
+        self.has_valid_private_media(&candidate).then_some(candidate)
     }
 
     /// Pure lookup for a board-index OP or reply thumbnail.
@@ -824,6 +859,140 @@ impl ChanClient {
             .await
     }
 
+    /// Sequentially queries enabled `ExternalArchive` providers covering `board` in priority order
+    /// via FoolFuuka `/_/api/chan/thread/?board=<board>&num=<thread_no>`.
+    pub async fn fetch_from_external_archives(
+        &self,
+        board: &str,
+        thread_no: u64,
+        priority: RequestPriority,
+    ) -> Result<Thread, ApiError> {
+        if matches!(self.transport, TransportBackend::Fixture) {
+            return Err(ApiError::NotFound(
+                "ExternalArchive disabled in offline fixture mode".to_string(),
+            ));
+        }
+        let clean_board = ArchiveStore::clean_board(board);
+        let archives = self.external_archives();
+        let any_files_archive = archives.iter().any(|p| p.covers_files(&clean_board));
+        let mut last_err: Option<ApiError> = None;
+
+        for provider in archives.iter().filter(|p| p.covers_board(&clean_board)) {
+            let origin = RateLimitOrigin::external_archive(&provider.domain);
+            let url = provider.foolfuuka_thread_url(&clean_board, thread_no);
+            match self
+                .send_conditional_get_with_origin(&origin, &url, None, priority)
+                .await
+            {
+                TransportOutcome::Ok(body) => {
+                    match parse_foolfuuka_thread_response(
+                        &body,
+                        &clean_board,
+                        thread_no,
+                        &provider.domain,
+                        any_files_archive,
+                    ) {
+                        Ok(thread) => return Ok(thread),
+                        Err(e) => last_err = Some(e),
+                    }
+                }
+                TransportOutcome::RateLimited(msg) => {
+                    last_err = Some(ApiError::InvalidFormat(msg));
+                }
+                TransportOutcome::NotFound | TransportOutcome::Unavailable | TransportOutcome::NotModified => {}
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| {
+            ApiError::NotFound(format!(
+                "Thread /{clean_board}/{thread_no} not found on any enabled ExternalArchive"
+            ))
+        }))
+    }
+
+    /// Queries enabled `ExternalArchive` providers covering `board` via FoolFuuka
+    /// `/_/api/chan/post/?board=<board>&num=<post_no>`.
+    pub async fn resolve_post_from_external_archives(
+        &self,
+        board: &str,
+        post_no: u64,
+        files_only: bool,
+        priority: RequestPriority,
+    ) -> Result<(FoolFuukaPostLookup, String), ApiError> {
+        if matches!(self.transport, TransportBackend::Fixture) {
+            return Err(ApiError::NotFound(
+                "ExternalArchive disabled in offline fixture mode".to_string(),
+            ));
+        }
+        let clean_board = ArchiveStore::clean_board(board);
+        let archives = self.external_archives();
+        let mut last_err: Option<ApiError> = None;
+
+        for provider in archives.iter().filter(|p| {
+            if files_only {
+                p.covers_files(&clean_board)
+            } else {
+                p.covers_board(&clean_board)
+            }
+        }) {
+            let origin = RateLimitOrigin::external_archive(&provider.domain);
+            let url = provider.foolfuuka_post_url(&clean_board, post_no);
+            match self
+                .send_conditional_get_with_origin(&origin, &url, None, priority)
+                .await
+            {
+                TransportOutcome::Ok(body) => match parse_foolfuuka_post_response(&body, &clean_board) {
+                    Ok(lookup) => return Ok((lookup, provider.domain.clone())),
+                    Err(e) => last_err = Some(e),
+                },
+                TransportOutcome::RateLimited(msg) => {
+                    last_err = Some(ApiError::InvalidFormat(msg));
+                }
+                _ => {}
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| {
+            ApiError::NotFound(format!(
+                "Post /{clean_board}/#{post_no} not found on any enabled ExternalArchive"
+            ))
+        }))
+    }
+
+    /// Resolves `(board, post_no)` to its parent `thread_no` using local `ArchiveStore` threads
+    /// first (when `store` is `Some`) and falling back to FoolFuuka `/_/api/chan/post/`.
+    pub async fn resolve_post_thread_no(
+        &self,
+        board: &str,
+        post_no: u64,
+        store: Option<&ArchiveStore>,
+        priority: RequestPriority,
+    ) -> Result<u64, ApiError> {
+        let clean_board = ArchiveStore::clean_board(board);
+        if let Some(s) = store {
+            if s.find_thread_dir(&clean_board, post_no).is_some() {
+                return Ok(post_no);
+            }
+            for (b, dir) in s.find_archived_thread_folders() {
+                if !b.eq_ignore_ascii_case(&clean_board) {
+                    continue;
+                }
+                if let Ok(raw) = std::fs::read_to_string(dir.join("thread.json"))
+                    && let Ok(t) = parse_thread(&raw)
+                    && t.find_post(post_no).is_some()
+                    && let Some(op) = t.op()
+                {
+                    return Ok(op.no);
+                }
+            }
+        }
+
+        let (lookup, _) = self
+            .resolve_post_from_external_archives(&clean_board, post_no, false, priority)
+            .await?;
+        Ok(lookup.thread_no)
+    }
+
     async fn fetch_thread_inner(
         &self,
         clean_board: &str,
@@ -832,6 +1001,16 @@ impl ChanClient {
         priority: RequestPriority,
         inflight: Option<&InflightThreadHandle>,
     ) -> Result<Thread, ApiError> {
+        // Offline fast-path: once a thread is dead (404) AND synced with ExternalArchives,
+        // subsequent opens remain 100% offline with zero network calls!
+        if let Some(s) = store
+            && let Some(existing) = s.load_thread(clean_board, thread_no)
+            && existing.is_dead()
+            && existing.external_archive_synced
+        {
+            return Ok(existing);
+        }
+
         if !matches!(self.transport, TransportBackend::Fixture) {
             self.rate_limiter
                 .await_same_thread_poll_guard(clean_board, thread_no, priority, inflight)
@@ -865,6 +1044,7 @@ impl ChanClient {
             TransportOutcome::Ok(text) => {
                 self.rate_limiter.record_thread_poll(clean_board, thread_no);
                 if let Ok(remote_thread) = parse_thread(&text) {
+                    let save_store = store.filter(|_| self.auto_archive());
                     let final_thread = if let Some(s) = store {
                         if let Some(existing_thread) = s.load_thread(clean_board, thread_no) {
                             let merged =
@@ -873,16 +1053,18 @@ impl ChanClient {
                                 s.save_thread_json(clean_board, thread_no, &text);
                             }
                             merged
+                        } else if let Some(ss) = save_store {
+                            ss.save_thread_json(clean_board, thread_no, &text);
+                            remote_thread
                         } else {
-                            s.save_thread_json(clean_board, thread_no, &text);
                             remote_thread
                         }
                     } else {
                         remote_thread
                     };
 
-                    self.download_thread_thumbnails(store, clean_board, &final_thread);
-                    if let Some(s) = store
+                    self.download_thread_thumbnails(save_store, clean_board, &final_thread);
+                    if let Some(s) = save_store
                         && let Some(loaded) = s.load_thread(clean_board, thread_no)
                     {
                         return Ok(loaded);
@@ -891,15 +1073,53 @@ impl ChanClient {
                 }
             }
             TransportOutcome::NotFound => {
+                // Warm-404: thread was previously cached in local ArchiveStore
                 if let Some(s) = store
-                    && let Some(mut thread) = s.load_thread(clean_board, thread_no)
+                    && let Some(mut existing_thread) = s.load_thread(clean_board, thread_no)
                 {
-                    if let Some(op) = thread.posts.first_mut() {
+                    if !existing_thread.external_archive_synced
+                        && !matches!(self.transport, TransportBackend::Fixture)
+                        && let Ok(archive_thread) = self
+                            .fetch_from_external_archives(clean_board, thread_no, priority)
+                            .await
+                    {
+                        let mut merged =
+                            super::merge_thread_posts(&existing_thread, &archive_thread);
+                        if let Some(op) = merged.posts.first_mut() {
+                            op.archived = Some(1);
+                        }
+                        merged.external_archive_synced = true;
+                        let _ = s.save_thread(clean_board, thread_no, &merged);
+                        self.download_thread_thumbnails(Some(s), clean_board, &merged);
+                        return Ok(merged);
+                    }
+                    if let Some(op) = existing_thread.posts.first_mut() {
                         op.archived = Some(1);
                     }
-                    let _ = s.save_thread(clean_board, thread_no, &thread);
-                    self.download_thread_thumbnails(Some(s), clean_board, &thread);
-                    return Ok(thread);
+                    if !matches!(self.transport, TransportBackend::Fixture) {
+                        existing_thread.external_archive_synced = true;
+                    }
+                    let _ = s.save_thread(clean_board, thread_no, &existing_thread);
+                    self.download_thread_thumbnails(Some(s), clean_board, &existing_thread);
+                    return Ok(existing_thread);
+                }
+
+                // Cold-404: not in local ArchiveStore (or PrivateTab where store is None) -> query ExternalArchives
+                if !matches!(self.transport, TransportBackend::Fixture)
+                    && let Ok(mut archive_thread) = self
+                        .fetch_from_external_archives(clean_board, thread_no, priority)
+                        .await
+                {
+                    if let Some(op) = archive_thread.posts.first_mut() {
+                        op.archived = Some(1);
+                    }
+                    archive_thread.external_archive_synced = true;
+                    let save_store = store.filter(|_| self.auto_archive());
+                    if let Some(s) = save_store {
+                        let _ = s.save_thread(clean_board, thread_no, &archive_thread);
+                    }
+                    self.download_thread_thumbnails(save_store, clean_board, &archive_thread);
+                    return Ok(archive_thread);
                 }
 
                 if let Some(thread) =
@@ -1045,9 +1265,9 @@ impl ChanClient {
         }
 
         let store_cloned = store.cloned();
-        let site = self.site.clone();
         let client = self.clone();
         let posts = thread.posts.clone();
+        let from_ext_archive = thread.external_archive_source.is_some();
         let b = clean_board;
         let op_time = thread.op().map(|op| op.time).unwrap_or(0);
 
@@ -1060,28 +1280,25 @@ impl ChanClient {
             }
 
             for p in posts {
-                if p.has_file() {
-                    let tim = p.tim.unwrap_or(p.no);
-                    let thumb_fname = format!("{}s.jpg", tim);
-                    if client
+                if p.has_file()
+                    && client
                         .resolve_thread_thumbnail(store_cloned.as_ref(), &b, thread_no, &p)
                         .is_none()
-                        && let Some(t_url) = p.thumbnail_url(&site, &b)
-                    {
-                        let _ = client
-                            .download_and_save_thumbnail(
-                                &b,
-                                thread_no,
-                                op_time,
-                                &t_url,
-                                &thumb_fname,
-                                store_cloned.as_ref(),
-                            )
-                            .await;
-                    }
+                {
+                    let _ = client
+                        .download_thread_post_thumbnail(
+                            &b,
+                            thread_no,
+                            op_time,
+                            &p,
+                            from_ext_archive,
+                            store_cloned.as_ref(),
+                        )
+                        .await;
                 }
 
-                if let Some(code) = &p.country
+                if !from_ext_archive
+                    && let Some(code) = &p.country
                     && client.resolve_flag(store_cloned.as_ref(), code).is_none()
                 {
                     let _ = client
@@ -1430,6 +1647,189 @@ impl ChanClient {
             s.sync_thread_in_db(board, thread_no);
         }
         res
+    }
+
+    /// Downloads a thread post's thumbnail, preferring `post.archive_thumb_url` when present and
+    /// falling back to other enabled `ExternalArchive` providers if needed.
+    pub async fn download_thread_post_thumbnail(
+        &self,
+        board: &str,
+        thread_no: u64,
+        op_time: u64,
+        post: &Post,
+        from_external_archive: bool,
+        store: Option<&ArchiveStore>,
+    ) -> Result<MediaKey, ApiError> {
+        let clean_board = ArchiveStore::clean_board(board);
+        let tim = post.tim.unwrap_or(post.no);
+        let thumb_fname = format!("{tim}s.jpg");
+
+        if let Some(existing) = self.resolve_thread_thumbnail(store, &clean_board, thread_no, post)
+        {
+            return Ok(existing);
+        }
+
+        if let Some(ref arch_thumb) = post.archive_thumb_url
+            && !arch_thumb.is_empty()
+            && let Ok(key) = self
+                .download_and_save_thumbnail(
+                    &clean_board,
+                    thread_no,
+                    op_time,
+                    arch_thumb,
+                    &thumb_fname,
+                    store,
+                )
+                .await
+        {
+            return Ok(key);
+        }
+
+        if !from_external_archive
+            && post.archive_thumb_url.is_none()
+            && let Some(site_thumb) = post.thumbnail_url(&self.site, &clean_board)
+            && let Ok(key) = self
+                .download_and_save_thumbnail(
+                    &clean_board,
+                    thread_no,
+                    op_time,
+                    &site_thumb,
+                    &thumb_fname,
+                    store,
+                )
+                .await
+        {
+            return Ok(key);
+        }
+
+        // Fallback across enabled ExternalArchives for this board
+        for provider in self
+            .external_archives()
+            .iter()
+            .filter(|p| p.covers_board(&clean_board))
+        {
+            let origin = RateLimitOrigin::external_archive(&provider.domain);
+            let url = provider.foolfuuka_post_url(&clean_board, post.no);
+            if let TransportOutcome::Ok(body) = self
+                .send_conditional_get_with_origin(&origin, &url, None, RequestPriority::Background)
+                .await
+                && let Ok(lookup) = parse_foolfuuka_post_response(&body, &clean_board)
+                && let Some(ref alt_thumb) = lookup.post.archive_thumb_url
+                && post.archive_thumb_url.as_ref() != Some(alt_thumb)
+                && let Ok(key) = self
+                    .download_and_save_thumbnail(
+                        &clean_board,
+                        thread_no,
+                        op_time,
+                        alt_thumb,
+                        &thumb_fname,
+                        store,
+                    )
+                    .await
+            {
+                return Ok(key);
+            }
+        }
+
+        Err(ApiError::NotFound(format!(
+            "Thumbnail unavailable for /{clean_board}/#{}",
+            post.no
+        )))
+    }
+
+    /// Downloads a thread post's full-size original media, preferring `post.archive_media_url`
+    /// when present and falling back across enabled `files`-capable `ExternalArchive` providers
+    /// when the primary text archive lacks `files` coverage or returns null/404.
+    pub async fn download_thread_post_original_with_fallback(
+        &self,
+        board: &str,
+        thread_no: u64,
+        op_time: u64,
+        post: &Post,
+        from_external_archive: bool,
+        store: Option<&ArchiveStore>,
+    ) -> Result<MediaKey, ApiError> {
+        let clean_board = ArchiveStore::clean_board(board);
+        if let Some(existing) = self.resolve_thread_media(store, &clean_board, thread_no, post) {
+            return Ok(existing);
+        }
+
+        let filename = ArchiveStore::post_original_filename(post);
+        let eff_op_time = if op_time > 0 { op_time } else { post.time };
+
+        if let Some(ref arch_media) = post.archive_media_url
+            && !arch_media.is_empty()
+            && let Ok(key) = self
+                .download_and_save_original(
+                    &clean_board,
+                    thread_no,
+                    eff_op_time,
+                    arch_media,
+                    &filename,
+                    store,
+                )
+                .await
+        {
+            return Ok(key);
+        }
+
+        if !from_external_archive && post.archive_media_url.is_none() {
+            let tim = post.tim.unwrap_or(post.no);
+            let ext = post.ext.as_deref().unwrap_or(".jpg");
+            let site_url = self.site.image_url(&clean_board, tim, ext);
+            if let Ok(key) = self
+                .download_and_save_original(
+                    &clean_board,
+                    thread_no,
+                    eff_op_time,
+                    &site_url,
+                    &filename,
+                    store,
+                )
+                .await
+            {
+                return Ok(key);
+            }
+        }
+
+        // Consult enabled `files`-capable ExternalArchives for this board
+        for provider in self
+            .external_archives()
+            .iter()
+            .filter(|p| p.covers_files(&clean_board))
+        {
+            let origin = RateLimitOrigin::external_archive(&provider.domain);
+            let url = provider.foolfuuka_post_url(&clean_board, post.no);
+            if let TransportOutcome::Ok(body) = self
+                .send_conditional_get_with_origin(
+                    &origin,
+                    &url,
+                    None,
+                    RequestPriority::Interactive,
+                )
+                .await
+                && let Ok(lookup) = parse_foolfuuka_post_response(&body, &clean_board)
+                && let Some(ref alt_media) = lookup.post.archive_media_url
+                && !alt_media.is_empty()
+                && post.archive_media_url.as_ref() != Some(alt_media)
+                && let Ok(key) = self
+                    .download_and_save_original(
+                        &clean_board,
+                        thread_no,
+                        eff_op_time,
+                        alt_media,
+                        &filename,
+                        store,
+                    )
+                    .await
+            {
+                return Ok(key);
+            }
+        }
+
+        Err(ApiError::NotFound(
+            "File unavailable on archive".to_string(),
+        ))
     }
 
     /// Downloads an original full-resolution image or video into the thread's archive folder

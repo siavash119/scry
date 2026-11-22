@@ -115,10 +115,9 @@ impl ChanCore {
         if state.is_dead() {
             return true;
         }
-        state
-            .thread_data()
-            .and_then(|t| t.op())
-            .is_some_and(|op| op.is_archived() || op.closed == Some(1))
+        state.thread_data().is_some_and(|t| {
+            t.is_dead() || t.op().is_some_and(|op| op.is_archived() || op.closed == Some(1))
+        })
     }
 
     fn thread_tab_title_hint(
@@ -908,21 +907,36 @@ impl ChanCore {
                 thread_no,
                 post_no,
             } => {
-                if self.available_post_destinations(tabs, topo, target_id).is_empty() {
+                let opts = self.available_post_destinations(tabs, topo, target_id);
+                if opts.is_empty() {
                     return PluginTask::none();
                 }
                 let default_dest = self.default_post_destination(tabs, topo, target_id);
                 let default_name = self.settings.default_post_name.clone();
+                let reply_candidate = PostDestination::Reply {
+                    board_code: board_code.trim_matches('/').to_string(),
+                    thread_no,
+                };
+                let effective_thread_no = if opts
+                    .iter()
+                    .any(|o| o.destination.same_target(&reply_candidate))
+                {
+                    thread_no
+                } else {
+                    0
+                };
                 {
                     let state = tabs.entry_or_default(target_id, is_priv);
+                    let auto_set = !state.draft.is_open || state.draft.is_content_empty();
                     state.quote_post_with_context_into_draft(
                         post_no,
                         &board_code,
-                        thread_no,
+                        effective_thread_no,
                         None,
                         &default_name,
                     );
-                    if state.draft.destination.is_none()
+                    if (state.draft.destination.is_none()
+                        || (auto_set && effective_thread_no == 0))
                         && let Some(dest) = default_dest
                     {
                         state.draft.set_destination(dest);

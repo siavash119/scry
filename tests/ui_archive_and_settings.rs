@@ -269,6 +269,7 @@ fn test_jk_navigation_skips_hidden_posts_when_filtering_images_only() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
 
     app.tab_mut(t1).set_thread_data(Some(thread));
@@ -348,6 +349,7 @@ fn test_in_page_bottom_search_bar_flow() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
     {
         let state = app.tab_mut(t1);
@@ -674,6 +676,7 @@ fn test_post_font_scaling_keybinds_and_view_rendering() {
             com: Some("Font scaling test comment\n>greentext line\n>>100".to_string()),
             ..Default::default()
         }],
+        ..Default::default()
     };
 
     app.tab_mut(t1).set_thread_data(Some(thread));
@@ -754,6 +757,7 @@ fn test_ui_settings_modal_keybind_updates_in_app() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
 
     {
@@ -1350,7 +1354,7 @@ fn test_jk_navigation_skips_posts_filtered_by_user_settings() {
 
     let _ = app.send(Message::ThreadLoaded {
         tab_id: t1,
-        result: Ok(rschan::model::api::Thread { posts }),
+        result: Ok(rschan::model::api::Thread::new(posts)),
     });
 
     // 2. Add 4chan X filter for crypto / bitcoin
@@ -3222,6 +3226,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
                     ..Default::default()
                 },
             ],
+            ..Default::default()
         }));
         state.focused_idx = 0;
     }

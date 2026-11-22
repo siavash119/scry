@@ -1094,6 +1094,7 @@ mod tests {
                     ..Default::default()
                 },
             ],
+            ..Default::default()
         }
     }
 
@@ -1191,7 +1192,7 @@ mod tests {
             });
         }
         let kind = TabKind::thread("g", 1000, "Viewport Clamp", "4chan");
-        let mut session = TabSession::with_thread(Thread { posts });
+        let mut session = TabSession::with_thread(Thread::new(posts));
         session.viewport_width = 900.0;
         session.viewport_height = 600.0;
         session.focused_idx = 0;

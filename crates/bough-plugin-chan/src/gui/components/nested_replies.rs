@@ -73,10 +73,11 @@ pub fn render_nested_replies_with_width<'a>(
                 "↳ #".to_string()
             };
 
+            let quoted_key = quoted_post.stream_key();
             let is_you = ctx.tab_state.is_you_post(quoted_post.no);
             let quotes_you = ctx.tab_state.quotes_you_post(quoted_post);
 
-            let nested_replies = replies_map.get(&quoted_post.no).cloned().unwrap_or_default();
+            let nested_replies = replies_map.get(&quoted_key).cloned().unwrap_or_default();
             let replies_row =
                 crate::gui::components::rich_comment::render_reply_backlinks_with_you(
                     nested_replies,
@@ -98,7 +99,7 @@ pub fn render_nested_replies_with_width<'a>(
             let comment_el = quoted_post
                 .com
                 .as_deref()
-                .map(|com| render_selectable_comment(ctx, com, &child_path, quoted_post.no, 11.0));
+                .map(|com| render_selectable_comment(ctx, com, &child_path, quoted_key, 11.0));
 
             let (deeper_children, deeper_max_row_w) = render_nested_replies_with_width(
                 &child_path,
@@ -140,7 +141,7 @@ pub fn render_nested_replies_with_width<'a>(
             );
 
             let is_expanded_media = nested_media_mode.is_expanded();
-            let replies_count = replies_map.get(&quoted_post.no).map_or(0, Vec::len);
+            let replies_count = replies_map.get(&quoted_key).map_or(0, Vec::len);
             let unnest_spec = [HeaderItemSpec {
                 label: "✕",
                 font_size: 10.0,
@@ -233,10 +234,10 @@ pub fn render_nested_replies_with_width<'a>(
                     .on_number_click(PostStreamMessage::QuotePostInThread {
                         board_code: info.board_code.to_string(),
                         thread_no: info.thread_no,
-                        post_no: quoted_post.no,
+                        post_no: quoted_key,
                     })
                     .on_number_right_click(PostStreamMessage::QuoteRightClicked {
-                        target: QuoteTarget::Local(quoted_post.no),
+                        target: QuoteTarget::Local(quoted_key),
                     })
                     .on_press(PostStreamMessage::NestedPostFocused(child_path));
             }

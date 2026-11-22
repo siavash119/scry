@@ -19,31 +19,23 @@ pub async fn download_thread_post_original(
     op_time: u64,
     post: Post,
 ) -> (u64, Result<MediaKey, String>) {
-    if let Some(existing) =
-        client.resolve_thread_media(store.as_ref(), &board_code, thread_no, &post)
-    {
-        return (post.no, Ok(existing));
-    }
-
-    let clean_board = ArchiveStore::clean_board(&board_code);
-    let filename = ArchiveStore::post_original_filename(&post);
-    let tim = post.tim.unwrap_or(post.no);
-    let ext = post.ext.as_deref().unwrap_or(".jpg");
-    let remote_url = client.site.image_url(&clean_board, tim, ext);
-    let eff_op_time = if op_time > 0 { op_time } else { post.time };
+    let p_key = post.stream_key();
+    let from_ext = post.archive_media_url.is_some()
+        || post.archive_thumb_url.is_some()
+        || post.archive_media_unavailable;
     match client
-        .download_and_save_original(
-            &clean_board,
+        .download_thread_post_original_with_fallback(
+            &board_code,
             thread_no,
-            eff_op_time,
-            &remote_url,
-            &filename,
+            op_time,
+            &post,
+            from_ext,
             store.as_ref(),
         )
         .await
     {
-        Ok(key) => (post.no, Ok(key)),
-        Err(e) => (post.no, Err(e.to_string())),
+        Ok(key) => (p_key, Ok(key)),
+        Err(e) => (p_key, Err(e.to_string())),
     }
 }
 
@@ -226,6 +218,53 @@ pub fn fetch_thread(
             res
         },
         move |result| Message::ThreadLoaded { tab_id, result },
+    )
+}
+
+pub fn fetch_thread_from_post_url(
+    client: ChanClient,
+    store: Option<ArchiveStore>,
+    tab_id: TabId,
+    board_code: &str,
+    post_no: u64,
+) -> PluginTask<Message> {
+    let b = board_code.to_string();
+    PluginTask::perform(
+        async move {
+            let resolved_thread_no = client
+                .resolve_post_thread_no(
+                    &b,
+                    post_no,
+                    store.as_ref(),
+                    crate::model::api::RequestPriority::Interactive,
+                )
+                .await
+                .unwrap_or(post_no);
+            let res = client
+                .fetch_thread(&b, resolved_thread_no, store.as_ref())
+                .await
+                .map_err(|e| e.to_string());
+            if let (Ok(thread), Some(s)) = (&res, store) {
+                let b_warm = b.clone();
+                let posts = thread.posts.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    for p in &posts {
+                        if p.has_file() {
+                            let _ = s.resolve_thread_thumbnail(&b_warm, resolved_thread_no, p);
+                        }
+                    }
+                })
+                .await;
+            }
+            (b, resolved_thread_no, res)
+        },
+        move |(board_code, resolved_thread_no, result)| Message::ArchivePostThreadResolved {
+            tab_id,
+            board_code,
+            post_no,
+            resolved_thread_no,
+            result,
+        },
     )
 }
 

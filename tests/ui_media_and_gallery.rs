@@ -78,6 +78,7 @@ fn test_e_keybind_downloads_and_expands_images_gifs_not_videos() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
 
     app.tab_mut(t1).set_thread_data(Some(thread));
@@ -190,7 +191,7 @@ fn test_expanding_video_triggers_local_download_and_save() {
         ..Default::default()
     };
 
-    let thread = rschan::model::api::Thread { posts: vec![post] };
+    let thread = rschan::model::api::Thread::new(vec![post]);
     app.tab_mut(t1).set_thread_data(Some(thread));
     app.tab_mut(t1).focused_idx = 0;
 
@@ -221,7 +222,7 @@ fn test_o_keybind_image_expansion_does_not_double_request() {
         h: Some(600),
         ..Default::default()
     };
-    let thread = rschan::model::api::Thread { posts: vec![post] };
+    let thread = rschan::model::api::Thread::new(vec![post]);
     app.tab_mut(t1).set_thread_data(Some(thread));
     app.tab_mut(t1).focused_idx = 0;
 
@@ -266,6 +267,7 @@ fn test_thread_with_video_post_scrollable_does_not_panic_size_hint() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
 
     app.tab_mut(t1).set_thread_data(Some(thread));
@@ -291,9 +293,7 @@ fn test_viewing_thread_does_not_download_original_media_until_expanded() {
         ..Default::default()
     };
 
-    let thread = rschan::model::api::Thread {
-        posts: vec![post.clone()],
-    };
+    let thread = rschan::model::api::Thread::new(vec![post.clone()]);
     app.tab_mut(t1).set_thread_data(Some(thread));
 
     let original_file = rschan::model::archive_store::ArchiveStore::new(&temp_dir)
@@ -338,9 +338,7 @@ fn test_downloaded_original_displays_immediately_on_message() {
         ..Default::default()
     };
 
-    let thread = rschan::model::api::Thread {
-        posts: vec![post.clone()],
-    };
+    let thread = rschan::model::api::Thread::new(vec![post.clone()]);
     app.tab_mut(t1).set_thread_data(Some(thread));
 
     // 1. Expand the image (starts async download task)
@@ -420,9 +418,7 @@ fn test_new_images_load_automatically_without_scrolling_or_manual_refresh() {
         ..Default::default()
     };
 
-    let thread = Thread {
-        posts: vec![post.clone()],
-    };
+    let thread = Thread::new(vec![post.clone()]);
 
     app.tab_mut(t1).set_thread_data(Some(thread));
 
@@ -511,6 +507,7 @@ fn test_toggle_images_only_navigation_and_scroll_preservation() {
                 ..Default::default()
             }, // Text-only post 4
         ],
+        ..Default::default()
     };
 
     {
@@ -610,7 +607,7 @@ fn test_expanded_image_pushes_text_under_image() {
     let orig_file = media_dir.join("1700000001.jpg");
     std::fs::write(&orig_file, VALID_1X1_JPEG).expect("Must write test image");
 
-    let thread = Thread { posts: vec![post] };
+    let thread = Thread::new(vec![post]);
 
     app.tab_mut(t1).set_thread_data(Some(thread));
     app.ensure_comment_contents(t1);
@@ -701,7 +698,7 @@ fn test_thread_view_media_right_click_opens_external() {
         ..Default::default()
     };
 
-    let thread = rschan::model::api::Thread { posts: vec![p1] };
+    let thread = rschan::model::api::Thread::new(vec![p1]);
 
     let _ = app.send(Message::ThreadLoaded {
         tab_id: thread_id,
@@ -773,9 +770,7 @@ fn test_gallery_mode_selection_external_open_and_keybinds() {
         ..Default::default()
     };
 
-    let thread = rschan::model::api::Thread {
-        posts: vec![p1, p2, p3],
-    };
+    let thread = rschan::model::api::Thread::new(vec![p1, p2, p3]);
 
     let _ = app.send(Message::ThreadLoaded {
         tab_id: thread_id,
@@ -1007,6 +1002,7 @@ fn test_selected_post_image_expansion_aligns_post_bottom_only_when_image_stays_i
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
 
     let tab_id = app.add_tab(
@@ -1225,6 +1221,7 @@ fn test_expanded_media_pushes_down_text_only_below_min_text_width() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
 
     // Write local images so ExpandedImage decodes exact handles
