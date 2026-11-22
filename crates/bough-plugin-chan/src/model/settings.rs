@@ -2266,76 +2266,40 @@ impl<C: CommentContent> ChanSettingsState<C> {
                 self.archives_json_path_input = v;
                 SettingsEffect::none()
             }
-            SettingsEdit::ArchivesJsonFilePicked(picked) => {
-                let Some(path) = picked else {
-                    return SettingsEffect::none();
-                };
-                self.archives_json_path_input = path.to_string_lossy().into_owned();
-                match std::fs::read_to_string(&path) {
-                    Ok(raw) => match import_4chan_x_archives_json(
-                        &mut settings.external_archives,
-                        &raw,
-                        MIN_API_MIN_INTERVAL_MS,
-                        MAX_API_MIN_INTERVAL_MS,
-                    ) {
-                        Ok(report) => {
-                            self.sync_external_archive_inputs(settings);
-                            SettingsEffect::save_archives_ok(report.summary_message())
-                        }
-                        Err(e) => SettingsEffect::err(e),
-                    },
-                    Err(e) => SettingsEffect::err(format!(
-                        "Failed to read {}: {e}",
-                        path.display()
-                    )),
+            SettingsEdit::ImportArchivesJsonRaw {
+                raw_json,
+                clear_paste_input,
+            } => match import_4chan_x_archives_json(
+                &mut settings.external_archives,
+                &raw_json,
+                MIN_API_MIN_INTERVAL_MS,
+                MAX_API_MIN_INTERVAL_MS,
+            ) {
+                Ok(report) => {
+                    if clear_paste_input {
+                        self.archives_json_paste_input.clear();
+                    }
+                    self.sync_external_archive_inputs(settings);
+                    SettingsEffect::save_archives_ok(report.summary_message())
                 }
-            }
-            SettingsEdit::ImportArchivesJsonFromFile => {
-                let trimmed = self.archives_json_path_input.trim();
-                if trimmed.is_empty() {
-                    return SettingsEffect::err(
-                        "Choose or enter a path to an archives.json file first.",
-                    );
-                }
-                let path = PathBuf::from(trimmed);
-                match std::fs::read_to_string(&path) {
-                    Ok(raw) => match import_4chan_x_archives_json(
-                        &mut settings.external_archives,
-                        &raw,
-                        MIN_API_MIN_INTERVAL_MS,
-                        MAX_API_MIN_INTERVAL_MS,
-                    ) {
-                        Ok(report) => {
-                            self.sync_external_archive_inputs(settings);
-                            SettingsEffect::save_archives_ok(report.summary_message())
-                        }
-                        Err(e) => SettingsEffect::err(e),
-                    },
-                    Err(e) => SettingsEffect::err(format!(
-                        "Failed to read {}: {e}",
-                        path.display()
-                    )),
-                }
-            }
+                Err(e) => SettingsEffect::err(e),
+            },
             SettingsEdit::ArchivesJsonPasteChanged(v) => {
                 self.archives_json_paste_input = v;
                 SettingsEffect::none()
             }
             SettingsEdit::ImportArchivesJsonPasted => {
-                let raw = self.archives_json_paste_input.clone();
-                match import_4chan_x_archives_json(
-                    &mut settings.external_archives,
-                    &raw,
-                    MIN_API_MIN_INTERVAL_MS,
-                    MAX_API_MIN_INTERVAL_MS,
-                ) {
-                    Ok(report) => {
-                        self.archives_json_paste_input.clear();
-                        self.sync_external_archive_inputs(settings);
-                        SettingsEffect::save_archives_ok(report.summary_message())
-                    }
-                    Err(e) => SettingsEffect::err(e),
-                }
+                let raw_json = self.archives_json_paste_input.clone();
+                self.apply_edit(
+                    settings,
+                    cookie_store,
+                    default_storage,
+                    default_screenshots,
+                    SettingsEdit::ImportArchivesJsonRaw {
+                        raw_json,
+                        clear_paste_input: true,
+                    },
+                )
             }
             SettingsEdit::ClearArchivesJsonPaste => {
                 self.archives_json_paste_input.clear();
@@ -2530,8 +2494,10 @@ pub enum SettingsEdit {
     AddCustomArchiveProvider,
     ResetExternalArchiveProviders,
     ArchivesJsonPathChanged(String),
-    ArchivesJsonFilePicked(Option<PathBuf>),
-    ImportArchivesJsonFromFile,
+    ImportArchivesJsonRaw {
+        raw_json: String,
+        clear_paste_input: bool,
+    },
     ArchivesJsonPasteChanged(String),
     ImportArchivesJsonPasted,
     ClearArchivesJsonPaste,
@@ -2647,6 +2613,10 @@ pub enum SettingsMessage {
     ArchivesJsonPathChanged(String),
     ArchivesJsonFilePicked(Option<PathBuf>),
     ImportArchivesJsonFromFile,
+    ArchivesJsonFileLoaded {
+        path: PathBuf,
+        result: Result<String, String>,
+    },
     ArchivesJsonPasteChanged(String),
     ImportArchivesJsonPasted,
     ClearArchivesJsonPaste,

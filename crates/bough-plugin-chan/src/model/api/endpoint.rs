@@ -230,7 +230,6 @@ fn strip_recognized_chan_host(s: &str) -> Option<&str> {
         "4channel.org/",
         "4chan.org/",
         "a.4cdn.org/",
-        "archive.palanq.win/",
     ] {
         if let Some(rest) = s.strip_prefix(prefix) {
             return Some(rest);
@@ -239,36 +238,27 @@ fn strip_recognized_chan_host(s: &str) -> Option<&str> {
     None
 }
 
+fn host_matches_configured(host_part: &str, candidate: &str) -> bool {
+    !candidate.is_empty()
+        && (host_part.eq_ignore_ascii_case(candidate)
+            || host_part
+                .strip_prefix("www.")
+                .is_some_and(|h| h.eq_ignore_ascii_case(candidate)))
+}
+
 fn strip_recognized_archive_host<'a>(
     s: &'a str,
     archives: &[ExternalArchiveProvider],
 ) -> Option<&'a str> {
     let slash_idx = s.find('/')?;
-    let host_part = &s[..slash_idx];
-    let rest = &s[slash_idx + 1..];
+    let host_part = s.get(..slash_idx)?;
+    let rest = s.get(slash_idx + 1..)?;
 
-    for arch in archives {
+    for arch in archives.iter().filter(|a| a.enabled) {
         let dom = extract_domain_from_url(&arch.domain);
         let base_host = extract_domain_from_url(&arch.base_url);
-        if (!dom.is_empty()
-            && (host_part.eq_ignore_ascii_case(&dom)
-                || host_part
-                    .strip_prefix("www.")
-                    .is_some_and(|h| h.eq_ignore_ascii_case(&dom))
-                || host_part
-                    .strip_prefix("archive.")
-                    .is_some_and(|h| h.eq_ignore_ascii_case(&dom))))
-            || (!base_host.is_empty() && host_part.eq_ignore_ascii_case(&base_host))
-        {
-            return Some(rest);
-        }
-    }
-
-    for builtin in default_external_archive_providers() {
-        if host_part.eq_ignore_ascii_case(&builtin.domain)
-            || host_part
-                .strip_prefix("www.")
-                .is_some_and(|h| h.eq_ignore_ascii_case(&builtin.domain))
+        if host_matches_configured(host_part, &dom)
+            || host_matches_configured(host_part, &base_host)
         {
             return Some(rest);
         }
@@ -440,9 +430,9 @@ pub fn parse_target_url_with_post_and_archives(
 }
 
 /// Parses an input string (full URL, shorthand `board`, or `board/thread_no`) into a board/thread target
-/// and an optional `#p<post_no>` fragment post number.
+/// and an optional `#p<post_no>` fragment post number using built-in `ExternalArchive` providers.
 pub fn parse_target_url_with_post(input: &str) -> Option<(ParsedTarget, Option<u64>)> {
-    parse_target_url_with_post_and_archives(input, &[])
+    parse_target_url_with_post_and_archives(input, &default_external_archive_providers())
 }
 
 /// Parses an input string (full URL, shorthand `board`, or `board/thread_no`) into a board or thread target.
@@ -536,5 +526,85 @@ mod tests {
         assert_eq!(parse_target_url("note:todo"), None);
         assert_eq!(parse_target_url("bough://settings"), None);
         assert_eq!(parse_target_url("example.com"), None);
+    }
+
+    #[test]
+    fn test_parse_target_url_respects_configured_enabled_archives_and_rejects_wildcard_subdomains() {
+        let mut archives = default_external_archive_providers();
+        // Enabled palanq matches both domain (`palanq.win`) and base_url host (`archive.palanq.win`)
+        assert_eq!(
+            parse_target_url_with_post_and_archives(
+                "https://archive.palanq.win/c/thread/12345/#p12350",
+                &archives,
+            ),
+            Some((
+                ParsedTarget::Thread {
+                    board_code: "c".to_string(),
+                    thread_no: 12345,
+                },
+                Some(12350),
+            ))
+        );
+        assert_eq!(
+            parse_target_url_with_post_and_archives(
+                "https://palanq.win/c/thread/12345",
+                &archives,
+            ),
+            Some((
+                ParsedTarget::Thread {
+                    board_code: "c".to_string(),
+                    thread_no: 12345,
+                },
+                None,
+            ))
+        );
+
+        // Unconfigured `archive.<domain>` wildcard subdomain must NOT match
+        assert_eq!(
+            parse_target_url_with_post_and_archives(
+                "https://archive.desuarchive.org/g/thread/12345",
+                &archives,
+            ),
+            None
+        );
+
+        // Disabling palanq stops claiming both `palanq.win` and `archive.palanq.win`
+        for a in &mut archives {
+            if a.id == "palanq" {
+                a.enabled = false;
+            }
+        }
+        assert_eq!(
+            parse_target_url_with_post_and_archives(
+                "https://archive.palanq.win/c/thread/12345",
+                &archives,
+            ),
+            None
+        );
+        assert_eq!(
+            parse_target_url_with_post_and_archives(
+                "https://palanq.win/c/thread/12345",
+                &archives,
+            ),
+            None
+        );
+
+        // Deleting desuarchive from configured archives stops claiming `desuarchive.org`
+        archives.retain(|a| a.id != "desuarchive");
+        assert_eq!(
+            parse_target_url_with_post_and_archives(
+                "https://desuarchive.org/g/thread/12345",
+                &archives,
+            ),
+            None
+        );
+        // Empty configured archives list claims zero archive domains
+        assert_eq!(
+            parse_target_url_with_post_and_archives(
+                "https://desuarchive.org/g/thread/12345",
+                &[],
+            ),
+            None
+        );
     }
 }

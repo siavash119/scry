@@ -264,7 +264,7 @@ pub fn default_external_archive_providers() -> Vec<ExternalArchiveProvider> {
             id: "palanq".to_string(),
             name: "palanq".to_string(),
             domain: "palanq.win".to_string(),
-            base_url: "https://palanq.win".to_string(),
+            base_url: "https://archive.palanq.win".to_string(),
             kind: ExternalArchiveKind::FoolFuuka,
             enabled: true,
             boards: palanq_boards.clone(),
@@ -644,24 +644,6 @@ fn parse_archive_quote_ref(
     }
 }
 
-fn extract_attr_href(open_tag: &str) -> Option<&str> {
-    let lower = open_tag.to_ascii_lowercase();
-    let idx = lower.find("href=")?;
-    let after = &open_tag[idx + 5..].trim_start();
-    if let Some(rest) = after.strip_prefix('"') {
-        let end = rest.find('"')?;
-        Some(&rest[..end])
-    } else if let Some(rest) = after.strip_prefix('\'') {
-        let end = rest.find('\'')?;
-        Some(&rest[..end])
-    } else {
-        let end = after
-            .find(|c: char| c.is_whitespace() || c == '>')
-            .unwrap_or(after.len());
-        Some(&after[..end])
-    }
-}
-
 /// Normalizes FoolFuuka `comment_processed` (or raw `comment`) HTML so rewritten archive anchors
 /// (`/<board>/thread/<t>/#<p>`, `/<board>/post/<p>`, `#q<p>`) become canonical `>>p` / `>>>/board/p`.
 pub fn normalize_foolfuuka_comment_html(
@@ -680,60 +662,61 @@ pub fn normalize_foolfuuka_comment_html(
     // Pass 1: Normalize `<a ... href="...">inner</a>` quote anchors
     let mut pass1 = String::with_capacity(base_html.len());
     let mut cursor = 0usize;
-    while cursor < base_html.len() {
-        let rem = &base_html[cursor..];
-        let Some(rel_a) = rem.find("<a ").or_else(|| rem.find("<A ")) else {
-            pass1.push_str(rem);
-            break;
-        };
-        pass1.push_str(&rem[..rel_a]);
-        let a_start = cursor + rel_a;
-        let after_a = &base_html[a_start..];
-        let Some(open_end_rel) = after_a.find('>') else {
-            pass1.push_str(after_a);
-            break;
-        };
-        let open_tag = &after_a[..=open_end_rel];
-        let body_start = a_start + open_end_rel + 1;
-        let after_open = &base_html[body_start..];
-        let close_rel = after_open
-            .find("</a>")
-            .or_else(|| after_open.find("</A>"));
-        let Some(close_rel_idx) = close_rel else {
-            pass1.push_str(open_tag);
-            cursor = body_start;
-            continue;
-        };
-        let inner_html = &after_open[..close_rel_idx];
-        let after_anchor_idx = body_start + close_rel_idx + 4;
+    while let Some(step) = super::post::next_html_anchor(&base_html, cursor) {
+        match step {
+            super::post::HtmlAnchorStep::Complete {
+                a_start,
+                after_anchor,
+                open_tag,
+                href,
+                inner_html,
+            } => {
+                if let Some(prefix) = base_html.get(cursor..a_start) {
+                    pass1.push_str(prefix);
+                }
+                let inner_trimmed = inner_html.trim();
+                let is_quote_like_inner = inner_trimmed.starts_with("&gt;&gt;")
+                    || inner_trimmed.starts_with(">>")
+                    || inner_trimmed.starts_with("#q")
+                    || inner_trimmed.starts_with("http://")
+                    || inner_trimmed.starts_with("https://")
+                    || inner_trimmed.starts_with('/')
+                    || open_tag.contains("backlink");
 
-        let inner_trimmed = inner_html.trim();
-        let is_quote_like_inner = inner_trimmed.starts_with("&gt;&gt;")
-            || inner_trimmed.starts_with(">>")
-            || inner_trimmed.starts_with("#q")
-            || inner_trimmed.starts_with("http://")
-            || inner_trimmed.starts_with("https://")
-            || inner_trimmed.starts_with('/')
-            || open_tag.contains("backlink");
-
-        if is_quote_like_inner
-            && let Some(href) = extract_attr_href(open_tag)
-            && let Some(normalized) = parse_archive_quote_ref(href, board, thread_no)
-        {
-            // Preserve explicit `,subnum` from inner text if href dropped it
-            if (inner_trimmed.starts_with("&gt;&gt;") || inner_trimmed.starts_with(">>"))
-                && inner_trimmed.contains(',')
-                && !normalized.contains(',')
-                && !normalized.contains("<a ")
-            {
-                pass1.push_str(inner_trimmed);
-            } else {
-                pass1.push_str(&normalized);
+                if is_quote_like_inner
+                    && let Some(href) = href
+                    && let Some(normalized) = parse_archive_quote_ref(href, board, thread_no)
+                {
+                    // Preserve explicit `,subnum` from inner text if href dropped it
+                    if (inner_trimmed.starts_with("&gt;&gt;") || inner_trimmed.starts_with(">>"))
+                        && inner_trimmed.contains(',')
+                        && !normalized.contains(',')
+                        && !normalized.contains("<a ")
+                    {
+                        pass1.push_str(inner_trimmed);
+                    } else {
+                        pass1.push_str(&normalized);
+                    }
+                } else if let Some(orig) = base_html.get(a_start..after_anchor) {
+                    pass1.push_str(orig);
+                }
+                cursor = after_anchor;
             }
-        } else {
-            pass1.push_str(&base_html[a_start..after_anchor_idx]);
+            super::post::HtmlAnchorStep::UnclosedOpenTag {
+                a_start,
+                body_start,
+                open_tag,
+            } => {
+                if let Some(prefix) = base_html.get(cursor..a_start) {
+                    pass1.push_str(prefix);
+                }
+                pass1.push_str(open_tag);
+                cursor = body_start;
+            }
         }
-        cursor = after_anchor_idx;
+    }
+    if let Some(tail) = base_html.get(cursor..) {
+        pass1.push_str(tail);
     }
 
     // Pass 2: Normalize standalone `#q<digits>` tokens outside HTML tags

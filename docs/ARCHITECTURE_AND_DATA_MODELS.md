@@ -6,7 +6,7 @@ This document specifies the framework-agnostic domain model, unified three-tier 
 
 ## 1. Architectural Separation of Concerns (8-Crate Workspace)
 
-To run both the multi-plugin `bough` browser shell and standalone single-plugin distributions like `rschan` across side-by-side pluggable UI frontends (`bough-iced` and `bough-egui`) with zero duplicated shell or plugin controller code, the workspace is organized into eight crates (see [`docs/adr/0001-extract-bough-browser-shell.md`](adr/0001-extract-bough-browser-shell.md), [`docs/adr/0002-unified-plugin-shell-and-standalone-profiles.md`](adr/0002-unified-plugin-shell-and-standalone-profiles.md), [`docs/adr/0003-deepen-view-plugin-and-bough-plugin-kit.md`](adr/0003-deepen-view-plugin-and-bough-plugin-kit.md), [`docs/adr/0004-virtual-stream-and-universal-card.md`](adr/0004-virtual-stream-and-universal-card.md), [`docs/adr/0005-decouple-plugin-core-and-bough-runtime.md`](adr/0005-decouple-plugin-core-and-bough-runtime.md), and [`docs/adr/0006-idiomatic-egui-frontend-for-side-by-side-evaluation.md`](adr/0006-idiomatic-egui-frontend-for-side-by-side-evaluation.md)):
+To run both the multi-plugin `bough` browser shell and standalone single-plugin distributions like `rschan` across side-by-side pluggable UI frontends (`bough-iced` and `bough-egui`) with zero duplicated shell or plugin controller code, the workspace is organized into eight crates (see [`docs/adr/0001-extract-bough-browser-shell.md`](adr/0001-extract-bough-browser-shell.md), [`docs/adr/0002-unified-plugin-shell-and-standalone-profiles.md`](adr/0002-unified-plugin-shell-and-standalone-profiles.md), [`docs/adr/0003-deepen-view-plugin-and-bough-plugin-kit.md`](adr/0003-deepen-view-plugin-and-bough-plugin-kit.md), [`docs/adr/0004-virtual-stream-and-universal-card.md`](adr/0004-virtual-stream-and-universal-card.md), [`docs/adr/0005-decouple-plugin-core-and-bough-runtime.md`](adr/0005-decouple-plugin-core-and-bough-runtime.md), [`docs/adr/0006-idiomatic-egui-frontend-for-side-by-side-evaluation.md`](adr/0006-idiomatic-egui-frontend-for-side-by-side-evaluation.md), and [`docs/adr/0007-external-archives-and-cross-thread-resolution.md`](adr/0007-external-archives-and-cross-thread-resolution.md)):
 
 1. **Pure Browser Shell Data & Card Geometry (`crates/bough-core`):**
    - Zero GUI, OS/network, HTTP, or SQLite dependencies (`serde` + `serde_json` only).
@@ -39,8 +39,8 @@ To run both the multi-plugin `bough` browser shell and standalone single-plugin 
 6. **Feature-Gated Imageboard Plugin (`crates/bough-plugin-chan`):**
    - Single Cargo crate (`default = ["iced"]`, `iced = ["dep:bough-iced", "dep:iced"]`, `egui = ["dep:bough-egui", "dep:egui", "dep:egui_virtual_list"]`) implementing `ChanCore` (`pub type ChanPlugin = ChanCore;`, `impl PluginCore` with `TabState = model::session::TabSession`), optional `#[cfg(feature = "iced")]` `ChanIcedView`, and optional `#[cfg(feature = "egui")]` `ChanEguiView`:
    - **Toolkit-Free Domain, CLI & Controller Layers (`src/model/`, `src/cli.rs`, `src/core/`):**
-     - **API, Archive & SQLite Engine (`model::api`, `model::archive_store`, `model::db`, `model::cookie_store`):** `ChanSite`, `ChanClient` conditional-GET pipeline, `ArchiveStore`, `archive.db` SQLite index, and `CookieStore` (`0600` Unix permissions).
-     - **Pure `TabSession`, Draft, Settings & `ChanCore` (`model::session`, `model::draft`, `model::settings`, `core`):** Pure toolkit-free `TabSession` stored directly in `PluginTabStore<TabSession>`, `ChanSettingsState<String>` + declarative `chan_settings_section_spec` for all 5 `ChanSettingsSection`s (`general`, `auth`, `storage`, `screenshots`, `filters`), `ChanCore` URL routing, `AppCommand` keybind handling, `PluginTask` async fetches/downloads/posts/deletions/Pass login, `ScrollIntent` / `FocusCycleIntent` / `ClipboardPayload` / `ClipboardReadRequest` / `FileDialogRequest` / `PluginScreenshotRequest` emission, `TabBadge` rollups, `Container` merged stream coordination, `FeedItem` projection, and headless CLI `download`, `rescan`, and `rebuild-db` (with `screenshot` routing to `iced` or `egui` offscreen rasterizers according to `ctx.toolkit_id` and enabled features, or returning `NO_UI_RENDERER_SCREENSHOT_ERROR` under `--no-default-features`).
+     - **API, External Archive, Rate Limiter & SQLite Engine (`model::api`, `model::archive_store`, `model::db`, `model::cookie_store`):** `ChanSite`, `ExternalArchiveProvider` (`FoolFuuka` JSON API adapter, 4chan X `archives.json` importer, warm/cold `404` recovery, and cross-thread/deadlink post resolution), two-lane per-origin `RateLimiter` (`RequestPriority::Interactive` vs `Background`, separate `ChanSite` and per-domain `ExternalArchive` spacing buckets + media concurrency semaphores), `ChanClient` conditional-GET pipeline, `ArchiveStore`, `archive.db` SQLite index (`threads`, `user_posts`, and `post_index`), and `CookieStore` (`0600` Unix permissions).
+     - **Pure `TabSession`, Draft, Settings & `ChanCore` (`model::session`, `model::draft`, `model::settings`, `core`):** Pure toolkit-free `TabSession` stored directly in `PluginTabStore<TabSession>` (including recursive local and inline cross-thread quote expansion), `ChanSettingsState<String>` + declarative `chan_settings_section_spec` for all 6 `ChanSettingsSection`s (`general`, `auth`, `storage`, `external_archives`, `screenshots`, `filters`), `ChanCore` URL routing, `AppCommand` keybind handling, `PluginTask` async fetches/downloads/posts/deletions/Pass login, `ScrollIntent` / `FocusCycleIntent` / `ClipboardPayload` / `ClipboardReadRequest` / `FileDialogRequest` / `PluginScreenshotRequest` emission, `TabBadge` rollups, `Container` merged stream coordination, `FeedItem` projection, and headless CLI `download`, `rescan`, and `rebuild-db` (with `screenshot` routing to `iced` or `egui` offscreen rasterizers according to `ctx.toolkit_id` and enabled features, or returning `NO_UI_RENDERER_SCREENSHOT_ERROR` under `--no-default-features`).
    - **Iced View Layer (`#[cfg(feature = "iced")] src/gui/`):** `ChanIcedView` owning `TabId`-keyed `ChanViewCaches` (`ChanBodyPool`, `draft_comment_content`, `MeasuredLayoutCache`, `QuickReplyComposerCache`) purged on tab close/reset and `PrivateTab` teardown, two-phase `scroll_ops` execution of `ScrollIntent`s (preserving `<= 1` `RedrawRequested` per frame), GIF `AnimationTick` `visual_subscription`, `BoardView`, `CatalogView`, `ThreadView`, `ContainerMergedView`, `ArchiveView`, `QuickReplyPanel`, and headless `tiny-skia` `PostScreenshot` rasterization.
    - **Egui View Layer (`#[cfg(feature = "egui")] src/egui_view/`):** `ChanEguiView` owning `TabId`-keyed `ChanEguiTabCache` (`EguiVirtualStreamState` / `VirtualList`, `LayoutJob` galley caches) purged on tab close/reset and `PrivateTab` teardown, native selectable `egui::Label` `LayoutJob` comments with char-index galley cursor hit-testing for `>>quote`s and URLs, `Board`, `Catalog`, `PostStream` (`Thread` & `PluginMerged` `Container` across `All`, `ImagesOnly`, `SelectedOnly`, `Gallery`), `Archive`, `QuickReplyPanel` (with interactive `egui::Painter` multi-layer CAPTCHA puzzle slider & delete-confirmation bar), and headless `wgpu` offscreen `PostScreenshot` rasterization (`egui_view::screenshot`).
 
@@ -74,14 +74,16 @@ To run both the multi-plugin `bough` browser shell and standalone single-plugin 
 - **Country Flag:** `{static_base}/image/country/{country_code_lower}.gif`
 - **Spoiler Image:** `{static_base}/image/spoiler.png` (or `spoiler-{custom_spoiler}.png`)
 
-### URL & Shorthand Target Parser (`parse_target_url`)
-Parses user input from the URL bar or CLI into a `ParsedTarget`:
+### URL & Shorthand Target Parser (`parse_target_url_with_post_and_archives`)
+Parses user input from the URL bar, IPC, or CLI (recognizing `ChanSite` hosts plus enabled `ExternalArchiveProvider` `domain` and `base_url` hosts) into a `(ParsedTarget, Option<u64>)` target + optional `#p<post_no>` / `#q<post_no>` / `#<post_no>[,<subnum>]` fragment post key:
 - `ParsedTarget::Archive { board_code: Option<String> }`:
-  - Matches `archive`, `/archive`, `archive/g`, `/g/archive`.
+  - Matches `archive`, `/archive`, `archive/g`, `/g/archive` (never claimed on external archive hosts).
 - `ParsedTarget::Catalog { board_code: String }`:
   - Matches `/g/catalog`, `g/catalog`, `https://boards.4chan.org/g/catalog`.
 - `ParsedTarget::Thread { board_code: String, thread_no: u64 }`:
-  - Matches `/g/110203754`, `g/110203754`, `/g/thread/110203754`, `https://boards.4chan.org/g/thread/110203754#p110203754`.
+  - Matches `/g/110203754`, `g/110203754`, `/g/thread/110203754`, `https://boards.4chan.org/g/thread/110203754#p110203754`, and enabled FoolFuuka thread URLs such as `https://desuarchive.org/g/thread/110203754/#110203800`.
+- `ParsedTarget::ArchivePost { board_code: String, post_no: u64 }`:
+  - Matches direct FoolFuuka post URLs on enabled `ExternalArchiveProvider` hosts (e.g. `https://desuarchive.org/g/post/77702/`), resolving `post_no -> thread_no` via local `post_index` and FoolFuuka `/_/api/chan/post/` before opening `ChanRoute::Thread`.
 - `ParsedTarget::Board { board_code: String }`:
   - Matches `g`, `/g/`, `https://boards.4chan.org/g/`.
 
@@ -89,16 +91,17 @@ Parses user input from the URL bar or CLI into a `ParsedTarget`:
 
 ## 3. Core API Data Models (`model::api`)
 
-### `Post` Schema
-Represents an Original Post (`resto == 0`) or Reply (`resto > 0`):
-- **Identity & Meta:** `no: u64`, `resto: u64`, `time: u64` (Unix seconds), `now: Option<String>`, `sticky: Option<u8>`, `closed: Option<u8>`, `archived: Option<u8>`, `archived_on: Option<u64>`, `deleted: Option<u8>` (local flag preserved when remote post is deleted).
+### `Post`, `ArchiveSubpost`, & `Thread` Schema
+Represents an Original Post (`resto == 0`), Reply (`resto > 0`), or FoolFuuka `ArchiveSubpost` (`subnum > 0`, encoded via `encode_archive_subpost_key(no, subnum)` below `VIRTUAL_STREAM_SENTINEL_START`, rendered as `#<no>,<subnum>` with an `Archive` badge, and filterable via `settings.show_archive_subposts`):
+- **Identity & Meta:** `no: u64`, `subnum: u64` (`0` for native 4chan posts; `> 0` for `ArchiveSubpost`s), `resto: u64`, `time: u64` (Unix seconds), `now: Option<String>`, `sticky: Option<u8>`, `closed: Option<u8>`, `archived: Option<u8>`, `archived_on: Option<u64>`, `deleted: Option<u8>` (local flag preserved when remote post is deleted).
 - **Author & Badges:** `name: String` (defaults to `"Anonymous"`), `trip: Option<String>`, `id: Option<String>` (poster UID), `capcode: Option<String>`, `country: Option<String>` (2-letter ISO), `country_name: Option<String>`, `since4pass: Option<u32>`.
-- **Content:** `sub: Option<String>` (subject), `com: Option<String>` (raw HTML comment).
-- **Attachment (`tim.is_some()`):**
+- **Content:** `sub: Option<String>` (subject), `com: Option<String>` (raw 4chan HTML or normalized FoolFuuka `comment_processed` HTML; raw `<a href="/<board>/thread/<thread_no>#p<post_no>">` targets are extracted before tag stripping via `extract_html_quote_targets`).
+- **Attachment & External Archive Media (`tim.is_some()`):**
   - `tim: Option<u64>` (server timestamp filename), `filename: Option<String>` (original stem), `ext: Option<String>` (e.g. `".jpg"`, `".png"`, `".gif"`, `".webm"`, `".mp4"`).
   - `fsize: Option<u64>` (bytes), `md5: Option<String>` (24-char base64), `w: Option<u32>`, `h: Option<u32>`, `tn_w: Option<u32>`, `tn_h: Option<u32>`.
   - `spoiler: Option<u8>`, `custom_spoiler: Option<u8>`, `filedeleted: Option<u8>`.
-- **OP Statistics:** `replies: Option<u32>`, `images: Option<u32>`, `omitted_posts: Option<u32>`, `omitted_images: Option<u32>`, `unique_ips: Option<u32>`, `bumplimit: Option<u8>`, `imagelimit: Option<u8>`, `semantic_url: Option<String>`.
+  - `archive_thumb_url: Option<String>`, `archive_media_url: Option<String>`, `archive_media_unavailable: bool` (degrades gracefully to `[File unavailable on archive]` when an archive lacks `files` coverage or DMCA-purges media).
+- **`Thread` Archive Provenance:** `posts: Vec<Post>`, `external_archive_source: Option<String>` (provenance domain when recovered/merged from an `ExternalArchive`), and `external_archive_synced: bool` (prevents repeated warm-404 catch-up polls once synced).
 
 ### HTML Comment Sanitization & Tokenization
 Raw 4chan `com` HTML must be converted into clean, display-ready lines and interactive tokens without panicking on arbitrary UTF-8:
@@ -122,8 +125,10 @@ All path construction, media validation, atomic writes, and SQLite synchronizati
 - **Board-Index Thumbnail Promotion:** When `resolve_post_media` locates a valid fallback thumbnail in `{board}/{YYYY-MM}/index/thumbnails/{tim}s.jpg` (before the thread's own thumbnail has finished downloading), it automatically promotes/copies that thumbnail into `{board}/{YYYY-MM}/{thread_no}/thumbnails/{tim}s.jpg` if the thread directory exists on disk.
 - **Persistence & Indexing:** `load_cached_thread`, `save_and_merge_thread` (atomic `.part` write + ghost post preservation + SQLite upsert), `mark_thread_dead_on_404` (`archived = Some(1)`), `sync_thread_archive_status`, `rescan_all_to_db`.
 
-### `ChanClient` Conditional-GET Pipeline & Transport Seam (`crates/bough-plugin-chan/src/model/api/client.rs`)
-- `ChanClient` executes all JSON fetches (`get_boards`, `get_catalog`, `get_threads`, `get_index_page`, `get_thread`, `get_archive_list`) through a single generic conditional-GET pipeline (`fetch_cached_json`) over an internal `TransportBackend` enum (`TransportBackend::Reqwest` in production, `TransportBackend::Fixture(Arc<dyn Fn(&str, Option<SystemTime>) -> Result<TransportResponse, ApiError>>)` in deterministic offline tests).
+### `ChanClient` Conditional-GET, RateLimiter & `ExternalArchive` Fallback (`crates/bough-plugin-chan/src/model/api/client.rs`)
+- `ChanClient` executes all JSON and media requests through a two-lane per-origin `RateLimiter` (`RequestPriority::Interactive` preempting `RequestPriority::Background`, with independent spacing buckets for `ChanSite` (`1,000 ms` default) and each `ExternalArchiveProvider` domain (`1,500 ms` default or `min_interval_ms_override`), separate media concurrency semaphores (`4` for `ChanSite`, `2` per `ExternalArchive`), and HTTP `429` `Retry-After` backoff) over an internal `TransportBackend` enum (`TransportBackend::Reqwest` in production, `TransportBackend::Fixture` in offline tests).
+- **Warm-404 & Cold-404 Recovery:** When `ChanSite` returns `404` on a thread fetch, `ChanClient` queries enabled `ExternalArchiveProvider`s covering that board in priority order (`/_/api/chan/thread/?board=<b>&num=<t>`), preserving local `GhostPost`s via `merge_thread_posts` on warm-404 catch-up, resolving missing `files` URLs from secondary file-hosting archives, and setting `external_archive_synced = true` so dead threads stop polling.
+- **3-Step `post_no -> thread_no` Resolution (`resolve_post_thread_no`):** Cross-thread quotes and deadlinks resolve `thread_no` via `(1)` raw `<a href="/<board>/thread/<thread_no>#p<post_no>">` anchor metadata -> `(2)` local SQLite `post_index (board, post_no)` -> `(3)` FoolFuuka `/_/api/chan/post/?board=<b>&num=<p>` (with zero speculative `ChanSite` probes on deadlinks).
 
 ### Directory Layout
 Root archive directory defaults to `dirs::data_dir()/rschan/archives/` (configurable via settings or `-d` CLI flag):
@@ -210,6 +215,14 @@ CREATE TABLE IF NOT EXISTS user_posts (
     PRIMARY KEY (board, post_no)
 );
 CREATE INDEX IF NOT EXISTS idx_user_posts_thread ON user_posts(board, thread_no);
+
+CREATE TABLE IF NOT EXISTS post_index (
+    board TEXT NOT NULL,
+    post_no INTEGER NOT NULL,
+    thread_no INTEGER NOT NULL,
+    PRIMARY KEY (board, post_no)
+);
+CREATE INDEX IF NOT EXISTS idx_post_index_thread ON post_index(board, thread_no);
 ```
 
 ### `is_fully_archived` Detection

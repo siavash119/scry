@@ -453,27 +453,41 @@ impl ChanCore {
             return;
         }
         let mut you_map = std::collections::HashMap::new();
+        let mut per_board_maps = std::collections::HashMap::new();
         match kind {
             TabKind::View(ChanRoute::Thread {
                 board_code,
                 thread_no,
                 ..
             }) => {
-                you_map.extend(self.archive.get_user_posts_for_board(board_code));
-                you_map.extend(
-                    self.archive
-                        .get_user_posts_for_thread(board_code, *thread_no),
-                );
+                let clean_b = crate::model::archive_store::ArchiveStore::clean_board(board_code);
+                let mut b_map = self.archive.get_user_posts_for_board(&clean_b);
+                b_map.extend(self.archive.get_user_posts_for_thread(&clean_b, *thread_no));
+                self.public_board_you_posts
+                    .insert(clean_b.clone(), b_map.clone());
+                per_board_maps.insert(clean_b, b_map.clone());
+                you_map.extend(b_map);
             }
             TabKind::View(ChanRoute::Board { board_code, .. })
             | TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
-                you_map.extend(self.archive.get_user_posts_for_board(board_code));
+                let clean_b = crate::model::archive_store::ArchiveStore::clean_board(board_code);
+                let b_map = self.archive.get_user_posts_for_board(&clean_b);
+                self.public_board_you_posts
+                    .insert(clean_b.clone(), b_map.clone());
+                per_board_maps.insert(clean_b, b_map.clone());
+                you_map.extend(b_map);
             }
             TabKind::Container => {
                 let mut seen_boards = std::collections::HashSet::new();
                 for child in Self::collect_child_threads(topo, tab_id) {
-                    if seen_boards.insert(child.board_code.clone()) {
-                        you_map.extend(self.archive.get_user_posts_for_board(&child.board_code));
+                    let clean_b =
+                        crate::model::archive_store::ArchiveStore::clean_board(&child.board_code);
+                    if seen_boards.insert(clean_b.clone()) {
+                        let b_map = self.archive.get_user_posts_for_board(&clean_b);
+                        self.public_board_you_posts
+                            .insert(clean_b.clone(), b_map.clone());
+                        you_map.extend(b_map.clone());
+                        per_board_maps.insert(clean_b, b_map);
                     }
                 }
             }
@@ -484,6 +498,9 @@ impl ChanCore {
             let state = tabs.entry_or_default(tab_id, false);
             let changed = state.you_posts != you_map;
             state.you_posts = you_map;
+            for (b, bm) in per_board_maps {
+                state.cross_board_you_posts.insert(b, bm);
+            }
             state.you_posts_loaded = true;
             state.recalculate_unread_you_count();
             if changed {
@@ -686,8 +703,24 @@ impl ChanCore {
 
         tabs.entry_or_default(tab_id, is_private)
             .apply_you_post_toggle(post_no, is_now_you, &default_pwd);
+        let clean_b = crate::model::archive_store::ArchiveStore::clean_board(&board_code);
         if !is_private {
+            if let Some(bm) = self.public_board_you_posts.get_mut(&clean_b) {
+                if is_now_you {
+                    bm.insert(post_no, default_pwd.clone());
+                } else {
+                    bm.remove(&post_no);
+                }
+            }
             for (other_id, state) in tabs.iter_live_mut() {
+                if let Some(bm) = state.cross_board_you_posts.get_mut(&clean_b) {
+                    if is_now_you {
+                        bm.insert(post_no, default_pwd.clone());
+                    } else {
+                        bm.remove(&post_no);
+                    }
+                    state.bump_body_pool_clear_epoch();
+                }
                 if other_id != tab_id {
                     state.you_posts_loaded = false;
                 }

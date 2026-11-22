@@ -197,7 +197,19 @@ fn spawn_cross_thread_ui_rig() -> CrossThreadUiRig {
                                             "op": "0",
                                             "timestamp": "1710000040",
                                             "name": "Backlinker",
-                                            "comment_processed": "&gt;&gt;999 backlink reply inside /v/888"
+                                            "comment_processed": "&gt;&gt;999 backlink reply inside /v/888",
+                                            "media": {{
+                                                "spoiler": "0",
+                                                "media_orig": "17100000401002.png",
+                                                "media_filename": "purged_dmca.png",
+                                                "media_w": "320",
+                                                "media_h": "240",
+                                                "media_size": "1024",
+                                                "preview_w": "120",
+                                                "preview_h": "90",
+                                                "thumb_link": "{base}/v/thumb/1710/17100000401002s.jpg",
+                                                "media_link": "{base}/v/missing_image/17100000401002.png"
+                                            }}
                                         }}
                                     }}
                                 }}
@@ -223,6 +235,10 @@ fn spawn_cross_thread_ui_rig() -> CrossThreadUiRig {
                         );
                         let _ = sock.write_all(hdr.as_bytes());
                         let _ = sock.write_all(VALID_1X1_PNG);
+                    } else if path.contains("/v/missing_image/") {
+                        let _ = sock.write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
                     } else {
                         let body = r#"{"error":"Not found."}"#;
                         let resp = format!(
@@ -321,6 +337,10 @@ fn test_egui_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_notfou
         chan.settings.external_archives = vec![loopback_b4k_provider(&rig.archive_base)];
         chan.settings_state.sync_from_settings(&chan.settings);
         chan.rebuild_client();
+        // Seed cross-board `(You)` collision: `/g/#999` is `(You)` (host board), `/v/#999` is NOT `(You)`,
+        // while `/v/#1002` IS `(You)` on `/v/`!
+        chan.archive.record_user_post("g", 900, 999, "pw");
+        chan.archive.record_user_post("v", 888, 1002, "pw");
     }
 
     let ctx = egui::Context::default();
@@ -387,8 +407,19 @@ fn test_egui_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_notfou
         "Resolved inline card must render target post body"
     );
     assert!(
-        contains_rendered_substr(&out_resolved, ">>1002"),
-        "Resolved inline card must render Replies: >>1002 backlink from cached target thread"
+        contains_rendered_substr(&out_resolved, ">>1002 (You)"),
+        "Resolved inline /v/#999 card must render Replies: >>1002 (You) backlink from /v/ user_posts"
+    );
+    let has_exact_text = |output: &egui::FullOutput, exact: &str| -> bool {
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_shape_texts(&clipped.shape, &mut texts);
+        }
+        texts.iter().any(|t| t == exact)
+    };
+    assert!(
+        !has_exact_text(&out_resolved, "(You)"),
+        "Host-board /g/#999 (You) must NEVER falsely mark cross-board inline /v/#999 card as (You)"
     );
 
     // 3. Focus #101 (idx 1), step `J` (`NavigateNextNested`) onto `[101, key_v_999]`, and press `C` (`ToggleSubNesting`):
@@ -413,6 +444,50 @@ fn test_egui_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_notfou
         contains_rendered_substr(&out_recursive, "Archived /v/888 OP body")
             && contains_rendered_substr(&out_recursive, "backlink reply inside /v/888"),
         "Pressing `C` on focused inline cross-thread card must recursively expand its quotes & backlinks"
+    );
+    assert!(
+        has_exact_text(&out_recursive, "(You)"),
+        "True cross-board (You) post /v/#1002 must render (You) badge when expanded inline on /g/100"
+    );
+
+    // 3b. Expanding full media on inline cross-thread card `[101, key_v_999, key_v_1002]` whose `media_link`
+    //     404s on the archive marks `archive_media_unavailable = true`, collapses expanded state, and renders
+    //     `"[File unavailable on archive]"` on the compact inline card!
+    let key_v_999_egui = encode_cross_thread_child_key("v", 999);
+    let key_v_1002_egui = encode_cross_thread_child_key("v", 1002);
+    let unavail_path = vec![101, key_v_999_egui, key_v_1002_egui];
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::ToggleExpandMedia(unavail_path.clone())),
+    );
+    let mut out_unavail = shell.run_headless_frame(&ctx, frame_input());
+    for _ in 0..60 {
+        if contains_rendered_substr(&out_unavail, "[File unavailable on archive]") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        out_unavail = shell.run_headless_frame(&ctx, frame_input());
+    }
+    assert!(
+        contains_rendered_substr(&out_unavail, "[File unavailable on archive]"),
+        "ChanEguiView compact inline cross-thread card must render [File unavailable on archive] after 404 media download"
+    );
+    let (is_still_exp, marked_unavail) = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(main_tab_id))
+        .map(|s| {
+            let exp = s.media_expansion_mode_at_path(&unavail_path).is_expanded();
+            let flag = s
+                .cross_threads
+                .get(&("v".to_string(), 888))
+                .and_then(|th| th.find_post(1002))
+                .is_some_and(|p| p.archive_media_unavailable);
+            (exp, flag)
+        })
+        .expect("tab session");
+    assert!(
+        marked_unavail && !is_still_exp,
+        "Failed cross-thread media download must mark archive_media_unavailable=true and collapse nested path; got marked={marked_unavail}, expanded={is_still_exp}"
     );
 
     // 4. Quoting `#999` from inline `/v/#888` card while on `/g/100` inserts cross-board `>>>/v/999`!
@@ -591,6 +666,8 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
         chan.settings.external_archives = vec![loopback_b4k_provider(&rig.archive_base)];
         chan.settings_state.sync_from_settings(&chan.settings);
         chan.rebuild_client();
+        chan.archive.record_user_post("g", 900, 999, "pw");
+        chan.archive.record_user_post("v", 888, 1002, "pw");
     }
 
     let tab_id = app.add_tab(
@@ -681,6 +758,59 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
         "ChanIcedView must mount Resolved inline PostCard at &[101, key_v_999]"
     );
 
+    let iced_has_exact_text = |app: &common::TestApp, exact: &str| -> bool {
+        struct ExactTextOp {
+            exact: String,
+            found: bool,
+        }
+        impl Operation<bool> for ExactTextOp {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<bool>)) {
+                operate(self);
+            }
+            fn text(
+                &mut self,
+                _id: Option<&iced::widget::Id>,
+                _bounds: Rectangle,
+                text: &mut dyn iced::advanced::widget::operation::Text,
+            ) {
+                if *text.text() == self.exact {
+                    self.found = true;
+                }
+            }
+            fn finish(&self) -> iced::advanced::widget::operation::Outcome<bool> {
+                iced::advanced::widget::operation::Outcome::Some(self.found)
+            }
+        }
+        let mut root = app.view();
+        let mut tree = iced::advanced::widget::Tree::empty();
+        tree.diff(&mut root);
+        root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+        let sz = tree.size;
+        let mut op = ExactTextOp {
+            exact: exact.to_string(),
+            found: false,
+        };
+        root.operate(
+            &mut tree,
+            Layout::new(sz),
+            &viewport,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op),
+        );
+        matches!(
+            op.finish(),
+            iced::advanced::widget::operation::Outcome::Some(true)
+        )
+    };
+    assert!(
+        !iced_has_exact_text(&app, "(You)"),
+        "ChanIcedView: host-board /g/#999 (You) must NEVER falsely mark cross-board /v/#999 as (You)"
+    );
+    assert!(
+        iced_has_exact_text(&app, ">>1002 (You)"),
+        "ChanIcedView: inline /v/#999 must highlight >>1002 (You) backlink from /v/ user_posts"
+    );
+
     // 2. Focus #101 (idx 1), step `J` onto `[101, key_v_999]`, and press `C` (`ToggleSubNesting`):
     //    mounts deeper recursive cross-board cards `[101, key_v_999, key_v_888]` and `[101, key_v_999, key_v_1002]`!
     let _ = app.send(map_post_stream_ui_message(UiPostStreamMessage::PostFocused(1)));
@@ -698,6 +828,102 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
         nested_card_mounted(&app, &[101, key_v_999, key_v_888])
             && nested_card_mounted(&app, &[101, key_v_999, key_v_1002]),
         "ChanIcedView must mount recursive cross-thread child PostCards under &[101, key_v_999]"
+    );
+    assert!(
+        iced_has_exact_text(&app, "(You)"),
+        "ChanIcedView: true cross-board (You) post /v/#1002 must render (You) badge when expanded inline"
+    );
+
+    // 2b. Expanding full media on inline cross-thread card `[101, key_v_999, key_v_1002]` whose `media_link`
+    //     404s marks `archive_media_unavailable = true`, collapses nested media path, and renders
+    //     `"[File unavailable on archive]"` in ChanIcedView!
+    let iced_unavail_path = vec![101, key_v_999, key_v_1002];
+    let _ = app.send(map_post_stream_ui_message(
+        UiPostStreamMessage::ToggleExpandMedia(iced_unavail_path.clone()),
+    ));
+    let p_1002 = app
+        .tab(tab_id)
+        .cross_threads
+        .get(&("v".to_string(), 888))
+        .and_then(|th| th.find_post(1002))
+        .cloned()
+        .expect("post 1002 in cross_threads");
+    let (dl_pno, dl_res) = rschan::core::tasks::download_thread_post_original(
+        app.chan().client.clone(),
+        Some(app.chan().archive.clone()),
+        "v".to_string(),
+        888,
+        1_710_000_000,
+        p_1002,
+    )
+    .await;
+    assert!(dl_res.is_err(), "expected 404 media_link download to fail");
+    let _ = app.send(Message::OriginalMediaDownloaded {
+        tab_id,
+        post_no: dl_pno,
+        result: dl_res,
+    });
+    assert!(
+        !app.tab(tab_id)
+            .media_expansion_mode_at_path(&iced_unavail_path)
+            .is_expanded(),
+        "ChanIcedView must collapse nested cross-thread media path on download failure"
+    );
+    assert!(
+        app.tab(tab_id)
+            .cross_threads
+            .get(&("v".to_string(), 888))
+            .and_then(|th| th.find_post(1002))
+            .is_some_and(|p| p.archive_media_unavailable),
+        "Cross-thread post 1002 must be marked archive_media_unavailable=true"
+    );
+    let iced_contains_text = |app: &common::TestApp, needle: &str| -> bool {
+        struct TextSearchOp {
+            needle: String,
+            found: bool,
+        }
+        impl Operation<bool> for TextSearchOp {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<bool>)) {
+                operate(self);
+            }
+            fn text(
+                &mut self,
+                _id: Option<&iced::widget::Id>,
+                _bounds: Rectangle,
+                text: &mut dyn iced::advanced::widget::operation::Text,
+            ) {
+                if text.text().contains(&self.needle) {
+                    self.found = true;
+                }
+            }
+            fn finish(&self) -> iced::advanced::widget::operation::Outcome<bool> {
+                iced::advanced::widget::operation::Outcome::Some(self.found)
+            }
+        }
+        let mut root = app.view();
+        let mut tree = iced::advanced::widget::Tree::empty();
+        tree.diff(&mut root);
+        root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+        let sz = tree.size;
+        let mut op = TextSearchOp {
+            needle: needle.to_string(),
+            found: false,
+        };
+        root.operate(
+            &mut tree,
+            Layout::new(sz),
+            &viewport,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op),
+        );
+        matches!(
+            op.finish(),
+            iced::advanced::widget::operation::Outcome::Some(true)
+        )
+    };
+    assert!(
+        iced_contains_text(&app, "[File unavailable on archive]"),
+        "ChanIcedView compact inline cross-thread card must render [File unavailable on archive]"
     );
 
     // 3. Quoting `#999` from inline `/v/#888` card inserts `>>>/v/999` into `/g/100` Quick Reply!

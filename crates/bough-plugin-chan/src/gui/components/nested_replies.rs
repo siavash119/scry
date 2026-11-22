@@ -7,7 +7,7 @@ use crate::gui::components::post_card::{
     HeaderItemSpec, PostCard, PostCardWidthSpec, PostMediaLayoutConfig, PostMediaRequest,
     build_thread_post_media_with_zoom, resolve_post_card_width_with_mode,
 };
-use crate::gui::components::rich_comment::{QuoteAction, render_selectable_comment};
+use crate::gui::components::rich_comment::{QuoteAction, render_selectable_comment_with_you};
 use crate::gui::components::thread_view::{post_body_path_card_id, post_path_card_id};
 use crate::gui::components::{PostStreamMessage, ViewContext};
 use crate::model::api::post::{
@@ -36,6 +36,24 @@ pub fn render_nested_replies<'a>(
 }
 
 pub fn render_nested_replies_with_width<'a>(
+    current_path: &[u64],
+    find_post: &impl Fn(u64) -> Option<NestedPostInfo<'a>>,
+    replies_map: &HashMap<u64, Vec<u64>>,
+    for_screenshot: bool,
+    ctx: ViewContext<'a, '_>,
+) -> (Vec<Element<'a, PostStreamMessage>>, f32) {
+    render_nested_replies_with_width_and_board(
+        "",
+        current_path,
+        find_post,
+        replies_map,
+        for_screenshot,
+        ctx,
+    )
+}
+
+pub fn render_nested_replies_with_width_and_board<'a>(
+    host_board: &str,
     current_path: &[u64],
     find_post: &impl Fn(u64) -> Option<NestedPostInfo<'a>>,
     replies_map: &HashMap<u64, Vec<u64>>,
@@ -217,8 +235,15 @@ pub fn render_nested_replies_with_width<'a>(
 
             let quoted_key = quoted_post.stream_key();
             let comment_cache_key = if is_cross { quoted_no } else { quoted_key };
-            let is_you = ctx.tab_state.is_you_post(quoted_post.no);
-            let quotes_you = ctx.tab_state.quotes_you_post(quoted_post);
+            let empty_you_map: HashMap<u64, String> = HashMap::new();
+            let child_you_map = ctx
+                .tab_state
+                .you_posts_for_board(host_board, info.board_code)
+                .unwrap_or(&empty_you_map);
+            let is_you = child_you_map.contains_key(&quoted_post.no);
+            let quotes_you =
+                ctx.tab_state
+                    .quotes_you_post_on_board(host_board, info.board_code, quoted_post);
 
             let nested_replies = if is_cross {
                 ctx.tab_state
@@ -238,7 +263,7 @@ pub fn render_nested_replies_with_width<'a>(
                     p.bg_card,
                     10.0,
                     palette,
-                    &ctx.tab_state.you_posts,
+                    child_you_map,
                     |action| match action {
                         QuoteAction::LeftClicked { path, target } => {
                             PostStreamMessage::QuoteLeftClicked { path, target }
@@ -250,10 +275,18 @@ pub fn render_nested_replies_with_width<'a>(
                 );
 
             let comment_el = quoted_post.com.as_deref().map(|com| {
-                render_selectable_comment(ctx, com, &child_path, comment_cache_key, 11.0)
+                render_selectable_comment_with_you(
+                    ctx,
+                    com,
+                    &child_path,
+                    comment_cache_key,
+                    11.0,
+                    child_you_map,
+                )
             });
 
-            let (deeper_children, deeper_max_row_w) = render_nested_replies_with_width(
+            let (deeper_children, deeper_max_row_w) = render_nested_replies_with_width_and_board(
+                host_board,
                 &child_path,
                 find_post,
                 replies_map,
@@ -270,7 +303,8 @@ pub fn render_nested_replies_with_width<'a>(
 
             let nested_media_mode = ctx.tab_state.media_expansion_mode_at_path(&child_path);
             let ext_media_no = if is_cross { quoted_no } else { quoted_post.no };
-            let (_, nested_media, should_push_down, _) = build_thread_post_media_with_zoom(
+            let (nested_file_info, nested_media, should_push_down, _) =
+                build_thread_post_media_with_zoom(
                 ctx.with_layout(stream_avail_nested_w + 24.0, available_h, 110.0),
                 PostMediaRequest {
                     board_code: info.board_code,
@@ -322,7 +356,7 @@ pub fn render_nested_replies_with_width<'a>(
                     max_expanded_height: available_h,
                     max_thumb_box: 110.0,
                     is_expanded_media,
-                    show_file_info: false,
+                    show_file_info: quoted_post.archive_media_unavailable,
                     replies_count,
                     clean_comment: None,
                     number_prefix: &num_prefix,
@@ -369,6 +403,18 @@ pub fn render_nested_replies_with_width<'a>(
                 .is_you(is_you)
                 .quotes_you(quotes_you)
                 .background(nested_bg)
+                .file_info(if quoted_post.archive_media_unavailable {
+                    nested_file_info.or_else(|| {
+                        Some(
+                            text("[File unavailable on archive]")
+                                .size((10.0 * ctx.font_scale).round())
+                                .color(p.text_muted)
+                                .boxed(),
+                        )
+                    })
+                } else {
+                    None
+                })
                 .media(nested_media, should_push_down)
                 .replies_row(replies_row)
                 .comment(comment_el);

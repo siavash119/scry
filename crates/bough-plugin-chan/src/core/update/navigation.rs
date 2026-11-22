@@ -7,7 +7,7 @@ use crate::core::geometry::clamp_focus_to_viewport_headless;
 use crate::core::message::Message;
 use crate::core::tasks::{
     fetch_archive_threads, fetch_board, fetch_catalog, fetch_container, fetch_thread,
-    fetch_thread_from_post_url,
+    fetch_thread_from_post_url, fetch_thread_with_existing,
 };
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession, ViewSyncHint};
 use crate::model::api::{CatalogExt, parse_catalog, parse_index_page};
@@ -646,9 +646,23 @@ impl ChanCore {
         thread_no: u64,
         post_no: Option<u64>,
     ) -> PluginTask<Message> {
+        self.open_cross_thread_tab_from(topo, out, topo.active_tab, board_code, thread_no, post_no)
+    }
+
+    pub(crate) fn open_cross_thread_tab_from(
+        &mut self,
+        topo: ChanTopology<'_>,
+        out: &mut ChanOutcome,
+        source_tab_id: Option<TabId>,
+        board_code: String,
+        thread_no: u64,
+        post_no: Option<u64>,
+    ) -> PluginTask<Message> {
         let clean_board = board_code.trim_matches('/').to_lowercase();
         let target_post = post_no.unwrap_or(thread_no);
-        let sibling_parent_id = topo.active_tab.and_then(|id| topo.tab_parent(id));
+        let sibling_parent_id = source_tab_id
+            .or(topo.active_tab)
+            .and_then(|id| topo.tab_parent(id));
         let title = format!("/{}/ - #{}", clean_board, thread_no);
         self.pending_route_target_posts
             .insert((clean_board.clone(), thread_no), target_post);
@@ -738,12 +752,16 @@ impl ChanCore {
                     ..
                 }) => {
                     self.is_refreshing = true;
-                    let state = tabs.entry_or_default(tab_id, is_private);
-                    state.reset_refresh_timer();
-                    state.set_is_auto_updating(false);
-                    return fetch_thread(
+                    let existing_in_ram = {
+                        let state = tabs.entry_or_default(tab_id, is_private);
+                        state.reset_refresh_timer();
+                        state.set_is_auto_updating(false);
+                        state.thread_data().cloned()
+                    };
+                    return fetch_thread_with_existing(
                         self.client.clone(),
                         store_opt,
+                        existing_in_ram,
                         tab_id,
                         board_code,
                         *thread_no,
@@ -829,10 +847,12 @@ impl ChanCore {
             }
             state.reset_refresh_timer();
             state.set_is_auto_updating(false);
+            let existing_in_ram = state.thread_data().cloned();
             let store_opt = (!is_private).then(|| self.archive.clone());
-            tasks.push(fetch_thread(
+            tasks.push(fetch_thread_with_existing(
                 self.client.clone(),
                 store_opt,
+                existing_in_ram,
                 other_tid,
                 &b,
                 tno,
@@ -880,6 +900,7 @@ impl ChanCore {
             }
             state.reset_refresh_timer();
             state.set_is_auto_updating(true);
+            let existing_in_ram = state.thread_data().cloned();
             let b = board_code;
             let t_no = thread_no;
             let client = self.client.clone();
@@ -887,7 +908,13 @@ impl ChanCore {
             tasks.push(PluginTask::perform(
                 async move {
                     let res = client
-                        .fetch_thread(&b, t_no, store.as_ref())
+                        .fetch_thread_with_existing_and_priority(
+                            &b,
+                            t_no,
+                            store.as_ref(),
+                            existing_in_ram,
+                            crate::model::api::RequestPriority::Interactive,
+                        )
                         .await
                         .map_err(|e| e.to_string());
                     (tab_id, b, t_no, res)

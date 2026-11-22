@@ -829,10 +829,22 @@ impl ChanClient {
         store: Option<&ArchiveStore>,
         priority: RequestPriority,
     ) -> Result<Thread, ApiError> {
+        self.fetch_thread_with_existing_and_priority(board, thread_no, store, None, priority)
+            .await
+    }
+
+    pub async fn fetch_thread_with_existing_and_priority(
+        &self,
+        board: &str,
+        thread_no: u64,
+        store: Option<&ArchiveStore>,
+        existing_in_ram: Option<Thread>,
+        priority: RequestPriority,
+    ) -> Result<Thread, ApiError> {
         let clean_board = ArchiveStore::clean_board(board);
         if matches!(self.transport, TransportBackend::Fixture) {
             return self
-                .fetch_thread_inner(&clean_board, thread_no, store, priority, None)
+                .fetch_thread_inner(&clean_board, thread_no, store, existing_in_ram, priority, None)
                 .await;
         }
 
@@ -851,6 +863,7 @@ impl ChanClient {
                         &clean_board,
                         thread_no,
                         store_cloned.as_ref(),
+                        existing_in_ram,
                         priority,
                         Some(&handle),
                     )
@@ -961,8 +974,9 @@ impl ChanClient {
 
     /// Resolves `(board, post_no)` to its parent `thread_no` using:
     /// 1. Local `ArchiveStore` SQLite `post_index` (plus local archived folders when `store` is `Some`);
-    /// 2. FoolFuuka `ExternalArchive` `/_/api/chan/post/?board=<board>&num=<post_no>`;
-    /// 3. Final live-`ChanSite` OP thread check (in case `post_no` is a live OP not yet archived).
+    /// 2. FoolFuuka `ExternalArchive` `/_/api/chan/post/?board=<board>&num=<post_no>`.
+    ///
+    /// (Caller step 1 checks `<a href>` anchor metadata before calling this helper.)
     pub async fn resolve_post_thread_no(
         &self,
         board: &str,
@@ -976,11 +990,20 @@ impl ChanClient {
             .unwrap_or(post_no);
 
         if let Some(s) = store {
-            if let Some(t_no) = s.lookup_thread_no_for_post(&clean_board, raw_no) {
+            let store_cloned = s.clone();
+            let board_cloned = clean_board.clone();
+            if let Ok(Some(t_no)) = tokio::task::spawn_blocking(move || {
+                store_cloned
+                    .lookup_thread_no_for_post(&board_cloned, raw_no)
+                    .or_else(|| {
+                        store_cloned
+                            .find_thread_dir(&board_cloned, raw_no)
+                            .map(|_| raw_no)
+                    })
+            })
+            .await
+            {
                 return Ok(t_no);
-            }
-            if s.find_thread_dir(&clean_board, raw_no).is_some() {
-                return Ok(raw_no);
             }
         }
 
@@ -991,25 +1014,8 @@ impl ChanClient {
             return Ok(lookup.thread_no);
         }
 
-        if !matches!(self.transport, TransportBackend::Fixture) {
-            let op_url = self.site.thread_url(&clean_board, raw_no);
-            if let TransportOutcome::Ok(text) = self
-                .send_conditional_get_with_origin(&RateLimitOrigin::ChanSite, &op_url, None, priority)
-                .await
-                && let Ok(remote_thread) = parse_thread(&text)
-                && remote_thread.find_post(raw_no).is_some()
-            {
-                let save_store = store.filter(|_| self.auto_archive());
-                if let Some(ss) = save_store {
-                    let _ = ss.save_thread(&clean_board, raw_no, &remote_thread);
-                }
-                self.download_thread_thumbnails(save_store, &clean_board, &remote_thread);
-                return Ok(raw_no);
-            }
-        }
-
         Err(ApiError::NotFound(format!(
-            "Post /{clean_board}/#{raw_no} not found on 4chan or external archives"
+            "Post /{clean_board}/#{raw_no} not found in local post_index or external archives"
         )))
     }
 
@@ -1176,17 +1182,28 @@ impl ChanClient {
         clean_board: &str,
         thread_no: u64,
         store: Option<&ArchiveStore>,
+        existing_in_ram: Option<Thread>,
         priority: RequestPriority,
         inflight: Option<&InflightThreadHandle>,
     ) -> Result<Thread, ApiError> {
-        // Offline fast-path: once a thread is dead (404) AND synced with ExternalArchives,
-        // subsequent opens remain 100% offline with zero network calls!
-        if let Some(s) = store
-            && let Some(existing) = s.load_thread(clean_board, thread_no)
+        let disk_existing = store.and_then(|s| s.load_thread(clean_board, thread_no));
+        let has_disk_archive = disk_existing.is_some()
+            || store.is_some_and(|s| s.find_thread_dir(clean_board, thread_no).is_some());
+        let save_store = store.filter(|_| self.auto_archive() || has_disk_archive);
+        let existing_opt = match (disk_existing, existing_in_ram) {
+            (Some(d), Some(r)) => Some(super::merge_thread_posts(&d, &r)),
+            (Some(d), None) => Some(d),
+            (None, Some(r)) => Some(r),
+            (None, None) => None,
+        };
+
+        // Offline fast-path: once a thread is dead (404) AND synced with ExternalArchives
+        // (either on disk or in TabSession RAM), subsequent opens/refreshes remain 100% offline!
+        if let Some(ref existing) = existing_opt
             && existing.is_dead()
             && existing.external_archive_synced
         {
-            return Ok(existing);
+            return Ok(existing.clone());
         }
 
         if !matches!(self.transport, TransportBackend::Fixture) {
@@ -1218,27 +1235,29 @@ impl ChanClient {
                     self.download_thread_thumbnails(Some(s), clean_board, &thread);
                     return Ok(thread);
                 }
+                if let Some(existing) = existing_opt {
+                    return Ok(existing);
+                }
             }
             TransportOutcome::Ok(text) => {
                 self.rate_limiter.record_thread_poll(clean_board, thread_no);
                 if let Ok(remote_thread) = parse_thread(&text) {
-                    let save_store = store.filter(|_| self.auto_archive());
-                    let final_thread = if let Some(s) = store {
-                        if let Some(existing_thread) = s.load_thread(clean_board, thread_no) {
-                            let merged =
-                                super::merge_thread_posts(&existing_thread, &remote_thread);
-                            if s.save_thread(clean_board, thread_no, &merged).is_none() {
-                                s.save_thread_json(clean_board, thread_no, &text);
+                    let final_thread = match &existing_opt {
+                        Some(existing_thread) => {
+                            let merged = super::merge_thread_posts(existing_thread, &remote_thread);
+                            if let Some(ss) = save_store
+                                && ss.save_thread(clean_board, thread_no, &merged).is_none()
+                            {
+                                ss.save_thread_json(clean_board, thread_no, &text);
                             }
                             merged
-                        } else if let Some(ss) = save_store {
-                            ss.save_thread_json(clean_board, thread_no, &text);
-                            remote_thread
-                        } else {
+                        }
+                        None => {
+                            if let Some(ss) = save_store {
+                                ss.save_thread_json(clean_board, thread_no, &text);
+                            }
                             remote_thread
                         }
-                    } else {
-                        remote_thread
                     };
 
                     self.download_thread_thumbnails(save_store, clean_board, &final_thread);
@@ -1251,10 +1270,8 @@ impl ChanClient {
                 }
             }
             TransportOutcome::NotFound => {
-                // Warm-404: thread was previously cached in local ArchiveStore
-                if let Some(s) = store
-                    && let Some(mut existing_thread) = s.load_thread(clean_board, thread_no)
-                {
+                // Warm-404: thread was previously cached in local ArchiveStore OR loaded in RAM (PrivateTab / !auto_archive)
+                if let Some(mut existing_thread) = existing_opt {
                     if !existing_thread.external_archive_synced
                         && !matches!(self.transport, TransportBackend::Fixture)
                         && let Ok(archive_thread) = self
@@ -1267,8 +1284,10 @@ impl ChanClient {
                             op.archived = Some(1);
                         }
                         merged.external_archive_synced = true;
-                        let _ = s.save_thread(clean_board, thread_no, &merged);
-                        self.download_thread_thumbnails(Some(s), clean_board, &merged);
+                        if let Some(ss) = save_store {
+                            let _ = ss.save_thread(clean_board, thread_no, &merged);
+                        }
+                        self.download_thread_thumbnails(save_store, clean_board, &merged);
                         return Ok(merged);
                     }
                     if let Some(op) = existing_thread.posts.first_mut() {
@@ -1277,12 +1296,14 @@ impl ChanClient {
                     if !matches!(self.transport, TransportBackend::Fixture) {
                         existing_thread.external_archive_synced = true;
                     }
-                    let _ = s.save_thread(clean_board, thread_no, &existing_thread);
-                    self.download_thread_thumbnails(Some(s), clean_board, &existing_thread);
+                    if let Some(ss) = save_store {
+                        let _ = ss.save_thread(clean_board, thread_no, &existing_thread);
+                    }
+                    self.download_thread_thumbnails(save_store, clean_board, &existing_thread);
                     return Ok(existing_thread);
                 }
 
-                // Cold-404: not in local ArchiveStore (or PrivateTab where store is None) -> query ExternalArchives
+                // Cold-404: not in local ArchiveStore or TabSession RAM -> query ExternalArchives
                 if !matches!(self.transport, TransportBackend::Fixture)
                     && let Ok(mut archive_thread) = self
                         .fetch_from_external_archives(clean_board, thread_no, priority)
@@ -1292,7 +1313,6 @@ impl ChanClient {
                         op.archived = Some(1);
                     }
                     archive_thread.external_archive_synced = true;
-                    let save_store = store.filter(|_| self.auto_archive());
                     if let Some(s) = save_store {
                         let _ = s.save_thread(clean_board, thread_no, &archive_thread);
                     }

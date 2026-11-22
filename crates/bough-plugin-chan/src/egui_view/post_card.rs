@@ -854,8 +854,17 @@ fn compute_nested_children_min_inner_width(
         } else {
             Vec::new()
         };
-        let is_you = env.session.is_you_post(quoted_post.no);
-        let quotes_you = env.session.quotes_you_post(quoted_post);
+        let host_board = if env.is_container {
+            ""
+        } else {
+            env.stream.get(0).map(|i| i.board_code).unwrap_or("")
+        };
+        let is_you = env
+            .session
+            .is_you_post_on_board(host_board, child_board, quoted_post.no);
+        let quotes_you = env
+            .session
+            .quotes_you_post_on_board(host_board, child_board, quoted_post);
         let nested_media_mode = env.session.media_expansion_mode_at_path(&child_path);
         let configured_media = configure_egui_post_media(EguiPostMediaConfig {
             tab_id: env.tab_id,
@@ -910,6 +919,10 @@ fn compute_nested_children_min_inner_width(
         } else {
             None
         };
+        let nested_unavail_info = quoted_post.archive_media_unavailable.then(|| {
+            format_post_file_info(quoted_post)
+                .unwrap_or_else(|| "[File unavailable on archive]".to_string())
+        });
         let spec = build_post_card_tight_spec(
             quoted_post,
             scale,
@@ -927,7 +940,7 @@ fn compute_nested_children_min_inner_width(
             &leading_lbls,
             &[],
             &right_lbls,
-            None,
+            nested_unavail_info.as_deref(),
             false,
             media_spec,
             nested_replies.len(),
@@ -1117,8 +1130,20 @@ fn render_nested_replies_recursive(
             } else {
                 "↳ #".to_string()
             };
-            let is_you = env.session.is_you_post(quoted_post.no);
-            let quotes_you = env.session.quotes_you_post(quoted_post);
+            let host_board = if env.is_container {
+                ""
+            } else {
+                env.stream.get(0).map(|i| i.board_code).unwrap_or("")
+            };
+            let empty_you_map: HashMap<u64, String> = HashMap::new();
+            let child_you_map = env
+                .session
+                .you_posts_for_board(host_board, child_board)
+                .unwrap_or(&empty_you_map);
+            let is_you = child_you_map.contains_key(&quoted_post.no);
+            let quotes_you =
+                env.session
+                    .quotes_you_post_on_board(host_board, child_board, quoted_post);
             let is_nested_focused = !for_screenshot
                 && env.session.focused_nested_path() == Some(child_path.as_slice());
 
@@ -1184,6 +1209,10 @@ fn render_nested_replies_recursive(
                 left: 10.0,
             };
 
+            let nested_unavail_info = quoted_post.archive_media_unavailable.then(|| {
+                format_post_file_info(quoted_post)
+                    .unwrap_or_else(|| "[File unavailable on archive]".to_string())
+            });
             let explicit_outer_w = match env.width_mode {
                 CardWidthMode::Expand => Some(nested_avail_w),
                 CardWidthMode::Fixed => Some(max_nested_outer_w),
@@ -1238,7 +1267,7 @@ fn render_nested_replies_recursive(
                         &leading_lbls,
                         &[],
                         &right_lbls,
-                        None,
+                        nested_unavail_info.as_deref(),
                         false,
                         media_spec,
                         nested_replies.len(),
@@ -1340,6 +1369,16 @@ fn render_nested_replies_recursive(
                     });
                 }
 
+                if let Some(finfo) = nested_unavail_info {
+                    card = card.push_sub_header(move |ui| {
+                        ui.label(
+                            RichText::new(finfo)
+                                .size((10.0 * scale).round())
+                                .color(p.text_muted),
+                        );
+                    });
+                }
+
                 if let Some(cm) = configured_media {
                     let path_for_media = child_path.clone();
                     let q_no = if is_cross { quoted_no } else { quoted_post.no };
@@ -1377,7 +1416,7 @@ fn render_nested_replies_recursive(
                             env.tab_id,
                             nested_replies,
                             &path_for_pills,
-                            &env.session.you_posts,
+                            child_you_map,
                             (10.0 * scale).round(),
                             &p,
                             for_screenshot,
@@ -1412,7 +1451,7 @@ fn render_nested_replies_recursive(
                             comment_cache,
                             com_str,
                             is_clean,
-                            &env.session.you_posts,
+                            child_you_map,
                             env.session.body_pool_clear_epoch,
                             &path_for_com,
                             11.0,

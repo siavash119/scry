@@ -614,6 +614,7 @@ pub struct TabSession {
     pub pending_scroll_target_seq: u64,
     pub jump_list: JumpList,
     pub you_posts: HashMap<u64, String>,
+    pub cross_board_you_posts: HashMap<String, HashMap<u64, String>>,
     pub you_posts_loaded: bool,
     pub unread_you_count: usize,
     pub selected_posts: std::collections::BTreeSet<u64>,
@@ -664,6 +665,7 @@ impl Default for TabSession {
             pending_scroll_target_seq: 0,
             jump_list: JumpList::default(),
             you_posts: HashMap::new(),
+            cross_board_you_posts: HashMap::new(),
             you_posts_loaded: false,
             unread_you_count: 0,
             selected_posts: std::collections::BTreeSet::new(),
@@ -1654,6 +1656,84 @@ impl TabSession {
         self.you_posts.contains_key(&post_no)
     }
 
+    /// Returns the `(You)` map for `target_board` when known (`Some(&self.you_posts)` when `target_board`
+    /// matches `host_board` or when `host_board` is empty and `cross_board_you_posts` has no override;
+    /// otherwise `self.cross_board_you_posts.get(&clean_target)`).
+    pub fn you_posts_for_board<'a>(
+        &'a self,
+        host_board: &str,
+        target_board: &str,
+    ) -> Option<&'a HashMap<u64, String>> {
+        let clean_host = crate::model::archive_store::ArchiveStore::clean_board(host_board);
+        let clean_target = crate::model::archive_store::ArchiveStore::clean_board(target_board);
+        if clean_target.is_empty() {
+            return Some(&self.you_posts);
+        }
+        if !clean_host.is_empty() {
+            if clean_host == clean_target {
+                Some(&self.you_posts)
+            } else {
+                self.cross_board_you_posts.get(&clean_target)
+            }
+        } else if let Some(board_map) = self.cross_board_you_posts.get(&clean_target) {
+            Some(board_map)
+        } else if self.cross_board_you_posts.is_empty() {
+            Some(&self.you_posts)
+        } else {
+            None
+        }
+    }
+
+    /// Board-qualified `(You)` check preventing cross-board post number collisions.
+    pub fn is_you_post_on_board(&self, host_board: &str, post_board: &str, post_no: u64) -> bool {
+        self.you_posts_for_board(host_board, post_board)
+            .is_some_and(|m| m.contains_key(&post_no))
+    }
+
+    /// Board-qualified `↩ (You)` quote check for inline cross-board and container cards.
+    pub fn quotes_you_post_on_board(
+        &self,
+        host_board: &str,
+        post_board: &str,
+        post: &Post,
+    ) -> bool {
+        let clean_host = crate::model::archive_store::ArchiveStore::clean_board(host_board);
+        let clean_post_board = crate::model::archive_store::ArchiveStore::clean_board(post_board);
+        if clean_post_board.is_empty()
+            || (!clean_host.is_empty() && clean_host == clean_post_board)
+        {
+            return self.quotes_you_post(post);
+        }
+        if post.com.is_none() {
+            return false;
+        }
+        let board_you = self.you_posts_for_board(host_board, &clean_post_board);
+        for target in post.extract_quote_targets() {
+            match target {
+                QuoteTarget::Local(q_no) => {
+                    let raw_q = crate::model::api::post::decode_archive_subpost_key(q_no)
+                        .map(|(n, _)| n)
+                        .unwrap_or(q_no);
+                    if board_you.is_some_and(|m| m.contains_key(&q_no) || m.contains_key(&raw_q)) {
+                        return true;
+                    }
+                }
+                QuoteTarget::CrossThread {
+                    board_code: ref qb,
+                    thread_no: qt,
+                    post_no: qp_opt,
+                } => {
+                    let q_target = qp_opt.unwrap_or(qt);
+                    if self.is_you_post_on_board(host_board, qb, q_target) {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Returns `true` if `post` contains a local quote (`>>123456`) referencing any `(You)` post.
     pub fn quotes_you_post(&self, post: &Post) -> bool {
         if self.you_posts.is_empty() {
@@ -2233,7 +2313,7 @@ impl TabSession {
         path.len() == 1
             && self
                 .focused_post_with_context(tab_kind, filters)
-                .is_some_and(|(p, _, _)| p.no == path[0])
+                .is_some_and(|(p, _, _)| p.stream_key() == path[0])
     }
 
     /// Returns `true` when `path` is currently expanded in `self.stream.expanded_media`.
@@ -2437,7 +2517,7 @@ impl TabSession {
                     Some(path.to_vec())
                 } else {
                     self.focused_post_with_context(tab_kind, filters)
-                        .map(|(p, _, _)| vec![p.no])
+                        .map(|(p, _, _)| vec![p.stream_key()])
                 };
                 if let Some(path) = target_path {
                     SelectionAction::MediaToggled(
@@ -2536,7 +2616,7 @@ impl TabSession {
         } else if had_expanded_media
             && let Some((post, _, _)) = self.focused_post_with_context(tab_kind, filters)
         {
-            self.set_pending_media_check(vec![post.no]);
+            self.set_pending_media_check(vec![post.stream_key()]);
         }
         if self.view_mode != ThreadViewMode::All {
             self.view_mode = ThreadViewMode::All;
@@ -2791,9 +2871,22 @@ impl TabSession {
     /// Returns the cleaned and `(You)`-annotated comment string for `post_no` across any loaded data in this tab.
     pub fn clean_comment_for_post(&self, tab_kind: Option<&TabKind>, post_no: u64) -> String {
         if crate::model::api::post::is_cross_thread_child_key(post_no) {
+            let host_board = match tab_kind {
+                Some(TabKind::View(ChanRoute::Thread { board_code, .. })) => board_code.as_str(),
+                _ => "",
+            };
             return self
                 .cross_post_by_child_key(post_no)
-                .and_then(|(p, _, _)| p.clean_com())
+                .and_then(|(p, _, b_code)| {
+                    let clean = p.clean_com()?;
+                    if let Some(you_map) = self.you_posts_for_board(host_board, b_code)
+                        && !you_map.is_empty()
+                    {
+                        Some(crate::model::api::annotate_you_quotes(&clean, you_map))
+                    } else {
+                        Some(clean)
+                    }
+                })
                 .unwrap_or_default();
         }
         if let Some(clean) = self.stream_index().clean_comments.get(&post_no) {
@@ -3179,7 +3272,7 @@ impl TabSession {
             let all_images: Vec<u64> = stream
                 .iter()
                 .filter(|item| item.post.has_file() && !item.post.is_video())
-                .map(|item| item.post.no)
+                .map(|item| item.post.stream_key())
                 .collect();
             let all_already_expanded = !all_images.is_empty()
                 && all_images
@@ -3188,8 +3281,8 @@ impl TabSession {
             let focused_post_no = self
                 .focused_nested_path()
                 .and_then(|p| p.first().copied())
-                .or_else(|| stream.get(self.focused_idx).map(|item| item.post.no))
-                .or_else(|| stream.get(0).map(|item| item.post.no));
+                .or_else(|| stream.get(self.focused_idx).map(|item| item.post.stream_key()))
+                .or_else(|| stream.get(0).map(|item| item.post.stream_key()));
             let downloads: Vec<(Post, u64, String)> = if all_already_expanded {
                 Vec::new()
             } else {
@@ -3278,7 +3371,12 @@ impl TabSession {
                 return None;
             }
             let mut next_idx = nested_focus_no
-                .and_then(|no| stream.iter().find(|it| it.post.no == no).map(|it| it.index))
+                .and_then(|no| {
+                    stream
+                        .iter()
+                        .find(|it| it.post.stream_key() == no || it.post.no == no)
+                        .map(|it| it.index)
+                })
                 .unwrap_or(self.focused_idx)
                 .min(stream.len() - 1);
             if is_toggling_filtered_mode {
@@ -3303,7 +3401,7 @@ impl TabSession {
                 }
             }
             let clamped = next_idx.min(stream.len() - 1);
-            let post_no = stream.get(clamped)?.post.no;
+            let post_no = stream.get(clamped)?.post.stream_key();
             Some((clamped, post_no))
         });
 
@@ -3347,7 +3445,7 @@ impl TabSession {
     pub fn jump_to_local_post(&mut self, target_post_no: u64) -> Option<usize> {
         let (idx, cur_no) = self.post_stream_with_board("").and_then(|stream| {
             let idx = stream.position_by_no(target_post_no)?;
-            let cur_no = stream.get(self.focused_idx).map(|item| item.post.no);
+            let cur_no = stream.get(self.focused_idx).map(|item| item.post.stream_key());
             Some((idx, cur_no))
         })?;
         if let Some(post_no) = cur_no {
@@ -3786,7 +3884,7 @@ impl TabSession {
     /// Returns `true` if newly nested replies were added, `false` if collapsed or no-op.
     pub fn toggle_root_post_nesting(&mut self, tab_kind: &TabKind) -> bool {
         let Some((post_no, targets)) = self.post_stream(tab_kind).and_then(|stream| {
-            let post_no = stream.get(self.focused_idx)?.post.no;
+            let post_no = stream.get(self.focused_idx)?.post.stream_key();
             let targets = stream.replies_and_quotes_for(post_no, &[post_no]);
             Some((post_no, targets))
         }) else {
@@ -3820,7 +3918,7 @@ impl TabSession {
     /// Returns `true` if newly nested replies were added, `false` if collapsed or no-op.
     pub fn toggle_sub_post_nesting(&mut self, tab_kind: &TabKind) -> bool {
         let Some((target_path, targets)) = self.post_stream(tab_kind).and_then(|stream| {
-            let r_no = stream.get(self.focused_idx)?.post.no;
+            let r_no = stream.get(self.focused_idx)?.post.stream_key();
             let target_path = self
                 .stream
                 .sub_focus
@@ -3867,7 +3965,10 @@ impl TabSession {
     /// (in `Thread` and `Container` views) or board preview replies (in `Board` view) under the current root post.
     pub fn navigate_nested(&mut self, tab_kind: &TabKind, is_forward: bool) -> NavTarget {
         let (root_post_no, nested_paths) = if let Some(stream) = self.post_stream(tab_kind) {
-            let Some(root_no) = stream.get(self.focused_idx).map(|item| item.post.no) else {
+            let Some(root_no) = stream
+                .get(self.focused_idx)
+                .map(|item| item.post.stream_key())
+            else {
                 return NavTarget::None;
             };
             (
@@ -4029,8 +4130,8 @@ impl TabSession {
 
         let (origin_no, target_no) = match self.post_stream(tab_kind) {
             Some(stream) => (
-                stream.get(self.focused_idx).map(|i| i.post.no),
-                stream.get(target_idx).map(|i| i.post.no),
+                stream.get(self.focused_idx).map(|i| i.post.stream_key()),
+                stream.get(target_idx).map(|i| i.post.stream_key()),
             ),
             None => (None, None),
         };
@@ -4078,11 +4179,11 @@ impl TabSession {
                             self.is_post_visible_in_tab(&thread.posts[i], board_code, filters)
                         })
                     })?;
-                let item_no = thread.posts[idx].no;
+                let item_no = thread.posts[idx].stream_key();
                 let orig_no = thread
                     .posts
                     .get(self.focused_idx)
-                    .map(|p| p.no)
+                    .map(|p| p.stream_key())
                     .filter(|&no| no != item_no);
                 Some((idx, item_no, orig_no, total_posts, first_unread_idx))
             });
@@ -4117,7 +4218,7 @@ impl TabSession {
             .post_stream(tab_kind)
             .and_then(|stream| stream.get(self.focused_idx))
             .map(|item| JumpPosition {
-                post_no: item.post.no,
+                post_no: item.post.stream_key(),
                 nested_path: self.stream.sub_focus.clone(),
             });
 

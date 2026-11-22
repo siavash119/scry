@@ -21,6 +21,7 @@ pub enum CrossQuoteFetchOutcome {
     Resolved {
         thread_no: u64,
         thread: Thread,
+        board_you_posts: std::collections::HashMap<u64, String>,
     },
     NotFound,
 }
@@ -328,6 +329,12 @@ pub enum Message {
         board_code: String,
         post_key: u64,
         outcome: CrossQuoteFetchOutcome,
+    },
+    CrossThreadRightClickResolved {
+        source_tab_id: TabId,
+        board_code: String,
+        post_key: u64,
+        resolved_thread_no: Option<u64>,
     },
     MergedLoaded {
         tab_id: TabId,

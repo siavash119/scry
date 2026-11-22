@@ -717,8 +717,28 @@ impl ChanCore {
                                             .get(&(clean_board.clone(), raw_no))
                                             .copied()
                                             .or_else(|| {
-                                                self.archive
-                                                    .lookup_thread_no_for_post(&clean_board, raw_no)
+                                                topo.open_tabs().into_iter().find_map(|open| {
+                                                    if open.is_private {
+                                                        return None;
+                                                    }
+                                                    if let crate::model::tab::ChanRoute::Thread {
+                                                        board_code: ref b,
+                                                        thread_no: open_t,
+                                                        ..
+                                                    } = *open.route
+                                                        && b.eq_ignore_ascii_case(&clean_board)
+                                                        && tabs
+                                                            .get(open.tab_id)
+                                                            .and_then(|s| s.thread_data())
+                                                            .is_some_and(|td| {
+                                                                td.find_post(post_key).is_some()
+                                                            })
+                                                    {
+                                                        Some(open_t)
+                                                    } else {
+                                                        None
+                                                    }
+                                                })
                                             })
                                     })
                                     .flatten()
@@ -726,15 +746,12 @@ impl ChanCore {
                         if let Some(t_no) = known_t {
                             self.open_cross_thread_tab(topo, out, clean_board, t_no, Some(post_key))
                         } else {
-                            // Unknown thread_no (e.g. unindexed deadlink): resolve via FoolFuuka `/_/api/chan/post/` on tab load!
-                            self.pending_post_url_lookups
-                                .insert((clean_board.clone(), raw_no));
-                            self.open_cross_thread_tab(
-                                topo,
-                                out,
+                            crate::core::tasks::resolve_cross_thread_right_click(
+                                self.client.clone(),
+                                (!is_private).then(|| self.archive.clone()),
+                                id,
                                 clean_board,
-                                raw_no,
-                                Some(post_key),
+                                post_key,
                             )
                         }
                     }

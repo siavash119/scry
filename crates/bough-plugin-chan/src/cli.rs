@@ -64,9 +64,45 @@ pub struct DownloadSummary {
     pub archive_dir: PathBuf,
 }
 
+#[derive(Debug)]
+pub struct EphemeralScreenshotDir(PathBuf);
+
+impl EphemeralScreenshotDir {
+    fn create() -> Result<Self, String> {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let pid = std::process::id();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path =
+            std::env::temp_dir().join(format!("rschan-ephemeral-shot-{pid}-{nanos}-{seq}"));
+        std::fs::create_dir_all(&path).map_err(|e| {
+            format!(
+                "Failed to create temporary screenshot directory {}: {}",
+                path.display(),
+                e
+            )
+        })?;
+        Ok(Self(path))
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for EphemeralScreenshotDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PreparedScreenshotInput {
     pub storage_dir: PathBuf,
+    pub ephemeral_dir: Option<std::sync::Arc<EphemeralScreenshotDir>>,
     pub settings: AppSettings,
     pub effective_theme: bough_core::CustomColors,
     pub board: String,
@@ -636,16 +672,8 @@ pub async fn prepare_cli_screenshot_with_fallback(
         )
     })?;
 
-    let storage_dir = settings.storage_directory.clone();
-    std::fs::create_dir_all(&storage_dir).map_err(|e| {
-        format!(
-            "Failed to create storage directory {}: {}",
-            storage_dir.display(),
-            e
-        )
-    })?;
-
-    let store = ArchiveStore::new(&storage_dir);
+    let persistent_dir = settings.storage_directory.clone();
+    let persistent_store = ArchiveStore::new(&persistent_dir);
     let client =
         ChanClient::new_with_rate_limits(settings.site.clone(), settings.rate_limit_config());
     settings.apply_to_client(&client);
@@ -659,11 +687,12 @@ pub async fn prepare_cli_screenshot_with_fallback(
             board_code,
             post_no,
         } => {
+            let lookup_store = persistent_dir.exists().then_some(&persistent_store);
             let resolved = client
                 .resolve_post_thread_no(
                     &board_code,
                     post_no,
-                    Some(&store),
+                    lookup_store,
                     crate::model::api::RequestPriority::Interactive,
                 )
                 .await
@@ -679,20 +708,37 @@ pub async fn prepare_cli_screenshot_with_fallback(
     };
 
     let clean_board = ArchiveStore::clean_board(&board_code);
+    let already_archived =
+        persistent_dir.exists() && persistent_store.find_thread_dir(&clean_board, thread_no).is_some();
+    let persist_to_archive = settings.auto_archive || already_archived;
 
-    let mut thread = if let Some(cached) = store.load_thread(&clean_board, thread_no) {
-        cached
+    let (storage_dir, store, ephemeral_dir) = if persist_to_archive {
+        std::fs::create_dir_all(&persistent_dir).map_err(|e| {
+            format!(
+                "Failed to create storage directory {}: {}",
+                persistent_dir.display(),
+                e
+            )
+        })?;
+        (persistent_dir, persistent_store, None)
     } else {
-        client
-            .fetch_thread(&clean_board, thread_no, Some(&store))
-            .await
-            .map_err(|e| format!("Failed to fetch thread /{}/{}: {}", clean_board, thread_no, e))?
+        let eph = std::sync::Arc::new(EphemeralScreenshotDir::create()?);
+        let eph_path = eph.path().to_path_buf();
+        let eph_store = ArchiveStore::new(&eph_path);
+        client.set_auto_archive(true);
+        (eph_path, eph_store, Some(eph))
     };
+
+    let mut thread = client
+        .fetch_thread(&clean_board, thread_no, Some(&store))
+        .await
+        .map_err(|e| format!("Failed to fetch thread /{}/{}: {}", clean_board, thread_no, e))?;
 
     let op_time = thread.op().map(|op| op.time).unwrap_or(0);
     let thread_dir = store.resolve_thread_dir(&clean_board, op_time, thread_no);
     let from_ext_archive = thread.external_archive_source.is_some();
     let media_save_store = Some(&store);
+    let mut marked_unavailable = false;
 
     let (session, tab_kind, plan) =
         crate::model::session::TabSession::from_cli_screenshot_request_with_config(
@@ -743,12 +789,18 @@ pub async fn prepare_cli_screenshot_with_fallback(
                     .find(|p| p.stream_key() == post.stream_key())
             {
                 tp.archive_media_unavailable = true;
+                marked_unavailable = true;
             }
         }
     }
 
+    if marked_unavailable && persist_to_archive {
+        let _ = store.save_thread(&clean_board, thread_no, &thread);
+    }
+
     Ok(PreparedScreenshotInput {
         storage_dir,
+        ephemeral_dir,
         settings,
         effective_theme: bough_core::ThemePreset::Dark.colors(),
         board: clean_board,

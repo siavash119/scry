@@ -197,11 +197,28 @@ pub fn fetch_thread(
     board_code: &str,
     thread_no: u64,
 ) -> PluginTask<Message> {
+    fetch_thread_with_existing(client, store, None, tab_id, board_code, thread_no)
+}
+
+pub fn fetch_thread_with_existing(
+    client: ChanClient,
+    store: Option<ArchiveStore>,
+    existing_in_ram: Option<Thread>,
+    tab_id: TabId,
+    board_code: &str,
+    thread_no: u64,
+) -> PluginTask<Message> {
     let b = board_code.to_string();
     PluginTask::perform(
         async move {
             let res = client
-                .fetch_thread(&b, thread_no, store.as_ref())
+                .fetch_thread_with_existing_and_priority(
+                    &b,
+                    thread_no,
+                    store.as_ref(),
+                    existing_in_ram,
+                    RequestPriority::Interactive,
+                )
                 .await
                 .map_err(|e| e.to_string());
             if let (Ok(thread), Some(s)) = (&res, store) {
@@ -320,13 +337,24 @@ pub fn resolve_and_fetch_cross_quote(
                 )
                 .await
             {
-                Ok(thread) if thread.find_post(post_key).is_some() => (
-                    clean_board,
-                    CrossQuoteFetchOutcome::Resolved {
-                        thread_no: resolved_thread_no,
-                        thread,
-                    },
-                ),
+                Ok(thread) if thread.find_post(post_key).is_some() => {
+                    let board_you_posts = if let Some(s) = store {
+                        let b_you = clean_board.clone();
+                        tokio::task::spawn_blocking(move || s.get_user_posts_for_board(&b_you))
+                            .await
+                            .unwrap_or_default()
+                    } else {
+                        std::collections::HashMap::new()
+                    };
+                    (
+                        clean_board,
+                        CrossQuoteFetchOutcome::Resolved {
+                            thread_no: resolved_thread_no,
+                            thread,
+                            board_you_posts,
+                        },
+                    )
+                }
                 _ => (clean_board, CrossQuoteFetchOutcome::NotFound),
             }
         },
@@ -336,6 +364,39 @@ pub fn resolve_and_fetch_cross_quote(
             board_code,
             post_key,
             outcome,
+        },
+    )
+}
+
+pub fn resolve_cross_thread_right_click(
+    client: ChanClient,
+    store: Option<ArchiveStore>,
+    source_tab_id: TabId,
+    board_code: String,
+    post_key: u64,
+) -> PluginTask<Message> {
+    PluginTask::perform(
+        async move {
+            let clean_board = ArchiveStore::clean_board(&board_code);
+            let raw_no = decode_archive_subpost_key(post_key)
+                .map(|(n, _)| n)
+                .unwrap_or(post_key);
+            let resolved_thread_no = client
+                .resolve_post_thread_no(
+                    &clean_board,
+                    raw_no,
+                    store.as_ref(),
+                    RequestPriority::Interactive,
+                )
+                .await
+                .ok();
+            (clean_board, resolved_thread_no)
+        },
+        move |(board_code, resolved_thread_no)| Message::CrossThreadRightClickResolved {
+            source_tab_id,
+            board_code,
+            post_key,
+            resolved_thread_no,
         },
     )
 }

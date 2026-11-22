@@ -69,6 +69,7 @@ impl ChanCore {
                     }
                     state.reset_refresh_timer();
                     state.set_is_auto_updating(true);
+                    let existing_in_ram = state.thread_data().cloned();
                     let b = board_code;
                     let t_no = thread_no;
                     let client = self.client.clone();
@@ -76,10 +77,11 @@ impl ChanCore {
                     tasks.push(PluginTask::perform(
                         async move {
                             let res = client
-                                .fetch_thread_with_priority(
+                                .fetch_thread_with_existing_and_priority(
                                     &b,
                                     t_no,
                                     store.as_ref(),
+                                    existing_in_ram,
                                     crate::model::api::RequestPriority::Background,
                                 )
                                 .await
@@ -120,18 +122,85 @@ impl ChanCore {
                 result,
             } => {
                 self.archive.invalidate_negative_caches();
-                if result.is_err()
-                    && let Some(state) = tabs.get_mut(tab_id)
-                    && let Some(td) = state.thread_data_mut()
-                    && td.external_archive_source.is_some()
-                    && let Some(p) = td
-                        .posts
-                        .iter_mut()
-                        .find(|p| p.stream_key() == post_no || (p.subnum == 0 && p.no == post_no))
-                {
-                    p.archive_media_unavailable = true;
-                    let _ = state.set_media_expanded_at_path(&[post_no], false);
-                    state.bump_body_pool_clear_epoch();
+                if result.is_err() {
+                    let is_private = self.is_tab_private(tabs, topo, tab_id);
+                    let matches_key = |p: &crate::model::api::post::Post| {
+                        p.stream_key() == post_no || (p.subnum == 0 && p.no == post_no)
+                    };
+                    let is_archive_backed =
+                        |ext_src: Option<&String>, p: &crate::model::api::post::Post| {
+                            ext_src.is_some()
+                                || p.archive_media_url.is_some()
+                                || p.archive_thumb_url.is_some()
+                        };
+
+                    if !is_private {
+                        for th_arc in self.public_cross_threads.values_mut() {
+                            if th_arc.posts.iter().any(|p| {
+                                matches_key(p)
+                                    && is_archive_backed(th_arc.external_archive_source.as_ref(), p)
+                            }) {
+                                let th_mut = std::sync::Arc::make_mut(th_arc);
+                                let ext_src = th_mut.external_archive_source.clone();
+                                for p in &mut th_mut.posts {
+                                    if matches_key(p) && is_archive_backed(ext_src.as_ref(), p) {
+                                        p.archive_media_unavailable = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if let Some(state) = tabs.get_mut(tab_id) {
+                        let mut changed_any = false;
+                        if let Some(td) = state.thread_data_mut() {
+                            let ext_src = td.external_archive_source.clone();
+                            for p in &mut td.posts {
+                                if matches_key(p) && is_archive_backed(ext_src.as_ref(), p) {
+                                    p.archive_media_unavailable = true;
+                                    changed_any = true;
+                                }
+                            }
+                        }
+                        for th_arc in state.cross_threads.values_mut() {
+                            if th_arc.posts.iter().any(|p| {
+                                matches_key(p)
+                                    && is_archive_backed(th_arc.external_archive_source.as_ref(), p)
+                            }) {
+                                let th_mut = std::sync::Arc::make_mut(th_arc);
+                                let ext_src = th_mut.external_archive_source.clone();
+                                for p in &mut th_mut.posts {
+                                    if matches_key(p) && is_archive_backed(ext_src.as_ref(), p) {
+                                        p.archive_media_unavailable = true;
+                                        changed_any = true;
+                                    }
+                                }
+                            }
+                        }
+
+                        if changed_any {
+                            let cross_keys: Vec<u64> = state
+                                .cross_quote_states
+                                .iter()
+                                .filter_map(|(&ck, cs)| {
+                                    let raw_ck_post =
+                                        crate::model::api::post::decode_archive_subpost_key(
+                                            cs.post_key(),
+                                        )
+                                        .map(|(n, _)| n)
+                                        .unwrap_or(cs.post_key());
+                                    (cs.post_key() == post_no || raw_ck_post == post_no)
+                                        .then_some(ck)
+                                })
+                                .collect();
+                            state.retain_media_paths(|p| {
+                                p.last()
+                                    .is_none_or(|&tip| tip != post_no && !cross_keys.contains(&tip))
+                            });
+                            state.bump_body_pool_clear_epoch();
+                            self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
+                        }
+                    }
                 }
                 if let Some(state) = tabs.get(tab_id) {
                     if state.archive_threads().is_some() {
@@ -358,12 +427,28 @@ impl ChanCore {
                     .unwrap_or(post_key);
 
                 match outcome {
-                    CrossQuoteFetchOutcome::Resolved { thread_no, thread } => {
+                    CrossQuoteFetchOutcome::Resolved {
+                        thread_no,
+                        thread,
+                        board_you_posts,
+                    } => {
                         let arc_thread = std::sync::Arc::new(thread);
                         if !is_private {
                             self.index_public_thread(&clean_board, thread_no, &arc_thread);
+                            self.public_board_you_posts
+                                .insert(clean_board.clone(), board_you_posts.clone());
                         }
                         if let Some(state) = tabs.get_mut(tab_id) {
+                            if !is_private {
+                                let prev = state
+                                    .cross_board_you_posts
+                                    .insert(clean_board.clone(), board_you_posts);
+                                if prev.is_none_or(|p| {
+                                    Some(&p) != state.cross_board_you_posts.get(&clean_board)
+                                }) {
+                                    state.bump_body_pool_clear_epoch();
+                                }
+                            }
                             state.insert_cross_thread(
                                 &clean_board,
                                 thread_no,
@@ -403,6 +488,10 @@ impl ChanCore {
                                 );
                             }
                             self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
+                            self.push_view_hint(ViewSyncHint::RebuildComments {
+                                tab_id,
+                                is_private,
+                            });
                             self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
                         }
                     }
@@ -425,11 +514,50 @@ impl ChanCore {
                                 },
                             );
                             self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
+                            self.push_view_hint(ViewSyncHint::RebuildComments {
+                                tab_id,
+                                is_private,
+                            });
                             self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
                         }
                     }
                 }
                 PluginTask::none()
+            }
+            Message::CrossThreadRightClickResolved {
+                source_tab_id,
+                board_code,
+                post_key,
+                resolved_thread_no,
+            } => {
+                let clean_board = ArchiveStore::clean_board(&board_code);
+                let raw_no = crate::model::api::post::decode_archive_subpost_key(post_key)
+                    .map(|(n, _)| n)
+                    .unwrap_or(post_key);
+                let is_private = self.is_tab_private(tabs, topo, source_tab_id);
+                if let Some(t_no) = resolved_thread_no {
+                    if !is_private {
+                        self.public_post_to_thread
+                            .insert((clean_board.clone(), raw_no), t_no);
+                    }
+                    self.open_cross_thread_tab_from(
+                        topo,
+                        out,
+                        Some(source_tab_id),
+                        clean_board,
+                        t_no,
+                        Some(post_key),
+                    )
+                } else {
+                    self.open_cross_thread_tab_from(
+                        topo,
+                        out,
+                        Some(source_tab_id),
+                        clean_board,
+                        raw_no,
+                        Some(post_key),
+                    )
+                }
             }
             Message::ArchivePostThreadResolved {
                 tab_id,

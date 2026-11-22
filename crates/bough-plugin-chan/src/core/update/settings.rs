@@ -86,6 +86,20 @@ impl ChanCore {
         }
     }
 
+    fn spawn_read_archives_json_file(path: std::path::PathBuf) -> PluginTask<Message> {
+        PluginTask::perform(
+            async move {
+                let result = tokio::fs::read_to_string(&path)
+                    .await
+                    .map_err(|e| e.to_string());
+                (path, result)
+            },
+            |(path, result)| {
+                Message::Settings(SettingsMessage::ArchivesJsonFileLoaded { path, result })
+            },
+        )
+    }
+
     pub(crate) fn handle_settings_message(
         &mut self,
         tabs: &mut PluginTabStore<TabSession>,
@@ -359,12 +373,34 @@ impl ChanCore {
             SettingsMessage::ArchivesJsonPathChanged(v) => {
                 SettingsEdit::ArchivesJsonPathChanged(v)
             }
-            SettingsMessage::ArchivesJsonFilePicked(p) => {
-                SettingsEdit::ArchivesJsonFilePicked(p)
+            SettingsMessage::ArchivesJsonFilePicked(picked) => {
+                let Some(path) = picked else {
+                    return PluginTask::none();
+                };
+                self.settings_state.archives_json_path_input = path.to_string_lossy().into_owned();
+                return Self::spawn_read_archives_json_file(path);
             }
             SettingsMessage::ImportArchivesJsonFromFile => {
-                SettingsEdit::ImportArchivesJsonFromFile
+                let trimmed = self.settings_state.archives_json_path_input.trim();
+                if trimmed.is_empty() {
+                    Self::set_settings_err(
+                        out,
+                        "Choose or enter a path to an archives.json file first.",
+                    );
+                    return PluginTask::none();
+                }
+                return Self::spawn_read_archives_json_file(std::path::PathBuf::from(trimmed));
             }
+            SettingsMessage::ArchivesJsonFileLoaded { path, result } => match result {
+                Ok(raw_json) => SettingsEdit::ImportArchivesJsonRaw {
+                    raw_json,
+                    clear_paste_input: false,
+                },
+                Err(e) => {
+                    Self::set_settings_err(out, format!("Failed to read {}: {e}", path.display()));
+                    return PluginTask::none();
+                }
+            },
             SettingsMessage::ArchivesJsonPasteChanged(v) => {
                 SettingsEdit::ArchivesJsonPasteChanged(v)
             }
