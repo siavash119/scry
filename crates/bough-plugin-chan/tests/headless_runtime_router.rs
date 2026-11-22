@@ -208,6 +208,7 @@ async fn test_headless_chan_core_url_routing_async_loads_badges_container_and_fe
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
     store
         .save_thread("g", 110203754, &seeded_thread)
@@ -496,6 +497,7 @@ async fn test_headless_chan_core_scroll_intents_focus_cycle_and_pending_frame_sc
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
 
     let (nav, _) = h
@@ -777,6 +779,7 @@ async fn test_headless_chan_core_clipboard_file_dialogs_and_subscriptions() {
             name: "Anonymous".to_string(),
             ..Default::default()
         }],
+        ..Default::default()
     };
     {
         let storage_dir = h
@@ -1060,6 +1063,7 @@ async fn test_headless_chan_core_private_tab_isolation_and_purge() {
                     name: "Anonymous".to_string(),
                     ..Default::default()
                 }],
+                ..Default::default()
             }),
         },
     );
@@ -1178,6 +1182,7 @@ async fn test_headless_chan_core_private_tab_isolation_and_purge() {
                     name: "Anonymous".to_string(),
                     ..Default::default()
                 }],
+                ..Default::default()
             }),
         },
     );
@@ -1379,6 +1384,7 @@ async fn test_headless_chan_core_declarative_settings_and_screenshot_pipeline() 
                     name: "Anonymous".to_string(),
                     ..Default::default()
                 }],
+                ..Default::default()
             }),
         },
     );
@@ -1484,6 +1490,7 @@ fn test_headless_cli_subcommands_and_zero_gui_screenshot_diagnostic() {
                     name: "Anonymous".to_string(),
                     ..Default::default()
                 }],
+                ..Default::default()
             },
         )
         .expect("save thread");
@@ -2088,6 +2095,7 @@ async fn test_zero_gui_non_iced_plugin_view_harness_with_chan_and_notes_cores() 
                         ..Default::default()
                     },
                 ],
+                ..Default::default()
             }),
         },
     );

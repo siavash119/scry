@@ -14,12 +14,14 @@ use bough_runtime::{
     SettingsSectionSpec,
 };
 
-use crate::core::tasks::{fetch_archive_threads, fetch_board, fetch_catalog, fetch_thread};
+use crate::core::tasks::{
+    fetch_archive_threads, fetch_board, fetch_catalog, fetch_thread, fetch_thread_from_post_url,
+};
 use crate::core::{
     CHAN_PLUGIN_ID, ChanCore, ChanOutcome, ChanSettingsState, ChanTopology, Message,
     QUICK_REPLY_PANEL_KEY, QuickReplyMessage, TabSession,
 };
-use crate::model::api::endpoint::{ParsedTarget, parse_target_url_with_post};
+use crate::model::api::endpoint::{ParsedTarget, parse_target_url_with_post_and_archives};
 use crate::model::command::{
     AppCommand, KeyPressAction, KeyPressContext, default_keybinds, resolve_key_press,
 };
@@ -36,7 +38,8 @@ impl ChanCore {
         if self.archive.storage_dir() != self.settings.storage_directory {
             self.rebuild_archive();
         }
-        if self.client.site != self.settings.site || self.client.is_fixture() != self.is_sandboxed()
+        if self.client.site != self.settings.site
+            || self.client.is_fixture() != self.should_use_fixture_transport()
         {
             self.rebuild_client();
         } else {
@@ -44,7 +47,15 @@ impl ChanCore {
             if self.client.rate_limit_config() != desired {
                 self.client.apply_rate_limits(desired);
             }
+            if self.client.external_archives() != self.settings.external_archives {
+                self.client
+                    .set_external_archives(self.settings.external_archives.clone());
+            }
+            if self.client.auto_archive() != self.settings.auto_archive {
+                self.client.set_auto_archive(self.settings.auto_archive);
+            }
         }
+        self.default_state.show_archive_subposts = self.settings.show_archive_subposts;
         self.client.bind_private_bytes(media.private_bytes().clone());
     }
 
@@ -407,7 +418,7 @@ impl PluginCore for ChanCore {
     fn apply_settings(
         &mut self,
         mut settings: Self::Settings,
-        _tabs: &mut PluginTabStore<Self::TabState>,
+        tabs: &mut PluginTabStore<Self::TabState>,
     ) {
         if let Some(ctx) = &self.plugin_ctx {
             settings.bind_default_dirs(
@@ -416,6 +427,10 @@ impl PluginCore for ChanCore {
             );
         }
         self.settings = settings;
+        self.default_state.show_archive_subposts = self.settings.show_archive_subposts;
+        for (_, st) in tabs.iter_live_mut() {
+            st.show_archive_subposts = self.settings.show_archive_subposts;
+        }
         self.compiled_filters = self.settings.compile_filters();
         let mut state = ChanSettingsState::new(&self.settings);
         state.sync_cookies(&self.cookie_store);
@@ -439,7 +454,8 @@ impl PluginCore for ChanCore {
         _active_route: Option<&Self::Route>,
         _is_private: bool,
     ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
-        let (target, fragment_post) = parse_target_url_with_post(input)?;
+        let (target, fragment_post) =
+            parse_target_url_with_post_and_archives(input, &self.settings.external_archives)?;
         let site = self.settings.site.name.clone();
         let nav = match target {
             ParsedTarget::Board { board_code } => NavAction::OpenNew {
@@ -467,6 +483,26 @@ impl PluginCore for ChanCore {
                     route: ChanRoute::Thread {
                         board_code,
                         thread_no,
+                        title: String::new(),
+                        site,
+                    },
+                    focus: true,
+                }
+            }
+            ParsedTarget::ArchivePost {
+                board_code,
+                post_no,
+            } => {
+                let target_post = fragment_post.unwrap_or(post_no);
+                let clean = board_code.to_lowercase();
+                self.pending_route_target_posts
+                    .insert((clean.clone(), post_no), target_post);
+                self.pending_post_url_lookups.insert((clean, post_no));
+                NavAction::FocusOrOpen {
+                    title: format!("/{}/ - #{}", board_code, post_no),
+                    route: ChanRoute::Thread {
+                        board_code,
+                        thread_no: post_no,
                         title: String::new(),
                         site,
                     },
@@ -640,7 +676,16 @@ impl PluginCore for ChanCore {
                         thread_no,
                         ..
                     } => {
-                        if tabs.get(tab_id).and_then(|s| s.thread_data()).is_some() {
+                        let key = (board_code.trim_matches('/').to_lowercase(), *thread_no);
+                        if self.pending_post_url_lookups.remove(&key) {
+                            fetch_thread_from_post_url(
+                                self.client.clone(),
+                                store,
+                                tab_id,
+                                board_code,
+                                *thread_no,
+                            )
+                        } else if tabs.get(tab_id).and_then(|s| s.thread_data()).is_some() {
                             PluginTask::none()
                         } else {
                             fetch_thread(self.client.clone(), store, tab_id, board_code, *thread_no)

@@ -381,6 +381,7 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
                     ..Default::default()
                 },
             ],
+            ..Default::default()
         }));
         state_t1.unread_count = 2;
     }
@@ -407,6 +408,7 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
                     ..Default::default()
                 },
             ],
+            ..Default::default()
         }));
         state_t2.unread_count = 2;
     }
@@ -546,6 +548,7 @@ fn test_open_selected_from_container_focuses_correct_post_on_unvisited_thread() 
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
     let json = serde_json::to_string(&thread_posts).unwrap();
     rschan::model::archive_store::ArchiveStore::new(&temp_dir).save_thread_json("g", 100, &json);

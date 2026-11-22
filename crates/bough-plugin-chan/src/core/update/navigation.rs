@@ -7,6 +7,7 @@ use crate::core::geometry::clamp_focus_to_viewport_headless;
 use crate::core::message::Message;
 use crate::core::tasks::{
     fetch_archive_threads, fetch_board, fetch_catalog, fetch_container, fetch_thread,
+    fetch_thread_from_post_url,
 };
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession, ViewSyncHint};
 use crate::model::api::{CatalogExt, parse_catalog, parse_index_page};
@@ -336,8 +337,20 @@ impl ChanCore {
                 thread_no,
                 ..
             }) => {
+                let clean_key = (board_code.trim_matches('/').to_lowercase(), *thread_no);
+                if self.pending_post_url_lookups.remove(&clean_key) {
+                    self.is_refreshing = true;
+                    return fetch_thread_from_post_url(
+                        self.client.clone(),
+                        store_opt,
+                        tab_id,
+                        board_code,
+                        *thread_no,
+                    );
+                }
                 {
                     let state = tabs.entry_or_default(tab_id, is_private);
+                    state.show_archive_subposts = self.settings.show_archive_subposts;
                     if state.thread_data().is_some() {
                         self.is_refreshing = false;
                         let pending_target = state.take_pending_target_post();
@@ -384,10 +397,15 @@ impl ChanCore {
                 if !is_private
                     && let Some(thread) = self.archive.load_thread(board_code, *thread_no)
                 {
-                    self.client
-                        .download_thread_media(Some(&self.archive), board_code, &thread);
+                    let needs_catchup_check = !self.client.is_fixture()
+                        && !(thread.is_dead() && thread.external_archive_synced);
+                    if !thread.external_archive_synced {
+                        self.client
+                            .download_thread_media(Some(&self.archive), board_code, &thread);
+                    }
                     let (became_dead, target_idx, scroll_y) = {
                         let state = tabs.entry_or_default(tab_id, is_private);
+                        state.show_archive_subposts = self.settings.show_archive_subposts;
                         if thread.is_dead() {
                             state.mark_dead();
                         }
@@ -397,7 +415,12 @@ impl ChanCore {
                         let target_idx = pending_target_post.and_then(|target_post| {
                             state
                                 .thread_data()
-                                .and_then(|t| t.posts.iter().position(|p| p.no == target_post))
+                                .and_then(|t| {
+                                    t.posts.iter().position(|p| {
+                                        p.stream_key() == target_post
+                                            || (p.subnum == 0 && p.no == target_post)
+                                    })
+                                })
                                 .map(|idx| (target_post, idx))
                         });
                         if let Some((target_post, idx)) = target_idx {
@@ -411,7 +434,7 @@ impl ChanCore {
                         (became_dead, target_idx, state.scroll_y)
                     };
                     self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
-                    self.is_refreshing = false;
+                    self.is_refreshing = needs_catchup_check;
                     if became_dead {
                         self.sync_tab_unread_badges(tabs, topo, out, tab_id);
                     }
@@ -431,6 +454,15 @@ impl ChanCore {
                                 mode: ScrollAlignMode::FocusStep { is_down: false },
                             },
                         });
+                        if needs_catchup_check {
+                            return fetch_thread(
+                                self.client.clone(),
+                                store_opt,
+                                tab_id,
+                                board_code,
+                                *thread_no,
+                            );
+                        }
                         return PluginTask::none();
                     }
                     out.scroll_intents.push(ScrollIntent {
@@ -438,6 +470,15 @@ impl ChanCore {
                         scroller: StreamScrollerKind::Thread,
                         op: ScrollOp::ScrollToY(scroll_y),
                     });
+                    if needs_catchup_check {
+                        return fetch_thread(
+                            self.client.clone(),
+                            store_opt,
+                            tab_id,
+                            board_code,
+                            *thread_no,
+                        );
+                    }
                     return PluginTask::none();
                 }
                 self.is_refreshing = true;

@@ -139,7 +139,7 @@ fn test_thread_post_stream_renders_post_cards_width_modes_and_vim_navigation() {
         CHAN_PLUGIN_ID,
         Message::ThreadLoaded {
             tab_id,
-            result: Ok(Thread { posts }),
+            result: Ok(Thread::new(posts)),
         },
     );
     // Mark #500101 as `(You)` so #500101 renders `(You)` and #500102 renders `↩ (You)`
@@ -763,7 +763,7 @@ fn test_selectable_layout_job_quotes_greentext_urls_nested_replies_jumplist_and_
         CHAN_PLUGIN_ID,
         Message::ThreadLoaded {
             tab_id,
-            result: Ok(Thread { posts }),
+            result: Ok(Thread::new(posts)),
         },
     );
     shell.send_plugin_message::<ChanPlugin>(
@@ -1193,9 +1193,7 @@ fn test_post_stream_modes_media_zoom_search_and_plugin_merged_container() {
             ..Default::default()
         },
     ];
-    let t1 = Thread {
-        posts: t1_posts.clone(),
-    };
+    let t1 = Thread::new(t1_posts.clone());
     {
         let store = &shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan").archive;
         store
@@ -1340,6 +1338,7 @@ fn test_post_stream_modes_media_zoom_search_and_plugin_merged_container() {
                     com: Some("Merged post from /a/ inside container!".to_string()),
                     ..Default::default()
                 }],
+                ..Default::default()
             }),
         },
     );
@@ -1459,7 +1458,7 @@ fn test_egui_autoscroll_1200_post_400_image_100_scroll_benchmark() {
         .collect();
     assert_eq!(image_count, 400);
 
-    let thread = Thread { posts };
+    let thread = Thread::new(posts);
     {
         let chan = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan plugin");
         let store = &chan.archive;
@@ -1685,7 +1684,7 @@ fn test_egui_reply_backlink_pills_wrap_cleanly_within_card_width() {
         CHAN_PLUGIN_ID,
         Message::ThreadLoaded {
             tab_id,
-            result: Ok(Thread { posts }),
+            result: Ok(Thread::new(posts)),
         },
     );
     shell.run_headless_frame(&ctx, frame_input());
@@ -1773,7 +1772,7 @@ fn test_egui_j_at_bottom_of_thread_stays_at_bottom_without_jumping_or_reselectin
         CHAN_PLUGIN_ID,
         Message::ThreadLoaded {
             tab_id,
-            result: Ok(Thread { posts }),
+            result: Ok(Thread::new(posts)),
         },
     );
     shell.run_headless_frame(&ctx, frame_input());
@@ -1935,9 +1934,7 @@ fn test_egui_image_expansion_preserves_scroll_and_succeeds_across_repeated_and_a
         })
         .collect();
 
-    let thread = Thread {
-        posts: posts.clone(),
-    };
+    let thread = Thread::new(posts.clone());
     let async_full_path = {
         let store = &shell
             .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
@@ -2459,9 +2456,7 @@ fn test_egui_expanding_image_never_loses_selected_post_to_posts_above() {
         })
         .collect();
 
-    let thread = Thread {
-        posts: posts.clone(),
-    };
+    let thread = Thread::new(posts.clone());
     {
         let store = &shell
             .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
@@ -2710,9 +2705,7 @@ fn test_egui_gallery_cards_layout_vertically_wrap_rows_and_fit_within_190px() {
         })
         .collect();
 
-    let thread = Thread {
-        posts: posts.clone(),
-    };
+    let thread = Thread::new(posts.clone());
     {
         let store = &shell
             .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
@@ -2845,7 +2838,7 @@ fn test_egui_view_mode_switching_all_images_gallery_preserves_and_scrolls_to_sel
         CHAN_PLUGIN_ID,
         Message::ThreadLoaded {
             tab_id,
-            result: Ok(Thread { posts }),
+            result: Ok(Thread::new(posts)),
         },
     );
     shell.run_headless_frame(&ctx, frame_input());
@@ -3034,9 +3027,7 @@ fn test_egui_toggle_all_inline_expand_and_contract_keeps_selected_post_in_view()
         })
         .collect();
 
-    let thread = Thread {
-        posts: posts.clone(),
-    };
+    let thread = Thread::new(posts.clone());
     {
         let store = &shell
             .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
@@ -3342,9 +3333,7 @@ fn test_egui_expanding_all_media_never_pushes_zoomed_in_selected_post_out_of_vie
         })
         .collect();
 
-    let thread = Thread {
-        posts: posts.clone(),
-    };
+    let thread = Thread::new(posts.clone());
     {
         let store = &shell
             .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
@@ -3477,9 +3466,7 @@ fn test_egui_expanding_all_media_never_pushes_zoomed_in_selected_post_out_of_vie
             p
         })
         .collect();
-    let thread_b = Thread {
-        posts: posts_b.clone(),
-    };
+    let thread_b = Thread::new(posts_b.clone());
     {
         let store = &shell
             .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
@@ -3674,9 +3661,7 @@ fn test_egui_scrollbar_drag_hold_still_never_flashes_between_scroll_positions() 
         })
         .collect();
 
-    let thread = Thread {
-        posts: posts.clone(),
-    };
+    let thread = Thread::new(posts.clone());
     {
         let store = &shell
             .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
@@ -3855,6 +3840,7 @@ fn test_egui_expanded_original_never_flashes_back_to_thumbnail_after_loading() {
             tn_h: Some(94),
             ..Default::default()
         }],
+        ..Default::default()
     };
 
     {
@@ -4084,9 +4070,7 @@ fn test_egui_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits
             ..Default::default()
         },
     ];
-    let thread = Thread {
-        posts: posts.clone(),
-    };
+    let thread = Thread::new(posts.clone());
 
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
@@ -4441,7 +4425,7 @@ fn test_egui_post_selection_includes_post_number_skips_replies_label_and_post_fo
         CHAN_PLUGIN_ID,
         Message::ThreadLoaded {
             tab_id,
-            result: Ok(Thread { posts }),
+            result: Ok(Thread::new(posts)),
         },
     );
     settle_frames(&mut shell, &ctx);
@@ -4629,7 +4613,7 @@ fn test_egui_post_header_and_filename_compact_spacing_on_you_and_search_match_po
         CHAN_PLUGIN_ID,
         Message::ThreadLoaded {
             tab_id,
-            result: Ok(Thread { posts }),
+            result: Ok(Thread::new(posts)),
         },
     );
     // Mark #960001 and #960003 as `(You)` (adds `(You)` pill + right-side `🗑` delete button + 2px border)
@@ -4762,7 +4746,7 @@ fn test_egui_comment_galleys_never_corrupt_atlas_uvs_across_scaling_and_style_up
         CHAN_PLUGIN_ID,
         Message::ThreadLoaded {
             tab_id,
-            result: Ok(Thread { posts }),
+            result: Ok(Thread::new(posts)),
         },
     );
     let _ = shell.run_headless_frame(&ctx, raw());
@@ -4955,6 +4939,7 @@ fn test_egui_gallery_and_catalog_j_at_last_item_never_flashes_blank_frame() {
                     fsize: Some(64_000),
                     ..Default::default()
                 }],
+                ..Default::default()
             }),
         },
     );
@@ -5007,7 +4992,7 @@ fn test_egui_gallery_and_catalog_j_at_last_item_never_flashes_blank_frame() {
         CHAN_PLUGIN_ID,
         Message::ThreadLoaded {
             tab_id: gal_tab,
-            result: Ok(Thread { posts }),
+            result: Ok(Thread::new(posts)),
         },
     );
     shell.send_plugin_message::<ChanPlugin>(
@@ -5237,7 +5222,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
             }
         })
         .collect();
-    let thread_data = Thread { posts };
+    let thread_data = Thread::new(posts);
     {
         let mut thumb_buf = Vec::new();
         image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
@@ -5513,6 +5498,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
                         ..Default::default()
                     },
                 ],
+                ..Default::default()
             }),
         },
     );
@@ -5638,7 +5624,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
         CHAN_PLUGIN_ID,
         Message::ThreadLoaded {
             tab_id: wheel_tab,
-            result: Ok(Thread { posts: wheel_posts }),
+            result: Ok(Thread::new(wheel_posts)),
         },
     );
     let out_wheel_init = shell.run_headless_frame(&ctx, raw());
@@ -5927,9 +5913,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
         CHAN_PLUGIN_ID,
         Message::ThreadLoaded {
             tab_id: img_only_tab,
-            result: Ok(Thread {
-                posts: img_only_posts,
-            }),
+            result: Ok(Thread::new(img_only_posts)),
         },
     );
     let out_j_init = run_timed(&mut shell, Vec::new());
@@ -6393,7 +6377,7 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
         CHAN_PLUGIN_ID,
         Message::ThreadLoaded {
             tab_id: thread_tab,
-            result: Ok(Thread { posts }),
+            result: Ok(Thread::new(posts)),
         },
     );
 
@@ -7012,7 +6996,7 @@ fn test_egui_middle_mouse_click_toggles_autoscroll_and_hold_drag_exits_on_releas
         CHAN_PLUGIN_ID,
         Message::ThreadLoaded {
             tab_id,
-            result: Ok(Thread { posts }),
+            result: Ok(Thread::new(posts)),
         },
     );
     let _ = run_events(&mut shell, Vec::new());

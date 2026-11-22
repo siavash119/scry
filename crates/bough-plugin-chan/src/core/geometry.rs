@@ -134,8 +134,9 @@ pub fn estimate_stream_post_height_headless(
         700.0
     };
     let post = item.post;
+    let post_key = post.stream_key();
     let media_mode = if post.has_file() && !session.is_media_expansion_empty() {
-        session.media_expansion_mode_at_path(&[post.no])
+        session.media_expansion_mode_at_path(&[post_key])
     } else {
         MediaExpansionMode::Thumbnail
     };
@@ -164,7 +165,7 @@ pub fn estimate_stream_post_height_headless(
     let heading_text = post.sub.as_deref().filter(|s| !s.is_empty()).map(Cow::Borrowed);
     let wrapped_pills = stream_index
         .replies_map
-        .get(&post.no)
+        .get(&post_key)
         .filter(|r| !r.is_empty())
         .map(|replies| WrappedPillsSpec {
             prefix_label: Some(Cow::Borrowed("Replies:")),
@@ -174,7 +175,7 @@ pub fn estimate_stream_post_height_headless(
             pill_horizontal_padding: 8.0,
         });
     let body_text = if post.com.is_some() {
-        match stream_index.clean_comments.get(&post.no) {
+        match stream_index.clean_comments.get(&post_key) {
             Some(c) if !c.is_empty() => Some(Cow::Borrowed(c.as_str())),
             Some(_) => Some(Cow::Borrowed(" ")),
             None => post
@@ -191,7 +192,7 @@ pub fn estimate_stream_post_height_headless(
         session
             .nested_quotes
             .iter()
-            .filter(|(path, _)| path.first().copied() == Some(post.no))
+            .filter(|(path, _)| path.first().copied() == Some(post_key))
             .count()
     };
     let extra_children_height = if nested_children_count > 0 {

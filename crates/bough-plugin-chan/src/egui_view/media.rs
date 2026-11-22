@@ -30,10 +30,18 @@ pub fn format_post_file_info(post: &Post) -> Option<String> {
     let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
     let ext = post.ext.as_deref().unwrap_or("");
     let dim = format!("{}x{}", post.w.unwrap_or(0), post.h.unwrap_or(0));
-    if let Some(fsize) = post.fsize {
-        Some(format!("📁 {fname}{ext} ({dim}, {})", format_filesize(fsize)))
+    let unavail = if post.archive_media_unavailable {
+        " [File unavailable on archive]"
     } else {
-        Some(format!("📁 {fname}{ext} ({dim})"))
+        ""
+    };
+    if let Some(fsize) = post.fsize {
+        Some(format!(
+            "📁 {fname}{ext} ({dim}, {}){unavail}",
+            format_filesize(fsize)
+        ))
+    } else {
+        Some(format!("📁 {fname}{ext} ({dim}){unavail}"))
     }
 }
 

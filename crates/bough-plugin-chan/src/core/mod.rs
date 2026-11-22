@@ -114,6 +114,7 @@ pub struct ChanCore {
     pub last_clipboard_payload: Option<ClipboardPayload>,
     pub plugin_ctx: Option<PluginContext>,
     pub pending_route_target_posts: HashMap<(String, u64), u64>,
+    pub pending_post_url_lookups: std::collections::HashSet<(String, u64)>,
     view_hints: Mutex<Vec<ViewSyncHint>>,
 }
 
@@ -136,9 +137,10 @@ impl ChanCore {
         let settings_state = ChanSettingsState::new(&settings);
         let compiled_filters = settings.compile_filters();
         let client = ChanClient::with_fixtures(settings.site.clone());
-        client.apply_rate_limits(settings.rate_limit_config());
+        settings.apply_to_client(&client);
         let archive = ArchiveStore::new(&settings.storage_directory);
         let default_state = TabSession {
+            show_archive_subposts: settings.show_archive_subposts,
             stream: bough_core::VirtualStream {
                 viewport_width: (1280.0_f32 - 250.0).max(400.0),
                 viewport_height: (840.0_f32 - 80.0).max(300.0),
@@ -162,6 +164,7 @@ impl ChanCore {
             last_clipboard_payload: None,
             plugin_ctx: None,
             pending_route_target_posts: HashMap::new(),
+            pending_post_url_lookups: std::collections::HashSet::new(),
             view_hints: Mutex::new(Vec::new()),
         }
     }
@@ -190,9 +193,28 @@ impl ChanCore {
         self.plugin_ctx.as_ref().is_none_or(|c| c.is_sandboxed)
     }
 
+    pub fn should_use_fixture_transport(&self) -> bool {
+        self.is_sandboxed() && !self.settings.site.is_loopback()
+    }
+
+    pub(crate) fn effective_client_external_archives(
+        &self,
+    ) -> Vec<crate::model::api::ExternalArchiveProvider> {
+        if self.is_sandboxed() {
+            self.settings
+                .external_archives
+                .iter()
+                .filter(|p| p.is_loopback())
+                .cloned()
+                .collect()
+        } else {
+            self.settings.external_archives.clone()
+        }
+    }
+
     pub fn rebuild_client(&mut self) {
         let prev_private = self.client.private_bytes().clone();
-        let mut next = if self.is_sandboxed() {
+        let mut next = if self.should_use_fixture_transport() {
             ChanClient::with_fixtures(self.settings.site.clone())
         } else {
             ChanClient::new_with_rate_limits(
@@ -201,7 +223,8 @@ impl ChanCore {
             )
         };
         next.share_rate_limiter_from(&self.client);
-        next.apply_rate_limits(self.settings.rate_limit_config());
+        self.settings.apply_to_client(&next);
+        next.set_external_archives(self.effective_client_external_archives());
         next.bind_private_bytes(prev_private);
         self.client = next;
     }

@@ -420,10 +420,11 @@ pub fn render_reply_backlinks_with_you<'a, Message: 'a + Clone>(
 
     for reply_no in replies {
         let is_you = you_posts.contains_key(&reply_no);
+        let disp = crate::model::api::post::format_post_key_display(reply_no);
         let label = if is_you {
-            format!(">>{} (You)", reply_no)
+            format!(">>{} (You)", disp)
         } else {
-            format!(">>{}", reply_no)
+            format!(">>{}", disp)
         };
         let border_col = if is_you {
             p.accent_green

@@ -377,6 +377,7 @@ mod tests {
                     ..Default::default()
                 },
             ],
+            ..Default::default()
         };
         store.save_thread("g", 9000, &thread).unwrap();
 
@@ -431,6 +432,7 @@ mod tests {
                 tn_h: Some(125),
                 ..Default::default()
             }],
+            ..Default::default()
         };
         store.save_thread("g", 9100, &thread).unwrap();
 
@@ -536,6 +538,7 @@ mod tests {
                     ..Default::default()
                 },
             ],
+            ..Default::default()
         };
         store.save_thread("g", 9200, &thread).unwrap();
 

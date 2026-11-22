@@ -1,0 +1,713 @@
+#[cfg(feature = "iced")]
+mod common;
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use rschan::model::api::post::encode_archive_subpost_key;
+use rschan::model::api::{ChanSite, ExternalArchiveKind, ExternalArchiveProvider};
+use rschan::model::archive_store::{VALID_1X1_JPEG, VALID_1X1_PNG};
+
+struct LoopbackArchiveRig {
+    pub chan_base: String,
+    pub archive_base: String,
+    pub chan_hits: Arc<AtomicUsize>,
+    pub archive_hits: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    chan_addr: std::net::SocketAddr,
+    archive_addr: std::net::SocketAddr,
+}
+
+impl Drop for LoopbackArchiveRig {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = std::net::TcpStream::connect(self.chan_addr);
+        let _ = std::net::TcpStream::connect(self.archive_addr);
+    }
+}
+
+fn read_http_path(stream: &mut std::net::TcpStream) -> String {
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0_u8; 512];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 8192 {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&buf)
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .unwrap_or("/")
+        .to_string()
+}
+
+fn spawn_loopback_404_and_foolfuuka() -> LoopbackArchiveRig {
+    let stop = Arc::new(AtomicBool::new(false));
+
+    let chan_listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback chan");
+    let chan_addr = chan_listener.local_addr().expect("chan local_addr");
+    let chan_base = format!("http://{chan_addr}");
+    let chan_hits = Arc::new(AtomicUsize::new(0));
+    {
+        let stop = Arc::clone(&stop);
+        let hits = Arc::clone(&chan_hits);
+        std::thread::spawn(move || {
+            while let Ok((mut sock, _)) = chan_listener.accept() {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let _ = read_http_path(&mut sock);
+                hits.fetch_add(1, Ordering::SeqCst);
+                let _ = sock.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+    }
+
+    let archive_listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback foolfuuka");
+    let archive_addr = archive_listener.local_addr().expect("archive local_addr");
+    let archive_base = format!("http://{archive_addr}");
+    let archive_hits = Arc::new(AtomicUsize::new(0));
+    {
+        let stop = Arc::clone(&stop);
+        let hits = Arc::clone(&archive_hits);
+        let base = archive_base.clone();
+        std::thread::spawn(move || {
+            while let Ok((mut sock, _)) = archive_listener.accept() {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let path = read_http_path(&mut sock);
+                hits.fetch_add(1, Ordering::SeqCst);
+                if path.starts_with("/_/api/chan/post/") && path.contains("num=77702") {
+                    let body = format!(
+                        r#"{{"num":"77702","subnum":"0","thread_num":"77700","op":"0","timestamp":"1710000010","name":"Anon","comment_processed":"<a href=\"{base}/g/thread/77700/#77700\" class=\"backlink\">&gt;&gt;77700</a>"}}"#
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes());
+                } else if path.starts_with("/_/api/chan/thread/") && path.contains("num=77700") {
+                    let body = format!(
+                        r#"{{
+                            "77700": {{
+                                "op": {{
+                                    "num": "77700",
+                                    "subnum": "0",
+                                    "thread_num": "77700",
+                                    "op": "1",
+                                    "timestamp": "1710000000",
+                                    "capcode": "N",
+                                    "name": "Anonymous",
+                                    "title": "Recovered Systems Thread",
+                                    "comment_processed": "Recovered OP body from archive",
+                                    "media": {{
+                                        "spoiler": "0",
+                                        "media_orig": "1710000000111.png",
+                                        "media_filename": "diagram.png",
+                                        "media_w": "640",
+                                        "media_h": "480",
+                                        "media_size": "2048",
+                                        "preview_w": "125",
+                                        "preview_h": "94",
+                                        "thumb_link": "{base}/g/thumb/1710/1710000000111s.jpg",
+                                        "media_link": "{base}/g/image/1710/1710000000111.png"
+                                    }}
+                                }},
+                                "posts": {{
+                                    "77702": {{
+                                        "num": "77702",
+                                        "subnum": "0",
+                                        "thread_num": "77700",
+                                        "op": "0",
+                                        "timestamp": 1710000010,
+                                        "name": "Anon",
+                                        "comment_processed": "&gt;&gt;77700 live reply preserved on archive"
+                                    }},
+                                    "77702,1": {{
+                                        "num": "77702",
+                                        "subnum": "1",
+                                        "thread_num": "77700",
+                                        "op": "0",
+                                        "timestamp": "1710000020",
+                                        "name": "Archiver",
+                                        "comment_processed": "&gt;&gt;77702 archive-only subpost commentary"
+                                    }},
+                                    "77703": {{
+                                        "num": "77703",
+                                        "subnum": "0",
+                                        "thread_num": "77700",
+                                        "op": "0",
+                                        "timestamp": 1710000030,
+                                        "name": "ReplyGuy",
+                                        "comment_processed": "&gt;&gt;77702,1 quoting archive subpost"
+                                    }},
+                                    "77704": {{
+                                        "num": "77704",
+                                        "subnum": "0",
+                                        "thread_num": "77700",
+                                        "op": "0",
+                                        "timestamp": 1710000040,
+                                        "name": "DmcaPoster",
+                                        "comment_processed": "Attachment missing full file on archive",
+                                        "media": {{
+                                            "spoiler": "0",
+                                            "media_orig": "1710000040999.png",
+                                            "media_filename": "purged_chart.png",
+                                            "media_w": "800",
+                                            "media_h": "600",
+                                            "media_size": "4096",
+                                            "preview_w": "125",
+                                            "preview_h": "94",
+                                            "thumb_link": "{base}/g/thumb/1710/1710000040999s.jpg",
+                                            "media_link": null
+                                        }}
+                                    }}
+                                }}
+                            }}
+                        }}"#
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes());
+                } else if path.contains("/g/thumb/") {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        VALID_1X1_JPEG.len()
+                    );
+                    let _ = sock.write_all(header.as_bytes());
+                    let _ = sock.write_all(VALID_1X1_JPEG);
+                } else if path.contains("/g/image/") {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        VALID_1X1_PNG.len()
+                    );
+                    let _ = sock.write_all(header.as_bytes());
+                    let _ = sock.write_all(VALID_1X1_PNG);
+                } else {
+                    let _ = sock.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+            }
+        });
+    }
+
+    LoopbackArchiveRig {
+        chan_base,
+        archive_base,
+        chan_hits,
+        archive_hits,
+        stop,
+        chan_addr,
+        archive_addr,
+    }
+}
+
+fn loopback_desu_provider(archive_base: &str) -> ExternalArchiveProvider {
+    ExternalArchiveProvider {
+        id: "desuarchive".to_string(),
+        name: "Desuarchive".to_string(),
+        domain: "desuarchive.org".to_string(),
+        base_url: archive_base.to_string(),
+        kind: ExternalArchiveKind::FoolFuuka,
+        enabled: true,
+        boards: vec!["g".to_string(), "a".to_string()],
+        files: vec!["g".to_string(), "a".to_string()],
+        min_interval_ms_override: None,
+    }
+}
+
+#[cfg(feature = "egui")]
+#[test]
+fn test_egui_external_archive_404_provenance_subposts_toggle_readonly_destination_settings_and_cli_screenshot()
+{
+    use bough_core::{ShellTabKind, TabTree, TestSandbox};
+    use bough_egui::{BrowserShell, PluginRoute, ShellProfile, ViewRouter};
+    use bough_runtime::{SettingsEvent, ShellSettingsMessage};
+    use rschan::cli::{CliArgs, CliCommand};
+    use rschan::core::PostStreamMessage;
+    use rschan::model::session::{PostDestination, ThreadViewMode};
+    use rschan::model::settings::{AppSettings, SettingsMessage};
+    use rschan::{CHAN_PLUGIN_ID, ChanPlugin, Message};
+
+    fn collect_shape_texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::epaint::Shape::Text(text_shape) => {
+                out.push(text_shape.galley.text().to_string());
+            }
+            egui::epaint::Shape::Vec(shapes) => {
+                for s in shapes {
+                    collect_shape_texts(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn contains_rendered_substr(output: &egui::FullOutput, needle: &str) -> bool {
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_shape_texts(&clipped.shape, &mut texts);
+        }
+        texts.iter().any(|t| t.contains(needle))
+    }
+
+    let rig = spawn_loopback_404_and_foolfuuka();
+    let sandbox = TestSandbox::new("egui_ext_archive_404_provenance_and_shot");
+
+    let profile =
+        ShellProfile::sandboxed("rschan-egui", "rschan", true, &sandbox).with_toolkit_id("egui");
+    let mut router = ViewRouter::new();
+    router.register_plugin(ChanPlugin::new_plugin());
+    let mut init_tree: TabTree<PluginRoute> = TabTree::new();
+    init_tree.add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
+
+    let mut shell = BrowserShell::new_with_tree(profile, router, init_tree);
+    {
+        let chan = shell
+            .plugin_mut::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan plugin");
+        chan.settings.enforce_rate_limits = false;
+        chan.settings.site = ChanSite::custom(
+            "loopback",
+            &rig.chan_base,
+            &rig.chan_base,
+            &rig.chan_base,
+        );
+        chan.settings.external_archives = vec![loopback_desu_provider(&rig.archive_base)];
+        chan.settings_state.sync_from_settings(&chan.settings);
+        chan.rebuild_client();
+    }
+
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let frame_input = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+    shell.run_headless_frame(&ctx, frame_input());
+
+    // 1. Submit direct ExternalArchive `/g/post/77702/` URL in GUI URL bar -> resolves thread 77700,
+    //    hits 404 on loopback ChanSite, recovers from loopback FoolFuuka archive, and renders provenance UI!
+    let post_url = format!("{}/g/post/77702/", rig.archive_base);
+    shell.submit_url(&post_url);
+
+    let mut settled_out = shell.run_headless_frame(&ctx, frame_input());
+    for _ in 0..80 {
+        if contains_rendered_substr(&settled_out, "🏛 desuarchive.org") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        settled_out = shell.run_headless_frame(&ctx, frame_input());
+    }
+
+    assert!(
+        rig.chan_hits.load(Ordering::SeqCst) >= 1 && rig.archive_hits.load(Ordering::SeqCst) >= 2,
+        "expected ChanSite 404 + FoolFuuka post resolution & thread recovery"
+    );
+    assert!(
+        contains_rendered_substr(&settled_out, "404"),
+        "Thread toolbar must render 404 badge"
+    );
+    assert!(
+        contains_rendered_substr(&settled_out, "🏛 desuarchive.org"),
+        "Thread toolbar must render 🏛 desuarchive.org provenance pill"
+    );
+    assert!(
+        contains_rendered_substr(&settled_out, "Auto: OFF (Dead)"),
+        "Auto-refresh polling must stop on external-archive-recovered thread"
+    );
+    assert!(
+        contains_rendered_substr(&settled_out, "#77702,1"),
+        "ArchiveSubpost must render #77702,1 header number"
+    );
+    assert!(
+        contains_rendered_substr(&settled_out, "Archive"),
+        "ArchiveSubpost must render Archive pill badge"
+    );
+    assert!(
+        contains_rendered_substr(&settled_out, ">>77702,1"),
+        "Post quoting an ArchiveSubpost must render >>77702,1 quote & backlink"
+    );
+
+    // Attempt inline expand on #77704 (`media_link: null` on archive) -> degrades gracefully to `[File unavailable on archive]`!
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::ToggleExpandMedia(vec![77704])),
+    );
+    let mut out_after_dmca = shell.run_headless_frame(&ctx, frame_input());
+    for _ in 0..30 {
+        if contains_rendered_substr(&out_after_dmca, "[File unavailable on archive]") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        out_after_dmca = shell.run_headless_frame(&ctx, frame_input());
+    }
+    assert!(
+        contains_rendered_substr(&out_after_dmca, "[File unavailable on archive]"),
+        "Post #77704 with null media_link must degrade gracefully with [File unavailable on archive]"
+    );
+
+    let tab_id = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("active thread tab");
+    assert_eq!(
+        shell
+            .focused_tree()
+            .and_then(|t| t.nodes.get(&tab_id))
+            .and_then(|n| n.badge.alert_label.as_deref()),
+        Some("404"),
+        "TabBadge must retain 404 alert_label on archive-recovered thread"
+    );
+
+    // 2. Toggle `"Show archive-only replies"` -> hides #77702,1 when false and restores when true!
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Settings(SettingsMessage::ToggleShowArchiveSubposts),
+    );
+    let mut out_hidden = shell.run_headless_frame(&ctx, frame_input());
+    for _ in 0..3 {
+        out_hidden = shell.run_headless_frame(&ctx, frame_input());
+    }
+    assert!(
+        !contains_rendered_substr(&out_hidden, "#77702,1"),
+        "Disabling 'Show archive-only replies' must hide ArchiveSubpost #77702,1"
+    );
+    assert!(
+        contains_rendered_substr(&out_hidden, "#77702"),
+        "Normal posts must remain visible when ArchiveSubposts are hidden"
+    );
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Settings(SettingsMessage::ToggleShowArchiveSubposts),
+    );
+    let mut out_restored = shell.run_headless_frame(&ctx, frame_input());
+    for _ in 0..3 {
+        out_restored = shell.run_headless_frame(&ctx, frame_input());
+    }
+    assert!(
+        contains_rendered_substr(&out_restored, "#77702,1"),
+        "Re-enabling 'Show archive-only replies' must restore ArchiveSubpost #77702,1"
+    );
+
+    // 3. Quoting `#77702,1` on a dead external-archive-recovered thread keeps `PostDestination`
+    //    read-only (defaults to `NewThread` on `/g/`, never live `Reply` to dead 77700) and inserts `>>77702,1`!
+    let subpost_key = encode_archive_subpost_key(77702, 1);
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::QuotePostInThread {
+            board_code: "g".to_string(),
+            thread_no: 77700,
+            post_no: subpost_key,
+        }),
+    );
+    let out_qr = shell.run_headless_frame(&ctx, frame_input());
+    let (draft_dest, draft_com) = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| (s.draft.destination.clone(), s.draft.comment.clone()))
+        .expect("thread draft");
+    assert_eq!(
+        draft_dest,
+        Some(PostDestination::NewThread {
+            board_code: "g".to_string(),
+        }),
+        "Recovered 404 thread must be read-only in PostDestination (defaulting to NewThread)"
+    );
+    assert!(
+        draft_com.contains(">>77702,1"),
+        "Quoting ArchiveSubpost must insert >>77702,1, got: {draft_com:?}"
+    );
+    assert!(contains_rendered_substr(&out_qr, "New Thread"));
+
+    // 4. Open `bough://settings` -> `"chan:external_archives"` section renders provider list, CRUD, and 4chan X import!
+    shell.submit_url("bough://settings");
+    let _ = shell.run_headless_frame(&ctx, frame_input());
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::SelectSection(format!("{CHAN_PLUGIN_ID}:external_archives")),
+        false,
+    ));
+    let out_settings = shell.run_headless_frame(&ctx, frame_input());
+    assert!(contains_rendered_substr(
+        &out_settings,
+        "Show archive-only replies"
+    ));
+    assert!(contains_rendered_substr(&out_settings, "desuarchive.org"));
+    assert!(contains_rendered_substr(&out_settings, "archives.json"));
+
+    // 5. CLI `screenshot` on an un-cached 404'd thread via direct ExternalArchive post URL!
+    let cli_sandbox = TestSandbox::new("egui_cli_screenshot_404_recovered");
+    let shot_out_path = cli_sandbox.path().join("recovered_egui_shot.png");
+    let cli_settings = AppSettings {
+        enforce_rate_limits: false,
+        storage_directory: cli_sandbox.path().join("archives"),
+        screenshots_directory: cli_sandbox.path().join("screenshots"),
+        site: ChanSite::custom(
+            "loopback",
+            &rig.chan_base,
+            &rig.chan_base,
+            &rig.chan_base,
+        ),
+        external_archives: vec![loopback_desu_provider(&rig.archive_base)],
+        ..Default::default()
+    };
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime for CLI screenshot");
+    let summary = rt
+        .block_on(
+            rschan::egui_view::screenshot::execute_cli_screenshot_with_context_options(
+                CliArgs {
+                    command: Some(CliCommand::Screenshot {
+                        target: post_url,
+                        posts: Vec::new(),
+                        mode: ThreadViewMode::All,
+                        expand_images: false,
+                        width: 960,
+                        output: Some(shot_out_path.clone()),
+                        clipboard: false,
+                    }),
+                    config_file: None,
+                    directory: None,
+                    private: false,
+                },
+                None,
+                Some(cli_settings),
+                true,
+            ),
+        )
+        .expect("egui CLI screenshot on 404 thread recovered from FoolFuuka archive");
+
+    assert_eq!(summary.board, "g");
+    assert_eq!(summary.thread_no, 77700);
+    assert!(shot_out_path.exists());
+    let png_bytes = std::fs::read(&shot_out_path).expect("read screenshot PNG");
+    assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    let decoded = image::load_from_memory(&png_bytes).expect("decode screenshot PNG");
+    assert!(decoded.width() >= 900 && decoded.height() >= 250);
+}
+
+#[cfg(feature = "iced")]
+#[tokio::test]
+async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_destination_settings_and_cli_screenshot()
+{
+    use iced::advanced::layout::Limits;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::Operation;
+    use iced::advanced::{Layout, Widget};
+    use iced::{Rectangle, Size};
+    use rschan::bough_iced::scroll_ops::find_bounds;
+    use rschan::cli::{CliArgs, CliCommand};
+    use rschan::core::PostStreamMessage;
+    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::gui::components::thread_view::post_card_id;
+    use rschan::model::session::{PostDestination, ThreadViewMode};
+    use rschan::model::settings::{AppSettings, TestSandbox};
+    use rschan::model::tab::{ChanTabKindExt, TabKind};
+    use rschan::Message;
+
+    let rig = spawn_loopback_404_and_foolfuuka();
+    let mut app = common::create_test_app();
+    let _ = app.set_focused_sidebar_visible(false);
+
+    {
+        let chan = app.chan_mut();
+        chan.settings.enforce_rate_limits = false;
+        chan.settings.site = ChanSite::custom(
+            "loopback",
+            &rig.chan_base,
+            &rig.chan_base,
+            &rig.chan_base,
+        );
+        chan.settings.external_archives = vec![loopback_desu_provider(&rig.archive_base)];
+        chan.settings_state.sync_from_settings(&chan.settings);
+        chan.rebuild_client();
+    }
+
+    // 1. Fetch 404'd thread 77700 through `ChanClient` (recovers from loopback FoolFuuka archive)
+    //    and deliver `Message::ThreadLoaded` to `ChanIcedView`!
+    let recovered = app
+        .chan()
+        .client
+        .fetch_thread("g", 77700, Some(&app.chan().archive))
+        .await
+        .expect("recover 404 thread from loopback FoolFuuka");
+    assert!(
+        rig.chan_hits.load(Ordering::SeqCst) >= 1 && rig.archive_hits.load(Ordering::SeqCst) >= 1,
+        "expected loopback ChanSite 404 + FoolFuuka fallback hit"
+    );
+    assert_eq!(
+        recovered.external_archive_source.as_deref(),
+        Some("desuarchive.org")
+    );
+    assert!(recovered.external_archive_synced);
+
+    let tab_id = app.add_tab(
+        None,
+        "/g/ - #77700",
+        TabKind::thread("g", 77700, "Recovered Systems Thread", "4chan"),
+    );
+    let _ = app.select_tab(tab_id);
+    let _ = app.send(Message::ThreadLoaded {
+        tab_id,
+        result: Ok(recovered),
+    });
+    {
+        let st = app.tab_mut(tab_id);
+        st.viewport_width = 1280.0;
+        st.viewport_height = 900.0;
+    }
+
+    assert!(
+        app.is_node_dead(tab_id),
+        "TabBadge on archive-recovered thread must carry 404 alert_label"
+    );
+
+    let renderer = <iced::Renderer as Headless>::new(
+        iced::advanced::renderer::Settings::default(),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("tiny-skia headless renderer");
+    let win_size = Size::new(1280.0, 900.0);
+    let viewport = Rectangle::with_size(win_size);
+
+    let card_is_mounted = |app: &common::TestApp, stream_key: u64| -> bool {
+        let mut root = app.view();
+        let mut tree = iced::advanced::widget::Tree::empty();
+        tree.diff(&mut root);
+        root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+        let tree_size = tree.size;
+        let mut finder = find_bounds(post_card_id(stream_key));
+        root.operate(
+            &mut tree,
+            Layout::new(tree_size),
+            &viewport,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut finder),
+        );
+        matches!(
+            finder.finish(),
+            iced::advanced::widget::operation::Outcome::Some(Some(_))
+        )
+    };
+
+    let subpost_key = encode_archive_subpost_key(77702, 1);
+    assert!(
+        card_is_mounted(&app, 77700) && card_is_mounted(&app, subpost_key),
+        "Both OP #77700 and ArchiveSubpost #77702,1 must mount with distinct collision-free keys in ChanIcedView"
+    );
+
+    // 2. Toggle `"Show archive-only replies"` in Iced -> hides and restores #77702,1!
+    let _ = app.send(Message::Settings(SettingsMessage::ToggleShowArchiveSubposts));
+    assert!(
+        !card_is_mounted(&app, subpost_key),
+        "Disabling 'Show archive-only replies' must hide ArchiveSubpost #77702,1 in ChanIcedView"
+    );
+    assert!(card_is_mounted(&app, 77702));
+
+    let _ = app.send(Message::Settings(SettingsMessage::ToggleShowArchiveSubposts));
+    assert!(
+        card_is_mounted(&app, subpost_key),
+        "Re-enabling 'Show archive-only replies' must restore ArchiveSubpost #77702,1 in ChanIcedView"
+    );
+
+    // 3. Quoting `#77702,1` on archive-recovered thread sets read-only `NewThread` destination and `>>77702,1`!
+    let _ = app.send(Message::PostStream(PostStreamMessage::QuotePostInThread {
+        board_code: "g".to_string(),
+        thread_no: 77700,
+        post_no: subpost_key,
+    }));
+    assert_eq!(
+        app.tab(tab_id).draft.destination,
+        Some(PostDestination::NewThread {
+            board_code: "g".to_string(),
+        })
+    );
+    assert!(app.tab(tab_id).draft.comment.contains(">>77702,1"));
+
+    // 4. Open dedicated `SettingsWindow` at `"chan:external_archives"` and lay out without panic/overflow!
+    let _ = app.open_settings(Some("chan:external_archives"));
+    let settings_wid = app.settings_window_id().expect("settings window open");
+    {
+        let mut settings_elem = app.view_window(settings_wid);
+        let mut settings_tree = iced::advanced::widget::Tree::empty();
+        settings_tree.diff(&mut settings_elem);
+        settings_elem.layout(
+            &mut settings_tree,
+            &renderer,
+            &Limits::new(Size::ZERO, Size::new(920.0, 720.0)),
+        );
+    }
+
+    // 5. CLI `screenshot` via Iced renderer on an un-cached 404'd thread via direct ExternalArchive post URL!
+    let cli_sandbox = TestSandbox::new("iced_cli_screenshot_404_recovered");
+    let shot_out_path = cli_sandbox.path().join("recovered_iced_shot.png");
+    let cli_settings = AppSettings {
+        enforce_rate_limits: false,
+        storage_directory: cli_sandbox.path().join("archives"),
+        screenshots_directory: cli_sandbox.path().join("screenshots"),
+        site: ChanSite::custom(
+            "loopback",
+            &rig.chan_base,
+            &rig.chan_base,
+            &rig.chan_base,
+        ),
+        external_archives: vec![loopback_desu_provider(&rig.archive_base)],
+        ..Default::default()
+    };
+
+    let post_url = format!("{}/g/post/77702/", rig.archive_base);
+    let summary = rschan::gui::screenshot::execute_cli_screenshot_with_context_options(
+        CliArgs {
+            command: Some(CliCommand::Screenshot {
+                target: post_url,
+                posts: Vec::new(),
+                mode: ThreadViewMode::All,
+                expand_images: false,
+                width: 960,
+                output: Some(shot_out_path.clone()),
+                clipboard: false,
+            }),
+            config_file: None,
+            directory: None,
+            private: false,
+        },
+        None,
+        Some(cli_settings),
+        true,
+    )
+    .await
+    .expect("iced CLI screenshot on 404 thread recovered from FoolFuuka archive");
+
+    assert_eq!(summary.board, "g");
+    assert_eq!(summary.thread_no, 77700);
+    assert!(shot_out_path.exists());
+    let png_bytes = std::fs::read(&shot_out_path).expect("read iced screenshot PNG");
+    assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    let decoded = image::load_from_memory(&png_bytes).expect("decode iced screenshot PNG");
+    assert!(decoded.width() >= 900 && decoded.height() >= 250);
+}

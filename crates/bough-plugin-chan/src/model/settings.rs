@@ -5,6 +5,11 @@ pub use bough_core::{CardWidthMode, CustomColors, TestSandbox};
 use serde::{Deserialize, Serialize};
 
 use crate::model::api::endpoint::ChanSite;
+pub use crate::model::api::external_archive::{
+    ArchivesImportReport, ExternalArchiveKind, ExternalArchiveProvider,
+    default_external_archive_providers, extract_domain_from_url, format_board_csv,
+    import_4chan_x_archives_json, parse_board_csv, unique_provider_id,
+};
 use crate::model::api::rate_limiter::{
     DEFAULT_ARCHIVE_API_MIN_INTERVAL_MS, DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT,
     DEFAULT_CHAN_API_MIN_INTERVAL_MS, DEFAULT_CHAN_MEDIA_MAX_CONCURRENT, RateLimitConfig,
@@ -78,6 +83,8 @@ pub struct AppSettings {
     pub chan_media_max_concurrent: usize,
     pub archive_api_min_interval_ms: u64,
     pub archive_media_max_concurrent: usize,
+    pub external_archives: Vec<ExternalArchiveProvider>,
+    pub show_archive_subposts: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,6 +139,10 @@ struct AppSettingsWire {
     archive_api_min_interval_ms: u64,
     #[serde(default = "default_archive_media_max_concurrent")]
     archive_media_max_concurrent: usize,
+    #[serde(default = "default_external_archive_providers")]
+    external_archives: Vec<ExternalArchiveProvider>,
+    #[serde(default = "default_true")]
+    show_archive_subposts: bool,
 }
 
 impl From<AppSettings> for AppSettingsWire {
@@ -184,6 +195,15 @@ impl From<AppSettings> for AppSettingsWire {
             archive_media_max_concurrent: AppSettings::clamp_media_max_concurrent(
                 s.archive_media_max_concurrent,
             ),
+            external_archives: s
+                .external_archives
+                .into_iter()
+                .map(|mut p| {
+                    p.normalize(MIN_API_MIN_INTERVAL_MS, MAX_API_MIN_INTERVAL_MS);
+                    p
+                })
+                .collect(),
+            show_archive_subposts: s.show_archive_subposts,
         }
     }
 }
@@ -266,6 +286,15 @@ impl From<AppSettingsWire> for AppSettings {
             archive_media_max_concurrent: AppSettings::clamp_media_max_concurrent(
                 w.archive_media_max_concurrent,
             ),
+            external_archives: w
+                .external_archives
+                .into_iter()
+                .map(|mut p| {
+                    p.normalize(MIN_API_MIN_INTERVAL_MS, MAX_API_MIN_INTERVAL_MS);
+                    p
+                })
+                .collect(),
+            show_archive_subposts: w.show_archive_subposts,
         }
     }
 }
@@ -378,6 +407,8 @@ impl Default for AppSettings {
             chan_media_max_concurrent: DEFAULT_CHAN_MEDIA_MAX_CONCURRENT,
             archive_api_min_interval_ms: DEFAULT_ARCHIVE_API_MIN_INTERVAL_MS,
             archive_media_max_concurrent: DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT,
+            external_archives: default_external_archive_providers(),
+            show_archive_subposts: true,
         }
     }
 }
@@ -476,14 +507,35 @@ impl AppSettings {
     }
 
     pub fn rate_limit_config(&self) -> RateLimitConfig {
+        let mut overrides = HashMap::new();
+        for p in &self.external_archives {
+            if let Some(ms) = p.min_interval_ms_override {
+                let clamped = Self::clamp_api_min_interval_ms(ms);
+                let dom = extract_domain_from_url(&p.domain);
+                if !dom.is_empty() {
+                    overrides.insert(dom, clamped);
+                }
+                let base_host = extract_domain_from_url(&p.base_url);
+                if !base_host.is_empty() {
+                    overrides.insert(base_host, clamped);
+                }
+            }
+        }
         RateLimitConfig {
             enforce_rate_limits: self.enforce_rate_limits,
             chan_api_min_interval_ms: self.effective_chan_api_min_interval_ms(),
             chan_media_max_concurrent: self.effective_chan_media_max_concurrent(),
             archive_api_min_interval_ms: self.effective_archive_api_min_interval_ms(),
             archive_media_max_concurrent: self.effective_archive_media_max_concurrent(),
-            archive_interval_overrides_ms: HashMap::new(),
+            archive_interval_overrides_ms: overrides,
         }
+    }
+
+    /// Synchronizes rate limits, external archive registry, and `auto_archive` onto `client`.
+    pub fn apply_to_client(&self, client: &crate::model::api::ChanClient) {
+        client.apply_rate_limits(self.rate_limit_config());
+        client.set_external_archives(self.external_archives.clone());
+        client.set_auto_archive(self.auto_archive);
     }
 
     fn bind_dir_field(
@@ -719,6 +771,18 @@ pub struct ChanSettingsState<C = String> {
     pub chan_media_max_concurrent_input: String,
     pub archive_api_min_interval_input: String,
     pub archive_media_max_concurrent_input: String,
+    pub selected_archive_provider_id: String,
+    pub selected_archive_name_input: String,
+    pub selected_archive_base_url_input: String,
+    pub selected_archive_boards_input: String,
+    pub selected_archive_files_input: String,
+    pub selected_archive_interval_override_input: String,
+    pub new_archive_name_input: String,
+    pub new_archive_base_url_input: String,
+    pub new_archive_boards_input: String,
+    pub new_archive_files_input: String,
+    pub archives_json_path_input: String,
+    pub archives_json_paste_input: String,
     pub is_authenticating_pass: bool,
     pub active_cookie_names: Vec<String>,
     pub has_active_pass: bool,
@@ -794,6 +858,43 @@ impl<C: CommentContent> ChanSettingsState<C> {
             archive_media_max_concurrent_input: settings
                 .effective_archive_media_max_concurrent()
                 .to_string(),
+            selected_archive_provider_id: settings
+                .external_archives
+                .first()
+                .map(|p| p.id.clone())
+                .unwrap_or_default(),
+            selected_archive_name_input: settings
+                .external_archives
+                .first()
+                .map(|p| p.name.clone())
+                .unwrap_or_default(),
+            selected_archive_base_url_input: settings
+                .external_archives
+                .first()
+                .map(|p| p.base_url.clone())
+                .unwrap_or_default(),
+            selected_archive_boards_input: settings
+                .external_archives
+                .first()
+                .map(|p| format_board_csv(&p.boards))
+                .unwrap_or_default(),
+            selected_archive_files_input: settings
+                .external_archives
+                .first()
+                .map(|p| format_board_csv(&p.files))
+                .unwrap_or_default(),
+            selected_archive_interval_override_input: settings
+                .external_archives
+                .first()
+                .and_then(|p| p.min_interval_ms_override)
+                .map(|ms| ms.to_string())
+                .unwrap_or_default(),
+            new_archive_name_input: String::new(),
+            new_archive_base_url_input: String::new(),
+            new_archive_boards_input: String::new(),
+            new_archive_files_input: String::new(),
+            archives_json_path_input: String::new(),
+            archives_json_paste_input: String::new(),
             is_authenticating_pass: false,
             active_cookie_names: Vec::new(),
             has_active_pass: false,
@@ -823,6 +924,7 @@ impl<C: CommentContent> ChanSettingsState<C> {
         self.post_card_max_width_input =
             (settings.effective_post_card_max_width().round() as u32).to_string();
         self.sync_rate_limit_inputs(settings);
+        self.sync_external_archive_inputs(settings);
         self.sync_screenshot_filename_inputs(settings);
         self.filter_inputs.clear();
         for (cat, text) in &settings.post_filters {
@@ -945,6 +1047,32 @@ impl<C: CommentContent> ChanSettingsState<C> {
         settings.archive_api_min_interval_ms = DEFAULT_ARCHIVE_API_MIN_INTERVAL_MS;
         settings.archive_media_max_concurrent = DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT;
         self.sync_rate_limit_inputs(settings);
+    }
+
+    pub fn sync_external_archive_inputs(&mut self, settings: &AppSettings) {
+        let selected = settings
+            .external_archives
+            .iter()
+            .find(|p| p.id == self.selected_archive_provider_id)
+            .or_else(|| settings.external_archives.first());
+        if let Some(p) = selected {
+            self.selected_archive_provider_id = p.id.clone();
+            self.selected_archive_name_input = p.name.clone();
+            self.selected_archive_base_url_input = p.base_url.clone();
+            self.selected_archive_boards_input = format_board_csv(&p.boards);
+            self.selected_archive_files_input = format_board_csv(&p.files);
+            self.selected_archive_interval_override_input = p
+                .min_interval_ms_override
+                .map(|ms| ms.to_string())
+                .unwrap_or_default();
+        } else {
+            self.selected_archive_provider_id.clear();
+            self.selected_archive_name_input.clear();
+            self.selected_archive_base_url_input.clear();
+            self.selected_archive_boards_input.clear();
+            self.selected_archive_files_input.clear();
+            self.selected_archive_interval_override_input.clear();
+        }
     }
 
     pub fn sync_site_inputs(&mut self, settings: &AppSettings) {
@@ -1910,6 +2038,309 @@ impl<C: CommentContent> ChanSettingsState<C> {
                     "Reset network rate limits and concurrency to defaults.",
                 )
             }
+            SettingsEdit::ToggleShowArchiveSubposts => {
+                settings.show_archive_subposts = !settings.show_archive_subposts;
+                SettingsEffect {
+                    save_settings: true,
+                    sync_archive_subpost_visibility: true,
+                    ..SettingsEffect::none()
+                }
+            }
+            SettingsEdit::SelectExternalArchiveProvider(id) => {
+                self.selected_archive_provider_id = id;
+                self.sync_external_archive_inputs(settings);
+                SettingsEffect::none()
+            }
+            SettingsEdit::ToggleSelectedArchiveProviderEnabled => {
+                if let Some(p) = settings
+                    .external_archives
+                    .iter_mut()
+                    .find(|p| p.id == self.selected_archive_provider_id)
+                {
+                    p.enabled = !p.enabled;
+                    let msg = format!(
+                        "{} ExternalArchive '{}'.",
+                        if p.enabled { "Enabled" } else { "Disabled" },
+                        p.name
+                    );
+                    SettingsEffect::save_archives_ok(msg)
+                } else {
+                    SettingsEffect::none()
+                }
+            }
+            SettingsEdit::MoveSelectedArchiveProviderUp => {
+                if let Some(idx) = settings
+                    .external_archives
+                    .iter()
+                    .position(|p| p.id == self.selected_archive_provider_id)
+                    && idx > 0
+                {
+                    settings.external_archives.swap(idx, idx - 1);
+                    SettingsEffect::save_archives_ok(format!(
+                        "Moved '{}' to priority #{}.",
+                        settings.external_archives[idx - 1].name,
+                        idx
+                    ))
+                } else {
+                    SettingsEffect::none()
+                }
+            }
+            SettingsEdit::MoveSelectedArchiveProviderDown => {
+                if let Some(idx) = settings
+                    .external_archives
+                    .iter()
+                    .position(|p| p.id == self.selected_archive_provider_id)
+                    && idx + 1 < settings.external_archives.len()
+                {
+                    settings.external_archives.swap(idx, idx + 1);
+                    SettingsEffect::save_archives_ok(format!(
+                        "Moved '{}' to priority #{}.",
+                        settings.external_archives[idx + 1].name,
+                        idx + 2
+                    ))
+                } else {
+                    SettingsEffect::none()
+                }
+            }
+            SettingsEdit::SelectedArchiveNameChanged(v) => {
+                self.selected_archive_name_input = v;
+                SettingsEffect::none()
+            }
+            SettingsEdit::SelectedArchiveBaseUrlChanged(v) => {
+                self.selected_archive_base_url_input = v;
+                SettingsEffect::none()
+            }
+            SettingsEdit::SelectedArchiveBoardsChanged(v) => {
+                self.selected_archive_boards_input = v;
+                SettingsEffect::none()
+            }
+            SettingsEdit::SelectedArchiveFilesChanged(v) => {
+                self.selected_archive_files_input = v;
+                SettingsEffect::none()
+            }
+            SettingsEdit::SelectedArchiveIntervalOverrideChanged(v) => {
+                self.selected_archive_interval_override_input = v;
+                SettingsEffect::none()
+            }
+            SettingsEdit::SaveSelectedArchiveProvider => {
+                let raw_base = self.selected_archive_base_url_input.trim().to_string();
+                let derived_dom = extract_domain_from_url(&raw_base);
+                if derived_dom.is_empty() {
+                    return SettingsEffect::err(
+                        "Please enter a valid Base URL or domain for the ExternalArchive provider.",
+                    );
+                }
+                let override_ms = if self
+                    .selected_archive_interval_override_input
+                    .trim()
+                    .is_empty()
+                {
+                    None
+                } else {
+                    match self
+                        .selected_archive_interval_override_input
+                        .trim()
+                        .parse::<u64>()
+                    {
+                        Ok(ms) => Some(AppSettings::clamp_api_min_interval_ms(ms)),
+                        Err(_) => {
+                            return SettingsEffect::err(
+                                "Interval override must be an integer in milliseconds (or blank for default).",
+                            );
+                        }
+                    }
+                };
+                if let Some(p) = settings
+                    .external_archives
+                    .iter_mut()
+                    .find(|p| p.id == self.selected_archive_provider_id)
+                {
+                    let prev_base_host = extract_domain_from_url(&p.base_url);
+                    p.name = self.selected_archive_name_input.trim().to_string();
+                    p.base_url = raw_base;
+                    if prev_base_host.eq_ignore_ascii_case(&p.domain) || p.domain.is_empty() {
+                        p.domain = derived_dom;
+                    }
+                    p.boards = parse_board_csv(&self.selected_archive_boards_input);
+                    p.files = parse_board_csv(&self.selected_archive_files_input);
+                    p.min_interval_ms_override = override_ms;
+                    p.normalize(MIN_API_MIN_INTERVAL_MS, MAX_API_MIN_INTERVAL_MS);
+                    let saved_name = p.name.clone();
+                    let saved_domain = p.domain.clone();
+                    self.sync_external_archive_inputs(settings);
+                    SettingsEffect::save_archives_ok(format!(
+                        "Saved ExternalArchive '{saved_name}' ({saved_domain})."
+                    ))
+                } else {
+                    SettingsEffect::err("Select an ExternalArchive provider to save.")
+                }
+            }
+            SettingsEdit::DeleteSelectedArchiveProvider => {
+                if let Some(idx) = settings
+                    .external_archives
+                    .iter()
+                    .position(|p| p.id == self.selected_archive_provider_id)
+                {
+                    let removed = settings.external_archives.remove(idx);
+                    self.sync_external_archive_inputs(settings);
+                    SettingsEffect::save_archives_ok(format!(
+                        "Deleted ExternalArchive '{}'.",
+                        removed.name
+                    ))
+                } else {
+                    SettingsEffect::none()
+                }
+            }
+            SettingsEdit::NewArchiveNameChanged(v) => {
+                self.new_archive_name_input = v;
+                SettingsEffect::none()
+            }
+            SettingsEdit::NewArchiveBaseUrlChanged(v) => {
+                self.new_archive_base_url_input = v;
+                SettingsEffect::none()
+            }
+            SettingsEdit::NewArchiveBoardsChanged(v) => {
+                self.new_archive_boards_input = v;
+                SettingsEffect::none()
+            }
+            SettingsEdit::NewArchiveFilesChanged(v) => {
+                self.new_archive_files_input = v;
+                SettingsEffect::none()
+            }
+            SettingsEdit::AddCustomArchiveProvider => {
+                let raw_base = self.new_archive_base_url_input.trim().to_string();
+                let domain = extract_domain_from_url(&raw_base);
+                if domain.is_empty() {
+                    return SettingsEffect::err(
+                        "Enter a Base URL (e.g. https://archive.example.org) to add a custom FoolFuuka archive.",
+                    );
+                }
+                let boards = parse_board_csv(&self.new_archive_boards_input);
+                let files = if self.new_archive_files_input.trim().is_empty() {
+                    boards.clone()
+                } else {
+                    parse_board_csv(&self.new_archive_files_input)
+                };
+                let id = unique_provider_id(&settings.external_archives, &domain);
+                let name = if self.new_archive_name_input.trim().is_empty() {
+                    domain.clone()
+                } else {
+                    self.new_archive_name_input.trim().to_string()
+                };
+                let mut provider = ExternalArchiveProvider {
+                    id: id.clone(),
+                    name: name.clone(),
+                    domain: domain.clone(),
+                    base_url: raw_base,
+                    kind: ExternalArchiveKind::FoolFuuka,
+                    enabled: true,
+                    boards,
+                    files,
+                    min_interval_ms_override: None,
+                };
+                provider.normalize(MIN_API_MIN_INTERVAL_MS, MAX_API_MIN_INTERVAL_MS);
+                settings.external_archives.push(provider);
+                self.selected_archive_provider_id = id;
+                self.new_archive_name_input.clear();
+                self.new_archive_base_url_input.clear();
+                self.new_archive_boards_input.clear();
+                self.new_archive_files_input.clear();
+                self.sync_external_archive_inputs(settings);
+                SettingsEffect::save_archives_ok(format!(
+                    "Added custom FoolFuuka ExternalArchive '{name}' ({domain})."
+                ))
+            }
+            SettingsEdit::ResetExternalArchiveProviders => {
+                settings.external_archives = default_external_archive_providers();
+                self.selected_archive_provider_id = settings
+                    .external_archives
+                    .first()
+                    .map(|p| p.id.clone())
+                    .unwrap_or_default();
+                self.sync_external_archive_inputs(settings);
+                SettingsEffect::save_archives_ok(
+                    "Reset ExternalArchive providers to built-in FoolFuuka defaults.",
+                )
+            }
+            SettingsEdit::ArchivesJsonPathChanged(v) => {
+                self.archives_json_path_input = v;
+                SettingsEffect::none()
+            }
+            SettingsEdit::ArchivesJsonFilePicked(picked) => {
+                let Some(path) = picked else {
+                    return SettingsEffect::none();
+                };
+                self.archives_json_path_input = path.to_string_lossy().into_owned();
+                match std::fs::read_to_string(&path) {
+                    Ok(raw) => match import_4chan_x_archives_json(
+                        &mut settings.external_archives,
+                        &raw,
+                        MIN_API_MIN_INTERVAL_MS,
+                        MAX_API_MIN_INTERVAL_MS,
+                    ) {
+                        Ok(report) => {
+                            self.sync_external_archive_inputs(settings);
+                            SettingsEffect::save_archives_ok(report.summary_message())
+                        }
+                        Err(e) => SettingsEffect::err(e),
+                    },
+                    Err(e) => SettingsEffect::err(format!(
+                        "Failed to read {}: {e}",
+                        path.display()
+                    )),
+                }
+            }
+            SettingsEdit::ImportArchivesJsonFromFile => {
+                let trimmed = self.archives_json_path_input.trim();
+                if trimmed.is_empty() {
+                    return SettingsEffect::err(
+                        "Choose or enter a path to an archives.json file first.",
+                    );
+                }
+                let path = PathBuf::from(trimmed);
+                match std::fs::read_to_string(&path) {
+                    Ok(raw) => match import_4chan_x_archives_json(
+                        &mut settings.external_archives,
+                        &raw,
+                        MIN_API_MIN_INTERVAL_MS,
+                        MAX_API_MIN_INTERVAL_MS,
+                    ) {
+                        Ok(report) => {
+                            self.sync_external_archive_inputs(settings);
+                            SettingsEffect::save_archives_ok(report.summary_message())
+                        }
+                        Err(e) => SettingsEffect::err(e),
+                    },
+                    Err(e) => SettingsEffect::err(format!(
+                        "Failed to read {}: {e}",
+                        path.display()
+                    )),
+                }
+            }
+            SettingsEdit::ArchivesJsonPasteChanged(v) => {
+                self.archives_json_paste_input = v;
+                SettingsEffect::none()
+            }
+            SettingsEdit::ImportArchivesJsonPasted => {
+                let raw = self.archives_json_paste_input.clone();
+                match import_4chan_x_archives_json(
+                    &mut settings.external_archives,
+                    &raw,
+                    MIN_API_MIN_INTERVAL_MS,
+                    MAX_API_MIN_INTERVAL_MS,
+                ) {
+                    Ok(report) => {
+                        self.archives_json_paste_input.clear();
+                        self.sync_external_archive_inputs(settings);
+                        SettingsEffect::save_archives_ok(report.summary_message())
+                    }
+                    Err(e) => SettingsEffect::err(e),
+                }
+            }
+            SettingsEdit::ClearArchivesJsonPaste => {
+                self.archives_json_paste_input.clear();
+                SettingsEffect::none()
+            }
         }
     }
 }
@@ -1925,6 +2356,8 @@ pub struct SettingsEffect {
     pub rebind_archive: bool,
     pub rebind_client: bool,
     pub update_rate_limits: bool,
+    pub sync_external_archives: bool,
+    pub sync_archive_subpost_visibility: bool,
     pub ensure_dirs: Vec<PathBuf>,
     pub status: Option<Result<String, String>>,
 }
@@ -1938,6 +2371,8 @@ impl SettingsEffect {
             rebind_archive: false,
             rebind_client: false,
             update_rate_limits: false,
+            sync_external_archives: false,
+            sync_archive_subpost_visibility: false,
             ensure_dirs: Vec::new(),
             status: None,
         }
@@ -1955,6 +2390,16 @@ impl SettingsEffect {
         Self {
             save_settings: true,
             update_rate_limits: true,
+            status: Some(Ok(msg.into())),
+            ..Self::none()
+        }
+    }
+
+    pub fn save_archives_ok(msg: impl Into<String>) -> Self {
+        Self {
+            save_settings: true,
+            update_rate_limits: true,
+            sync_external_archives: true,
             status: Some(Ok(msg.into())),
             ..Self::none()
         }
@@ -2066,6 +2511,30 @@ pub enum SettingsEdit {
     DecreaseArchiveMediaMaxConcurrent,
     ResetArchiveMediaMaxConcurrent,
     ResetRateLimits,
+    ToggleShowArchiveSubposts,
+    SelectExternalArchiveProvider(String),
+    ToggleSelectedArchiveProviderEnabled,
+    MoveSelectedArchiveProviderUp,
+    MoveSelectedArchiveProviderDown,
+    SelectedArchiveNameChanged(String),
+    SelectedArchiveBaseUrlChanged(String),
+    SelectedArchiveBoardsChanged(String),
+    SelectedArchiveFilesChanged(String),
+    SelectedArchiveIntervalOverrideChanged(String),
+    SaveSelectedArchiveProvider,
+    DeleteSelectedArchiveProvider,
+    NewArchiveNameChanged(String),
+    NewArchiveBaseUrlChanged(String),
+    NewArchiveBoardsChanged(String),
+    NewArchiveFilesChanged(String),
+    AddCustomArchiveProvider,
+    ResetExternalArchiveProviders,
+    ArchivesJsonPathChanged(String),
+    ArchivesJsonFilePicked(Option<PathBuf>),
+    ImportArchivesJsonFromFile,
+    ArchivesJsonPasteChanged(String),
+    ImportArchivesJsonPasted,
+    ClearArchivesJsonPaste,
 }
 
 /// Toolkit-free settings message emitted by [`chan_settings_section_spec`] and handled by `ChanPlugin`.
@@ -2157,6 +2626,30 @@ pub enum SettingsMessage {
     DecreaseArchiveMediaMaxConcurrent,
     ResetArchiveMediaMaxConcurrent,
     ResetRateLimits,
+    ToggleShowArchiveSubposts,
+    SelectExternalArchiveProvider(String),
+    ToggleSelectedArchiveProviderEnabled,
+    MoveSelectedArchiveProviderUp,
+    MoveSelectedArchiveProviderDown,
+    SelectedArchiveNameChanged(String),
+    SelectedArchiveBaseUrlChanged(String),
+    SelectedArchiveBoardsChanged(String),
+    SelectedArchiveFilesChanged(String),
+    SelectedArchiveIntervalOverrideChanged(String),
+    SaveSelectedArchiveProvider,
+    DeleteSelectedArchiveProvider,
+    NewArchiveNameChanged(String),
+    NewArchiveBaseUrlChanged(String),
+    NewArchiveBoardsChanged(String),
+    NewArchiveFilesChanged(String),
+    AddCustomArchiveProvider,
+    ResetExternalArchiveProviders,
+    ArchivesJsonPathChanged(String),
+    ArchivesJsonFilePicked(Option<PathBuf>),
+    ImportArchivesJsonFromFile,
+    ArchivesJsonPasteChanged(String),
+    ImportArchivesJsonPasted,
+    ClearArchivesJsonPaste,
 }
 
 /// Builds the 100% declarative [`bough_runtime::SettingsSectionSpec`] for any of the six
@@ -2338,7 +2831,313 @@ fn build_external_archives_section_spec(
         pacing_card = pacing_card.with_reset("Reset Defaults", SettingsMessage::ResetRateLimits);
     }
 
-    SettingsSectionSpec::new(vec![pacing_card])
+    let subposts_card = SettingsCardSpec::new(
+        "Archive Sub-Posts & Provenance",
+        vec![SettingsControlSpec::toggle(
+            "Show archive-only replies",
+            Some(
+                "Display FoolFuuka user comments posted directly onto third-party ExternalArchives (#num,subnum with an Archive badge)."
+                    .to_string(),
+            ),
+            settings.show_archive_subposts,
+            |_| SettingsMessage::ToggleShowArchiveSubposts,
+        )],
+    );
+
+    let selected_idx = settings
+        .external_archives
+        .iter()
+        .position(|p| p.id == state.selected_archive_provider_id)
+        .or_else(|| (!settings.external_archives.is_empty()).then_some(0));
+    let selected_provider = selected_idx.and_then(|idx| settings.external_archives.get(idx));
+
+    let provider_choices: Vec<bough_runtime::SettingsChoiceOption<SettingsMessage>> = settings
+        .external_archives
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let prefix = if p.enabled { "✓" } else { "○" };
+            bough_runtime::SettingsChoiceOption::new(
+                p.id.clone(),
+                format!("#{} {} {}", i + 1, prefix, p.domain),
+                Some(i) == selected_idx,
+                SettingsMessage::SelectExternalArchiveProvider(p.id.clone()),
+            )
+            .with_badge(format!("{}b/{}f", p.boards.len(), p.files.len()))
+        })
+        .collect();
+
+    let mut registry_controls = Vec::new();
+    if !provider_choices.is_empty() {
+        registry_controls.push(SettingsControlSpec::SegmentedChoices {
+            label: Some("Prioritized Providers (queried in order on 404)".to_string()),
+            description: Some(
+                "Select a FoolFuuka ExternalArchive provider to inspect or edit its board/file coverage, priority order, or rate-limit override."
+                    .to_string(),
+            ),
+            options: provider_choices,
+            trailing_badges: Vec::new(),
+            reset: None,
+        });
+    }
+
+    if let (Some(idx), Some(p)) = (selected_idx, selected_provider) {
+        let can_up = idx > 0;
+        let can_down = idx + 1 < settings.external_archives.len();
+        let enabled_badge = if p.enabled {
+            SettingsBadgeSpec::new(format!("#{} Enabled", idx + 1), SettingsTone::Success)
+        } else {
+            SettingsBadgeSpec::new(format!("#{} Disabled", idx + 1), SettingsTone::Warning)
+        };
+        registry_controls.push(SettingsControlSpec::StatusBadges {
+            badges: vec![
+                enabled_badge,
+                SettingsBadgeSpec::muted(format!("Domain: {}", p.domain)),
+                SettingsBadgeSpec::muted(format!("Boards: {}", p.boards.len())),
+                SettingsBadgeSpec::muted(format!("Files: {}", p.files.len())),
+            ],
+        });
+        registry_controls.push(SettingsControlSpec::ButtonRow {
+            label: None,
+            description: None,
+            buttons: vec![
+                SettingsButtonSpec::secondary(
+                    if p.enabled { "Disable" } else { "Enable" },
+                    SettingsMessage::ToggleSelectedArchiveProviderEnabled,
+                ),
+                if can_up {
+                    SettingsButtonSpec::secondary(
+                        "↑ Move Up",
+                        SettingsMessage::MoveSelectedArchiveProviderUp,
+                    )
+                } else {
+                    SettingsButtonSpec::disabled("↑ Move Up")
+                },
+                if can_down {
+                    SettingsButtonSpec::secondary(
+                        "↓ Move Down",
+                        SettingsMessage::MoveSelectedArchiveProviderDown,
+                    )
+                } else {
+                    SettingsButtonSpec::disabled("↓ Move Down")
+                },
+                SettingsButtonSpec::primary(
+                    "Save Provider",
+                    SettingsMessage::SaveSelectedArchiveProvider,
+                ),
+                SettingsButtonSpec::danger(
+                    "Delete",
+                    SettingsMessage::DeleteSelectedArchiveProvider,
+                ),
+            ],
+        });
+        registry_controls.push(SettingsControlSpec::TextInput {
+            label: "Provider Name".to_string(),
+            description: None,
+            value: state.selected_archive_name_input.clone(),
+            placeholder: "Desuarchive".to_string(),
+            is_password: false,
+            input_width: None,
+            on_input: std::sync::Arc::new(SettingsMessage::SelectedArchiveNameChanged),
+            on_submit: Some(SettingsMessage::SaveSelectedArchiveProvider),
+            trailing_button: None,
+            reset: None,
+        });
+        registry_controls.push(SettingsControlSpec::TextInput {
+            label: "Base URL".to_string(),
+            description: Some("FoolFuuka root URL exposing /_/api/chan/.".to_string()),
+            value: state.selected_archive_base_url_input.clone(),
+            placeholder: "https://desuarchive.org".to_string(),
+            is_password: false,
+            input_width: None,
+            on_input: std::sync::Arc::new(SettingsMessage::SelectedArchiveBaseUrlChanged),
+            on_submit: Some(SettingsMessage::SaveSelectedArchiveProvider),
+            trailing_button: None,
+            reset: None,
+        });
+        registry_controls.push(SettingsControlSpec::TextInput {
+            label: "Boards (Text JSON)".to_string(),
+            description: Some("Comma-separated board codes archived for posts/threads.".to_string()),
+            value: state.selected_archive_boards_input.clone(),
+            placeholder: "g, v, tv".to_string(),
+            is_password: false,
+            input_width: None,
+            on_input: std::sync::Arc::new(SettingsMessage::SelectedArchiveBoardsChanged),
+            on_submit: Some(SettingsMessage::SaveSelectedArchiveProvider),
+            trailing_button: None,
+            reset: None,
+        });
+        registry_controls.push(SettingsControlSpec::TextInput {
+            label: "Files (Full Media)".to_string(),
+            description: Some(
+                "Comma-separated board codes with full-size media hosted on this archive."
+                    .to_string(),
+            ),
+            value: state.selected_archive_files_input.clone(),
+            placeholder: "g, tv".to_string(),
+            is_password: false,
+            input_width: None,
+            on_input: std::sync::Arc::new(SettingsMessage::SelectedArchiveFilesChanged),
+            on_submit: Some(SettingsMessage::SaveSelectedArchiveProvider),
+            trailing_button: None,
+            reset: None,
+        });
+        registry_controls.push(SettingsControlSpec::TextInput {
+            label: "Min Interval Override (ms)".to_string(),
+            description: Some(
+                "Optional per-domain JSON spacing override in milliseconds (leave blank to use default)."
+                    .to_string(),
+            ),
+            value: state.selected_archive_interval_override_input.clone(),
+            placeholder: format!("{eff_arch_ms}"),
+            is_password: false,
+            input_width: Some(120.0),
+            on_input: std::sync::Arc::new(SettingsMessage::SelectedArchiveIntervalOverrideChanged),
+            on_submit: Some(SettingsMessage::SaveSelectedArchiveProvider),
+            trailing_button: None,
+            reset: None,
+        });
+    } else {
+        registry_controls.push(SettingsControlSpec::InfoCallout {
+            tone: SettingsTone::Muted,
+            text: "No ExternalArchive providers configured. Add a custom FoolFuuka archive or reset defaults."
+                .to_string(),
+            trailing_button: None,
+        });
+    }
+
+    let providers_modified = settings.external_archives != default_external_archive_providers();
+    let mut registry_card = SettingsCardSpec::new("ExternalArchive Registry (FoolFuuka)", registry_controls)
+        .with_subtitle(
+            "Ordered fallback registry queried for cold-404 recovery, warm-404 tail catch-up, and cross-thread deadlinks.",
+        );
+    if providers_modified {
+        registry_card = registry_card.with_reset(
+            "Reset Built-In Providers",
+            SettingsMessage::ResetExternalArchiveProviders,
+        );
+    }
+
+    let add_custom_card = SettingsCardSpec::new(
+        "Add Custom FoolFuuka Archive",
+        vec![
+            SettingsControlSpec::TextInput {
+                label: "Name".to_string(),
+                description: None,
+                value: state.new_archive_name_input.clone(),
+                placeholder: "My FoolFuuka Mirror".to_string(),
+                is_password: false,
+                input_width: None,
+                on_input: std::sync::Arc::new(SettingsMessage::NewArchiveNameChanged),
+                on_submit: Some(SettingsMessage::AddCustomArchiveProvider),
+                trailing_button: None,
+                reset: None,
+            },
+            SettingsControlSpec::TextInput {
+                label: "Base URL".to_string(),
+                description: None,
+                value: state.new_archive_base_url_input.clone(),
+                placeholder: "https://archive.example.org".to_string(),
+                is_password: false,
+                input_width: None,
+                on_input: std::sync::Arc::new(SettingsMessage::NewArchiveBaseUrlChanged),
+                on_submit: Some(SettingsMessage::AddCustomArchiveProvider),
+                trailing_button: None,
+                reset: None,
+            },
+            SettingsControlSpec::TextInput {
+                label: "Boards".to_string(),
+                description: None,
+                value: state.new_archive_boards_input.clone(),
+                placeholder: "g, sci, v".to_string(),
+                is_password: false,
+                input_width: None,
+                on_input: std::sync::Arc::new(SettingsMessage::NewArchiveBoardsChanged),
+                on_submit: Some(SettingsMessage::AddCustomArchiveProvider),
+                trailing_button: None,
+                reset: None,
+            },
+            SettingsControlSpec::TextInput {
+                label: "Files (optional — defaults to Boards)".to_string(),
+                description: None,
+                value: state.new_archive_files_input.clone(),
+                placeholder: "Leave blank to match Boards".to_string(),
+                is_password: false,
+                input_width: None,
+                on_input: std::sync::Arc::new(SettingsMessage::NewArchiveFilesChanged),
+                on_submit: Some(SettingsMessage::AddCustomArchiveProvider),
+                trailing_button: None,
+                reset: None,
+            },
+            SettingsControlSpec::ButtonRow {
+                label: None,
+                description: None,
+                buttons: vec![SettingsButtonSpec::primary(
+                    "+ Add Provider",
+                    SettingsMessage::AddCustomArchiveProvider,
+                )],
+            },
+        ],
+    );
+
+    let mut import_path_row = bough_runtime::SettingsPathRowData::new(
+        "Import from archives.json File",
+        "/path/to/archives.json",
+        &state.archives_json_path_input,
+        "",
+        SettingsMessage::ArchivesJsonPathChanged,
+    )
+    .with_description(
+        "Manual local import of 4chan X archives.json (imports 'foolfuuka' entries and skips legacy 'fuuka' entries; never polls remote URLs).",
+    )
+    .with_browse_dialog(bough_runtime::FileDialogRequest::open_file(
+        "Import 4chan X archives.json",
+        None,
+        "JSON",
+        ["json"],
+        SettingsMessage::ArchivesJsonFilePicked,
+    ))
+    .with_save(SettingsMessage::ImportArchivesJsonFromFile);
+    import_path_row.show_active_caption = false;
+    import_path_row.always_enable_save = !state.archives_json_path_input.trim().is_empty();
+
+    let import_card = SettingsCardSpec::new(
+        "Import 4chan X archives.json",
+        vec![
+            SettingsControlSpec::PathRow(import_path_row),
+            SettingsControlSpec::TextArea {
+                id: "chan_archives_json_paste".to_string(),
+                label: Some("Or Paste archives.json Payload".to_string()),
+                description: None,
+                summary_badge: None,
+                value: state.archives_json_paste_input.clone(),
+                placeholder: r#"[{"name":"Desuarchive","domain":"desuarchive.org","https":true,"software":"foolfuuka","boards":["g"],"files":["g"]}]"#.to_string(),
+                min_height: 84.0,
+                on_change: std::sync::Arc::new(SettingsMessage::ArchivesJsonPasteChanged),
+                header_reset: (!state.archives_json_paste_input.is_empty()).then(|| {
+                    SettingsButtonSpec::chip("Clear", SettingsMessage::ClearArchivesJsonPaste)
+                }),
+                footer_caption: None,
+            },
+            SettingsControlSpec::ButtonRow {
+                label: None,
+                description: None,
+                buttons: vec![SettingsButtonSpec::primary_active(
+                    "Import Pasted JSON",
+                    !state.archives_json_paste_input.trim().is_empty(),
+                    SettingsMessage::ImportArchivesJsonPasted,
+                )],
+            },
+        ],
+    );
+
+    SettingsSectionSpec::new(vec![
+        pacing_card,
+        subposts_card,
+        registry_card,
+        add_custom_card,
+        import_card,
+    ])
 }
 
 fn site_text_input(

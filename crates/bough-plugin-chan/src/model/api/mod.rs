@@ -3,6 +3,7 @@ pub mod board;
 pub mod catalog;
 pub mod client;
 pub mod endpoint;
+pub mod external_archive;
 pub mod index;
 pub mod post;
 pub mod posting;
@@ -13,6 +14,11 @@ pub use board::{Board, BoardCooldowns, BoardsResponse};
 pub use catalog::{CatalogExt, CatalogPage, CatalogResponse, CatalogThread};
 pub use client::ChanClient;
 pub use endpoint::ChanSite;
+pub use external_archive::{
+    ArchivesImportReport, ExternalArchiveKind, ExternalArchiveProvider,
+    default_external_archive_providers, extract_domain_from_url, format_board_csv,
+    import_4chan_x_archives_json, parse_board_csv, unique_provider_id,
+};
 pub use rate_limiter::{RateLimitConfig, RateLimitOrigin, RateLimiter, RequestPriority};
 pub use index::{IndexPage, PageThread, PageThreadStub, ThreadsIndexResponse, ThreadsPage};
 pub use post::{

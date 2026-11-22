@@ -193,6 +193,14 @@ impl PostStreamView {
                     toolbar = toolbar.push_left(dead_badge);
                 }
 
+                if let Some(domain) = ctx
+                    .tab_state
+                    .thread_data()
+                    .and_then(|t| t.external_archive_source.as_deref())
+                {
+                    toolbar = toolbar.push_pill(format!("🏛 {}", domain));
+                }
+
                 if unread_count > 0 {
                     let unread_you = ctx.tab_state.unread_you_count;
                     let badge_label = if unread_you > 0 {
@@ -429,7 +437,11 @@ impl PostStreamView {
                     },
                     |vis_i| {
                         let item = &visible_items[vis_i];
-                        stream_item_cache_key(variant.is_container(), item.board_code, item.post.no)
+                        stream_item_cache_key(
+                            variant.is_container(),
+                            item.board_code,
+                            item.post.stream_key(),
+                        )
                     },
                     |vis_i, exact| {
                         let item = &visible_items[vis_i];
@@ -560,7 +572,10 @@ impl PostStreamView {
             let mut cards = Vec::new();
             if let Some(ref stream) = stream {
                 for item in stream.iter() {
-                    if !post_nos.contains(&item.post.no) || !item.post.has_file() {
+                    if (!post_nos.contains(&item.post.stream_key())
+                        && !post_nos.contains(&item.post.no))
+                        || !item.post.has_file()
+                    {
                         continue;
                     }
                     cards.push(Self::view_gallery_card(variant, item, true, ctx));
@@ -582,7 +597,9 @@ impl PostStreamView {
                 let stream_index = ctx.tab_state.stream_index();
                 let replies_map = &stream_index.replies_map;
                 for item in stream.iter() {
-                    if !post_nos.contains(&item.post.no) {
+                    if !post_nos.contains(&item.post.stream_key())
+                        && !post_nos.contains(&item.post.no)
+                    {
                         continue;
                     }
                     let (card_el, card_w) = Self::view_single_post(
@@ -631,10 +648,11 @@ impl PostStreamView {
         let palette = ctx.palette;
         let p = *palette;
         let post = item.post;
+        let post_key = post.stream_key();
         let idx = item.index;
         let board_code = item.board_code;
         let thread_no = item.thread_no;
-        let current_path = vec![post.no];
+        let current_path = vec![post_key];
         let is_focused = !for_screenshot && idx == ctx.tab_state.focused_idx;
         let is_matched = !for_screenshot
             && ctx
@@ -675,7 +693,7 @@ impl PostStreamView {
             );
 
         let empty_replies = Vec::new();
-        let replies_to_this = replies_map.get(&post.no).unwrap_or(&empty_replies);
+        let replies_to_this = replies_map.get(&post_key).unwrap_or(&empty_replies);
         let reply_buttons = crate::gui::components::rich_comment::render_reply_backlinks_with_you(
             replies_to_this.clone(),
             &current_path,
@@ -696,7 +714,7 @@ impl PostStreamView {
         let com_element: Option<Element<'a, PostStreamMessage>> = post
             .com
             .as_ref()
-            .map(|com| render_selectable_comment(ctx, com, &current_path, post.no, 13.0));
+            .map(|com| render_selectable_comment(ctx, com, &current_path, post_key, 13.0));
 
         let (nested_elements, nested_max_row_w) = Self::render_nested_replies(
             variant.is_container(),
@@ -711,7 +729,7 @@ impl PostStreamView {
         let is_root_focused = is_focused && ctx.tab_state.focused_nested_path().is_none();
         let is_you = ctx.tab_state.is_you_post(post.no);
         let quotes_you = ctx.tab_state.quotes_you_post(post);
-        let is_selected = !for_screenshot && ctx.tab_state.is_post_selected(post.no);
+        let is_selected = !for_screenshot && ctx.tab_state.is_post_selected(post_key);
         let avail_stream_w = (ctx.viewport_width - 24.0).max(200.0);
         let (card_width_len, card_outer_w) = match ctx.post_card_width_mode {
             PostCardWidthMode::Expand => (Length::Fill, avail_stream_w),
@@ -725,7 +743,7 @@ impl PostStreamView {
             }
             PostCardWidthMode::Tight => {
                 let cache_key =
-                    stream_item_cache_key(variant.is_container(), board_code, post.no);
+                    stream_item_cache_key(variant.is_container(), board_code, post_key);
                 let cached_w = if !for_screenshot
                     && nested_max_row_w <= 0.0
                     && let Ok(guard) = ctx.view_cache.measured_layout_cache.read()
@@ -768,7 +786,7 @@ impl PostStreamView {
                             replies_count: replies_to_this.len(),
                             clean_comment: stream_index
                                 .clean_comments
-                                .get(&post.no)
+                                .get(&post_key)
                                 .map(String::as_str),
                             number_prefix: "#",
                             has_number_button: true,
@@ -817,8 +835,8 @@ impl PostStreamView {
 
         let mut post_card = PostCard::new(post, idx, palette)
             .flag_from_ctx(ctx)
-            .id(variant.card_id(post.no))
-            .body_id(variant.body_id(post.no))
+            .id(variant.card_id(post_key))
+            .body_id(variant.body_id(post_key))
             .card_width(card_width_len)
             .for_screenshot(for_screenshot)
             .focused(is_root_focused)
@@ -839,11 +857,11 @@ impl PostStreamView {
                 .on_number_click(PostStreamMessage::QuotePostInThread {
                     board_code: board_code.to_string(),
                     thread_no,
-                    post_no: post.no,
+                    post_no: post_key,
                 })
                 .on_toggle_you(PostStreamMessage::TogglePostYou(post.no))
                 .on_delete_request(PostStreamMessage::OpenDeletePost(post.no))
-                .on_toggle_select(PostStreamMessage::ToggleSelectPost(post.no))
+                .on_toggle_select(PostStreamMessage::ToggleSelectPost(post_key))
                 .on_press(PostStreamMessage::PostFocused(idx));
         }
 
@@ -871,7 +889,7 @@ impl PostStreamView {
                     .on_press(PostStreamMessage::OpenThread {
                         board_code: board_code.to_string(),
                         thread_no,
-                        post_no: post.no,
+                        post_no: post_key,
                     })
                     .interaction(iced::mouse::Interaction::Pointer);
                 post_card = post_card.push_leading_header(source_badge);

@@ -990,9 +990,7 @@ mod tests {
             ext: Some(".jpg".to_string()),
             ..Default::default()
         };
-        let thread = Thread {
-            posts: vec![op_post.clone()],
-        };
+        let thread = Thread::new(vec![op_post.clone()]);
 
         store.save_thread("g", 5000, &thread).expect("save_thread succeeds");
 

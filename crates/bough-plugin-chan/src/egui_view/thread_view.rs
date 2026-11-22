@@ -141,6 +141,12 @@ pub fn ui_post_stream(
                         p.text_primary,
                     );
                 }
+                if let Some(domain) = session
+                    .thread_data()
+                    .and_then(|t| t.external_archive_source.as_deref())
+                {
+                    ui_toolbar_pill(left_ui, &format!("🏛 {domain}"), &p);
+                }
 
                 if unread_count > 0 {
                     let unread_you = session.unread_you_count;
@@ -424,6 +430,7 @@ pub fn ui_post_stream(
     width_geom_key.hash(&mut filter_hasher);
     (view_mode as u8).hash(&mut filter_hasher);
     session.search_filter.hash(&mut filter_hasher);
+    session.show_archive_subposts.hash(&mut filter_hasher);
     let geom_key = filter_hasher.finish();
 
     tab_cache
@@ -446,14 +453,15 @@ pub fn ui_post_stream(
         || tab_cache.est_heights.len() != visible_items.len()
     {
         tab_cache.est_heights_key = est_state_key;
-        tab_cache.est_visible_post_nos = visible_items.iter().map(|it| it.post.no).collect();
+        tab_cache.est_visible_post_nos =
+            visible_items.iter().map(|it| it.post.stream_key()).collect();
         tab_cache.est_heights = visible_items
             .iter()
             .map(|item| {
                 tab_cache
                     .post_stream
                     .measured_heights
-                    .get(&item.post.no)
+                    .get(&item.post.stream_key())
                     .copied()
                     .unwrap_or_else(|| {
                         estimate_stream_post_height_headless(
@@ -518,7 +526,7 @@ pub fn ui_post_stream(
         ),
         visible_items.len(),
         &est_heights_snapshot,
-        |vis_i| visible_items[vis_i].post.no,
+        |vis_i| visible_items[vis_i].post.stream_key(),
         12.0,
         12.0,
         12.0,
@@ -539,7 +547,7 @@ pub fn ui_post_stream(
                 out_messages,
             );
             (
-                item.post.no,
+                item.post.stream_key(),
                 CardSlotRects {
                     card_rect: card_resp.card_rect,
                     body_rect: card_resp.body_rect,
@@ -564,7 +572,11 @@ pub fn ui_post_stream(
         .take(end)
         .skip(cur_range.start.min(end))
     {
-        if let Some(&mh) = tab_cache.post_stream.measured_heights.get(&item.post.no) {
+        if let Some(&mh) = tab_cache
+            .post_stream
+            .measured_heights
+            .get(&item.post.stream_key())
+        {
             tab_cache.est_heights[vis_i] = mh;
         }
     }
@@ -595,7 +607,7 @@ pub fn ui_post_stream(
                     session.focused_nested_path(),
                     actual_vp_rect,
                     visible_items.len(),
-                    |vis_i| visible_items[vis_i].post.no,
+                    |vis_i| visible_items[vis_i].post.stream_key(),
                 )
                 .and_then(|vis_i| visible_items.get(vis_i).map(|it| it.index))
         };
@@ -1200,7 +1212,11 @@ pub(crate) fn render_posts_unvirtualized(
                 ui.set_max_width((job.render_width - 32.0).max(190.0));
                 let items: Vec<StreamPostRef<'_>> = stream
                     .iter()
-                    .filter(|it| job.plan.post_nos.contains(&it.post.no) && it.post.has_file())
+                    .filter(|it| {
+                        (job.plan.post_nos.contains(&it.post.stream_key())
+                            || job.plan.post_nos.contains(&it.post.no))
+                            && it.post.has_file()
+                    })
                     .collect();
                 let cols = ((ui.available_width() - 4.0 + 12.0) / (190.0 + 12.0))
                     .floor()
@@ -1268,7 +1284,9 @@ pub(crate) fn render_posts_unvirtualized(
             ui.spacing_mut().item_spacing.y = 12.0;
 
             for item in stream.iter() {
-                if !job.plan.post_nos.contains(&item.post.no) {
+                if !job.plan.post_nos.contains(&item.post.stream_key())
+                    && !job.plan.post_nos.contains(&item.post.no)
+                {
                     continue;
                 }
                 let resp = render_stream_post_card(

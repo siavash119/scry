@@ -44,7 +44,7 @@ fn test_dead_thread_404_marks_tab_dead_and_stops_auto_update() {
     ];
     let _ = app.send(Message::ThreadLoaded {
         tab_id: t1,
-        result: Ok(rschan::model::api::Thread { posts }),
+        result: Ok(rschan::model::api::Thread::new(posts)),
     });
 
     assert!(!app.tab(t1).is_dead());
@@ -107,7 +107,7 @@ fn test_archived_thread_marked_dead_and_stops_auto_update() {
             ..Default::default()
         },
     ];
-    let thread = rschan::model::api::Thread { posts };
+    let thread = rschan::model::api::Thread::new(posts);
     assert!(thread.is_dead());
     assert!(thread.is_archived());
 
@@ -188,12 +188,10 @@ fn test_quote_reply_left_click_nests_and_unnests_post() {
     );
     let _ = app.select_tab(t1);
 
-    let thread = rschan::model::api::Thread {
-        posts: vec![
-            rschan::model::api::post::Post { no: 100, resto: 0, com: Some("OP post".to_string()), ..Default::default() },
-            rschan::model::api::post::Post { no: 101, resto: 100, com: Some(">>100 this is reply".to_string()), ..Default::default() },
-        ],
-    };
+    let thread = rschan::model::api::Thread::new(vec![
+        rschan::model::api::post::Post { no: 100, resto: 0, com: Some("OP post".to_string()), ..Default::default() },
+        rschan::model::api::post::Post { no: 101, resto: 100, com: Some(">>100 this is reply".to_string()), ..Default::default() },
+    ]);
     app.tab_mut(t1).set_thread_data(Some(thread));
 
     // 1. Left-click quote >>100 on post 101: nests post 100
@@ -225,13 +223,11 @@ fn test_quote_reply_right_click_selects_and_scrolls_to_post() {
     );
     let _ = app.select_tab(t1);
 
-    let thread = rschan::model::api::Thread {
-        posts: vec![
-            rschan::model::api::post::Post { no: 200, resto: 0, ..Default::default() },
-            rschan::model::api::post::Post { no: 201, resto: 200, ..Default::default() },
-            rschan::model::api::post::Post { no: 202, resto: 200, com: Some(">>200 check this".to_string()), ..Default::default() },
-        ],
-    };
+    let thread = rschan::model::api::Thread::new(vec![
+        rschan::model::api::post::Post { no: 200, resto: 0, ..Default::default() },
+        rschan::model::api::post::Post { no: 201, resto: 200, ..Default::default() },
+        rschan::model::api::post::Post { no: 202, resto: 200, com: Some(">>200 check this".to_string()), ..Default::default() },
+    ]);
     app.tab_mut(t1).set_thread_data(Some(thread));
     app.tab_mut(t1).focused_idx = 2;
 
@@ -295,14 +291,12 @@ fn test_recursive_deeper_nested_comments() {
     let _ = app.select_tab(t1);
 
     // Chain of posts: 1 <- 2 <- 3 <- 4
-    let thread = rschan::model::api::Thread {
-        posts: vec![
-            rschan::model::api::post::Post { no: 1, resto: 0, com: Some("Root OP".to_string()), ..Default::default() },
-            rschan::model::api::post::Post { no: 2, resto: 1, com: Some(">>1 reply to 1".to_string()), ..Default::default() },
-            rschan::model::api::post::Post { no: 3, resto: 1, com: Some(">>2 reply to 2".to_string()), ..Default::default() },
-            rschan::model::api::post::Post { no: 4, resto: 1, com: Some(">>3 reply to 3".to_string()), ..Default::default() },
-        ],
-    };
+    let thread = rschan::model::api::Thread::new(vec![
+        rschan::model::api::post::Post { no: 1, resto: 0, com: Some("Root OP".to_string()), ..Default::default() },
+        rschan::model::api::post::Post { no: 2, resto: 1, com: Some(">>1 reply to 1".to_string()), ..Default::default() },
+        rschan::model::api::post::Post { no: 3, resto: 1, com: Some(">>2 reply to 2".to_string()), ..Default::default() },
+        rschan::model::api::post::Post { no: 4, resto: 1, com: Some(">>3 reply to 3".to_string()), ..Default::default() },
+    ]);
     app.tab_mut(t1).set_thread_data(Some(thread));
 
     // 1. Click >>3 inside Post 4: nests Post 3 inside Post 4 [path: vec![4]]
@@ -377,6 +371,7 @@ fn test_expand_images_in_nested_replies() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
     app.tab_mut(t1).set_thread_data(Some(thread));
 
@@ -440,6 +435,7 @@ fn test_greentext_full_line_rendering() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
     app.tab_mut(t1).set_thread_data(Some(thread));
 
@@ -479,6 +475,7 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
     {
         let state = app.tab_mut(t1);
@@ -601,6 +598,7 @@ fn test_quote_replies_clickable_in_nested_replies() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
     {
         let state = app.tab_mut(t1);
@@ -655,6 +653,7 @@ fn test_clicking_post_card_selects_it() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
     {
         let state = app.tab_mut(t1);
@@ -717,6 +716,7 @@ fn test_c_keybind_toggles_nested_replies_and_quotes() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
 
     {
@@ -787,6 +787,7 @@ fn test_k_on_top_post_scrolls_to_top_and_j_on_bottom_post_scrolls_to_bottom() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
 
     {
@@ -863,6 +864,7 @@ fn test_post_country_flags_rendering_and_emoji_conversion() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
 
     {
@@ -918,6 +920,7 @@ fn test_alternating_odd_even_post_and_nested_background_colors() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
 
     {
@@ -962,7 +965,7 @@ fn test_post_with_many_replies_wraps_cleanly() {
         });
     }
 
-    let thread = Thread { posts };
+    let thread = Thread::new(posts);
     {
         let state = app.tab_mut(t1);
         state.set_thread_data(Some(thread));
@@ -1065,7 +1068,7 @@ fn test_large_thread_virtualization_and_performance() {
 
     let _ = app.send(Message::ThreadLoaded {
         tab_id: thread_tab,
-        result: Ok(rschan::model::api::Thread { posts }),
+        result: Ok(rschan::model::api::Thread::new(posts)),
     });
 
     assert_eq!(app.tab(thread_tab).thread_data().unwrap().posts.len(), 350);
@@ -1239,9 +1242,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
         ..Default::default()
     };
 
-    let thread = rschan::model::api::Thread {
-        posts: vec![p100, p105, p108, p110],
-    };
+    let thread = rschan::model::api::Thread::new(vec![p100, p105, p108, p110]);
 
     let _ = app.send(Message::ThreadLoaded {
         tab_id: t_id,
@@ -1409,9 +1410,7 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
     let p110 = Post { no: 110, resto: 100, com: Some(">>105 Reply 110".to_string()), ..Default::default() };
     let p120 = Post { no: 120, resto: 100, com: Some(">>110 Reply 120".to_string()), ..Default::default() };
 
-    let thread = rschan::model::api::Thread {
-        posts: vec![p100, p105, p110, p120],
-    };
+    let thread = rschan::model::api::Thread::new(vec![p100, p105, p110, p120]);
 
     let _ = app.send(Message::ThreadLoaded {
         tab_id: t_id,
@@ -1596,9 +1595,7 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
 
     let _ = app.send(Message::ThreadLoaded {
         tab_id: t_id,
-        result: Ok(rschan::model::api::Thread {
-            posts: vec![p100.clone(), p105.clone()],
-        }),
+        result: Ok(rschan::model::api::Thread::new(vec![p100.clone(), p105.clone()])),
     });
 
     // Both root comments are pre-populated in comment_contents
@@ -1751,9 +1748,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
 
     let _ = app.send(Message::ThreadLoaded {
         tab_id: t_id,
-        result: Ok(rschan::model::api::Thread {
-            posts: vec![p500, p505],
-        }),
+        result: Ok(rschan::model::api::Thread::new(vec![p500, p505])),
     });
 
     // 1. Press 'y' -> copies focused root post (500) cleaned comment text to clipboard
@@ -1890,9 +1885,7 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
     };
     let _ = app.send(Message::ThreadLoaded {
         tab_id: t_id,
-        result: Ok(rschan::model::api::Thread {
-            posts: vec![p700.clone(), p701.clone()],
-        }),
+        result: Ok(rschan::model::api::Thread::new(vec![p700.clone(), p701.clone()])),
     });
 
     // 1. Focus post 701 and press 'q' (QuoteSelectedPost) -> opens Quick Reply and quotes >>701
@@ -1994,9 +1987,7 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
     }
     let _ = app.send(Message::ThreadLoaded {
         tab_id: t_id,
-        result: Ok(rschan::model::api::Thread {
-            posts: vec![p700, p701, p702, p703],
-        }),
+        result: Ok(rschan::model::api::Thread::new(vec![p700, p701, p702, p703])),
     });
 
     {
@@ -2487,7 +2478,7 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
     ];
     let _ = app.send(Message::ThreadLoaded {
         tab_id: t_id,
-        result: Ok(Thread { posts }),
+        result: Ok(Thread::new(posts)),
     });
     // Mark post 1201 as (You)
     app.tab_mut(t_id).you_posts.insert(1201, "pwd".to_string());
@@ -2777,7 +2768,7 @@ fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realign
     {
         let state = app.tab_mut(t_id);
         state.you_posts.insert(2005, "pwd".to_string());
-        state.set_thread_data(Some(Thread { posts }));
+        state.set_thread_data(Some(Thread::new(posts)));
         state.focused_idx = 0;
     }
     app.ensure_comment_contents(t_id);
@@ -3264,6 +3255,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
 
     let store = ArchiveStore::new(&archives_dir);
@@ -3537,6 +3529,7 @@ async fn test_selected_only_view_mode_and_header_element_positions() {
                     ..Default::default()
                 },
             ],
+            ..Default::default()
         }),
     });
     let _ = app.send(Message::PostStream(PostStreamMessage::ToggleSelectPost(5000)));
@@ -3738,7 +3731,7 @@ fn test_massive_thread_and_merged_container_tab_switch_view_and_jk_performance()
 
     let _ = app.send(Message::ThreadLoaded {
         tab_id: thread_tab,
-        result: Ok(Thread { posts }),
+        result: Ok(Thread::new(posts)),
     });
 
     // Verify StreamIndexData is cached and reused by pointer identity across calls
@@ -3835,7 +3828,7 @@ fn test_pagedown_pageup_and_mouse_scroll_clamp_focused_post_in_viewport() {
 
     let _ = app.send(Message::ThreadLoaded {
         tab_id: thread_tab,
-        result: Ok(Thread { posts }),
+        result: Ok(Thread::new(posts)),
     });
     assert_eq!(app.tab(thread_tab).focused_idx, 0);
 
@@ -3915,7 +3908,7 @@ fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass()
 
     let _ = app.send(Message::ThreadLoaded {
         tab_id: thread_tab,
-        result: Ok(Thread { posts }),
+        result: Ok(Thread::new(posts)),
     });
     {
         let state = app.tab_mut(thread_tab);
@@ -4075,7 +4068,7 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
 
     let _ = app.send(Message::ThreadLoaded {
         tab_id: thread_tab,
-        result: Ok(Thread { posts }),
+        result: Ok(Thread::new(posts)),
     });
     {
         let state = app.tab_mut(thread_tab);
@@ -4256,6 +4249,7 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
 
     let thread_tab = app.add_tab(
@@ -4494,6 +4488,7 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
 
     // Write dummy local images so expanded media resolves a real image path
@@ -4777,6 +4772,7 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
 
     let container_tab = app.add_container(None, "Container");
@@ -4988,6 +4984,7 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
                 ..Default::default()
             },
         ],
+        ..Default::default()
     }));
 
     let closed_thread_tab = app.add_tab(
@@ -5007,6 +5004,7 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
             com: Some("Locked OP".to_string()),
             ..Default::default()
         }],
+        ..Default::default()
     }));
 
     {
@@ -5233,6 +5231,7 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
             com: Some("G1 OP".to_string()),
             ..Default::default()
         }],
+        ..Default::default()
     }));
     let child_g2 = app.add_tab(
         Some(container_tab),
@@ -5252,6 +5251,7 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
             com: Some("G2 OP".to_string()),
             ..Default::default()
         }],
+        ..Default::default()
     }));
     let child_vt = app.add_tab(
         Some(container_tab),
@@ -5279,6 +5279,7 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
                 ..Default::default()
             },
         ],
+        ..Default::default()
     }));
     let child_dead = app.add_tab(
         Some(container_tab),
@@ -5610,12 +5611,10 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
         let _ = app.select_tab(t);
         let _ = app.send(Message::ThreadLoaded {
             tab_id: t,
-            result: Ok(Thread {
-                posts: vec![
-                    Post { no: 100, com: Some("OP".into()), ..Default::default() },
-                    Post { no: 101, resto: 100, com: Some("&gt;&gt;999999 reply".into()), ..Default::default() },
-                ],
-            }),
+            result: Ok(Thread::new(vec![
+                Post { no: 100, com: Some("OP".into()), ..Default::default() },
+                Post { no: 101, resto: 100, com: Some("&gt;&gt;999999 reply".into()), ..Default::default() },
+            ])),
         });
         let _ = draw_blue_px(&app, &mut tree);
         let _ = app.cmd(AppCommand::NavigateNext);
@@ -5638,12 +5637,10 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
         let _ = app.select_tab(t);
         let _ = app.send(Message::ThreadLoaded {
             tab_id: t,
-            result: Ok(Thread {
-                posts: vec![
-                    Post { no: 100, com: Some("OP".into()), ..Default::default() },
-                    Post { no: 101, resto: 100, com: Some("&gt;&gt;100 and &gt;&gt;999999".into()), ..Default::default() },
-                ],
-            }),
+            result: Ok(Thread::new(vec![
+                Post { no: 100, com: Some("OP".into()), ..Default::default() },
+                Post { no: 101, resto: 100, com: Some("&gt;&gt;100 and &gt;&gt;999999".into()), ..Default::default() },
+            ])),
         });
         let _ = draw_blue_px(&app, &mut tree);
         app.tab_mut(t).focused_idx = 0;
@@ -5665,12 +5662,10 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
             let _ = app.select_tab(t);
             let _ = app.send(Message::ThreadLoaded {
                 tab_id: t,
-                result: Ok(Thread {
-                    posts: vec![
-                        Post { no: 100, com: Some("OP".into()), ..Default::default() },
-                        Post { no: 101, resto: 100, com: Some(com.to_string()), ..Default::default() },
-                    ],
-                }),
+                result: Ok(Thread::new(vec![
+                    Post { no: 100, com: Some("OP".into()), ..Default::default() },
+                    Post { no: 101, resto: 100, com: Some(com.to_string()), ..Default::default() },
+                ])),
             });
             draw_fn(&app, &mut iced::advanced::widget::Tree::empty())
         };
@@ -5903,14 +5898,14 @@ fn test_virtualized_container_and_thread_image_posts_exact_height_and_jk_scroll_
             let folder = app.add_container(None, "Container");
             let t1 = app.add_tab(Some(folder), "/g/ - #700000", TabKind::thread("g", 700000, "T1", "4chan"));
             let t2 = app.add_tab(Some(folder), "/vt/ - #800000", TabKind::thread("vt", 800000, "T2", "4chan"));
-            let _ = app.send(Message::ThreadLoaded { tab_id: t1, result: Ok(Thread { posts: make_posts(700000, 55) }) });
-            let _ = app.send(Message::ThreadLoaded { tab_id: t2, result: Ok(Thread { posts: make_posts(800000, 55) }) });
+            let _ = app.send(Message::ThreadLoaded { tab_id: t1, result: Ok(Thread::new(make_posts(700000, 55))) });
+            let _ = app.send(Message::ThreadLoaded { tab_id: t2, result: Ok(Thread::new(make_posts(800000, 55))) });
             let _ = app.select_tab(folder);
             folder
         } else {
             let t1 = app.add_tab(None, "/g/ - #700000", TabKind::thread("g", 700000, "T1", "4chan"));
             let _ = app.select_tab(t1);
-            let _ = app.send(Message::ThreadLoaded { tab_id: t1, result: Ok(Thread { posts: make_posts(700000, 110) }) });
+            let _ = app.send(Message::ThreadLoaded { tab_id: t1, result: Ok(Thread::new(make_posts(700000, 110))) });
             t1
         };
 
@@ -6144,9 +6139,7 @@ fn test_post_card_delegates_layout_and_geometry_to_universal_card_and_spec() {
     let _ = app.select_tab(tab_id);
     let _ = app.send(Message::ThreadLoaded {
         tab_id,
-        result: Ok(Thread {
-            posts: vec![op.clone(), reply.clone()],
-        }),
+        result: Ok(Thread::new(vec![op.clone(), reply.clone()])),
     });
     app.tab_mut(tab_id)
         .you_posts
@@ -6406,7 +6399,7 @@ fn test_post_stream_thread_container_and_nested_reply_full_resolution_zoom() {
             );
             let _ = app.send(Message::ThreadLoaded {
                 tab_id: t1,
-                result: Ok(Thread { posts }),
+                result: Ok(Thread::new(posts)),
             });
             let _ = app.select_tab(folder);
             folder
@@ -6419,7 +6412,7 @@ fn test_post_stream_thread_container_and_nested_reply_full_resolution_zoom() {
             let _ = app.select_tab(t1);
             let _ = app.send(Message::ThreadLoaded {
                 tab_id: t1,
-                result: Ok(Thread { posts }),
+                result: Ok(Thread::new(posts)),
             });
             t1
         };
@@ -6672,7 +6665,7 @@ fn test_chan_body_line_highlighter_and_hydrated_selectable_body_integration() {
         .collect();
     let _ = app.send(Message::ThreadLoaded {
         tab_id,
-        result: Ok(Thread { posts }),
+        result: Ok(Thread::new(posts)),
     });
 
     // Pool is backed by bough_iced::HydratedBodyPool<NestedReplyPath> and prunes >80 stream offscreen items
@@ -6859,7 +6852,7 @@ async fn test_post_stream_projects_virtual_stream_subkey_and_mounts_keyed_virtua
 
     let _ = app.send(Message::ThreadLoaded {
         tab_id: thread_id,
-        result: Ok(Thread { posts }),
+        result: Ok(Thread::new(posts)),
     });
 
     // Nest replies under OP (`c`), step onto first nested reply (`J`), expand & 1:1 zoom nested media (`e`, `z`)
@@ -7046,7 +7039,7 @@ async fn test_fast_auto_scroll_on_large_thread_never_exceeds_single_redraw_inval
         .collect();
     assert_eq!(image_count, 400, "1,200 posts with i % 3 == 0 must yield exactly 400 images");
 
-    let thread = Thread { posts };
+    let thread = Thread::new(posts);
     {
         let store = &app.chan().archive;
         store
@@ -7441,6 +7434,7 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
                     ..Default::default()
                 },
             ],
+            ..Default::default()
         }),
     });
     let _ = app.send(Message::QuickReply(QuickReplyMessage::QuotePost(100)));
@@ -7483,6 +7477,7 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
                 com: Some("Restorable body".to_string()),
                 ..Default::default()
             }],
+            ..Default::default()
         }),
     });
     assert!(app.view_cache(pub_thread_2).comment_contents.contains_key(&[200]));
@@ -7519,6 +7514,7 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
                 com: Some("Secret body 1".to_string()),
                 ..Default::default()
             }],
+            ..Default::default()
         }),
     });
     let _ = app.select_tab(priv_2);
@@ -7531,6 +7527,7 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
                 com: Some("Secret body 2".to_string()),
                 ..Default::default()
             }],
+            ..Default::default()
         }),
     });
     assert!(app.chan_view().view_caches.contains_tab(priv_1));
@@ -7622,6 +7619,7 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
                 com: Some("Private window body".to_string()),
                 ..Default::default()
             }],
+            ..Default::default()
         }),
     });
     let _ = app.send(Message::CommandTriggered(
@@ -7740,7 +7738,7 @@ async fn test_iced_comment_text_never_disappears_after_virtual_stream_recycle() 
 
     let _ = app.send(Message::ThreadLoaded {
         tab_id: thread_tab,
-        result: Ok(Thread { posts }),
+        result: Ok(Thread::new(posts)),
     });
     let _ = app.send(Message::PostStream(PostStreamMessage::Scrolled(
         mk_iced_vp(0.0),

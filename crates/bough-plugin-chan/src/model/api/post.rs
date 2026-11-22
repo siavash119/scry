@@ -1,9 +1,53 @@
 use crate::model::api::endpoint::ChanSite;
 use serde::{Deserialize, Serialize};
 
+/// Non-sentinel high bit tag encoding FoolFuuka `ArchiveSubpost` (`subnum > 0`) stream item keys
+/// strictly below `bough_core::VIRTUAL_STREAM_SENTINEL_START`.
+pub const ARCHIVE_SUBPOST_KEY_TAG: u64 = 1_u64 << 62;
+
+/// Encodes `(no, subnum)` into a deterministic, collision-free `u64` stream key strictly below
+/// `bough_core::VIRTUAL_STREAM_SENTINEL_START`. Standard posts (`subnum == 0`) keep `no`.
+pub fn encode_archive_subpost_key(no: u64, subnum: u64) -> u64 {
+    let max_valid = bough_core::VIRTUAL_STREAM_SENTINEL_START - 1;
+    if subnum == 0 {
+        return no.min(max_valid);
+    }
+    let packed = ARCHIVE_SUBPOST_KEY_TAG | ((no & 0x3FFF_FFFF_FFFF) << 16) | subnum.min(0xFFFF);
+    packed.min(max_valid)
+}
+
+/// Decodes a synthetic `ArchiveSubpost` stream key back into `(no, subnum)` if tagged.
+pub fn decode_archive_subpost_key(key: u64) -> Option<(u64, u64)> {
+    if (key & ARCHIVE_SUBPOST_KEY_TAG) != 0 && key < (1_u64 << 63) {
+        let no = (key >> 16) & 0x3FFF_FFFF_FFFF;
+        let subnum = key & 0xFFFF;
+        (subnum > 0).then_some((no, subnum))
+    } else {
+        None
+    }
+}
+
+/// Formats a post or `ArchiveSubpost` stream key for display (`"12345"` or `"12345,1"`).
+pub fn format_post_key_display(key: u64) -> String {
+    match decode_archive_subpost_key(key) {
+        Some((no, sub)) => format!("{no},{sub}"),
+        None => key.to_string(),
+    }
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Post {
     pub no: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub subnum: u64,
     #[serde(default)]
     pub resto: u64,
     #[serde(default)]
@@ -79,6 +123,12 @@ pub struct Post {
     pub archived: Option<u8>,
     #[serde(default)]
     pub archived_on: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_thumb_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_media_url: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub archive_media_unavailable: bool,
 }
 
 fn default_name() -> String {
@@ -212,9 +262,28 @@ impl Post {
         self.filename.as_ref().map(|f| decode_html_entities(f))
     }
 
-    /// True if post is the Original Post (resto == 0).
+    /// True if post is the Original Post (resto == 0 and not an archive sub-post).
     pub fn is_op(&self) -> bool {
-        self.resto == 0
+        self.resto == 0 && self.subnum == 0
+    }
+
+    /// True if this post is a FoolFuuka `ArchiveSubpost` (`subnum > 0`).
+    pub fn is_archive_subpost(&self) -> bool {
+        self.subnum > 0
+    }
+
+    /// Collision-free `u64` stream key (`no` for regular posts; synthetic key `< VIRTUAL_STREAM_SENTINEL_START` for `ArchiveSubpost`s).
+    pub fn stream_key(&self) -> u64 {
+        encode_archive_subpost_key(self.no, self.subnum)
+    }
+
+    /// Formatted post number (`"12345"` or `"12345,1"` for `ArchiveSubpost`s).
+    pub fn display_no(&self) -> String {
+        if self.subnum > 0 {
+            format!("{},{}", self.no, self.subnum)
+        } else {
+            self.no.to_string()
+        }
     }
 
     /// True if post is sticky.
@@ -263,15 +332,25 @@ impl Post {
         self.archived == Some(1)
     }
 
-    /// Full-size file URL on the specified site.
+    /// Full-size file URL on the specified site (preferring `archive_media_url` when present).
     pub fn image_url(&self, site: &ChanSite, board: &str) -> Option<String> {
+        if let Some(ref url) = self.archive_media_url
+            && !url.is_empty()
+        {
+            return Some(url.clone());
+        }
         let tim = self.tim?;
         let ext = self.ext.as_deref()?;
         Some(site.image_url(board, tim, ext))
     }
 
-    /// Thumbnail image URL on the specified site.
+    /// Thumbnail image URL on the specified site (preferring `archive_thumb_url` when present).
     pub fn thumbnail_url(&self, site: &ChanSite, board: &str) -> Option<String> {
+        if let Some(ref url) = self.archive_thumb_url
+            && !url.is_empty()
+        {
+            return Some(url.clone());
+        }
         let tim = self.tim?;
         if self.is_spoiler() {
             Some(site.spoiler_url(self.custom_spoiler))
@@ -285,34 +364,60 @@ impl Post {
         self.country.as_deref().map(|code| site.country_flag_url(code))
     }
 
-    /// Extracts referenced reply post IDs from HTML comment (e.g. `>>100000000` or `&gt;&gt;100000000`).
+    /// Extracts referenced reply post keys from HTML comment (e.g. `>>100000000`, `>>77702,1`, or `&gt;&gt;100000000`).
     pub fn extract_reply_quotes(&self) -> Vec<u64> {
         let Some(comment) = &self.com else { return Vec::new(); };
+        if !comment.contains("&gt;&gt;") && !comment.contains(">>") {
+            return Vec::new();
+        }
         let mut quotes = Vec::new();
 
-        // 1. Scan for &gt;&gt;12345678
+        let parse_after_prefix = |after: &str| -> Option<u64> {
+            let d_len = after.as_bytes().iter().take_while(|b| b.is_ascii_digit()).count();
+            if d_len == 0 {
+                return None;
+            }
+            let num = after[..d_len].parse::<u64>().ok()?;
+            let rest = &after[d_len..];
+            if let Some(after_comma) = rest.strip_prefix(',') {
+                let s_len = after_comma
+                    .as_bytes()
+                    .iter()
+                    .take_while(|b| b.is_ascii_digit())
+                    .count();
+                if s_len > 0
+                    && s_len <= 5
+                    && let Ok(sub) = after_comma[..s_len].parse::<u64>()
+                    && sub > 0
+                {
+                    return Some(encode_archive_subpost_key(num, sub));
+                }
+            }
+            Some(num)
+        };
+
+        // 1. Scan for &gt;&gt;12345678[,sub]
         let mut remainder = comment.as_str();
         while let Some(pos) = remainder.find("&gt;&gt;") {
             let after = &remainder[pos + 8..];
-            let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if let Ok(num) = digits.parse::<u64>()
-                && !quotes.contains(&num)
+            if !after.starts_with("&gt;")
+                && let Some(key) = parse_after_prefix(after)
+                && !quotes.contains(&key)
             {
-                quotes.push(num);
+                quotes.push(key);
             }
             remainder = after;
         }
 
-        // 2. Scan for >>12345678
+        // 2. Scan for >>12345678[,sub]
         let mut remainder = comment.as_str();
         while let Some(pos) = remainder.find(">>") {
             let after = &remainder[pos + 2..];
-            let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if !digits.is_empty()
-                && let Ok(num) = digits.parse::<u64>()
-                && !quotes.contains(&num)
+            if !after.starts_with('>')
+                && let Some(key) = parse_after_prefix(after)
+                && !quotes.contains(&key)
             {
-                quotes.push(num);
+                quotes.push(key);
             }
             remainder = after;
         }
@@ -329,16 +434,24 @@ impl Post {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Thread {
     pub posts: Vec<Post>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_archive_source: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub external_archive_synced: bool,
 }
 
 impl Thread {
     pub fn new(posts: Vec<Post>) -> Self {
-        Self { posts }
+        Self {
+            posts,
+            external_archive_source: None,
+            external_archive_synced: false,
+        }
     }
 
-    /// True if the thread OP is archived or closed.
+    /// True if the thread OP is archived or closed, or if recovered from an `ExternalArchive`.
     pub fn is_dead(&self) -> bool {
-        self.is_archived() || self.is_closed()
+        self.is_archived() || self.is_closed() || self.external_archive_source.is_some()
     }
 
     /// True if the OP is archived.
@@ -375,17 +488,22 @@ impl Thread {
         self.posts.iter().filter(|p| p.has_file()).count()
     }
 
-    /// Finds a specific post by post number.
+    /// Finds a specific post by post number or synthetic `ArchiveSubpost` stream key.
     pub fn find_post(&self, no: u64) -> Option<&Post> {
-        self.posts.iter().find(|p| p.no == no)
+        self.posts
+            .iter()
+            .find(|p| p.stream_key() == no || (p.subnum == 0 && p.no == no))
     }
 
-    /// Returns the post numbers of all posts in this thread that quote/reply to `post_no`.
+    /// Returns the stream keys of all posts in this thread that quote/reply to `post_no`.
     pub fn replies_to(&self, post_no: u64) -> Vec<u64> {
         self.posts
             .iter()
-            .filter(|p| p.no != post_no && p.extract_reply_quotes().contains(&post_no))
-            .map(|p| p.no)
+            .filter(|p| {
+                let k = p.stream_key();
+                k != post_no && p.extract_reply_quotes().contains(&post_no)
+            })
+            .map(|p| p.stream_key())
             .collect()
     }
 
@@ -419,43 +537,74 @@ pub fn merge_thread_posts(existing: &Thread, remote: &Thread) -> Thread {
     if remote.posts.is_empty() {
         let mut cloned = existing.clone();
         for p in &mut cloned.posts {
-            p.deleted = Some(1);
+            if p.subnum == 0 {
+                p.deleted = Some(1);
+            }
         }
         return cloned;
     }
 
-    let remote_post_map: HashMap<u64, &Post> = remote.posts.iter().map(|p| (p.no, p)).collect();
+    let remote_post_map: HashMap<(u64, u64), &Post> = remote
+        .posts
+        .iter()
+        .map(|p| ((p.no, p.subnum), p))
+        .collect();
     let mut merged_posts: Vec<Post> = Vec::new();
-    let mut seen_ids: HashSet<u64> = HashSet::new();
+    let mut seen_ids: HashSet<(u64, u64)> = HashSet::new();
 
     // 1. Process all posts from existing thread
     for existing_post in &existing.posts {
-        if seen_ids.insert(existing_post.no) {
-            if let Some(remote_post) = remote_post_map.get(&existing_post.no) {
-                // Post still exists on remote: use remote post
-                merged_posts.push((*remote_post).clone());
+        let id = (existing_post.no, existing_post.subnum);
+        if seen_ids.insert(id) {
+            if let Some(remote_post) = remote_post_map.get(&id) {
+                let mut updated = (*remote_post).clone();
+                // Strictly preserve local GhostPost status when merging with ExternalArchive!
+                if existing_post.is_deleted() {
+                    updated.deleted = Some(1);
+                }
+                if existing_post.filedeleted == Some(1) && updated.filedeleted.is_none() {
+                    updated.filedeleted = Some(1);
+                }
+                if updated.tim.is_none() && existing_post.tim.is_some() {
+                    updated.tim = existing_post.tim;
+                    updated.ext = existing_post.ext.clone();
+                    updated.filename = existing_post.filename.clone();
+                    updated.w = existing_post.w;
+                    updated.h = existing_post.h;
+                    updated.tn_w = existing_post.tn_w;
+                    updated.tn_h = existing_post.tn_h;
+                    updated.fsize = existing_post.fsize;
+                    updated.md5 = existing_post.md5.clone();
+                }
+                merged_posts.push(updated);
             } else {
-                // Post is in existing archive but missing from remote update: it was deleted!
-                // Do not remove it; mark as deleted.
+                // Post is in existing archive but missing from remote update: mark GhostPost (unless ArchiveSubpost)
                 let mut deleted_post = existing_post.clone();
-                deleted_post.deleted = Some(1);
+                if deleted_post.subnum == 0 {
+                    deleted_post.deleted = Some(1);
+                }
                 merged_posts.push(deleted_post);
             }
         }
     }
 
-    // 2. Add all new posts from remote that weren't in existing
+    // 2. Add all new posts (including ArchiveSubposts) from remote that weren't in existing
     for remote_post in &remote.posts {
-        if seen_ids.insert(remote_post.no) {
+        if seen_ids.insert((remote_post.no, remote_post.subnum)) {
             merged_posts.push(remote_post.clone());
         }
     }
 
-    // 3. Keep posts strictly ordered by post number (OP always first at index 0)
-    merged_posts.sort_by_key(|p| p.no);
+    // 3. Keep posts strictly ordered by (is_not_op, no, subnum) (OP always first at index 0)
+    merged_posts.sort_by_key(|p| (u8::from(!p.is_op()), p.no, p.subnum));
 
     Thread {
         posts: merged_posts,
+        external_archive_source: remote
+            .external_archive_source
+            .clone()
+            .or_else(|| existing.external_archive_source.clone()),
+        external_archive_synced: existing.external_archive_synced || remote.external_archive_synced,
     }
 }
 
@@ -777,6 +926,22 @@ pub fn tokenize_comment_spans<'a>(line: &'a str) -> Vec<CommentSpan<'a>> {
                 && let Ok(post_no) = after_prefix[..digit_len].parse::<u64>()
             {
                 let mut token_len = 2 + digit_len;
+                let mut target_key = post_no;
+                if let Some(after_comma) = match_str[token_len..].strip_prefix(',') {
+                    let sub_len: usize = after_comma
+                        .chars()
+                        .take_while(|c| c.is_ascii_digit())
+                        .map(char::len_utf8)
+                        .sum();
+                    if sub_len > 0
+                        && sub_len <= 5
+                        && let Ok(sub) = after_comma[..sub_len].parse::<u64>()
+                        && sub > 0
+                    {
+                        target_key = encode_archive_subpost_key(post_no, sub);
+                        token_len += 1 + sub_len;
+                    }
+                }
                 if match_str[token_len..].starts_with(" (You)") {
                     token_len += " (You)".len();
                 }
@@ -785,7 +950,7 @@ pub fn tokenize_comment_spans<'a>(line: &'a str) -> Vec<CommentSpan<'a>> {
                     range: token_start..token_end,
                     token: CommentToken::Quote {
                         text: &line[token_start..token_end],
-                        target: QuoteTarget::Local(post_no),
+                        target: QuoteTarget::Local(target_key),
                     },
                 });
                 offset = token_end;
@@ -931,8 +1096,29 @@ pub fn parse_quote_target(text: &str) -> Option<QuoteTarget> {
         }
         return Some(QuoteTarget::CrossBoard(board));
     } else if let Some(remainder) = s.strip_prefix(">>") {
-        let digits: String = remainder.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if let Ok(no) = digits.parse::<u64>() {
+        let d_len = remainder
+            .as_bytes()
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if d_len > 0
+            && let Ok(no) = remainder[..d_len].parse::<u64>()
+        {
+            let rest = &remainder[d_len..];
+            if let Some(after_comma) = rest.strip_prefix(',') {
+                let s_len = after_comma
+                    .as_bytes()
+                    .iter()
+                    .take_while(|b| b.is_ascii_digit())
+                    .count();
+                if s_len > 0
+                    && s_len <= 5
+                    && let Ok(sub) = after_comma[..s_len].parse::<u64>()
+                    && sub > 0
+                {
+                    return Some(QuoteTarget::Local(encode_archive_subpost_key(no, sub)));
+                }
+            }
             return Some(QuoteTarget::Local(no));
         }
     } else if s.starts_with("http://") || s.starts_with("https://") {

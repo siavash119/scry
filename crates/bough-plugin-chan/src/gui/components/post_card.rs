@@ -150,14 +150,8 @@ pub fn build_thread_post_media_with_zoom<'a, Message: 'a + Clone>(
         return (None, None, false, None);
     }
 
-    let fname = req
-        .post
-        .clean_filename()
-        .unwrap_or_else(|| "file".to_string());
-    let ext = req.post.ext.clone().unwrap_or_default();
-    let dim = format!("{}x{}", req.post.w.unwrap_or(0), req.post.h.unwrap_or(0));
     let scale = ctx.font_scale.clamp(0.5, 3.0);
-    let file_info = text(format!("📁 {}{} ({})", fname, ext, dim))
+    let file_info = text(post_file_info_text(req.post))
         .size((11.0 * scale).round())
         .color(ctx.palette.text_muted)
         .boxed();
@@ -603,7 +597,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
         } else {
             p.text_primary
         });
-        let post_num_text = text(format!("{}{}", self.number_prefix, self.post.no))
+        let post_num_text = text(format!("{}{}", self.number_prefix, self.post.display_no()))
             .size(s_body)
             .wrapping(Wrapping::None)
             .color(num_color);
@@ -719,6 +713,28 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
                     border: iced::Border {
                         radius: 3.0.into(),
                         ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .boxed(),
+            );
+        }
+
+        if self.post.is_archive_subpost() {
+            card = card.push_header_item(
+                container(
+                    text("Archive")
+                        .size(11)
+                        .wrapping(Wrapping::None)
+                        .color(p.accent),
+                )
+                .padding([2, 6])
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.bg_card_hover.into()),
+                    border: iced::Border {
+                        color: p.accent,
+                        width: 1.0,
+                        radius: 3.0.into(),
                     },
                     ..Default::default()
                 })
@@ -978,8 +994,13 @@ fn build_post_header_specs<'a>(
         header.push(item.to_universal());
     }
 
+    let num_label = if post.subnum > 0 {
+        format!("{}{},{}", number_prefix, post.no, post.subnum)
+    } else {
+        format!("{}{}", number_prefix, post.no)
+    };
     header.push(bough_iced::HeaderItemSpec {
-        label: Cow::Owned(format!("{}{}", number_prefix, post.no)),
+        label: Cow::Owned(num_label),
         font_size: s_body,
         horizontal_padding: if has_number_button { 4.0 } else { 0.0 },
     });
@@ -1009,6 +1030,14 @@ fn build_post_header_specs<'a>(
     if show_sticky_badge && post.is_sticky() {
         header.push(bough_iced::HeaderItemSpec {
             label: Cow::Borrowed("📌 Sticky"),
+            font_size: 11.0,
+            horizontal_padding: 12.0,
+        });
+    }
+
+    if post.is_archive_subpost() {
+        header.push(bough_iced::HeaderItemSpec {
+            label: Cow::Borrowed("Archive"),
             font_size: 11.0,
             horizontal_padding: 12.0,
         });
@@ -1136,12 +1165,18 @@ fn post_media_spec_from_metadata(
 fn post_file_info_text(post: &Post) -> String {
     let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
     let ext = post.ext.as_deref().unwrap_or("");
+    let unavail = if post.archive_media_unavailable {
+        " [File unavailable on archive]"
+    } else {
+        ""
+    };
     format!(
-        "📁 {}{} ({}x{})",
+        "📁 {}{} ({}x{}){}",
         fname,
         ext,
         post.w.unwrap_or(0),
-        post.h.unwrap_or(0)
+        post.h.unwrap_or(0),
+        unavail
     )
 }
 
@@ -1415,8 +1450,9 @@ fn build_stream_post_universal_card_spec_inner<'a>(
     let font_scale = params.font_scale;
     let viewport_height = params.viewport_height;
     let post = item.post;
+    let post_key = post.stream_key();
     let media_mode = if post.has_file() && !session.is_media_expansion_empty() {
-        session.media_expansion_mode_at_path(&[post.no])
+        session.media_expansion_mode_at_path(&[post_key])
     } else {
         MediaExpansionMode::Thumbnail
     };
@@ -1493,16 +1529,17 @@ fn build_stream_post_universal_card_spec_inner<'a>(
 
     let wrapped_pills = stream_index
         .replies_map
-        .get(&post.no)
+        .get(&post_key)
         .filter(|r| !r.is_empty())
         .map(|replies| {
             let sample = if exact_shaping {
                 let has_you_reply =
                     replies.iter().any(|r_no| session.you_posts.contains_key(r_no));
+                let disp = crate::model::api::post::format_post_key_display(replies[0]);
                 if has_you_reply {
-                    Cow::Owned(format!(">>{} (You)", replies[0]))
+                    Cow::Owned(format!(">>{} (You)", disp))
                 } else {
-                    Cow::Owned(format!(">>{}", replies[0]))
+                    Cow::Owned(format!(">>{}", disp))
                 }
             } else {
                 Cow::Borrowed(">>100000")
@@ -1517,7 +1554,7 @@ fn build_stream_post_universal_card_spec_inner<'a>(
         });
 
     let body_text = if post.com.is_some() {
-        match stream_index.clean_comments.get(&post.no) {
+        match stream_index.clean_comments.get(&post_key) {
             Some(c) if !c.is_empty() => Some(Cow::Borrowed(c.as_str())),
             Some(_) => Some(Cow::Borrowed(" ")),
             None => post
@@ -1535,7 +1572,7 @@ fn build_stream_post_universal_card_spec_inner<'a>(
         session
             .nested_quotes
             .iter()
-            .filter(|(path, _)| path.first().copied() == Some(post.no))
+            .filter(|(path, _)| path.first().copied() == Some(post_key))
             .count()
     };
     let extra_children_height = if nested_children_count > 0 {
@@ -1579,6 +1616,7 @@ pub fn layout_geometry_key_with_card_width(
 ) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     is_container.hash(&mut hasher);
+    session.show_archive_subposts.hash(&mut hasher);
     session.stream_fingerprint().hash(&mut hasher);
     session.stream.expansion_state_hash().hash(&mut hasher);
     session.nested_quotes.hash(&mut hasher);
@@ -1676,7 +1714,8 @@ pub fn estimate_post_card_height(
         params.width_mode,
         params.max_card_width,
     );
-    let cache_key = stream_item_cache_key(params.is_container, item.board_code, item.post.no);
+    let cache_key =
+        stream_item_cache_key(params.is_container, item.board_code, item.post.stream_key());
     if let Ok(guard) = cache.read()
         && guard.geometry_key == expected_key
         && let Some(&measured_h) = guard.card_heights.get(&cache_key)

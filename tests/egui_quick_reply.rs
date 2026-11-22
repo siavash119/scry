@@ -209,7 +209,7 @@ fn test_quick_reply_docked_and_detached_composer_quoting_destinations_and_previe
         CHAN_PLUGIN_ID,
         Message::ThreadLoaded {
             tab_id,
-            result: Ok(Thread { posts }),
+            result: Ok(Thread::new(posts)),
         },
     );
     shell.send_plugin_message::<ChanPlugin>(
@@ -416,9 +416,7 @@ fn test_quick_reply_ctrl_v_clipboard_text_and_png_paste() {
         fsize: Some(png_bytes.len() as u64),
         ..Default::default()
     };
-    let seeded_thread = Thread {
-        posts: vec![op.clone()],
-    };
+    let seeded_thread = Thread::new(vec![op.clone()]);
     store
         .save_thread("g", 750, &seeded_thread)
         .expect("save seeded thread");
@@ -568,6 +566,7 @@ fn test_interactive_two_layer_captcha_slider_mouse_drag_arrow_nudging_and_submis
                     com: Some("OP 810".to_string()),
                     ..Default::default()
                 }],
+                ..Default::default()
             }),
         },
     );
@@ -840,6 +839,7 @@ fn test_multi_task_captcha_wizard_and_private_tab_texture_eviction() {
                     com: Some("Private OP".to_string()),
                     ..Default::default()
                 }],
+                ..Default::default()
             }),
         },
     );
@@ -1007,7 +1007,7 @@ fn test_post_card_inline_delete_confirmation_bar_buttons_toggle_and_shortcuts() 
         CHAN_PLUGIN_ID,
         Message::ThreadLoaded {
             tab_id,
-            result: Ok(Thread { posts }),
+            result: Ok(Thread::new(posts)),
         },
     );
     shell.run_headless_frame(&ctx, frame_input());
@@ -1279,6 +1279,7 @@ fn test_post_card_inline_delete_confirmation_bar_buttons_toggle_and_shortcuts() 
                         ..Default::default()
                     },
                 ],
+                ..Default::default()
             }),
         },
     );
@@ -1352,6 +1353,7 @@ fn test_post_card_inline_delete_confirmation_bar_buttons_toggle_and_shortcuts() 
                         ..Default::default()
                     },
                 ],
+                ..Default::default()
             }),
         },
     );
@@ -1417,6 +1419,7 @@ fn test_quick_reply_trilinear_mipmap_textures_and_custom_site_signin_label() {
                     com: Some("OP 750".to_string()),
                     ..Default::default()
                 }],
+                ..Default::default()
             }),
         },
     );
@@ -1551,6 +1554,7 @@ fn test_multi_viewport_keyboard_routing_secondary_window_settings_and_detached_q
             tn_h: Some(16),
             ..Default::default()
         }],
+        ..Default::default()
     };
     store.save_thread("g", 770, &thread).expect("save thread");
     let g_tid = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/770");
@@ -1966,6 +1970,7 @@ fn test_quick_reply_detached_panel_declares_post_window_instance_and_rschan_clas
                     com: Some("Testing detached WM_CLASS instance".to_string()),
                     ..Default::default()
                 }],
+                ..Default::default()
             }),
         },
     );
@@ -2039,7 +2044,7 @@ fn test_egui_quoting_posts_inserts_at_cursor_position_not_at_end() {
         CHAN_PLUGIN_ID,
         Message::ThreadLoaded {
             tab_id,
-            result: Ok(Thread { posts }),
+            result: Ok(Thread::new(posts)),
         },
     );
     shell.send_plugin_message::<ChanPlugin>(

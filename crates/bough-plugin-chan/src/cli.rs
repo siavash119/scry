@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use crate::model::api::client::ChanClient;
-use crate::model::api::endpoint::{parse_target_url, ParsedTarget};
+use crate::model::api::endpoint::{ParsedTarget, parse_target_url_with_archives};
 use crate::model::archive_store::ArchiveStore;
 use crate::model::session::ThreadViewMode;
 use crate::model::settings::AppSettings;
@@ -394,15 +394,43 @@ pub async fn run_cli_download_with_fallback(
     };
 
     // 2. Parse target destination
-    let parsed = parse_target_url(&target).ok_or_else(|| {
+    let parsed = parse_target_url_with_archives(&target, &settings.external_archives).ok_or_else(|| {
         format!(
             "Invalid target '{}'. Specify a URL like 'https://boards.4chan.org/g/thread/110203754' or shorthand like 'g/110203754'.",
             target
         )
     })?;
 
+    // 3. Override directory if specified and ensure directory exists
+    if let Some(dir) = args.directory {
+        settings.storage_directory = dir;
+    }
+
+    let storage_dir = settings.storage_directory.clone();
+    std::fs::create_dir_all(&storage_dir)
+        .map_err(|e| format!("Failed to create storage directory {}: {}", storage_dir.display(), e))?;
+
+    let store = ArchiveStore::new(&storage_dir);
+    let client =
+        ChanClient::new_with_rate_limits(settings.site.clone(), settings.rate_limit_config());
+    settings.apply_to_client(&client);
+    // CLI `download` explicitly saves to ArchiveStore regardless of GUI `auto_archive`
+    client.set_auto_archive(true);
+
     let (board_code, thread_no) = match parsed {
         ParsedTarget::Thread { board_code, thread_no } => (board_code, thread_no),
+        ParsedTarget::ArchivePost { board_code, post_no } => {
+            let resolved = client
+                .resolve_post_thread_no(
+                    &board_code,
+                    post_no,
+                    Some(&store),
+                    crate::model::api::RequestPriority::Interactive,
+                )
+                .await
+                .map_err(|e| format!("Failed to resolve post /{}/#{}: {}", board_code, post_no, e))?;
+            (board_code, resolved)
+        }
         ParsedTarget::Catalog { board_code } => {
             return Err(format!(
                 "Target '/{}/catalog' is a catalog. Please specify a specific thread to download (e.g. '/{}/<thread_no>').",
@@ -420,15 +448,6 @@ pub async fn run_cli_download_with_fallback(
         }
     };
 
-    // 3. Override directory if specified and ensure directory exists
-    if let Some(dir) = args.directory {
-        settings.storage_directory = dir;
-    }
-
-    let storage_dir = settings.storage_directory.clone();
-    std::fs::create_dir_all(&storage_dir)
-        .map_err(|e| format!("Failed to create storage directory {}: {}", storage_dir.display(), e))?;
-
     let clean_board = board_code.trim_matches('/').to_lowercase();
     tracing::info!(
         board = %clean_board,
@@ -439,10 +458,7 @@ pub async fn run_cli_download_with_fallback(
 
     // 4. Fetch thread JSON and archive it
     tracing::info!("fetching thread metadata");
-    let store = ArchiveStore::new(&storage_dir);
-    let client =
-        ChanClient::new_with_rate_limits(settings.site.clone(), settings.rate_limit_config());
-    let thread = client
+    let mut thread = client
         .fetch_thread(&clean_board, thread_no, Some(&store))
         .await
         .map_err(|e| format!("Failed to fetch thread /{}/{}: {}", clean_board, thread_no, e))?;
@@ -453,40 +469,45 @@ pub async fn run_cli_download_with_fallback(
     let _ = std::fs::create_dir_all(&thread_dir);
     let _ = std::fs::create_dir_all(&thumb_dir);
 
-    let media_posts: Vec<_> = thread.posts.iter().filter(|p| p.has_file()).collect();
+    let from_ext_archive = thread.external_archive_source.is_some();
+    let media_post_indices: Vec<usize> = thread
+        .posts
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, p)| p.has_file().then_some(idx))
+        .collect();
     tracing::info!(
         board = %clean_board,
         thread_no,
         posts = thread.posts.len(),
-        media_files = media_posts.len(),
+        media_files = media_post_indices.len(),
         "thread metadata loaded"
     );
 
     // 5. Download Thumbnails & Flags
     let mut thumbnails_downloaded = 0;
-    if !media_posts.is_empty() {
-        tracing::info!(count = media_posts.len(), "downloading thumbnails");
-        for post in &media_posts {
-            let tim = post.tim.unwrap_or(post.no);
-            let thumb_filename = format!("{}s.jpg", tim);
-            let thumb_url = client.site.thumbnail_url(&clean_board, tim);
-
+    if !media_post_indices.is_empty() {
+        tracing::info!(count = media_post_indices.len(), "downloading thumbnails");
+        for &idx in &media_post_indices {
+            let post = &thread.posts[idx];
             match client
-                .download_and_save_thumbnail(
+                .download_thread_post_thumbnail(
                     &clean_board,
                     thread_no,
                     op_time,
-                    &thumb_url,
-                    &thumb_filename,
+                    post,
+                    from_ext_archive,
                     Some(&store),
                 )
                 .await
             {
                 Ok(_) => thumbnails_downloaded += 1,
-                Err(e) => tracing::warn!(file = %thumb_filename, error = %e, "failed downloading thumbnail"),
+                Err(e) => tracing::warn!(post = post.no, error = %e, "failed downloading thumbnail"),
             }
 
-            if let Some(ref code) = post.country {
+            if !from_ext_archive
+                && let Some(ref code) = post.country
+            {
                 let _ = client.download_and_save_flag(code, Some(&store)).await;
             }
         }
@@ -495,24 +516,19 @@ pub async fn run_cli_download_with_fallback(
 
     // 6. Download Original Media
     let mut originals_downloaded = 0;
-    if !media_posts.is_empty() {
-        tracing::info!(count = media_posts.len(), "downloading original media");
-        for (i, post) in media_posts.iter().enumerate() {
-            let tim = post.tim.unwrap_or(post.no);
-            let ext = post.ext.as_deref().unwrap_or(".jpg");
-            let clean_ext = if ext.starts_with('.') {
-                ext.to_string()
-            } else {
-                format!(".{}", ext)
-            };
-            let filename = format!("{}{}", tim, clean_ext);
-            let remote_url = client.site.image_url(&clean_board, tim, &clean_ext);
+    let mut marked_unavailable = false;
+    if !media_post_indices.is_empty() {
+        tracing::info!(count = media_post_indices.len(), "downloading original media");
+        let total = media_post_indices.len();
+        for (i, &idx) in media_post_indices.iter().enumerate() {
+            let post = thread.posts[idx].clone();
+            let filename = ArchiveStore::post_original_filename(&post);
             let dest = thread_dir.join(&filename);
 
             if store.is_valid_media(&dest) {
                 tracing::debug!(
                     index = i + 1,
-                    total = media_posts.len(),
+                    total,
                     file = %filename,
                     "original media already archived"
                 );
@@ -521,12 +537,12 @@ pub async fn run_cli_download_with_fallback(
             }
 
             match client
-                .download_and_save_original(
+                .download_thread_post_original_with_fallback(
                     &clean_board,
                     thread_no,
                     op_time,
-                    &remote_url,
-                    &filename,
+                    &post,
+                    from_ext_archive,
                     Some(&store),
                 )
                 .await
@@ -534,16 +550,20 @@ pub async fn run_cli_download_with_fallback(
                 Ok(_) => {
                     tracing::info!(
                         index = i + 1,
-                        total = media_posts.len(),
+                        total,
                         file = %filename,
                         "downloaded original media file"
                     );
                     originals_downloaded += 1;
                 }
                 Err(e) => {
+                    if from_ext_archive {
+                        thread.posts[idx].archive_media_unavailable = true;
+                        marked_unavailable = true;
+                    }
                     tracing::error!(
                         index = i + 1,
-                        total = media_posts.len(),
+                        total,
                         file = %filename,
                         error = %e,
                         "failed downloading original media file"
@@ -553,9 +573,13 @@ pub async fn run_cli_download_with_fallback(
         }
         tracing::info!(
             downloaded = originals_downloaded,
-            total = media_posts.len(),
+            total,
             "downloaded original media files"
         );
+    }
+
+    if marked_unavailable {
+        let _ = store.save_thread(&clean_board, thread_no, &thread);
     }
 
     // 7. Synchronize local SQLite archive database with fully archived status
@@ -605,25 +629,12 @@ pub async fn prepare_cli_screenshot_with_fallback(
         settings.storage_directory = dir;
     }
 
-    let parsed = parse_target_url(&target).ok_or_else(|| {
+    let parsed = parse_target_url_with_archives(&target, &settings.external_archives).ok_or_else(|| {
         format!(
             "Invalid target '{}'. Specify a thread URL or shorthand like '/g/110203754'.",
             target
         )
     })?;
-
-    let (board_code, thread_no) = match parsed {
-        ParsedTarget::Thread {
-            board_code,
-            thread_no,
-        } => (board_code, thread_no),
-        _ => {
-            return Err(format!(
-                "Target '{}' is not a thread. Please specify a thread like '/g/110203754'.",
-                target
-            ));
-        }
-    };
 
     let storage_dir = settings.storage_directory.clone();
     std::fs::create_dir_all(&storage_dir).map_err(|e| {
@@ -634,12 +645,42 @@ pub async fn prepare_cli_screenshot_with_fallback(
         )
     })?;
 
-    let clean_board = ArchiveStore::clean_board(&board_code);
     let store = ArchiveStore::new(&storage_dir);
     let client =
         ChanClient::new_with_rate_limits(settings.site.clone(), settings.rate_limit_config());
+    settings.apply_to_client(&client);
 
-    let thread = if let Some(cached) = store.load_thread(&clean_board, thread_no) {
+    let (board_code, thread_no) = match parsed {
+        ParsedTarget::Thread {
+            board_code,
+            thread_no,
+        } => (board_code, thread_no),
+        ParsedTarget::ArchivePost {
+            board_code,
+            post_no,
+        } => {
+            let resolved = client
+                .resolve_post_thread_no(
+                    &board_code,
+                    post_no,
+                    Some(&store),
+                    crate::model::api::RequestPriority::Interactive,
+                )
+                .await
+                .map_err(|e| format!("Failed to resolve post /{}/#{}: {}", board_code, post_no, e))?;
+            (board_code, resolved)
+        }
+        _ => {
+            return Err(format!(
+                "Target '{}' is not a thread. Please specify a thread like '/g/110203754'.",
+                target
+            ));
+        }
+    };
+
+    let clean_board = ArchiveStore::clean_board(&board_code);
+
+    let mut thread = if let Some(cached) = store.load_thread(&clean_board, thread_no) {
         cached
     } else {
         client
@@ -650,6 +691,8 @@ pub async fn prepare_cli_screenshot_with_fallback(
 
     let op_time = thread.op().map(|op| op.time).unwrap_or(0);
     let thread_dir = store.resolve_thread_dir(&clean_board, op_time, thread_no);
+    let from_ext_archive = thread.external_archive_source.is_some();
+    let media_save_store = Some(&store);
 
     let (session, tab_kind, plan) =
         crate::model::session::TabSession::from_cli_screenshot_request_with_config(
@@ -664,19 +707,16 @@ pub async fn prepare_cli_screenshot_with_fallback(
         )?;
 
     for post in session.required_media_posts(&tab_kind, &plan) {
-        let tim = post.tim.unwrap_or(post.no);
-        let thumb_filename = format!("{}s.jpg", tim);
         let thumb_dest = store.thread_thumbnail_save_path(&clean_board, thread_no, &post);
         if !store.is_valid_media(&thumb_dest) {
-            let thumb_url = client.site.thumbnail_url(&clean_board, tim);
             let _ = client
-                .download_and_save_thumbnail(
+                .download_thread_post_thumbnail(
                     &clean_board,
                     thread_no,
                     op_time,
-                    &thumb_url,
-                    &thumb_filename,
-                    Some(&store),
+                    &post,
+                    from_ext_archive,
+                    media_save_store,
                 )
                 .await;
         }
@@ -684,19 +724,25 @@ pub async fn prepare_cli_screenshot_with_fallback(
         if expand_images && !post.is_video() {
             let filename = ArchiveStore::post_original_filename(&post);
             let orig_dest = thread_dir.join(&filename);
-            if !store.is_valid_media(&orig_dest) {
-                let ext = post.ext.as_deref().unwrap_or(".jpg");
-                let remote_url = client.site.image_url(&clean_board, tim, ext);
-                let _ = client
-                    .download_and_save_original(
+            if !store.is_valid_media(&orig_dest)
+                && client
+                    .download_thread_post_original_with_fallback(
                         &clean_board,
                         thread_no,
                         op_time,
-                        &remote_url,
-                        &filename,
-                        Some(&store),
+                        &post,
+                        from_ext_archive,
+                        media_save_store,
                     )
-                    .await;
+                    .await
+                    .is_err()
+                && from_ext_archive
+                && let Some(tp) = thread
+                    .posts
+                    .iter_mut()
+                    .find(|p| p.stream_key() == post.stream_key())
+            {
+                tp.archive_media_unavailable = true;
             }
         }
     }

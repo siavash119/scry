@@ -34,14 +34,27 @@ impl ChanCore {
         }
         if effect.rebind_client {
             self.rebuild_client();
-        } else if effect.update_rate_limits {
-            self.client
-                .apply_rate_limits(self.settings.rate_limit_config());
+        } else {
+            if effect.update_rate_limits {
+                self.client
+                    .apply_rate_limits(self.settings.rate_limit_config());
+            }
+            if effect.sync_external_archives {
+                self.client
+                    .set_external_archives(self.effective_client_external_archives());
+            }
+            self.client.set_auto_archive(self.settings.auto_archive);
         }
-        if effect.recompile_filters {
-            self.compiled_filters = self.settings.compile_filters();
+        if effect.recompile_filters || effect.sync_archive_subpost_visibility {
+            if effect.recompile_filters {
+                self.compiled_filters = self.settings.compile_filters();
+            }
+            let show_subposts = self.settings.show_archive_subposts;
             let tab_ids: Vec<_> = tabs.iter_live().map(|(id, _)| id).collect();
             for tab_id in tab_ids {
+                if let Some(st) = tabs.get_mut(tab_id) {
+                    st.show_archive_subposts = show_subposts;
+                }
                 self.ensure_focused_item_visible(tabs, topo, tab_id);
             }
         }
@@ -297,6 +310,66 @@ impl ChanCore {
                 SettingsEdit::ResetArchiveMediaMaxConcurrent
             }
             SettingsMessage::ResetRateLimits => SettingsEdit::ResetRateLimits,
+            SettingsMessage::ToggleShowArchiveSubposts => SettingsEdit::ToggleShowArchiveSubposts,
+            SettingsMessage::SelectExternalArchiveProvider(id) => {
+                SettingsEdit::SelectExternalArchiveProvider(id)
+            }
+            SettingsMessage::ToggleSelectedArchiveProviderEnabled => {
+                SettingsEdit::ToggleSelectedArchiveProviderEnabled
+            }
+            SettingsMessage::MoveSelectedArchiveProviderUp => {
+                SettingsEdit::MoveSelectedArchiveProviderUp
+            }
+            SettingsMessage::MoveSelectedArchiveProviderDown => {
+                SettingsEdit::MoveSelectedArchiveProviderDown
+            }
+            SettingsMessage::SelectedArchiveNameChanged(v) => {
+                SettingsEdit::SelectedArchiveNameChanged(v)
+            }
+            SettingsMessage::SelectedArchiveBaseUrlChanged(v) => {
+                SettingsEdit::SelectedArchiveBaseUrlChanged(v)
+            }
+            SettingsMessage::SelectedArchiveBoardsChanged(v) => {
+                SettingsEdit::SelectedArchiveBoardsChanged(v)
+            }
+            SettingsMessage::SelectedArchiveFilesChanged(v) => {
+                SettingsEdit::SelectedArchiveFilesChanged(v)
+            }
+            SettingsMessage::SelectedArchiveIntervalOverrideChanged(v) => {
+                SettingsEdit::SelectedArchiveIntervalOverrideChanged(v)
+            }
+            SettingsMessage::SaveSelectedArchiveProvider => {
+                SettingsEdit::SaveSelectedArchiveProvider
+            }
+            SettingsMessage::DeleteSelectedArchiveProvider => {
+                SettingsEdit::DeleteSelectedArchiveProvider
+            }
+            SettingsMessage::NewArchiveNameChanged(v) => SettingsEdit::NewArchiveNameChanged(v),
+            SettingsMessage::NewArchiveBaseUrlChanged(v) => {
+                SettingsEdit::NewArchiveBaseUrlChanged(v)
+            }
+            SettingsMessage::NewArchiveBoardsChanged(v) => {
+                SettingsEdit::NewArchiveBoardsChanged(v)
+            }
+            SettingsMessage::NewArchiveFilesChanged(v) => SettingsEdit::NewArchiveFilesChanged(v),
+            SettingsMessage::AddCustomArchiveProvider => SettingsEdit::AddCustomArchiveProvider,
+            SettingsMessage::ResetExternalArchiveProviders => {
+                SettingsEdit::ResetExternalArchiveProviders
+            }
+            SettingsMessage::ArchivesJsonPathChanged(v) => {
+                SettingsEdit::ArchivesJsonPathChanged(v)
+            }
+            SettingsMessage::ArchivesJsonFilePicked(p) => {
+                SettingsEdit::ArchivesJsonFilePicked(p)
+            }
+            SettingsMessage::ImportArchivesJsonFromFile => {
+                SettingsEdit::ImportArchivesJsonFromFile
+            }
+            SettingsMessage::ArchivesJsonPasteChanged(v) => {
+                SettingsEdit::ArchivesJsonPasteChanged(v)
+            }
+            SettingsMessage::ImportArchivesJsonPasted => SettingsEdit::ImportArchivesJsonPasted,
+            SettingsMessage::ClearArchivesJsonPaste => SettingsEdit::ClearArchivesJsonPaste,
         };
 
         let default_storage = self.default_storage_directory();
