@@ -31,7 +31,7 @@ A per-tab set of user-marked root post numbers within a Thread or Merged Contain
 _Avoid_: CheckedPosts, MarkedItems, HighlightSet
 
 **NestedReplyPath**:
-An ordered chain of post numbers starting at a root or OP post and ending at an inline-expanded quoted/replying post or Board Index preview reply, uniquely identifying a nested card at any depth.
+An ordered chain of post references starting at a root or OP post and ending at an inline-expanded local or cross-thread quoted/replying post or Board Index preview reply, uniquely identifying a nested card at any depth.
 _Avoid_: QuoteChain, ReplyTreeKey
 
 **JumpList**:
@@ -57,7 +57,7 @@ The user-configurable set of filename templates for `PostScreenshot` files acros
 _Avoid_: ScreenshotNamingRule, ImageFilenamePattern
 
 **ChanSettingsSection**:
-The imageboard configuration sections contributed by `ChanPlugin` into Bough's unified Settings view, covering reading and thread-update preferences, posting defaults and authentication, local archive storage, screenshot routing and filename templates, and content filters.
+The imageboard configuration sections contributed by `ChanPlugin` into Bough's unified Settings view, covering reading and thread-update preferences, posting defaults and authentication, local archive storage, external archives and network rate limits, screenshot routing and filename templates, and content filters.
 _Avoid_: PreferencesDialog, OptionsPopup
 
 ### Archiving, Persistence & Auth
@@ -73,6 +73,14 @@ _Avoid_: CookieJar, AuthConfig, SessionCookies
 **ArchiveStore**:
 The local storage authority owning the per-board/per-thread archive directory hierarchy, verified media downloads, and local thread indexing.
 _Avoid_: StorageManager, FileCache, DiskHelper
+
+**ExternalArchive**:
+A third-party online imageboard archive service queried for pruned or 404'd thread posts, cross-thread post lookups, and media when the primary `ChanSite` no longer serves them.
+_Avoid_: RemoteArchive, ArchiveSite, ThirdPartyArchive
+
+**ArchiveSubpost**:
+A non-4chan comment posted directly onto an `ExternalArchive` thread (identified by a parent post number and non-zero sub-post index), distinct from a `GhostPost` deleted from the primary `ChanSite`.
+_Avoid_: GhostReply, SubComment
 
 **GhostPost**:
 A post previously saved in a local thread archive that has since been deleted from the remote imageboard and remains preserved locally as deleted.
