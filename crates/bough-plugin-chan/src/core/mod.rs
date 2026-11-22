@@ -22,7 +22,7 @@ use bough_runtime::{
 
 use crate::model::api::ChanClient;
 use crate::model::archive_store::ArchiveStore;
-use crate::model::cookie_store::CookieStore;
+use crate::model::cookie_store::ChanCookieStore;
 use crate::model::filter::FilterRule;
 use crate::model::session::{NavTarget, NestedReplyPath, PendingFrameRequest};
 use crate::model::settings::AppSettings;
@@ -110,7 +110,7 @@ pub struct ChanCore {
     pub window_height: f32,
     pub compiled_filters: Vec<FilterRule>,
     pub media_player: ExternalMediaPlayer,
-    pub cookie_store: CookieStore,
+    pub cookie_store: ChanCookieStore,
     pub shell_default_user_agent: String,
     pub use_account_cookies_in_private_tabs: bool,
     pub sandbox_browser_dirs: Vec<PathBuf>,
@@ -143,7 +143,7 @@ impl ChanCore {
     pub fn with_settings(settings: AppSettings) -> Self {
         let settings_state = ChanSettingsState::new(&settings);
         let compiled_filters = settings.compile_filters();
-        let cookie_store = CookieStore::in_memory();
+        let cookie_store = ChanCookieStore::in_memory();
         cookie_store.sync_domain_specs(&settings.site, &settings.external_archives);
         let mut client = ChanClient::with_fixtures(settings.site.clone());
         client.set_cookie_store(cookie_store.shared().clone());

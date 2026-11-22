@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use crate::model::api::client::ChanClient;
 use crate::model::api::endpoint::{ParsedTarget, parse_target_url_with_archives};
 use crate::model::archive_store::ArchiveStore;
-use crate::model::cookie_store::CookieStore;
+use crate::model::cookie_store::ChanCookieStore;
 use crate::model::session::ThreadViewMode;
 use crate::model::settings::AppSettings;
 
@@ -27,7 +27,7 @@ pub const CHAN_CLI_SUBCOMMAND_SPECS: &[bough_core::PluginCliSubcommand] = &[
     },
     bough_core::PluginCliSubcommand {
         name: "import-cookies",
-        args_synopsis: "[--from-browser [DIR]] [--file <FILE>] [--domain <DOMAIN>] [<INPUT>]",
+        args_synopsis: "[--from-browser [DIR]] [--file <FILE>] [--raw <INPUT>] [--domain <DOMAIN>] [<INPUT>]",
         summary: "Import Cloudflare clearance or account cookies into cookies.json",
     },
     bough_core::PluginCliSubcommand {
@@ -198,6 +198,7 @@ impl CliArgs {
         let mut from_browser: Option<Option<PathBuf>> = None;
         let mut cookie_import_file: Option<PathBuf> = None;
         let mut cookie_domain: Option<String> = None;
+        let mut cookie_raw_flag: Option<String> = None;
         let mut positional = Vec::new();
 
         let parse_posts_csv = |s: &str| -> Result<Vec<u64>, String> {
@@ -271,6 +272,13 @@ impl CliArgs {
                 cookie_domain = Some(val.trim().to_string());
             } else if let Some(val) = arg.strip_prefix("--domain=") {
                 cookie_domain = Some(val.trim().to_string());
+            } else if arg == "--raw" {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| "Missing value for --raw argument".to_string())?;
+                cookie_raw_flag = Some(val.clone());
+            } else if let Some(val) = arg.strip_prefix("--raw=") {
+                cookie_raw_flag = Some(val.to_string());
             } else if arg == "--posts" {
                 let val = iter
                     .next()
@@ -355,13 +363,17 @@ impl CliArgs {
                     }
                 }
                 "import-cookies" => {
-                    let raw_input = (positional.len() > 1)
-                        .then(|| positional[1..].join(" "))
-                        .filter(|s| !s.trim().is_empty());
+                    let raw_input = cookie_raw_flag
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| {
+                            (positional.len() > 1)
+                                .then(|| positional[1..].join(" "))
+                                .filter(|s| !s.trim().is_empty())
+                        });
                     if from_browser.is_none() && cookie_import_file.is_none() && raw_input.is_none()
                     {
                         return Err(format!(
-                            "Missing input for 'import-cookies'. Example: {cmd_prefix} import-cookies --from-browser  OR  {cmd_prefix} import-cookies --file cookies.txt"
+                            "Missing input for 'import-cookies'. Example: {cmd_prefix} import-cookies --from-browser  OR  {cmd_prefix} import-cookies --file cookies.txt  OR  {cmd_prefix} import-cookies --raw \"Cookie: cf_clearance=...\""
                         ));
                     }
                     command = Some(CliCommand::ImportCookies {
@@ -419,7 +431,7 @@ USAGE:\n\
 {standalone_usage}\
     {cmd_prefix} download <TARGET> [OPTIONS]\n\
     {cmd_prefix} screenshot <TARGET> [OPTIONS]\n\
-    {cmd_prefix} import-cookies [--from-browser [DIR]] [--file <FILE>] [<INPUT>]\n\
+    {cmd_prefix} import-cookies [--from-browser [DIR]] [--file <FILE>] [--raw <INPUT>] [--domain <DOMAIN>] [<INPUT>]\n\
     {cmd_prefix} rescan [OPTIONS]\n\
     {cmd_prefix} rebuild-db [OPTIONS]\n\n\
 COMMANDS:\n\
@@ -436,8 +448,9 @@ COMMANDS:\n\
 OPTIONS:\n\
 {standalone_opts}\
     --from-browser [DIR]      Import matching cookies from local Firefox/LibreWolf/Zen/Chromium\n\
-    -f, --file <FILE>         Import cookies from a Netscape cookies.txt, JSON, or cURL file\n\
-    --domain <DOMAIN>         Fallback cookie domain for hostless header pastes\n\
+    -f, --file <FILE>         Import cookies from a Netscape cookies.txt, JSON, cURL, or SQLite file\n\
+    --raw <INPUT>             Import cookies from a raw cURL command, HTTP headers, or Cookie string\n\
+    --domain <DOMAIN>         Target/fallback cookie domain for hostless pastes or domain-filtered imports\n\
     --posts <P1,P2,...>       Comma-separated post numbers to include in screenshot\n\
     --mode <all|images|gallery> View mode for screenshot rendering (default: all)\n\
     --expand-images           Expand full-size images inline when rendering screenshot\n\
@@ -490,13 +503,13 @@ fn configure_cli_client(
     opts: &CliExecutionOptions,
 ) {
     let cookies = match &opts.cookie_file {
-        Some(path) => CookieStore::load_from_path_with_site(
+        Some(path) => ChanCookieStore::load_from_path_with_site(
             path,
             &settings.site,
             &settings.external_archives,
         ),
         None => {
-            let cs = CookieStore::in_memory();
+            let cs = ChanCookieStore::in_memory();
             cs.sync_domain_specs(&settings.site, &settings.external_archives);
             cs
         }
@@ -544,8 +557,8 @@ pub fn run_cli_import_cookies(
     let cookie_file = opts
         .cookie_file
         .clone()
-        .unwrap_or_else(CookieStore::os_default_cookie_file_path);
-    let cookies = CookieStore::load_from_path_with_site(
+        .unwrap_or_else(ChanCookieStore::os_default_cookie_file_path);
+    let cookies = ChanCookieStore::load_from_path_with_site(
         &cookie_file,
         &settings.site,
         &settings.external_archives,
@@ -556,25 +569,40 @@ pub fn run_cli_import_cookies(
 
     if let Some(browser_dir_opt) = from_browser {
         let report = match browser_dir_opt {
-            Some(dir) => cookies.shared().import_from_browser_dirs(&[dir]),
-            None => cookies
-                .shared()
-                .import_from_local_browsers(opts.is_sandboxed),
+            Some(dir) => cookies.import_browser_dirs_for_domain(&[dir], domain.as_deref(), false),
+            None => cookies.import_local_browsers_for_domain(
+                domain.as_deref(),
+                opts.is_sandboxed,
+                false,
+            ),
         };
         imported_count += report.imported_count;
         diagnostics.extend(report.diagnostics);
     }
 
     if let Some(ref file_path) = file {
-        let content = std::fs::read_to_string(file_path).map_err(|e| {
-            format!(
-                "Failed to read cookie file {}: {}",
-                file_path.display(),
-                e
-            )
-        })?;
-        let (cnt, _) = cookies.import_for_domain(&content, domain.as_deref());
-        imported_count += cnt;
+        if !file_path.exists() {
+            return Err(format!(
+                "Failed to read cookie file {}: file does not exist",
+                file_path.display()
+            ));
+        }
+        if bough_runtime::is_sqlite_cookie_file(file_path) {
+            let report =
+                cookies.import_sqlite_file_for_domain(file_path, domain.as_deref(), false);
+            imported_count += report.imported_count;
+            diagnostics.extend(report.diagnostics);
+        } else {
+            let content = std::fs::read_to_string(file_path).map_err(|e| {
+                format!(
+                    "Failed to read cookie file {}: {}",
+                    file_path.display(),
+                    e
+                )
+            })?;
+            let (cnt, _) = cookies.import_for_domain(&content, domain.as_deref());
+            imported_count += cnt;
+        }
     }
 
     if let Some(ref raw) = raw_input {

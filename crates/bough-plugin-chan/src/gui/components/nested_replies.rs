@@ -139,7 +139,10 @@ pub fn render_nested_replies_with_width_and_board<'a>(
                         url,
                         ctx.client
                             .cookie_store()
-                            .has_unverified_clearance_ua(domain),
+                            .has_unverified_clearance_ua_in_context(
+                                domain,
+                                ctx.client.is_private_scope(),
+                            ),
                         Some(quoted_no),
                         ctx.font_scale,
                         palette,

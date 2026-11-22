@@ -301,7 +301,8 @@ impl ChanClient {
     /// in [`bough_runtime::SharedCookieStore`] over `default_user_agent`.
     pub fn effective_user_agent_for_url(&self, url: &str) -> String {
         let fallback = self.default_user_agent();
-        self.cookie_store.user_agent_for_url(url, &fallback)
+        self.cookie_store
+            .user_agent_for_url_in_context(url, &fallback, self.is_private_scope)
     }
 
     /// Resolves the outgoing RFC 6265 domain-matched `Cookie` header for `url` under this handle's
@@ -392,10 +393,16 @@ impl ChanClient {
                 .map(|p| p.base_url.trim().trim_end_matches('/').to_string())
                 .filter(|b| !b.is_empty())
                 .unwrap_or_else(|| format!("https://{norm_src}"));
-            let archive_ua = self
-                .cookie_store
-                .user_agent_for_url(&base, &self.default_user_agent());
-            let ua = self.cookie_store.user_agent_for_url(url, &archive_ua);
+            let archive_ua = self.cookie_store.user_agent_for_url_in_context(
+                &base,
+                &self.default_user_agent(),
+                self.is_private_scope,
+            );
+            let ua = self.cookie_store.user_agent_for_url_in_context(
+                url,
+                &archive_ua,
+                self.is_private_scope,
+            );
             let referer = format!("{base}/");
             (ua, referer)
         } else {

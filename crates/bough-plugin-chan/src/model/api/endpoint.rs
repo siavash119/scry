@@ -97,7 +97,8 @@ impl ChanSite {
         let primary = self.primary_cookie_domain();
         if primary == DEFAULT_CHAN_COOKIE_DOMAIN {
             return bough_core::CookieDomainSpec::new(DEFAULT_CHAN_COOKIE_DOMAIN)
-                .with_aliases(["4channel.org", "4cdn.org"]);
+                .with_aliases(["4channel.org", "4cdn.org"])
+                .with_default_bare_cookie_name("4chan_pass");
         }
         let mut aliases = Vec::new();
         for base in [
@@ -111,7 +112,9 @@ impl ChanSite {
                 aliases.push(norm);
             }
         }
-        bough_core::CookieDomainSpec::new(primary).with_aliases(aliases)
+        bough_core::CookieDomainSpec::new(primary)
+            .with_aliases(aliases)
+            .with_default_bare_cookie_name("4chan_pass")
     }
 
     /// Board referer URL used on `ChanSite` media and posting requests.
@@ -140,11 +143,6 @@ impl ChanSite {
         } else {
             self.sys_base.trim().trim_end_matches('/').to_string()
         }
-    }
-
-    /// 4chan blocked IP FAQ URL.
-    pub const fn blocked_faq_url() -> &'static str {
-        "https://www.4chan.org/faq#blocked"
     }
 
     /// Builds the full list of [`bough_core::CookieDomainSpec`]s for `ChanSite` plus all configured

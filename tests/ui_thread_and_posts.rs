@@ -58,7 +58,7 @@ fn test_dead_thread_404_marks_tab_dead_and_stops_auto_update() {
         tab_id: t1,
         board_code: "g".to_string(),
         thread_no: 88888,
-        result: Err("404 Not Found: Thread /g/88888 returned 404 Not Found".to_string()),
+        result: Err("404 Not Found: Thread /g/88888 returned 404 Not Found".into()),
     });
 
     // 3. Tab state and node MUST be marked as dead

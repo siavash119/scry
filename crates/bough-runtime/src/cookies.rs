@@ -92,6 +92,15 @@ pub struct SharedCookieStore {
     inner: Arc<RwLock<SharedCookieStoreInner>>,
 }
 
+/// Enabled plugin cookie target exposed to [`crate::SettingsController`] and multi-plugin cookie import.
+#[derive(Debug, Clone)]
+pub struct PluginCookieTarget {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub store: SharedCookieStore,
+    pub domains: Vec<CookieDomainSpec>,
+}
+
 impl Default for SharedCookieStore {
     fn default() -> Self {
         Self::in_memory()
@@ -338,16 +347,35 @@ impl SharedCookieStore {
     }
 
     pub fn user_agent_for_url(&self, url: &str, fallback_ua: &str) -> String {
+        self.user_agent_for_url_in_context(url, fallback_ua, false)
+    }
+
+    pub fn user_agent_for_url_in_context(
+        &self,
+        url: &str,
+        fallback_ua: &str,
+        is_private: bool,
+    ) -> String {
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
         guard
             .store
-            .user_agent_for_url(url, fallback_ua, &guard.domain_specs)
+            .user_agent_for_url_in_context(url, fallback_ua, is_private, &guard.domain_specs)
     }
 
     pub fn has_unverified_clearance_ua(&self, domain_key: &str) -> bool {
+        self.has_unverified_clearance_ua_in_context(domain_key, false)
+    }
+
+    pub fn has_unverified_clearance_ua_in_context(
+        &self,
+        domain_key: &str,
+        is_private: bool,
+    ) -> bool {
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
         let norm = resolve_domain_key(domain_key, &guard.domain_specs);
-        guard.store.has_unverified_clearance_ua(&norm)
+        guard
+            .store
+            .has_unverified_clearance_ua_in_context(&norm, is_private)
     }
 
     pub fn ingest_set_cookie_headers_for_url(
@@ -377,9 +405,19 @@ impl SharedCookieStore {
     }
 
     pub fn apply_import_batch(&self, batch: &CookieImportBatch) -> usize {
+        self.apply_import_batch_with_privacy(batch, false)
+    }
+
+    pub fn apply_import_batch_with_privacy(
+        &self,
+        batch: &CookieImportBatch,
+        is_private: bool,
+    ) -> usize {
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
         let specs = guard.domain_specs.clone();
-        let count = guard.store.apply_import_batch(batch, &specs);
+        let count = guard
+            .store
+            .apply_import_batch_with_privacy(batch, &specs, is_private);
         for entry in &batch.entries {
             let norm = resolve_domain_key(&entry.cookie.domain, &specs);
             guard.cf_challenged_domains.remove(&norm);
@@ -394,6 +432,23 @@ impl SharedCookieStore {
         bare_token_cookie_name: &str,
         strict_domain_filter: bool,
     ) -> (usize, CookieImportBatch) {
+        self.import_from_str_with_privacy(
+            raw,
+            fallback_domain,
+            bare_token_cookie_name,
+            strict_domain_filter,
+            false,
+        )
+    }
+
+    pub fn import_from_str_with_privacy(
+        &self,
+        raw: &str,
+        fallback_domain: Option<&str>,
+        bare_token_cookie_name: &str,
+        strict_domain_filter: bool,
+        is_private: bool,
+    ) -> (usize, CookieImportBatch) {
         let specs = self.domain_specs();
         let parsed =
             parse_cookie_import_input(raw, fallback_domain, bare_token_cookie_name, &specs);
@@ -402,21 +457,59 @@ impl SharedCookieStore {
         } else {
             parsed
         };
-        let count = self.apply_import_batch(&batch);
+        let count = self.apply_import_batch_with_privacy(&batch, is_private);
         (count, batch)
     }
 
     pub fn import_from_browser_dirs(&self, dirs: &[PathBuf]) -> BrowserCookieImportReport {
+        self.import_from_browser_dirs_with_privacy(dirs, false)
+    }
+
+    pub fn import_from_browser_dirs_with_privacy(
+        &self,
+        dirs: &[PathBuf],
+        is_private: bool,
+    ) -> BrowserCookieImportReport {
         let specs = self.domain_specs();
-        let mut report = import_cookies_from_browser_dirs(dirs, &specs);
-        report.imported_count = self.apply_import_batch(&report.batch);
+        self.import_from_browser_dirs_with_specs(dirs, &specs, is_private)
+    }
+
+    pub fn import_from_browser_dirs_with_specs(
+        &self,
+        dirs: &[PathBuf],
+        specs: &[CookieDomainSpec],
+        is_private: bool,
+    ) -> BrowserCookieImportReport {
+        let mut report = import_cookies_from_browser_dirs(dirs, specs);
+        let filtered = report.batch.filtered_to_specs(specs);
+        report.imported_count = self.apply_import_batch_with_privacy(&filtered, is_private);
+        report.batch = filtered;
         report
     }
 
     pub fn import_from_local_browsers(&self, is_sandboxed: bool) -> BrowserCookieImportReport {
+        self.import_from_local_browsers_with_privacy(is_sandboxed, false)
+    }
+
+    pub fn import_from_local_browsers_with_privacy(
+        &self,
+        is_sandboxed: bool,
+        is_private: bool,
+    ) -> BrowserCookieImportReport {
         let specs = self.domain_specs();
-        let mut report = import_from_local_browsers(&specs, is_sandboxed);
-        report.imported_count = self.apply_import_batch(&report.batch);
+        self.import_from_local_browsers_with_specs(&specs, is_sandboxed, is_private)
+    }
+
+    pub fn import_from_local_browsers_with_specs(
+        &self,
+        specs: &[CookieDomainSpec],
+        is_sandboxed: bool,
+        is_private: bool,
+    ) -> BrowserCookieImportReport {
+        let mut report = import_from_local_browsers(specs, is_sandboxed);
+        let filtered = report.batch.filtered_to_specs(specs);
+        report.imported_count = self.apply_import_batch_with_privacy(&filtered, is_private);
+        report.batch = filtered;
         report
     }
 }
@@ -565,71 +658,149 @@ fn open_snapshot_connection(snap_db: &Path) -> Result<rusqlite::Connection, Stri
     Ok(conn)
 }
 
-/// Discovers standard local Gecko and Linux Chromium browser roots on the current machine.
+/// Pure cross-platform browser profile root generator for Linux, macOS, and Windows.
+pub fn browser_root_candidates_for_os(
+    target_os: &str,
+    home: Option<&Path>,
+    appdata: Option<&Path>,
+    local_appdata: Option<&Path>,
+) -> Vec<(BrowserKind, PathBuf)> {
+    match target_os {
+        "macos" => {
+            let Some(h) = home else {
+                return Vec::new();
+            };
+            let app_support = h.join("Library/Application Support");
+            vec![
+                (BrowserKind::Firefox, app_support.join("Firefox/Profiles")),
+                (
+                    BrowserKind::LibreWolf,
+                    app_support.join("LibreWolf/Profiles"),
+                ),
+                (BrowserKind::Zen, app_support.join("zen/Profiles")),
+                (BrowserKind::Chrome, app_support.join("Google/Chrome")),
+                (
+                    BrowserKind::Brave,
+                    app_support.join("BraveSoftware/Brave-Browser"),
+                ),
+                (BrowserKind::Chromium, app_support.join("Chromium")),
+            ]
+        }
+        "windows" => {
+            let mut out = Vec::new();
+            let roaming = appdata
+                .map(Path::to_path_buf)
+                .or_else(|| home.map(|h| h.join("AppData/Roaming")));
+            let local = local_appdata
+                .map(Path::to_path_buf)
+                .or_else(|| home.map(|h| h.join("AppData/Local")));
+            if let Some(roam) = roaming {
+                out.push((BrowserKind::Firefox, roam.join("Mozilla/Firefox/Profiles")));
+                out.push((BrowserKind::LibreWolf, roam.join("librewolf/Profiles")));
+                out.push((BrowserKind::Zen, roam.join("zen/Profiles")));
+            }
+            if let Some(loc) = local {
+                out.push((BrowserKind::Chrome, loc.join("Google/Chrome/User Data")));
+                out.push((
+                    BrowserKind::Brave,
+                    loc.join("BraveSoftware/Brave-Browser/User Data"),
+                ));
+                out.push((BrowserKind::Chromium, loc.join("Chromium/User Data")));
+            }
+            out
+        }
+        _ => {
+            let Some(h) = home else {
+                return Vec::new();
+            };
+            let config_base = appdata
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| h.join(".config"));
+            vec![
+                // Gecko native + Flatpak + Snap
+                (BrowserKind::Firefox, h.join(".mozilla/firefox")),
+                (
+                    BrowserKind::Firefox,
+                    h.join(".var/app/org.mozilla.firefox/.mozilla/firefox"),
+                ),
+                (
+                    BrowserKind::Firefox,
+                    h.join("snap/firefox/common/.mozilla/firefox"),
+                ),
+                (BrowserKind::LibreWolf, h.join(".librewolf")),
+                (
+                    BrowserKind::LibreWolf,
+                    h.join(".var/app/io.gitlab.librewolf-community/.librewolf"),
+                ),
+                (BrowserKind::Zen, h.join(".zen")),
+                (
+                    BrowserKind::Zen,
+                    h.join(".var/app/app.zen_browser.zen/.zen"),
+                ),
+                // Chromium native + Flatpak + Snap
+                (BrowserKind::Chrome, config_base.join("google-chrome")),
+                (
+                    BrowserKind::Chrome,
+                    h.join(".var/app/com.google.Chrome/config/google-chrome"),
+                ),
+                (
+                    BrowserKind::Brave,
+                    config_base.join("BraveSoftware/Brave-Browser"),
+                ),
+                (
+                    BrowserKind::Brave,
+                    h.join(".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser"),
+                ),
+                (
+                    BrowserKind::Brave,
+                    h.join("snap/brave/current/.config/BraveSoftware/Brave-Browser"),
+                ),
+                (BrowserKind::Chromium, config_base.join("chromium")),
+                (
+                    BrowserKind::Chromium,
+                    h.join(".var/app/org.chromium.Chromium/config/chromium"),
+                ),
+                (
+                    BrowserKind::Chromium,
+                    h.join("snap/chromium/common/chromium"),
+                ),
+            ]
+        }
+    }
+}
+
+/// Discovers standard local Gecko and Chromium browser roots on the current machine.
 /// Returns an empty list whenever `is_sandboxed` is `true` or inside `TestSandbox` test environments.
 pub fn discover_local_browser_roots(is_sandboxed: bool) -> Vec<(BrowserKind, PathBuf)> {
     if is_sandboxed || bough_core::is_test_env() {
         return Vec::new();
     }
-    let Some(home) = dirs::home_dir() else {
-        return Vec::new();
+    let target_os = std::env::consts::OS;
+    let home = dirs::home_dir();
+    let appdata = if target_os == "windows" {
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .or_else(dirs::config_dir)
+    } else {
+        dirs::config_dir()
     };
-    let config_base = dirs::config_dir().unwrap_or_else(|| home.join(".config"));
+    let local_appdata = if target_os == "windows" {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .or_else(dirs::data_local_dir)
+    } else {
+        dirs::data_local_dir()
+    };
 
-    let candidates: [(BrowserKind, PathBuf); 15] = [
-        // Gecko native + Flatpak + Snap
-        (BrowserKind::Firefox, home.join(".mozilla/firefox")),
-        (
-            BrowserKind::Firefox,
-            home.join(".var/app/org.mozilla.firefox/.mozilla/firefox"),
-        ),
-        (
-            BrowserKind::Firefox,
-            home.join("snap/firefox/common/.mozilla/firefox"),
-        ),
-        (BrowserKind::LibreWolf, home.join(".librewolf")),
-        (
-            BrowserKind::LibreWolf,
-            home.join(".var/app/io.gitlab.librewolf-community/.librewolf"),
-        ),
-        (BrowserKind::Zen, home.join(".zen")),
-        (
-            BrowserKind::Zen,
-            home.join(".var/app/app.zen_browser.zen/.zen"),
-        ),
-        // Chromium native + Flatpak + Snap
-        (BrowserKind::Chrome, config_base.join("google-chrome")),
-        (
-            BrowserKind::Chrome,
-            home.join(".var/app/com.google.Chrome/config/google-chrome"),
-        ),
-        (
-            BrowserKind::Brave,
-            config_base.join("BraveSoftware/Brave-Browser"),
-        ),
-        (
-            BrowserKind::Brave,
-            home.join(".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser"),
-        ),
-        (
-            BrowserKind::Brave,
-            home.join("snap/brave/current/.config/BraveSoftware/Brave-Browser"),
-        ),
-        (BrowserKind::Chromium, config_base.join("chromium")),
-        (
-            BrowserKind::Chromium,
-            home.join(".var/app/org.chromium.Chromium/config/chromium"),
-        ),
-        (
-            BrowserKind::Chromium,
-            home.join("snap/chromium/common/chromium"),
-        ),
-    ];
-
-    candidates
-        .into_iter()
-        .filter(|(_, p)| p.is_dir())
-        .collect()
+    browser_root_candidates_for_os(
+        target_os,
+        home.as_deref(),
+        appdata.as_deref(),
+        local_appdata.as_deref(),
+    )
+    .into_iter()
+    .filter(|(_, p)| p.is_dir())
+    .collect()
 }
 
 /// Imports cookies matching `domain_specs` from local desktop browsers when `!is_sandboxed`.
@@ -769,14 +940,16 @@ enum DiscoveredProfileDb {
 }
 
 fn infer_gecko_kind(path: &Path) -> BrowserKind {
-    let lower = path.to_string_lossy().to_ascii_lowercase();
-    if lower.contains("librewolf") {
-        BrowserKind::LibreWolf
-    } else if lower.contains("zen") {
-        BrowserKind::Zen
-    } else {
-        BrowserKind::Firefox
+    for comp in path.components() {
+        let seg = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
+        if seg.contains("librewolf") {
+            return BrowserKind::LibreWolf;
+        }
+        if seg == "zen" || seg == ".zen" || seg == "app.zen_browser.zen" {
+            return BrowserKind::Zen;
+        }
     }
+    BrowserKind::Firefox
 }
 
 fn infer_chromium_kind(path: &Path) -> BrowserKind {
@@ -908,6 +1081,15 @@ pub fn is_sqlite_cookie_file(path: &Path) -> bool {
     };
     let mut magic = [0u8; 16];
     std::io::Read::read_exact(&mut f, &mut magic).is_ok() && &magic == b"SQLite format 3\0"
+}
+
+/// Imports cookies matching `domain_specs` from a single browser SQLite database file
+/// (`cookies.sqlite`, `Cookies`, or `.sqlite`/`.db` file) via a read-only snapshot copy.
+pub fn import_cookies_from_sqlite_file(
+    path: &Path,
+    domain_specs: &[CookieDomainSpec],
+) -> BrowserCookieImportReport {
+    import_cookies_from_browser_dirs(&[path.to_path_buf()], domain_specs)
 }
 
 fn discover_profile_dbs_under(dir: &Path, out: &mut Vec<DiscoveredProfileDb>) {
@@ -1123,7 +1305,29 @@ fn build_sql_host_filter(col_name: &str, domain_specs: &[CookieDomainSpec]) -> (
     }
 }
 
-fn derive_gecko_user_agent(profile_dir: &Path) -> Option<String> {
+/// Formats a Gecko (`Firefox`) `User-Agent` matching `target_os` (`"macos"`, `"windows"`, or `"linux"`).
+pub fn format_gecko_user_agent_for_os(target_os: &str, major: u32) -> String {
+    let os_token = match target_os {
+        "macos" => "Macintosh; Intel Mac OS X 10.15",
+        "windows" => "Windows NT 10.0; Win64; x64",
+        _ => "X11; Linux x86_64",
+    };
+    format!("Mozilla/5.0 ({os_token}; rv:{major}.0) Gecko/20100101 Firefox/{major}.0")
+}
+
+/// Formats a Reduced Chromium (`Chrome`) `User-Agent` matching `target_os` (`"macos"`, `"windows"`, or `"linux"`).
+pub fn format_chromium_user_agent_for_os(target_os: &str, major: u32) -> String {
+    let os_token = match target_os {
+        "macos" => "Macintosh; Intel Mac OS X 10_15_7",
+        "windows" => "Windows NT 10.0; Win64; x64",
+        _ => "X11; Linux x86_64",
+    };
+    format!(
+        "Mozilla/5.0 ({os_token}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+    )
+}
+
+pub fn derive_gecko_user_agent_for_os(profile_dir: &Path, target_os: &str) -> Option<String> {
     let compat_path = profile_dir.join("compatibility.ini");
     let text = std::fs::read_to_string(compat_path).ok()?;
     for line in text.lines() {
@@ -1137,16 +1341,22 @@ fn derive_gecko_user_agent(profile_dir: &Path) -> Option<String> {
                 && let Ok(major) = major_str.parse::<u32>()
                 && major > 0
             {
-                return Some(format!(
-                    "Mozilla/5.0 (X11; Linux x86_64; rv:{major}.0) Gecko/20100101 Firefox/{major}.0"
-                ));
+                return Some(format_gecko_user_agent_for_os(target_os, major));
             }
         }
     }
     None
 }
 
-fn derive_chromium_user_agent(browser_root: &Path, profile_dir: &Path) -> Option<String> {
+fn derive_gecko_user_agent(profile_dir: &Path) -> Option<String> {
+    derive_gecko_user_agent_for_os(profile_dir, std::env::consts::OS)
+}
+
+pub fn derive_chromium_user_agent_for_os(
+    browser_root: &Path,
+    profile_dir: &Path,
+    target_os: &str,
+) -> Option<String> {
     for candidate in [
         browser_root.join("Last Version"),
         profile_dir.join("Last Version"),
@@ -1158,13 +1368,15 @@ fn derive_chromium_user_agent(browser_root: &Path, profile_dir: &Path) -> Option
                 && let Ok(major) = major_str.parse::<u32>()
                 && major > 0
             {
-                return Some(format!(
-                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
-                ));
+                return Some(format_chromium_user_agent_for_os(target_os, major));
             }
         }
     }
     None
+}
+
+fn derive_chromium_user_agent(browser_root: &Path, profile_dir: &Path) -> Option<String> {
+    derive_chromium_user_agent_for_os(browser_root, profile_dir, std::env::consts::OS)
 }
 
 fn import_gecko_profile(
@@ -2047,12 +2259,14 @@ mod tests {
             {"domain": ".beta.example", "name": "cf_clearance", "value": "beta_cf", "path": "/", "secure": true},
             {"domain": ".unclaimed.example", "name": "cf_clearance", "value": "ignored_cf", "path": "/", "secure": true}
         ]"#;
-        for (pid, _pname, store, domains) in &targets {
-            let (cnt, _) = store.import_from_str(mixed_export, None, "cf_clearance", true);
+        for target in &targets {
+            let (cnt, _) = target
+                .store
+                .import_from_str(mixed_export, None, "cf_clearance", true);
             assert_eq!(cnt, 1, "each plugin should import only its own domain");
-            assert_eq!(domains.len(), 1);
-            store.save().expect("save plugin cookies.json");
-            router.notify_plugin_cookies_updated(pid);
+            assert_eq!(target.domains.len(), 1);
+            target.store.save().expect("save plugin cookies.json");
+            router.notify_plugin_cookies_updated(&target.plugin_id);
         }
 
         let alpha_file = sandbox.path().join("data/plugins/alpha/cookies.json");
@@ -2124,6 +2338,134 @@ mod tests {
                 .cookie_header_for_url("https://alpha.example/page", true, false)
                 .as_deref(),
             Some("cf_clearance=alpha_cf")
+        );
+    }
+
+    #[test]
+    fn test_cross_platform_browser_root_candidates_and_os_coherent_derived_user_agents() {
+        let sandbox = TestSandbox::new("cross_platform_browser_roots_and_ua");
+        let home = Path::new("/mock/home/alice");
+        let linux_cfg = Path::new("/mock/home/alice/.config");
+        let win_roaming = Path::new("C:/Users/Alice/AppData/Roaming");
+        let win_local = Path::new("C:/Users/Alice/AppData/Local");
+
+        // 1. Linux native + Flatpak + Snap Gecko & Chromium roots
+        let linux_roots =
+            browser_root_candidates_for_os("linux", Some(home), Some(linux_cfg), None);
+        assert_eq!(linux_roots.len(), 15);
+        assert!(
+            linux_roots.contains(&(BrowserKind::Firefox, home.join(".mozilla/firefox")))
+                && linux_roots.contains(&(
+                    BrowserKind::Firefox,
+                    home.join(".var/app/org.mozilla.firefox/.mozilla/firefox")
+                ))
+                && linux_roots.contains(&(
+                    BrowserKind::Firefox,
+                    home.join("snap/firefox/common/.mozilla/firefox")
+                ))
+                && linux_roots.contains(&(BrowserKind::LibreWolf, home.join(".librewolf")))
+                && linux_roots.contains(&(BrowserKind::Zen, home.join(".zen")))
+                && linux_roots.contains(&(BrowserKind::Chrome, linux_cfg.join("google-chrome")))
+                && linux_roots.contains(&(
+                    BrowserKind::Brave,
+                    linux_cfg.join("BraveSoftware/Brave-Browser")
+                ))
+                && linux_roots.contains(&(BrowserKind::Chromium, linux_cfg.join("chromium")))
+        );
+
+        // 2. macOS Application Support Gecko & Chromium roots
+        let mac_roots = browser_root_candidates_for_os("macos", Some(home), None, None);
+        let mac_expected = [
+            (
+                BrowserKind::Firefox,
+                home.join("Library/Application Support/Firefox/Profiles"),
+            ),
+            (
+                BrowserKind::LibreWolf,
+                home.join("Library/Application Support/LibreWolf/Profiles"),
+            ),
+            (
+                BrowserKind::Zen,
+                home.join("Library/Application Support/zen/Profiles"),
+            ),
+            (
+                BrowserKind::Chrome,
+                home.join("Library/Application Support/Google/Chrome"),
+            ),
+            (
+                BrowserKind::Brave,
+                home.join("Library/Application Support/BraveSoftware/Brave-Browser"),
+            ),
+            (
+                BrowserKind::Chromium,
+                home.join("Library/Application Support/Chromium"),
+            ),
+        ];
+        assert_eq!(mac_roots, mac_expected);
+
+        // 3. Windows %APPDATA% & %LOCALAPPDATA% Gecko & Chromium roots
+        let win_roots = browser_root_candidates_for_os(
+            "windows",
+            None,
+            Some(win_roaming),
+            Some(win_local),
+        );
+        let win_expected = [
+            (
+                BrowserKind::Firefox,
+                win_roaming.join("Mozilla/Firefox/Profiles"),
+            ),
+            (
+                BrowserKind::LibreWolf,
+                win_roaming.join("librewolf/Profiles"),
+            ),
+            (BrowserKind::Zen, win_roaming.join("zen/Profiles")),
+            (
+                BrowserKind::Chrome,
+                win_local.join("Google/Chrome/User Data"),
+            ),
+            (
+                BrowserKind::Brave,
+                win_local.join("BraveSoftware/Brave-Browser/User Data"),
+            ),
+            (
+                BrowserKind::Chromium,
+                win_local.join("Chromium/User Data"),
+            ),
+        ];
+        assert_eq!(win_roots, win_expected);
+
+        // 4. Coherent OS-specific derived Gecko & Chromium User-Agent strings
+        let gecko_prof = sandbox.path().join("gecko_ua_prof");
+        seed_sandbox_gecko_profile(&gecko_prof, "138.0.4", &[]).expect("seed gecko");
+        let chrome_root = sandbox.path().join("chrome_ua_root");
+        seed_sandbox_chromium_profile(&chrome_root, "136.0.7103.92", &[]).expect("seed chromium");
+        let chrome_prof = chrome_root.join("Default");
+
+        assert_eq!(
+            derive_gecko_user_agent_for_os(&gecko_prof, "linux").as_deref(),
+            Some("Mozilla/5.0 (X11; Linux x86_64; rv:138.0) Gecko/20100101 Firefox/138.0")
+        );
+        assert_eq!(
+            derive_gecko_user_agent_for_os(&gecko_prof, "macos").as_deref(),
+            Some("Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:138.0) Gecko/20100101 Firefox/138.0")
+        );
+        assert_eq!(
+            derive_gecko_user_agent_for_os(&gecko_prof, "windows").as_deref(),
+            Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:138.0) Gecko/20100101 Firefox/138.0")
+        );
+
+        assert_eq!(
+            derive_chromium_user_agent_for_os(&chrome_root, &chrome_prof, "linux").as_deref(),
+            Some("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36")
+        );
+        assert_eq!(
+            derive_chromium_user_agent_for_os(&chrome_root, &chrome_prof, "macos").as_deref(),
+            Some("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36")
+        );
+        assert_eq!(
+            derive_chromium_user_agent_for_os(&chrome_root, &chrome_prof, "windows").as_deref(),
+            Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36")
         );
     }
 }

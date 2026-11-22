@@ -69,7 +69,6 @@ pub struct CloudflareChallengeBanner {
     pub domain: String,
     pub url: String,
     pub message: String,
-    pub status_note: Option<String>,
 }
 
 /// Inline display and resolution state for a cross-thread or cross-board quote child

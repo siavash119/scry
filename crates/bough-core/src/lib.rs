@@ -17,7 +17,8 @@ pub mod workspace;
 pub use cookie::{
     CookieClass, CookieDomainSpec, CookieImportBatch, CookieImportFormat, CookieStore,
     ImportedCookieEntry, OriginCookieJar, StoredCookie, extract_url_host, format_cookie_expiry,
-    host_matches_domain, normalize_cookie_domain, parse_cookie_import_input, resolve_domain_key,
+    host_matches_domain, normalize_cookie_domain, parse_cookie_import_input,
+    resolve_bare_cookie_name, resolve_domain_key,
 };
 
 pub use universal_card::{

@@ -1172,9 +1172,10 @@ impl ChanCore {
                     allow_acct,
                 );
                 let ticket = self.cookie_store.captcha_ticket_for_tab(is_priv, allow_acct);
-                let ua = self.cookie_store.shared().user_agent_for_url(
+                let ua = self.cookie_store.shared().user_agent_for_url_in_context(
                     &self.settings.site.captcha_url(&board_code, thread_no),
                     &self.effective_default_user_agent(),
+                    is_priv,
                 );
                 let client = self.client.for_tab(is_priv);
                 let tab_id = target_id;
@@ -1287,7 +1288,11 @@ impl ChanCore {
                 let ua = self
                     .cookie_store
                     .shared()
-                    .user_agent_for_url(&post_url, &self.effective_default_user_agent());
+                    .user_agent_for_url_in_context(
+                        &post_url,
+                        &self.effective_default_user_agent(),
+                        is_priv,
+                    );
                 let client = self.client.for_tab(is_priv);
                 let tab_id = target_id;
                 PluginTask::perform(
@@ -1494,7 +1499,11 @@ impl ChanCore {
                 let ua = self
                     .cookie_store
                     .shared()
-                    .user_agent_for_url(&del_url, &self.effective_default_user_agent());
+                    .user_agent_for_url_in_context(
+                        &del_url,
+                        &self.effective_default_user_agent(),
+                        is_priv,
+                    );
                 let client = self.client.for_tab(is_priv);
                 let tab_id = target_id;
                 PluginTask::perform(
@@ -1578,7 +1587,7 @@ impl ChanCore {
             QuickReplyMessage::ImportEmailVerificationText(raw_text) => {
                 let (count, extracted_ua) = self
                     .cookie_store
-                    .import_email_verification_or_headers(&raw_text);
+                    .import_email_verification_or_headers_for_tab(&raw_text, is_priv);
                 if count == 0 && extracted_ua.is_none() {
                     let draft = &mut tabs.entry_or_default(target_id, is_priv).draft;
                     draft.status_error = Some(
@@ -1587,9 +1596,13 @@ impl ChanCore {
                     );
                     return PluginTask::none();
                 }
-                let _ = self.cookie_store.save();
+                if !is_priv {
+                    let _ = self.cookie_store.save();
+                }
                 self.settings_state.sync_cookies(&self.cookie_store);
-                if let Some(ua) = extracted_ua {
+                if !is_priv
+                    && let Some(ua) = extracted_ua
+                {
                     self.settings.user_agent = ua.clone();
                     self.settings_state.user_agent_input = ua;
                     out.save_settings = true;

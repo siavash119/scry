@@ -64,19 +64,96 @@ impl ApiError {
             _ => None,
         }
     }
+}
 
-    /// Parses a formatted [`ApiError::CloudflareChallenge`] display string back into
-    /// `(domain, url, message)`.
-    pub fn parse_cloudflare_challenge_error(err: &str) -> Option<(String, String, String)> {
-        let rest = err.strip_prefix("Cloudflare challenge on ")?;
-        let (domain, after_dom) = rest.split_once(" (")?;
-        let (url, message) = after_dom.split_once("): ")?;
-        let domain = domain.trim();
-        let url = url.trim();
-        if domain.is_empty() || url.is_empty() {
-            return None;
+/// Cloneable typed error payload carried on `ChanCore` async thread/post fetch messages,
+/// preserving structured Cloudflare challenge details and 404 status without string parsing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChanTaskError {
+    NotFound(String),
+    CloudflareChallenge {
+        domain: String,
+        url: String,
+        message: String,
+    },
+    Other(String),
+}
+
+impl ChanTaskError {
+    pub const fn is_not_found(&self) -> bool {
+        matches!(self, Self::NotFound(_))
+    }
+
+    pub const fn is_cloudflare_challenge(&self) -> bool {
+        matches!(self, Self::CloudflareChallenge { .. })
+    }
+}
+
+impl fmt::Display for ChanTaskError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound(msg) => write!(f, "404 Not Found: {msg}"),
+            Self::CloudflareChallenge {
+                domain,
+                url,
+                message,
+            } => write!(f, "Cloudflare challenge on {domain} ({url}): {message}"),
+            Self::Other(msg) => f.write_str(msg),
         }
-        Some((domain.to_string(), url.to_string(), message.to_string()))
+    }
+}
+
+impl From<ApiError> for ChanTaskError {
+    fn from(err: ApiError) -> Self {
+        match err {
+            ApiError::NotFound(msg) => Self::NotFound(msg),
+            ApiError::CloudflareChallenge {
+                domain,
+                url,
+                message,
+            } => Self::CloudflareChallenge {
+                domain,
+                url,
+                message,
+            },
+            ApiError::Json(e) => Self::Other(format!("JSON parse error: {e}")),
+            ApiError::InvalidFormat(msg) => Self::Other(format!("Invalid API format: {msg}")),
+        }
+    }
+}
+
+impl From<&ApiError> for ChanTaskError {
+    fn from(err: &ApiError) -> Self {
+        match err {
+            ApiError::NotFound(msg) => Self::NotFound(msg.clone()),
+            ApiError::CloudflareChallenge {
+                domain,
+                url,
+                message,
+            } => Self::CloudflareChallenge {
+                domain: domain.clone(),
+                url: url.clone(),
+                message: message.clone(),
+            },
+            ApiError::Json(e) => Self::Other(format!("JSON parse error: {e}")),
+            ApiError::InvalidFormat(msg) => Self::Other(format!("Invalid API format: {msg}")),
+        }
+    }
+}
+
+impl From<String> for ChanTaskError {
+    fn from(s: String) -> Self {
+        if s.contains("404") || s.contains("Not Found") {
+            Self::NotFound(s)
+        } else {
+            Self::Other(s)
+        }
+    }
+}
+
+impl From<&str> for ChanTaskError {
+    fn from(s: &str) -> Self {
+        Self::from(s.to_string())
     }
 }
 

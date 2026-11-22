@@ -421,7 +421,7 @@ async fn test_headless_chan_core_url_routing_async_loads_badges_container_and_fe
             tab_id: thread_tid,
             board_code: "g".to_string(),
             thread_no: 110203754,
-            result: Err("HTTP 404 Not Found".to_string()),
+            result: Err("HTTP 404 Not Found".into()),
         },
     );
     h.pump_outcome(dead_out).await;

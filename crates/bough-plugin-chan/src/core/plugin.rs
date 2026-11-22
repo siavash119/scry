@@ -25,7 +25,7 @@ use crate::model::api::endpoint::{ParsedTarget, parse_target_url_with_post_and_a
 use crate::model::command::{
     AppCommand, KeyPressAction, KeyPressContext, default_keybinds, resolve_key_press,
 };
-use crate::model::cookie_store::CookieStore;
+use crate::model::cookie_store::ChanCookieStore;
 use crate::model::session::ThreadViewMode;
 use crate::model::settings::{AppSettings, chan_settings_section_spec};
 use crate::model::tab::{ChanRoute, TabKind};
@@ -413,7 +413,7 @@ impl PluginCore for ChanCore {
 
         if self.cookie_store.cookie_path().is_none() && self.cookie_store.is_empty() {
             let cookie_path = ctx.plugin_data_dir.join("cookies.json");
-            self.cookie_store = CookieStore::load_from_path_with_site(
+            self.cookie_store = ChanCookieStore::load_from_path_with_site(
                 &cookie_path,
                 &settings.site,
                 &settings.external_archives,

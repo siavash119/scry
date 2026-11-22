@@ -421,13 +421,14 @@ impl ChanCore {
                 ));
                 return PluginTask::none();
             }
-            SettingsMessage::ImportDomainCookiesFromBrowser { .. } => {
+            SettingsMessage::ImportDomainCookiesFromBrowser { domain } => {
                 self.sync_cookie_and_privacy_to_client();
                 if self.is_sandboxed() || !self.sandbox_browser_dirs.is_empty() {
-                    let report = self
-                        .cookie_store
-                        .shared()
-                        .import_from_browser_dirs(&self.sandbox_browser_dirs);
+                    let report = self.cookie_store.import_browser_dirs_for_domain(
+                        &self.sandbox_browser_dirs,
+                        Some(&domain),
+                        false,
+                    );
                     if report.imported_count > 0 {
                         self.cookie_store.save_nonblocking(self.is_sandboxed());
                     }
@@ -436,26 +437,34 @@ impl ChanCore {
                         Self::set_settings_ok(
                             out,
                             format!(
-                                "Imported {} cookie(s) from local browser profiles.",
-                                report.imported_count
+                                "Imported {} cookie(s) for {} from local browser profiles.",
+                                report.imported_count, domain
                             ),
                         );
                     } else {
                         Self::set_settings_err(
                             out,
-                            "No matching cookies found in local browser profiles.",
+                            format!(
+                                "No matching cookies found for {} in local browser profiles.",
+                                domain
+                            ),
                         );
                     }
                     return PluginTask::none();
                 }
-                let shared = self.cookie_store.shared().clone();
+                let target_specs = self.cookie_store.domain_specs_for_target(Some(&domain));
                 return PluginTask::perform(
                     async move {
-                        tokio::task::spawn_blocking(move || shared.import_from_local_browsers(false))
-                            .await
-                            .unwrap_or_default()
+                        tokio::task::spawn_blocking(move || {
+                            bough_runtime::import_from_local_browsers(&target_specs, false)
+                        })
+                        .await
+                        .unwrap_or_default()
                     },
-                    |report| Message::SettingsBrowserCookiesImported { report },
+                    move |report| Message::SettingsBrowserCookiesImported {
+                        domain: domain.clone(),
+                        report,
+                    },
                 );
             }
         };

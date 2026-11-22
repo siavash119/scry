@@ -1822,17 +1822,11 @@ impl ViewRouter {
         }
     }
 
-    #[allow(clippy::type_complexity)]
     pub fn enabled_plugin_cookie_targets(
         &self,
         shell_settings: &ShellSettings,
         is_standalone: bool,
-    ) -> Vec<(
-        String,
-        String,
-        bough_runtime::SharedCookieStore,
-        Vec<bough_core::CookieDomainSpec>,
-    )> {
+    ) -> Vec<bough_runtime::PluginCookieTarget> {
         let reg_ids = self.registered_ids();
         let ordered = shell_settings.effective_plugin_order(&reg_ids);
         let mut out = Vec::new();
@@ -1843,12 +1837,12 @@ impl ViewRouter {
             if let Some(entry) = self.entries.iter().find(|e| e.plugin.id() == pid)
                 && let Some(store) = entry.plugin.cookie_store()
             {
-                out.push((
-                    pid,
-                    entry.plugin.name().to_string(),
+                out.push(bough_runtime::PluginCookieTarget {
+                    plugin_id: pid,
+                    plugin_name: entry.plugin.name().to_string(),
                     store,
-                    entry.plugin.cookie_domains(),
-                ));
+                    domains: entry.plugin.cookie_domains(),
+                });
             }
         }
         out

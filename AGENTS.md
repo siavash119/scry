@@ -48,12 +48,14 @@ cargo test --test ui_thread_and_posts test_fast_auto_scroll_on_large_thread_neve
 cargo test --no-default-features --features egui --test egui_chan_reading_views test_egui_autoscroll_1200_post_400_image_100_scroll_benchmark -- --nocapture
 
 # Multi-plugin bough CLI (`bough <plugin_id> <subcommand>`) & GUI/IPC URL open (`--no-ipc` for side-by-side runs)
+cargo run -p bough -- chan import-cookies --from-browser
 cargo run -p bough -- chan download https://boards.4chan.org/g/thread/110203754
 cargo run -p bough --no-default-features --features "egui,chan" -- chan screenshot /g/110203754 --posts 110203754 --width 960
 cargo run -p bough -- https://boards.4chan.org/g/ note:welcome
 cargo run -p bough -- --no-ipc https://boards.4chan.org/g/
 
 # Standalone rschan CLI (`rschan <subcommand>`) & GUI/IPC URL open
+cargo run -- import-cookies --from-browser
 cargo run -- download https://boards.4chan.org/g/thread/110203754
 cargo run -- screenshot /g/110203754 --posts 110203754 --mode all --width 960
 cargo run --no-default-features --features egui -- screenshot /g/110203754 --posts 110203754 --mode all --width 960

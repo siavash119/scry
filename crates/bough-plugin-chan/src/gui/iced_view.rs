@@ -645,9 +645,6 @@ pub fn map_post_stream_ui_message(msg: UiPostStreamMessage) -> ChanIcedEvent {
         UiPostStreamMessage::CfRetry { cross_child_key } => ViewEvent::Core(Message::PostStream(
             CorePostStreamMessage::CfRetry { cross_child_key },
         )),
-        UiPostStreamMessage::CfOpenPrivacySettings => ViewEvent::Core(Message::PostStream(
-            CorePostStreamMessage::CfOpenPrivacySettings,
-        )),
         UiPostStreamMessage::QuickReply(qr) => map_quick_reply_ui_message(None, qr),
     }
 }
