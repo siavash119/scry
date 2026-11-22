@@ -348,52 +348,63 @@ impl ChanCore {
                         *thread_no,
                     );
                 }
+                if let Some(existing_thread) =
+                    tabs.entry_or_default(tab_id, is_private).thread_data().cloned()
                 {
+                    Self::sync_loaded_thread_tab_title(
+                        tabs,
+                        topo,
+                        out,
+                        tab_id,
+                        board_code,
+                        *thread_no,
+                        &existing_thread,
+                    );
                     let state = tabs.entry_or_default(tab_id, is_private);
                     state.show_archive_subposts = self.settings.show_archive_subposts;
-                    if state.thread_data().is_some() {
-                        self.is_refreshing = false;
-                        let pending_target = state.take_pending_target_post();
-                        let found_idx = pending_target.and_then(|target_post| {
-                            state
-                                .thread_data()
-                                .and_then(|t| t.posts.iter().position(|p| p.no == target_post))
-                                .map(|idx| (target_post, idx))
+                    self.is_refreshing = false;
+                    let pending_target = state.take_pending_target_post();
+                    let found_idx = pending_target.and_then(|target_post| {
+                        state
+                            .thread_data()
+                            .and_then(|t| t.posts.iter().position(|p| p.no == target_post))
+                            .map(|idx| (target_post, idx))
+                    });
+                    if let Some((target_post, idx)) = found_idx {
+                        state.focused_idx = idx;
+                        state.set_pending_scroll_realign_nav(Some(NavTarget::FocusCard {
+                            item_no: target_post,
+                            nested_path: None,
+                            is_down: false,
+                        }));
+                        self.push_view_hint(ViewSyncHint::EnsurePostAt {
+                            tab_id,
+                            is_private,
+                            idx,
                         });
-                        if let Some((target_post, idx)) = found_idx {
-                            state.focused_idx = idx;
-                            state.set_pending_scroll_realign_nav(Some(NavTarget::FocusCard {
-                                item_no: target_post,
-                                nested_path: None,
-                                is_down: false,
-                            }));
-                            self.push_view_hint(ViewSyncHint::EnsurePostAt {
-                                tab_id,
-                                is_private,
-                                idx,
-                            });
-                            out.scroll_intents.push(ScrollIntent {
-                                tab_id,
-                                scroller: StreamScrollerKind::Thread,
-                                op: ScrollOp::AlignItem {
-                                    item_key: target_post,
-                                    sub_path: None,
-                                    slot: ScrollSlot::Card,
-                                    mode: ScrollAlignMode::FocusStep { is_down: false },
-                                },
-                            });
-                            return PluginTask::none();
-                        }
-                        let scroll_y = state.scroll_y;
-                        self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
                         out.scroll_intents.push(ScrollIntent {
                             tab_id,
                             scroller: StreamScrollerKind::Thread,
-                            op: ScrollOp::ScrollToY(scroll_y),
+                            op: ScrollOp::AlignItem {
+                                item_key: target_post,
+                                sub_path: None,
+                                slot: ScrollSlot::Card,
+                                mode: ScrollAlignMode::FocusStep { is_down: false },
+                            },
                         });
                         return PluginTask::none();
                     }
+                    let scroll_y = state.scroll_y;
+                    self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
+                    out.scroll_intents.push(ScrollIntent {
+                        tab_id,
+                        scroller: StreamScrollerKind::Thread,
+                        op: ScrollOp::ScrollToY(scroll_y),
+                    });
+                    return PluginTask::none();
                 }
+                tabs.entry_or_default(tab_id, is_private).show_archive_subposts =
+                    self.settings.show_archive_subposts;
                 if !is_private
                     && let Some(thread) = self.archive.load_thread(board_code, *thread_no)
                 {
@@ -403,6 +414,15 @@ impl ChanCore {
                         self.client
                             .download_thread_media(Some(&self.archive), board_code, &thread);
                     }
+                    Self::sync_loaded_thread_tab_title(
+                        tabs,
+                        topo,
+                        out,
+                        tab_id,
+                        board_code,
+                        *thread_no,
+                        &thread,
+                    );
                     let (became_dead, target_idx, scroll_y) = {
                         let state = tabs.entry_or_default(tab_id, is_private);
                         state.show_archive_subposts = self.settings.show_archive_subposts;
@@ -663,7 +683,14 @@ impl ChanCore {
         let sibling_parent_id = source_tab_id
             .or(topo.active_tab)
             .and_then(|id| topo.tab_parent(id));
-        let title = format!("/{}/ - #{}", clean_board, thread_no);
+        let src_is_private = source_tab_id
+            .or(topo.active_tab)
+            .is_some_and(|id| topo.is_tab_private(id));
+        let title = (!src_is_private)
+            .then(|| self.public_cross_threads.get(&(clean_board.clone(), thread_no)))
+            .flatten()
+            .map(|t| t.default_tab_title(&clean_board, thread_no))
+            .unwrap_or_else(|| format!("/{}/ - #{}", clean_board, thread_no));
         self.pending_route_target_posts
             .insert((clean_board.clone(), thread_no), target_post);
         out.nav_actions.push((

@@ -536,6 +536,7 @@ pub struct ThreadSession {
     pub last_refresh_at: std::time::Instant,
     pub is_auto_updating: bool,
     pub pending_target_post: Option<u64>,
+    pub last_auto_title: Option<String>,
 }
 
 impl Default for ThreadSession {
@@ -547,6 +548,7 @@ impl Default for ThreadSession {
             last_refresh_at: std::time::Instant::now(),
             is_auto_updating: false,
             pending_target_post: None,
+            last_auto_title: None,
         }
     }
 }
@@ -1003,6 +1005,15 @@ impl TabSession {
 
     pub fn set_pending_target_post(&mut self, post_no: Option<u64>) {
         self.thread_session_mut().pending_target_post = post_no;
+    }
+
+    pub fn last_auto_thread_title(&self) -> Option<&str> {
+        self.thread_session()
+            .and_then(|s| s.last_auto_title.as_deref())
+    }
+
+    pub fn set_last_auto_thread_title(&mut self, title: Option<String>) {
+        self.thread_session_mut().last_auto_title = title;
     }
 
     pub fn take_pending_target_post(&mut self) -> Option<u64> {
@@ -2430,29 +2441,12 @@ impl TabSession {
                             .find(|t| is_thread_visible(t, board_code, &self.search_filter, filters))
                     })?;
                 let op = thread.op()?;
-                let subject = op
-                    .clean_sub()
-                    .or_else(|| op.clean_com())
-                    .unwrap_or_else(|| format!("Thread #{}", op.no));
-                Some((board_code.clone(), op.no, subject))
+                Some((board_code.clone(), op.no, op.tab_title(36)))
             }
             TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                 let visible = self.visible_catalog_threads(board_code, filters);
                 let ct = visible.get(self.focused_idx).or_else(|| visible.first())?;
-                let subject = {
-                    let s = ct.clean_sub();
-                    if !s.is_empty() {
-                        s.to_string()
-                    } else {
-                        let c = ct.clean_com();
-                        if !c.is_empty() {
-                            c.to_string()
-                        } else {
-                            format!("Thread #{}", ct.no)
-                        }
-                    }
-                };
-                Some((board_code.clone(), ct.no, subject))
+                Some((board_code.clone(), ct.no, ct.display_title().to_string()))
             }
             TabKind::View(ChanRoute::Archive { .. }) => {
                 let records = self.archive_threads()?;
@@ -2465,16 +2459,35 @@ impl TabSession {
                     .get(self.focused_idx)
                     .filter(|r| is_vis(r))
                     .or_else(|| records.iter().find(|r| is_vis(r)))?;
-                let subject = record
-                    .subject
-                    .clone()
-                    .or_else(|| {
-                        record
-                            .comment
-                            .as_deref()
-                            .map(crate::model::api::clean_html_comment)
-                    })
-                    .unwrap_or_else(|| format!("Thread #{}", record.thread_no));
+                let subject = if let Some(sub) = record.subject.as_deref() {
+                    let clean = crate::model::api::post::decode_html_entities(sub)
+                        .replace("\r\n", " ")
+                        .replace(['\n', '\r'], " ");
+                    let collapsed = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !collapsed.is_empty() {
+                        Some(collapsed)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+                .or_else(|| {
+                    let com = record.comment.as_deref()?;
+                    let clean = crate::model::api::clean_html_comment(com)
+                        .replace("\r\n", " ")
+                        .replace(['\n', '\r'], " ");
+                    let collapsed = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if collapsed.is_empty() {
+                        None
+                    } else if collapsed.chars().count() > 36 {
+                        let truncated: String = collapsed.chars().take(36).collect();
+                        Some(format!("{}…", truncated.trim_end()))
+                    } else {
+                        Some(collapsed)
+                    }
+                })
+                .unwrap_or_else(|| format!("#{}", record.thread_no));
                 Some((record.board.clone(), record.thread_no, subject))
             }
             _ => None,

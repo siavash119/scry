@@ -132,23 +132,31 @@ impl CatalogThread {
 
     pub fn display_title(&self) -> &str {
         self.cached_display_title.get_or_init(|| {
-            if let Some(sub) = &self.sub && !sub.trim().is_empty() {
-                let decoded = crate::model::api::post::decode_html_entities(sub.trim());
+            if let Some(sub) = &self.sub {
+                let decoded = crate::model::api::post::decode_html_entities(sub);
                 let single_line = decoded.replace("\r\n", " ").replace(['\n', '\r'], " ");
-                single_line.split_whitespace().collect::<Vec<_>>().join(" ")
-            } else if let Some(com) = &self.com && !com.trim().is_empty() {
+                let collapsed = single_line.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !collapsed.is_empty() {
+                    return collapsed;
+                }
+            }
+            if let Some(com) = &self.com
+                && !com.trim().is_empty()
+            {
                 let clean = self.clean_com();
                 let single_line = clean.replace("\r\n", " ").replace(['\n', '\r'], " ");
                 let collapsed = single_line.split_whitespace().collect::<Vec<_>>().join(" ");
-                let truncated: String = collapsed.chars().take(80).collect();
-                if collapsed.chars().count() > 80 {
-                    format!("{}...", truncated)
-                } else {
-                    truncated
+                if !collapsed.is_empty() {
+                    let char_count = collapsed.chars().count();
+                    return if char_count > 36 {
+                        let truncated: String = collapsed.chars().take(36).collect();
+                        format!("{}…", truncated.trim_end())
+                    } else {
+                        collapsed
+                    };
                 }
-            } else {
-                format!("Thread #{}", self.no)
             }
+            format!("#{}", self.no)
         })
     }
 }

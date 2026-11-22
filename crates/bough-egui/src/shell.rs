@@ -946,10 +946,9 @@ impl BrowserShell {
             return;
         }
         let Some((parent_id, is_priv, active_route)) = self.workspace.window(wid).map(|win| {
-            let pid = win.active_tab_id();
-            let priv_ctx = win.tab_tree().is_private_context(pid);
+            let (target_parent, priv_ctx) = win.tab_tree().url_bar_nav_target();
             let act_r = win.active_tab().and_then(|n| n.kind.as_view().cloned());
-            (pid, priv_ctx, act_r)
+            (target_parent, priv_ctx, act_r)
         }) else {
             return;
         };
@@ -958,7 +957,16 @@ impl BrowserShell {
             return;
         };
         self.chrome.entry(wid).or_default().sidebar_url_input.clear();
-        let fx = self.exec_nav_in_window(wid, parent_id, nav);
+        let update_matched = Self::should_update_matched_in_place(&nav);
+        let router_ref = &self.router;
+        let fx = self.workspace.navigate_in_window_with_privacy(
+            wid,
+            parent_id,
+            is_priv,
+            nav,
+            |a, b| router_ref.routes_match(a, b),
+            update_matched,
+        );
         let had_activation = !fx.activated_tabs.is_empty();
         self.commit(fx);
         if !had_activation && let Some(win) = self.workspace.window(wid) {

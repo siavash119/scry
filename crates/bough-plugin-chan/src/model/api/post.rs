@@ -811,6 +811,16 @@ impl Thread {
         self.posts.first().filter(|p| p.is_op())
     }
 
+    /// Formats the canonical auto-generated default tab title (`"/{board}/ - {op.tab_title(36)}"`),
+    /// matching the default title used when opening threads from Board Index or Catalog views.
+    pub fn default_tab_title(&self, board_code: &str, fallback_thread_no: u64) -> String {
+        let clean_board = board_code.trim_matches('/').to_lowercase();
+        match self.op() {
+            Some(op) => format!("/{clean_board}/ - {}", op.tab_title(36)),
+            None => format!("/{clean_board}/ - #{fallback_thread_no}"),
+        }
+    }
+
     /// Returns all reply posts (excluding OP).
     pub fn replies(&self) -> &[Post] {
         if self.posts.is_empty() {

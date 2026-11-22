@@ -7242,6 +7242,78 @@ fn test_egui_middle_mouse_click_toggles_autoscroll_and_hold_drag_exits_on_releas
     );
 }
 
+#[test]
+fn test_egui_url_visited_thread_auto_default_title_matches_catalog_and_board_index() {
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_url_thread_auto_default_title");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let frame_input = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let tab_id = open_url_and_settle(
+        &mut shell,
+        &ctx,
+        screen,
+        "https://boards.4chan.org/g/thread/720000",
+    );
+    let op = Post {
+        no: 720_000,
+        resto: 0,
+        time: 1_716_000_000,
+        name: "Anonymous".to_string(),
+        sub: Some("Systems & Compilers General".to_string()),
+        com: Some("Welcome to /scg/".to_string()),
+        ..Default::default()
+    };
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(Thread::new(vec![op.clone()])),
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+
+    let title_now = shell
+        .focused_tree()
+        .and_then(|t| t.get_node(tab_id))
+        .map(|n| n.title.clone())
+        .unwrap_or_default();
+    assert_eq!(
+        title_now,
+        format!("/g/ - {}", op.tab_title(36)),
+        "egui URL-visited thread must adopt the same auto default title as Catalog and Board Index"
+    );
+    assert_eq!(
+        shell
+            .focused_tree()
+            .and_then(|t| t.get_node(tab_id))
+            .and_then(|n| n.parent_id),
+        None,
+        "Initial Blank tab replaced by URL stays at root"
+    );
+
+    // Submitting a second URL while `tab_id` (a root View tab) is active must open as a sibling (`parent_id == None`), not a child!
+    let sibling_tid = open_url_and_settle(
+        &mut shell,
+        &ctx,
+        screen,
+        "https://boards.4chan.org/v/thread/720999",
+    );
+    assert_ne!(sibling_tid, tab_id);
+    assert_eq!(
+        shell
+            .focused_tree()
+            .and_then(|t| t.get_node(sibling_tid))
+            .and_then(|n| n.parent_id),
+        None,
+        "egui URL submitted from a root View tab must open as a root sibling, not a child"
+    );
+}
+
 
 
 

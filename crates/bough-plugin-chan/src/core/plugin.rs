@@ -474,12 +474,18 @@ impl PluginCore for ChanCore {
                 board_code,
                 thread_no,
             } => {
+                let clean = board_code.to_lowercase();
                 if let Some(post_no) = fragment_post {
                     self.pending_route_target_posts
-                        .insert((board_code.to_lowercase(), thread_no), post_no);
+                        .insert((clean.clone(), thread_no), post_no);
                 }
+                let title = (!_is_private)
+                    .then(|| self.public_cross_threads.get(&(clean, thread_no)))
+                    .flatten()
+                    .map(|t| t.default_tab_title(&board_code, thread_no))
+                    .unwrap_or_else(|| format!("/{}/ - #{}", board_code, thread_no));
                 NavAction::FocusOrOpen {
-                    title: format!("/{}/ - #{}", board_code, thread_no),
+                    title,
                     route: ChanRoute::Thread {
                         board_code,
                         thread_no,
@@ -668,6 +674,7 @@ impl PluginCore for ChanCore {
                 route,
                 is_private,
             } => {
+                let mut out = ChanOutcome::none();
                 self.apply_pending_fragment_post(tabs, tab_id, &route, is_private);
                 let store = (!is_private).then(|| self.archive.clone());
                 let task = match &route {
@@ -685,7 +692,18 @@ impl PluginCore for ChanCore {
                                 board_code,
                                 *thread_no,
                             )
-                        } else if tabs.get(tab_id).and_then(|s| s.thread_data()).is_some() {
+                        } else if let Some(existing_thread) =
+                            tabs.get(tab_id).and_then(|s| s.thread_data().cloned())
+                        {
+                            Self::sync_loaded_thread_tab_title(
+                                tabs,
+                                topo,
+                                &mut out,
+                                tab_id,
+                                board_code,
+                                *thread_no,
+                                &existing_thread,
+                            );
                             PluginTask::none()
                         } else {
                             fetch_thread(self.client.clone(), store, tab_id, board_code, *thread_no)
@@ -702,7 +720,7 @@ impl PluginCore for ChanCore {
                     }
                     ChanRoute::Custom { .. } => PluginTask::none(),
                 };
-                PluginOutcome::from_task(task)
+                out.with_task(task)
             }
             PluginEvent::TabRestored { .. } => PluginOutcome::none(),
             PluginEvent::AllPrivateClosed => {
