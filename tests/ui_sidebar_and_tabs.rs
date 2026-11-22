@@ -2122,7 +2122,7 @@ fn test_url_visited_thread_uses_same_auto_default_title_as_catalog_and_board_ind
         com: op_with_sub.com.clone(),
         ..Default::default()
     };
-    let board_expected_sub = format!("/g/ - {}", op_with_sub.tab_title(36));
+    let board_expected_sub = format!("/g/ - {}", op_with_sub.tab_title());
     let catalog_expected_sub = format!("/g/ - {}", cat_with_sub.display_title());
     assert_eq!(board_expected_sub, "/g/ - Daily Rust Thread");
     assert_eq!(catalog_expected_sub, board_expected_sub);
@@ -2144,7 +2144,7 @@ fn test_url_visited_thread_uses_same_auto_default_title_as_catalog_and_board_ind
         "URL-visited thread with subject must auto-update to match Catalog and Board Index title"
     );
 
-    // Case 2: Thread with NO OP subject and long OP body (> 36 chars) -> matches Board Index & Catalog ("/g/ - <36 chars>…")
+    // Case 2: Thread with NO OP subject and long OP body (> 36 chars) -> preserves full untruncated body matching Board Index & Catalog (UI overflow ellipsis handles clipping)
     let op_body_only = Post {
         no: 610_001,
         resto: 0,
@@ -2164,9 +2164,12 @@ fn test_url_visited_thread_uses_same_auto_default_title_as_catalog_and_board_ind
         com: op_body_only.com.clone(),
         ..Default::default()
     };
-    let board_expected_body = format!("/g/ - {}", op_body_only.tab_title(36));
+    let board_expected_body = format!("/g/ - {}", op_body_only.tab_title());
     let catalog_expected_body = format!("/g/ - {}", cat_body_only.display_title());
-    assert_eq!(board_expected_body, "/g/ - Just bought a ThinkPad T480 and inst…");
+    assert_eq!(
+        board_expected_body,
+        "/g/ - Just bought a ThinkPad T480 and installed Debian 12 with XFCE, what are essential packages?"
+    );
     assert_eq!(catalog_expected_body, board_expected_body);
 
     let _ = app.sidebar(SidebarMessage::UrlInputChanged("/g/thread/610001".to_string()));
@@ -2179,7 +2182,7 @@ fn test_url_visited_thread_uses_same_auto_default_title_as_catalog_and_board_ind
     assert_eq!(
         app.tree().get_node(url_tab_body).unwrap().title,
         board_expected_body,
-        "URL-visited thread without subject must truncate OP comment with ellipsis matching Catalog and Board Index"
+        "URL-visited thread without subject must preserve full untruncated OP comment matching Catalog and Board Index"
     );
 
     // Case 3: Manual user rename must NOT be overwritten by subsequent auto-updates

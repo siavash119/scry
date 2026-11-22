@@ -148,7 +148,7 @@ impl BoardView {
                     let is_focused = idx == focused_idx;
                     let is_matched = ctx.highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
                     let thread_no = op.no;
-                    let tab_title = format!("/{}/ - {}", board_code, op.tab_title(36));
+                    let tab_title = format!("/{}/ - {}", board_code, op.tab_title());
                     let b_code = board_code.to_string();
 
                     let open_btn = mouse_area(

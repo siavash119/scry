@@ -2465,7 +2465,7 @@ impl TabSession {
                             .find(|t| is_thread_visible(t, board_code, &self.search_filter, filters))
                     })?;
                 let op = thread.op()?;
-                Some((board_code.clone(), op.no, op.tab_title(36)))
+                Some((board_code.clone(), op.no, op.tab_title()))
             }
             TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                 let visible = self.visible_catalog_threads(board_code, filters);
@@ -2504,9 +2504,6 @@ impl TabSession {
                     let collapsed = clean.split_whitespace().collect::<Vec<_>>().join(" ");
                     if collapsed.is_empty() {
                         None
-                    } else if collapsed.chars().count() > 36 {
-                        let truncated: String = collapsed.chars().take(36).collect();
-                        Some(format!("{}…", truncated.trim_end()))
                     } else {
                         Some(collapsed)
                     }

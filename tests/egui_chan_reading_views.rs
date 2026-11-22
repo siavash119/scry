@@ -7284,9 +7284,10 @@ fn test_egui_url_visited_thread_auto_default_title_matches_catalog_and_board_ind
         .unwrap_or_default();
     assert_eq!(
         title_now,
-        format!("/g/ - {}", op.tab_title(36)),
-        "egui URL-visited thread must adopt the same auto default title as Catalog and Board Index"
+        format!("/g/ - {}", op.tab_title()),
+        "egui URL-visited thread must adopt the same untruncated auto default title as Catalog and Board Index"
     );
+    assert!(!title_now.ends_with('…'));
     assert_eq!(
         shell
             .focused_tree()

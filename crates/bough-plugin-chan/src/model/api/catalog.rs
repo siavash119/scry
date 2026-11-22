@@ -147,13 +147,7 @@ impl CatalogThread {
                 let single_line = clean.replace("\r\n", " ").replace(['\n', '\r'], " ");
                 let collapsed = single_line.split_whitespace().collect::<Vec<_>>().join(" ");
                 if !collapsed.is_empty() {
-                    let char_count = collapsed.chars().count();
-                    return if char_count > 36 {
-                        let truncated: String = collapsed.chars().take(36).collect();
-                        format!("{}…", truncated.trim_end())
-                    } else {
-                        collapsed
-                    };
+                    return collapsed;
                 }
             }
             format!("#{}", self.no)
