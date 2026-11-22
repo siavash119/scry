@@ -60,8 +60,54 @@ pub struct MergedPostItem {
     pub thread_no: u64,
 }
 
-/// Ordered sequence of post numbers from a root post down through inline-expanded quotes.
+/// Ordered sequence of post numbers (or synthetic cross-thread child keys) from a root post down through inline-expanded quotes.
 pub type NestedReplyPath = Vec<u64>;
+
+/// Inline display and resolution state for a cross-thread or cross-board quote child
+/// keyed by [`crate::model::api::post::encode_cross_thread_child_key`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CrossQuoteState {
+    Loading {
+        board_code: String,
+        thread_no: Option<u64>,
+        post_key: u64,
+    },
+    Resolved {
+        board_code: String,
+        thread_no: u64,
+        post_key: u64,
+    },
+    NotFound {
+        board_code: String,
+        post_key: u64,
+    },
+}
+
+impl CrossQuoteState {
+    pub fn board_code(&self) -> &str {
+        match self {
+            Self::Loading { board_code, .. }
+            | Self::Resolved { board_code, .. }
+            | Self::NotFound { board_code, .. } => board_code,
+        }
+    }
+
+    pub fn post_key(&self) -> u64 {
+        match self {
+            Self::Loading { post_key, .. }
+            | Self::Resolved { post_key, .. }
+            | Self::NotFound { post_key, .. } => *post_key,
+        }
+    }
+
+    pub fn resolved_thread_no(&self) -> Option<u64> {
+        match self {
+            Self::Resolved { thread_no, .. } => Some(*thread_no),
+            Self::Loading { thread_no, .. } => *thread_no,
+            Self::NotFound { .. } => None,
+        }
+    }
+}
 
 /// A saved cursor position in a tab's `JumpList`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -574,10 +620,18 @@ pub struct TabSession {
     pub screenshot_status: Option<String>,
     pub screenshot_status_set_at: Option<std::time::Instant>,
     pub show_archive_subposts: bool,
+    pub cross_quote_states: HashMap<u64, CrossQuoteState>,
+    pub cross_threads: HashMap<(String, u64), std::sync::Arc<Thread>>,
+    pub cross_threads_replies: HashMap<(String, u64), std::sync::Arc<ThreadRepliesMap>>,
+    pub negative_cross_posts: std::collections::HashSet<(String, u64)>,
+    pub cross_quote_generation: u64,
     pub body_pool_clear_epoch: u64,
     pub stream_index_cache: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<StreamIndexData>>>>,
     pub visibility_cache: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<StreamVisibilityCache>>>>,
 }
+
+/// Precomputed per-post backlink map (`post_key -> [reply_post_keys]`) for a cached thread.
+pub type ThreadRepliesMap = HashMap<u64, Vec<u64>>;
 
 impl std::ops::Deref for TabSession {
     type Target = bough_core::VirtualStream<NestedReplyPath>;
@@ -616,6 +670,11 @@ impl Default for TabSession {
             screenshot_status: None,
             screenshot_status_set_at: None,
             show_archive_subposts: true,
+            cross_quote_states: HashMap::new(),
+            cross_threads: HashMap::new(),
+            cross_threads_replies: HashMap::new(),
+            negative_cross_posts: std::collections::HashSet::new(),
+            cross_quote_generation: 0,
             body_pool_clear_epoch: 0,
             stream_index_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
             visibility_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
@@ -763,6 +822,92 @@ impl TabSession {
     }
     pub fn bump_body_pool_clear_epoch(&mut self) {
         self.body_pool_clear_epoch = self.body_pool_clear_epoch.wrapping_add(1);
+    }
+
+    pub fn set_cross_quote_state(&mut self, child_key: u64, state: CrossQuoteState) {
+        self.cross_quote_states.insert(child_key, state);
+        self.cross_quote_generation = self.cross_quote_generation.wrapping_add(1);
+    }
+
+    pub fn insert_cross_thread(
+        &mut self,
+        board_code: &str,
+        thread_no: u64,
+        thread: std::sync::Arc<Thread>,
+    ) {
+        let clean = board_code.trim().trim_matches('/').to_ascii_lowercase();
+        let mut rmap: HashMap<u64, Vec<u64>> = HashMap::new();
+        for p in &thread.posts {
+            let pk = p.stream_key();
+            for q in p.extract_reply_quotes() {
+                if q != pk {
+                    let list = rmap.entry(q).or_default();
+                    if !list.contains(&pk) {
+                        list.push(pk);
+                    }
+                }
+            }
+        }
+        self.cross_threads
+            .insert((clean.clone(), thread_no), thread);
+        self.cross_threads_replies
+            .insert((clean, thread_no), std::sync::Arc::new(rmap));
+        self.cross_quote_generation = self.cross_quote_generation.wrapping_add(1);
+    }
+
+    /// Resolves a cross-thread child key (`CROSS_THREAD_KEY_TAG`) to `(&Post, thread_no, board_code)`
+    /// when its target thread is loaded in `self.cross_threads`.
+    pub fn cross_post_by_child_key(&self, child_key: u64) -> Option<(&Post, u64, &str)> {
+        let CrossQuoteState::Resolved {
+            board_code,
+            thread_no,
+            post_key,
+        } = self.cross_quote_states.get(&child_key)?
+        else {
+            return None;
+        };
+        let thread = self
+            .cross_threads
+            .get(&(board_code.clone(), *thread_no))?;
+        let post = thread.find_post(*post_key)?;
+        Some((post, *thread_no, board_code.as_str()))
+    }
+
+    /// Resolves the post, board code, thread number, and owning `Thread` (when single-thread or cross-thread)
+    /// at the tip of `path`.
+    pub fn post_and_thread_at_path<'a>(
+        &'a self,
+        tab_kind: &'a TabKind,
+        path: &[u64],
+    ) -> Option<(&'a Post, String, u64, Option<&'a Thread>)> {
+        let &last_key = path.last()?;
+        if crate::model::api::post::is_cross_thread_child_key(last_key) {
+            let CrossQuoteState::Resolved {
+                board_code,
+                thread_no,
+                post_key,
+            } = self.cross_quote_states.get(&last_key)?
+            else {
+                return None;
+            };
+            let thread = self
+                .cross_threads
+                .get(&(board_code.clone(), *thread_no))?;
+            let post = thread.find_post(*post_key)?;
+            return Some((post, board_code.clone(), *thread_no, Some(thread.as_ref())));
+        }
+        let stream = self.post_stream(tab_kind)?;
+        let item = stream.find_by_no(last_key)?;
+        let opt_thread = match stream {
+            PostStream::SingleThread { thread, .. } => Some(thread),
+            PostStream::MergedContainer(_) => None,
+        };
+        Some((
+            item.post,
+            item.board_code.to_string(),
+            item.thread_no,
+            opt_thread,
+        ))
     }
 
     pub fn with_thread(thread: Thread) -> Self {
@@ -1592,8 +1737,7 @@ impl TabSession {
             });
         }
 
-        let is_cross_board = !auto_set_destination
-            && !clean_board.is_empty()
+        let is_cross_board = !clean_board.is_empty()
             && self
                 .draft
                 .destination
@@ -1911,13 +2055,18 @@ impl TabSession {
         (0..len).rfind(|&i| self.is_stream_item_visible(i, tab_kind, filters))
     }
 
-    /// Looks up a post by its `post_no` together with its `(thread_no, board_code)` context
-    /// across `Thread`, `Container`, `Board`, and `Archive` tabs.
+    /// Looks up a post by its `post_no` (or synthetic cross-thread child key) together with its
+    /// `(thread_no, board_code)` context across `Thread`, `Container`, `Board`, and `Archive` tabs.
     pub fn post_with_context_by_no(
         &self,
         tab_kind: &TabKind,
         post_no: u64,
     ) -> Option<(Post, u64, String)> {
+        if crate::model::api::post::is_cross_thread_child_key(post_no) {
+            return self
+                .cross_post_by_child_key(post_no)
+                .map(|(p, t_no, b)| (p.clone(), t_no, b.to_string()));
+        }
         if let Some(stream) = self.post_stream(tab_kind) {
             let item = stream.find_by_no(post_no)?;
             return Some((item.post.clone(), item.thread_no, item.board_code.to_string()));
@@ -1985,6 +2134,11 @@ impl TabSession {
             let item = if let Some(nested_path) = self.focused_nested_path()
                 && let Some(&target_no) = nested_path.last()
             {
+                if crate::model::api::post::is_cross_thread_child_key(target_no) {
+                    return self
+                        .cross_post_by_child_key(target_no)
+                        .map(|(p, t_no, b)| (p.clone(), t_no, b.to_string()));
+                }
                 stream.find_by_no(target_no)?
             } else {
                 stream
@@ -2636,6 +2790,12 @@ impl TabSession {
 
     /// Returns the cleaned and `(You)`-annotated comment string for `post_no` across any loaded data in this tab.
     pub fn clean_comment_for_post(&self, tab_kind: Option<&TabKind>, post_no: u64) -> String {
+        if crate::model::api::post::is_cross_thread_child_key(post_no) {
+            return self
+                .cross_post_by_child_key(post_no)
+                .and_then(|(p, _, _)| p.clean_com())
+                .unwrap_or_default();
+        }
         if let Some(clean) = self.stream_index().clean_comments.get(&post_no) {
             return self.annotate_clean_com(clean.clone());
         }
@@ -2857,6 +3017,7 @@ impl TabSession {
     /// rooted at `[path.., quoted_no]`. Returns `true` if newly nested, `false` if unnested.
     pub fn toggle_quote_at_path(&mut self, path: NestedReplyPath, quoted_no: u64) -> bool {
         let pair = (path.clone(), quoted_no);
+        self.cross_quote_generation = self.cross_quote_generation.wrapping_add(1);
         if self.nested_quotes.contains(&pair) {
             let mut prefix = path.clone();
             prefix.push(quoted_no);

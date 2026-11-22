@@ -21,6 +21,46 @@ impl ChanCore {
             .unwrap_or(fallback_time)
     }
 
+    pub(crate) fn op_time_for_thread(
+        &self,
+        tabs: &PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        tab_id: TabId,
+        board_code: &str,
+        thread_no: u64,
+        fallback_time: u64,
+    ) -> u64 {
+        let clean = crate::model::archive_store::ArchiveStore::clean_board(board_code);
+        if let Some(t) = tabs
+            .get(tab_id)
+            .and_then(|s| s.cross_threads.get(&(clean.clone(), thread_no)))
+            .and_then(|t| t.op().map(|op| op.time))
+            .filter(|&t| t > 0)
+        {
+            return t;
+        }
+        if !self.is_tab_private(tabs, topo, tab_id)
+            && let Some(t) = self
+                .public_cross_threads
+                .get(&(clean.clone(), thread_no))
+                .and_then(|t| t.op().map(|op| op.time))
+                .filter(|&t| t > 0)
+        {
+            return t;
+        }
+        if let Some(crate::model::tab::TabKind::View(crate::model::tab::ChanRoute::Thread {
+            board_code: ref b,
+            thread_no: cur_t,
+            ..
+        })) = Self::tab_kind(topo, tab_id)
+            && cur_t == thread_no
+            && b.eq_ignore_ascii_case(&clean)
+        {
+            return self.op_time_for_tab(tabs, tab_id, fallback_time);
+        }
+        fallback_time
+    }
+
     pub(crate) fn toggle_media_at_path(
         &mut self,
         tabs: &mut PluginTabStore<TabSession>,
@@ -76,8 +116,15 @@ impl ChanCore {
                 board_code,
             } => {
                 let client = self.client.clone();
-                let store = self.archive_for_tab(tabs, topo, tab_id).cloned();
-                let op_time = self.op_time_for_tab(tabs, tab_id, post.time);
+                let store = self
+                    .archive_for_tab(tabs, topo, tab_id)
+                    .filter(|s| {
+                        self.settings.auto_archive
+                            || s.find_thread_dir(&board_code, thread_no).is_some()
+                    })
+                    .cloned();
+                let op_time =
+                    self.op_time_for_thread(tabs, topo, tab_id, &board_code, thread_no, post.time);
                 if self.is_sandboxed() {
                     PluginTask::perform(
                         download_thread_post_original(
@@ -107,7 +154,10 @@ impl ChanCore {
                 thread_no,
                 board_code,
             } => {
-                let store_ref = self.archive_for_tab(tabs, topo, tab_id);
+                let store_ref = self.archive_for_tab(tabs, topo, tab_id).filter(|s| {
+                    self.settings.auto_archive
+                        || s.find_thread_dir(&board_code, thread_no).is_some()
+                });
                 let is_gif = post
                     .ext
                     .as_deref()
@@ -122,7 +172,8 @@ impl ChanCore {
                 }
                 let client = self.client.clone();
                 let store = store_ref.cloned();
-                let op_time = self.op_time_for_tab(tabs, tab_id, post.time);
+                let op_time =
+                    self.op_time_for_thread(tabs, topo, tab_id, &board_code, thread_no, post.time);
                 PluginTask::perform(
                     download_thread_post_original(
                         client, store, board_code, thread_no, op_time, post,

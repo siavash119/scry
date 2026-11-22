@@ -895,6 +895,11 @@ fn parse_foolfuuka_post_object(
         }
     }
 
+    let quote_targets = com
+        .as_deref()
+        .map(super::post::extract_html_quote_targets)
+        .unwrap_or_default();
+
     let post = super::post::Post {
         no,
         subnum,
@@ -939,6 +944,7 @@ fn parse_foolfuuka_post_object(
         archive_thumb_url,
         archive_media_url,
         archive_media_unavailable,
+        quote_targets,
     };
 
     Some((post, thread_num))

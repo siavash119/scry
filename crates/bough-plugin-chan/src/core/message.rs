@@ -16,6 +16,14 @@ use crate::model::session::{CatalogSort, MergedPostItem, PostDestination, Thread
 use crate::model::settings::SettingsMessage;
 use crate::model::tab::TabId;
 
+#[derive(Debug, Clone)]
+pub enum CrossQuoteFetchOutcome {
+    Resolved {
+        thread_no: u64,
+        thread: Thread,
+    },
+    NotFound,
+}
 /// Toolkit-free scroll viewport snapshot reported by a scrollable stream view.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StreamViewport {
@@ -141,6 +149,10 @@ pub enum PostStreamMessage {
         target: QuoteTarget,
     },
     QuoteRightClicked {
+        target: QuoteTarget,
+    },
+    QuoteRightClickedAt {
+        path: Vec<u64>,
         target: QuoteTarget,
     },
     OpenMediaExternal(u64),
@@ -309,6 +321,13 @@ pub enum Message {
         post_no: u64,
         resolved_thread_no: u64,
         result: Result<Thread, String>,
+    },
+    CrossQuoteResolved {
+        tab_id: TabId,
+        child_key: u64,
+        board_code: String,
+        post_key: u64,
+        outcome: CrossQuoteFetchOutcome,
     },
     MergedLoaded {
         tab_id: TabId,

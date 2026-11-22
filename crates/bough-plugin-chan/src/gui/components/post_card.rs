@@ -1620,6 +1620,7 @@ pub fn layout_geometry_key_with_card_width(
     session.stream_fingerprint().hash(&mut hasher);
     session.stream.expansion_state_hash().hash(&mut hasher);
     session.nested_quotes.hash(&mut hasher);
+    session.cross_quote_generation.hash(&mut hasher);
     session.you_posts.len().hash(&mut hasher);
     session.in_page_search_highlight.hash(&mut hasher);
     if session.in_page_search_highlight {

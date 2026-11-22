@@ -63,11 +63,16 @@ impl ChanCore {
                     thread_no,
                     ..
                 })) = Self::tab_kind(topo, tab_id)
-                    && let Some(store) = self.archive_for_tab(tabs, topo, tab_id)
                 {
-                    for post in &remote_thread.posts {
-                        if post.has_file() {
-                            let _ = store.resolve_thread_thumbnail(&board_code, thread_no, post);
+                    if !is_private {
+                        let arc_t = std::sync::Arc::new(remote_thread.clone());
+                        self.index_public_thread(&board_code, thread_no, &arc_t);
+                    }
+                    if let Some(store) = self.archive_for_tab(tabs, topo, tab_id) {
+                        for post in &remote_thread.posts {
+                            if post.has_file() {
+                                let _ = store.resolve_thread_thumbnail(&board_code, thread_no, post);
+                            }
                         }
                     }
                 }
@@ -570,40 +575,104 @@ impl ChanCore {
                 thread_no,
                 post_no,
             } => self.open_cross_thread_tab(topo, out, board_code, thread_no, Some(post_no)),
-            PostStreamMessage::QuoteLeftClicked { path, target } => match target {
-                QuoteTarget::Local(quoted_no) => {
-                    if let Some(id) = active_id {
-                        let is_private = self.is_tab_private(tabs, topo, id);
+            PostStreamMessage::QuoteLeftClicked { path, target } => {
+                let Some(id) = active_id else {
+                    return PluginTask::none();
+                };
+                let kind = active_kind.unwrap_or(TabKind::Blank);
+                let is_private = self.is_tab_private(tabs, topo, id);
+
+                // Direct unnest of an already-nested child key (e.g. clicking "✕" on local or cross-thread card)
+                if let QuoteTarget::Local(quoted_no) = target
+                    && (crate::model::api::post::is_cross_thread_child_key(quoted_no)
+                        || tabs
+                            .get(id)
+                            .is_some_and(|s| s.nested_quotes.contains(&(path.clone(), quoted_no))))
+                {
+                    let state = tabs.entry_or_default(id, is_private);
+                    state.toggle_quote_at_path(path, quoted_no);
+                    self.push_view_hint(ViewSyncHint::EnsureTab {
+                        tab_id: id,
+                        is_private,
+                    });
+                    self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(id));
+                    return PluginTask::none();
+                }
+
+                let resolved = self.resolve_quote_for_tab_path(tabs, id, &kind, &path, &target);
+                match resolved {
+                    crate::model::api::post::ResolvedQuote::Local(quoted_no) => {
                         let state = tabs.entry_or_default(id, is_private);
                         state.toggle_quote_at_path(path, quoted_no);
                         self.push_view_hint(ViewSyncHint::EnsureTab {
                             tab_id: id,
                             is_private,
                         });
+                        PluginTask::none()
                     }
-                    PluginTask::none()
+                    crate::model::api::post::ResolvedQuote::CrossThread {
+                        board_code,
+                        thread_no,
+                        post_key,
+                    } => {
+                        let child_key = crate::model::api::post::encode_cross_thread_child_key(
+                            &board_code,
+                            post_key,
+                        );
+                        let newly_expanded = tabs
+                            .entry_or_default(id, is_private)
+                            .toggle_quote_at_path(path, child_key);
+                        self.push_view_hint(ViewSyncHint::EnsureTab {
+                            tab_id: id,
+                            is_private,
+                        });
+                        self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(id));
+                        if newly_expanded {
+                            self.request_cross_quote_resolution(
+                                tabs,
+                                topo,
+                                id,
+                                board_code,
+                                thread_no,
+                                post_key,
+                                crate::model::api::RequestPriority::Interactive,
+                            )
+                        } else {
+                            PluginTask::none()
+                        }
+                    }
+                    crate::model::api::post::ResolvedQuote::CrossBoard(board_code) => {
+                        self.open_cross_board_tab(topo, out, board_code)
+                    }
+                    crate::model::api::post::ResolvedQuote::Url(url) => {
+                        out.cross_url_actions.push(CrossUrlRequest {
+                            source_tab: active_id,
+                            url,
+                            mode: CrossUrlMode::OpenChild,
+                        });
+                        PluginTask::none()
+                    }
                 }
-                QuoteTarget::CrossThread {
-                    board_code,
-                    thread_no,
-                    post_no,
-                } => self.open_cross_thread_tab(topo, out, board_code, thread_no, post_no),
-                QuoteTarget::CrossBoard(board_code) => {
-                    self.open_cross_board_tab(topo, out, board_code)
-                }
-                QuoteTarget::Url(url) => {
-                    out.cross_url_actions.push(CrossUrlRequest {
-                        source_tab: active_id,
-                        url,
-                        mode: CrossUrlMode::OpenChild,
-                    });
-                    PluginTask::none()
-                }
-            },
-            PostStreamMessage::QuoteRightClicked { target } => match target {
-                QuoteTarget::Local(quoted_no) => {
-                    if let Some(id) = active_id {
-                        let is_private = self.is_tab_private(tabs, topo, id);
+            }
+            PostStreamMessage::QuoteRightClicked { target } => self.handle_post_stream_message(
+                tabs,
+                media,
+                topo,
+                out,
+                PostStreamMessage::QuoteRightClickedAt {
+                    path: Vec::new(),
+                    target,
+                },
+            ),
+            PostStreamMessage::QuoteRightClickedAt { path, target } => {
+                let Some(id) = active_id else {
+                    return PluginTask::none();
+                };
+                let kind = active_kind.unwrap_or(TabKind::Blank);
+                let is_private = self.is_tab_private(tabs, topo, id);
+                let resolved = self.resolve_quote_for_tab_path(tabs, id, &kind, &path, &target);
+                match resolved {
+                    crate::model::api::post::ResolvedQuote::Local(quoted_no) => {
                         let nav_opt = {
                             let state = tabs.entry_or_default(id, is_private);
                             state.jump_to_local_post(quoted_no).map(|_| {
@@ -617,29 +686,71 @@ impl ChanCore {
                                 )
                             })
                         };
-                        if let (Some(kind), Some((nav, view_mode))) = (active_kind, nav_opt) {
+                        if let Some((nav, view_mode)) = nav_opt {
                             return self.scroll_to_nav_target(tabs, topo, out, &kind, view_mode, nav);
                         }
+                        PluginTask::none()
                     }
-                    PluginTask::none()
+                    crate::model::api::post::ResolvedQuote::CrossThread {
+                        board_code,
+                        thread_no,
+                        post_key,
+                    } => {
+                        let clean_board = crate::model::archive_store::ArchiveStore::clean_board(&board_code);
+                        let raw_no = crate::model::api::post::decode_archive_subpost_key(post_key)
+                            .map(|(n, _)| n)
+                            .unwrap_or(post_key);
+                        let known_t = thread_no
+                            .filter(|&t| t > 0)
+                            .or_else(|| {
+                                tabs.get(id).and_then(|s| {
+                                    s.cross_threads.iter().find_map(|((b, t), th)| {
+                                        (b == &clean_board && th.find_post(post_key).is_some())
+                                            .then_some(*t)
+                                    })
+                                })
+                            })
+                            .or_else(|| {
+                                (!is_private)
+                                    .then(|| {
+                                        self.public_post_to_thread
+                                            .get(&(clean_board.clone(), raw_no))
+                                            .copied()
+                                            .or_else(|| {
+                                                self.archive
+                                                    .lookup_thread_no_for_post(&clean_board, raw_no)
+                                            })
+                                    })
+                                    .flatten()
+                            });
+                        if let Some(t_no) = known_t {
+                            self.open_cross_thread_tab(topo, out, clean_board, t_no, Some(post_key))
+                        } else {
+                            // Unknown thread_no (e.g. unindexed deadlink): resolve via FoolFuuka `/_/api/chan/post/` on tab load!
+                            self.pending_post_url_lookups
+                                .insert((clean_board.clone(), raw_no));
+                            self.open_cross_thread_tab(
+                                topo,
+                                out,
+                                clean_board,
+                                raw_no,
+                                Some(post_key),
+                            )
+                        }
+                    }
+                    crate::model::api::post::ResolvedQuote::CrossBoard(board_code) => {
+                        self.open_cross_board_tab(topo, out, board_code)
+                    }
+                    crate::model::api::post::ResolvedQuote::Url(url) => {
+                        out.cross_url_actions.push(CrossUrlRequest {
+                            source_tab: active_id,
+                            url,
+                            mode: CrossUrlMode::OpenChild,
+                        });
+                        PluginTask::none()
+                    }
                 }
-                QuoteTarget::CrossThread {
-                    board_code,
-                    thread_no,
-                    post_no,
-                } => self.open_cross_thread_tab(topo, out, board_code, thread_no, post_no),
-                QuoteTarget::CrossBoard(board_code) => {
-                    self.open_cross_board_tab(topo, out, board_code)
-                }
-                QuoteTarget::Url(url) => {
-                    out.cross_url_actions.push(CrossUrlRequest {
-                        source_tab: active_id,
-                        url,
-                        mode: CrossUrlMode::OpenChild,
-                    });
-                    PluginTask::none()
-                }
-            },
+            }
             PostStreamMessage::ToggleQuickReply => self.update_inner(
                 tabs,
                 media,

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, button, row, text};
+use iced::widget::{Space, button, container, mouse_area, row, text};
 use iced::{Element, Length, Widget};
 
 use crate::gui::components::post_card::{
@@ -10,7 +10,11 @@ use crate::gui::components::post_card::{
 use crate::gui::components::rich_comment::{QuoteAction, render_selectable_comment};
 use crate::gui::components::thread_view::{post_body_path_card_id, post_path_card_id};
 use crate::gui::components::{PostStreamMessage, ViewContext};
-use crate::model::api::post::{Post, QuoteTarget};
+use crate::model::api::post::{
+    Post, QuoteTarget, format_post_key_display, is_cross_thread_child_key,
+};
+use crate::model::session::CrossQuoteState;
+use crate::model::settings::PostCardWidthMode;
 
 pub use crate::model::session::collect_nested_paths_in_order;
 
@@ -62,10 +66,148 @@ pub fn render_nested_replies_with_width<'a>(
     child_posts.sort_unstable();
 
     for (child_idx, quoted_no) in child_posts.into_iter().enumerate() {
-        if let Some(info) = find_post(quoted_no) {
+        let is_cross = is_cross_thread_child_key(quoted_no);
+        let mut child_path = current_path.to_vec();
+        child_path.push(quoted_no);
+
+        if is_cross {
+            let status_opt: Option<(String, bool)> =
+                match ctx.tab_state.cross_quote_states.get(&quoted_no) {
+                    Some(CrossQuoteState::Loading {
+                        board_code,
+                        post_key,
+                        ..
+                    }) => Some((
+                        format!(
+                            "↳ /{}/#{} — Fetching thread…",
+                            board_code,
+                            format_post_key_display(*post_key)
+                        ),
+                        false,
+                    )),
+                    Some(CrossQuoteState::NotFound {
+                        board_code,
+                        post_key,
+                    }) => Some((
+                        format!(
+                            "↳ /{}/#{} — Not found on 4chan or external archives",
+                            board_code,
+                            format_post_key_display(*post_key)
+                        ),
+                        true,
+                    )),
+                    Some(CrossQuoteState::Resolved { .. }) => None,
+                    None => continue,
+                };
+
+            if let Some((status_label, is_not_found)) = status_opt {
+                let nested_bg = if child_idx % 2 == 0 {
+                    p.bg_input
+                } else {
+                    p.bg_input_alt
+                };
+                let is_nested_focused = !for_screenshot
+                    && ctx.tab_state.focused_nested_path() == Some(child_path.as_slice());
+                let border_color = if is_nested_focused {
+                    p.accent
+                } else {
+                    p.border_subtle
+                };
+                let border_width = if is_nested_focused { 1.5 } else { 1.0 };
+                let fg = if is_not_found { p.text_muted } else { p.accent };
+                let s_body = (11.0 * ctx.font_scale.clamp(0.5, 3.0)).round();
+
+                let stream_avail_parent_w = (ctx.viewport_width - 24.0).max(200.0);
+                let max_parent_outer_w = ctx.effective_max_card_width(stream_avail_parent_w);
+                let depth_indent = (child_path.len().saturating_sub(1) as f32) * 40.0 + 16.0;
+                let stream_avail_nested_w = (stream_avail_parent_w - depth_indent).max(200.0);
+                let avail_nested_outer_w = (max_parent_outer_w - depth_indent).max(200.0);
+                let (status_w_len, status_outer_w) = match ctx.post_card_width_mode {
+                    PostCardWidthMode::Expand => (Length::Fill, stream_avail_nested_w),
+                    PostCardWidthMode::Fixed => (Length::Fixed(avail_nested_outer_w), avail_nested_outer_w),
+                    PostCardWidthMode::Tight => {
+                        let w = 420.0_f32.min(stream_avail_nested_w);
+                        (Length::Fixed(w), w)
+                    }
+                };
+                max_row_width = max_row_width.max(status_outer_w + 24.0);
+
+                let mut hdr_row = row![text(status_label).size(s_body).color(fg)]
+                    .spacing(8)
+                    .align_y(iced::Alignment::Center);
+                if !for_screenshot {
+                    let unnest_path = current_path.to_vec();
+                    let unnest_btn = button(text("✕").size(10).wrapping(Wrapping::None))
+                        .on_press(PostStreamMessage::QuoteLeftClicked {
+                            path: unnest_path,
+                            target: QuoteTarget::Local(quoted_no),
+                        })
+                        .padding([1, 4])
+                        .style(move |_theme, _status| iced::widget::button::Style {
+                            background: Some(p.danger.into()),
+                            text_color: p.text_primary,
+                            border: iced::Border {
+                                radius: 3.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        });
+                    hdr_row = hdr_row
+                        .push(Space::new().width(Length::Fill).boxed())
+                        .push(unnest_btn.boxed());
+                }
+
+                let inner_card = container(hdr_row)
+                    .id(post_path_card_id(&child_path))
+                    .padding(8)
+                    .width(status_w_len)
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(nested_bg.into()),
+                        border: iced::Border {
+                            color: border_color,
+                            width: border_width,
+                            radius: 6.0.into(),
+                        },
+                        ..Default::default()
+                    });
+
+                let card_el: Element<'a, PostStreamMessage> = if for_screenshot {
+                    inner_card.boxed()
+                } else {
+                    mouse_area(inner_card)
+                        .on_press(PostStreamMessage::NestedPostFocused(child_path))
+                        .boxed()
+                };
+                let row_len = if matches!(status_w_len, Length::Fixed(_)) {
+                    Length::Fixed(status_outer_w + 24.0)
+                } else {
+                    Length::Fill
+                };
+                elements.push(
+                    row![Space::new().width(Length::Fixed(20.0)), card_el]
+                        .spacing(4)
+                        .width(row_len)
+                        .boxed(),
+                );
+                continue;
+            }
+        }
+
+        let resolved_info = if is_cross {
+            ctx.tab_state
+                .cross_post_by_child_key(quoted_no)
+                .map(|(p, t_no, b_code)| NestedPostInfo {
+                    post: p,
+                    board_code: b_code,
+                    thread_no: t_no,
+                    show_board_code: true,
+                })
+        } else {
+            find_post(quoted_no)
+        };
+
+        if let Some(info) = resolved_info {
             let quoted_post = info.post;
-            let mut child_path = current_path.to_vec();
-            child_path.push(quoted_no);
 
             let num_prefix = if info.show_board_code {
                 format!("↳ /{}/#", info.board_code)
@@ -74,10 +216,21 @@ pub fn render_nested_replies_with_width<'a>(
             };
 
             let quoted_key = quoted_post.stream_key();
+            let comment_cache_key = if is_cross { quoted_no } else { quoted_key };
             let is_you = ctx.tab_state.is_you_post(quoted_post.no);
             let quotes_you = ctx.tab_state.quotes_you_post(quoted_post);
 
-            let nested_replies = replies_map.get(&quoted_key).cloned().unwrap_or_default();
+            let nested_replies = if is_cross {
+                ctx.tab_state
+                    .cross_threads_replies
+                    .get(&(info.board_code.to_string(), info.thread_no))
+                    .and_then(|m| m.get(&quoted_key))
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                replies_map.get(&quoted_key).cloned().unwrap_or_default()
+            };
+            let replies_count = nested_replies.len();
             let replies_row =
                 crate::gui::components::rich_comment::render_reply_backlinks_with_you(
                     nested_replies,
@@ -90,16 +243,15 @@ pub fn render_nested_replies_with_width<'a>(
                         QuoteAction::LeftClicked { path, target } => {
                             PostStreamMessage::QuoteLeftClicked { path, target }
                         }
-                        QuoteAction::RightClicked { target } => {
-                            PostStreamMessage::QuoteRightClicked { target }
+                        QuoteAction::RightClicked { path, target } => {
+                            PostStreamMessage::QuoteRightClickedAt { path, target }
                         }
                     },
                 );
 
-            let comment_el = quoted_post
-                .com
-                .as_deref()
-                .map(|com| render_selectable_comment(ctx, com, &child_path, quoted_key, 11.0));
+            let comment_el = quoted_post.com.as_deref().map(|com| {
+                render_selectable_comment(ctx, com, &child_path, comment_cache_key, 11.0)
+            });
 
             let (deeper_children, deeper_max_row_w) = render_nested_replies_with_width(
                 &child_path,
@@ -117,6 +269,7 @@ pub fn render_nested_replies_with_width<'a>(
             let available_h = (ctx.viewport_height - 110.0).max(200.0);
 
             let nested_media_mode = ctx.tab_state.media_expansion_mode_at_path(&child_path);
+            let ext_media_no = if is_cross { quoted_no } else { quoted_post.no };
             let (_, nested_media, should_push_down, _) = build_thread_post_media_with_zoom(
                 ctx.with_layout(stream_avail_nested_w + 24.0, available_h, 110.0),
                 PostMediaRequest {
@@ -130,7 +283,7 @@ pub fn render_nested_replies_with_width<'a>(
                     on_toggle_zoom: (!for_screenshot)
                         .then(|| PostStreamMessage::ToggleZoomMedia(child_path.clone())),
                     on_open_external: (!for_screenshot)
-                        .then_some(PostStreamMessage::OpenMediaExternal(quoted_post.no)),
+                        .then_some(PostStreamMessage::OpenMediaExternal(ext_media_no)),
                     layout: PostMediaLayoutConfig {
                         max_inner_width: (avail_nested_outer_w - 16.0).max(160.0),
                         max_expanded_height: available_h,
@@ -141,7 +294,15 @@ pub fn render_nested_replies_with_width<'a>(
             );
 
             let is_expanded_media = nested_media_mode.is_expanded();
-            let replies_count = replies_map.get(&quoted_key).map_or(0, Vec::len);
+            let source_pill_lbl = is_cross.then(|| format!("/{}/#{}", info.board_code, info.thread_no));
+            let mut leading_items = Vec::new();
+            if let Some(ref lbl) = source_pill_lbl {
+                leading_items.push(HeaderItemSpec {
+                    label: lbl,
+                    font_size: 11.0,
+                    horizontal_padding: 8.0,
+                });
+            }
             let unnest_spec = [HeaderItemSpec {
                 label: "✕",
                 font_size: 10.0,
@@ -174,7 +335,7 @@ pub fn render_nested_replies_with_width<'a>(
                     show_op_badge: false,
                     show_sticky_badge: false,
                     show_deleted_badge: false,
-                    leading_header_items: &[],
+                    leading_header_items: &leading_items,
                     trailing_header_items: &[],
                     right_header_items: right_items,
                     min_inner_width: deeper_max_row_w,
@@ -212,6 +373,37 @@ pub fn render_nested_replies_with_width<'a>(
                 .replies_row(replies_row)
                 .comment(comment_el);
 
+            if let Some(lbl) = source_pill_lbl {
+                let source_badge_inner = container(
+                    text(lbl)
+                        .size(11)
+                        .wrapping(Wrapping::None)
+                        .color(p.accent),
+                )
+                .padding([1, 4])
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.bg_input.into()),
+                    border: iced::Border {
+                        color: p.border_color,
+                        width: 1.0,
+                        radius: 3.0.into(),
+                    },
+                    ..Default::default()
+                });
+                if for_screenshot {
+                    card = card.push_leading_header(source_badge_inner);
+                } else {
+                    let source_badge = mouse_area(source_badge_inner)
+                        .on_press(PostStreamMessage::OpenThread {
+                            board_code: info.board_code.to_string(),
+                            thread_no: info.thread_no,
+                            post_no: quoted_key,
+                        })
+                        .interaction(iced::mouse::Interaction::Pointer);
+                    card = card.push_leading_header(source_badge);
+                }
+            }
+
             if !for_screenshot {
                 let unnest_path = current_path.to_vec();
                 let unnest_btn = button(text("✕").size(10).wrapping(Wrapping::None))
@@ -229,6 +421,17 @@ pub fn render_nested_replies_with_width<'a>(
                         },
                         ..Default::default()
                     });
+                let num_right_msg = if is_cross {
+                    PostStreamMessage::OpenThread {
+                        board_code: info.board_code.to_string(),
+                        thread_no: info.thread_no,
+                        post_no: quoted_key,
+                    }
+                } else {
+                    PostStreamMessage::QuoteRightClicked {
+                        target: QuoteTarget::Local(quoted_key),
+                    }
+                };
                 card = card
                     .push_right_header(unnest_btn)
                     .on_number_click(PostStreamMessage::QuotePostInThread {
@@ -236,9 +439,7 @@ pub fn render_nested_replies_with_width<'a>(
                         thread_no: info.thread_no,
                         post_no: quoted_key,
                     })
-                    .on_number_right_click(PostStreamMessage::QuoteRightClicked {
-                        target: QuoteTarget::Local(quoted_key),
-                    })
+                    .on_number_right_click(num_right_msg)
                     .on_press(PostStreamMessage::NestedPostFocused(child_path));
             }
 

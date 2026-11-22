@@ -959,8 +959,10 @@ impl ChanClient {
         }))
     }
 
-    /// Resolves `(board, post_no)` to its parent `thread_no` using local `ArchiveStore` threads
-    /// first (when `store` is `Some`) and falling back to FoolFuuka `/_/api/chan/post/`.
+    /// Resolves `(board, post_no)` to its parent `thread_no` using:
+    /// 1. Local `ArchiveStore` SQLite `post_index` (plus local archived folders when `store` is `Some`);
+    /// 2. FoolFuuka `ExternalArchive` `/_/api/chan/post/?board=<board>&num=<post_no>`;
+    /// 3. Final live-`ChanSite` OP thread check (in case `post_no` is a live OP not yet archived).
     pub async fn resolve_post_thread_no(
         &self,
         board: &str,
@@ -969,28 +971,204 @@ impl ChanClient {
         priority: RequestPriority,
     ) -> Result<u64, ApiError> {
         let clean_board = ArchiveStore::clean_board(board);
+        let raw_no = super::post::decode_archive_subpost_key(post_no)
+            .map(|(n, _)| n)
+            .unwrap_or(post_no);
+
         if let Some(s) = store {
-            if s.find_thread_dir(&clean_board, post_no).is_some() {
-                return Ok(post_no);
+            if let Some(t_no) = s.lookup_thread_no_for_post(&clean_board, raw_no) {
+                return Ok(t_no);
             }
-            for (b, dir) in s.find_archived_thread_folders() {
-                if !b.eq_ignore_ascii_case(&clean_board) {
-                    continue;
-                }
-                if let Ok(raw) = std::fs::read_to_string(dir.join("thread.json"))
-                    && let Ok(t) = parse_thread(&raw)
-                    && t.find_post(post_no).is_some()
-                    && let Some(op) = t.op()
-                {
-                    return Ok(op.no);
-                }
+            if s.find_thread_dir(&clean_board, raw_no).is_some() {
+                return Ok(raw_no);
             }
         }
 
-        let (lookup, _) = self
-            .resolve_post_from_external_archives(&clean_board, post_no, false, priority)
-            .await?;
-        Ok(lookup.thread_no)
+        if let Ok((lookup, _)) = self
+            .resolve_post_from_external_archives(&clean_board, raw_no, false, priority)
+            .await
+        {
+            return Ok(lookup.thread_no);
+        }
+
+        if !matches!(self.transport, TransportBackend::Fixture) {
+            let op_url = self.site.thread_url(&clean_board, raw_no);
+            if let TransportOutcome::Ok(text) = self
+                .send_conditional_get_with_origin(&RateLimitOrigin::ChanSite, &op_url, None, priority)
+                .await
+                && let Ok(remote_thread) = parse_thread(&text)
+                && remote_thread.find_post(raw_no).is_some()
+            {
+                let save_store = store.filter(|_| self.auto_archive());
+                if let Some(ss) = save_store {
+                    let _ = ss.save_thread(&clean_board, raw_no, &remote_thread);
+                }
+                self.download_thread_thumbnails(save_store, &clean_board, &remote_thread);
+                return Ok(raw_no);
+            }
+        }
+
+        Err(ApiError::NotFound(format!(
+            "Post /{clean_board}/#{raw_no} not found on 4chan or external archives"
+        )))
+    }
+
+    /// Fetches or stale-cache-refreshes `(board, thread_no)` to resolve `target_post_key` for an
+    /// inline cross-thread quote expansion, honoring `priority`, `auto_archive`, and `PrivateTab`
+    /// (`store == None`) isolation.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn fetch_thread_for_cross_quote(
+        &self,
+        board: &str,
+        thread_no: u64,
+        target_post_key: u64,
+        store: Option<&ArchiveStore>,
+        existing_in_ram: Option<Thread>,
+        force_refresh: bool,
+        priority: RequestPriority,
+    ) -> Result<Thread, ApiError> {
+        let clean_board = ArchiveStore::clean_board(board);
+        let disk_existing = store.and_then(|s| s.load_thread(&clean_board, thread_no));
+
+        if !force_refresh
+            && let Some(ref local_t) = disk_existing
+        {
+            if local_t.find_post(target_post_key).is_some() {
+                let save_store =
+                    store.filter(|s| self.auto_archive() || s.find_thread_dir(&clean_board, thread_no).is_some());
+                self.download_thread_thumbnails(save_store, &clean_board, local_t);
+                return Ok(local_t.clone());
+            }
+            if local_t.is_dead() && local_t.external_archive_synced {
+                return Err(ApiError::NotFound(format!(
+                    "Post /{clean_board}/#{target_post_key} absent from dead synced thread #{thread_no}"
+                )));
+            }
+        }
+
+        let effective_force = force_refresh || disk_existing.is_some();
+        let base_existing = match (existing_in_ram, disk_existing) {
+            (Some(ram_t), Some(disk_t)) => Some(super::merge_thread_posts(&disk_t, &ram_t)),
+            (Some(ram_t), None) => Some(ram_t),
+            (None, Some(disk_t)) => Some(disk_t),
+            (None, None) => None,
+        };
+
+        if !effective_force || matches!(self.transport, TransportBackend::Fixture) {
+            let mut fetched = self
+                .fetch_thread_with_priority(&clean_board, thread_no, store, priority)
+                .await?;
+            if let Some(ref prev) = base_existing {
+                fetched = super::merge_thread_posts(prev, &fetched);
+            }
+            if fetched.find_post(target_post_key).is_none()
+                && !fetched.external_archive_synced
+                && !matches!(self.transport, TransportBackend::Fixture)
+                && let Ok(ext_t) = self
+                    .fetch_from_external_archives(&clean_board, thread_no, priority)
+                    .await
+            {
+                let was_dead = fetched.is_dead();
+                fetched = super::merge_thread_posts(&fetched, &ext_t);
+                if !was_dead {
+                    if let Some(op) = fetched.posts.first_mut() {
+                        op.archived = None;
+                    }
+                    fetched.external_archive_synced = false;
+                }
+            }
+            if let Some(s) = store
+                && (self.auto_archive() || s.find_thread_dir(&clean_board, thread_no).is_some())
+            {
+                let _ = s.save_thread(&clean_board, thread_no, &fetched);
+            }
+            return Ok(fetched);
+        }
+
+        // Unconditional stale-cache refresh on `priority` lane (skips stale IMS & 10s same-thread guard)
+        let url = self.site.thread_url(&clean_board, thread_no);
+        match self
+            .send_conditional_get_with_origin(&RateLimitOrigin::ChanSite, &url, None, priority)
+            .await
+        {
+            TransportOutcome::Ok(text) => {
+                self.rate_limiter.record_thread_poll(&clean_board, thread_no);
+                let remote_thread = parse_thread(&text)?;
+                let mut merged = match &base_existing {
+                    Some(prev) => super::merge_thread_posts(prev, &remote_thread),
+                    None => remote_thread,
+                };
+                if merged.find_post(target_post_key).is_none()
+                    && !merged.external_archive_synced
+                    && let Ok(ext_t) = self
+                        .fetch_from_external_archives(&clean_board, thread_no, priority)
+                        .await
+                {
+                    let was_dead = merged.is_dead();
+                    merged = super::merge_thread_posts(&merged, &ext_t);
+                    if !was_dead {
+                        if let Some(op) = merged.posts.first_mut() {
+                            op.archived = None;
+                        }
+                        merged.external_archive_synced = false;
+                    }
+                }
+                let save_store = store.filter(|s| {
+                    self.auto_archive() || s.find_thread_dir(&clean_board, thread_no).is_some()
+                });
+                if let Some(ss) = save_store {
+                    let _ = ss.save_thread(&clean_board, thread_no, &merged);
+                }
+                self.download_thread_thumbnails(save_store, &clean_board, &merged);
+                Ok(merged)
+            }
+            TransportOutcome::NotFound => {
+                if let Ok(ext_t) = self
+                    .fetch_from_external_archives(&clean_board, thread_no, priority)
+                    .await
+                {
+                    let mut merged = match &base_existing {
+                        Some(prev) => super::merge_thread_posts(prev, &ext_t),
+                        None => ext_t,
+                    };
+                    if let Some(op) = merged.posts.first_mut() {
+                        op.archived = Some(1);
+                    }
+                    merged.external_archive_synced = true;
+                    let save_store = store.filter(|s| {
+                        self.auto_archive() || s.find_thread_dir(&clean_board, thread_no).is_some()
+                    });
+                    if let Some(ss) = save_store {
+                        let _ = ss.save_thread(&clean_board, thread_no, &merged);
+                    }
+                    self.download_thread_thumbnails(save_store, &clean_board, &merged);
+                    return Ok(merged);
+                }
+                if let Some(mut prev) = base_existing {
+                    if let Some(op) = prev.posts.first_mut() {
+                        op.archived = Some(1);
+                    }
+                    prev.external_archive_synced = true;
+                    if let Some(s) = store
+                        && s.find_thread_dir(&clean_board, thread_no).is_some()
+                    {
+                        let _ = s.save_thread(&clean_board, thread_no, &prev);
+                    }
+                    return Ok(prev);
+                }
+                Err(ApiError::NotFound(format!(
+                    "Thread /{clean_board}/{thread_no} returned 404 Not Found"
+                )))
+            }
+            TransportOutcome::RateLimited(msg) => Err(ApiError::InvalidFormat(msg)),
+            TransportOutcome::NotModified | TransportOutcome::Unavailable => {
+                base_existing.ok_or_else(|| {
+                    ApiError::InvalidFormat(format!(
+                        "Thread /{clean_board}/{thread_no} unavailable during refresh"
+                    ))
+                })
+            }
+        }
     }
 
     async fn fetch_thread_inner(

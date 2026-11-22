@@ -119,6 +119,10 @@ pub enum PostStreamMessage {
     QuoteRightClicked {
         target: QuoteTarget,
     },
+    QuoteRightClickedAt {
+        path: Vec<u64>,
+        target: QuoteTarget,
+    },
     CommentAction {
         path: Vec<u64>,
         post_no: u64,

@@ -113,6 +113,7 @@ pub struct ChanTabViewCache {
     pub measured_layout_cache: Arc<RwLock<MeasuredLayoutCache>>,
     synced_clear_epoch: u64,
     synced_nested_quotes: Vec<(NestedReplyPath, u64)>,
+    synced_cross_quote_gen: u64,
 }
 
 impl Default for ChanTabViewCache {
@@ -130,6 +131,7 @@ impl ChanTabViewCache {
             measured_layout_cache: Arc::new(RwLock::new(MeasuredLayoutCache::default())),
             synced_clear_epoch: 0,
             synced_nested_quotes: Vec::new(),
+            synced_cross_quote_gen: 0,
         }
     }
 
@@ -143,7 +145,9 @@ impl ChanTabViewCache {
     pub fn sync_after_mutation(&mut self, session: &TabSession) {
         if self.synced_clear_epoch != session.body_pool_clear_epoch {
             self.rebuild_comment_contents(session);
-        } else if self.synced_nested_quotes != session.nested_quotes {
+        } else if self.synced_nested_quotes != session.nested_quotes
+            || self.synced_cross_quote_gen != session.cross_quote_generation
+        {
             let mut active_nested: Vec<NestedReplyPath> =
                 Vec::with_capacity(session.nested_quotes.len());
             for (parent_path, target_no) in &session.nested_quotes {
@@ -156,6 +160,7 @@ impl ChanTabViewCache {
                 path.len() <= 1 || active_nested.iter().any(|ap| ap.as_slice() == path)
             });
             self.synced_nested_quotes = session.nested_quotes.clone();
+            self.synced_cross_quote_gen = session.cross_quote_generation;
         }
 
         if !session.draft.is_open && session.draft.comment.is_empty() {
@@ -174,6 +179,7 @@ impl ChanTabViewCache {
         }
         let _ = self.sync_body_pool(session);
         self.synced_nested_quotes = session.nested_quotes.clone();
+        self.synced_cross_quote_gen = session.cross_quote_generation;
         if session.draft.is_open && !session.draft.preview_mode {
             self.sync_draft_comment_editor(session);
         }
@@ -344,6 +350,11 @@ impl ChanTabViewCache {
                     .get(quoted_no)
                     .cloned()
                     .or_else(|| stream.find_by_no(*quoted_no).and_then(|i| i.post.clean_com()))
+                    .or_else(|| {
+                        crate::model::api::post::is_cross_thread_child_key(*quoted_no).then(|| {
+                            session.clean_comment_for_post(None, *quoted_no)
+                        })
+                    })
                 {
                     let annotated = session.annotate_clean_com(clean);
                     if !annotated.is_empty() {
@@ -650,6 +661,7 @@ impl ChanTabViewCache {
         self.comment_contents.clear();
         self.synced_clear_epoch = session.body_pool_clear_epoch;
         self.synced_nested_quotes = session.nested_quotes.clone();
+        self.synced_cross_quote_gen = session.cross_quote_generation;
         let _ = self.sync_body_pool(session);
     }
 

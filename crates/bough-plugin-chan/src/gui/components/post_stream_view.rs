@@ -705,8 +705,8 @@ impl PostStreamView {
                 QuoteAction::LeftClicked { path, target } => {
                     PostStreamMessage::QuoteLeftClicked { path, target }
                 }
-                QuoteAction::RightClicked { target } => {
-                    PostStreamMessage::QuoteRightClicked { target }
+                QuoteAction::RightClicked { path, target } => {
+                    PostStreamMessage::QuoteRightClickedAt { path, target }
                 }
             },
         );
