@@ -9,6 +9,7 @@ use bough_egui::{
     EguiViewContext, PluginSnapshot, compute_thumbnail_pixel_dims, contrast_text_on_highlight,
     mark_card_pointer_consumed, mark_middle_press_consumed, media_key_to_uri,
     record_tab_private_media, reset_card_interaction_flags, trilinear_mipmap_texture_options,
+    was_card_pointer_consumed, was_middle_press_consumed,
 };
 use bough_runtime::MediaStore;
 use egui::{
@@ -444,7 +445,7 @@ fn render_catalog_card(
     let cid = egui_catalog_card_id(tab_id, thread.no);
     ui.ctx().data_mut(|d| d.insert_temp(cid, card_rect));
 
-    if ui.rect_contains_pointer(card_rect) {
+    if ui.rect_contains_pointer(card_rect) && !was_card_pointer_consumed(ui.ctx()) {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         let open_title = format!("/{board_code}/ - {}", thread.display_title());
         if ui
@@ -457,10 +458,12 @@ fn render_catalog_card(
                 thread_no: thread.no,
                 title: open_title,
             }));
-        } else if ui.ctx().input(|i| {
-            i.pointer.button_clicked(PointerButton::Middle)
-                || i.pointer.button_pressed(PointerButton::Middle)
-        }) {
+        } else if !was_middle_press_consumed(ui.ctx())
+            && ui.ctx().input(|i| {
+                i.pointer.button_clicked(PointerButton::Middle)
+                    || i.pointer.button_pressed(PointerButton::Middle)
+            })
+        {
             mark_middle_press_consumed(ui.ctx());
             if ui
                 .ctx()

@@ -10,7 +10,7 @@ use bough_core::{ImageScalingMode, TabId};
 use bough_egui::{
     AppPalette, CardSlotRects, EguiViewContext, PluginSnapshot, compute_egui_stream_geometry_key,
     compute_thumbnail_pixel_dims, mark_card_pointer_consumed, media_key_to_uri,
-    reset_card_interaction_flags, trilinear_mipmap_texture_options,
+    reset_card_interaction_flags, trilinear_mipmap_texture_options, was_card_pointer_consumed,
 };
 use bough_runtime::{MediaStore, ScrollOp};
 use egui::{
@@ -1119,7 +1119,10 @@ pub(crate) fn render_single_gallery_card(
         ui.ctx().data_mut(|d| d.insert_temp(gid, card_rect));
     }
 
-    if !for_screenshot && ui.rect_contains_pointer(card_rect) {
+    if !for_screenshot
+        && ui.rect_contains_pointer(card_rect)
+        && !was_card_pointer_consumed(ui.ctx())
+    {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         if thumb_clicked {
             mark_card_pointer_consumed(ui.ctx());

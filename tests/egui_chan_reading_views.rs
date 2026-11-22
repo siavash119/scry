@@ -6972,6 +6972,293 @@ fn test_egui_settings_4chan_x_filters_active_rules_pill_wraps_cleanly_inside_car
     }
 }
 
+#[test]
+fn test_egui_middle_mouse_click_toggles_autoscroll_and_hold_drag_exits_on_release() {
+    use rschan::egui_view::ChanEguiView;
+    use rschan::model::api::catalog::{CatalogPage, CatalogThread};
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_middle_click_toggle_vs_hold_drag_autoscroll");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let mut sim_time = 1.0_f64;
+    let mut run_events = |shell: &mut BrowserShell, events: Vec<egui::Event>| {
+        sim_time += 0.04;
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(sim_time),
+                predicted_dt: 0.04,
+                events,
+                ..Default::default()
+            },
+        )
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/999000");
+    let posts: Vec<Post> = (0..60_u64)
+        .map(|i| Post {
+            no: 999_000 + i,
+            resto: if i == 0 { 0 } else { 999_000 },
+            time: 1_718_000_000 + i,
+            name: "Anonymous".to_string(),
+            com: Some(format!(
+                "Post #{i} line 1<br>line 2<br>line 3<br>line 4<br>line 5"
+            )),
+            ..Default::default()
+        })
+        .collect();
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(Thread { posts }),
+        },
+    );
+    let _ = run_events(&mut shell, Vec::new());
+    let _ = run_events(&mut shell, Vec::new());
+
+    let origin = egui::pos2(640.0, 300.0);
+    let drag_down = egui::pos2(640.0, 480.0);
+
+    // 1. Just clicking middle mouse (press on frame A, release on frame B without dragging):
+    //    toggles auto-scroll ON, scrolls when moving mouse, and clicking middle mouse again toggles it OFF!
+    let _ = run_events(
+        &mut shell,
+        vec![
+            egui::Event::PointerMoved(origin),
+            egui::Event::PointerButton {
+                pos: origin,
+                button: egui::PointerButton::Middle,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(
+        shell
+            .router()
+            .plugin_view::<ChanEguiView>(CHAN_PLUGIN_ID)
+            .is_some_and(|v| v.is_post_stream_autoscroll_active(tab_id)),
+        "Middle mouse press must activate auto-scroll"
+    );
+
+    // Release middle mouse within small wheel-click jitter (2px <= 6px threshold) -> stays latched ON!
+    let slight_jitter = egui::pos2(origin.x + 1.0, origin.y + 2.0);
+    let _ = run_events(
+        &mut shell,
+        vec![
+            egui::Event::PointerMoved(slight_jitter),
+            egui::Event::PointerButton {
+                pos: slight_jitter,
+                button: egui::PointerButton::Middle,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(
+        shell
+            .router()
+            .plugin_view::<ChanEguiView>(CHAN_PLUGIN_ID)
+            .is_some_and(|v| v.is_post_stream_autoscroll_active(tab_id)),
+        "Releasing a plain middle-click without dragging must keep auto-scroll latched ON"
+    );
+
+    // Move pointer downward without holding any button -> scrolls!
+    for _ in 0..6 {
+        let _ = run_events(&mut shell, vec![egui::Event::PointerMoved(drag_down)]);
+    }
+    let toggled_scroll_y = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map_or(0.0, |s| s.scroll_y);
+    assert!(
+        toggled_scroll_y > 80.0,
+        "Toggled auto-scroll must scroll as pointer moves (got {toggled_scroll_y})"
+    );
+
+    // Click middle mouse a second time -> toggles auto-scroll OFF!
+    let _ = run_events(
+        &mut shell,
+        vec![egui::Event::PointerButton {
+            pos: drag_down,
+            button: egui::PointerButton::Middle,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    let _ = run_events(
+        &mut shell,
+        vec![egui::Event::PointerButton {
+            pos: drag_down,
+            button: egui::PointerButton::Middle,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(
+        !shell
+            .router()
+            .plugin_view::<ChanEguiView>(CHAN_PLUGIN_ID)
+            .is_some_and(|v| v.is_post_stream_autoscroll_active(tab_id)),
+        "Second middle-click must toggle auto-scroll OFF"
+    );
+
+    // 2. Click-and-hold middle mouse + drag -> scrolls while held, and EXITS as soon as middle mouse is released!
+    let before_hold_drag_y = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map_or(0.0, |s| s.scroll_y);
+
+    let _ = run_events(
+        &mut shell,
+        vec![
+            egui::Event::PointerMoved(origin),
+            egui::Event::PointerButton {
+                pos: origin,
+                button: egui::PointerButton::Middle,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    // Hold middle mouse down and drag downward across several frames
+    for _ in 0..6 {
+        let _ = run_events(&mut shell, vec![egui::Event::PointerMoved(drag_down)]);
+    }
+    assert!(
+        shell
+            .router()
+            .plugin_view::<ChanEguiView>(CHAN_PLUGIN_ID)
+            .is_some_and(|v| v.is_post_stream_autoscroll_active(tab_id)),
+        "Auto-scroll must remain active while middle mouse is held and dragged"
+    );
+    let during_hold_drag_y = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map_or(0.0, |s| s.scroll_y);
+    assert!(
+        during_hold_drag_y > before_hold_drag_y + 80.0,
+        "Hold-and-drag must scroll while middle mouse is held ({before_hold_drag_y} -> {during_hold_drag_y})"
+    );
+
+    // Even if user moves back near origin while STILL holding middle mouse, releasing exits!
+    let _ = run_events(&mut shell, vec![egui::Event::PointerMoved(origin)]);
+    let _ = run_events(
+        &mut shell,
+        vec![egui::Event::PointerButton {
+            pos: origin,
+            button: egui::PointerButton::Middle,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(
+        !shell
+            .router()
+            .plugin_view::<ChanEguiView>(CHAN_PLUGIN_ID)
+            .is_some_and(|v| v.is_post_stream_autoscroll_active(tab_id)),
+        "Releasing middle mouse after holding and dragging must immediately exit auto-scroll"
+    );
+
+    // Moving pointer further downward after release must NOT scroll!
+    let settled_y = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map_or(0.0, |s| s.scroll_y);
+    for _ in 0..4 {
+        let _ = run_events(&mut shell, vec![egui::Event::PointerMoved(drag_down)]);
+    }
+    let post_release_y = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map_or(0.0, |s| s.scroll_y);
+    assert_eq!(
+        settled_y, post_release_y,
+        "Scroll offset must stay completely stationary after hold-drag release"
+    );
+
+    // 3. Catalog view: exiting toggled auto-scroll by middle-clicking over a catalog card must NOT open a background tab!
+    let cat_tab = open_url_and_settle(&mut shell, &ctx, screen, "/g/catalog");
+    let cat_threads: Vec<CatalogThread> = (0..24_u64)
+        .map(|i| CatalogThread {
+            no: 999_500 + i,
+            time: 1_718_100_000 + i * 60,
+            sub: Some(format!("CatAuto_{i}")),
+            com: Some("Teaser".to_string()),
+            ..Default::default()
+        })
+        .collect();
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CatalogLoaded {
+            tab_id: cat_tab,
+            result: Ok(vec![CatalogPage {
+                page: 1,
+                threads: cat_threads,
+            }]),
+        },
+    );
+    let _ = run_events(&mut shell, Vec::new());
+    let tabs_before = shell.focused_tree().map_or(0, |t| t.nodes.len());
+    let cat_card_rect = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_catalog_card_id(cat_tab, 999_500),
+    )
+    .expect("catalog card 0");
+    let margin_pt = egui::pos2(cat_card_rect.min.x - 8.0, cat_card_rect.center().y);
+
+    // Toggle auto-scroll ON in catalog margin
+    let _ = run_events(
+        &mut shell,
+        vec![
+            egui::Event::PointerMoved(margin_pt),
+            egui::Event::PointerButton {
+                pos: margin_pt,
+                button: egui::PointerButton::Middle,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: margin_pt,
+                button: egui::PointerButton::Middle,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    // Now middle-click directly over `cat_card_rect` to exit auto-scroll -> must NOT open background tab!
+    let card_center = cat_card_rect.center();
+    let _ = run_events(
+        &mut shell,
+        vec![
+            egui::Event::PointerMoved(card_center),
+            egui::Event::PointerButton {
+                pos: card_center,
+                button: egui::PointerButton::Middle,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = run_events(
+        &mut shell,
+        vec![egui::Event::PointerButton {
+            pos: card_center,
+            button: egui::PointerButton::Middle,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    let tabs_after = shell.focused_tree().map_or(0, |t| t.nodes.len());
+    assert_eq!(
+        tabs_before, tabs_after,
+        "Middle-clicking over a catalog card to exit active auto-scroll must not open a background thread"
+    );
+}
+
+
 
 
 
