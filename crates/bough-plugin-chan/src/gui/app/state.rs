@@ -882,7 +882,7 @@ impl ChanTabViewCache {
     }
 
     /// Synchronizes the Quick Reply `draft_comment_content` (`text_editor::Content`) with `session.draft.comment`
-    /// and positions the cursor at the end of the buffer when updated externally (e.g. quoting a post).
+    /// and positions the cursor at `session.draft.resolved_comment_byte_range()` when updated externally (e.g. quoting a post).
     pub fn sync_draft_comment_editor(&mut self, session: &TabSession) {
         let needs_sync = match &self.draft_comment_content {
             Some(content) => content.text() != session.draft.comment,
@@ -891,15 +891,21 @@ impl ChanTabViewCache {
         if needs_sync {
             let mut content =
                 iced::widget::text_editor::Content::with_text(&session.draft.comment);
-            content.perform(iced::widget::text_editor::Action::Move(
-                iced::widget::text_editor::Motion::DocumentEnd,
-            ));
+            let (start_b, end_b) = session.draft.resolved_comment_byte_range();
+            let position = byte_offset_to_iced_position(&session.draft.comment, end_b);
+            let selection = (start_b != end_b)
+                .then(|| byte_offset_to_iced_position(&session.draft.comment, start_b));
+            content.move_to(iced::widget::text_editor::Cursor {
+                position,
+                selection,
+            });
             self.draft_comment_content = Some(content);
             self.draft_comment_generation = ContentGeneration::next();
         }
     }
 
-    /// Applies an editable `text_editor::Action` to the Quick Reply comment buffer and keeps `session.draft.comment` synchronized.
+    /// Applies an editable `text_editor::Action` to the Quick Reply comment buffer and keeps `session.draft.comment`
+    /// and `session.draft.comment_cursor` synchronized.
     pub fn apply_draft_comment_action(
         &mut self,
         session: &mut TabSession,
@@ -912,8 +918,49 @@ impl ChanTabViewCache {
             if is_edit {
                 session.draft.comment = content.text();
             }
+            let (start_b, end_b) =
+                iced_cursor_to_byte_range(&session.draft.comment, content.cursor());
+            session.draft.set_comment_cursor_bytes(start_b, end_b);
         }
     }
+}
+
+fn iced_position_to_byte_offset(text: &str, pos: iced::widget::text::Position) -> usize {
+    let mut byte_offset = 0usize;
+    for (line_i, line_str) in text.split('\n').enumerate() {
+        if line_i == pos.line {
+            let col = pos.index.min(line_str.len());
+            let mut b = (byte_offset + col).min(text.len());
+            while b > byte_offset && !text.is_char_boundary(b) {
+                b -= 1;
+            }
+            return b;
+        }
+        byte_offset = (byte_offset + line_str.len() + 1).min(text.len());
+    }
+    text.len()
+}
+
+fn iced_cursor_to_byte_range(
+    text: &str,
+    cursor: iced::widget::text_editor::Cursor,
+) -> (usize, usize) {
+    let head = iced_position_to_byte_offset(text, cursor.position);
+    let anchor = cursor
+        .selection
+        .map_or(head, |sel| iced_position_to_byte_offset(text, sel));
+    (anchor.min(head), anchor.max(head))
+}
+
+fn byte_offset_to_iced_position(text: &str, target_byte: usize) -> iced::widget::text::Position {
+    let clamped = crate::model::draft::PostDraft::clamp_comment_byte(text, target_byte);
+    let prefix = &text[..clamped];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count();
+    let index = match prefix.rfind('\n') {
+        Some(nl_pos) => clamped - (nl_pos + 1),
+        None => clamped,
+    };
+    iced::widget::text::Position { line, index }
 }
 
 /// `TabId`-keyed Iced presentation cache store owning per-tab [`ChanTabViewCache`] instances and

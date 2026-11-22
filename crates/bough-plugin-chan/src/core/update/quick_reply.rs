@@ -844,15 +844,27 @@ impl ChanCore {
             QuickReplyMessage::CommentChanged(val) => {
                 let state = tabs.entry_or_default(target_id, is_priv);
                 state.draft.comment = val;
+                if let Some((a, b)) = state.draft.comment_cursor {
+                    state.draft.set_comment_cursor_bytes(a, b);
+                }
                 self.push_view_hint(ViewSyncHint::SyncDraftEditor {
                     tab_id: target_id,
                     is_private: is_priv,
                 });
                 PluginTask::none()
             }
+            QuickReplyMessage::CommentCursorChanged {
+                start_byte,
+                end_byte,
+            } => {
+                tabs.entry_or_default(target_id, is_priv)
+                    .draft
+                    .set_comment_cursor_bytes(start_byte, end_byte);
+                PluginTask::none()
+            }
             QuickReplyMessage::AppendCommentNewline => {
                 let state = tabs.entry_or_default(target_id, is_priv);
-                state.draft.comment.push('\n');
+                state.draft.insert_at_comment_cursor("\n");
                 state.draft.preview_mode = false;
                 self.push_view_hint(ViewSyncHint::SyncDraftEditor {
                     tab_id: target_id,

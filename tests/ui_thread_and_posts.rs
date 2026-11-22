@@ -2406,6 +2406,24 @@ fn test_quick_reply_edit_preview_mutual_exclusivity_and_editor_key_isolation() {
         ">>110203754\n>greentext line!\nnormal reply line"
     );
     let _ = app.view();
+
+    // 5. Move cursor to DocumentStart and quote #110203799 -> inserts at cursor (top) and keeps cursor right after quote!
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
+        Action::Move(Motion::DocumentStart),
+    )));
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::QuotePost(110203799)));
+    assert_eq!(
+        app.tab(t_id).draft.comment,
+        ">>110203799\n>>110203754\n>greentext line!\nnormal reply line"
+    );
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
+        Action::Edit(Edit::Paste(Arc::new("top reply\n".to_string()))),
+    )));
+    assert_eq!(
+        app.tab(t_id).draft.comment,
+        ">>110203799\ntop reply\n>>110203754\n>greentext line!\nnormal reply line"
+    );
+    let _ = app.view();
 }
 
 #[test]

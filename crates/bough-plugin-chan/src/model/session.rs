@@ -1593,23 +1593,34 @@ impl TabSession {
         } else {
             format!(">>{}", post_no)
         };
-        if !self.draft.comment.is_empty() && !self.draft.comment.ends_with('\n') {
-            self.draft.comment.push('\n');
+        if self.draft.comment.is_empty() {
+            self.draft.comment_cursor = None;
         }
-        if !self.draft.comment.ends_with(&format!("{}\n", quote_line)) {
-            self.draft.comment.push_str(&quote_line);
-            self.draft.comment.push('\n');
+        let (start_b, end_b) = self.draft.resolved_comment_byte_range();
+        let before = &self.draft.comment[..start_b];
+        let mut insert_buf = String::new();
+        if !before.is_empty() && !before.ends_with('\n') {
+            insert_buf.push('\n');
+        }
+        let dup_at_cursor = before == format!("{quote_line}\n")
+            || before.ends_with(&format!("\n{quote_line}\n"));
+        if !dup_at_cursor {
+            insert_buf.push_str(&quote_line);
+            insert_buf.push('\n');
         }
         if let Some(sel) = selected_text {
             let trimmed = sel.trim();
             if !trimmed.is_empty() {
                 for line in trimmed.lines() {
-                    self.draft.comment.push_str("> ");
-                    self.draft.comment.push_str(line.trim_end());
-                    self.draft.comment.push('\n');
+                    insert_buf.push_str("> ");
+                    insert_buf.push_str(line.trim_end());
+                    insert_buf.push('\n');
                 }
             }
         }
+        self.draft.comment.replace_range(start_b..end_b, &insert_buf);
+        let next_b = start_b + insert_buf.len();
+        self.draft.comment_cursor = Some((next_b, next_b));
     }
 
     /// Toggles the Quick Reply / New Thread composer open or closed, returning `true` if now open.
@@ -5142,5 +5153,26 @@ mod tests {
             session.draft.comment,
             ">>2009\n>>2015\n>>>/g/3050\n> cross quote\n"
         );
+
+        // 4. Cursor-positioned quoting: moving cursor to start (0) or middle inserts at cursor, not end!
+        session.draft.set_comment_cursor_bytes(0, 0);
+        session.quote_post_with_context_into_draft(2001, "a", 2000, None, "Anon");
+        assert_eq!(
+            session.draft.comment,
+            ">>2001\n>>2009\n>>2015\n>>>/g/3050\n> cross quote\n"
+        );
+        assert_eq!(
+            session.draft.comment_cursor,
+            Some((7, 7)),
+            "Cursor must advance immediately after inserted quote at index 7"
+        );
+
+        // Consecutive quote without moving cursor inserts right after `>>2001\n` (still before `>>2009`)!
+        session.quote_post_with_context_into_draft(2002, "a", 2000, None, "Anon");
+        assert_eq!(
+            session.draft.comment,
+            ">>2001\n>>2002\n>>2009\n>>2015\n>>>/g/3050\n> cross quote\n"
+        );
+        assert_eq!(session.draft.comment_cursor, Some((14, 14)));
     }
 }

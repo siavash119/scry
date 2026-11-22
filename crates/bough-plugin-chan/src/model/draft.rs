@@ -88,6 +88,9 @@ pub struct PostDraft {
     pub options: String,
     pub subject: String,
     pub comment: String,
+    /// Optional UTF-8 byte selection/cursor range `(start_byte, end_byte)` within `self.comment`.
+    /// When `None`, defaults to the end of `self.comment`.
+    pub comment_cursor: Option<(usize, usize)>,
     pub file_path: Option<PathBuf>,
     pub clipboard_image_png: Option<Vec<u8>>,
     pub spoiler: bool,
@@ -158,6 +161,7 @@ impl PostDraft {
         self.options.clear();
         self.subject.clear();
         self.comment.clear();
+        self.comment_cursor = None;
         self.file_path = None;
         self.clipboard_image_png = None;
         self.spoiler = false;
@@ -507,6 +511,41 @@ impl PostDraft {
         self.status_error = None;
         self.status_info = None;
         Some((req, subject_val, comment_val))
+    }
+
+    /// Clamps a raw byte offset to a valid UTF-8 character boundary within `0..=comment.len()`.
+    pub fn clamp_comment_byte(comment: &str, raw: usize) -> usize {
+        let mut b = raw.min(comment.len());
+        while b > 0 && !comment.is_char_boundary(b) {
+            b -= 1;
+        }
+        b
+    }
+
+    /// Returns the ordered `(start_byte, end_byte)` cursor/selection range in `self.comment`,
+    /// defaulting to `(self.comment.len(), self.comment.len())` when `self.comment_cursor` is `None`.
+    pub fn resolved_comment_byte_range(&self) -> (usize, usize) {
+        let len = self.comment.len();
+        let (a, b) = self.comment_cursor.unwrap_or((len, len));
+        let ca = Self::clamp_comment_byte(&self.comment, a);
+        let cb = Self::clamp_comment_byte(&self.comment, b);
+        (ca.min(cb), ca.max(cb))
+    }
+
+    /// Updates `self.comment_cursor` to the clamped UTF-8 byte range `(start_byte, end_byte)`.
+    pub fn set_comment_cursor_bytes(&mut self, a: usize, b: usize) {
+        let ca = Self::clamp_comment_byte(&self.comment, a);
+        let cb = Self::clamp_comment_byte(&self.comment, b);
+        self.comment_cursor = Some((ca.min(cb), ca.max(cb)));
+    }
+
+    /// Inserts `text` at `self.resolved_comment_byte_range()` (replacing any active selection)
+    /// and advances `self.comment_cursor` immediately after the inserted text.
+    pub fn insert_at_comment_cursor(&mut self, text: &str) {
+        let (start_b, end_b) = self.resolved_comment_byte_range();
+        self.comment.replace_range(start_b..end_b, text);
+        let next_b = start_b + text.len();
+        self.comment_cursor = Some((next_b, next_b));
     }
 
     /// Formats the sidebar tab title for a newly created thread from its subject, comment preview, or thread number.

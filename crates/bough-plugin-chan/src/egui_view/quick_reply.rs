@@ -198,13 +198,23 @@ pub(crate) fn render_quick_reply_panel(
     if !ui.ctx().text_edit_focused() && !pasted_texts.is_empty() {
         let non_empty: String = pasted_texts.iter().map(String::as_str).collect();
         if !non_empty.is_empty() {
-            let mut next_comment = draft.comment.clone();
-            next_comment.push_str(&non_empty);
+            let mut next_draft = draft.clone();
+            next_draft.insert_at_comment_cursor(&non_empty);
             emit_qr(
                 out_messages,
                 tid,
-                QuickReplyMessage::CommentChanged(next_comment),
+                QuickReplyMessage::CommentChanged(next_draft.comment),
             );
+            if let Some((start_byte, end_byte)) = next_draft.comment_cursor {
+                emit_qr(
+                    out_messages,
+                    tid,
+                    QuickReplyMessage::CommentCursorChanged {
+                        start_byte,
+                        end_byte,
+                    },
+                );
+            }
         } else {
             emit_qr(out_messages, tid, QuickReplyMessage::PasteOrAttachClipboard);
         }
@@ -430,14 +440,16 @@ pub(crate) fn render_quick_reply_panel(
                 });
             } else {
                 let comment_id = qr_role_id(PluginInputRole::ComposerBody, tid, is_active_tab);
-                let sync_end = std::mem::take(&mut tab_cache.qr_sync_cursor_to_end);
-                if sync_end
-                    && draft.comment != tab_cache.qr_last_seen_comment
-                    && let Some(mut st) = TextEdit::load_state(ui.ctx(), comment_id)
-                {
-                    let end_cc = egui::text::CCursor::new(draft.comment.chars().count());
-                    st.cursor
-                        .set_char_range(Some(egui::text::CCursorRange::one(end_cc)));
+                let sync_cursor = std::mem::take(&mut tab_cache.qr_sync_cursor_to_end);
+                if sync_cursor && draft.comment != tab_cache.qr_last_seen_comment {
+                    let mut st = TextEdit::load_state(ui.ctx(), comment_id).unwrap_or_default();
+                    let (start_b, end_b) = draft.resolved_comment_byte_range();
+                    let start_c = draft.comment[..start_b].chars().count();
+                    let end_c = draft.comment[..end_b].chars().count();
+                    st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(start_c),
+                        egui::text::CCursor::new(end_c),
+                    )));
                     st.store(ui.ctx(), comment_id);
                 }
 
@@ -523,13 +535,50 @@ pub(crate) fn render_quick_reply_panel(
                     );
                 });
 
+                let text_changed = comment_val != draft.comment;
                 tab_cache.qr_last_seen_comment = comment_val.clone();
-                if comment_val != draft.comment {
+                if text_changed {
                     emit_qr(
                         out_messages,
                         tid,
-                        QuickReplyMessage::CommentChanged(comment_val),
+                        QuickReplyMessage::CommentChanged(comment_val.clone()),
                     );
+                }
+                if (editor_focused || text_changed)
+                    && let Some(st) = TextEdit::load_state(ui.ctx(), comment_id)
+                    && let Some(range) = st.cursor.char_range()
+                {
+                    let total_chars = comment_val.chars().count();
+                    let start_c = range
+                        .primary
+                        .index
+                        .0
+                        .min(range.secondary.index.0)
+                        .min(total_chars);
+                    let end_c = range
+                        .primary
+                        .index
+                        .0
+                        .max(range.secondary.index.0)
+                        .min(total_chars);
+                    let start_byte = comment_val
+                        .char_indices()
+                        .nth(start_c)
+                        .map_or(comment_val.len(), |(b, _)| b);
+                    let end_byte = comment_val
+                        .char_indices()
+                        .nth(end_c)
+                        .map_or(comment_val.len(), |(b, _)| b);
+                    if draft.comment_cursor != Some((start_byte, end_byte)) {
+                        emit_qr(
+                            out_messages,
+                            tid,
+                            QuickReplyMessage::CommentCursorChanged {
+                                start_byte,
+                                end_byte,
+                            },
+                        );
+                    }
                 }
             }
 
