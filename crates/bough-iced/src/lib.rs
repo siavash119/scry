@@ -23,7 +23,11 @@ pub mod virtual_stream;
 pub mod workspace;
 
 pub use bough_core::*;
-pub use bough_runtime;
+pub use bough_runtime::{
+    self, BrowserCookieImportReport, BrowserKind, SharedCookieStore,
+    import_cookies_from_browser_dirs, import_cookies_from_browser_dirs_with_secret_provider,
+    import_from_local_browsers,
+};
 pub use collapsible::{
     CollapsibleContainer, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL, DEFAULT_COLLAPSIBLE_EXPAND_LABEL,
     collapsible_toggle_button, compute_collapsible_metrics,

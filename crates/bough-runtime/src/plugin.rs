@@ -1391,6 +1391,16 @@ pub trait PluginCore: Any + Send + 'static {
 
     fn on_tab_closed(&mut self, _tab_id: TabId, _is_private: bool) {}
 
+    fn cookie_store(&self) -> Option<crate::cookies::SharedCookieStore> {
+        None
+    }
+
+    fn cookie_domains(&self) -> Vec<bough_core::CookieDomainSpec> {
+        Vec::new()
+    }
+
+    fn on_cookies_updated(&mut self) {}
+
     fn cli_subcommands(&self) -> &'static [PluginCliSubcommand] {
         &[]
     }

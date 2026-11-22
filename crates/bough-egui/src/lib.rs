@@ -19,14 +19,17 @@ pub mod virtual_stream;
 pub mod x11_wm_class;
 
 pub use bough_core::{
-    DomainKey, DomainKeyCode, DomainNamedKey, KeyModifiers, KeyPressInput, ShellCommand, TabId,
-    TestSandbox,
+    CookieClass, CookieDomainSpec, CookieImportBatch, CookieImportFormat, CookieStore, DomainKey,
+    DomainKeyCode, DomainNamedKey, KeyModifiers, KeyPressInput, OriginCookieJar, ShellCommand,
+    StoredCookie, TabId, TestSandbox,
 };
 pub use bough_runtime::{
-    PluginContext, PluginCore, PluginEvent, PluginOutcome, PluginRoute, PluginRouteMeta,
-    PluginSnapshot, PluginStateRef, PluginTask, PluginUpdateContext, RenderedScreenshot,
-    RouterHeaderAction, RouterMessage, RuntimeWindowId, ScrollIntent, ShellProfile, ShellWorkspace,
-    TabSearchState,
+    BrowserCookieImportReport, BrowserKind, PluginContext, PluginCore, PluginEvent, PluginOutcome,
+    PluginRoute, PluginRouteMeta, PluginSnapshot, PluginStateRef, PluginTask, PluginUpdateContext,
+    RenderedScreenshot, RouterHeaderAction, RouterMessage, RuntimeWindowId, ScrollIntent,
+    SharedCookieStore, ShellProfile, ShellWorkspace, TabSearchState,
+    import_cookies_from_browser_dirs, import_cookies_from_browser_dirs_with_secret_provider,
+    import_from_local_browsers,
 };
 
 pub use dockable_panel::{DockablePanelId, DockablePanelState, DockablePanelUiAction};

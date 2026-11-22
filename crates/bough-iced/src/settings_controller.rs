@@ -501,6 +501,31 @@ impl SettingsPluginHost for ViewRouter {
             write_fn(p, j);
         });
     }
+
+    fn plugin_cookie_store(&self, plugin_id: &str) -> Option<bough_runtime::SharedCookieStore> {
+        self.plugin_cookie_store(plugin_id)
+    }
+
+    fn plugin_cookie_domains(&self, plugin_id: &str) -> Vec<bough_core::CookieDomainSpec> {
+        self.plugin_cookie_domains(plugin_id)
+    }
+
+    fn notify_plugin_cookies_updated(&mut self, plugin_id: &str) {
+        self.notify_plugin_cookies_updated(plugin_id);
+    }
+
+    fn enabled_plugin_cookie_targets(
+        &self,
+        settings: &bough_core::ShellSettings,
+        is_standalone: bool,
+    ) -> Vec<(
+        String,
+        String,
+        bough_runtime::SharedCookieStore,
+        Vec<bough_core::CookieDomainSpec>,
+    )> {
+        self.enabled_plugin_cookie_targets(settings, is_standalone)
+    }
 }
 
 #[cfg(test)]
@@ -925,6 +950,163 @@ mod tests {
                 font_size: 18,
                 tag: "portable".to_string(),
             })
+        );
+    }
+
+    #[test]
+    fn test_iced_view_router_cookie_hooks_and_all_private_closed_overlay_purge() {
+        use crate::media::MediaCache;
+        use crate::plugin::{PluginEvent, PluginUpdateContext};
+        use crate::workspace::ShellWorkspace;
+        use bough_core::{CookieDomainSpec, ShellSettings, ShellTabKind, TabTree, WindowGeometry};
+        use bough_runtime::SharedCookieStore;
+
+        struct IcedCookieCore {
+            store: SharedCookieStore,
+            domains: Vec<CookieDomainSpec>,
+            updated: usize,
+        }
+
+        impl PluginCore for IcedCookieCore {
+            type Route = String;
+            type Settings = ();
+            type Message = ();
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                "iced_cookie"
+            }
+
+            fn name(&self) -> &'static str {
+                "Iced Cookie"
+            }
+
+            fn route_meta(&self, r: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("ic://{r}")),
+                    default_title: r.clone(),
+                    icon: "🍪".to_string(),
+                    display_type: "Cookie".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                let s = input.strip_prefix("ic://")?;
+                Some((
+                    NavAction::OpenNew {
+                        route: s.to_string(),
+                        title: s.to_string(),
+                    },
+                    PluginTask::none(),
+                ))
+            }
+
+            fn update(
+                &mut self,
+                _ctx: CoreUpdateContext,
+                _state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: Self::Message,
+            ) -> CorePluginOutcome<Self::Route, Self::Message> {
+                CorePluginOutcome::none()
+            }
+
+            fn cookie_store(&self) -> Option<SharedCookieStore> {
+                Some(self.store.clone())
+            }
+
+            fn cookie_domains(&self) -> Vec<CookieDomainSpec> {
+                self.domains.clone()
+            }
+
+            fn on_cookies_updated(&mut self) {
+                self.updated += 1;
+            }
+        }
+
+        struct IcedCookieView;
+        impl PluginView<IcedCookieCore> for IcedCookieView {
+            type ViewMessage = ();
+            fn view<'a>(
+                &'a self,
+                _core: &'a IcedCookieCore,
+                _tab_id: TabId,
+                route: &String,
+                _snap: PluginSnapshot<'a, String, ()>,
+                _ctx: PluginViewContext<'a>,
+            ) -> Element<'a, ViewEvent<()>> {
+                iced::widget::text(route.clone()).boxed()
+            }
+        }
+
+        let specs = vec![CookieDomainSpec::new("iced.example")];
+        let store = SharedCookieStore::in_memory_with_specs("iced.example", &specs);
+        let _ = store.import_from_str(
+            "Cookie: cf_clearance=persisted_cf",
+            Some("iced.example"),
+            "cf_clearance",
+            false,
+        );
+        store.ingest_set_cookie_headers_for_url(
+            "https://iced.example/",
+            &["__cf_bm=priv_bm; Domain=.iced.example; Path=/; Secure".to_string()],
+            false,
+            true,
+        );
+        assert_eq!(
+            store
+                .cookie_header_for_url("https://iced.example/", true, false)
+                .as_deref(),
+            Some("__cf_bm=priv_bm; cf_clearance=persisted_cf")
+        );
+
+        let mut router = ViewRouter::new().with_core_and_view(
+            IcedCookieCore {
+                store: store.clone(),
+                domains: specs,
+                updated: 0,
+            },
+            IcedCookieView,
+        );
+        assert_eq!(
+            router
+                .enabled_plugin_cookie_targets(&ShellSettings::default(), false)
+                .len(),
+            1
+        );
+        router.notify_plugin_cookies_updated("iced_cookie");
+        assert_eq!(
+            router.plugin::<IcedCookieCore>("iced_cookie").unwrap().updated,
+            1
+        );
+
+        let wid = bough_runtime::RuntimeWindowId::unique();
+        let mut tree = TabTree::new();
+        tree.add_tab(None, "Blank".to_string(), ShellTabKind::Blank);
+        let (ws, _) = ShellWorkspace::from_single_tree(wid, tree, WindowGeometry::default());
+        let mut media = MediaCache::new();
+        let _ = router.dispatch_event(
+            &ws,
+            "iced_cookie",
+            PluginUpdateContext {
+                active_tab: None,
+                is_private: false,
+                current_window: Some(wid),
+                window_size: iced::Size::new(1280.0, 800.0),
+                modifiers: iced::keyboard::Modifiers::empty(),
+            },
+            &mut media,
+            PluginEvent::AllPrivateClosed,
+        );
+        assert_eq!(
+            store
+                .cookie_header_for_url("https://iced.example/", true, false)
+                .as_deref(),
+            Some("cf_clearance=persisted_cf")
         );
     }
 }

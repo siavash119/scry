@@ -345,6 +345,10 @@ trait ErasedViewPlugin: Send + 'static {
         subcommand: &str,
         args: &[String],
     ) -> Result<(), i32>;
+
+    fn cookie_store(&self) -> Option<bough_runtime::SharedCookieStore>;
+    fn cookie_domains(&self) -> Vec<bough_core::CookieDomainSpec>;
+    fn on_cookies_updated(&mut self);
 }
 
 // =========================================================================
@@ -920,6 +924,9 @@ impl<C: PluginCore, V: PluginView<C>> ErasedViewPlugin for PairedPluginWrapper<C
         self.tabs.purge_all_private();
         self.last_routes
             .retain(|id, _| self.tabs.contains_live(*id) || self.tabs.contains_stashed(*id));
+        if let Some(store) = self.core.cookie_store() {
+            store.clear_private_overlay();
+        }
         self.view.on_all_private_closed();
         let core_ctx = ctx.to_core_context();
         let out = {
@@ -1101,6 +1108,9 @@ impl<C: PluginCore, V: PluginView<C>> ErasedViewPlugin for PairedPluginWrapper<C
                 self.last_routes.retain(|id, _| {
                     self.tabs.contains_live(*id) || self.tabs.contains_stashed(*id)
                 });
+                if let Some(store) = self.core.cookie_store() {
+                    store.clear_private_overlay();
+                }
                 self.view.on_all_private_closed();
             }
             _ => {}
@@ -1480,6 +1490,20 @@ impl<C: PluginCore, V: PluginView<C>> ErasedViewPlugin for PairedPluginWrapper<C
     ) -> Result<(), i32> {
         self.core.execute_cli(ctx, subcommand, args)
     }
+
+    fn cookie_store(&self) -> Option<bough_runtime::SharedCookieStore> {
+        self.core.cookie_store()
+    }
+
+    fn cookie_domains(&self) -> Vec<bough_core::CookieDomainSpec> {
+        self.core.cookie_domains()
+    }
+
+    fn on_cookies_updated(&mut self) {
+        self.core.on_cookies_updated();
+        self.view.on_settings_changed(&self.core, &self.tabs);
+        self.sync_all_settings_text_areas();
+    }
 }
 
 struct PluginEntry {
@@ -1771,6 +1795,62 @@ impl ViewRouter {
             .iter()
             .find(|e| e.plugin.id() == plugin_id)
             .map(|e| e.plugin.name())
+    }
+
+    pub fn plugin_cookie_store(
+        &self,
+        plugin_id: &str,
+    ) -> Option<bough_runtime::SharedCookieStore> {
+        self.entries
+            .iter()
+            .find(|e| e.plugin.id() == plugin_id)
+            .and_then(|e| e.plugin.cookie_store())
+    }
+
+    pub fn plugin_cookie_domains(&self, plugin_id: &str) -> Vec<bough_core::CookieDomainSpec> {
+        self.entries
+            .iter()
+            .find(|e| e.plugin.id() == plugin_id)
+            .map(|e| e.plugin.cookie_domains())
+            .unwrap_or_default()
+    }
+
+    pub fn notify_plugin_cookies_updated(&mut self, plugin_id: &str) {
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == plugin_id) {
+            entry.plugin.on_cookies_updated();
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub fn enabled_plugin_cookie_targets(
+        &self,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> Vec<(
+        String,
+        String,
+        bough_runtime::SharedCookieStore,
+        Vec<bough_core::CookieDomainSpec>,
+    )> {
+        let reg_ids = self.registered_ids();
+        let ordered = shell_settings.effective_plugin_order(&reg_ids);
+        let mut out = Vec::new();
+        for pid in ordered {
+            if !self.is_plugin_enabled(&pid, shell_settings, is_standalone) {
+                continue;
+            }
+            if let Some(entry) = self.entries.iter().find(|e| e.plugin.id() == pid)
+                && let Some(store) = entry.plugin.cookie_store()
+            {
+                out.push((
+                    pid,
+                    entry.plugin.name().to_string(),
+                    store,
+                    entry.plugin.cookie_domains(),
+                ));
+            }
+        }
+        out
     }
 
     pub fn is_plugin_enabled(

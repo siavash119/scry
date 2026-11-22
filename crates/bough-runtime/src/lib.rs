@@ -1,5 +1,6 @@
 //! Toolkit-independent runtime services for Bough browser shells.
 
+pub mod cookies;
 pub mod ipc;
 pub mod media;
 pub mod player;
@@ -10,6 +11,12 @@ pub mod router;
 pub mod settings_controller;
 pub mod settings_spec;
 pub mod workspace;
+
+pub use cookies::{
+    BrowserCookieImportReport, BrowserKind, SharedCookieStore, current_unix_timestamp,
+    discover_local_browser_roots, import_cookies_from_browser_dirs,
+    import_cookies_from_browser_dirs_with_secret_provider, import_from_local_browsers,
+};
 
 pub use ipc::{
     IpcListener, bind_ipc_listener, bind_ipc_listener_for_profile, peek_cli_toolkit,
