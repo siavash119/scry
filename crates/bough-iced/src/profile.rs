@@ -93,6 +93,17 @@ pub async fn pick_open_settings_file(default_path: PathBuf) -> Option<PathBuf> {
     .await
 }
 
+/// Opens a native desktop file-open dialog for importing cookie files (`cookies.txt`, JSON, cURL, or SQLite).
+pub async fn pick_open_cookie_import_file(start_dir: PathBuf) -> Option<PathBuf> {
+    pick_open_file(
+        "Import Cookies",
+        Some(start_dir),
+        "Cookie & Browser Files",
+        &["txt", "json", "curl", "sqlite", "sqlite3", "db"],
+    )
+    .await
+}
+
 /// Executes a toolkit-free [`bough_runtime::FileDialogSpec`] via `rfd::AsyncFileDialog`.
 pub async fn execute_file_dialog_spec(spec: bough_runtime::FileDialogSpec) -> Option<PathBuf> {
     use bough_runtime::FileDialogKind;

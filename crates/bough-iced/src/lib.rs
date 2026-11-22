@@ -24,9 +24,11 @@ pub mod workspace;
 
 pub use bough_core::*;
 pub use bough_runtime::{
-    self, BrowserCookieImportReport, BrowserKind, SharedCookieStore,
-    import_cookies_from_browser_dirs, import_cookies_from_browser_dirs_with_secret_provider,
-    import_from_local_browsers,
+    self, ALL_PLUGINS_COOKIE_SCOPE, BrowserCookieImportReport, BrowserKind,
+    PrivacyCookieDomainSummary, PrivacyCookieTargetSummary, PrivacyCookiesViewModel,
+    PrivacyStoredCookieRow, SharedCookieStore, import_cookies_from_browser_dirs,
+    import_cookies_from_browser_dirs_with_secret_provider, import_from_local_browsers,
+    seed_sandbox_chromium_profile, seed_sandbox_gecko_profile,
 };
 pub use collapsible::{
     CollapsibleContainer, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL, DEFAULT_COLLAPSIBLE_EXPAND_LABEL,
@@ -87,8 +89,8 @@ pub use plugin::{
 };
 pub use profile::{
     DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, execute_file_dialog_spec, launch_external_url,
-    open_local_folder, persist_file_nonblocking, pick_directory, pick_open_file,
-    pick_open_settings_file, pick_save_file, pick_save_settings_file,
+    open_local_folder, persist_file_nonblocking, pick_directory, pick_open_cookie_import_file,
+    pick_open_file, pick_open_settings_file, pick_save_file, pick_save_settings_file,
 };
 pub use router::{
     DynPluginMessage, IntoRegisteredPlugin, PairedPlugin, RegisteredPluginBundle,
@@ -130,8 +132,12 @@ pub use settings_view::{
     PendingSettingsReset, PluginSettingsSummary, SETTINGS_DETAIL_PANE_ID,
     SETTINGS_STATUS_FOOTER_HEIGHT, SETTINGS_STATUS_FOOTER_ID, SETTINGS_TOP_NAV_BREAKPOINT,
     SettingsBackupStatus, ordered_settings_sections, settings_detail_pane_size,
-    settings_image_scaling_button_id, settings_smooth_keyboard_scrolling_id,
-    settings_smooth_wheel_scrolling_id,
+    settings_image_scaling_button_id, settings_privacy_account_in_private_toggle_id,
+    settings_privacy_clear_domain_button_id, settings_privacy_cookie_class_button_id,
+    settings_privacy_import_card_id, settings_privacy_inspector_card_id,
+    settings_privacy_local_browser_import_button_id, settings_privacy_paste_import_button_id,
+    settings_privacy_policy_card_id, settings_privacy_unmatched_ua_warning_id,
+    settings_smooth_keyboard_scrolling_id, settings_smooth_wheel_scrolling_id,
 };
 pub use shell::{BrowserShell, ShellMessage};
 pub use sidebar::{
@@ -7150,5 +7156,482 @@ mod tests {
         });
         assert!(!shell.settings().smooth_wheel_scrolling);
         assert!(!shell.settings().smooth_keyboard_scrolling);
+    }
+
+    #[tokio::test]
+    async fn test_iced_session_and_privacy_cookie_manager_multi_plugin_isolation_and_warnings() {
+        use iced::advanced::shell::{Bus, Waker};
+        use iced::advanced::widget::Operation;
+        use iced::advanced::widget::operation::Outcome;
+        use iced::advanced::{Layout, Shell};
+        use iced::{Point, Rectangle};
+
+        struct IcedCookieCore {
+            id: &'static str,
+            name: &'static str,
+            domain: &'static str,
+            store: SharedCookieStore,
+            updates: usize,
+        }
+
+        impl IcedCookieCore {
+            fn new(id: &'static str, name: &'static str, domain: &'static str) -> Self {
+                Self {
+                    id,
+                    name,
+                    domain,
+                    store: SharedCookieStore::in_memory(),
+                    updates: 0,
+                }
+            }
+        }
+
+        impl PluginCore for IcedCookieCore {
+            type Route = String;
+            type Settings = ();
+            type Message = ();
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                self.id
+            }
+
+            fn name(&self) -> &'static str {
+                self.name
+            }
+
+            fn init(
+                &mut self,
+                ctx: &PluginContext,
+                _settings: Self::Settings,
+                _tabs: &mut PluginTabStore<Self::TabState>,
+            ) -> PluginTask<Self::Message> {
+                let specs = self.cookie_domains();
+                self.store = SharedCookieStore::load_from_path(
+                    ctx.plugin_data_dir.join("cookies.json"),
+                    self.domain,
+                    &specs,
+                );
+                PluginTask::none()
+            }
+
+            fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("{}://{route}", self.id)),
+                    default_title: format!("{}: {route}", self.name),
+                    icon: "🍪".to_string(),
+                    display_type: self.name.to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active: Option<&Self::Route>,
+                _priv: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                let prefix = format!("{}://", self.id);
+                let slug = input.strip_prefix(&prefix)?;
+                Some((
+                    NavAction::FocusOrOpen {
+                        route: slug.to_string(),
+                        title: format!("{}: {slug}", self.name),
+                        focus: true,
+                    },
+                    PluginTask::none(),
+                ))
+            }
+
+            fn update(
+                &mut self,
+                _ctx: CoreUpdateContext,
+                _state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: Self::Message,
+            ) -> CorePluginOutcome<Self::Route, Self::Message> {
+                CorePluginOutcome::none()
+            }
+
+            fn cookie_store(&self) -> Option<SharedCookieStore> {
+                Some(self.store.clone())
+            }
+
+            fn cookie_domains(&self) -> Vec<CookieDomainSpec> {
+                vec![CookieDomainSpec::new(self.domain)]
+            }
+
+            fn on_cookies_updated(&mut self) {
+                self.updates += 1;
+            }
+        }
+
+        struct IcedCookieView;
+        impl PluginView<IcedCookieCore> for IcedCookieView {
+            type ViewMessage = ();
+            fn view<'a>(
+                &'a self,
+                core: &'a IcedCookieCore,
+                _tab_id: TabId,
+                route: &String,
+                _snap: PluginSnapshot<'a, String, ()>,
+                ctx: PluginViewContext<'a>,
+            ) -> Element<'a, ViewEvent<(), ()>> {
+                unimplemented_route_placeholder(&core.route_meta(route), &ctx.palette)
+            }
+        }
+
+        let Some(renderer) = <iced::Renderer as Headless>::new(
+            renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        else {
+            panic!("headless renderer unavailable");
+        };
+
+        let sandbox = TestSandbox::new("iced_privacy_cookie_manager");
+        let gecko_dir = sandbox.join("browsers/firefox-prof");
+        let chrome_dir = sandbox.join("browsers/google-chrome");
+        bough_runtime::seed_sandbox_gecko_profile(
+            &gecko_dir,
+            "140.0_20260601000000/20260601000000",
+            &[
+                ("cf_clearance", "iced_ff_alpha_cf", ".alpha.example", "/", 1999999999, true),
+                ("stranger_tok", "drop_me", ".stranger.example", "/", 1999999999, true),
+            ],
+        )
+        .expect("seed gecko");
+        bough_runtime::seed_sandbox_chromium_profile(
+            &chrome_dir,
+            "136.0.7103.92",
+            &[
+                (".beta.example", "beta_acct", "iced_cr_beta_acct", "/", 1999999999, true),
+                (".other.example", "other_tok", "drop_me", "/", 1999999999, true),
+            ],
+        )
+        .expect("seed chromium");
+
+        let profile = ShellProfile::sandboxed("bough", "Bough", false, &sandbox);
+        let router = ViewRouter::new()
+            .with_core_and_view(
+                IcedCookieCore::new("alpha", "Alpha", "alpha.example"),
+                IcedCookieView,
+            )
+            .with_core_and_view(
+                IcedCookieCore::new("beta", "Beta", "beta.example"),
+                IcedCookieView,
+            );
+        let (mut shell, _) = BrowserShell::new(profile, router);
+        shell
+            .settings_mut()
+            .set_sandbox_browser_dirs(vec![gecko_dir, chrome_dir]);
+
+        let win_size = Size::new(1280.0, 1400.0);
+        let limits = layout::Limits::new(Size::ZERO, win_size);
+        let vp = Rectangle::with_size(win_size);
+
+        let check_widget_mounted =
+            |shell: &BrowserShell, wid: iced::window::Id, target_id: iced::widget::Id| -> Option<WidgetPlacement> {
+                let mut tree = Tree::empty();
+                let mut root = shell.view_window(wid);
+                tree.diff(&mut root);
+                root.layout(&mut tree, &renderer, &limits);
+                let sz = tree.size;
+                let mut op = find_bounds(target_id);
+                root.operate(
+                    &mut tree,
+                    Layout::new(sz),
+                    &vp,
+                    &renderer,
+                    &mut iced::advanced::widget::operation::black_box(&mut op),
+                );
+                match op.finish() {
+                    Outcome::Some(p) => p,
+                    _ => None,
+                }
+            };
+
+        let click_widget_id =
+            |shell: &mut BrowserShell, wid: iced::window::Id, target_id: iced::widget::Id| {
+                let placement = check_widget_mounted(shell, wid, target_id.clone())
+                    .unwrap_or_else(|| panic!("expected widget {target_id:?} to be mounted"));
+                let center = Point::new(
+                    placement.card_screen_bounds.x + placement.card_screen_bounds.width * 0.5,
+                    placement.card_screen_bounds.y + placement.card_screen_bounds.height * 0.5,
+                );
+                let cursor = iced::mouse::Cursor::Available(center);
+                let msgs: Vec<ShellMessage> = {
+                    let mut tree = Tree::empty();
+                    let mut root = shell.view_window(wid);
+                    tree.diff(&mut root);
+                    root.layout(&mut tree, &renderer, &limits);
+                    let sz = tree.size;
+                    let mut bus: Bus<ShellMessage> = Bus::new();
+                    let mut ui_shell =
+                        Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+                    root.update(
+                        &mut tree,
+                        &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                            iced::mouse::Button::Left,
+                        )),
+                        Layout::new(sz),
+                        cursor,
+                        &renderer,
+                        &mut ui_shell,
+                        &vp,
+                    );
+                    root.update(
+                        &mut tree,
+                        &iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                            iced::mouse::Button::Left,
+                        )),
+                        Layout::new(sz),
+                        cursor,
+                        &renderer,
+                        &mut ui_shell,
+                        &vp,
+                    );
+                    drop(ui_shell);
+                    bus.into_iter().collect()
+                };
+                for m in msgs {
+                    let _ = shell.update(m);
+                }
+            };
+
+        // 1. Navigate to bough://settings/privacy AND open SettingsWindow -> verify all 3 new cards mount cleanly!
+        let primary_wid = shell.primary_window_id().expect("primary wid");
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+            "bough://settings/privacy".to_string(),
+        )));
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
+        assert_eq!(shell.active_url_input(), "bough://settings/privacy");
+
+        let _ = shell.open_settings(Some("privacy"));
+        let settings_wid = shell.settings_window_id().expect("settings wid");
+
+        for wid in [primary_wid, settings_wid] {
+            for card_id in [
+                settings_privacy_policy_card_id(),
+                settings_privacy_import_card_id(),
+                settings_privacy_inspector_card_id(),
+            ] {
+                assert!(
+                    check_widget_mounted(&shell, wid, card_id).is_some(),
+                    "Session & Privacy card must mount in both SettingsTab and SettingsWindow"
+                );
+            }
+        }
+
+        // 2. Toggle "Use Account Cookies in Private Tabs" + edit default_user_agent -> persists to shell.json
+        click_widget_id(
+            &mut shell,
+            primary_wid,
+            settings_privacy_account_in_private_toggle_id(),
+        );
+        assert!(
+            shell
+                .settings()
+                .shell_settings()
+                .use_account_cookies_in_private_tabs
+        );
+        let _ = shell.apply_settings(|s, r| {
+            s.handle(
+                SettingsEvent::ui(
+                    ShellSettingsMessage::SetDefaultUserAgent("IcedCustomUA/1.0".to_string()),
+                    false,
+                ),
+                r,
+            )
+        });
+        let shell_json = std::fs::read_to_string(shell.settings().profile().shell_settings_path())
+            .expect("read shell.json");
+        assert!(shell_json.contains("IcedCustomUA/1.0"));
+        assert!(shell_json.contains("\"use_account_cookies_in_private_tabs\": true"));
+        let _ = shell.apply_settings(|s, r| {
+            s.handle(
+                SettingsEvent::ui(ShellSettingsMessage::ResetDefaultUserAgent, false),
+                r,
+            )
+        });
+        assert_eq!(
+            shell.settings().shell_settings().default_user_agent,
+            DEFAULT_SHELL_USER_AGENT
+        );
+
+        // 3. Global "All Enabled Plugins" clipboard import (cookies.txt without UA):
+        //    - Clicks "Paste & Import Clipboard" button in Iced widget tree!
+        //    - Routes alpha.example ONLY to alpha/cookies.json and beta.example ONLY to beta/cookies.json
+        //    - Mounts missing-UA warning callout until domain UA is set!
+        let cookies_txt = concat!(
+            "# Netscape HTTP Cookie File\n",
+            ".alpha.example\tTRUE\t/\tTRUE\t1999999999\tcf_clearance\ticed_txt_cf\n",
+            ".beta.example\tTRUE\t/\tTRUE\t1999999999\tbeta_pass\ticed_txt_beta\n",
+        );
+        shell.set_sandbox_clipboard_text(cookies_txt);
+        click_widget_id(
+            &mut shell,
+            primary_wid,
+            settings_privacy_paste_import_button_id(),
+        );
+
+        let alpha_path = shell
+            .settings()
+            .profile()
+            .plugin_context_for("alpha", shell.settings().shell_settings())
+            .plugin_data_dir
+            .join("cookies.json");
+        let beta_path = shell
+            .settings()
+            .profile()
+            .plugin_context_for("beta", shell.settings().shell_settings())
+            .plugin_data_dir
+            .join("cookies.json");
+        let alpha_json = std::fs::read_to_string(&alpha_path).expect("alpha cookies.json");
+        let beta_json = std::fs::read_to_string(&beta_path).expect("beta cookies.json");
+        assert!(alpha_json.contains("iced_txt_cf"));
+        assert!(!alpha_json.contains("iced_txt_beta"));
+        assert!(beta_json.contains("iced_txt_beta"));
+        assert!(!beta_json.contains("iced_txt_cf"));
+        assert_eq!(shell.plugin::<IcedCookieCore>("alpha").unwrap().updates, 1);
+        assert_eq!(shell.plugin::<IcedCookieCore>("beta").unwrap().updates, 1);
+
+        // Missing-UA warning callout is mounted before setting domain UA, and disappears once domain UA is set!
+        assert!(
+            check_widget_mounted(
+                &shell,
+                primary_wid,
+                settings_privacy_unmatched_ua_warning_id()
+            )
+            .is_some(),
+            "missing-UA warning callout must mount when cf_clearance lacks verified UA"
+        );
+        let _ = shell.apply_settings(|s, r| {
+            s.handle(
+                SettingsEvent::ui(
+                    ShellSettingsMessage::SetCookieDomainUserAgent {
+                        plugin_id: "alpha".to_string(),
+                        domain_key: "alpha.example".to_string(),
+                        user_agent: "Mozilla/5.0 VerifiedIcedAlphaUA/1.0".to_string(),
+                    },
+                    false,
+                ),
+                r,
+            )
+        });
+        assert!(
+            check_widget_mounted(
+                &shell,
+                primary_wid,
+                settings_privacy_unmatched_ua_warning_id()
+            )
+            .is_none(),
+            "missing-UA warning callout must clear once domain User-Agent is set"
+        );
+
+        // 4. Click Access <-> Account toggle pill on alpha's cf_clearance -> toggles to Account!
+        click_widget_id(
+            &mut shell,
+            primary_wid,
+            settings_privacy_cookie_class_button_id("cf_clearance"),
+        );
+        assert_eq!(
+            shell
+                .plugin::<IcedCookieCore>("alpha")
+                .unwrap()
+                .store
+                .snapshot()
+                .origins["alpha.example"]
+                .cookies["cf_clearance"]
+                .class,
+            CookieClass::Account
+        );
+
+        // 5. Click "Import from Local Browser" -> imports sandbox Firefox + Chromium DBs isolated per plugin!
+        click_widget_id(
+            &mut shell,
+            primary_wid,
+            settings_privacy_local_browser_import_button_id(),
+        );
+        assert_eq!(
+            shell
+                .plugin::<IcedCookieCore>("alpha")
+                .unwrap()
+                .store
+                .snapshot()
+                .origins["alpha.example"]
+                .cookies["cf_clearance"]
+                .value,
+            "iced_ff_alpha_cf"
+        );
+        assert_eq!(
+            shell
+                .plugin::<IcedCookieCore>("beta")
+                .unwrap()
+                .store
+                .snapshot()
+                .origins["beta.example"]
+                .cookies["beta_acct"]
+                .value,
+            "iced_cr_beta_acct"
+        );
+
+        // 6. Click "Clear Domain" on alpha.example -> clears ONLY alpha.example while beta stays intact!
+        click_widget_id(
+            &mut shell,
+            primary_wid,
+            settings_privacy_clear_domain_button_id(),
+        );
+        assert!(
+            shell
+                .plugin::<IcedCookieCore>("alpha")
+                .unwrap()
+                .store
+                .snapshot()
+                .origins
+                .is_empty()
+        );
+        assert!(
+            !shell
+                .plugin::<IcedCookieCore>("beta")
+                .unwrap()
+                .store
+                .snapshot()
+                .origins
+                .is_empty()
+        );
+
+        // 7. PrivateWindow Set-Cookie overlay purges automatically on AllPrivateClosed!
+        let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::NewPrivateWindow));
+        let priv_wid = shell.focused_window_id().expect("priv wid");
+        shell
+            .plugin::<IcedCookieCore>("beta")
+            .unwrap()
+            .store
+            .ingest_set_cookie_headers_for_url(
+                "https://beta.example/",
+                &["__cf_bm=iced_ephem_bm; Path=/; Secure".to_string()],
+                true,
+                true,
+            );
+        assert!(
+            !shell
+                .plugin::<IcedCookieCore>("beta")
+                .unwrap()
+                .store
+                .snapshot()
+                .private_overlay
+                .is_empty()
+        );
+        let _ = shell.update(ShellMessage::WindowClosed(priv_wid));
+        assert!(
+            shell
+                .plugin::<IcedCookieCore>("beta")
+                .unwrap()
+                .store
+                .snapshot()
+                .private_overlay
+                .is_empty(),
+            "AllPrivateClosed must purge PrivateTab Set-Cookie RAM overlay in Iced"
+        );
     }
 }

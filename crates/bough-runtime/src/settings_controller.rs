@@ -6,17 +6,84 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use bough_core::{
-    CompiledKeybinds, CompiledPluginKeybinds, CustomColors, DockablePanelPrefs, ImageScalingMode,
+    CompiledKeybinds, CompiledPluginKeybinds, CookieClass, CookieDomainSpec, CookieImportFormat,
+    CookieStore, CustomColors, DEFAULT_SHELL_USER_AGENT, DockablePanelPrefs, ImageScalingMode,
     KeyPressInput, KeySequenceState, MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH,
     PluginKeybindSpec, PluginThemeOverride, SequenceMatchOutcome, SettingsBundle, ShellCommand,
     ShellSettings, ThemePreset, assign_plugin_keybind_exclusive, assign_shell_keybind_exclusive,
-    default_stream_keybind_specs, parse_keybind_sequence_csv, resolve_theme_colors,
+    default_stream_keybind_specs, format_cookie_expiry, normalize_cookie_domain,
+    parse_cookie_import_input, parse_keybind_sequence_csv, resolve_domain_key,
+    resolve_theme_colors,
 };
 
+use crate::cookies::{
+    BrowserCookieImportReport, SharedCookieStore, current_unix_timestamp,
+    import_cookies_from_browser_dirs, import_from_local_browsers, is_sqlite_cookie_file,
+};
+use crate::plugin::{ClipboardPayload, ClipboardReadKind, ClipboardReadRequest};
 use crate::profile::{ShellProfile, launch_external_url, open_local_folder, persist_file_nonblocking};
 use crate::route::SettingsStatus;
 
 pub const UNIFIED_FEED_KEYBIND_SCOPE: &str = "__unified_feed__";
+
+/// Scope identifier targeting every enabled plugin that exposes a [`SharedCookieStore`].
+pub const ALL_PLUGINS_COOKIE_SCOPE: &str = "__all__";
+
+/// Summary of an enabled cookie-capable plugin for `Session & Privacy` selector pills.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrivacyCookieTargetSummary {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub total_cookies: usize,
+    pub has_warning: bool,
+}
+
+/// Summary of a stored or declared origin domain inside the `Session & Privacy` cookie inspector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrivacyCookieDomainSummary {
+    pub domain_key: String,
+    pub cookie_count: usize,
+    pub is_cf_challenged: bool,
+    pub has_unverified_clearance_ua: bool,
+}
+
+/// Toolkit-independent presentation row for a single [`bough_core::StoredCookie`] in `Session & Privacy`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrivacyStoredCookieRow {
+    pub name: String,
+    pub value_preview: String,
+    pub path: String,
+    pub secure: bool,
+    pub host_only: bool,
+    pub class: CookieClass,
+    pub class_overridden: bool,
+    pub expiry_label: String,
+    pub is_expired: bool,
+}
+
+/// Complete toolkit-independent snapshot of the `Session & Privacy` Cookie & `User-Agent` Manager.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrivacyCookiesViewModel {
+    pub use_account_cookies_in_private_tabs: bool,
+    pub default_user_agent_draft: String,
+    pub is_default_user_agent_modified: bool,
+    pub import_scope: String,
+    pub import_domain_draft: String,
+    pub import_domain_pills: Vec<String>,
+    pub import_text_draft: String,
+    pub targets: Vec<PrivacyCookieTargetSummary>,
+    pub active_plugin_id: Option<String>,
+    pub active_plugin_name: Option<String>,
+    pub active_plugin_total_cookies: usize,
+    pub domains: Vec<PrivacyCookieDomainSummary>,
+    pub active_domain: Option<String>,
+    pub active_domain_is_cf_challenged: bool,
+    pub active_domain_has_unverified_clearance_ua: bool,
+    pub active_domain_ua_verified: bool,
+    pub active_domain_user_agent_draft: String,
+    pub active_domain_has_custom_ua: bool,
+    pub cookies: Vec<PrivacyStoredCookieRow>,
+}
 
 /// Which profile storage location is being inspected or relocated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,6 +296,46 @@ pub enum ShellSettingsMessage {
     RequestResetAllKeybindings,
     SetFallbackBrowser(String),
     ClearClosedHistory,
+    ToggleUseAccountCookiesInPrivateTabs(bool),
+    SetDefaultUserAgent(String),
+    ResetDefaultUserAgent,
+    SelectCookieImportScope(String),
+    SetCookieImportDomain(String),
+    SetCookieImportText(String),
+    ImportCookiesFromText,
+    PasteAndImportCookies,
+    BrowseCookieImportFile,
+    ImportCookiesFromFile(PathBuf),
+    ImportCookiesFromLocalBrowser,
+    ImportCookiesFromBrowserDirs(Vec<PathBuf>),
+    SelectCookieInspectorPlugin(String),
+    SelectCookieInspectorDomain(String),
+    SetCookieDomainUserAgent {
+        plugin_id: String,
+        domain_key: String,
+        user_agent: String,
+    },
+    ClearCookieDomainUserAgent {
+        plugin_id: String,
+        domain_key: String,
+    },
+    ToggleCookieClass {
+        plugin_id: String,
+        domain_key: String,
+        cookie_name: String,
+    },
+    DeleteStoredCookie {
+        plugin_id: String,
+        domain_key: String,
+        cookie_name: String,
+    },
+    ClearCookieDomain {
+        plugin_id: String,
+        domain_key: String,
+    },
+    ClearPluginCookies {
+        plugin_id: String,
+    },
     TogglePluginEnabled {
         plugin_id: String,
         enabled: bool,
@@ -276,9 +383,22 @@ pub enum SettingsPickerKind {
     BackupFile { default_path: PathBuf },
     ExportFile { default_path: PathBuf },
     ImportFile { default_path: PathBuf },
+    CookieImportFile { start_dir: PathBuf },
     ProfilePath {
         kind: ProfilePathKind,
         start: PathBuf,
+    },
+}
+
+#[derive(Debug, Clone)]
+enum CookieFileImportPayload {
+    Text {
+        path: PathBuf,
+        content: String,
+    },
+    BrowserDb {
+        path: PathBuf,
+        report: BrowserCookieImportReport,
     },
 }
 
@@ -299,12 +419,23 @@ enum SettingsEventInner {
     BackupFilePicked(Option<PathBuf>),
     ExportFilePicked(Option<PathBuf>),
     ImportFilePicked(Option<PathBuf>),
+    CookieImportFilePicked(Option<PathBuf>),
+    CookieClipboardRead(Option<String>),
     ProfilePathPicked {
         kind: ProfilePathKind,
         path: Option<PathBuf>,
     },
     ExportCompleted(Result<PathBuf, String>),
     ImportCompleted(Result<Box<(PathBuf, SettingsBundle)>, String>),
+    CookieFileLoaded {
+        scope: String,
+        fallback_domain: Option<String>,
+        result: Result<Box<CookieFileImportPayload>, String>,
+    },
+    BrowserCookiesLoaded {
+        scope: String,
+        report: BrowserCookieImportReport,
+    },
 }
 
 impl SettingsEvent {
@@ -324,6 +455,10 @@ impl SettingsEvent {
         Self(SettingsEventInner::ImportFilePicked(path))
     }
 
+    pub fn cookie_import_file_picked(path: Option<PathBuf>) -> Self {
+        Self(SettingsEventInner::CookieImportFilePicked(path))
+    }
+
     pub fn profile_path_picked(kind: ProfilePathKind, path: Option<PathBuf>) -> Self {
         Self(SettingsEventInner::ProfilePathPicked { kind, path })
     }
@@ -334,6 +469,8 @@ impl SettingsEvent {
 pub struct SettingsOutcome {
     pub async_task: Option<SettingsAsyncFuture>,
     pub picker_request: Option<SettingsPickerKind>,
+    pub clipboard_write: Option<ClipboardPayload>,
+    pub clipboard_read: Option<ClipboardReadRequest<SettingsEvent>>,
     pub close_window: bool,
     pub select_tab_section: Option<String>,
     pub clear_closed_history: bool,
@@ -347,6 +484,8 @@ impl std::fmt::Debug for SettingsOutcome {
         f.debug_struct("SettingsOutcome")
             .field("has_async_task", &self.async_task.is_some())
             .field("picker_request", &self.picker_request)
+            .field("clipboard_write", &self.clipboard_write)
+            .field("clipboard_read", &self.clipboard_read)
             .field("close_window", &self.close_window)
             .field("select_tab_section", &self.select_tab_section)
             .field("clear_closed_history", &self.clear_closed_history)
@@ -362,6 +501,8 @@ impl SettingsOutcome {
         Self {
             async_task: None,
             picker_request: None,
+            clipboard_write: None,
+            clipboard_read: None,
             close_window: false,
             select_tab_section: None,
             clear_closed_history: false,
@@ -378,6 +519,16 @@ impl SettingsOutcome {
 
     pub fn with_picker_request(mut self, req: SettingsPickerKind) -> Self {
         self.picker_request = Some(req);
+        self
+    }
+
+    pub fn with_clipboard_write(mut self, payload: ClipboardPayload) -> Self {
+        self.clipboard_write = Some(payload);
+        self
+    }
+
+    pub fn with_clipboard_read(mut self, req: ClipboardReadRequest<SettingsEvent>) -> Self {
+        self.clipboard_read = Some(req);
         self
     }
 
@@ -468,7 +619,19 @@ trait SettingsIo: std::fmt::Debug + Send + Sync {
     fn pick_backup_file(&self, default_path: PathBuf) -> PickerAction;
     fn pick_export_file(&self, default_path: PathBuf) -> PickerAction;
     fn pick_import_file(&self, default_path: PathBuf) -> PickerAction;
+    fn pick_cookie_import_file(&self, start_dir: PathBuf) -> PickerAction;
     fn pick_profile_path(&self, kind: ProfilePathKind, start: PathBuf) -> PickerAction;
+    fn load_cookie_import_file(
+        &self,
+        path: PathBuf,
+        domain_specs: Vec<CookieDomainSpec>,
+    ) -> SettingsIoFuture<CookieFileImportPayload>;
+    fn load_browser_cookies(
+        &self,
+        custom_dirs: Option<Vec<PathBuf>>,
+        domain_specs: Vec<CookieDomainSpec>,
+        is_sandboxed: bool,
+    ) -> SettingsIoFuture<BrowserCookieImportReport>;
     fn open_folder(&mut self, folder: PathBuf) -> Result<(), String>;
     fn launch_external_url(&mut self, url: &str, fallback_cmd: Option<&str>);
     fn opened_folders(&self) -> &[PathBuf];
@@ -530,8 +693,55 @@ impl SettingsIo for OsSettingsIo {
         PickerAction::Request(SettingsPickerKind::ImportFile { default_path })
     }
 
+    fn pick_cookie_import_file(&self, start_dir: PathBuf) -> PickerAction {
+        PickerAction::Request(SettingsPickerKind::CookieImportFile { start_dir })
+    }
+
     fn pick_profile_path(&self, kind: ProfilePathKind, start: PathBuf) -> PickerAction {
         PickerAction::Request(SettingsPickerKind::ProfilePath { kind, start })
+    }
+
+    fn load_cookie_import_file(
+        &self,
+        path: PathBuf,
+        domain_specs: Vec<CookieDomainSpec>,
+    ) -> SettingsIoFuture<CookieFileImportPayload> {
+        SettingsIoFuture::Async(Box::pin(async move {
+            let p_probe = path.clone();
+            let is_sqlite = tokio::task::spawn_blocking(move || is_sqlite_cookie_file(&p_probe))
+                .await
+                .unwrap_or(false);
+            if is_sqlite {
+                let p_db = path.clone();
+                let report = tokio::task::spawn_blocking(move || {
+                    import_cookies_from_browser_dirs(&[p_db], &domain_specs)
+                })
+                .await
+                .map_err(|e| format!("Background SQLite cookie import failed: {e}"))?;
+                Ok(CookieFileImportPayload::BrowserDb { path, report })
+            } else {
+                let content = tokio::fs::read_to_string(&path).await.map_err(|e| {
+                    format!("Failed to read cookie file {}: {e}", path.display())
+                })?;
+                Ok(CookieFileImportPayload::Text { path, content })
+            }
+        }))
+    }
+
+    fn load_browser_cookies(
+        &self,
+        custom_dirs: Option<Vec<PathBuf>>,
+        domain_specs: Vec<CookieDomainSpec>,
+        is_sandboxed: bool,
+    ) -> SettingsIoFuture<BrowserCookieImportReport> {
+        SettingsIoFuture::Async(Box::pin(async move {
+            tokio::task::spawn_blocking(move || match custom_dirs {
+                Some(dirs) => import_cookies_from_browser_dirs(&dirs, &domain_specs),
+                None => import_from_local_browsers(&domain_specs, is_sandboxed),
+            })
+            .await
+            .map_err(|e| format!("Background browser cookie import failed: {e}"))
+        }))
     }
 
     fn open_folder(&mut self, folder: PathBuf) -> Result<(), String> {
@@ -602,8 +812,41 @@ impl SettingsIo for SandboxedFsIo {
         PickerAction::Immediate(Some(default_path))
     }
 
+    fn pick_cookie_import_file(&self, _start_dir: PathBuf) -> PickerAction {
+        PickerAction::Immediate(None)
+    }
+
     fn pick_profile_path(&self, _kind: ProfilePathKind, start: PathBuf) -> PickerAction {
         PickerAction::Immediate(Some(start))
+    }
+
+    fn load_cookie_import_file(
+        &self,
+        path: PathBuf,
+        domain_specs: Vec<CookieDomainSpec>,
+    ) -> SettingsIoFuture<CookieFileImportPayload> {
+        let res = if is_sqlite_cookie_file(&path) {
+            let report = import_cookies_from_browser_dirs(std::slice::from_ref(&path), &domain_specs);
+            Ok(CookieFileImportPayload::BrowserDb { path, report })
+        } else {
+            std::fs::read_to_string(&path)
+                .map(|content| CookieFileImportPayload::Text { path: path.clone(), content })
+                .map_err(|e| format!("Failed to read cookie file {}: {e}", path.display()))
+        };
+        SettingsIoFuture::Immediate(res)
+    }
+
+    fn load_browser_cookies(
+        &self,
+        custom_dirs: Option<Vec<PathBuf>>,
+        domain_specs: Vec<CookieDomainSpec>,
+        is_sandboxed: bool,
+    ) -> SettingsIoFuture<BrowserCookieImportReport> {
+        let report = match custom_dirs {
+            Some(dirs) => import_cookies_from_browser_dirs(&dirs, &domain_specs),
+            None => import_from_local_browsers(&domain_specs, is_sandboxed),
+        };
+        SettingsIoFuture::Immediate(Ok(report))
     }
 
     fn open_folder(&mut self, folder: PathBuf) -> Result<(), String> {
@@ -692,8 +935,41 @@ impl SettingsIo for InMemorySettingsIo {
         PickerAction::Immediate(Some(default_path))
     }
 
+    fn pick_cookie_import_file(&self, _start_dir: PathBuf) -> PickerAction {
+        PickerAction::Immediate(None)
+    }
+
     fn pick_profile_path(&self, _kind: ProfilePathKind, start: PathBuf) -> PickerAction {
         PickerAction::Immediate(Some(start))
+    }
+
+    fn load_cookie_import_file(
+        &self,
+        path: PathBuf,
+        domain_specs: Vec<CookieDomainSpec>,
+    ) -> SettingsIoFuture<CookieFileImportPayload> {
+        let res = if is_sqlite_cookie_file(&path) {
+            let report = import_cookies_from_browser_dirs(std::slice::from_ref(&path), &domain_specs);
+            Ok(CookieFileImportPayload::BrowserDb { path, report })
+        } else {
+            std::fs::read_to_string(&path)
+                .map(|content| CookieFileImportPayload::Text { path: path.clone(), content })
+                .map_err(|e| format!("Failed to read cookie file {}: {e}", path.display()))
+        };
+        SettingsIoFuture::Immediate(res)
+    }
+
+    fn load_browser_cookies(
+        &self,
+        custom_dirs: Option<Vec<PathBuf>>,
+        domain_specs: Vec<CookieDomainSpec>,
+        is_sandboxed: bool,
+    ) -> SettingsIoFuture<BrowserCookieImportReport> {
+        let report = match custom_dirs {
+            Some(dirs) => import_cookies_from_browser_dirs(&dirs, &domain_specs),
+            None => import_from_local_browsers(&domain_specs, is_sandboxed),
+        };
+        SettingsIoFuture::Immediate(Ok(report))
     }
 
     fn open_folder(&mut self, folder: PathBuf) -> Result<(), String> {
@@ -742,6 +1018,15 @@ pub struct SettingsController {
     keybind_drafts: HashMap<KeybindDraftKey, String>,
     keybind_filter_query: String,
     fallback_browser_draft: String,
+    default_user_agent_draft: String,
+    cookie_import_scope: String,
+    cookie_import_domain_draft: String,
+    cookie_import_text_draft: String,
+    cookie_inspector_plugin_id: Option<String>,
+    cookie_inspector_domain: Option<String>,
+    domain_user_agent_drafts: HashMap<(String, String), String>,
+    sandbox_browser_dirs: Vec<PathBuf>,
+    sandbox_cookie_import_file: Option<PathBuf>,
     color_revision: u64,
     io: Box<dyn SettingsIo>,
 }
@@ -816,6 +1101,7 @@ impl SettingsController {
             .fallback_browser_command
             .clone()
             .unwrap_or_default();
+        let default_user_agent_draft = settings.default_user_agent.clone();
 
         Self {
             profile,
@@ -837,6 +1123,15 @@ impl SettingsController {
             keybind_drafts: HashMap::new(),
             keybind_filter_query: String::new(),
             fallback_browser_draft,
+            default_user_agent_draft,
+            cookie_import_scope: ALL_PLUGINS_COOKIE_SCOPE.to_string(),
+            cookie_import_domain_draft: String::new(),
+            cookie_import_text_draft: String::new(),
+            cookie_inspector_plugin_id: None,
+            cookie_inspector_domain: None,
+            domain_user_agent_drafts: HashMap::new(),
+            sandbox_browser_dirs: Vec::new(),
+            sandbox_cookie_import_file: None,
             color_revision: 1,
             io,
         }
@@ -926,12 +1221,14 @@ impl SettingsController {
     fn clear_all_drafts(&mut self) {
         self.custom_color_drafts.clear();
         self.keybind_drafts.clear();
+        self.domain_user_agent_drafts.clear();
         self.pending_reset = None;
         self.fallback_browser_draft = self
             .settings
             .fallback_browser_command
             .clone()
             .unwrap_or_default();
+        self.default_user_agent_draft = self.settings.default_user_agent.clone();
         self.sync_profile_drafts(true);
     }
 
@@ -942,6 +1239,8 @@ impl SettingsController {
         self.keybind_drafts.retain(|k, _| {
             !matches!(k, KeybindDraftKey::Plugin { plugin_id: pid, .. } if pid == plugin_id)
         });
+        self.domain_user_agent_drafts
+            .retain(|(pid, _), _| pid != plugin_id);
     }
 
     // --- Read Accessors ---
@@ -2048,6 +2347,7 @@ impl SettingsController {
         let prev_data = self.settings.custom_data_dir.clone();
         let prev_sess = self.settings.custom_session_file.clone();
         let prev_fb = self.settings.fallback_browser_command.clone();
+        let prev_ua = self.settings.default_user_agent.clone();
         let prev_theme = self.settings.theme.clone();
         let prev_colors = self.settings.custom_colors.clone();
         let prev_plugin_themes = self.settings.plugin_themes.clone();
@@ -2068,6 +2368,9 @@ impl SettingsController {
                 .fallback_browser_command
                 .clone()
                 .unwrap_or_default();
+        }
+        if self.settings.default_user_agent != prev_ua {
+            self.default_user_agent_draft = self.settings.default_user_agent.clone();
         }
         let theme_changed = self.settings.theme != prev_theme
             || self.settings.custom_colors != prev_colors
@@ -2117,6 +2420,26 @@ impl SettingsController {
                 }
                 SettingsOutcome::none()
             }
+            SettingsEventInner::CookieImportFilePicked(opt_path) => {
+                if let Some(path) = opt_path {
+                    return self.start_cookie_file_import(path, host);
+                }
+                SettingsOutcome::none()
+            }
+            SettingsEventInner::CookieClipboardRead(opt_text) => match opt_text {
+                Some(raw) if !raw.trim().is_empty() => {
+                    let scope = self.cookie_import_scope.clone();
+                    let fallback_dom = (!self.cookie_import_domain_draft.trim().is_empty())
+                        .then(|| self.cookie_import_domain_draft.trim().to_string());
+                    self.apply_raw_cookie_text_for_scope(&scope, fallback_dom.as_deref(), &raw, host)
+                }
+                _ => {
+                    self.status = Some(SettingsStatus::Error(
+                        "Clipboard does not contain text to import.".to_string(),
+                    ));
+                    SettingsOutcome::none()
+                }
+            },
             SettingsEventInner::ProfilePathPicked { kind, path } => {
                 if let Some(p) = path {
                     return self.relocate_profile_path(kind, Some(p));
@@ -2137,6 +2460,32 @@ impl SettingsController {
                     SettingsOutcome::none()
                 }
             },
+            SettingsEventInner::CookieFileLoaded {
+                scope,
+                fallback_domain,
+                result,
+            } => match result {
+                Ok(boxed) => match *boxed {
+                    CookieFileImportPayload::Text { path, content } => self
+                        .apply_raw_cookie_text_for_scope_with_source(
+                            &scope,
+                            fallback_domain.as_deref(),
+                            &content,
+                            Some(&path),
+                            host,
+                        ),
+                    CookieFileImportPayload::BrowserDb { path, report } => {
+                        self.apply_browser_report_for_scope(&scope, report, Some(&path), host)
+                    }
+                },
+                Err(err) => {
+                    self.status = Some(SettingsStatus::Error(err));
+                    SettingsOutcome::none()
+                }
+            },
+            SettingsEventInner::BrowserCookiesLoaded { scope, report } => {
+                self.apply_browser_report_for_scope(&scope, report, None, host)
+            }
             SettingsEventInner::Ui { msg, from_window } => {
                 self.handle_ui_message(msg, from_window, host)
             }
@@ -2314,6 +2663,136 @@ impl SettingsController {
                 out.clear_closed_history = true;
                 out
             }
+            ShellSettingsMessage::ToggleUseAccountCookiesInPrivateTabs(enabled) => {
+                self.set_use_account_cookies_in_private_tabs(enabled);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SetDefaultUserAgent(ua) => {
+                self.set_default_user_agent(ua);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetDefaultUserAgent => {
+                self.reset_default_user_agent();
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SelectCookieImportScope(scope) => {
+                self.select_cookie_import_scope(scope);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SetCookieImportDomain(dom) => {
+                self.cookie_import_domain_draft = dom;
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SetCookieImportText(txt) => {
+                self.cookie_import_text_draft = txt;
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ImportCookiesFromText => {
+                let raw = self.cookie_import_text_draft.clone();
+                if raw.trim().is_empty() {
+                    self.status = Some(SettingsStatus::Error(
+                        "Paste cURL, HTTP headers, JSON, or cookies.txt before importing."
+                            .to_string(),
+                    ));
+                    return SettingsOutcome::none();
+                }
+                let scope = self.cookie_import_scope.clone();
+                let fallback_dom = (!self.cookie_import_domain_draft.trim().is_empty())
+                    .then(|| self.cookie_import_domain_draft.trim().to_string());
+                let out = self.apply_raw_cookie_text_for_scope(
+                    &scope,
+                    fallback_dom.as_deref(),
+                    &raw,
+                    host,
+                );
+                if matches!(self.status, Some(SettingsStatus::Success(_))) {
+                    self.cookie_import_text_draft.clear();
+                }
+                out
+            }
+            ShellSettingsMessage::PasteAndImportCookies => SettingsOutcome::none()
+                .with_clipboard_read(ClipboardReadRequest::new(ClipboardReadKind::Text, |data| {
+                    SettingsEvent(SettingsEventInner::CookieClipboardRead(data.text))
+                })),
+            ShellSettingsMessage::BrowseCookieImportFile => {
+                if let Some(staged) = self.sandbox_cookie_import_file.clone() {
+                    return self.start_cookie_file_import(staged, host);
+                }
+                let start = self.profile.config_dir.clone();
+                match self.io.pick_cookie_import_file(start) {
+                    PickerAction::Immediate(Some(path)) => self.start_cookie_file_import(path, host),
+                    PickerAction::Immediate(None) => SettingsOutcome::none(),
+                    PickerAction::Request(req) => SettingsOutcome::none().with_picker_request(req),
+                }
+            }
+            ShellSettingsMessage::ImportCookiesFromFile(path) => {
+                self.start_cookie_file_import(path, host)
+            }
+            ShellSettingsMessage::ImportCookiesFromLocalBrowser => {
+                let custom = if self.profile.is_sandboxed && !self.sandbox_browser_dirs.is_empty() {
+                    Some(self.sandbox_browser_dirs.clone())
+                } else {
+                    None
+                };
+                self.start_browser_cookie_import(custom, host)
+            }
+            ShellSettingsMessage::ImportCookiesFromBrowserDirs(dirs) => {
+                self.start_browser_cookie_import(Some(dirs), host)
+            }
+            ShellSettingsMessage::SelectCookieInspectorPlugin(pid) => {
+                self.cookie_inspector_plugin_id = Some(pid);
+                self.cookie_inspector_domain = None;
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SelectCookieInspectorDomain(dom) => {
+                let norm = normalize_cookie_domain(&dom);
+                if !norm.is_empty() {
+                    self.cookie_inspector_domain = Some(norm);
+                }
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SetCookieDomainUserAgent {
+                plugin_id,
+                domain_key,
+                user_agent,
+            } => {
+                self.set_cookie_domain_user_agent(&plugin_id, &domain_key, user_agent, host);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ClearCookieDomainUserAgent {
+                plugin_id,
+                domain_key,
+            } => {
+                self.clear_cookie_domain_user_agent(&plugin_id, &domain_key, host);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ToggleCookieClass {
+                plugin_id,
+                domain_key,
+                cookie_name,
+            } => {
+                self.toggle_stored_cookie_class(&plugin_id, &domain_key, &cookie_name, host);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::DeleteStoredCookie {
+                plugin_id,
+                domain_key,
+                cookie_name,
+            } => {
+                self.delete_stored_cookie(&plugin_id, &domain_key, &cookie_name, host);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ClearCookieDomain {
+                plugin_id,
+                domain_key,
+            } => {
+                self.clear_cookie_domain(&plugin_id, &domain_key, host);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ClearPluginCookies { plugin_id } => {
+                self.clear_plugin_cookies(&plugin_id, host);
+                SettingsOutcome::none()
+            }
             ShellSettingsMessage::TogglePluginEnabled { plugin_id, enabled } => {
                 self.set_plugin_enabled(&plugin_id, enabled)
             }
@@ -2457,5 +2936,1227 @@ impl SettingsController {
             PickerAction::Immediate(None) => SettingsOutcome::none(),
             PickerAction::Request(req) => SettingsOutcome::none().with_picker_request(req),
         }
+    }
+
+    // --- Session & Privacy: HTTP User-Agent, Private Policy, Cookie Import & Inspector ---
+
+    pub fn default_user_agent_draft(&self) -> &str {
+        &self.default_user_agent_draft
+    }
+
+    pub fn cookie_import_scope(&self) -> &str {
+        &self.cookie_import_scope
+    }
+
+    pub fn cookie_import_domain_draft(&self) -> &str {
+        &self.cookie_import_domain_draft
+    }
+
+    pub fn cookie_import_text_draft(&self) -> &str {
+        &self.cookie_import_text_draft
+    }
+
+    /// Configures deterministic sandbox browser profile directories used when
+    /// [`ShellSettingsMessage::ImportCookiesFromLocalBrowser`] runs inside a sandboxed profile.
+    pub fn set_sandbox_browser_dirs(&mut self, dirs: Vec<PathBuf>) {
+        self.sandbox_browser_dirs = dirs;
+    }
+
+    /// Stages a deterministic sandbox cookie file path used when
+    /// [`ShellSettingsMessage::BrowseCookieImportFile`] runs inside a sandboxed profile.
+    pub fn set_sandbox_cookie_import_file(&mut self, file: Option<PathBuf>) {
+        self.sandbox_cookie_import_file = file;
+    }
+
+    pub fn set_use_account_cookies_in_private_tabs(&mut self, enabled: bool) {
+        self.settings.use_account_cookies_in_private_tabs = enabled;
+        self.persist_shell_settings();
+    }
+
+    pub fn set_default_user_agent(&mut self, user_agent: impl Into<String>) {
+        let raw = user_agent.into();
+        let sanitized: String = raw.chars().filter(|&c| c != '\r' && c != '\n').collect();
+        self.default_user_agent_draft = sanitized.clone();
+        let trimmed = sanitized.trim();
+        if !trimmed.is_empty() {
+            self.settings.default_user_agent = trimmed.to_string();
+            self.persist_shell_settings();
+        }
+    }
+
+    pub fn reset_default_user_agent(&mut self) {
+        self.settings.reset_default_user_agent();
+        self.default_user_agent_draft = self.settings.default_user_agent.clone();
+        self.persist_shell_settings();
+    }
+
+    pub fn select_cookie_import_scope(&mut self, scope: impl Into<String>) {
+        let s = scope.into();
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            self.cookie_import_scope = ALL_PLUGINS_COOKIE_SCOPE.to_string();
+        } else {
+            self.cookie_import_scope = trimmed.to_string();
+            if trimmed != ALL_PLUGINS_COOKIE_SCOPE {
+                self.cookie_inspector_plugin_id = Some(trimmed.to_string());
+            }
+        }
+    }
+
+    fn effective_plugin_specs(
+        store: &SharedCookieStore,
+        declared: &[CookieDomainSpec],
+    ) -> Vec<CookieDomainSpec> {
+        if !declared.is_empty() {
+            if store.domain_specs() != declared {
+                store.set_domain_specs(declared.to_vec());
+            }
+            declared.to_vec()
+        } else {
+            store.domain_specs()
+        }
+    }
+
+    fn collect_scope_domain_specs<H: SettingsPluginHost + ?Sized>(
+        &self,
+        scope: &str,
+        host: &H,
+    ) -> Vec<CookieDomainSpec> {
+        let mut out: Vec<CookieDomainSpec> = Vec::new();
+        if scope == ALL_PLUGINS_COOKIE_SCOPE {
+            for (_pid, _pname, store, specs) in
+                host.enabled_plugin_cookie_targets(&self.settings, self.profile.is_standalone)
+            {
+                for spec in Self::effective_plugin_specs(&store, &specs) {
+                    if !out.contains(&spec) {
+                        out.push(spec);
+                    }
+                }
+            }
+        } else if let Some(store) = host.plugin_cookie_store(scope) {
+            let declared = host.plugin_cookie_domains(scope);
+            for spec in Self::effective_plugin_specs(&store, &declared) {
+                if !out.contains(&spec) {
+                    out.push(spec);
+                }
+            }
+            let custom_dom = normalize_cookie_domain(&self.cookie_import_domain_draft);
+            if !custom_dom.is_empty() && !out.iter().any(|s| s.matches_host(&custom_dom)) {
+                out.push(CookieDomainSpec::new(custom_dom));
+            }
+        }
+        out
+    }
+
+    fn start_cookie_file_import(
+        &mut self,
+        path: PathBuf,
+        host: &mut impl SettingsPluginHost,
+    ) -> SettingsOutcome {
+        let scope = self.cookie_import_scope.clone();
+        let fallback_domain = (!self.cookie_import_domain_draft.trim().is_empty())
+            .then(|| self.cookie_import_domain_draft.trim().to_string());
+        let specs = self.collect_scope_domain_specs(&scope, host);
+        match self.io.load_cookie_import_file(path, specs) {
+            SettingsIoFuture::Immediate(Ok(CookieFileImportPayload::Text { path, content })) => {
+                self.apply_raw_cookie_text_for_scope_with_source(
+                    &scope,
+                    fallback_domain.as_deref(),
+                    &content,
+                    Some(&path),
+                    host,
+                )
+            }
+            SettingsIoFuture::Immediate(Ok(CookieFileImportPayload::BrowserDb { path, report })) => {
+                self.apply_browser_report_for_scope(&scope, report, Some(&path), host)
+            }
+            SettingsIoFuture::Immediate(Err(err)) => {
+                self.status = Some(SettingsStatus::Error(err));
+                SettingsOutcome::none()
+            }
+            SettingsIoFuture::Async(fut) => {
+                SettingsOutcome::none().with_async_task(Box::pin(async move {
+                    SettingsEvent(SettingsEventInner::CookieFileLoaded {
+                        scope,
+                        fallback_domain,
+                        result: fut.await.map(Box::new),
+                    })
+                }))
+            }
+        }
+    }
+
+    fn start_browser_cookie_import(
+        &mut self,
+        custom_dirs: Option<Vec<PathBuf>>,
+        host: &mut impl SettingsPluginHost,
+    ) -> SettingsOutcome {
+        let scope = self.cookie_import_scope.clone();
+        let specs = self.collect_scope_domain_specs(&scope, host);
+        if specs.is_empty() {
+            self.status = Some(SettingsStatus::Error(
+                "No enabled plugin cookie domains are configured to import.".to_string(),
+            ));
+            return SettingsOutcome::none();
+        }
+        match self
+            .io
+            .load_browser_cookies(custom_dirs, specs, self.profile.is_sandboxed)
+        {
+            SettingsIoFuture::Immediate(Ok(report)) => {
+                self.apply_browser_report_for_scope(&scope, report, None, host)
+            }
+            SettingsIoFuture::Immediate(Err(err)) => {
+                self.status = Some(SettingsStatus::Error(err));
+                SettingsOutcome::none()
+            }
+            SettingsIoFuture::Async(fut) => {
+                SettingsOutcome::none().with_async_task(Box::pin(async move {
+                    let report = match fut.await {
+                        Ok(r) => r,
+                        Err(e) => BrowserCookieImportReport {
+                            diagnostics: vec![e],
+                            ..BrowserCookieImportReport::default()
+                        },
+                    };
+                    SettingsEvent(SettingsEventInner::BrowserCookiesLoaded { scope, report })
+                }))
+            }
+        }
+    }
+
+    fn parse_batch_with_store_json_fallback(
+        raw: &str,
+        fallback_domain: Option<&str>,
+        specs: &[CookieDomainSpec],
+    ) -> bough_core::CookieImportBatch {
+        let mut parsed = parse_cookie_import_input(raw, fallback_domain, "cf_clearance", specs);
+        if parsed.entries.is_empty()
+            && parsed.user_agents.is_empty()
+            && parsed.metadata.is_empty()
+            && raw.trim().starts_with('{')
+        {
+            let legacy_dom = fallback_domain
+                .or_else(|| specs.first().map(|s| s.primary_domain.as_str()))
+                .unwrap_or("");
+            if let Ok(loaded) = CookieStore::load_or_migrate(raw, legacy_dom, specs) {
+                for (dkey, jar) in loaded.origins {
+                    if let Some(ua) = jar.user_agent {
+                        parsed.user_agents.insert(dkey.clone(), ua);
+                        if jar.ua_verified && !parsed.verified_ua_domains.contains(&dkey) {
+                            parsed.verified_ua_domains.push(dkey.clone());
+                        }
+                    }
+                    for (_, cookie) in jar.cookies {
+                        parsed.entries.push(bough_core::ImportedCookieEntry {
+                            domain_key: dkey.clone(),
+                            cookie,
+                        });
+                    }
+                }
+                parsed.metadata = loaded.metadata;
+            }
+        }
+        parsed
+    }
+
+    fn apply_raw_cookie_text_for_scope(
+        &mut self,
+        scope: &str,
+        fallback_domain: Option<&str>,
+        raw: &str,
+        host: &mut impl SettingsPluginHost,
+    ) -> SettingsOutcome {
+        self.apply_raw_cookie_text_for_scope_with_source(scope, fallback_domain, raw, None, host)
+    }
+
+    fn apply_raw_cookie_text_for_scope_with_source(
+        &mut self,
+        scope: &str,
+        fallback_domain: Option<&str>,
+        raw: &str,
+        source_path: Option<&Path>,
+        host: &mut impl SettingsPluginHost,
+    ) -> SettingsOutcome {
+        let src_suffix = source_path
+            .map(|p| format!(" from {}", p.display()))
+            .unwrap_or_default();
+
+        if scope == ALL_PLUGINS_COOKIE_SCOPE {
+            let targets =
+                host.enabled_plugin_cookie_targets(&self.settings, self.profile.is_standalone);
+            if targets.is_empty() {
+                self.status = Some(SettingsStatus::Error(
+                    "No enabled plugins use cookie storage.".to_string(),
+                ));
+                return SettingsOutcome::none();
+            }
+
+            let mut total_applied = 0usize;
+            let mut plugin_hits = 0usize;
+            let mut first_hit: Option<(String, Option<String>)> = None;
+            let mut warnings: Vec<String> = Vec::new();
+
+            for (pid, _pname, store, specs) in targets {
+                let eff_specs = Self::effective_plugin_specs(&store, &specs);
+                let parsed =
+                    Self::parse_batch_with_store_json_fallback(raw, fallback_domain, &eff_specs);
+                for w in &parsed.warnings {
+                    if !warnings.contains(w) {
+                        warnings.push(w.clone());
+                    }
+                }
+                let filtered = parsed.filtered_to_specs(&eff_specs);
+                let count = store.apply_import_batch(&filtered);
+                if count > 0 {
+                    for dom in filtered.user_agents.keys() {
+                        self.domain_user_agent_drafts
+                            .remove(&(pid.clone(), dom.clone()));
+                    }
+                    store.save_nonblocking(self.profile.is_sandboxed);
+                    host.notify_plugin_cookies_updated(&pid);
+                    if first_hit.is_none() {
+                        let first_dom = filtered
+                            .entries
+                            .first()
+                            .map(|e| resolve_domain_key(&e.cookie.domain, &eff_specs))
+                            .or_else(|| filtered.user_agents.keys().next().cloned());
+                        first_hit = Some((pid.clone(), first_dom));
+                    }
+                    total_applied = total_applied.saturating_add(count);
+                    plugin_hits = plugin_hits.saturating_add(1);
+                }
+            }
+
+            if total_applied > 0 {
+                if let Some((hit_pid, hit_dom)) = first_hit
+                    && self.cookie_inspector_plugin_id.is_none()
+                {
+                    self.cookie_inspector_plugin_id = Some(hit_pid);
+                    if let Some(d) = hit_dom {
+                        self.cookie_inspector_domain = Some(d);
+                    }
+                }
+                self.status = Some(SettingsStatus::Success(format!(
+                    "Imported {total_applied} cookie update(s) across {plugin_hits} plugin(s){src_suffix}."
+                )));
+            } else if let Some(first_warn) = warnings.first() {
+                self.status = Some(SettingsStatus::Error(first_warn.clone()));
+            } else {
+                self.status = Some(SettingsStatus::Error(format!(
+                    "No cookies matched any enabled plugin's declared domains{src_suffix}."
+                )));
+            }
+            return SettingsOutcome::none();
+        }
+
+        // Single-plugin target scope
+        let Some(store) = host.plugin_cookie_store(scope) else {
+            self.status = Some(SettingsStatus::Error(format!(
+                "Plugin '{scope}' does not expose a CookieStore."
+            )));
+            return SettingsOutcome::none();
+        };
+        let declared = host.plugin_cookie_domains(scope);
+        let eff_specs = Self::effective_plugin_specs(&store, &declared);
+        let mut parse_specs = eff_specs.clone();
+        if let Some(fb) = fallback_domain {
+            let norm_fb = normalize_cookie_domain(fb);
+            if !norm_fb.is_empty() && !parse_specs.iter().any(|s| s.matches_host(&norm_fb)) {
+                parse_specs.push(CookieDomainSpec::new(norm_fb));
+            }
+        }
+        let default_fb = fallback_domain
+            .map(str::to_string)
+            .or_else(|| {
+                (self.cookie_inspector_plugin_id.as_deref() == Some(scope))
+                    .then(|| self.cookie_inspector_domain.clone())
+                    .flatten()
+            })
+            .or_else(|| eff_specs.first().map(|s| s.primary_domain.clone()));
+
+        let parsed =
+            Self::parse_batch_with_store_json_fallback(raw, default_fb.as_deref(), &parse_specs);
+        let batch = if matches!(
+            parsed.format,
+            Some(CookieImportFormat::NetscapeCookiesTxt | CookieImportFormat::CookieEditorJson)
+        ) && !parse_specs.is_empty()
+        {
+            parsed.filtered_to_specs(&parse_specs)
+        } else {
+            parsed.clone()
+        };
+
+        let count = store.apply_import_batch(&batch);
+        if count > 0 {
+            for dom in batch.user_agents.keys() {
+                self.domain_user_agent_drafts
+                    .remove(&(scope.to_string(), dom.clone()));
+            }
+            store.save_nonblocking(self.profile.is_sandboxed);
+            host.notify_plugin_cookies_updated(scope);
+            self.cookie_inspector_plugin_id = Some(scope.to_string());
+            if let Some(first_dom) = batch
+                .entries
+                .first()
+                .map(|e| resolve_domain_key(&e.cookie.domain, &parse_specs))
+                .or_else(|| batch.user_agents.keys().next().cloned())
+            {
+                self.cookie_inspector_domain = Some(first_dom);
+            }
+            self.status = Some(SettingsStatus::Success(format!(
+                "Imported {count} cookie update(s) into {scope}{src_suffix}."
+            )));
+        } else if let Some(first_warn) = parsed.warnings.first() {
+            self.status = Some(SettingsStatus::Error(first_warn.clone()));
+        } else {
+            self.status = Some(SettingsStatus::Error(format!(
+                "No matching cookies found for {scope}{src_suffix}."
+            )));
+        }
+        SettingsOutcome::none()
+    }
+
+    fn apply_browser_report_for_scope(
+        &mut self,
+        scope: &str,
+        report: BrowserCookieImportReport,
+        source_path: Option<&Path>,
+        host: &mut impl SettingsPluginHost,
+    ) -> SettingsOutcome {
+        let src_label = if let Some(p) = source_path {
+            format!("from {}", p.display())
+        } else if !report.scanned_profiles.is_empty() {
+            format!("from {} browser profile(s)", report.scanned_profiles.len())
+        } else {
+            "from local browser profiles".to_string()
+        };
+
+        if scope == ALL_PLUGINS_COOKIE_SCOPE {
+            let targets =
+                host.enabled_plugin_cookie_targets(&self.settings, self.profile.is_standalone);
+            let mut total_applied = 0usize;
+            let mut plugin_hits = 0usize;
+            let mut first_hit: Option<(String, Option<String>)> = None;
+
+            for (pid, _pname, store, specs) in targets {
+                let eff_specs = Self::effective_plugin_specs(&store, &specs);
+                let filtered = report.batch.filtered_to_specs(&eff_specs);
+                let count = store.apply_import_batch(&filtered);
+                if count > 0 {
+                    for dom in filtered.user_agents.keys() {
+                        self.domain_user_agent_drafts
+                            .remove(&(pid.clone(), dom.clone()));
+                    }
+                    store.save_nonblocking(self.profile.is_sandboxed);
+                    host.notify_plugin_cookies_updated(&pid);
+                    if first_hit.is_none() {
+                        let first_dom = filtered
+                            .entries
+                            .first()
+                            .map(|e| resolve_domain_key(&e.cookie.domain, &eff_specs))
+                            .or_else(|| filtered.user_agents.keys().next().cloned());
+                        first_hit = Some((pid.clone(), first_dom));
+                    }
+                    total_applied = total_applied.saturating_add(count);
+                    plugin_hits = plugin_hits.saturating_add(1);
+                }
+            }
+
+            if total_applied > 0 {
+                if let Some((hit_pid, hit_dom)) = first_hit
+                    && self.cookie_inspector_plugin_id.is_none()
+                {
+                    self.cookie_inspector_plugin_id = Some(hit_pid);
+                    if let Some(d) = hit_dom {
+                        self.cookie_inspector_domain = Some(d);
+                    }
+                }
+                self.status = Some(SettingsStatus::Success(format!(
+                    "Imported {total_applied} cookie update(s) across {plugin_hits} plugin(s) {src_label}."
+                )));
+            } else if let Some(diag) = report.diagnostics.first() {
+                self.status = Some(SettingsStatus::Error(diag.clone()));
+            } else {
+                self.status = Some(SettingsStatus::Error(format!(
+                    "No matching cookies found {src_label}."
+                )));
+            }
+            return SettingsOutcome::none();
+        }
+
+        let Some(store) = host.plugin_cookie_store(scope) else {
+            self.status = Some(SettingsStatus::Error(format!(
+                "Plugin '{scope}' does not expose a CookieStore."
+            )));
+            return SettingsOutcome::none();
+        };
+        let declared = host.plugin_cookie_domains(scope);
+        let mut filter_specs = Self::effective_plugin_specs(&store, &declared);
+        let custom_dom = normalize_cookie_domain(&self.cookie_import_domain_draft);
+        if !custom_dom.is_empty() && !filter_specs.iter().any(|s| s.matches_host(&custom_dom)) {
+            filter_specs.push(CookieDomainSpec::new(custom_dom));
+        }
+        let filtered = report.batch.filtered_to_specs(&filter_specs);
+        let count = store.apply_import_batch(&filtered);
+        if count > 0 {
+            for dom in filtered.user_agents.keys() {
+                self.domain_user_agent_drafts
+                    .remove(&(scope.to_string(), dom.clone()));
+            }
+            store.save_nonblocking(self.profile.is_sandboxed);
+            host.notify_plugin_cookies_updated(scope);
+            self.cookie_inspector_plugin_id = Some(scope.to_string());
+            if let Some(first_dom) = filtered
+                .entries
+                .first()
+                .map(|e| resolve_domain_key(&e.cookie.domain, &filter_specs))
+                .or_else(|| filtered.user_agents.keys().next().cloned())
+            {
+                self.cookie_inspector_domain = Some(first_dom);
+            }
+            self.status = Some(SettingsStatus::Success(format!(
+                "Imported {count} cookie update(s) into {scope} {src_label}."
+            )));
+        } else if let Some(diag) = report.diagnostics.first() {
+            self.status = Some(SettingsStatus::Error(diag.clone()));
+        } else {
+            self.status = Some(SettingsStatus::Error(format!(
+                "No matching cookies found for {scope} {src_label}."
+            )));
+        }
+        SettingsOutcome::none()
+    }
+
+    pub fn set_cookie_domain_user_agent(
+        &mut self,
+        plugin_id: &str,
+        domain_key: &str,
+        user_agent: impl Into<String>,
+        host: &mut impl SettingsPluginHost,
+    ) {
+        let Some(store) = host.plugin_cookie_store(plugin_id) else {
+            return;
+        };
+        let specs = Self::effective_plugin_specs(&store, &host.plugin_cookie_domains(plugin_id));
+        let norm_dom = resolve_domain_key(domain_key, &specs);
+        if norm_dom.is_empty() {
+            return;
+        }
+        let raw = user_agent.into();
+        let sanitized: String = raw.chars().filter(|&c| c != '\r' && c != '\n').collect();
+        self.domain_user_agent_drafts
+            .insert((plugin_id.to_string(), norm_dom.clone()), sanitized.clone());
+        let trimmed = sanitized.trim();
+        let opt_ua = (!trimmed.is_empty()).then(|| trimmed.to_string());
+        store.write(|s| s.set_domain_user_agent(&norm_dom, opt_ua));
+        store.save_nonblocking(self.profile.is_sandboxed);
+        host.notify_plugin_cookies_updated(plugin_id);
+    }
+
+    pub fn clear_cookie_domain_user_agent(
+        &mut self,
+        plugin_id: &str,
+        domain_key: &str,
+        host: &mut impl SettingsPluginHost,
+    ) {
+        let Some(store) = host.plugin_cookie_store(plugin_id) else {
+            return;
+        };
+        let specs = Self::effective_plugin_specs(&store, &host.plugin_cookie_domains(plugin_id));
+        let norm_dom = resolve_domain_key(domain_key, &specs);
+        if norm_dom.is_empty() {
+            return;
+        }
+        self.domain_user_agent_drafts
+            .remove(&(plugin_id.to_string(), norm_dom.clone()));
+        store.write(|s| s.set_domain_user_agent(&norm_dom, None));
+        store.save_nonblocking(self.profile.is_sandboxed);
+        host.notify_plugin_cookies_updated(plugin_id);
+    }
+
+    pub fn toggle_stored_cookie_class(
+        &mut self,
+        plugin_id: &str,
+        domain_key: &str,
+        cookie_name: &str,
+        host: &mut impl SettingsPluginHost,
+    ) {
+        let Some(store) = host.plugin_cookie_store(plugin_id) else {
+            return;
+        };
+        let specs = Self::effective_plugin_specs(&store, &host.plugin_cookie_domains(plugin_id));
+        let norm_dom = resolve_domain_key(domain_key, &specs);
+        let toggled = store.write(|s| s.toggle_cookie_class(&norm_dom, cookie_name));
+        if toggled.is_some() {
+            store.save_nonblocking(self.profile.is_sandboxed);
+            host.notify_plugin_cookies_updated(plugin_id);
+        }
+    }
+
+    pub fn delete_stored_cookie(
+        &mut self,
+        plugin_id: &str,
+        domain_key: &str,
+        cookie_name: &str,
+        host: &mut impl SettingsPluginHost,
+    ) {
+        let Some(store) = host.plugin_cookie_store(plugin_id) else {
+            return;
+        };
+        let specs = Self::effective_plugin_specs(&store, &host.plugin_cookie_domains(plugin_id));
+        let norm_dom = resolve_domain_key(domain_key, &specs);
+        let removed = store.write(|s| s.remove_cookie(&norm_dom, cookie_name));
+        if removed {
+            store.save_nonblocking(self.profile.is_sandboxed);
+            host.notify_plugin_cookies_updated(plugin_id);
+        }
+    }
+
+    pub fn clear_cookie_domain(
+        &mut self,
+        plugin_id: &str,
+        domain_key: &str,
+        host: &mut impl SettingsPluginHost,
+    ) {
+        let Some(store) = host.plugin_cookie_store(plugin_id) else {
+            return;
+        };
+        let specs = Self::effective_plugin_specs(&store, &host.plugin_cookie_domains(plugin_id));
+        let norm_dom = resolve_domain_key(domain_key, &specs);
+        self.domain_user_agent_drafts
+            .remove(&(plugin_id.to_string(), norm_dom.clone()));
+        if store.clear_domain(&norm_dom) {
+            store.save_nonblocking(self.profile.is_sandboxed);
+            host.notify_plugin_cookies_updated(plugin_id);
+            self.status = Some(SettingsStatus::Success(format!(
+                "Cleared cookies and User-Agent binding for {norm_dom}."
+            )));
+        }
+    }
+
+    pub fn clear_plugin_cookies(&mut self, plugin_id: &str, host: &mut impl SettingsPluginHost) {
+        let Some(store) = host.plugin_cookie_store(plugin_id) else {
+            return;
+        };
+        self.domain_user_agent_drafts
+            .retain(|(pid, _), _| pid != plugin_id);
+        store.clear_all();
+        store.save_nonblocking(self.profile.is_sandboxed);
+        host.notify_plugin_cookies_updated(plugin_id);
+        self.status = Some(SettingsStatus::Success(format!(
+            "Cleared all stored cookies for {plugin_id}."
+        )));
+    }
+
+    /// Builds a pure, toolkit-independent [`PrivacyCookiesViewModel`] snapshot for `Session & Privacy`.
+    pub fn privacy_cookies_view_model<H: SettingsPluginHost + ?Sized>(
+        &self,
+        host: &H,
+    ) -> PrivacyCookiesViewModel {
+        let now_unix = current_unix_timestamp();
+        let raw_targets =
+            host.enabled_plugin_cookie_targets(&self.settings, self.profile.is_standalone);
+
+        let mut targets: Vec<PrivacyCookieTargetSummary> = Vec::with_capacity(raw_targets.len());
+        let mut import_domain_pills: Vec<String> = Vec::new();
+
+        for (pid, pname, store, specs) in &raw_targets {
+            let eff_specs = Self::effective_plugin_specs(store, specs);
+            let snap = store.snapshot();
+            let challenged = store.cf_challenged_domains();
+            let total_cookies: usize = snap.origins.values().map(|j| j.cookies.len()).sum();
+            let has_warning = !challenged.is_empty()
+                || snap
+                    .origins
+                    .keys()
+                    .any(|dk| snap.has_unverified_clearance_ua(dk));
+
+            targets.push(PrivacyCookieTargetSummary {
+                plugin_id: pid.clone(),
+                plugin_name: pname.clone(),
+                total_cookies,
+                has_warning,
+            });
+
+            if self.cookie_import_scope == ALL_PLUGINS_COOKIE_SCOPE
+                || self.cookie_import_scope == *pid
+            {
+                for spec in &eff_specs {
+                    let dom = normalize_cookie_domain(&spec.primary_domain);
+                    if !dom.is_empty() && !import_domain_pills.contains(&dom) {
+                        import_domain_pills.push(dom);
+                    }
+                }
+                for dom in snap.origins.keys() {
+                    if !dom.is_empty() && !import_domain_pills.contains(dom) {
+                        import_domain_pills.push(dom.clone());
+                    }
+                }
+            }
+        }
+
+        let eff_import_scope = if self.cookie_import_scope == ALL_PLUGINS_COOKIE_SCOPE
+            || raw_targets
+                .iter()
+                .any(|(pid, _, _, _)| pid == &self.cookie_import_scope)
+        {
+            self.cookie_import_scope.clone()
+        } else {
+            ALL_PLUGINS_COOKIE_SCOPE.to_string()
+        };
+
+        let resolved_plugin = self
+            .cookie_inspector_plugin_id
+            .as_ref()
+            .and_then(|sel| raw_targets.iter().find(|(pid, _, _, _)| pid == sel))
+            .or_else(|| raw_targets.first());
+
+        let mut domains: Vec<PrivacyCookieDomainSummary> = Vec::new();
+        let mut active_plugin_id: Option<String> = None;
+        let mut active_plugin_name: Option<String> = None;
+        let mut active_plugin_total_cookies = 0usize;
+        let mut active_domain: Option<String> = None;
+        let mut active_domain_is_cf_challenged = false;
+        let mut active_domain_has_unverified_clearance_ua = false;
+        let mut active_domain_ua_verified = false;
+        let mut active_domain_user_agent_draft = String::new();
+        let mut active_domain_has_custom_ua = false;
+        let mut cookies: Vec<PrivacyStoredCookieRow> = Vec::new();
+
+        if let Some((pid, pname, store, specs)) = resolved_plugin {
+            active_plugin_id = Some(pid.clone());
+            active_plugin_name = Some(pname.clone());
+            let eff_specs = Self::effective_plugin_specs(store, specs);
+            let snap = store.snapshot();
+            active_plugin_total_cookies = snap.origins.values().map(|j| j.cookies.len()).sum();
+
+            let mut candidate_domains: Vec<String> = Vec::new();
+            for spec in &eff_specs {
+                let d = normalize_cookie_domain(&spec.primary_domain);
+                if !d.is_empty() && !candidate_domains.contains(&d) {
+                    candidate_domains.push(d);
+                }
+            }
+            for dk in snap.origins.keys() {
+                if !dk.is_empty() && !candidate_domains.contains(dk) {
+                    candidate_domains.push(dk.clone());
+                }
+            }
+            for ch in store.cf_challenged_domains() {
+                if !ch.is_empty() && !candidate_domains.contains(&ch) {
+                    candidate_domains.push(ch);
+                }
+            }
+
+            for dk in &candidate_domains {
+                let count = snap.origins.get(dk).map_or(0, |j| j.cookies.len());
+                let is_cf = store.is_cf_challenged(dk);
+                let unverified_ua = snap.has_unverified_clearance_ua(dk);
+                domains.push(PrivacyCookieDomainSummary {
+                    domain_key: dk.clone(),
+                    cookie_count: count,
+                    is_cf_challenged: is_cf,
+                    has_unverified_clearance_ua: unverified_ua,
+                });
+            }
+
+            let chosen_dom = self
+                .cookie_inspector_domain
+                .as_ref()
+                .filter(|d| candidate_domains.contains(d))
+                .cloned()
+                .or_else(|| {
+                    domains
+                        .iter()
+                        .find(|d| d.cookie_count > 0 || d.is_cf_challenged)
+                        .map(|d| d.domain_key.clone())
+                })
+                .or_else(|| candidate_domains.first().cloned());
+
+            if let Some(dom) = chosen_dom {
+                active_domain_is_cf_challenged = store.is_cf_challenged(&dom);
+                active_domain_has_unverified_clearance_ua = snap.has_unverified_clearance_ua(&dom);
+                let stored_ua = snap
+                    .origins
+                    .get(&dom)
+                    .and_then(|j| j.user_agent.as_deref())
+                    .unwrap_or("");
+                active_domain_ua_verified =
+                    snap.origins.get(&dom).is_some_and(|j| j.ua_verified);
+                active_domain_has_custom_ua = !stored_ua.trim().is_empty();
+                active_domain_user_agent_draft = self
+                    .domain_user_agent_drafts
+                    .get(&(pid.clone(), dom.clone()))
+                    .cloned()
+                    .unwrap_or_else(|| stored_ua.to_string());
+
+                if let Some(jar) = snap.origins.get(&dom) {
+                    for cookie in jar.cookies.values() {
+                        cookies.push(PrivacyStoredCookieRow {
+                            name: cookie.name.clone(),
+                            value_preview: mask_cookie_value_preview(&cookie.value),
+                            path: cookie.path.clone(),
+                            secure: cookie.secure,
+                            host_only: cookie.host_only,
+                            class: cookie.class,
+                            class_overridden: cookie.class_overridden,
+                            expiry_label: format_cookie_expiry(cookie.expires_at, now_unix),
+                            is_expired: cookie.is_expired(now_unix),
+                        });
+                    }
+                }
+                active_domain = Some(dom);
+            }
+        }
+
+        let is_default_user_agent_modified =
+            self.settings.default_user_agent != DEFAULT_SHELL_USER_AGENT
+                || self.default_user_agent_draft.trim() != DEFAULT_SHELL_USER_AGENT;
+
+        PrivacyCookiesViewModel {
+            use_account_cookies_in_private_tabs: self.settings.use_account_cookies_in_private_tabs,
+            default_user_agent_draft: self.default_user_agent_draft.clone(),
+            is_default_user_agent_modified,
+            import_scope: eff_import_scope,
+            import_domain_draft: self.cookie_import_domain_draft.clone(),
+            import_domain_pills,
+            import_text_draft: self.cookie_import_text_draft.clone(),
+            targets,
+            active_plugin_id,
+            active_plugin_name,
+            active_plugin_total_cookies,
+            domains,
+            active_domain,
+            active_domain_is_cf_challenged,
+            active_domain_has_unverified_clearance_ua,
+            active_domain_ua_verified,
+            active_domain_user_agent_draft,
+            active_domain_has_custom_ua,
+            cookies,
+        }
+    }
+}
+
+fn mask_cookie_value_preview(value: &str) -> String {
+    let trimmed = value.trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.is_empty() {
+        return "(empty)".to_string();
+    }
+    if chars.len() <= 8 {
+        return trimmed.to_string();
+    }
+    let head: String = chars.iter().take(4).collect();
+    let tail: String = chars
+        .iter()
+        .skip(chars.len().saturating_sub(3))
+        .collect();
+    format!("{head}…{tail}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cookies::SharedCookieStore;
+    use crate::plugin::{ClipboardReadData, PluginCore, PluginTask};
+    use crate::profile::PluginContext;
+    use crate::route::PluginRouteMeta;
+    use crate::router::RuntimeRouter;
+    use bough_core::{
+        CookieClass, CookieDomainSpec, DEFAULT_SHELL_USER_AGENT, NavAction, PluginTabStore,
+        TestSandbox,
+    };
+
+    struct MockCookiePlugin {
+        id: &'static str,
+        name: &'static str,
+        domain: &'static str,
+        store: SharedCookieStore,
+        updated_count: usize,
+    }
+
+    impl MockCookiePlugin {
+        fn new(id: &'static str, name: &'static str, domain: &'static str) -> Self {
+            Self {
+                id,
+                name,
+                domain,
+                store: SharedCookieStore::in_memory(),
+                updated_count: 0,
+            }
+        }
+    }
+
+    impl PluginCore for MockCookiePlugin {
+        type Route = String;
+        type Settings = ();
+        type Message = ();
+        type TabState = ();
+
+        fn id(&self) -> &'static str {
+            self.id
+        }
+
+        fn name(&self) -> &'static str {
+            self.name
+        }
+
+        fn init(
+            &mut self,
+            ctx: &PluginContext,
+            _settings: Self::Settings,
+            _tabs: &mut PluginTabStore<Self::TabState>,
+        ) -> PluginTask<Self::Message> {
+            let specs = self.cookie_domains();
+            self.store = SharedCookieStore::load_from_path(
+                ctx.plugin_data_dir.join("cookies.json"),
+                self.domain,
+                &specs,
+            );
+            PluginTask::none()
+        }
+
+        fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+            PluginRouteMeta {
+                canonical_uri: Some(format!("{}://{route}", self.id)),
+                default_title: format!("{}: {route}", self.name),
+                icon: "🍪".to_string(),
+                display_type: self.name.to_string(),
+            }
+        }
+
+        fn parse_url(
+            &mut self,
+            _input: &str,
+            _active: Option<&Self::Route>,
+            _priv: bool,
+        ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+            None
+        }
+
+        fn update(
+            &mut self,
+            _ctx: crate::plugin::PluginUpdateContext,
+            _state: crate::plugin::PluginStateRef<'_, Self::Route, Self::TabState>,
+            _msg: Self::Message,
+        ) -> crate::plugin::PluginOutcome<Self::Route, Self::Message> {
+            crate::plugin::PluginOutcome::none()
+        }
+
+        fn cookie_store(&self) -> Option<SharedCookieStore> {
+            Some(self.store.clone())
+        }
+
+        fn cookie_domains(&self) -> Vec<CookieDomainSpec> {
+            vec![CookieDomainSpec::new(self.domain)]
+        }
+
+        fn on_cookies_updated(&mut self) {
+            self.updated_count += 1;
+        }
+    }
+
+    fn create_gecko_fixture(dir: &Path) {
+        std::fs::create_dir_all(dir).expect("gecko dir");
+        std::fs::write(
+            dir.join("compatibility.ini"),
+            "[Compatibility]\nLastVersion=139.0_20260501000000/20260501000000\n",
+        )
+        .expect("compat ini");
+        let conn = rusqlite::Connection::open(dir.join("cookies.sqlite")).expect("open gecko db");
+        conn.execute_batch(
+            "CREATE TABLE moz_cookies (
+                id INTEGER PRIMARY KEY,
+                name TEXT,
+                value TEXT,
+                host TEXT,
+                path TEXT,
+                expiry INTEGER,
+                isSecure INTEGER
+            );
+            INSERT INTO moz_cookies (name, value, host, path, expiry, isSecure) VALUES
+                ('cf_clearance', 'gecko_alpha_cf', '.alpha.example', '/', 1999999999, 1),
+                ('alpha_sess', 'gecko_alpha_acct', '.alpha.example', '/', 1999999999, 1),
+                ('ignored_tok', 'should_drop', '.unrelated.example', '/', 1999999999, 1);",
+        )
+        .expect("seed gecko db");
+    }
+
+    fn create_chromium_fixture(browser_root: &Path) {
+        let def_dir = browser_root.join("Default");
+        std::fs::create_dir_all(&def_dir).expect("chromium default dir");
+        std::fs::write(browser_root.join("Last Version"), "136.0.7103.92\n").expect("last version");
+        let conn = rusqlite::Connection::open(def_dir.join("Cookies")).expect("open chromium db");
+        conn.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+            INSERT INTO meta (key, value) VALUES ('version', '20');
+            CREATE TABLE cookies (
+                host_key TEXT,
+                name TEXT,
+                value TEXT,
+                encrypted_value BLOB,
+                path TEXT,
+                expires_utc INTEGER,
+                is_secure INTEGER
+            );
+            INSERT INTO cookies (host_key, name, value, encrypted_value, path, expires_utc, is_secure) VALUES
+                ('.beta.example', 'cf_clearance', 'chrome_beta_cf', X'', '/', 13900000000000000, 1),
+                ('.beta.example', 'beta_login', 'chrome_beta_acct', X'', '/', 13900000000000000, 1),
+                ('.other.example', 'other_tok', 'should_drop', X'', '/', 13900000000000000, 1);",
+        )
+        .expect("seed chromium db");
+    }
+
+    #[tokio::test]
+    async fn test_slice1_privacy_policy_multi_plugin_cookie_isolation_async_io_and_inspector_vm() {
+        let sandbox = TestSandbox::new("settings_ctrl_privacy_cookies_slice1");
+        let mut ctrl = SettingsController::sandboxed(sandbox.path());
+        let mut router = RuntimeRouter::new()
+            .with_plugin(MockCookiePlugin::new("alpha", "Alpha", "alpha.example"))
+            .with_plugin(MockCookiePlugin::new("beta", "Beta", "beta.example"));
+        let _ = router.init_all(ctrl.profile(), ctrl.shell_settings());
+
+        // 1. Policy toggle & default_user_agent editing/reset persist to shell.json
+        assert!(!ctrl.shell_settings().use_account_cookies_in_private_tabs);
+        assert_eq!(ctrl.shell_settings().default_user_agent, DEFAULT_SHELL_USER_AGENT);
+
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::ToggleUseAccountCookiesInPrivateTabs(true),
+                false,
+            ),
+            &mut router,
+        );
+        let custom_ua = "Mozilla/5.0 (X11; Linux x86_64) CustomTestBrowser/1.0";
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::SetDefaultUserAgent(custom_ua.to_string()),
+                false,
+            ),
+            &mut router,
+        );
+
+        let reloaded = ctrl.reload_from_io();
+        assert!(reloaded.shell_settings().use_account_cookies_in_private_tabs);
+        assert_eq!(reloaded.shell_settings().default_user_agent, custom_ua);
+
+        let _ = ctrl.handle(
+            SettingsEvent::ui(ShellSettingsMessage::ResetDefaultUserAgent, false),
+            &mut router,
+        );
+        assert_eq!(
+            ctrl.reload_from_io().shell_settings().default_user_agent,
+            DEFAULT_SHELL_USER_AGENT
+        );
+
+        // 2. Global "All Enabled Plugins" clipboard import (Netscape cookies.txt without UA):
+        //    - Emits ClipboardReadRequest
+        //    - Routes alpha.example ONLY to alpha/cookies.json and beta.example ONLY to beta/cookies.json
+        //    - Surfaces has_unverified_clearance_ua warning until domain UA is set!
+        assert_eq!(
+            ctrl.privacy_cookies_view_model(&router).import_scope,
+            ALL_PLUGINS_COOKIE_SCOPE
+        );
+        let paste_out = ctrl.handle(
+            SettingsEvent::ui(ShellSettingsMessage::PasteAndImportCookies, false),
+            &mut router,
+        );
+        let clip_req = paste_out
+            .clipboard_read
+            .expect("PasteAndImportCookies must emit ClipboardReadRequest");
+        let cookies_txt = concat!(
+            "# Netscape HTTP Cookie File\n",
+            ".alpha.example\tTRUE\t/\tTRUE\t1999999999\tcf_clearance\ttxt_alpha_cf\n",
+            ".beta.example\tTRUE\t/\tTRUE\t1999999999\tbeta_token\ttxt_beta_tok\n",
+            ".stranger.example\tTRUE\t/\tTRUE\t1999999999\tleak\tnope\n",
+        );
+        let clip_ev = (clip_req.on_read)(ClipboardReadData {
+            text: Some(cookies_txt.to_string()),
+            image_png: None,
+        });
+        let _ = ctrl.handle(clip_ev, &mut router);
+
+        let alpha_cookie_file = ctrl
+            .profile()
+            .plugin_context_for("alpha", ctrl.shell_settings())
+            .plugin_data_dir
+            .join("cookies.json");
+        let beta_cookie_file = ctrl
+            .profile()
+            .plugin_context_for("beta", ctrl.shell_settings())
+            .plugin_data_dir
+            .join("cookies.json");
+        let alpha_disk = std::fs::read_to_string(&alpha_cookie_file).expect("alpha/cookies.json");
+        let beta_disk = std::fs::read_to_string(&beta_cookie_file).expect("beta/cookies.json");
+        assert!(alpha_disk.contains("txt_alpha_cf"));
+        assert!(!alpha_disk.contains("txt_beta_tok"));
+        assert!(!alpha_disk.contains("stranger.example"));
+        assert!(beta_disk.contains("txt_beta_tok"));
+        assert!(!beta_disk.contains("txt_alpha_cf"));
+        assert_eq!(router.plugin::<MockCookiePlugin>("alpha").unwrap().updated_count, 1);
+        assert_eq!(router.plugin::<MockCookiePlugin>("beta").unwrap().updated_count, 1);
+
+        // 3. Missing-UA warning appears on alpha.example (cf_clearance from cookies.txt without UA)
+        //    and clears once per-domain User-Agent is set!
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::SelectCookieInspectorPlugin("alpha".to_string()),
+                false,
+            ),
+            &mut router,
+        );
+        let vm_before_ua = ctrl.privacy_cookies_view_model(&router);
+        assert_eq!(vm_before_ua.active_plugin_id.as_deref(), Some("alpha"));
+        assert_eq!(vm_before_ua.active_domain.as_deref(), Some("alpha.example"));
+        assert!(
+            vm_before_ua.active_domain_has_unverified_clearance_ua,
+            "cf_clearance imported from cookies.txt without UA must flag missing-UA warning"
+        );
+
+        let domain_ua = "Mozilla/5.0 (X11; Linux x86_64; rv:139.0) Gecko/20100101 Firefox/139.0";
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::SetCookieDomainUserAgent {
+                    plugin_id: "alpha".to_string(),
+                    domain_key: "alpha.example".to_string(),
+                    user_agent: domain_ua.to_string(),
+                },
+                false,
+            ),
+            &mut router,
+        );
+        let vm_after_ua = ctrl.privacy_cookies_view_model(&router);
+        assert!(!vm_after_ua.active_domain_has_unverified_clearance_ua);
+        assert_eq!(vm_after_ua.active_domain_user_agent_draft, domain_ua);
+
+        // 4. Access <-> Account toggle, single cookie delete, domain clear, and plugin clear
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::SelectCookieInspectorPlugin("beta".to_string()),
+                false,
+            ),
+            &mut router,
+        );
+        let vm_beta = ctrl.privacy_cookies_view_model(&router);
+        assert_eq!(vm_beta.cookies.len(), 1);
+        assert_eq!(vm_beta.cookies[0].name, "beta_token");
+        assert_eq!(vm_beta.cookies[0].class, CookieClass::Account);
+
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::ToggleCookieClass {
+                    plugin_id: "beta".to_string(),
+                    domain_key: "beta.example".to_string(),
+                    cookie_name: "beta_token".to_string(),
+                },
+                false,
+            ),
+            &mut router,
+        );
+        let vm_beta_toggled = ctrl.privacy_cookies_view_model(&router);
+        assert_eq!(vm_beta_toggled.cookies[0].class, CookieClass::Access);
+        assert!(vm_beta_toggled.cookies[0].class_overridden);
+
+        // Clear alpha domain leaves beta untouched
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::ClearCookieDomain {
+                    plugin_id: "alpha".to_string(),
+                    domain_key: "alpha.example".to_string(),
+                },
+                false,
+            ),
+            &mut router,
+        );
+        assert!(
+            router
+                .plugin::<MockCookiePlugin>("alpha")
+                .unwrap()
+                .store
+                .snapshot()
+                .origins
+                .is_empty()
+        );
+        assert_eq!(
+            router
+                .plugin::<MockCookiePlugin>("beta")
+                .unwrap()
+                .store
+                .snapshot()
+                .origins
+                .len(),
+            1
+        );
+
+        // 5. Global Import from Local Browser (with sandbox Gecko + Chromium DBs) + async OsSettingsIo file/DB path
+        let gecko_dir = sandbox.path().join("browsers/firefox-prof");
+        let chrome_root = sandbox.path().join("browsers/google-chrome");
+        create_gecko_fixture(&gecko_dir);
+        create_chromium_fixture(&chrome_root);
+
+        ctrl.set_sandbox_browser_dirs(vec![gecko_dir.clone(), chrome_root.clone()]);
+        let _ = ctrl.handle(
+            SettingsEvent::ui(ShellSettingsMessage::ImportCookiesFromLocalBrowser, false),
+            &mut router,
+        );
+
+        let alpha_snap = router
+            .plugin::<MockCookiePlugin>("alpha")
+            .unwrap()
+            .store
+            .snapshot();
+        let beta_snap = router
+            .plugin::<MockCookiePlugin>("beta")
+            .unwrap()
+            .store
+            .snapshot();
+        assert_eq!(
+            alpha_snap.origins["alpha.example"].cookies["cf_clearance"].value,
+            "gecko_alpha_cf"
+        );
+        assert!(alpha_snap.origins["alpha.example"].ua_verified);
+        assert!(!alpha_snap.origins.contains_key("beta.example"));
+        assert!(!alpha_snap.origins.contains_key("unrelated.example"));
+
+        assert_eq!(
+            beta_snap.origins["beta.example"].cookies["cf_clearance"].value,
+            "chrome_beta_cf"
+        );
+        assert!(beta_snap.origins["beta.example"].ua_verified);
+        assert!(!beta_snap.origins.contains_key("alpha.example"));
+        assert!(!beta_snap.origins.contains_key("other.example"));
+
+        // Verify OsSettingsIo non-blocking async file & browser DB completion futures too!
+        let mut async_ctrl = SettingsController::load_with_io(
+            ctrl.profile().clone(),
+            Box::new(OsSettingsIo),
+        );
+        let curl_file = sandbox.path().join("exported.curl");
+        std::fs::write(
+            &curl_file,
+            "curl 'https://alpha.example/thread/1' -H 'User-Agent: AsyncCurlUA/2.0' -H 'Cookie: cf_clearance=async_file_cf'",
+        )
+        .expect("write curl file");
+        let file_out = async_ctrl.handle(
+            SettingsEvent::cookie_import_file_picked(Some(curl_file)),
+            &mut router,
+        );
+        let file_ev = file_out
+            .async_task
+            .expect("OsSettingsIo file import must run off the UI thread")
+            .await;
+        let _ = async_ctrl.handle(file_ev, &mut router);
+        assert_eq!(
+            router
+                .plugin::<MockCookiePlugin>("alpha")
+                .unwrap()
+                .store
+                .snapshot()
+                .origins["alpha.example"]
+                .cookies["cf_clearance"]
+                .value,
+            "async_file_cf"
+        );
     }
 }

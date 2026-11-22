@@ -1,13 +1,15 @@
 //! Shell & plugin settings surface (`SettingsWindow` and `bough://settings` `SettingsTab`).
 
 use bough_core::{
-    CustomColors, ImageScalingMode, KeybindCollision, KeybindSequence, ShellCommand, ThemePreset,
-    default_shell_keybinds, default_stream_keybind_specs, parse_keybind_sequence_csv,
+    CookieClass, CustomColors, DEFAULT_SHELL_USER_AGENT, ImageScalingMode, KeybindCollision,
+    KeybindSequence, ShellCommand, ThemePreset, default_shell_keybinds,
+    default_stream_keybind_specs, parse_keybind_sequence_csv,
 };
 use bough_runtime::{
-    ColorDraftKey, KeybindDraftKey, PendingSettingsReset, PluginSettingsSummary, ProfilePathKind,
-    SettingsControlSpec, SettingsEvent, SettingsStatus, ShellSettingsMessage,
-    UNIFIED_FEED_KEYBIND_SCOPE, ordered_settings_sections,
+    ALL_PLUGINS_COOKIE_SCOPE, ColorDraftKey, KeybindDraftKey, PendingSettingsReset,
+    PluginSettingsSummary, PrivacyCookiesViewModel, ProfilePathKind, SettingsControlSpec,
+    SettingsEvent, SettingsStatus, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
+    ordered_settings_sections,
 };
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Stroke, Vec2};
 
@@ -624,13 +626,19 @@ pub fn ui_settings_surface(
                                         &mut shell_msgs,
                                         &mut recording_act,
                                     ),
-                                    "privacy" => ui_privacy_section(
-                                        ui,
-                                        &shell.settings,
-                                        detail_width,
-                                        &p,
-                                        &mut shell_msgs,
-                                    ),
+                                    "privacy" => {
+                                        let privacy_vm = shell
+                                            .settings
+                                            .privacy_cookies_view_model(&shell.router);
+                                        ui_privacy_section(
+                                            ui,
+                                            &shell.settings,
+                                            &privacy_vm,
+                                            detail_width,
+                                            &p,
+                                            &mut shell_msgs,
+                                        );
+                                    }
                                     "plugins" if !is_standalone => ui_plugins_section(
                                         ui,
                                         &summaries,
@@ -2539,10 +2547,445 @@ fn ui_keybind_editor_row(
 fn ui_privacy_section(
     ui: &mut egui::Ui,
     settings: &bough_runtime::SettingsController,
+    privacy_vm: &PrivacyCookiesViewModel,
     detail_width: f32,
     p: &AppPalette,
     shell_msgs: &mut Vec<ShellSettingsMessage>,
 ) {
+    let (body_pt, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
+
+    // 1. Privacy & HTTP User-Agent Policy Card
+    let _ = ui_settings_card(
+        ui,
+        "Privacy & HTTP User-Agent Policy",
+        Some(
+            "Control how AccountCookies behave in Private Tabs and configure the global fallback HTTP User-Agent.",
+        ),
+        None,
+        p,
+        |ui| {
+            if let Some(enabled) = ui_settings_toggle_row(
+                ui,
+                "Use Account Cookies in Private Tabs",
+                Some(
+                    "Allow Private Tabs and Private Windows to send AccountCookies (login and session tokens). Set-Cookie updates in Private Tabs remain ephemeral in RAM and are never written to disk.",
+                ),
+                privacy_vm.use_account_cookies_in_private_tabs,
+                detail_width,
+                p,
+            ) {
+                shell_msgs.push(ShellSettingsMessage::ToggleUseAccountCookiesInPrivateTabs(
+                    enabled,
+                ));
+            }
+
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(6.0);
+
+            ui_settings_row(
+                ui,
+                "Global Default HTTP User-Agent",
+                Some(
+                    "Standard browser User-Agent sent when a domain does not have an imported or custom User-Agent binding.",
+                ),
+                detail_width,
+                p,
+                |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let mut ua_buf = privacy_vm.default_user_agent_draft.clone();
+                        let input_w = if detail_width < SETTINGS_ROW_STACK_BREAKPOINT {
+                            (ui.available_width() - 64.0).max(160.0)
+                        } else {
+                            280.0
+                        };
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut ua_buf)
+                                    .id_salt("bough_default_user_agent_input")
+                                    .hint_text(DEFAULT_SHELL_USER_AGENT)
+                                    .desired_width(input_w),
+                            )
+                            .changed()
+                        {
+                            shell_msgs.push(ShellSettingsMessage::SetDefaultUserAgent(ua_buf));
+                        }
+                        if privacy_vm.is_default_user_agent_modified {
+                            if ui_settings_reset_chip(ui, "Reset", p).clicked() {
+                                shell_msgs.push(ShellSettingsMessage::ResetDefaultUserAgent);
+                            }
+                        } else {
+                            ui_settings_disabled_button(ui, "Reset", p);
+                        }
+                    });
+                },
+            );
+        },
+    );
+    ui.add_space(14.0);
+
+    // 2. Import Cookies & Browser Clearance Card
+    let _ = ui_settings_card(
+        ui,
+        "Import Cookies & Browser Clearance",
+        Some(
+            "Import Cloudflare clearance and session cookies from DevTools Copy as cURL, HTTP headers, Cookie-Editor JSON, Netscape cookies.txt, or local Firefox and Chromium profiles.",
+        ),
+        None,
+        p,
+        |ui| {
+            ui.label(
+                RichText::new("Target Plugin Scope")
+                    .size(body_pt)
+                    .color(p.text_primary),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let all_active = privacy_vm.import_scope == ALL_PLUGINS_COOKIE_SCOPE;
+                if ui_settings_toggle_button(ui, "All Enabled Plugins", all_active, p).clicked() {
+                    shell_msgs.push(ShellSettingsMessage::SelectCookieImportScope(
+                        ALL_PLUGINS_COOKIE_SCOPE.to_string(),
+                    ));
+                }
+                for target in &privacy_vm.targets {
+                    let is_active = privacy_vm.import_scope == target.plugin_id;
+                    if ui_settings_toggle_button(ui, &target.plugin_name, is_active, p).clicked() {
+                        shell_msgs.push(ShellSettingsMessage::SelectCookieImportScope(
+                            target.plugin_id.clone(),
+                        ));
+                    }
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("Optional Domain Scope (for hostless Cookie: strings)")
+                    .size(small_pt)
+                    .color(p.text_muted),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let auto_sel = privacy_vm.import_domain_draft.trim().is_empty();
+                if ui_settings_toggle_button(ui, "Auto-detect", auto_sel, p).clicked() {
+                    shell_msgs.push(ShellSettingsMessage::SetCookieImportDomain(String::new()));
+                }
+                for dom in &privacy_vm.import_domain_pills {
+                    let dom_sel = privacy_vm.import_domain_draft.trim().eq_ignore_ascii_case(dom);
+                    if ui_settings_toggle_button(ui, dom, dom_sel, p).clicked() {
+                        shell_msgs.push(ShellSettingsMessage::SetCookieImportDomain(dom.clone()));
+                    }
+                }
+                let mut dom_buf = privacy_vm.import_domain_draft.clone();
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut dom_buf)
+                            .id_salt("bough_cookie_import_domain_input")
+                            .hint_text("e.g. desuarchive.org")
+                            .desired_width(180.0),
+                    )
+                    .changed()
+                {
+                    shell_msgs.push(ShellSettingsMessage::SetCookieImportDomain(dom_buf));
+                }
+            });
+
+            ui.add_space(8.0);
+            let mut text_buf = privacy_vm.import_text_draft.clone();
+            if ui
+                .add(
+                    egui::TextEdit::multiline(&mut text_buf)
+                        .id_salt("bough_cookie_import_text_input")
+                        .hint_text(
+                            "Paste Copy as cURL, Request Headers, Cookie-Editor JSON, or cookies.txt…",
+                        )
+                        .desired_rows(2)
+                        .desired_width(ui.available_width()),
+                )
+                .changed()
+            {
+                shell_msgs.push(ShellSettingsMessage::SetCookieImportText(text_buf));
+            }
+
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if !privacy_vm.import_text_draft.trim().is_empty() {
+                    if ui_settings_toggle_button(ui, "Import Text", true, p).clicked() {
+                        shell_msgs.push(ShellSettingsMessage::ImportCookiesFromText);
+                    }
+                } else {
+                    ui_settings_disabled_button(ui, "Import Text", p);
+                }
+                if ui_settings_button(ui, "📋 Paste & Import Clipboard", p).clicked() {
+                    shell_msgs.push(ShellSettingsMessage::PasteAndImportCookies);
+                }
+                if ui_settings_button(ui, "📂 Import Cookie File…", p).clicked() {
+                    shell_msgs.push(ShellSettingsMessage::BrowseCookieImportFile);
+                }
+                if ui_settings_button(ui, "🌐 Import from Local Browser", p).clicked() {
+                    shell_msgs.push(ShellSettingsMessage::ImportCookiesFromLocalBrowser);
+                }
+            });
+        },
+    );
+    ui.add_space(14.0);
+
+    // 3. Stored Cookies & Per-Domain User-Agent Card
+    let _ = ui_settings_card(
+        ui,
+        "Stored Cookies & Per-Domain User-Agent",
+        Some(
+            "Inspect per-plugin origin jars, verify Cloudflare User-Agent bindings, and toggle cookies between Access and Account privacy classes.",
+        ),
+        None,
+        p,
+        |ui| {
+            if privacy_vm.targets.is_empty() {
+                ui.label(
+                    RichText::new("No enabled plugins use cookie storage.")
+                        .size(small_pt)
+                        .color(p.text_muted),
+                );
+                return;
+            }
+
+            ui.horizontal_wrapped(|ui| {
+                for target in &privacy_vm.targets {
+                    let is_active =
+                        privacy_vm.active_plugin_id.as_deref() == Some(target.plugin_id.as_str());
+                    let warn_suffix = if target.has_warning { " ⚠" } else { "" };
+                    let lbl = format!(
+                        "{} ({}){}",
+                        target.plugin_name, target.total_cookies, warn_suffix
+                    );
+                    if ui_settings_toggle_button(ui, &lbl, is_active, p).clicked() {
+                        shell_msgs.push(ShellSettingsMessage::SelectCookieInspectorPlugin(
+                            target.plugin_id.clone(),
+                        ));
+                    }
+                }
+                if let Some(ref pid) = privacy_vm.active_plugin_id
+                    && privacy_vm.active_plugin_total_cookies > 0
+                    && ui_settings_danger_button(ui, "Clear Plugin Cookies", p).clicked()
+                {
+                    shell_msgs.push(ShellSettingsMessage::ClearPluginCookies {
+                        plugin_id: pid.clone(),
+                    });
+                }
+            });
+
+            if !privacy_vm.domains.is_empty() {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    for dom in &privacy_vm.domains {
+                        let is_active =
+                            privacy_vm.active_domain.as_deref() == Some(dom.domain_key.as_str());
+                        let flag = if dom.is_cf_challenged {
+                            " ⚠ CF"
+                        } else if dom.has_unverified_clearance_ua {
+                            " ⚠ UA"
+                        } else {
+                            ""
+                        };
+                        let lbl = format!("{} ({}){}", dom.domain_key, dom.cookie_count, flag);
+                        if ui_settings_toggle_button(ui, &lbl, is_active, p).clicked() {
+                            shell_msgs.push(ShellSettingsMessage::SelectCookieInspectorDomain(
+                                dom.domain_key.clone(),
+                            ));
+                        }
+                    }
+                });
+            }
+
+            if let (Some(pid), Some(dom)) =
+                (&privacy_vm.active_plugin_id, &privacy_vm.active_domain)
+            {
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                ui.horizontal_wrapped(|ui| {
+                    ui_settings_pill(ui, dom, p);
+                    if privacy_vm.active_domain_is_cf_challenged {
+                        let _ = ui_settings_colored_pill(
+                            ui,
+                            "⚠ CF Challenge",
+                            small_pt,
+                            p.bg_input,
+                            Stroke::new(1.0, p.danger),
+                            p.danger,
+                        );
+                    }
+                    if privacy_vm.active_domain_has_unverified_clearance_ua {
+                        let _ = ui_settings_colored_pill(
+                            ui,
+                            "⚠ Unmatched UA",
+                            small_pt,
+                            p.bg_input,
+                            Stroke::new(1.0, p.accent_orange),
+                            p.accent_orange,
+                        );
+                    } else if privacy_vm.active_domain_has_custom_ua {
+                        let _ = ui_settings_colored_pill(
+                            ui,
+                            "✓ Bound User-Agent",
+                            small_pt,
+                            p.bg_input,
+                            Stroke::new(1.0, p.accent_green),
+                            p.accent_green,
+                        );
+                    } else {
+                        ui_settings_pill(ui, "Global Default User-Agent", p);
+                    }
+                });
+
+                if privacy_vm.active_domain_has_unverified_clearance_ua {
+                    ui.add_space(6.0);
+                    Frame::NONE
+                        .fill(p.bg_input)
+                        .stroke(Stroke::new(1.0, p.accent_orange))
+                        .corner_radius(CornerRadius::same(4))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "⚠ cf_clearance is stored for {dom} without a matched browser User-Agent. Cloudflare binds cf_clearance to the exact User-Agent that solved the challenge — set this domain's User-Agent below or re-import via Copy as cURL or Import from Local Browser."
+                                ))
+                                .size(small_pt)
+                                .color(p.accent_orange),
+                            );
+                        });
+                }
+
+                ui.add_space(6.0);
+                ui_settings_row(
+                    ui,
+                    "Domain HTTP User-Agent",
+                    Some("Overrides the global User-Agent strictly for requests to this domain."),
+                    detail_width,
+                    p,
+                    |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let mut dom_ua = privacy_vm.active_domain_user_agent_draft.clone();
+                            let w = if detail_width < SETTINGS_ROW_STACK_BREAKPOINT {
+                                (ui.available_width() - 72.0).max(150.0)
+                            } else {
+                                260.0
+                            };
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut dom_ua)
+                                        .id_salt(("bough_domain_ua_input", pid, dom))
+                                        .hint_text("Uses global default HTTP User-Agent")
+                                        .desired_width(w),
+                                )
+                                .changed()
+                            {
+                                shell_msgs.push(ShellSettingsMessage::SetCookieDomainUserAgent {
+                                    plugin_id: pid.clone(),
+                                    domain_key: dom.clone(),
+                                    user_agent: dom_ua,
+                                });
+                            }
+                            if (privacy_vm.active_domain_has_custom_ua
+                                || !privacy_vm.active_domain_user_agent_draft.is_empty())
+                                && ui_settings_reset_chip(ui, "Clear UA", p).clicked()
+                            {
+                                shell_msgs.push(
+                                    ShellSettingsMessage::ClearCookieDomainUserAgent {
+                                        plugin_id: pid.clone(),
+                                        domain_key: dom.clone(),
+                                    },
+                                );
+                            }
+                        });
+                    },
+                );
+
+                ui.add_space(8.0);
+                if privacy_vm.cookies.is_empty() {
+                    ui.label(
+                        RichText::new(format!("No cookies stored for {dom}."))
+                            .size(small_pt)
+                            .color(p.text_muted),
+                    );
+                } else {
+                    for cookie in &privacy_vm.cookies {
+                        Frame::NONE
+                            .fill(p.bg_surface)
+                            .stroke(Stroke::new(1.0, p.border_subtle))
+                            .corner_radius(CornerRadius::same(4))
+                            .inner_margin(Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(&cookie.name)
+                                            .size(body_pt)
+                                            .strong()
+                                            .color(p.text_primary),
+                                    );
+                                    ui.label(
+                                        RichText::new(&cookie.value_preview)
+                                            .size(small_pt)
+                                            .color(p.text_muted),
+                                    );
+                                    if cookie.path != "/" {
+                                        ui_settings_pill(ui, &cookie.path, p);
+                                    }
+                                    if ui_settings_toggle_button(
+                                        ui,
+                                        cookie.class.label(),
+                                        cookie.class == CookieClass::Access,
+                                        p,
+                                    )
+                                    .clicked()
+                                    {
+                                        shell_msgs.push(ShellSettingsMessage::ToggleCookieClass {
+                                            plugin_id: pid.clone(),
+                                            domain_key: dom.clone(),
+                                            cookie_name: cookie.name.clone(),
+                                        });
+                                    }
+                                    if cookie.is_expired {
+                                        let _ = ui_settings_colored_pill(
+                                            ui,
+                                            "⚠ Expired",
+                                            small_pt,
+                                            p.bg_input,
+                                            Stroke::new(1.0, p.danger),
+                                            p.danger,
+                                        );
+                                    } else {
+                                        ui_settings_pill(ui, &cookie.expiry_label, p);
+                                    }
+                                    if ui_settings_reset_chip(ui, "✕", p).clicked() {
+                                        shell_msgs.push(ShellSettingsMessage::DeleteStoredCookie {
+                                            plugin_id: pid.clone(),
+                                            domain_key: dom.clone(),
+                                            cookie_name: cookie.name.clone(),
+                                        });
+                                    }
+                                });
+                            });
+                        ui.add_space(4.0);
+                    }
+                }
+
+                if !privacy_vm.cookies.is_empty() || privacy_vm.active_domain_has_custom_ua {
+                    ui.add_space(4.0);
+                    if ui_settings_button(ui, "Clear Domain", p).clicked() {
+                        shell_msgs.push(ShellSettingsMessage::ClearCookieDomain {
+                            plugin_id: pid.clone(),
+                            domain_key: dom.clone(),
+                        });
+                    }
+                }
+            }
+        },
+    );
+    ui.add_space(14.0);
+
+    // 4. Fallback External Browser Command Card
     let _ = ui_settings_card(
         ui,
         "Fallback External Browser Command",
@@ -2582,6 +3025,7 @@ fn ui_privacy_section(
     );
     ui.add_space(14.0);
 
+    // 5. Closed Tabs & Windows History Card
     let _ = ui_settings_card(
         ui,
         "Closed Tabs & Windows History",

@@ -24,12 +24,14 @@ pub use bough_core::{
     StoredCookie, TabId, TestSandbox,
 };
 pub use bough_runtime::{
-    BrowserCookieImportReport, BrowserKind, PluginContext, PluginCore, PluginEvent, PluginOutcome,
-    PluginRoute, PluginRouteMeta, PluginSnapshot, PluginStateRef, PluginTask, PluginUpdateContext,
-    RenderedScreenshot, RouterHeaderAction, RouterMessage, RuntimeWindowId, ScrollIntent,
-    SharedCookieStore, ShellProfile, ShellWorkspace, TabSearchState,
-    import_cookies_from_browser_dirs, import_cookies_from_browser_dirs_with_secret_provider,
-    import_from_local_browsers,
+    ALL_PLUGINS_COOKIE_SCOPE, BrowserCookieImportReport, BrowserKind, PluginContext, PluginCore,
+    PluginEvent, PluginOutcome, PluginRoute, PluginRouteMeta, PluginSnapshot, PluginStateRef,
+    PluginTask, PluginUpdateContext, PrivacyCookieDomainSummary, PrivacyCookieTargetSummary,
+    PrivacyCookiesViewModel, PrivacyStoredCookieRow, RenderedScreenshot, RouterHeaderAction,
+    RouterMessage, RuntimeWindowId, ScrollIntent, SharedCookieStore, ShellProfile, ShellWorkspace,
+    TabSearchState, import_cookies_from_browser_dirs,
+    import_cookies_from_browser_dirs_with_secret_provider, import_from_local_browsers,
+    seed_sandbox_chromium_profile, seed_sandbox_gecko_profile,
 };
 
 pub use dockable_panel::{DockablePanelId, DockablePanelState, DockablePanelUiAction};
@@ -3276,6 +3278,458 @@ mod tests {
         assert!(
             swapped_to_full,
             "expanded image must swap from thumbnail fallback to decoded full-resolution texture"
+        );
+    }
+
+    #[test]
+    fn test_egui_session_and_privacy_cookie_manager_multi_plugin_isolation_and_warnings() {
+        use bough_core::DEFAULT_SHELL_USER_AGENT;
+
+        struct CookiePlugin {
+            id: &'static str,
+            name: &'static str,
+            domain: &'static str,
+            store: SharedCookieStore,
+            updates: usize,
+        }
+
+        impl CookiePlugin {
+            fn new(id: &'static str, name: &'static str, domain: &'static str) -> Self {
+                Self {
+                    id,
+                    name,
+                    domain,
+                    store: SharedCookieStore::in_memory(),
+                    updates: 0,
+                }
+            }
+        }
+
+        impl PluginCore for CookiePlugin {
+            type Route = String;
+            type Settings = ();
+            type Message = ();
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                self.id
+            }
+
+            fn name(&self) -> &'static str {
+                self.name
+            }
+
+            fn init(
+                &mut self,
+                ctx: &PluginContext,
+                _settings: Self::Settings,
+                _tabs: &mut PluginTabStore<Self::TabState>,
+            ) -> PluginTask<Self::Message> {
+                let specs = self.cookie_domains();
+                self.store = SharedCookieStore::load_from_path(
+                    ctx.plugin_data_dir.join("cookies.json"),
+                    self.domain,
+                    &specs,
+                );
+                PluginTask::none()
+            }
+
+            fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("{}://{route}", self.id)),
+                    default_title: format!("{}: {route}", self.name),
+                    icon: "🍪".to_string(),
+                    display_type: self.name.to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active: Option<&Self::Route>,
+                _priv: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                let prefix = format!("{}://", self.id);
+                let slug = input.strip_prefix(&prefix)?;
+                Some((
+                    NavAction::FocusOrOpen {
+                        route: slug.to_string(),
+                        title: format!("{}: {slug}", self.name),
+                        focus: true,
+                    },
+                    PluginTask::none(),
+                ))
+            }
+
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                PluginOutcome::none()
+            }
+
+            fn cookie_store(&self) -> Option<SharedCookieStore> {
+                Some(self.store.clone())
+            }
+
+            fn cookie_domains(&self) -> Vec<CookieDomainSpec> {
+                vec![CookieDomainSpec::new(self.domain)]
+            }
+
+            fn on_cookies_updated(&mut self) {
+                self.updates += 1;
+            }
+        }
+
+        fn collect_texts_and_rects(
+            shapes: &[egui::epaint::ClippedShape],
+            out: &mut Vec<(String, egui::Rect)>,
+        ) {
+            fn visit(shape: &egui::epaint::Shape, out: &mut Vec<(String, egui::Rect)>) {
+                match shape {
+                    egui::epaint::Shape::Text(ts) => {
+                        let txt = ts.galley.job.text.clone();
+                        let rect = egui::Rect::from_min_size(ts.pos, ts.galley.size());
+                        out.push((txt, rect));
+                    }
+                    egui::epaint::Shape::Vec(list) => {
+                        for s in list {
+                            visit(s, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for cs in shapes {
+                visit(&cs.shape, out);
+            }
+        }
+
+        let sandbox = TestSandbox::new("egui_privacy_cookie_manager");
+        let gecko_dir = sandbox.join("browsers/firefox-prof");
+        let chrome_dir = sandbox.join("browsers/google-chrome");
+        seed_sandbox_gecko_profile(
+            &gecko_dir,
+            "140.0_20260601000000/20260601000000",
+            &[
+                ("cf_clearance", "ff_alpha_cf", ".alpha.example", "/", 1999999999, true),
+                ("stranger_tok", "drop_me", ".stranger.example", "/", 1999999999, true),
+            ],
+        )
+        .expect("seed gecko");
+        seed_sandbox_chromium_profile(
+            &chrome_dir,
+            "136.0.7103.92",
+            &[
+                (".beta.example", "beta_acct", "cr_beta_acct", "/", 1999999999, true),
+                (".other.example", "other_tok", "drop_me", "/", 1999999999, true),
+            ],
+        )
+        .expect("seed chromium");
+
+        let profile = ShellProfile::sandboxed("bough", "Bough", false, &sandbox);
+        let router = ViewRouter::new()
+            .with_core_only(CookiePlugin::new("alpha", "Alpha", "alpha.example"))
+            .with_core_only(CookiePlugin::new("beta", "Beta", "beta.example"));
+        let mut shell = BrowserShell::new(profile, router);
+        shell
+            .settings_mut()
+            .set_sandbox_browser_dirs(vec![gecko_dir, chrome_dir]);
+
+        let ctx = egui::Context::default();
+        shell.install_loaders(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1400.0));
+        let base_input = || egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+
+        let click_label = |shell: &mut BrowserShell, needle: &str| {
+            let out = shell.run_headless_frame(&ctx, base_input());
+            let mut texts = Vec::new();
+            collect_texts_and_rects(&out.shapes, &mut texts);
+            let (_, rect) = texts
+                .iter()
+                .find(|(t, _)| t.trim() == needle)
+                .or_else(|| texts.iter().find(|(t, _)| t.contains(needle)))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "expected rendered egui label containing '{needle}', saw: {:?}",
+                        texts.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>()
+                    )
+                });
+            let center = rect.center();
+            shell.run_headless_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![
+                        egui::Event::PointerMoved(center),
+                        egui::Event::PointerButton {
+                            pos: center,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+            );
+            shell.run_headless_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![
+                        egui::Event::PointerMoved(center),
+                        egui::Event::PointerButton {
+                            pos: center,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+            );
+        };
+
+        // 1. Navigate to bough://settings/privacy AND open SettingsWindow -> verify all 3 new cards render cleanly!
+        shell.submit_url("bough://settings/privacy");
+        shell.open_settings(Some("privacy"));
+        let out0 = shell.run_headless_frame(&ctx, base_input());
+        let mut root_texts = Vec::new();
+        collect_texts_and_rects(&out0.shapes, &mut root_texts);
+        for expected_card in [
+            "Privacy & HTTP User-Agent Policy",
+            "Import Cookies & Browser Clearance",
+            "Stored Cookies & Per-Domain User-Agent",
+            "Fallback External Browser Command",
+            "Closed Tabs & Windows History",
+        ] {
+            assert!(
+                root_texts.iter().any(|(t, _)| t.contains(expected_card)),
+                "bough://settings/privacy must render '{expected_card}'"
+            );
+        }
+        assert!(shell.settings().is_window_open());
+        assert_eq!(shell.settings().window_section(), "privacy");
+        // Also verify standalone SettingsWindow surface renders all Session & Privacy cards cleanly
+        {
+            let global_p = shell.global_palette();
+            let mut win_out = ctx.run_ui(base_input(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui_settings_surface(&mut shell, ui, "privacy", true, &global_p);
+                });
+            });
+            win_out.textures_delta.clear();
+            let mut win_texts = Vec::new();
+            collect_texts_and_rects(&win_out.shapes, &mut win_texts);
+            assert!(
+                win_texts
+                    .iter()
+                    .any(|(t, _)| t.contains("Import Cookies & Browser Clearance")),
+                "SettingsWindow must also render Session & Privacy cookie cards"
+            );
+        }
+        // Close SettingsWindow so clicks hit the root SettingsTab cleanly
+        shell.apply_settings(|s, h| {
+            s.handle(
+                SettingsEvent::ui(ShellSettingsMessage::CloseSettingsWindow, true),
+                h,
+            )
+        });
+
+        // 2. Toggle "Use Account Cookies in Private Tabs" + edit default_user_agent -> persists to shell.json
+        click_label(&mut shell, "Disabled");
+        assert!(
+            shell
+                .settings()
+                .shell_settings()
+                .use_account_cookies_in_private_tabs
+        );
+        shell.apply_settings(|s, h| {
+            s.handle(
+                SettingsEvent::ui(
+                    ShellSettingsMessage::SetDefaultUserAgent("EguiCustomUA/1.0".to_string()),
+                    false,
+                ),
+                h,
+            )
+        });
+        let shell_json = std::fs::read_to_string(shell.profile().shell_settings_path())
+            .expect("read shell.json");
+        assert!(shell_json.contains("EguiCustomUA/1.0"));
+        assert!(shell_json.contains("\"use_account_cookies_in_private_tabs\": true"));
+        shell.apply_settings(|s, h| {
+            s.handle(
+                SettingsEvent::ui(ShellSettingsMessage::ResetDefaultUserAgent, false),
+                h,
+            )
+        });
+        assert_eq!(
+            shell.settings().shell_settings().default_user_agent,
+            DEFAULT_SHELL_USER_AGENT
+        );
+
+        // 3. Global "All Enabled Plugins" clipboard import (cookies.txt without UA):
+        //    - Clicks "Paste & Import Clipboard" button on screen!
+        //    - Routes alpha.example ONLY to alpha/cookies.json and beta.example ONLY to beta/cookies.json
+        //    - Renders missing-UA warning badge & callout for alpha.example!
+        let cookies_txt = concat!(
+            "# Netscape HTTP Cookie File\n",
+            ".alpha.example\tTRUE\t/\tTRUE\t1999999999\tcf_clearance\ttxt_cf_no_ua\n",
+            ".beta.example\tTRUE\t/\tTRUE\t1999999999\tbeta_pass\ttxt_beta_pass\n",
+        );
+        shell.set_sandbox_clipboard_text(cookies_txt);
+        click_label(&mut shell, "Paste & Import Clipboard");
+
+        let alpha_path = shell
+            .profile()
+            .plugin_context_for("alpha", shell.settings().shell_settings())
+            .plugin_data_dir
+            .join("cookies.json");
+        let beta_path = shell
+            .profile()
+            .plugin_context_for("beta", shell.settings().shell_settings())
+            .plugin_data_dir
+            .join("cookies.json");
+        let alpha_json = std::fs::read_to_string(&alpha_path).expect("alpha cookies.json");
+        let beta_json = std::fs::read_to_string(&beta_path).expect("beta cookies.json");
+        assert!(alpha_json.contains("txt_cf_no_ua"));
+        assert!(!alpha_json.contains("txt_beta_pass"));
+        assert!(beta_json.contains("txt_beta_pass"));
+        assert!(!beta_json.contains("txt_cf_no_ua"));
+        assert_eq!(shell.plugin::<CookiePlugin>("alpha").unwrap().updates, 1);
+        assert_eq!(shell.plugin::<CookiePlugin>("beta").unwrap().updates, 1);
+
+        // Check missing-UA warning callout appears for alpha.example and clears once domain UA is set!
+        let out_warn = shell.run_headless_frame(&ctx, base_input());
+        let mut warn_texts = Vec::new();
+        collect_texts_and_rects(&out_warn.shapes, &mut warn_texts);
+        assert!(
+            warn_texts.iter().any(|(t, _)| t.contains("Unmatched UA")),
+            "expected Unmatched UA badge when cf_clearance lacks a verified User-Agent"
+        );
+        shell.apply_settings(|s, h| {
+            s.handle(
+                SettingsEvent::ui(
+                    ShellSettingsMessage::SetCookieDomainUserAgent {
+                        plugin_id: "alpha".to_string(),
+                        domain_key: "alpha.example".to_string(),
+                        user_agent: "Mozilla/5.0 VerifiedAlphaUA/1.0".to_string(),
+                    },
+                    false,
+                ),
+                h,
+            )
+        });
+        let out_cleared = shell.run_headless_frame(&ctx, base_input());
+        let mut cleared_texts = Vec::new();
+        collect_texts_and_rects(&out_cleared.shapes, &mut cleared_texts);
+        assert!(
+            !cleared_texts.iter().any(|(t, _)| t.contains("Unmatched UA")),
+            "Unmatched UA badge must clear once domain User-Agent is set"
+        );
+
+        // 4. Click "Access" pill on alpha's cf_clearance -> toggles to "Account" and persists!
+        click_label(&mut shell, "Access");
+        assert_eq!(
+            shell
+                .plugin::<CookiePlugin>("alpha")
+                .unwrap()
+                .store
+                .snapshot()
+                .origins["alpha.example"]
+                .cookies["cf_clearance"]
+                .class,
+            CookieClass::Account
+        );
+
+        // 5. Click "Import from Local Browser" -> imports sandbox Firefox DB isolated per plugin!
+        click_label(&mut shell, "Import from Local Browser");
+        assert_eq!(
+            shell
+                .plugin::<CookiePlugin>("alpha")
+                .unwrap()
+                .store
+                .snapshot()
+                .origins["alpha.example"]
+                .cookies["cf_clearance"]
+                .value,
+            "ff_alpha_cf"
+        );
+        assert_eq!(
+            shell
+                .plugin::<CookiePlugin>("beta")
+                .unwrap()
+                .store
+                .snapshot()
+                .origins["beta.example"]
+                .cookies["beta_acct"]
+                .value,
+            "cr_beta_acct"
+        );
+
+        // 6. Click "Clear Domain" on alpha.example -> clears ONLY alpha.example while beta stays intact!
+        click_label(&mut shell, "Clear Domain");
+        assert!(
+            shell
+                .plugin::<CookiePlugin>("alpha")
+                .unwrap()
+                .store
+                .snapshot()
+                .origins
+                .is_empty()
+        );
+        assert!(
+            !shell
+                .plugin::<CookiePlugin>("beta")
+                .unwrap()
+                .store
+                .snapshot()
+                .origins
+                .is_empty()
+        );
+
+        // 7. PrivateWindow Set-Cookie overlay purges automatically on AllPrivateClosed!
+        shell.handle_external_open(bough_core::ExternalOpenRequest {
+            urls: vec!["beta://priv".to_string()],
+            private_window: true,
+            ..Default::default()
+        });
+        let priv_tid = shell.focused_tree().and_then(|t| t.active_tab_id).unwrap();
+        shell
+            .plugin::<CookiePlugin>("beta")
+            .unwrap()
+            .store
+            .ingest_set_cookie_headers_for_url(
+                "https://beta.example/",
+                &["__cf_bm=ephemeral_priv_bm; Path=/; Secure".to_string()],
+                true,
+                true,
+            );
+        assert!(
+            !shell
+                .plugin::<CookiePlugin>("beta")
+                .unwrap()
+                .store
+                .snapshot()
+                .private_overlay
+                .is_empty()
+        );
+        shell.close_tab_by_id(priv_tid);
+        shell.run_headless_frame(&ctx, base_input());
+        assert!(
+            shell
+                .plugin::<CookiePlugin>("beta")
+                .unwrap()
+                .store
+                .snapshot()
+                .private_overlay
+                .is_empty(),
+            "AllPrivateClosed must purge PrivateTab Set-Cookie RAM overlay"
         );
     }
 }

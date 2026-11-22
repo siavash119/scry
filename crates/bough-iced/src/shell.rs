@@ -589,6 +589,11 @@ impl BrowserShell {
         self.last_clipboard_content.as_ref()
     }
 
+    /// Stages text in the in-memory sandbox clipboard when running under a sandboxed [`ShellProfile`].
+    pub fn set_sandbox_clipboard_text(&mut self, text: impl Into<String>) {
+        self.last_clipboard_content = Some(iced::clipboard::Content::Text(text.into()));
+    }
+
     fn resolve_cached_clipboard_read(&self, kind: ClipboardReadKind) -> Option<ClipboardReadData> {
         let content = self.last_clipboard_content.as_ref()?;
         let data = clipboard_content_to_read_data(content);
@@ -2443,11 +2448,55 @@ impl BrowserShell {
         self.sync_smooth_scrolling_prefs();
         self.settings_chrome.sync_palettes(&self.settings);
         let mut tasks = Vec::new();
+        if let Some(payload) = out.clipboard_write
+            && let Some(clip) = crate::plugin::clipboard_payload_to_iced(payload)
+        {
+            self.last_clipboard_content = Some(clip.clone());
+            if !self.settings.profile().is_sandboxed {
+                tasks.push(iced::clipboard::write(clip).discard());
+            }
+        }
+        if let Some(read_req) = out.clipboard_read {
+            if self.settings.profile().is_sandboxed {
+                let data = self
+                    .resolve_cached_clipboard_read(read_req.kind)
+                    .unwrap_or_default();
+                let sev = (read_req.on_read)(data);
+                tasks.push(self.update(ShellMessage::Settings(sev)));
+            } else {
+                let on_read = read_req.on_read;
+                tasks.push(
+                    iced::clipboard::read(iced::clipboard::Kind::Text).map(move |res| {
+                        let data = res
+                            .ok()
+                            .map(|arc| clipboard_content_to_read_data(&arc))
+                            .unwrap_or_default();
+                        ShellMessage::Settings(on_read(data))
+                    }),
+                );
+            }
+        }
         if let Some(fut) = out.async_task {
             tasks.push(Task::future(fut).map(ShellMessage::Settings));
         }
         if let Some(req) = out.picker_request {
-            tasks.push(run_settings_picker_task(req).map(ShellMessage::Settings));
+            if self.settings.profile().is_sandboxed {
+                use crate::settings_controller::SettingsPickerKind;
+                let sev = match req {
+                    SettingsPickerKind::BackupFile { .. } => SettingsEvent::backup_file_picked(None),
+                    SettingsPickerKind::ExportFile { .. } => SettingsEvent::export_file_picked(None),
+                    SettingsPickerKind::ImportFile { .. } => SettingsEvent::import_file_picked(None),
+                    SettingsPickerKind::CookieImportFile { .. } => {
+                        SettingsEvent::cookie_import_file_picked(None)
+                    }
+                    SettingsPickerKind::ProfilePath { kind, .. } => {
+                        SettingsEvent::profile_path_picked(kind, None)
+                    }
+                };
+                tasks.push(self.update(ShellMessage::Settings(sev)));
+            } else {
+                tasks.push(run_settings_picker_task(req).map(ShellMessage::Settings));
+            }
         }
         if out.close_window {
             tasks.push(self.settings_chrome.close_window(&mut self.settings));

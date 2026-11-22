@@ -200,6 +200,45 @@ impl SharedCookieStore {
         write_atomic_0600(&path, json.as_bytes())
     }
 
+    /// Persists the underlying [`CookieStore`] atomically (`0600` Unix permissions) off the GUI
+    /// thread via a FIFO background writer thread in production (`!is_sandboxed`), or
+    /// synchronously inside `ShellProfile::sandboxed` test profiles for deterministic assertions.
+    pub fn save_nonblocking(&self, is_sandboxed: bool) {
+        let (path_opt, json) = {
+            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+            let Some(ref p) = guard.cookie_path else {
+                return;
+            };
+            let Ok(serialized) = serde_json::to_string_pretty(&guard.store) else {
+                return;
+            };
+            (Some(p.clone()), serialized)
+        };
+        let Some(path) = path_opt else {
+            return;
+        };
+        if is_sandboxed {
+            let _ = write_atomic_0600(&path, json.as_bytes());
+            return;
+        }
+        static COOKIE_BG_WRITER: std::sync::OnceLock<std::sync::mpsc::Sender<(PathBuf, String)>> =
+            std::sync::OnceLock::new();
+        let tx = COOKIE_BG_WRITER.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, String)>();
+            let _ = std::thread::Builder::new()
+                .name("bough-cookie-writer".to_string())
+                .spawn(move || {
+                    while let Ok((p, c)) = rx.recv() {
+                        let _ = write_atomic_0600(&p, c.as_bytes());
+                    }
+                });
+            tx
+        });
+        if tx.send((path.clone(), json.clone())).is_err() {
+            let _ = write_atomic_0600(&path, json.as_bytes());
+        }
+    }
+
     /// Clears all ephemeral `PrivateTab` `Set-Cookie` mutations from memory.
     pub fn clear_private_overlay(&self) {
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
@@ -444,7 +483,7 @@ struct TempSnapshotDir {
 impl TempSnapshotDir {
     fn new(tag: &str) -> Result<Self, String> {
         let base = if bough_core::is_test_env() {
-            bough_core::test_process_temp_dir()
+            bough_core::test_temp_root()
         } else {
             std::env::temp_dir()
         };
@@ -751,6 +790,126 @@ fn infer_chromium_kind(path: &Path) -> BrowserKind {
     }
 }
 
+/// Seeds a synthetic Gecko (`Firefox`) profile directory (`compatibility.ini` + `cookies.sqlite`
+/// `moz_cookies` rows `(name, value, host, path, expiry_unix, is_secure)`) inside a test sandbox.
+pub fn seed_sandbox_gecko_profile(
+    profile_dir: &Path,
+    firefox_version: &str,
+    rows: &[(&str, &str, &str, &str, i64, bool)],
+) -> Result<(), String> {
+    std::fs::create_dir_all(profile_dir)
+        .map_err(|e| format!("Failed to create gecko dir {}: {e}", profile_dir.display()))?;
+    std::fs::write(
+        profile_dir.join("compatibility.ini"),
+        format!("[Compatibility]\nLastVersion={firefox_version}\n"),
+    )
+    .map_err(|e| format!("Failed to write compatibility.ini: {e}"))?;
+    let conn = rusqlite::Connection::open(profile_dir.join("cookies.sqlite"))
+        .map_err(|e| format!("Failed to open cookies.sqlite: {e}"))?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS moz_cookies (
+            id INTEGER PRIMARY KEY,
+            name TEXT,
+            value TEXT,
+            host TEXT,
+            path TEXT,
+            expiry INTEGER,
+            isSecure INTEGER
+        );",
+    )
+    .map_err(|e| format!("Failed to create moz_cookies: {e}"))?;
+    for &(name, val, host, path, expiry, is_sec) in rows {
+        conn.execute(
+            "INSERT INTO moz_cookies (name, value, host, path, expiry, isSecure)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![name, val, host, path, expiry, i64::from(is_sec)],
+        )
+        .map_err(|e| format!("Failed to insert moz_cookies row: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Seeds a synthetic Chromium (`Google Chrome` / `Chromium`) browser root (`Last Version` +
+/// `Default/Cookies` plaintext rows `(host_key, name, value, path, expiry_unix, is_secure)`) inside a test sandbox.
+pub fn seed_sandbox_chromium_profile(
+    browser_root: &Path,
+    chrome_version: &str,
+    rows: &[(&str, &str, &str, &str, i64, bool)],
+) -> Result<(), String> {
+    let default_dir = browser_root.join("Default");
+    std::fs::create_dir_all(&default_dir).map_err(|e| {
+        format!(
+            "Failed to create chromium dir {}: {e}",
+            default_dir.display()
+        )
+    })?;
+    std::fs::write(browser_root.join("Last Version"), format!("{chrome_version}\n"))
+        .map_err(|e| format!("Failed to write Last Version: {e}"))?;
+    let conn = rusqlite::Connection::open(default_dir.join("Cookies"))
+        .map_err(|e| format!("Failed to open Cookies DB: {e}"))?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+         INSERT OR REPLACE INTO meta (key, value) VALUES ('version', '20');
+         CREATE TABLE IF NOT EXISTS cookies (
+             host_key TEXT NOT NULL,
+             name TEXT NOT NULL,
+             value TEXT NOT NULL,
+             encrypted_value BLOB NOT NULL,
+             path TEXT NOT NULL,
+             expires_utc INTEGER NOT NULL,
+             is_secure INTEGER NOT NULL
+         );",
+    )
+    .map_err(|e| format!("Failed to create cookies table: {e}"))?;
+    for &(host_key, name, val, path, expiry_unix, is_sec) in rows {
+        let expires_utc = if expiry_unix <= 0 {
+            0i64
+        } else {
+            expiry_unix
+                .saturating_add(WEBKIT_TO_UNIX_EPOCH_SECS)
+                .saturating_mul(1_000_000)
+        };
+        let empty_blob: &[u8] = &[];
+        conn.execute(
+            "INSERT INTO cookies (host_key, name, value, encrypted_value, path, expires_utc, is_secure)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![
+                host_key,
+                name,
+                val,
+                empty_blob,
+                path,
+                expires_utc,
+                i64::from(is_sec)
+            ],
+        )
+        .map_err(|e| format!("Failed to insert cookies row: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Returns `true` if `path` is a SQLite database file (by well-known browser cookie filename,
+/// `.sqlite`/`.sqlite3`/`.db` extension, or the 16-byte `"SQLite format 3\0"` magic header).
+pub fn is_sqlite_cookie_file(path: &Path) -> bool {
+    let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    if fname == "cookies.sqlite" || fname == "Cookies" {
+        return true;
+    }
+    if let Some(ext) = path.extension().and_then(|s| s.to_str())
+        && matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "sqlite" | "sqlite3" | "db"
+        )
+    {
+        return true;
+    }
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 16];
+    std::io::Read::read_exact(&mut f, &mut magic).is_ok() && &magic == b"SQLite format 3\0"
+}
+
 fn discover_profile_dbs_under(dir: &Path, out: &mut Vec<DiscoveredProfileDb>) {
     if !dir.exists() {
         return;
@@ -782,6 +941,34 @@ fn discover_profile_dbs_under(dir: &Path, out: &mut Vec<DiscoveredProfileDb>) {
                 profile_dir: prof_dir,
                 cookies_db: dir.to_path_buf(),
             });
+        } else if is_sqlite_cookie_file(dir)
+            && let Ok(snap) = TempSnapshotDir::new("probe")
+            && let Ok(snap_db) = snap.copy_sqlite_with_wal(dir, "probe.sqlite")
+            && let Ok(conn) = open_snapshot_connection(&snap_db)
+        {
+            let has_gecko = conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='moz_cookies'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                > 0;
+            if has_gecko {
+                out.push(DiscoveredProfileDb::Gecko {
+                    kind: infer_gecko_kind(dir),
+                    profile_dir: parent,
+                    cookies_sqlite: dir.to_path_buf(),
+                });
+            } else {
+                let root = parent.parent().unwrap_or(parent.as_path()).to_path_buf();
+                out.push(DiscoveredProfileDb::Chromium {
+                    kind: infer_chromium_kind(dir),
+                    browser_root: root,
+                    profile_dir: parent,
+                    cookies_db: dir.to_path_buf(),
+                });
+            }
         }
         return;
     }
