@@ -421,7 +421,7 @@ fn test_tab_title_replaces_newlines_with_space() {
         sub: Some("First Line\r\nSecond Line\nThird Line".to_string()),
         ..Default::default()
     };
-    assert_eq!(p1.tab_title(40), "First Line Second Line Third Line");
+    assert_eq!(p1.tab_title(), "First Line Second Line Third Line");
 
     let p2 = rschan::model::api::post::Post {
         no: 12346,
@@ -429,7 +429,10 @@ fn test_tab_title_replaces_newlines_with_space() {
         com: Some("Comment line 1<br>Comment line 2\nComment line 3".to_string()),
         ..Default::default()
     };
-    assert_eq!(p2.tab_title(40), "Comment line 1 Comment line 2 Comment li…");
+    assert_eq!(
+        p2.tab_title(),
+        "Comment line 1 Comment line 2 Comment line 3"
+    );
 
     // CatalogThread display_title
     let cat = rschan::model::api::catalog::CatalogThread {
@@ -441,7 +444,7 @@ fn test_tab_title_replaces_newlines_with_space() {
 }
 
 #[test]
-fn test_op_tab_title_fallback_to_body_with_ellipsis() {
+fn test_op_tab_title_fallback_to_untruncated_body() {
     // 1. OP with subject: uses subject
     let op_with_sub = Post {
         no: 100,
@@ -450,9 +453,9 @@ fn test_op_tab_title_fallback_to_body_with_ellipsis() {
         com: Some("Post your desktop pictures".to_string()),
         ..Default::default()
     };
-    assert_eq!(op_with_sub.tab_title(36), "Desktop Thread");
+    assert_eq!(op_with_sub.tab_title(), "Desktop Thread");
 
-    // 2. OP with no subject, short body (<= 36 chars): uses full body content
+    // 2. OP with no subject, short body: uses full body content
     let op_no_sub_short = Post {
         no: 101,
         resto: 0,
@@ -460,9 +463,9 @@ fn test_op_tab_title_fallback_to_body_with_ellipsis() {
         com: Some("What mechanical keyboard to buy?".to_string()),
         ..Default::default()
     };
-    assert_eq!(op_no_sub_short.tab_title(36), "What mechanical keyboard to buy?");
+    assert_eq!(op_no_sub_short.tab_title(), "What mechanical keyboard to buy?");
 
-    // 3. OP with no subject, long body (> 36 chars): truncates with ellipsis
+    // 3. OP with no subject, long body (> 36 chars): preserves full untruncated single-line body (UI overflow ellipsis handles clipping)
     let op_no_sub_long = Post {
         no: 102,
         resto: 0,
@@ -470,9 +473,15 @@ fn test_op_tab_title_fallback_to_body_with_ellipsis() {
         com: Some("Just bought a ThinkPad T480 and installed Debian 12 with XFCE, what are some essential packages?".to_string()),
         ..Default::default()
     };
-    let title = op_no_sub_long.tab_title(36);
-    assert_eq!(title, "Just bought a ThinkPad T480 and inst…");
-    assert!(title.ends_with('…'), "Must end with ellipsis when overflowing 36 characters");
+    let title = op_no_sub_long.tab_title();
+    assert_eq!(
+        title,
+        "Just bought a ThinkPad T480 and installed Debian 12 with XFCE, what are some essential packages?"
+    );
+    assert!(
+        !title.ends_with('…'),
+        "Auto tab title must not pre-truncate with an ellipsis character"
+    );
 
     // 4. OP with no subject and no comment: falls back to #no
     let op_no_sub_no_com = Post {
@@ -482,9 +491,9 @@ fn test_op_tab_title_fallback_to_body_with_ellipsis() {
         com: None,
         ..Default::default()
     };
-    assert_eq!(op_no_sub_no_com.tab_title(36), "#103");
+    assert_eq!(op_no_sub_no_com.tab_title(), "#103");
 
-    // 5. OP with no subject and HTML tags / entities in body: decodes and removes tags
+    // 5. OP with no subject and HTML tags / entities in body: decodes and removes tags without pre-truncating
     let op_with_html_com = Post {
         no: 104,
         resto: 0,
@@ -492,8 +501,11 @@ fn test_op_tab_title_fallback_to_body_with_ellipsis() {
         com: Some("&gt;tfw no gf<br>Why live? What&#039;s your coping mechanism?".to_string()),
         ..Default::default()
     };
-    let clean_title = op_with_html_com.tab_title(36);
-    assert_eq!(clean_title, ">tfw no gf Why live? What's your cop…");
+    let clean_title = op_with_html_com.tab_title();
+    assert_eq!(
+        clean_title,
+        ">tfw no gf Why live? What's your coping mechanism?"
+    );
 }
 
 #[tokio::test]

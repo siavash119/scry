@@ -548,19 +548,20 @@ impl PostDraft {
         self.comment_cursor = Some((next_b, next_b));
     }
 
-    /// Formats the sidebar tab title for a newly created thread from its subject, comment preview, or thread number.
+    /// Formats the sidebar tab title for a newly created thread from its subject, comment, or thread number.
     pub fn format_submitted_thread_title(
         board: &str,
         thread_no: u64,
         subject: &str,
         comment: &str,
     ) -> String {
-        let clean_sub = subject.trim();
+        let clean_sub = bough_core::sanitize_tab_title(subject);
         if !clean_sub.is_empty() {
-            format!("/{}/ - {}", board, clean_sub)
-        } else if !comment.trim().is_empty() {
-            let preview: String = comment.trim().chars().take(36).collect();
-            format!("/{}/ - {}", board, preview)
+            return format!("/{}/ - {}", board, clean_sub);
+        }
+        let clean_com = bough_core::sanitize_tab_title(comment);
+        if !clean_com.is_empty() {
+            format!("/{}/ - {}", board, clean_com)
         } else {
             format!("/{}/ - #{}", board, thread_no)
         }
@@ -600,6 +601,15 @@ mod tests {
         assert_eq!(
             PostDraft::format_submitted_thread_title("g", 42, "", "Hello world"),
             "/g/ - Hello world"
+        );
+        assert_eq!(
+            PostDraft::format_submitted_thread_title(
+                "g",
+                42,
+                "",
+                "First line of a very long OP comment\nthat exceeds thirty-six characters without truncation"
+            ),
+            "/g/ - First line of a very long OP comment that exceeds thirty-six characters without truncation"
         );
         assert_eq!(
             PostDraft::format_submitted_thread_title("g", 42, "", ""),

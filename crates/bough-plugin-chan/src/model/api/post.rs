@@ -418,11 +418,11 @@ where
 }
 
 impl Post {
-    /// Returns a suitable title for a tab representing this post (typically an OP post):
-    /// - If subject is present and non-empty, returns the clean subject.
-    /// - If no subject, returns the clean post comment body, truncated with ellipsis if it overflows `max_body_len`.
+    /// Returns a suitable auto-generated title for a tab representing this post (typically an OP post):
+    /// - If subject is present and non-empty, returns the clean single-line subject.
+    /// - If no subject, returns the full clean single-line post comment body (untruncated so UI overflow ellipsis handles clipping).
     /// - If neither subject nor comment is present, falls back to `"#<no>"`.
-    pub fn tab_title(&self, max_body_len: usize) -> String {
+    pub fn tab_title(&self) -> String {
         if let Some(sub) = self.clean_sub() {
             let single_line = sub.replace("\r\n", " ").replace(['\n', '\r'], " ");
             let trimmed = single_line.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -435,13 +435,7 @@ impl Post {
             let single_line = com.replace("\r\n", " ").replace(['\n', '\r'], " ");
             let trimmed = single_line.split_whitespace().collect::<Vec<_>>().join(" ");
             if !trimmed.is_empty() {
-                let char_count = trimmed.chars().count();
-                return if char_count > max_body_len {
-                    let truncated: String = trimmed.chars().take(max_body_len).collect();
-                    format!("{}…", truncated.trim_end())
-                } else {
-                    trimmed
-                };
+                return trimmed;
             }
         }
 
@@ -816,12 +810,12 @@ impl Thread {
         self.posts.first().filter(|p| p.is_op())
     }
 
-    /// Formats the canonical auto-generated default tab title (`"/{board}/ - {op.tab_title(36)}"`),
-    /// matching the default title used when opening threads from Board Index or Catalog views.
+    /// Formats the canonical auto-generated default tab title (`"/{board}/ - {op.tab_title()}"`),
+    /// matching the untruncated default title used when opening threads from Board Index or Catalog views.
     pub fn default_tab_title(&self, board_code: &str, fallback_thread_no: u64) -> String {
         let clean_board = board_code.trim_matches('/').to_lowercase();
         match self.op() {
-            Some(op) => format!("/{clean_board}/ - {}", op.tab_title(36)),
+            Some(op) => format!("/{clean_board}/ - {}", op.tab_title()),
             None => format!("/{clean_board}/ - #{fallback_thread_no}"),
         }
     }

@@ -198,7 +198,7 @@ pub fn ui_board_view(
                 let is_root_focused = is_focused && session.focused_nested_path().is_none();
                 let is_matched = highlight_matches.contains(&idx);
                 let thread_no = op.no;
-                let open_title = format!("/{board_code}/ - {}", op.tab_title(36));
+                let open_title = format!("/{board_code}/ - {}", op.tab_title());
                 let is_you = session.is_you_post(op.no);
                 let quotes_you = session.quotes_you_post(op);
                 let is_comment_expanded = session.is_comment_expanded(op.no);
