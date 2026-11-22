@@ -130,13 +130,16 @@ pub fn ui_post_stream(
                 ui_toolbar_pill(left_ui, &format!("{total_images} images"), &p);
 
                 if is_dead {
-                    Frame::NONE
-                        .fill(p.danger)
-                        .corner_radius(CornerRadius::same(4))
-                        .inner_margin(Margin::symmetric(7, 2))
-                        .show(left_ui, |ui| {
-                            ui.label(RichText::new("404").size(11.0).strong().color(p.text_primary));
-                        });
+                    let _ = bough_egui::universal_card_colored_pill(
+                        left_ui,
+                        "404",
+                        11.0,
+                        egui::vec2(7.0, 2.0),
+                        4,
+                        p.danger,
+                        Stroke::NONE,
+                        p.text_primary,
+                    );
                 }
 
                 if unread_count > 0 {

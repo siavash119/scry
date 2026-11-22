@@ -589,14 +589,16 @@ impl PluginView<ChanCore> for ChanEguiView {
 pub(crate) fn ui_toolbar_pill(ui: &mut Ui, text: &str, palette: &AppPalette) {
     let p = *palette;
     let (_, _, small_pt, _) = bough_egui::ui_chrome_font_sizes(ui);
-    Frame::NONE
-        .fill(p.bg_input)
-        .stroke(Stroke::new(1.0, p.border_subtle))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(7, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(small_pt).color(p.text_secondary));
-        });
+    let _ = bough_egui::universal_card_colored_pill(
+        ui,
+        text,
+        small_pt,
+        egui::vec2(8.0, 3.0),
+        8,
+        p.bg_input,
+        Stroke::new(1.0, p.border_subtle),
+        p.text_secondary,
+    );
 }
 
 pub(crate) fn ui_toolbar_button(ui: &mut Ui, label: &str, palette: &AppPalette) -> egui::Response {

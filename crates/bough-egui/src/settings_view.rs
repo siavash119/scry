@@ -48,17 +48,49 @@ impl ColorScope<'_> {
     }
 }
 
-/// Renders a subtle themed pill badge.
+fn ui_settings_colored_pill(
+    ui: &mut egui::Ui,
+    label: &str,
+    font_size: f32,
+    fill: Color32,
+    stroke: Stroke,
+    fg: Color32,
+) -> egui::Response {
+    let pad = egui::vec2(9.0, 4.0);
+    let max_text_w = (ui.max_rect().width() - pad.x * 2.0).max(40.0);
+    let font_id = egui::FontId::proportional(font_size.max(8.0));
+    let galley = ui.fonts_mut(|f| f.layout(label.to_string(), font_id, fg, max_text_w));
+    let mut desired_size = (galley.size() + pad * 2.0).ceil();
+    desired_size.y = desired_size.y.max(ui.spacing().interact_size.y);
+    let (pill_rect, resp) = ui.allocate_exact_size(desired_size, egui::Sense::hover());
+    if ui.is_rect_visible(pill_rect) {
+        ui.painter().rect(
+            pill_rect,
+            CornerRadius::same(4),
+            fill,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+        let text_pos = egui::pos2(
+            pill_rect.min.x + pad.x,
+            pill_rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter().galley(text_pos, galley, fg);
+    }
+    resp
+}
+
+/// Renders a subtle themed pill badge that participates natively in `horizontal_wrapped` layouts.
 pub fn ui_settings_pill(ui: &mut egui::Ui, label: &str, palette: &AppPalette) {
     let (_, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
-    Frame::NONE
-        .fill(palette.bg_input)
-        .stroke(Stroke::new(1.0, palette.border_subtle))
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            ui.label(RichText::new(label).size(small_pt).color(palette.text_secondary));
-        });
+    let _ = ui_settings_colored_pill(
+        ui,
+        label,
+        small_pt,
+        palette.bg_input,
+        Stroke::new(1.0, palette.border_subtle),
+        palette.text_secondary,
+    );
 }
 
 /// Renders a standard secondary toolbar/settings action button.
@@ -676,6 +708,7 @@ pub fn ui_settings_badge_spec(
         ui_settings_pill(ui, &badge.label, palette);
         return;
     }
+    let (_, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
     let color = match badge.tone {
         SettingsTone::Success => palette.accent_green,
         SettingsTone::Warning => palette.accent_orange,
@@ -683,14 +716,14 @@ pub fn ui_settings_badge_spec(
         SettingsTone::Info => palette.accent,
         SettingsTone::Muted => palette.text_muted,
     };
-    Frame::NONE
-        .fill(palette.bg_input)
-        .stroke(Stroke::new(1.0, color))
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            ui.label(RichText::new(&badge.label).size(11.0).color(color));
-        });
+    let _ = ui_settings_colored_pill(
+        ui,
+        &badge.label,
+        small_pt,
+        palette.bg_input,
+        Stroke::new(1.0, color),
+        color,
+    );
 }
 
 /// Renders a [`bough_runtime::SettingsButtonSpec<M>`] and pushes its message onto `out_msgs` when clicked.
@@ -1096,11 +1129,15 @@ pub fn render_settings_section_spec<M: Clone>(
                                     detail_width,
                                     p,
                                     |ui| {
+                                        ui.spacing_mut().item_spacing.y = 6.0;
                                         render_choices(ui, out_msgs);
                                     },
                                 );
                             } else {
-                                ui.horizontal_wrapped(|ui| render_choices(ui, out_msgs));
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 6.0;
+                                    render_choices(ui, out_msgs);
+                                });
                             }
                         }
                         SettingsControlSpec::PathRow(data) => {

@@ -465,8 +465,13 @@ fn render_settings_badge_spec<'a, M: 'a>(
         SettingsTone::Info => palette.accent,
         SettingsTone::Muted => palette.text_muted,
     };
-    container(text(badge.label.clone()).size(11).color(color))
-        .padding([3, 8])
+    container(
+        text(badge.label.clone())
+            .size(11)
+            .wrapping(Wrapping::None)
+            .color(color),
+    )
+    .padding([3, 8])
         .style(move |_theme| iced::widget::container::Style {
             background: Some(palette.bg_input.into()),
             border: Border {
