@@ -66,10 +66,6 @@ _Avoid_: PreferencesDialog, OptionsPopup
 The configured remote imageboard identity defining the base endpoints for board and thread data, uploaded media, static assets, and post submission, along with URL matching and generation rules.
 _Avoid_: EndpointConfig, BoardHost, SiteUrls
 
-**CookieStore**:
-The machine-local credential and session jar persisting imageboard authentication cookies and CAPTCHA session tokens outside user-versioned preferences.
-_Avoid_: CookieJar, AuthConfig, SessionCookies
-
 **ArchiveStore**:
 The local storage authority owning the per-board/per-thread archive directory hierarchy, verified media downloads, and local thread indexing.
 _Avoid_: StorageManager, FileCache, DiskHelper

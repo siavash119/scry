@@ -1,0 +1,9 @@
+# Bough `CookieStore` Primitives (`AccessCookie` vs. `AccountCookie`) with Per-Plugin Persistence
+
+To give every `ViewPlugin` consistent origin-scoped cookie matching, Cloudflare/anti-bot clearance support, and one-click browser import without merging plugin data on disk or embedding a `wry` / `webkit2gtk` webview runtime, Bough provides reusable `CookieStore` primitives and local browser importers in `bough-core` and `bough-runtime` while each plugin persists its own isolated `cookies.json` inside its `PluginContext` data directory.
+
+## Consequences
+
+- **Reusable Shell Primitives, Isolated Plugin Storage**: `bough-core` and `bough-runtime` own RFC 6265 domain/subdomain matching, per-domain bound `User-Agent`s, multi-format clipboard/file parsing (`Copy as cURL`, HTTP request headers, `Cookie-Editor` JSON, Netscape `cookies.txt`), and read-only SQLite snapshot imports from local Gecko (`Firefox`, `LibreWolf`, `Zen`) and Linux Chromium (`Chrome`, `Brave`, `Chromium`) profiles, while each enabled plugin stores its own `cookies.json` separately; global import in Bough's **Session & Privacy** settings dispatches domain-filtered imports into each enabled plugin's store.
+- **`AccessCookie` vs. `AccountCookie` Privacy Boundary**: Anti-bot and gateway clearance cookies (`cf_clearance`, `__cf_bm`, `_tcs`, etc.) classify as `AccessCookie`s and are sent in both normal tabs and `PrivateTab`s (with `PrivateTab` `Set-Cookie` rotations held in an ephemeral RAM overlay), whereas all other cookies default to `AccountCookie`s and are withheld in `PrivateTab`s unless the user enables account cookies in private tabs.
+- **Zero WebView Dependency**: Avoiding `wry` keeps builds free of `libwebkit2gtk` and secondary GTK event loops; when an origin returns a Cloudflare `403`/`503` challenge, plugins continue fallback where possible and surface an inline action bar to open the challenged domain in the user's normal browser and import clearance in one click.
