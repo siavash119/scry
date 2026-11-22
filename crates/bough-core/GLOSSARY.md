@@ -44,6 +44,18 @@ _Avoid_: IncognitoTab, EphemeralTab
 A browser window in which every tab is a `PrivateTab` and whose closed-tab and closed-window history lives in an isolated ephemeral stack cleared as soon as the last `PrivateWindow` closes.
 _Avoid_: IncognitoWindow, StealthWindow
 
+**CookieStore**:
+An origin-scoped cookie and `User-Agent` store instantiated per `ViewPlugin` inside its isolated plugin data directory, classifying stored cookies into `AccessCookie`s and `AccountCookie`s, tracking expiry and per-domain `User-Agent` bindings, and holding `PrivateTab` `Set-Cookie` rotations in an ephemeral in-memory overlay.
+_Avoid_: FlatCookieMap, GlobalCookieDB
+
+**AccessCookie**:
+An anti-bot clearance or network-gateway cookie (such as Cloudflare or DDoS-Guard clearance tokens) that permits HTTP access to an origin without identifying a user account, sent in both normal tabs and `PrivateTab`s.
+_Avoid_: ClearanceToken, BypassCookie
+
+**AccountCookie**:
+A login, identity, or user-session cookie (the safe default classification for non-gateway cookies) sent in normal tabs and withheld in `PrivateTab`s unless the user enables account cookies in private tabs.
+_Avoid_: AuthCookie, LoginToken
+
 **ClosedTabEntry**:
 A snapshot of a closed `TabSubtree` and its former parent/sibling position stored in the closed-tabs history stack for restoration.
 _Avoid_: DeletedTab, TabBackup
