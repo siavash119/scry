@@ -21,8 +21,8 @@ use crate::scroll_ops::{
 };
 use crate::theme::AppPalette;
 use crate::universal_card::{
-    mark_card_pointer_consumed, mark_middle_press_consumed, reset_card_interaction_flags,
-    was_middle_press_consumed,
+    find_hscroll_media_at_pos, mark_card_pointer_consumed, mark_middle_press_consumed,
+    reset_card_interaction_flags, set_active_hscroll_step, was_middle_press_consumed,
 };
 
 /// Computes a `u64` geometry cache key incorporating viewport width, optional viewport height,
@@ -98,6 +98,7 @@ const AUTOSCROLL_DEADZONE: f32 = 12.0;
 #[derive(Debug, Clone, Default)]
 pub struct MiddleClickAutoScroll {
     origin: Option<Pos2>,
+    target_hscroll_id: Option<u64>,
     last_time: Option<f64>,
     holding_initial_press: bool,
     dragged_while_held: bool,
@@ -123,8 +124,13 @@ impl MiddleClickAutoScroll {
         self.origin
     }
 
+    pub fn target_hscroll_id(&self) -> Option<u64> {
+        self.target_hscroll_id
+    }
+
     pub fn cancel(&mut self) -> bool {
         let was_active = self.origin.take().is_some();
+        self.target_hscroll_id = None;
         self.last_time = None;
         self.holding_initial_press = false;
         self.dragged_while_held = false;
@@ -245,6 +251,14 @@ impl MiddleClickAutoScroll {
         self.last_time = Some(now);
 
         let pos = pointer_opt?;
+        if let Some(hid) = self.target_hscroll_id {
+            let dx = pos.x - orig.x;
+            if dx.abs() > AUTOSCROLL_DEADZONE {
+                let eff_x = dx.abs() - AUTOSCROLL_DEADZONE;
+                let speed_x = (eff_x.powf(1.55) * 0.85).min(65_000.0);
+                set_active_hscroll_step(ctx, hid, dx.signum() * speed_x * dt);
+            }
+        }
         let dy = pos.y - orig.y;
         if dy.abs() <= AUTOSCROLL_DEADZONE {
             return None;
@@ -318,6 +332,7 @@ impl MiddleClickAutoScroll {
                 && viewport_rect.contains(pos)
             {
                 self.origin = Some(pos);
+                self.target_hscroll_id = find_hscroll_media_at_pos(ctx, pos);
                 self.holding_initial_press = holding;
                 self.dragged_while_held = dragged;
                 self.last_time = Some(now);

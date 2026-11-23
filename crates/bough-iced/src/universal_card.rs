@@ -682,19 +682,179 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
         }
 
         if self.on_press.is_some() || self.on_middle_press.is_some() {
-            let mut area = mouse_area(outer);
-            if let Some(msg) = self.on_press {
-                area = area.on_press(msg);
+            if self.on_middle_press.is_some() {
+                UniversalCardMouseArea {
+                    child: outer.boxed(),
+                    on_press: self.on_press,
+                    on_middle_press: self.on_middle_press,
+                    pointer_interaction: is_compact,
+                }
+                .boxed()
+            } else {
+                let mut area = mouse_area(outer);
+                if let Some(msg) = self.on_press {
+                    area = area.on_press(msg);
+                }
+                if is_compact {
+                    area = area.interaction(iced::mouse::Interaction::Pointer);
+                }
+                area.boxed()
             }
-            if let Some(mid) = self.on_middle_press {
-                area = area.on_middle_press(mid);
-            }
-            if is_compact {
-                area = area.interaction(iced::mouse::Interaction::Pointer);
-            }
-            area.boxed()
         } else {
             outer.boxed()
         }
+    }
+}
+
+struct UniversalCardMouseArea<'a, Message> {
+    child: Element<'a, Message>,
+    on_press: Option<Message>,
+    on_middle_press: Option<Message>,
+    pointer_interaction: bool,
+}
+
+impl<'a, Message> iced::advanced::widget::Meta for UniversalCardMouseArea<'a, Message> {}
+
+impl<'a, Message: Clone> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
+    for UniversalCardMouseArea<'a, Message>
+{
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.child));
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.child.size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) {
+        self.child.layout(&mut tree.children[0], renderer, limits);
+        tree.size = tree.children[0].size;
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.child
+            .operate(&mut tree.children[0], layout, viewport, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        self.child.update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            shell,
+            viewport,
+        );
+        if shell.is_event_captured() {
+            return;
+        }
+        match event {
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left))
+            | iced::Event::Touch(iced::touch::Event::FingerPressed { .. })
+                if cursor.is_over(layout.bounds()) =>
+            {
+                if let Some(ref msg) = self.on_press {
+                    shell.publish(msg.clone());
+                    shell.capture_event();
+                }
+            }
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Middle))
+                if cursor.is_over(layout.bounds()) =>
+            {
+                if !crate::media::take_iced_middle_over_full_res_media()
+                    && let Some(ref mid) = self.on_middle_press
+                {
+                    shell.publish(mid.clone());
+                    shell.capture_event();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        let child_interaction = self.child.mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        );
+        if child_interaction != iced::advanced::mouse::Interaction::None {
+            child_interaction
+        } else if self.pointer_interaction && cursor.is_over(layout.bounds()) {
+            iced::advanced::mouse::Interaction::Pointer
+        } else {
+            iced::advanced::mouse::Interaction::None
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        self.child.draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+        window: Size,
+    ) -> Vec<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.child.overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+            window,
+        )
     }
 }

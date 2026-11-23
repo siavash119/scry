@@ -22,14 +22,80 @@ fn card_middle_press_consumed_id() -> Id {
     Id::unique("bough_egui_card_middle_press_consumed")
 }
 
+fn card_middle_reserved_autoscroll_id() -> Id {
+    Id::unique("bough_egui_card_middle_reserved_autoscroll")
+}
+
+fn hscroll_media_regions_id() -> Id {
+    Id::unique("bough_egui_hscroll_media_regions")
+}
+
+fn active_hscroll_step_id() -> Id {
+    Id::unique("bough_egui_active_hscroll_step")
+}
+
 /// Resets per-frame card click/middle-press consumption flags on `ctx`.
 pub fn reset_card_interaction_flags(ctx: &egui::Context) {
     let pid = card_pointer_consumed_id();
     let mid = card_middle_press_consumed_id();
+    let aid = card_middle_reserved_autoscroll_id();
+    let rid = hscroll_media_regions_id();
+    let sid = active_hscroll_step_id();
     ctx.data_mut(|d| {
         d.insert_temp(pid, false);
         d.insert_temp(mid, false);
+        d.insert_temp(aid, false);
+        d.insert_temp(rid, Vec::<(u64, Rect)>::new());
+        d.remove_temp::<(u64, f32)>(sid);
     });
+}
+
+/// Marks middle-mouse interaction over a `1:1` full-resolution media region as reserved for
+/// enclosing [`crate::virtual_stream::MiddleClickAutoScroll`] so outer cards with
+/// `sense_middle_click(true)` yield without consuming middle-press from auto-scroll.
+pub fn mark_middle_reserved_for_autoscroll(ctx: &egui::Context) {
+    let aid = card_middle_reserved_autoscroll_id();
+    ctx.data_mut(|d| d.insert_temp(aid, true));
+}
+
+/// Returns `true` if a `1:1` full-resolution media widget reserved middle-mouse for auto-scroll on this frame.
+pub fn was_middle_reserved_for_autoscroll(ctx: &egui::Context) -> bool {
+    let aid = card_middle_reserved_autoscroll_id();
+    ctx.data(|d| d.get_temp::<bool>(aid).unwrap_or(false))
+}
+
+pub(crate) fn register_hscroll_media_region(ctx: &egui::Context, id_hash: u64, rect: Rect) {
+    let rid = hscroll_media_regions_id();
+    ctx.data_mut(|d| {
+        let mut regions = d.get_temp::<Vec<(u64, Rect)>>(rid).unwrap_or_default();
+        regions.push((id_hash, rect));
+        d.insert_temp(rid, regions);
+    });
+}
+
+pub(crate) fn find_hscroll_media_at_pos(ctx: &egui::Context, pos: Pos2) -> Option<u64> {
+    let rid = hscroll_media_regions_id();
+    ctx.data(|d| {
+        d.get_temp::<Vec<(u64, Rect)>>(rid).and_then(|regions| {
+            regions
+                .into_iter()
+                .rev()
+                .find_map(|(id_hash, rect)| rect.contains(pos).then_some(id_hash))
+        })
+    })
+}
+
+pub(crate) fn set_active_hscroll_step(ctx: &egui::Context, id_hash: u64, dx: f32) {
+    let sid = active_hscroll_step_id();
+    ctx.data_mut(|d| d.insert_temp(sid, (id_hash, dx)));
+}
+
+pub(crate) fn active_hscroll_step_for(ctx: &egui::Context, id_hash: u64) -> Option<f32> {
+    let sid = active_hscroll_step_id();
+    ctx.data(|d| {
+        d.get_temp::<(u64, f32)>(sid)
+            .and_then(|(hid, dx)| (hid == id_hash).then_some(dx))
+    })
 }
 
 /// Marks the primary/secondary/middle pointer click on the current frame as consumed by an inner
@@ -973,7 +1039,11 @@ impl<'a> UniversalCard<'a> {
             }
         }
 
-        if pointer_inside && self.sense_middle_click && !was_middle_press_consumed(ctx) {
+        if pointer_inside
+            && self.sense_middle_click
+            && !was_middle_press_consumed(ctx)
+            && !was_middle_reserved_for_autoscroll(ctx)
+        {
             if ctx.input(|i| {
                 i.pointer.button_pressed(PointerButton::Middle)
                     || i.pointer.button_down(PointerButton::Middle)

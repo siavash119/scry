@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 use std::io::Cursor;
+use std::cell::Cell;
 use std::path::Path;
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
@@ -1179,9 +1180,449 @@ struct MediaInteractiveState {
     modifiers: Option<iced::keyboard::Modifiers>,
 }
 
+thread_local! {
+    static ICED_AUTOSCROLL_CANCEL_EPOCH: Cell<u64> = const { Cell::new(0) };
+    static ICED_MIDDLE_OVER_FULL_RES_MEDIA: Cell<bool> = const { Cell::new(false) };
+}
+
+fn current_iced_autoscroll_cancel_epoch() -> u64 {
+    ICED_AUTOSCROLL_CANCEL_EPOCH.with(Cell::get)
+}
+
+fn bump_iced_autoscroll_cancel_epoch() {
+    ICED_AUTOSCROLL_CANCEL_EPOCH.with(|c| c.set(c.get().wrapping_add(1)));
+}
+
+fn is_iced_autoscroll_cancel_event(event: &iced::Event) -> bool {
+    matches!(
+        event,
+        iced::Event::Mouse(
+            iced::mouse::Event::ButtonPressed(_) | iced::mouse::Event::WheelScrolled { .. }
+        ) | iced::Event::Touch(_)
+            | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { .. })
+    )
+}
+
+pub(crate) fn take_iced_middle_over_full_res_media() -> bool {
+    ICED_MIDDLE_OVER_FULL_RES_MEDIA.with(|c| c.replace(false))
+}
+
+pub(crate) fn clear_iced_middle_over_full_res_media() {
+    ICED_MIDDLE_OVER_FULL_RES_MEDIA.with(|c| c.set(false));
+}
+
+/// Wraps a root shell element so raw cancel inputs bump [`ICED_AUTOSCROLL_CANCEL_EPOCH`] before
+/// outer [`iced::widget::Scrollable`] stops propagation when exiting `Interaction::AutoScrolling`.
+pub(crate) fn wrap_iced_autoscroll_root<'a, Message: 'a>(
+    child: iced::Element<'a, Message>,
+) -> iced::Element<'a, Message> {
+    use iced::Widget as _;
+    IcedAutoScrollRootObserver { child }.boxed()
+}
+
+struct IcedAutoScrollRootObserver<'a, Message> {
+    child: iced::Element<'a, Message>,
+}
+
+impl<'a, Message> iced::advanced::widget::Meta for IcedAutoScrollRootObserver<'a, Message> {}
+
+impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
+    for IcedAutoScrollRootObserver<'a, Message>
+{
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.child));
+    }
+
+    fn size(&self) -> iced::Size<Length> {
+        self.child.size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) {
+        self.child.layout(&mut tree.children[0], renderer, limits);
+        tree.size = tree.children[0].size;
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.child
+            .operate(&mut tree.children[0], layout, viewport, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        clear_iced_middle_over_full_res_media();
+        if is_iced_autoscroll_cancel_event(event) {
+            bump_iced_autoscroll_cancel_epoch();
+        }
+        self.child.update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            shell,
+            viewport,
+        );
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        self.child
+            .mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        self.child.draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+        window: iced::Size,
+    ) -> Vec<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.child.overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+            window,
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ActiveMediaHAutoScroll {
+    origin: iced::Point,
+    current: iced::Point,
+    start_epoch: u64,
+    last_frame: Option<Instant>,
+    holding_initial_press: bool,
+    dragged_while_held: bool,
+}
+
+#[derive(Default)]
+struct MediaHScrollAutoState {
+    latest_window_cursor: Option<iced::Point>,
+    active: Option<ActiveMediaHAutoScroll>,
+}
+
+struct ScrollImmediateChildX {
+    dx: f32,
+    applied: bool,
+}
+
+impl iced::advanced::widget::Operation<()> for ScrollImmediateChildX {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<()>)) {
+        if !self.applied {
+            operate(self);
+        }
+    }
+
+    fn scrollable(
+        &mut self,
+        _id: Option<&iced::widget::Id>,
+        bounds: iced::Rectangle,
+        content: iced::Size,
+        _translation: iced::Vector,
+        state: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        if !self.applied {
+            self.applied = true;
+            state.scroll_by(
+                iced::advanced::widget::operation::scrollable::AbsoluteOffset {
+                    x: self.dx,
+                    y: 0.0,
+                },
+                iced::advanced::widget::operation::Animation::Instant,
+                bounds,
+                content,
+            );
+        }
+    }
+}
+
+struct MediaHorizontalAutoScroller<'a, Message> {
+    child: iced::Element<'a, Message>,
+}
+
+impl<'a, Message> iced::advanced::widget::Meta for MediaHorizontalAutoScroller<'a, Message> {}
+
+impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
+    for MediaHorizontalAutoScroller<'a, Message>
+{
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<MediaHScrollAutoState>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(MediaHScrollAutoState::default())
+    }
+
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.child));
+    }
+
+    fn size(&self) -> iced::Size<Length> {
+        self.child.size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) {
+        self.child.layout(&mut tree.children[0], renderer, limits);
+        tree.size = tree.children[0].size;
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.child
+            .operate(&mut tree.children[0], layout, viewport, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        const DEADZONE: f32 = 20.0;
+        const DRAG_THRESHOLD: f32 = 6.0;
+        const SMOOTHNESS: f32 = 1.5;
+
+        let mut step_dx: Option<f32> = None;
+        let mut cancelled_this_event = false;
+        {
+            let st = tree.state.downcast_mut::<MediaHScrollAutoState>();
+            if let iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) = event {
+                st.latest_window_cursor = Some(*position);
+            }
+            if let Some(mut act) = st.active {
+                let epoch_changed = current_iced_autoscroll_cancel_epoch() != act.start_epoch;
+                if epoch_changed || is_iced_autoscroll_cancel_event(event) {
+                    st.active = None;
+                    cancelled_this_event = true;
+                } else {
+                    match event {
+                        iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                            act.current = *position;
+                            let d = *position - act.origin;
+                            if act.holding_initial_press
+                                && (d.x.hypot(d.y)) > DRAG_THRESHOLD
+                            {
+                                act.dragged_while_held = true;
+                            }
+                            if d.x.abs() >= DEADZONE && act.last_frame.is_none() {
+                                shell.request_redraw();
+                            }
+                            st.active = Some(act);
+                        }
+                        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                            iced::mouse::Button::Middle,
+                        )) => {
+                            if act.holding_initial_press {
+                                act.holding_initial_press = false;
+                                if act.dragged_while_held {
+                                    st.active = None;
+                                    cancelled_this_event = true;
+                                } else {
+                                    st.active = Some(act);
+                                }
+                            } else {
+                                st.active = Some(act);
+                            }
+                        }
+                        iced::Event::Window(iced::window::Event::RedrawRequested(now)) => {
+                            let dx = act.current.x - act.origin.x;
+                            if dx.abs() >= DEADZONE {
+                                if act.last_frame != Some(*now) {
+                                    let dt = act.last_frame.map_or(0.0, |prev| {
+                                        now.saturating_duration_since(prev).as_secs_f32()
+                                    });
+                                    if dt > 0.0 {
+                                        step_dx = Some(dx.signum() * dx.abs().powf(SMOOTHNESS) * dt);
+                                    }
+                                    act.last_frame = Some(*now);
+                                }
+                                shell.request_redraw();
+                            } else {
+                                act.last_frame = None;
+                            }
+                            st.active = Some(act);
+                        }
+                        _ => {
+                            st.active = Some(act);
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(dx) = step_dx {
+            let mut op = ScrollImmediateChildX { dx, applied: false };
+            self.child.operate(
+                &mut tree.children[0],
+                layout,
+                viewport,
+                renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+            shell.invalidate_layout();
+        }
+
+        self.child.update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            shell,
+            viewport,
+        );
+
+        if !shell.is_event_captured()
+            && !cancelled_this_event
+            && matches!(
+                event,
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                    iced::mouse::Button::Middle
+                ))
+            )
+            && cursor.is_over(layout.bounds())
+        {
+            let st = tree.state.downcast_mut::<MediaHScrollAutoState>();
+            if st.active.is_none()
+                && let Some(origin) = st.latest_window_cursor.or_else(|| cursor.position())
+            {
+                st.active = Some(ActiveMediaHAutoScroll {
+                    origin,
+                    current: origin,
+                    start_epoch: current_iced_autoscroll_cancel_epoch(),
+                    last_frame: None,
+                    holding_initial_press: true,
+                    dragged_while_held: false,
+                });
+                shell.request_redraw();
+            }
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        self.child
+            .mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        self.child.draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+        window: iced::Size,
+    ) -> Vec<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.child.overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+            window,
+        )
+    }
+}
+
 struct MediaInteractiveArea<'a, Message> {
     child: iced::Element<'a, Message>,
     initial_modifiers: iced::keyboard::Modifiers,
+    reserve_middle_for_autoscroll: bool,
     on_press: Option<Message>,
     on_shift_press: Option<Message>,
     on_secondary_press: Option<Message>,
@@ -1282,6 +1723,11 @@ impl<'a, Message: Clone> iced::advanced::Widget<Message, iced::Theme, iced::Rend
                     shell.publish(sec.clone());
                     shell.capture_event();
                 }
+            }
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Middle))
+                if self.reserve_middle_for_autoscroll && cursor.is_over(layout.bounds()) =>
+            {
+                ICED_MIDDLE_OVER_FULL_RES_MEDIA.with(|c| c.set(true));
             }
             _ => {}
         }
@@ -1716,16 +2162,22 @@ impl<Message> CardMedia<Message> {
 
         let initial_mods = self.modifiers;
         let wrap_interactive = |content: iced::Element<'a, Message>,
+                                reserve_middle_for_autoscroll: bool,
                                 toggle_msg: Option<Message>,
                                 shift_msg: Option<Message>,
                                 sec_msg: Option<Message>|
          -> iced::Element<'a, Message> {
-            if toggle_msg.is_none() && shift_msg.is_none() && sec_msg.is_none() {
+            if !reserve_middle_for_autoscroll
+                && toggle_msg.is_none()
+                && shift_msg.is_none()
+                && sec_msg.is_none()
+            {
                 return content;
             }
             MediaInteractiveArea {
                 child: content,
                 initial_modifiers: initial_mods,
+                reserve_middle_for_autoscroll,
                 on_press: toggle_msg,
                 on_shift_press: shift_msg,
                 on_secondary_press: sec_msg,
@@ -1759,6 +2211,7 @@ impl<Message> CardMedia<Message> {
                 };
                 let interactive = wrap_interactive(
                     thumb_el,
+                    false,
                     self.on_toggle.clone(),
                     None,
                     self.on_secondary_press.clone(),
@@ -1863,6 +2316,7 @@ impl<Message> CardMedia<Message> {
                     .flatten();
                 let interactive_img = wrap_interactive(
                     img_widget.boxed(),
+                    is_full_res,
                     self.on_toggle,
                     shift_zoom,
                     self.on_secondary_press,
@@ -1883,7 +2337,10 @@ impl<Message> CardMedia<Message> {
                         if let Some(hid) = self.hscroll_id {
                             hscroll = hscroll.id(hid);
                         }
-                        hscroll.boxed()
+                        MediaHorizontalAutoScroller {
+                            child: hscroll.boxed(),
+                        }
+                        .boxed()
                     } else {
                         interactive_img
                     };
@@ -1945,6 +2402,7 @@ impl<Message> CardMedia<Message> {
                             .boxed();
                         wrap_interactive(
                             thumb_img,
+                            false,
                             self.on_toggle,
                             shift_zoom,
                             self.on_secondary_press,
@@ -1958,6 +2416,7 @@ impl<Message> CardMedia<Message> {
                             .boxed();
                         wrap_interactive(
                             loading,
+                            false,
                             self.on_toggle,
                             shift_zoom,
                             self.on_secondary_press,
@@ -1972,6 +2431,7 @@ impl<Message> CardMedia<Message> {
                         .boxed();
                     wrap_interactive(
                         loading,
+                        false,
                         self.on_toggle,
                         shift_zoom,
                         self.on_secondary_press,

@@ -42,10 +42,10 @@ pub use media::{
     HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, MIN_SIDE_BY_SIDE_TEXT_WIDTH, PrivateMediaBytesLoader,
     SharedTabPrivateMedia, active_private_rendering_tab, compute_fitted_expanded_image_dims,
     compute_thumbnail_pixel_dims, forget_private_media_keys, install_bough_image_loaders,
-    install_bough_image_loaders_with_registry, is_expanded_image_oversized, media_key_to_uri,
-    min_side_by_side_text_width, open_native_media_player, record_tab_private_media,
-    set_active_private_rendering_tab, should_push_down_expanded_media,
-    trilinear_mipmap_texture_options,
+    install_bough_image_loaders_with_registry, is_expanded_image_oversized, media_hscroll_offset,
+    media_hscroll_offset_by_id_hash, media_key_to_uri, min_side_by_side_text_width,
+    open_native_media_player, record_tab_private_media, set_active_private_rendering_tab,
+    should_push_down_expanded_media, trilinear_mipmap_texture_options,
 };
 pub use plugin::{
     EguiPanelMeta, EguiViewContext, PlaceholderPluginView, PluginView, ViewPlugin,
@@ -88,10 +88,11 @@ pub use universal_card::{
     DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL, DEFAULT_COLLAPSIBLE_EXPAND_LABEL, HeaderItemSpec,
     UniversalCard, UniversalCardResponse, UniversalCardSpec, WrappedPillsSpec,
     card_padding_to_margin, card_rect_by_id, compute_egui_card_geometry, compute_egui_card_width,
-    mark_card_pointer_consumed, mark_middle_press_consumed, reset_card_interaction_flags,
-    resolve_card_outer_width, show_collapsible_body, universal_card_action_button,
-    universal_card_clickable_pill, universal_card_colored_pill, universal_card_pill,
-    was_card_pointer_consumed, was_middle_press_consumed,
+    mark_card_pointer_consumed, mark_middle_press_consumed, mark_middle_reserved_for_autoscroll,
+    reset_card_interaction_flags, resolve_card_outer_width, show_collapsible_body,
+    universal_card_action_button, universal_card_clickable_pill, universal_card_colored_pill,
+    universal_card_pill, was_card_pointer_consumed, was_middle_press_consumed,
+    was_middle_reserved_for_autoscroll,
 };
 pub use virtual_stream::{
     CardSlotRects, EguiVirtualStreamState, MiddleClickAutoScroll, compute_egui_stream_geometry_key,
