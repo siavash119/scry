@@ -330,6 +330,7 @@ pub fn apply_palette_to_style(style: &mut egui::Style, palette: &AppPalette) {
     if (cur_body - cur_body.round()).abs() > 0.05 {
         apply_typography_to_style(style);
     }
+    style.animation_time = 0.0;
     style.visuals = palette_to_visuals(palette);
 }
 

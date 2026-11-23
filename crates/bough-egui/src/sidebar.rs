@@ -338,6 +338,7 @@ pub fn ui_sidebar_for_window(
     let mut row_rects: Vec<(TabId, egui::Rect)> = Vec::with_capacity(visible_items.len());
     let mut tabs_area_rect = egui::Rect::NOTHING;
     let mut last_row_bottom = 0.0_f32;
+    let mut opened_ctx_menu_this_frame = false;
 
     ScrollArea::vertical()
         .id_salt(("bough_sidebar_tabs", wid))
@@ -540,150 +541,23 @@ pub fn ui_sidebar_for_window(
                                                             hover_drop: None,
                                                         });
                                                     }
-                                                    title_resp.context_menu(|menu_ui| {
-                                                        if menu_ui.button("New Child Tab").clicked()
-                                                        {
-                                                            ops.push(
-                                                                DeferredSidebarOp::AddChildBlank {
-                                                                    parent: Some(item.id),
-                                                                    is_private: false,
-                                                                },
-                                                            );
-                                                            menu_ui.close();
-                                                        }
-                                                        if menu_ui
-                                                            .button("New Private Child Tab")
-                                                            .clicked()
-                                                        {
-                                                            ops.push(
-                                                                DeferredSidebarOp::AddChildBlank {
-                                                                    parent: Some(item.id),
-                                                                    is_private: true,
-                                                                },
-                                                            );
-                                                            menu_ui.close();
-                                                        }
-                                                        if menu_ui
-                                                            .button("New Private Window")
-                                                            .clicked()
-                                                        {
-                                                            ops.push(
-                                                                DeferredSidebarOp::NewPrivateWindow,
-                                                            );
-                                                            menu_ui.close();
-                                                        }
-                                                        if menu_ui.button("Rename Tab").clicked() {
-                                                            ops.push(
-                                                                DeferredSidebarOp::StartRename(
-                                                                    item.id,
-                                                                    item.title.clone(),
-                                                                ),
-                                                            );
-                                                            menu_ui.close();
-                                                        }
-                                                        if menu_ui
-                                                            .button("Move Subtree to New Window")
-                                                            .clicked()
-                                                        {
-                                                            ops.push(
-                                                                DeferredSidebarOp::TearOffSubtree(
-                                                                    item.id,
-                                                                ),
-                                                            );
-                                                            menu_ui.close();
-                                                        }
-                                                        menu_ui.separator();
-                                                        if menu_ui.button("Move Up").clicked() {
-                                                            ops.push(DeferredSidebarOp::Arrange(
-                                                                TreeArrange::MoveUp(item.id),
-                                                            ));
-                                                            menu_ui.close();
-                                                        }
-                                                        if menu_ui.button("Move Down").clicked() {
-                                                            ops.push(DeferredSidebarOp::Arrange(
-                                                                TreeArrange::MoveDown(item.id),
-                                                            ));
-                                                            menu_ui.close();
-                                                        }
-                                                        if menu_ui
-                                                            .button("Indent (Make Child)")
-                                                            .clicked()
-                                                        {
-                                                            ops.push(DeferredSidebarOp::Arrange(
-                                                                TreeArrange::IncreaseIndent(
-                                                                    item.id,
-                                                                ),
-                                                            ));
-                                                            menu_ui.close();
-                                                        }
-                                                        if menu_ui.button("Outdent").clicked() {
-                                                            ops.push(DeferredSidebarOp::Arrange(
-                                                                TreeArrange::DecreaseIndent(
-                                                                    item.id,
-                                                                ),
-                                                            ));
-                                                            menu_ui.close();
-                                                        }
-                                                        menu_ui.separator();
-                                                        if menu_ui
-                                                            .add_enabled(
-                                                                item.has_children,
-                                                                egui::Button::new(
-                                                                    RichText::new("Close Child Tabs")
-                                                                        .color(if item.has_children {
-                                                                            p.danger
-                                                                        } else {
-                                                                            p.text_muted
-                                                                        }),
-                                                                ),
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            ops.push(
-                                                                DeferredSidebarOp::CloseChildTabs(
-                                                                    item.id,
-                                                                ),
-                                                            );
-                                                            menu_ui.close();
-                                                        }
-                                                        if menu_ui
-                                                            .add_enabled(
-                                                                item.has_dead_in_subtree,
-                                                                egui::Button::new(
-                                                                    RichText::new(
-                                                                        "Close 404'd Threads",
-                                                                    )
-                                                                    .color(
-                                                                        if item.has_dead_in_subtree {
-                                                                            p.danger
-                                                                        } else {
-                                                                            p.text_muted
-                                                                        },
-                                                                    ),
-                                                                ),
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            ops.push(
-                                                                DeferredSidebarOp::CloseSubtreeDeadTabs(
-                                                                    item.id,
-                                                                ),
-                                                            );
-                                                            menu_ui.close();
-                                                        }
-                                                        if menu_ui
-                                                            .button(
-                                                                RichText::new("Close Tab")
-                                                                    .color(p.danger),
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            ops.push(DeferredSidebarOp::CloseTab(
-                                                                item.id,
-                                                            ));
-                                                            menu_ui.close();
-                                                        }
-                                                    });
+                                                    if title_resp.secondary_clicked()
+                                                        || (title_resp.hovered()
+                                                            && ui.input(|i| {
+                                                                i.pointer.button_pressed(
+                                                                    egui::PointerButton::Secondary,
+                                                                )
+                                                            }))
+                                                    {
+                                                        let menu_pos = pointer_pos.unwrap_or_else(
+                                                            || title_resp.rect.left_bottom(),
+                                                        );
+                                                        let ch =
+                                                            shell.chrome.entry(wid).or_default();
+                                                        ch.context_menu_tab = Some(item.id);
+                                                        ch.context_menu_pos = Some(menu_pos);
+                                                        opened_ctx_menu_this_frame = true;
+                                                    }
                                                 }
                                             },
                                         );
@@ -702,6 +576,152 @@ pub fn ui_sidebar_for_window(
                 });
             }
         });
+
+    if let Some(ctx_tid) = shell.chrome.get(&wid).and_then(|c| c.context_menu_tab) {
+        if let Some(ctx_item) = visible_items.iter().find(|it| it.id == ctx_tid) {
+            let fallback_pos = row_rects
+                .iter()
+                .find(|(id, _)| *id == ctx_tid)
+                .map_or(egui::Pos2::ZERO, |(_, r)| r.left_bottom());
+            let menu_pos = shell
+                .chrome
+                .get(&wid)
+                .and_then(|c| c.context_menu_pos)
+                .unwrap_or(fallback_pos);
+
+            let mut close_menu = false;
+            let area_resp = egui::Area::new(Id::unique(("bough_tab_context_menu", wid)))
+                .order(Order::Foreground)
+                .fade_in(false)
+                .fixed_pos(menu_pos)
+                .constrain_to(ui.ctx().content_rect())
+                .default_width(196.0)
+                .show(ui.ctx(), |area_ui| {
+                    area_ui.set_style(ui.style().clone());
+                    area_ui.style_mut().animation_time = 0.0;
+                    egui::containers::menu::menu_style(area_ui.style_mut());
+                    Frame::popup(area_ui.style()).show(area_ui, |menu_ui| {
+                        menu_ui.set_min_width(180.0);
+                        menu_ui.with_layout(Layout::top_down_justified(Align::Min), |menu_ui| {
+                            if menu_ui.button("New Child Tab").clicked() {
+                                ops.push(DeferredSidebarOp::AddChildBlank {
+                                    parent: Some(ctx_item.id),
+                                    is_private: false,
+                                });
+                                close_menu = true;
+                            }
+                            if menu_ui.button("New Private Child Tab").clicked() {
+                                ops.push(DeferredSidebarOp::AddChildBlank {
+                                    parent: Some(ctx_item.id),
+                                    is_private: true,
+                                });
+                                close_menu = true;
+                            }
+                            if menu_ui.button("New Private Window").clicked() {
+                                ops.push(DeferredSidebarOp::NewPrivateWindow);
+                                close_menu = true;
+                            }
+                            if menu_ui.button("Rename Tab").clicked() {
+                                ops.push(DeferredSidebarOp::StartRename(
+                                    ctx_item.id,
+                                    ctx_item.title.clone(),
+                                ));
+                                close_menu = true;
+                            }
+                            if menu_ui.button("Move Subtree to New Window").clicked() {
+                                ops.push(DeferredSidebarOp::TearOffSubtree(ctx_item.id));
+                                close_menu = true;
+                            }
+                            menu_ui.separator();
+                            if menu_ui.button("Move Up").clicked() {
+                                ops.push(DeferredSidebarOp::Arrange(TreeArrange::MoveUp(
+                                    ctx_item.id,
+                                )));
+                                close_menu = true;
+                            }
+                            if menu_ui.button("Move Down").clicked() {
+                                ops.push(DeferredSidebarOp::Arrange(TreeArrange::MoveDown(
+                                    ctx_item.id,
+                                )));
+                                close_menu = true;
+                            }
+                            if menu_ui.button("Indent (Make Child)").clicked() {
+                                ops.push(DeferredSidebarOp::Arrange(TreeArrange::IncreaseIndent(
+                                    ctx_item.id,
+                                )));
+                                close_menu = true;
+                            }
+                            if menu_ui.button("Outdent").clicked() {
+                                ops.push(DeferredSidebarOp::Arrange(TreeArrange::DecreaseIndent(
+                                    ctx_item.id,
+                                )));
+                                close_menu = true;
+                            }
+                            menu_ui.separator();
+                            if menu_ui
+                                .add_enabled(
+                                    ctx_item.has_children,
+                                    egui::Button::new(RichText::new("Close Child Tabs").color(
+                                        if ctx_item.has_children {
+                                            p.danger
+                                        } else {
+                                            p.text_muted
+                                        },
+                                    )),
+                                )
+                                .clicked()
+                            {
+                                ops.push(DeferredSidebarOp::CloseChildTabs(ctx_item.id));
+                                close_menu = true;
+                            }
+                            if menu_ui
+                                .add_enabled(
+                                    ctx_item.has_dead_in_subtree,
+                                    egui::Button::new(RichText::new("Close 404'd Threads").color(
+                                        if ctx_item.has_dead_in_subtree {
+                                            p.danger
+                                        } else {
+                                            p.text_muted
+                                        },
+                                    )),
+                                )
+                                .clicked()
+                            {
+                                ops.push(DeferredSidebarOp::CloseSubtreeDeadTabs(ctx_item.id));
+                                close_menu = true;
+                            }
+                            if menu_ui
+                                .button(RichText::new("Close Tab").color(p.danger))
+                                .clicked()
+                            {
+                                ops.push(DeferredSidebarOp::CloseTab(ctx_item.id));
+                                close_menu = true;
+                            }
+                        });
+                    });
+                });
+            if !opened_ctx_menu_this_frame {
+                let outside_press = ui.input(|i| {
+                    i.pointer.any_pressed()
+                        && i.pointer
+                            .interact_pos()
+                            .is_none_or(|pos| !area_resp.response.rect.contains(pos))
+                });
+                if outside_press {
+                    close_menu = true;
+                }
+            }
+            if close_menu
+                && let Some(ch) = shell.chrome.get_mut(&wid)
+            {
+                ch.context_menu_tab = None;
+                ch.context_menu_pos = None;
+            }
+        } else if let Some(ch) = shell.chrome.get_mut(&wid) {
+            ch.context_menu_tab = None;
+            ch.context_menu_pos = None;
+        }
+    }
 
     let mut computed_drop: Option<SubtreeDropPos> = None;
     if let Some(drag_tid) = dragged_id
