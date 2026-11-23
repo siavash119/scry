@@ -106,6 +106,10 @@ _Avoid_: PluginEnv, ServiceLocator
 The per-plugin tab-state store inside `ViewRouter` owning each tab's live plugin state, resetting state on non-matching in-place route replacement, stashing and restoring closed tab state alongside `ClosedTabEntry` and `ClosedWindowEntry`, pruning evicted history, and purging `PrivateTab` state on private-context teardown.
 _Avoid_: TabStateMap, StashCache
 
+**MediaStore**:
+The shared media authority supplying plugins and views with decoded images, resampled previews, animated frames, and isolated ephemeral `PrivateTab` media buffers that are wiped immediately when private browsing closes.
+_Avoid_: ImageCache, TexturePool, MediaLoader
+
 **DockablePanel**:
 A floating, draggable, resizable secondary panel hosted by `BrowserShell` on behalf of a `ViewPlugin` — either workspace-scoped (a single panel across tabs, optionally pinned to one tab) or tab-scoped (at most one panel per tab, visible inline only on its owning tab when docked and remaining bound to its owning tab when detached) — that switches seamlessly between an in-window viewport-clamped overlay and a detached operating-system `AuxiliaryWindow`.
 _Avoid_: FloatingModal, PopoutWidget
