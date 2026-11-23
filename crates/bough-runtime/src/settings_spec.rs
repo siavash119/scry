@@ -30,8 +30,34 @@ pub enum SettingsButtonKind {
     Chip,
 }
 
+/// Parses a 6-digit (`#rrggbb` / `rrggbb`) or 8-digit (`#rrggbbaa` / `rrggbbaa`) ASCII hex color
+/// string into `[R, G, B, A]`. Returns `None` for malformed or incomplete drafts.
+pub fn parse_hex_rgba(raw: &str) -> Option<[u8; 4]> {
+    let clean = raw.trim().trim_start_matches('#');
+    if !clean.is_ascii() {
+        return None;
+    }
+    match clean.len() {
+        6 => {
+            let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
+            Some([r, g, b, 0xff])
+        }
+        8 => {
+            let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
+            let a = u8::from_str_radix(&clean[6..8], 16).ok()?;
+            Some([r, g, b, a])
+        }
+        _ => None,
+    }
+}
+
 /// Declarative action button specification parameterized over plugin message `M`.
 pub struct SettingsButtonSpec<M> {
+    pub id: Option<String>,
     pub label: String,
     pub kind: SettingsButtonKind,
     /// When `None`, renders as a non-interactive disabled button.
@@ -43,6 +69,7 @@ pub struct SettingsButtonSpec<M> {
 impl<M: Clone> Clone for SettingsButtonSpec<M> {
     fn clone(&self) -> Self {
         Self {
+            id: self.id.clone(),
             label: self.label.clone(),
             kind: self.kind,
             on_press: self.on_press.clone(),
@@ -54,6 +81,7 @@ impl<M: Clone> Clone for SettingsButtonSpec<M> {
 impl<M: std::fmt::Debug> std::fmt::Debug for SettingsButtonSpec<M> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SettingsButtonSpec")
+            .field("id", &self.id)
             .field("label", &self.label)
             .field("kind", &self.kind)
             .field("on_press", &self.on_press)
@@ -65,6 +93,7 @@ impl<M: std::fmt::Debug> std::fmt::Debug for SettingsButtonSpec<M> {
 impl<M> SettingsButtonSpec<M> {
     pub fn primary(label: impl Into<String>, on_press: M) -> Self {
         Self {
+            id: None,
             label: label.into(),
             kind: SettingsButtonKind::Primary,
             on_press: Some(on_press),
@@ -74,6 +103,7 @@ impl<M> SettingsButtonSpec<M> {
 
     pub fn primary_active(label: impl Into<String>, is_active: bool, on_press: M) -> Self {
         Self {
+            id: None,
             label: label.into(),
             kind: SettingsButtonKind::Primary,
             on_press: Some(on_press),
@@ -83,6 +113,7 @@ impl<M> SettingsButtonSpec<M> {
 
     pub fn secondary(label: impl Into<String>, on_press: M) -> Self {
         Self {
+            id: None,
             label: label.into(),
             kind: SettingsButtonKind::Secondary,
             on_press: Some(on_press),
@@ -92,6 +123,7 @@ impl<M> SettingsButtonSpec<M> {
 
     pub fn danger(label: impl Into<String>, on_press: M) -> Self {
         Self {
+            id: None,
             label: label.into(),
             kind: SettingsButtonKind::Danger,
             on_press: Some(on_press),
@@ -101,6 +133,7 @@ impl<M> SettingsButtonSpec<M> {
 
     pub fn chip(label: impl Into<String>, on_press: M) -> Self {
         Self {
+            id: None,
             label: label.into(),
             kind: SettingsButtonKind::Chip,
             on_press: Some(on_press),
@@ -110,6 +143,7 @@ impl<M> SettingsButtonSpec<M> {
 
     pub fn disabled(label: impl Into<String>) -> Self {
         Self {
+            id: None,
             label: label.into(),
             kind: SettingsButtonKind::Secondary,
             on_press: None,
@@ -117,8 +151,14 @@ impl<M> SettingsButtonSpec<M> {
         }
     }
 
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
     pub fn map<N>(self, f: impl FnOnce(M) -> N) -> SettingsButtonSpec<N> {
         SettingsButtonSpec {
+            id: self.id,
             label: self.label,
             kind: self.kind,
             on_press: self.on_press.map(f),
@@ -643,6 +683,7 @@ impl<M: 'static> SettingsPathRowData<M> {
 /// Declarative settings control inside a [`SettingsCardSpec`].
 pub enum SettingsControlSpec<M> {
     Toggle {
+        id: Option<String>,
         label: String,
         description: Option<String>,
         value: bool,
@@ -709,6 +750,31 @@ pub enum SettingsControlSpec<M> {
         description: Option<String>,
         buttons: Vec<SettingsButtonSpec<M>>,
     },
+    ColorHexRow {
+        label: String,
+        description: Option<String>,
+        value: String,
+        preview_rgba: Option<[u8; 4]>,
+        fallback_rgba: Option<[u8; 4]>,
+        on_change: Arc<dyn Fn(String) -> M + Send + Sync>,
+        reset: Option<SettingsButtonSpec<M>>,
+    },
+    KeybindCaptureRow {
+        label: String,
+        description: Option<String>,
+        sequences: Vec<String>,
+        is_modified: bool,
+        is_recording: bool,
+        recording_prompt: String,
+        collision_badge: Option<SettingsBadgeSpec>,
+        csv_value: String,
+        is_invalid: bool,
+        on_csv_change: Option<Arc<dyn Fn(String) -> M + Send + Sync>>,
+        on_start_record: M,
+        on_commit_record: Option<M>,
+        on_cancel_record: M,
+        on_reset: Option<M>,
+    },
 }
 
 impl<M: std::fmt::Debug> std::fmt::Debug for SettingsControlSpec<M> {
@@ -770,6 +836,28 @@ impl<M: std::fmt::Debug> std::fmt::Debug for SettingsControlSpec<M> {
                 .field("label", label)
                 .field("button_count", &buttons.len())
                 .finish(),
+            Self::ColorHexRow {
+                label,
+                value,
+                preview_rgba,
+                ..
+            } => f
+                .debug_struct("ColorHexRow")
+                .field("label", label)
+                .field("value", value)
+                .field("preview_rgba", preview_rgba)
+                .finish(),
+            Self::KeybindCaptureRow {
+                label,
+                sequences,
+                is_recording,
+                ..
+            } => f
+                .debug_struct("KeybindCaptureRow")
+                .field("label", label)
+                .field("sequences", sequences)
+                .field("is_recording", is_recording)
+                .finish(),
         }
     }
 }
@@ -782,10 +870,49 @@ impl<M: 'static> SettingsControlSpec<M> {
         on_toggle: impl Fn(bool) -> M + Send + Sync + 'static,
     ) -> Self {
         Self::Toggle {
+            id: None,
             label: label.into(),
             description,
             value,
             on_toggle: Arc::new(on_toggle),
+        }
+    }
+
+    pub fn toggle_with_id(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        description: Option<String>,
+        value: bool,
+        on_toggle: impl Fn(bool) -> M + Send + Sync + 'static,
+    ) -> Self {
+        Self::Toggle {
+            id: Some(id.into()),
+            label: label.into(),
+            description,
+            value,
+            on_toggle: Arc::new(on_toggle),
+        }
+    }
+
+    pub fn color_hex_row(
+        label: impl Into<String>,
+        description: Option<String>,
+        value: impl Into<String>,
+        fallback_hex: Option<&str>,
+        on_change: impl Fn(String) -> M + Send + Sync + 'static,
+        reset: Option<SettingsButtonSpec<M>>,
+    ) -> Self {
+        let val = value.into();
+        let preview_rgba = parse_hex_rgba(&val);
+        let fallback_rgba = fallback_hex.and_then(parse_hex_rgba);
+        Self::ColorHexRow {
+            label: label.into(),
+            description,
+            value: val,
+            preview_rgba,
+            fallback_rgba,
+            on_change: Arc::new(on_change),
+            reset,
         }
     }
 
@@ -838,6 +965,7 @@ impl<M: 'static> SettingsControlSpec<M> {
     ) -> SettingsControlSpec<N> {
         match self {
             Self::Toggle {
+                id,
                 label,
                 description,
                 value,
@@ -845,6 +973,7 @@ impl<M: 'static> SettingsControlSpec<M> {
             } => {
                 let f_tog = f.clone();
                 SettingsControlSpec::Toggle {
+                    id,
                     label,
                     description,
                     value,
@@ -966,6 +1095,63 @@ impl<M: 'static> SettingsControlSpec<M> {
                 description,
                 buttons: buttons.into_iter().map(|b| b.map(&f)).collect(),
             },
+            Self::ColorHexRow {
+                label,
+                description,
+                value,
+                preview_rgba,
+                fallback_rgba,
+                on_change,
+                reset,
+            } => {
+                let f_ch = f.clone();
+                SettingsControlSpec::ColorHexRow {
+                    label,
+                    description,
+                    value,
+                    preview_rgba,
+                    fallback_rgba,
+                    on_change: Arc::new(move |s| f_ch(on_change(s))),
+                    reset: reset.map(|r| r.map(f)),
+                }
+            }
+            Self::KeybindCaptureRow {
+                label,
+                description,
+                sequences,
+                is_modified,
+                is_recording,
+                recording_prompt,
+                collision_badge,
+                csv_value,
+                is_invalid,
+                on_csv_change,
+                on_start_record,
+                on_commit_record,
+                on_cancel_record,
+                on_reset,
+            } => {
+                let mapped_csv = on_csv_change.map(|cb| {
+                    let f_csv = f.clone();
+                    Arc::new(move |s| f_csv(cb(s))) as Arc<dyn Fn(String) -> N + Send + Sync>
+                });
+                SettingsControlSpec::KeybindCaptureRow {
+                    label,
+                    description,
+                    sequences,
+                    is_modified,
+                    is_recording,
+                    recording_prompt,
+                    collision_badge,
+                    csv_value,
+                    is_invalid,
+                    on_csv_change: mapped_csv,
+                    on_start_record: f(on_start_record),
+                    on_commit_record: on_commit_record.map(&f),
+                    on_cancel_record: f(on_cancel_record),
+                    on_reset: on_reset.map(f),
+                }
+            }
         }
     }
 }
@@ -973,6 +1159,7 @@ impl<M: 'static> SettingsControlSpec<M> {
 /// Themed card container grouping related [`SettingsControlSpec`] items inside a [`SettingsSectionSpec`].
 #[derive(Debug)]
 pub struct SettingsCardSpec<M> {
+    pub id: Option<String>,
     pub title: String,
     pub subtitle: Option<String>,
     pub reset_action: Option<(String, M)>,
@@ -982,11 +1169,17 @@ pub struct SettingsCardSpec<M> {
 impl<M: 'static> SettingsCardSpec<M> {
     pub fn new(title: impl Into<String>, controls: Vec<SettingsControlSpec<M>>) -> Self {
         Self {
+            id: None,
             title: title.into(),
             subtitle: None,
             reset_action: None,
             controls,
         }
+    }
+
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
+        self
     }
 
     pub fn with_subtitle(mut self, subtitle: impl Into<String>) -> Self {
@@ -1010,6 +1203,7 @@ impl<M: 'static> SettingsCardSpec<M> {
             .map(|c| c.map(f.clone()))
             .collect();
         SettingsCardSpec {
+            id: self.id,
             title: self.title,
             subtitle: self.subtitle,
             reset_action,

@@ -755,8 +755,18 @@ impl BrowserShell {
         self.settings.pending_reset()
     }
 
-    pub fn fallback_browser_draft(&self) -> &str {
-        self.settings.fallback_browser_draft()
+    pub fn fallback_browser_draft(&self) -> String {
+        let spec = self.settings.global_section_spec("privacy", &self.router);
+        spec.iter_controls()
+            .find_map(|c| match c {
+                bough_runtime::SettingsControlSpec::TextInput { label, value, .. }
+                    if label == "Browser Command" =>
+                {
+                    Some(value.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_default()
     }
 
     pub fn opened_profile_folders(&self) -> &[PathBuf] {
@@ -2646,6 +2656,11 @@ impl BrowserShell {
         self.sync_smooth_scrolling_prefs();
         self.settings_chrome.sync_palettes(&self.settings);
         let mut tasks = Vec::new();
+        if out.unfocus_inputs {
+            tasks.push(iced::advanced::widget::operate(
+                iced::advanced::widget::operation::focusable::unfocus(),
+            ));
+        }
         if let Some(payload) = out.clipboard_write
             && let Some(clip) = crate::plugin::clipboard_payload_to_iced(payload)
         {
@@ -4209,18 +4224,25 @@ impl BrowserShell {
             self.current_modifiers |= iced::keyboard::Modifiers::LOGO;
         }
 
-        // 0. Standalone SettingsWindow shortcuts
+        // 0. Standalone SettingsWindow shortcuts & live keybind recording
         if let Some(wid) = window_id
             && let Some(task) = self.settings_chrome.on_window_key(
                 &mut self.settings,
                 wid,
                 &input,
                 is_input_focused,
-                &self.router,
+                &mut self.router,
             )
         {
             self.key_seq_state.clear();
             return task;
+        }
+        if self.settings.is_recording_keybind() {
+            let out = self
+                .settings
+                .handle_recording_key_input(input, &mut self.router);
+            self.key_seq_state.clear();
+            return self.apply_settings_outcome(out);
         }
 
         // 1. Detached DockablePanel window shortcuts

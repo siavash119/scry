@@ -8,11 +8,10 @@ use bough_core::{
 use iced::{Element, Size, Task, Widget};
 
 pub use bough_runtime::{
-    ALL_PLUGINS_COOKIE_SCOPE, ColorDraftKey, KeybindDraftKey, PendingSettingsReset,
-    PluginSettingsSummary, PrivacyCookieDomainSummary, PrivacyCookieTargetSummary,
-    PrivacyCookiesViewModel, PrivacyStoredCookieRow, ProfilePathKind, SettingsAsyncFuture,
-    SettingsBackupStatus, SettingsController, SettingsEvent, SettingsOutcome, SettingsPickerKind,
-    SettingsPluginHost, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
+    ALL_PLUGINS_COOKIE_SCOPE, ActiveKeybindRecording, DEFAULT_KEYBIND_RECORD_TIMEOUT,
+    KeybindDraftKey, PendingSettingsReset, PluginSettingsSummary, ProfilePathKind, RecordingTarget,
+    SettingsAsyncFuture, SettingsBackupStatus, SettingsController, SettingsEvent, SettingsOutcome,
+    SettingsPickerKind, SettingsPluginHost, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
     ordered_settings_sections,
 };
 
@@ -24,9 +23,8 @@ use crate::profile::{
     pick_save_settings_file,
 };
 use crate::router::{RouterMessage, ViewRouter};
-use crate::settings_view::{
-    SettingsBackupUiState, SettingsViewContext, settings_detail_pane_size, view_settings_tab,
-};
+use crate::settings_form::render_stateless_settings_section_spec;
+use crate::settings_view::{SettingsViewContext, settings_detail_pane_size, view_settings_tab};
 use crate::theme::{AppPalette, CustomColorsExt};
 use crate::workspace::ShellWorkspace;
 
@@ -128,61 +126,43 @@ impl SettingsControllerIcedExt for SettingsController {
         let detail_size = settings_detail_pane_size(surface_size);
         let summaries =
             router.settings_summaries(self.shell_settings(), self.profile().is_standalone);
-        let mut collisions = router.keybind_collisions(
-            self.compiled_keybinds(),
-            self.shell_settings(),
-            self.profile().is_standalone,
-        );
-        if !self.profile().is_standalone || !self.shell_settings().stream_keybinds.is_empty() {
-            collisions.extend(
-                self.compiled_stream_keybinds()
-                    .detect_shell_collisions(UNIFIED_FEED_KEYBIND_SCOPE, self.compiled_keybinds()),
-            );
-        }
         let active_plugin = router.active_plugin_for_settings_section(
             sec,
             self.shell_settings(),
             self.profile().is_standalone,
         );
-        let custom_body = router
+        let section_body: Element<'a, M> = if let Some(plugin_el) = router
             .view_plugin_settings_section(
                 sec,
                 detail_size,
                 p,
                 self.shell_settings(),
                 self.profile().is_standalone,
+            ) {
+            capture_focused_keyboard(plugin_el.map(map_plugin).boxed())
+        } else {
+            let global_spec = self.global_section_spec(sec, router);
+            capture_focused_keyboard(
+                render_stateless_settings_section_spec(global_spec, detail_size, &p)
+                    .map(move |smsg| map_event(SettingsEvent::ui(smsg, is_standalone_window)))
+                    .boxed(),
             )
-            .map(|el| capture_focused_keyboard(el.map(map_plugin).boxed()));
-        let backup_ui = SettingsBackupUiState {
-            backup_path: self.backup_path_draft(),
-            status: self.status(),
-            is_standalone_window,
         };
-        let privacy_vm = self.privacy_cookies_view_model(router);
         let settings_ctx = SettingsViewContext {
             active_section: sec,
             surface_size,
             is_standalone: self.profile().is_standalone,
+            is_standalone_window,
             active_plugin,
             pending_reset: self.pending_reset(),
             settings_status: self.status(),
-            profile: self.profile(),
-            shell_settings: self.shell_settings(),
-            config_dir_draft: self.profile_path_draft(ProfilePathKind::ConfigDir),
-            data_dir_draft: self.profile_path_draft(ProfilePathKind::DataDir),
-            session_file_draft: self.profile_path_draft(ProfilePathKind::SessionFile),
-            keybind_filter: self.keybind_filter_query(),
-            custom_color_drafts: self.custom_color_drafts(),
-            keybind_drafts: self.keybind_drafts(),
-            fallback_browser_draft: self.fallback_browser_draft(),
-            privacy_vm: &privacy_vm,
-            backup_ui,
+            smooth_wheel_scrolling: self.shell_settings().smooth_wheel_scrolling,
+            ui_font_size: self.shell_settings().ui_font_size,
             plugins: &summaries,
-            collisions: &collisions,
         };
         view_settings_tab(
             settings_ctx,
-            custom_body,
+            section_body,
             move |smsg| map_event(SettingsEvent::ui(smsg, is_standalone_window)),
             &p,
         )
@@ -339,10 +319,14 @@ impl IcedSettingsChrome {
         window_id: iced::window::Id,
         input: &KeyPressInput,
         is_input_focused: bool,
-        router: &ViewRouter,
+        router: &mut ViewRouter,
     ) -> Option<Task<M>> {
         if self.window_id != Some(window_id) {
             return None;
+        }
+        if ctrl.is_recording_keybind() {
+            let _ = ctrl.handle_recording_key_input(input.clone(), router);
+            return Some(Task::none());
         }
         let is_w = matches!(&input.key, DomainKey::Character(s) if s.eq_ignore_ascii_case("w"))
             || input.code == DomainKeyCode::KeyW;
@@ -763,20 +747,25 @@ mod tests {
         assert!(ctrl.stream_keybinds.is_empty());
         assert!(ctrl.plugin_keybinds.is_empty());
         assert_eq!(ctrl.shell_keybind_draft("open_search"), None);
-        assert_eq!(ctrl.stream_keybind_draft("stream_next"), None);
         assert_eq!(ctrl.plugin_keybind_draft("mock", "bookmark"), None);
     }
 
     #[test]
     fn test_stream_keybinds_customization_conflict_stripping_persistence_and_reset() {
         let mut ctrl = SettingsController::in_memory();
+        let router = ViewRouter::new();
         let mut seq = KeySequenceState::default();
 
         ctrl.set_stream_keybind("stream_next", "Ctrl+NotARealKey!!!");
-        assert_eq!(
-            ctrl.stream_keybind_draft("stream_next"),
-            Some("Ctrl+NotARealKey!!!")
-        );
+        let kb_spec = ctrl.global_section_spec("keybindings", &router);
+        assert!(kb_spec.iter_controls().any(|c| matches!(
+            c,
+            bough_runtime::SettingsControlSpec::KeybindCaptureRow {
+                csv_value,
+                is_invalid: true,
+                ..
+            } if csv_value == "Ctrl+NotARealKey!!!"
+        )));
         assert!(!ctrl.stream_keybinds.contains_key("stream_next"));
 
         ctrl.set_stream_keybind("stream_next", "d");

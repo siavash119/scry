@@ -10,21 +10,20 @@ use std::time::Duration;
 use bough_core::{
     ContainerViewMode, DockablePanelPrefs, DomainKey, DomainKeyCode, DomainNamedKey,
     ExternalOpenRequest, FeedItem, HistoryDirection, HistoryPruneOp, KeyModifiers, KeyPressInput,
-    KeySequenceState, KeybindChord, KeybindSequence, MediaExpansionMode, MediaKey, NavAction,
-    PluginTabStore, STREAM_ACTION_ACTIVATE, STREAM_ACTION_BOTTOM, STREAM_ACTION_NEXT,
-    STREAM_ACTION_PREV, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA, SequenceMatchOutcome,
-    ShellCommand, ShellTabKind, Size2D, SubtreeDropPos, TabId, TabModifyOp, TabStep, TabTree,
-    TreeArrange, WindowGeometry, WorkspaceEffects, extract_candidate_chords,
-    matching_feed_item_indices, sort_feed_items_chronologically,
+    KeySequenceState, MediaExpansionMode, MediaKey, NavAction, PluginTabStore,
+    STREAM_ACTION_ACTIVATE, STREAM_ACTION_BOTTOM, STREAM_ACTION_NEXT, STREAM_ACTION_PREV,
+    STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA, SequenceMatchOutcome, ShellCommand, ShellTabKind,
+    Size2D, SubtreeDropPos, TabId, TabModifyOp, TabStep, TabTree, TreeArrange, WindowGeometry,
+    WorkspaceEffects, matching_feed_item_indices, sort_feed_items_chronologically,
 };
 use bough_runtime::{
-    ClipboardPayload, ClipboardReadData, ClipboardReadKind, CrossUrlMode, CrossUrlRequest,
-    FileDialogKind, FileDialogRequest, FileDialogSpec, FocusCycleIntent, FocusTarget,
-    KeybindDraftKey, MediaStore, OpenPanelInfo, PluginCore, PluginEvent, PluginHeaderContext,
-    PluginInputEvent, PluginOutcome, PluginPanelAction, PluginRoute, PluginTask,
-    PluginUpdateContext, RouterMessage, RuntimeCliOutcome, RuntimeWindowId, SYSTEM_PLUGIN_ID,
-    ScrollAlignMode, ScrollOp, ScrollSlot, SettingsController, SettingsEvent, SettingsOutcome,
-    SettingsPickerKind, ShellProfile, ShellSettingsMessage, ShellWorkspace, TabSearchState,
+    ActiveKeybindRecording, ClipboardPayload, ClipboardReadData, ClipboardReadKind, CrossUrlMode,
+    CrossUrlRequest, FileDialogKind, FileDialogRequest, FileDialogSpec, FocusCycleIntent,
+    FocusTarget, KeybindDraftKey, MediaStore, OpenPanelInfo, PluginCore, PluginEvent,
+    PluginHeaderContext, PluginInputEvent, PluginOutcome, PluginPanelAction, PluginRoute,
+    PluginTask, PluginUpdateContext, RouterMessage, RuntimeCliOutcome, RuntimeWindowId,
+    SYSTEM_PLUGIN_ID, ScrollAlignMode, ScrollOp, ScrollSlot, SettingsController, SettingsEvent,
+    SettingsOutcome, SettingsPickerKind, ShellProfile, ShellWorkspace, TabSearchState,
     UNIFIED_FEED_KEYBIND_SCOPE, bind_ipc_listener_for_profile, resolve_and_dispatch_cli,
     try_forward_for_profile,
 };
@@ -201,12 +200,7 @@ impl EguiWindowChrome {
 }
 
 /// Active live keyboard chord-sequence capture state in `SettingsWindow` or `bough://settings`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeybindRecordingState {
-    pub target: KeybindDraftKey,
-    pub steps: Vec<KeybindChord>,
-    pub from_window: bool,
-}
+pub type KeybindRecordingState = ActiveKeybindRecording;
 
 /// Active sidebar tab drag-and-drop operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,7 +335,6 @@ pub struct BrowserShell {
     pub(crate) pending_x11_wm_snapshots: HashMap<egui::ViewportId, (HashSet<u32>, String, String)>,
     pub(crate) sidebar_width_dirty: bool,
     pub(crate) drag_state: Option<TabDragState>,
-    pub(crate) recording_keybind: Option<KeybindRecordingState>,
     pub(crate) current_modifiers: KeyModifiers,
     pub(crate) key_seq_state: KeySequenceState,
     pub(crate) sandbox_clipboard: Option<ClipboardPayload>,
@@ -615,7 +608,6 @@ impl BrowserShell {
             pending_x11_wm_snapshots: HashMap::new(),
             sidebar_width_dirty: false,
             drag_state: None,
-            recording_keybind: None,
             current_modifiers: KeyModifiers::EMPTY,
             key_seq_state: KeySequenceState::default(),
             sandbox_clipboard: None,
@@ -2198,10 +2190,11 @@ impl BrowserShell {
             }
         }
 
+        if out.unfocus_inputs {
+            self.pending_unfocus = true;
+        }
+
         if out.close_window {
-            if self.recording_keybind.as_ref().is_some_and(|r| r.from_window) {
-                self.recording_keybind = None;
-            }
             self.settings.mark_window_closed();
         }
 
@@ -2209,9 +2202,6 @@ impl BrowserShell {
             && let Some(wid) = self.workspace.focused_id()
             && let Some(active_id) = self.workspace.window(wid).and_then(|w| w.active_tab_id())
         {
-            if self.recording_keybind.as_ref().is_some_and(|r| !r.from_window) {
-                self.recording_keybind = None;
-            }
             let route = PluginRoute::settings(Some(&sec));
             let fx = self.workspace.modify_tab(
                 wid,
@@ -2559,9 +2549,6 @@ impl BrowserShell {
     }
 
     pub fn open_settings(&mut self, section: Option<&str>) {
-        if section.is_some() {
-            self.recording_keybind = None;
-        }
         self.settings.mark_window_open(section);
     }
 
@@ -2574,52 +2561,27 @@ impl BrowserShell {
     /// or `bough://settings` (`from_window == false`).
     pub fn begin_keybind_recording(&mut self, target: KeybindDraftKey, from_window: bool) {
         self.pending_unfocus = true;
-        self.recording_keybind = Some(KeybindRecordingState {
-            target,
-            steps: Vec::new(),
-            from_window,
-        });
+        self.settings.begin_keybind_recording(target, from_window);
     }
 
     /// Returns the active live keybind recording session, if any.
     pub fn active_keybind_recording(&self) -> Option<&KeybindRecordingState> {
-        self.recording_keybind.as_ref()
+        self.settings.active_keybind_recording()
     }
 
     /// Cancels active live keybind recording without modifying stored keybindings.
     pub fn cancel_keybind_recording(&mut self) -> bool {
-        self.recording_keybind.take().is_some()
+        self.settings.cancel_keybind_recording()
     }
 
     /// Commits any captured chords from the active live keybind recording session (stripping
     /// conflicting bindings in the same scope) and exits recording mode.
     pub fn finish_keybind_recording(&mut self) -> bool {
-        let Some(rec) = self.recording_keybind.take() else {
+        if !self.settings.is_recording_keybind() {
             return false;
-        };
-        if rec.steps.is_empty() {
-            return true;
         }
-        let formatted = KeybindSequence { steps: rec.steps }.format_display();
-        let msg = match rec.target {
-            KeybindDraftKey::Shell(action_name) => ShellSettingsMessage::SetShellKeybind {
-                action_name,
-                raw_csv: formatted,
-            },
-            KeybindDraftKey::Stream(action_id) => ShellSettingsMessage::SetStreamKeybind {
-                action_id,
-                raw_csv: formatted,
-            },
-            KeybindDraftKey::Plugin {
-                plugin_id,
-                action_id,
-            } => ShellSettingsMessage::SetPluginKeybind {
-                plugin_id,
-                action_id,
-                raw_csv: formatted,
-            },
-        };
-        self.apply_settings_event(SettingsEvent::ui(msg, rec.from_window));
+        let out = self.settings.finish_keybind_recording(&mut self.router);
+        self.apply_settings_outcome(out);
         true
     }
 
@@ -3947,9 +3909,6 @@ impl BrowserShell {
         if is_close_window_chord {
             self.settings.clear_key_sequence();
             self.key_seq_state.clear();
-            if self.recording_keybind.as_ref().is_some_and(|r| r.from_window) {
-                self.recording_keybind = None;
-            }
             self.settings.mark_window_closed();
             return true;
         }
@@ -4011,9 +3970,6 @@ impl BrowserShell {
             if is_input_focused {
                 self.pending_unfocus = true;
                 return true;
-            }
-            if self.recording_keybind.as_ref().is_some_and(|r| r.from_window) {
-                self.recording_keybind = None;
             }
             self.settings.mark_window_closed();
             return true;
@@ -4165,33 +4121,9 @@ impl BrowserShell {
                 } => {
                     mark_any_key_pressed_this_frame(ctx);
                     let kp = key_press_input_from_egui(key, modifiers);
-                    if self.recording_keybind.is_some() {
-                        let is_plain_escape = !kp.ctrl
-                            && !kp.alt
-                            && !kp.shift
-                            && !kp.command
-                            && (kp.code == DomainKeyCode::Escape
-                                || matches!(kp.key, DomainKey::Named(DomainNamedKey::Escape)));
-                        let is_plain_enter = !kp.ctrl
-                            && !kp.alt
-                            && !kp.shift
-                            && !kp.command
-                            && (kp.code == DomainKeyCode::Enter
-                                || matches!(kp.key, DomainKey::Named(DomainNamedKey::Enter)));
-                        if is_plain_escape {
-                            self.cancel_keybind_recording();
-                        } else if is_plain_enter
-                            && self
-                                .recording_keybind
-                                .as_ref()
-                                .is_some_and(|r| !r.steps.is_empty())
-                        {
-                            self.finish_keybind_recording();
-                        } else if let Some(chord) = extract_candidate_chords(&kp).into_iter().next()
-                            && let Some(ref mut rec) = self.recording_keybind
-                        {
-                            rec.steps.push(chord);
-                        }
+                    if self.settings.is_recording_keybind() {
+                        let out = self.settings.handle_recording_key_input(kp, &mut self.router);
+                        self.apply_settings_outcome(out);
                         suppress_next_text_for_consumed_key = true;
                         suppress_next_text_unconditionally = true;
                         continue;
@@ -5264,9 +5196,6 @@ impl BrowserShell {
         if close_req {
             self.initialized_viewports.remove(&vp_id);
             self.pending_x11_wm_snapshots.remove(&vp_id);
-            if self.recording_keybind.as_ref().is_some_and(|r| r.from_window) {
-                self.recording_keybind = None;
-            }
             self.settings.mark_window_closed();
         }
     }

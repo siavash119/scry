@@ -2,7 +2,7 @@ use iced::widget::text::Wrapping;
 use iced::widget::{Space, button, checkbox, column, container, row, text, text_input};
 use iced::{Alignment, Border, Element, Length, Widget};
 
-use crate::theme::{AppPalette, checkbox_style, text_input_style};
+use crate::theme::{AppPalette, checkbox_style, text_input_style, validated_text_input_style};
 use crate::toolbar::{
     toolbar_button, toolbar_disabled_button_style, toolbar_pill, toolbar_toggle_button,
 };
@@ -249,15 +249,39 @@ pub fn settings_toggle_row<'a, M: Clone + 'a>(
     detail_width: f32,
     palette: &AppPalette,
 ) -> Element<'a, M> {
+    settings_toggle_row_with_id(
+        None,
+        label,
+        description,
+        is_checked,
+        on_toggle,
+        detail_width,
+        palette,
+    )
+}
+
+fn settings_toggle_row_with_id<'a, M: Clone + 'a>(
+    widget_id: Option<String>,
+    label: impl Into<String>,
+    description: Option<&str>,
+    is_checked: bool,
+    on_toggle: impl Fn(bool) -> M + 'a,
+    detail_width: f32,
+    palette: &AppPalette,
+) -> Element<'a, M> {
     let p = *palette;
     let state_label = if is_checked { "Enabled" } else { "Disabled" };
-    let control = checkbox(is_checked)
+    let cb = checkbox(is_checked)
         .label(state_label)
         .size(15)
         .text_size(12)
         .style(move |_theme, status| checkbox_style(&p, status))
-        .on_toggle(on_toggle)
-        .boxed();
+        .on_toggle(on_toggle);
+    let control: Element<'a, M> = if let Some(id) = widget_id {
+        container(cb).id(iced::widget::Id::from(id)).boxed()
+    } else {
+        cb.boxed()
+    };
     settings_row(label, description, control, detail_width, palette)
 }
 
@@ -416,36 +440,40 @@ impl<M: std::fmt::Debug> std::fmt::Debug for DeclarativeSettingsEvent<M> {
     }
 }
 
-fn render_settings_button_spec<'a, M: Clone + 'static>(
+fn render_settings_button_spec<'a, M: Clone + 'static, E: Clone + 'static>(
     btn: bough_runtime::SettingsButtonSpec<M>,
+    wrap_plugin: fn(M) -> E,
     p: &AppPalette,
-) -> Element<'a, DeclarativeSettingsEvent<M>> {
+) -> Element<'a, E> {
     use bough_runtime::SettingsButtonKind;
     let palette = *p;
-    match (btn.kind, btn.on_press) {
+    let btn_id = btn.id;
+    let el: Element<'a, E> = match (btn.kind, btn.on_press) {
         (_, None) => button(text(btn.label).size(12).wrapping(Wrapping::None))
             .padding([4, 8])
             .style(move |_theme, _status| toolbar_disabled_button_style(&palette))
             .boxed(),
         (SettingsButtonKind::Danger, Some(msg)) => {
-            settings_danger_button(btn.label, p, DeclarativeSettingsEvent::Plugin(msg))
+            settings_danger_button(btn.label, p, wrap_plugin(msg))
         }
         (SettingsButtonKind::Chip, Some(msg)) => {
-            settings_reset_chip(btn.label, p, DeclarativeSettingsEvent::Plugin(msg))
+            settings_reset_chip(btn.label, p, wrap_plugin(msg))
         }
-        (SettingsButtonKind::Primary, Some(msg)) => toolbar_toggle_button(
-            btn.label,
-            btn.is_active,
-            p,
-            DeclarativeSettingsEvent::Plugin(msg),
-        ),
+        (SettingsButtonKind::Primary, Some(msg)) => {
+            toolbar_toggle_button(btn.label, btn.is_active, p, wrap_plugin(msg))
+        }
         (SettingsButtonKind::Secondary, Some(msg)) => {
             if btn.is_active {
-                toolbar_toggle_button(btn.label, true, p, DeclarativeSettingsEvent::Plugin(msg))
+                toolbar_toggle_button(btn.label, true, p, wrap_plugin(msg))
             } else {
-                toolbar_button(btn.label, p, DeclarativeSettingsEvent::Plugin(msg))
+                toolbar_button(btn.label, p, wrap_plugin(msg))
             }
         }
+    };
+    if let Some(id) = btn_id {
+        container(el).id(iced::widget::Id::from(id)).boxed()
+    } else {
+        el
     }
 }
 
@@ -472,16 +500,45 @@ fn render_settings_badge_spec<'a, M: 'a>(
             .color(color),
     )
     .padding([3, 8])
-        .style(move |_theme| iced::widget::container::Style {
-            background: Some(palette.bg_input.into()),
-            border: Border {
-                color,
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            ..Default::default()
-        })
-        .boxed()
+    .style(move |_theme| iced::widget::container::Style {
+        background: Some(palette.bg_input.into()),
+        border: Border {
+            color,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..Default::default()
+    })
+    .boxed()
+}
+
+type TextAreaActionWrap<M, E> = fn(
+    String,
+    iced::widget::text_editor::Action,
+    std::sync::Arc<dyn Fn(String) -> M + Send + Sync>,
+) -> E;
+
+type TextAreaEditors<'a, M, E> = (
+    &'a std::collections::HashMap<String, (String, iced::widget::text_editor::Content)>,
+    &'a iced::widget::text_editor::Content,
+    TextAreaActionWrap<M, E>,
+);
+
+/// Renders a stateless declarative [`bough_runtime::SettingsSectionSpec<M>`] (without `TextArea`
+/// editor buffers, such as global shell settings sections) directly into `Element<'a, M>`.
+pub fn render_stateless_settings_section_spec<'a, M: Clone + 'static>(
+    spec: bough_runtime::SettingsSectionSpec<M>,
+    viewport_size: iced::Size,
+    palette: &AppPalette,
+) -> Element<'a, M> {
+    render_settings_section_spec_inner(
+        spec,
+        std::convert::identity,
+        None,
+        None,
+        viewport_size,
+        palette,
+    )
 }
 
 /// Renders a declarative [`bough_runtime::SettingsSectionSpec<M>`] using shared `settings_form`
@@ -494,30 +551,58 @@ pub fn render_settings_section_spec<'a, M: Clone + 'static>(
     viewport_size: iced::Size,
     palette: &AppPalette,
 ) -> Element<'a, DeclarativeSettingsEvent<M>> {
-    use bough_runtime::{SettingsControlSpec, SettingsTone};
+    render_settings_section_spec_inner(
+        spec,
+        DeclarativeSettingsEvent::Plugin,
+        Some((
+            text_areas,
+            fallback_editor,
+            |id, action, on_change| DeclarativeSettingsEvent::TextAreaAction {
+                id,
+                action,
+                on_change,
+            },
+        )),
+        Some(DeclarativeSettingsEvent::BrowseDialog),
+        viewport_size,
+        palette,
+    )
+}
+
+fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static>(
+    spec: bough_runtime::SettingsSectionSpec<M>,
+    wrap_plugin: fn(M) -> E,
+    editors: Option<TextAreaEditors<'a, M, E>>,
+    wrap_dialog: Option<fn(bough_runtime::FileDialogRequest<M>) -> E>,
+    viewport_size: iced::Size,
+    palette: &AppPalette,
+) -> Element<'a, E> {
     use crate::theme::text_editor_style;
+    use bough_runtime::{SettingsBadgeSpec, SettingsControlSpec, SettingsTone};
 
     let p = *palette;
     let detail_width = viewport_size.width;
-    let mut cards_col: iced::widget::Column<Element<'a, DeclarativeSettingsEvent<M>>> =
+    let mut cards_col: iced::widget::Column<Element<'a, E>> =
         column![].spacing(12).width(Length::Fill);
 
     for card in spec.cards {
-        let mut body_col: iced::widget::Column<Element<'a, DeclarativeSettingsEvent<M>>> =
+        let mut body_col: iced::widget::Column<Element<'a, E>> =
             column![].spacing(12).width(Length::Fill);
 
         for ctrl in card.controls {
-            let elem: Element<'a, DeclarativeSettingsEvent<M>> = match ctrl {
+            let elem: Element<'a, E> = match ctrl {
                 SettingsControlSpec::Toggle {
+                    id,
                     label,
                     description,
                     value,
                     on_toggle,
-                } => settings_toggle_row(
+                } => settings_toggle_row_with_id(
+                    id,
                     label,
                     description.as_deref(),
                     value,
-                    move |v| DeclarativeSettingsEvent::Plugin(on_toggle(v)),
+                    move |v| wrap_plugin(on_toggle(v)),
                     detail_width,
                     &p,
                 ),
@@ -533,32 +618,22 @@ pub fn render_settings_section_spec<'a, M: Clone + 'static>(
                     extra_chips,
                     reset,
                 } => {
-                    let dec_el: Element<'a, DeclarativeSettingsEvent<M>> =
-                        if let Some(msg) = on_decrement {
-                            toolbar_button(
-                                decrement_label,
-                                &p,
-                                DeclarativeSettingsEvent::Plugin(msg),
-                            )
-                        } else {
-                            button(text(decrement_label).size(12).wrapping(Wrapping::None))
-                                .padding([4, 8])
-                                .style(move |_theme, _status| toolbar_disabled_button_style(&p))
-                                .boxed()
-                        };
-                    let inc_el: Element<'a, DeclarativeSettingsEvent<M>> =
-                        if let Some(msg) = on_increment {
-                            toolbar_button(
-                                increment_label,
-                                &p,
-                                DeclarativeSettingsEvent::Plugin(msg),
-                            )
-                        } else {
-                            button(text(increment_label).size(12).wrapping(Wrapping::None))
-                                .padding([4, 8])
-                                .style(move |_theme, _status| toolbar_disabled_button_style(&p))
-                                .boxed()
-                        };
+                    let dec_el: Element<'a, E> = if let Some(msg) = on_decrement {
+                        toolbar_button(decrement_label, &p, wrap_plugin(msg))
+                    } else {
+                        button(text(decrement_label).size(12).wrapping(Wrapping::None))
+                            .padding([4, 8])
+                            .style(move |_theme, _status| toolbar_disabled_button_style(&p))
+                            .boxed()
+                    };
+                    let inc_el: Element<'a, E> = if let Some(msg) = on_increment {
+                        toolbar_button(increment_label, &p, wrap_plugin(msg))
+                    } else {
+                        button(text(increment_label).size(12).wrapping(Wrapping::None))
+                            .padding([4, 8])
+                            .style(move |_theme, _status| toolbar_disabled_button_style(&p))
+                            .boxed()
+                    };
 
                     let mut r = row![toolbar_pill(value_display, &p)]
                         .spacing(6)
@@ -570,18 +645,18 @@ pub fn render_settings_section_spec<'a, M: Clone + 'static>(
                             .size(11)
                             .width(Length::Fixed(inp.width_px.max(40.0)))
                             .style(move |_theme, status| text_input_style(&p, status))
-                            .on_input(move |s| DeclarativeSettingsEvent::Plugin(on_in(s)));
+                            .on_input(move |s| wrap_plugin(on_in(s)));
                         if let Some(sub) = inp.on_submit {
-                            ti = ti.on_submit(DeclarativeSettingsEvent::Plugin(sub));
+                            ti = ti.on_submit(wrap_plugin(sub));
                         }
                         r = r.push(ti.boxed());
                     }
                     r = r.push(dec_el).push(inc_el);
                     for chip in extra_chips {
-                        r = r.push(render_settings_button_spec(chip, &p));
+                        r = r.push(render_settings_button_spec(chip, wrap_plugin, &p));
                     }
                     if let Some(rst) = reset {
-                        r = r.push(render_settings_button_spec(rst, &p));
+                        r = r.push(render_settings_button_spec(rst, wrap_plugin, &p));
                     }
                     settings_row(label, description.as_deref(), r.wrap().boxed(), detail_width, &p)
                 }
@@ -608,18 +683,18 @@ pub fn render_settings_section_spec<'a, M: Clone + 'static>(
                         .width(w)
                         .secure(is_password)
                         .style(move |_theme, status| text_input_style(&p, status))
-                        .on_input(move |s| DeclarativeSettingsEvent::Plugin(on_input(s)));
+                        .on_input(move |s| wrap_plugin(on_input(s)));
                     if let Some(sub) = on_submit {
-                        ti = ti.on_submit(DeclarativeSettingsEvent::Plugin(sub));
+                        ti = ti.on_submit(wrap_plugin(sub));
                     }
-                    let control: Element<'a, DeclarativeSettingsEvent<M>> =
+                    let control: Element<'a, E> =
                         if trailing_button.is_some() || reset.is_some() {
                             let mut r = row![ti.boxed()].spacing(6).align_y(Alignment::Center);
                             if let Some(tb) = trailing_button {
-                                r = r.push(render_settings_button_spec(tb, &p));
+                                r = r.push(render_settings_button_spec(tb, wrap_plugin, &p));
                             }
                             if let Some(rst) = reset {
-                                r = r.push(render_settings_button_spec(rst, &p));
+                                r = r.push(render_settings_button_spec(rst, wrap_plugin, &p));
                             }
                             r.wrap().boxed()
                         } else {
@@ -632,7 +707,7 @@ pub fn render_settings_section_spec<'a, M: Clone + 'static>(
                     trailing_buttons,
                 } => {
                     let stack = detail_width < SETTINGS_ROW_STACK_BREAKPOINT;
-                    let mut field_elems: Vec<(u16, Option<f32>, Element<'a, DeclarativeSettingsEvent<M>>)> =
+                    let mut field_elems: Vec<(u16, Option<f32>, Element<'a, E>)> =
                         Vec::with_capacity(fields.len());
                     for fld in fields {
                         let on_in = fld.on_input;
@@ -642,22 +717,18 @@ pub fn render_settings_section_spec<'a, M: Clone + 'static>(
                             .width(Length::Fill)
                             .secure(fld.is_password)
                             .style(move |_theme, status| text_input_style(&p, status))
-                            .on_input(move |s| DeclarativeSettingsEvent::Plugin(on_in(s)));
+                            .on_input(move |s| wrap_plugin(on_in(s)));
                         if let Some(sub) = fld.on_submit {
-                            ti = ti.on_submit(DeclarativeSettingsEvent::Plugin(sub));
+                            ti = ti.on_submit(wrap_plugin(sub));
                         }
-                        let wrapped: Element<'a, DeclarativeSettingsEvent<M>> =
-                            if let Some(lbl) = fld.label {
-                                column![
-                                    text(lbl).size(11).color(p.text_secondary),
-                                    ti,
-                                ]
+                        let wrapped: Element<'a, E> = if let Some(lbl) = fld.label {
+                            column![text(lbl).size(11).color(p.text_secondary), ti,]
                                 .spacing(4)
                                 .width(Length::Fill)
                                 .boxed()
-                            } else {
-                                ti.boxed()
-                            };
+                        } else {
+                            ti.boxed()
+                        };
                         field_elems.push((fld.portion.max(1), fld.fixed_width, wrapped));
                     }
 
@@ -669,13 +740,13 @@ pub fn render_settings_section_spec<'a, M: Clone + 'static>(
                         if !trailing_buttons.is_empty() {
                             let mut brow = row![].spacing(6).align_y(Alignment::Center);
                             for b in trailing_buttons {
-                                brow = brow.push(render_settings_button_spec(b, &p));
+                                brow = brow.push(render_settings_button_spec(b, wrap_plugin, &p));
                             }
                             col = col.push(brow.wrap().boxed());
                         }
                         col.boxed()
                     } else {
-                        let mut r: iced::widget::Row<Element<'a, DeclarativeSettingsEvent<M>>> =
+                        let mut r: iced::widget::Row<Element<'a, E>> =
                             row![].spacing(8).align_y(Alignment::End).width(Length::Fill);
                         for (portion, fixed_w, el) in field_elems {
                             let w = fixed_w
@@ -684,7 +755,7 @@ pub fn render_settings_section_spec<'a, M: Clone + 'static>(
                             r = r.push(container(el).width(w).boxed());
                         }
                         for b in trailing_buttons {
-                            r = r.push(render_settings_button_spec(b, &p));
+                            r = r.push(render_settings_button_spec(b, wrap_plugin, &p));
                         }
                         r.boxed()
                     }
@@ -696,19 +767,24 @@ pub fn render_settings_section_spec<'a, M: Clone + 'static>(
                     trailing_badges,
                     reset,
                 } => {
-                    let mut r: iced::widget::Row<Element<'a, DeclarativeSettingsEvent<M>>> =
+                    let mut r: iced::widget::Row<Element<'a, E>> =
                         row![].spacing(6).align_y(Alignment::Center);
                     for opt in options {
                         let disp = opt.display_label();
-                        r = r.push(toolbar_toggle_button(
+                        let btn = toolbar_toggle_button(
                             disp,
                             opt.is_active,
                             &p,
-                            DeclarativeSettingsEvent::Plugin(opt.on_select),
-                        ));
+                            wrap_plugin(opt.on_select),
+                        );
+                        if !opt.id.is_empty() {
+                            r = r.push(container(btn).id(iced::widget::Id::from(opt.id)).boxed());
+                        } else {
+                            r = r.push(btn);
+                        }
                     }
                     if let Some(rst) = reset {
-                        r = r.push(render_settings_button_spec(rst, &p));
+                        r = r.push(render_settings_button_spec(rst, wrap_plugin, &p));
                     }
                     for b in &trailing_badges {
                         r = r.push(render_settings_badge_spec(b, &p));
@@ -721,10 +797,9 @@ pub fn render_settings_section_spec<'a, M: Clone + 'static>(
                     }
                 }
                 SettingsControlSpec::PathRow(data) => {
-                    let browse_ev = if let Some(dlg) = data.browse_dialog {
-                        Some(DeclarativeSettingsEvent::BrowseDialog(dlg))
-                    } else {
-                        data.on_browse.map(DeclarativeSettingsEvent::Plugin)
+                    let browse_ev = match (data.browse_dialog, wrap_dialog) {
+                        (Some(dlg), Some(wd)) => Some(wd(dlg)),
+                        _ => data.on_browse.map(wrap_plugin),
                     };
                     if let Some(on_browse) = browse_ev {
                         let on_in = data.on_input;
@@ -733,20 +808,20 @@ pub fn render_settings_section_spec<'a, M: Clone + 'static>(
                             data.placeholder,
                             data.draft_value,
                             data.active_value,
-                            move |s| DeclarativeSettingsEvent::Plugin(on_in(s)),
+                            move |s| wrap_plugin(on_in(s)),
                             on_browse,
                         )
                         .show_active_caption(data.show_active_caption)
                         .always_enable_save(data.always_enable_save)
-                        .on_reset(data.on_reset.map(DeclarativeSettingsEvent::Plugin));
+                        .on_reset(data.on_reset.map(wrap_plugin));
                         if let Some(desc) = data.description {
                             row_spec = row_spec.description(desc);
                         }
                         if let Some(sv) = data.on_save {
-                            row_spec = row_spec.on_save(DeclarativeSettingsEvent::Plugin(sv));
+                            row_spec = row_spec.on_save(wrap_plugin(sv));
                         }
                         if let Some(op) = data.on_open_folder {
-                            row_spec = row_spec.on_open_folder(DeclarativeSettingsEvent::Plugin(op));
+                            row_spec = row_spec.on_open_folder(wrap_plugin(op));
                         }
                         settings_path_row(row_spec, &p)
                     } else {
@@ -758,7 +833,7 @@ pub fn render_settings_section_spec<'a, M: Clone + 'static>(
                     label,
                     description,
                     summary_badge,
-                    value: _,
+                    value,
                     placeholder,
                     min_height,
                     on_change,
@@ -767,7 +842,7 @@ pub fn render_settings_section_spec<'a, M: Clone + 'static>(
                 } => {
                     let mut col = column![].spacing(6).width(Length::Fill);
                     if label.is_some() || summary_badge.is_some() || header_reset.is_some() {
-                        let mut hdr: iced::widget::Row<Element<'a, DeclarativeSettingsEvent<M>>> =
+                        let mut hdr: iced::widget::Row<Element<'a, E>> =
                             row![].spacing(8).align_y(Alignment::Center);
                         if let Some(lbl) = label {
                             hdr = hdr.push(
@@ -784,7 +859,7 @@ pub fn render_settings_section_spec<'a, M: Clone + 'static>(
                             hdr = hdr.push(toolbar_pill(badge_txt, &p));
                         }
                         if let Some(rst) = header_reset {
-                            hdr = hdr.push(render_settings_button_spec(rst, &p));
+                            hdr = hdr.push(render_settings_button_spec(rst, wrap_plugin, &p));
                         }
                         col = col.push(hdr.wrap().boxed());
                     }
@@ -793,26 +868,34 @@ pub fn render_settings_section_spec<'a, M: Clone + 'static>(
                     {
                         col = col.push(text(desc).size(11).color(p.text_muted).boxed());
                     }
-                    let content_ref = text_areas
-                        .get(&id)
-                        .map(|(_, c)| c)
-                        .unwrap_or(fallback_editor);
-                    let eff_h = min_height.max(80.0);
-                    let id_owned = id;
-                    let on_ch = on_change;
-                    let mut ed = iced::widget::text_editor(content_ref)
-                        .height(Length::Fixed(eff_h))
-                        .padding(10)
-                        .style(move |_theme, status| text_editor_style(&p, status))
-                        .on_action(move |action| DeclarativeSettingsEvent::TextAreaAction {
-                            id: id_owned.clone(),
-                            action,
-                            on_change: std::sync::Arc::clone(&on_ch),
-                        });
-                    if !placeholder.is_empty() {
-                        ed = ed.placeholder(placeholder);
+                    if let Some((text_areas, fallback_editor, wrap_ta)) = editors {
+                        let content_ref = text_areas
+                            .get(&id)
+                            .map(|(_, c)| c)
+                            .unwrap_or(fallback_editor);
+                        let eff_h = min_height.max(80.0);
+                        let id_owned = id;
+                        let on_ch = on_change;
+                        let mut ed = iced::widget::text_editor(content_ref)
+                            .height(Length::Fixed(eff_h))
+                            .padding(10)
+                            .style(move |_theme, status| text_editor_style(&p, status))
+                            .on_action(move |action| {
+                                wrap_ta(id_owned.clone(), action, std::sync::Arc::clone(&on_ch))
+                            });
+                        if !placeholder.is_empty() {
+                            ed = ed.placeholder(placeholder);
+                        }
+                        col = col.push(ed.boxed());
+                    } else {
+                        let ti = text_input(placeholder, value)
+                            .size(12)
+                            .padding([6, 10])
+                            .width(Length::Fill)
+                            .style(move |_theme, status| text_input_style(&p, status))
+                            .on_input(move |s| wrap_plugin(on_change(s)));
+                        col = col.push(ti.boxed());
                     }
-                    col = col.push(ed.boxed());
                     if let Some(foot) = footer_caption
                         && !foot.is_empty()
                     {
@@ -839,11 +922,12 @@ pub fn render_settings_section_spec<'a, M: Clone + 'static>(
                         SettingsTone::Info => p.text_secondary,
                         SettingsTone::Muted => p.text_muted,
                     };
-                    if let Some(btn) = trailing_button {
+                    let is_unmatched_ua = msg.contains("cf_clearance is stored for ");
+                    let inner: Element<'a, E> = if let Some(btn) = trailing_button {
                         row![
                             text(msg).size(11).color(txt_color),
                             Space::new().width(Length::Fill),
-                            render_settings_button_spec(btn, &p),
+                            render_settings_button_spec(btn, wrap_plugin, &p),
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center)
@@ -851,6 +935,28 @@ pub fn render_settings_section_spec<'a, M: Clone + 'static>(
                         .boxed()
                     } else {
                         text(msg).size(11).color(txt_color).boxed()
+                    };
+                    if matches!(tone, SettingsTone::Warning | SettingsTone::Danger) {
+                        let mut box_c = container(inner)
+                            .width(Length::Fill)
+                            .padding([8, 10])
+                            .style(move |_theme| container::Style {
+                                background: Some(p.bg_input.into()),
+                                border: Border {
+                                    color: txt_color,
+                                    width: 1.0,
+                                    radius: 4.0.into(),
+                                },
+                                ..Default::default()
+                            });
+                        if is_unmatched_ua {
+                            box_c = box_c.id(iced::widget::Id::new(
+                                "bough_settings_privacy_unmatched_ua_warning",
+                            ));
+                        }
+                        box_c.boxed()
+                    } else {
+                        inner
                     }
                 }
                 SettingsControlSpec::ButtonRow {
@@ -860,7 +966,7 @@ pub fn render_settings_section_spec<'a, M: Clone + 'static>(
                 } => {
                     let mut r = row![].spacing(6).align_y(Alignment::Center);
                     for b in buttons {
-                        r = r.push(render_settings_button_spec(b, &p));
+                        r = r.push(render_settings_button_spec(b, wrap_plugin, &p));
                     }
                     let btns_el = r.wrap().boxed();
                     if let Some(lbl) = label {
@@ -869,20 +975,196 @@ pub fn render_settings_section_spec<'a, M: Clone + 'static>(
                         btns_el
                     }
                 }
+                SettingsControlSpec::ColorHexRow {
+                    label,
+                    description,
+                    value,
+                    preview_rgba,
+                    fallback_rgba,
+                    on_change,
+                    reset,
+                } => {
+                    let is_invalid = preview_rgba.is_none();
+                    let rgba_to_iced = |[r, g, b, a]: [u8; 4]| {
+                        iced::Color::from_rgba8(r, g, b, f32::from(a) / 255.0)
+                    };
+                    let swatch_color = preview_rgba
+                        .map(rgba_to_iced)
+                        .or_else(|| fallback_rgba.map(rgba_to_iced))
+                        .unwrap_or(p.bg_card);
+                    let swatch_border = if is_invalid { p.danger } else { p.border_color };
+
+                    let swatch = container(
+                        Space::new()
+                            .width(Length::Fixed(18.0))
+                            .height(Length::Fixed(18.0)),
+                    )
+                    .style(move |_theme| container::Style {
+                        background: Some(swatch_color.into()),
+                        border: Border {
+                            color: swatch_border,
+                            width: 1.0,
+                            radius: 3.0.into(),
+                        },
+                        ..Default::default()
+                    });
+
+                    let input = text_input("#rrggbb", value)
+                        .size(12)
+                        .padding([5, 8])
+                        .width(Length::Fixed(110.0))
+                        .style(move |_theme, status| {
+                            validated_text_input_style(&p, status, is_invalid)
+                        })
+                        .on_input(move |s| wrap_plugin(on_change(s)));
+
+                    let mut r: iced::widget::Row<Element<'a, E>> =
+                        row![swatch.boxed(), input.boxed()]
+                            .spacing(8)
+                            .align_y(Alignment::Center);
+                    if is_invalid {
+                        let inv_badge =
+                            SettingsBadgeSpec::new("Invalid hex", SettingsTone::Danger);
+                        r = r.push(render_settings_badge_spec(&inv_badge, &p));
+                    }
+                    if let Some(rst) = reset {
+                        r = r.push(render_settings_button_spec(rst, wrap_plugin, &p));
+                    }
+                    settings_row(label, description.as_deref(), r.wrap().boxed(), detail_width, &p)
+                }
+                SettingsControlSpec::KeybindCaptureRow {
+                    label,
+                    description,
+                    sequences,
+                    is_modified,
+                    is_recording,
+                    recording_prompt,
+                    collision_badge,
+                    csv_value,
+                    is_invalid,
+                    on_csv_change,
+                    on_start_record,
+                    on_commit_record,
+                    on_cancel_record,
+                    on_reset,
+                } => {
+                    let stack_rows = detail_width < SETTINGS_ROW_STACK_BREAKPOINT;
+                    let label_str = if is_modified {
+                        format!("{label} •")
+                    } else {
+                        label
+                    };
+                    let label_color = if is_modified { p.accent } else { p.text_primary };
+                    let mut label_col: iced::widget::Column<Element<'a, E>> =
+                        column![text(label_str).size(13).color(label_color).boxed()].spacing(2);
+                    if let Some(desc) = description
+                        && !desc.is_empty()
+                    {
+                        label_col =
+                            label_col.push(text(desc).size(11).color(p.text_muted).boxed());
+                    }
+                    if let Some(ref badge) = collision_badge {
+                        label_col = label_col.push(render_settings_badge_spec(badge, &p));
+                    }
+
+                    let mut controls_row: iced::widget::Row<Element<'a, E>> =
+                        row![].spacing(6).align_y(Alignment::Center);
+                    if is_recording {
+                        let rec_badge =
+                            SettingsBadgeSpec::new(recording_prompt, SettingsTone::Info);
+                        controls_row =
+                            controls_row.push(render_settings_badge_spec(&rec_badge, &p));
+                        if let Some(commit_msg) = on_commit_record {
+                            controls_row = controls_row.push(toolbar_toggle_button(
+                                "✓ Save",
+                                true,
+                                &p,
+                                wrap_plugin(commit_msg),
+                            ));
+                        }
+                        controls_row = controls_row.push(settings_reset_chip(
+                            "Cancel",
+                            &p,
+                            wrap_plugin(on_cancel_record),
+                        ));
+                    } else {
+                        if sequences.is_empty() {
+                            controls_row = controls_row.push(toolbar_pill("Unbound", &p));
+                        } else {
+                            for seq in &sequences {
+                                controls_row = controls_row.push(toolbar_pill(seq.clone(), &p));
+                            }
+                        }
+                        if let Some(on_csv) = on_csv_change {
+                            let input_w = if stack_rows {
+                                Length::Fixed(150.0)
+                            } else {
+                                Length::Fixed(140.0)
+                            };
+                            let ti = text_input("Unbound", csv_value)
+                                .size(12)
+                                .padding([5, 8])
+                                .width(input_w)
+                                .style(move |_theme, status| {
+                                    validated_text_input_style(&p, status, is_invalid)
+                                })
+                                .on_input(move |s| wrap_plugin(on_csv(s)));
+                            controls_row = controls_row.push(ti.boxed());
+                        }
+                        controls_row = controls_row.push(settings_reset_chip(
+                            "Record",
+                            &p,
+                            wrap_plugin(on_start_record),
+                        ));
+                        if let Some(rst_msg) = on_reset {
+                            controls_row = controls_row.push(settings_reset_chip(
+                                "Reset",
+                                &p,
+                                wrap_plugin(rst_msg),
+                            ));
+                        }
+                    }
+
+                    if stack_rows {
+                        column![label_col.width(Length::Fill), controls_row.wrap()]
+                            .spacing(6)
+                            .width(Length::Fill)
+                            .boxed()
+                    } else {
+                        row![
+                            label_col.width(Length::Fill),
+                            container(controls_row.wrap()).width(Length::Shrink),
+                        ]
+                        .spacing(12)
+                        .align_y(Alignment::Center)
+                        .width(Length::Fill)
+                        .boxed()
+                    }
+                }
             };
             body_col = body_col.push(elem);
         }
 
         let card_reset = card
             .reset_action
-            .map(|(lbl, m)| (lbl, DeclarativeSettingsEvent::Plugin(m)));
-        cards_col = cards_col.push(settings_card(
+            .map(|(lbl, m)| (lbl, wrap_plugin(m)));
+        let card_el = settings_card(
             card.title,
             card.subtitle.as_deref(),
             card_reset,
             body_col.boxed(),
             &p,
-        ));
+        );
+        if let Some(card_id) = card.id {
+            cards_col = cards_col.push(
+                container(card_el)
+                    .id(iced::widget::Id::from(card_id))
+                    .width(Length::Fill)
+                    .boxed(),
+            );
+        } else {
+            cards_col = cards_col.push(card_el);
+        }
     }
 
     cards_col.boxed()
@@ -1015,5 +1297,79 @@ mod tests {
         );
 
         assert!(narrow_tree.size.height > wide_tree.size.height);
+    }
+
+    #[tokio::test]
+    async fn test_render_color_hex_row_and_keybind_capture_row_in_iced() {
+        use bough_runtime::{
+            SettingsBadgeSpec, SettingsCardSpec, SettingsControlSpec, SettingsSectionSpec,
+            SettingsTone,
+        };
+        use std::sync::Arc;
+
+        let Some(renderer) = <iced::Renderer as Headless>::new(
+            renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        else {
+            panic!("headless renderer unavailable");
+        };
+
+        let make_spec = || {
+            SettingsSectionSpec::new(vec![SettingsCardSpec::new(
+                "Palette & Shortcuts",
+                vec![
+                    SettingsControlSpec::color_hex_row(
+                        "Primary Accent",
+                        Some("accent".to_string()),
+                        "#ff3366",
+                        Some("#4c72d6"),
+                        TestFormMsg::Input,
+                        None,
+                    ),
+                    SettingsControlSpec::color_hex_row(
+                        "Base Canvas",
+                        Some("bg_base".to_string()),
+                        "#invalid",
+                        Some("#101216"),
+                        TestFormMsg::Input,
+                        None,
+                    ),
+                    SettingsControlSpec::KeybindCaptureRow {
+                        label: "New Tab".to_string(),
+                        description: Some("new_tab".to_string()),
+                        sequences: vec!["Ctrl+t".to_string()],
+                        is_modified: true,
+                        is_recording: true,
+                        recording_prompt: "Press keys… (Esc to cancel)".to_string(),
+                        collision_badge: Some(SettingsBadgeSpec::new(
+                            "⚠ Overlaps Shell 'Close Active Tab'",
+                            SettingsTone::Warning,
+                        )),
+                        csv_value: "Ctrl+t".to_string(),
+                        is_invalid: false,
+                        on_csv_change: Some(Arc::new(TestFormMsg::Input)),
+                        on_start_record: TestFormMsg::Save,
+                        on_commit_record: Some(TestFormMsg::Save),
+                        on_cancel_record: TestFormMsg::Reset,
+                        on_reset: Some(TestFormMsg::Reset),
+                    },
+                ],
+            )])
+        };
+
+        for width in [720.0_f32, 360.0_f32] {
+            let mut el =
+                render_stateless_settings_section_spec(make_spec(), Size::new(width, 900.0), &DARK_PALETTE);
+            let mut tree = Tree::empty();
+            tree.diff(&mut el);
+            el.layout(
+                &mut tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(width, 2000.0)),
+            );
+            assert!(tree.size.height > 100.0);
+        }
     }
 }
