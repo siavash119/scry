@@ -19,9 +19,7 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 fn fallback_background_runtime() -> Option<&'static tokio::runtime::Runtime> {
     static RT: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
     RT.get_or_init(|| {
-        let worker_threads = std::thread::available_parallelism()
-            .map(|n| n.get().clamp(2, 4))
-            .unwrap_or(2);
+        let worker_threads = bough_runtime::default_io_worker_threads();
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(worker_threads)
             .thread_name("chan-client-bg")

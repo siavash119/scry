@@ -610,6 +610,26 @@ impl ArchiveStore {
         }
     }
 
+    /// Probes and warms the validated media cache for a catalog thread's OP thumbnail across
+    /// `{board}/{YYYY-MM}/index/thumbnails/{tim}s.jpg` and `{thread_dir}/thumbnails/{tim}s.jpg`.
+    pub fn probe_catalog_thumbnail(
+        &self,
+        clean_board: &str,
+        ct: &crate::model::api::catalog::CatalogThread,
+    ) {
+        if let Some(tim) = ct.tim {
+            let ym = Self::year_month_from_timestamp(ct.time);
+            let fname = format!("{}s.jpg", tim);
+            let p1 = self.board_index_thumbnails_dir(clean_board, &ym).join(&fname);
+            if !self.is_valid_media(&p1) {
+                let p2 = self
+                    .thread_thumbnails_dir(clean_board, ct.time, ct.no)
+                    .join(&fname);
+                let _ = self.is_valid_media(&p2);
+            }
+        }
+    }
+
     /// Saves thread JSON into `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/thread.json`,
     /// promotes any existing board-index thumbnails into the thread's `thumbnails/` folder,
     /// and synchronizes the thread's record in SQLite `archive.db`.

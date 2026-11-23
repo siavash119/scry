@@ -1,13 +1,41 @@
-use crate::model::api::post::Post;
+use crate::model::api::post::{Post, ThreadIndexCache};
 use serde::{Deserialize, Serialize};
 
 /// Represents a thread in an index page (`{page}.json`), containing its OP and teaser posts.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PageThread {
     pub posts: Vec<Post>,
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub index_cache: ThreadIndexCache,
 }
 
 impl PageThread {
+    pub fn new(posts: Vec<Post>) -> Self {
+        Self {
+            posts,
+            index_cache: ThreadIndexCache::default(),
+        }
+    }
+
+    pub fn warm_index(&self) {
+        let _ = self.index_cache.ensure_for_posts(&self.posts);
+    }
+
+    pub fn is_index_warmed(&self) -> bool {
+        self.index_cache.is_warmed_for_posts(&self.posts)
+    }
+
+    pub fn find_post(&self, no: u64) -> Option<&Post> {
+        self.index_cache
+            .find_post_with_index(&self.posts, no)
+            .map(|(_, p)| p)
+    }
+
+    pub fn replies_to(&self, post_no: u64) -> Vec<u64> {
+        self.index_cache.replies_to_for_posts(&self.posts, post_no)
+    }
+
     pub fn op(&self) -> Option<&Post> {
         self.posts.first().filter(|p| p.is_op())
     }

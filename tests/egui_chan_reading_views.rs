@@ -365,6 +365,7 @@ fn test_board_index_renders_op_omitted_summary_preview_replies_collapsible_comme
                     ..Default::default()
                 },
             ],
+            ..Default::default()
         }],
     };
 
@@ -4335,6 +4336,7 @@ fn test_egui_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits
             result: Ok(IndexPage {
                 threads: vec![PageThread {
                     posts: vec![posts[0].clone(), posts[1].clone()],
+                    ..Default::default()
                 }],
             }),
         },
@@ -6135,6 +6137,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
                         ..Default::default()
                     },
                 ],
+                ..Default::default()
             }
         })
         .collect();
@@ -6674,6 +6677,7 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
                         ..Default::default()
                     },
                 ],
+                ..Default::default()
             }
         })
         .collect();

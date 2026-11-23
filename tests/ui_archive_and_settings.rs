@@ -176,9 +176,9 @@ fn test_keyboard_commands_dispatch_in_iced_app() {
     app.tab_mut(board_tab_id)
         .set_board_data(Some(rschan::model::api::index::IndexPage {
             threads: vec![
-                rschan::model::api::index::PageThread { posts: vec![] },
-                rschan::model::api::index::PageThread { posts: vec![] },
-                rschan::model::api::index::PageThread { posts: vec![] },
+                rschan::model::api::index::PageThread::default(),
+                rschan::model::api::index::PageThread::default(),
+                rschan::model::api::index::PageThread::default(),
             ],
         }));
 
@@ -450,6 +450,7 @@ fn test_search_on_board_view() {
                     name: "Anonymous".to_string(),
                     ..Default::default()
                 }],
+                ..Default::default()
             },
             rschan::model::api::index::PageThread {
                 posts: vec![rschan::model::api::post::Post {
@@ -460,6 +461,7 @@ fn test_search_on_board_view() {
                     name: "Dev".to_string(),
                     ..Default::default()
                 }],
+                ..Default::default()
             },
             rschan::model::api::index::PageThread {
                 posts: vec![
@@ -479,6 +481,7 @@ fn test_search_on_board_view() {
                         ..Default::default()
                     },
                 ],
+                ..Default::default()
             },
         ],
     };
@@ -1425,6 +1428,7 @@ fn test_refresh_board_with_first_post_filtered_selects_first_visible_thread() {
                     name: "Anonymous".to_string(),
                     ..Default::default()
                 }],
+                ..Default::default()
             },
             rschan::model::api::index::PageThread {
                 posts: vec![rschan::model::api::post::Post {
@@ -1435,6 +1439,7 @@ fn test_refresh_board_with_first_post_filtered_selects_first_visible_thread() {
                     name: "Anonymous".to_string(),
                     ..Default::default()
                 }],
+                ..Default::default()
             },
             rschan::model::api::index::PageThread {
                 posts: vec![rschan::model::api::post::Post {
@@ -1445,6 +1450,7 @@ fn test_refresh_board_with_first_post_filtered_selects_first_visible_thread() {
                     name: "Anonymous".to_string(),
                     ..Default::default()
                 }],
+                ..Default::default()
             },
         ],
     };
@@ -1572,6 +1578,7 @@ fn test_regex_filtering_across_views() {
     // 3. Board Index Thread Visibility:
     let page_thread = PageThread {
         posts: vec![post.clone()],
+        ..Default::default()
     };
     assert!(is_thread_visible(&page_thread, "g", r"linux|unix", &[]));
     assert!(!is_thread_visible(&page_thread, "g", r"solaris|aix", &[]));
@@ -2935,6 +2942,7 @@ fn test_board_and_archive_op_comment_max_height_and_expansion() {
                         com: Some("Short OP comment".to_string()),
                         ..Default::default()
                     }],
+                    ..Default::default()
                 },
                 PageThread {
                     posts: vec![Post {
@@ -2943,6 +2951,7 @@ fn test_board_and_archive_op_comment_max_height_and_expansion() {
                         com: Some(long_html.clone()),
                         ..Default::default()
                     }],
+                    ..Default::default()
                 },
             ],
         }));
@@ -3126,6 +3135,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
                     com: Some("Long OP comment".to_string()),
                     ..Default::default()
                 }],
+                ..Default::default()
             }],
         }));
         state.focused_idx = 0;
@@ -3405,6 +3415,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
                             ..Default::default()
                         },
                     ],
+                    ..Default::default()
                 },
                 PageThread {
                     posts: vec![Post {
@@ -3413,6 +3424,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
                         com: Some("OP 7010".to_string()),
                         ..Default::default()
                     }],
+                    ..Default::default()
                 },
             ],
         }));

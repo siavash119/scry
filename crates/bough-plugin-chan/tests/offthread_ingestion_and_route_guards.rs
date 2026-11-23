@@ -863,6 +863,12 @@ async fn test_offthread_ingestion_warms_indices_thumbnails_and_merges_you_and_gh
             .and_then(|tabs| tabs.get(b_tid))
             .expect("board state");
         assert!(b_st.you_posts_loaded && b_st.is_you_post(999));
+        let b_page = b_st.board_data().expect("board page data");
+        assert!(!b_page.threads.is_empty());
+        assert!(
+            b_page.threads.iter().all(|t| t.is_index_warmed()),
+            "fetch_board must warm ThreadIndex on all preview threads off-thread"
+        );
     }
 
     // 3. Container (`PluginMerged` + `UnifiedFeed`) warms child threads and multi-board SQLite (You) off-thread
@@ -1050,8 +1056,376 @@ async fn test_offthread_ingestion_warms_indices_thumbnails_and_merges_you_and_gh
             .is_some_and(|s| s.is_you_post(100)),
         "PrivateTab in-memory (You) must survive background AutoUpdateTick"
     );
+
+    // PrivateTab Board fetch also warms preview Thread indices off-thread without ArchiveStore
+    let pr_priv_board = h.chan_route(ChanRoute::Board {
+        board_code: "g".to_string(),
+        page: 1,
+        site: "loopback".to_string(),
+    });
+    let pb_fx = priv_ws.modify_tab(
+        priv_win,
+        TabModifyOp::AddTab {
+            parent_id: None,
+            title: "Private /g/".to_string(),
+            kind: ShellTabKind::View(pr_priv_board),
+            force_private: true,
+            select: true,
+        },
+    );
+    let priv_board_tid = pb_fx.affected_tab.expect("priv board tid");
+    let pb_outs: Vec<_> = priv_router
+        .reconcile(
+            &priv_ws,
+            &pb_fx,
+            KeyModifiers::EMPTY,
+            &mut priv_media,
+            &h.shell_settings,
+            true,
+        )
+        .into_iter()
+        .map(|(_, o)| o)
+        .collect();
+    let pb_ctx = PluginUpdateContext {
+        active_tab: Some(priv_board_tid),
+        is_private: true,
+        current_window: Some(priv_win),
+        window_size: Size2D::new(1280.0, 840.0),
+        modifiers: KeyModifiers::EMPTY,
+    };
+    for pbo in pb_outs {
+        for rmsg in pbo.tasks.collect_all().await {
+            let _ = priv_router.update_plugin(&priv_ws, pb_ctx, &mut priv_media, rmsg);
+        }
+    }
+    {
+        let pb_st = priv_router
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(priv_board_tid))
+            .expect("priv board state");
+        let pb_page = pb_st.board_data().expect("priv board data");
+        assert!(
+            !pb_page.threads.is_empty() && pb_page.threads.iter().all(|t| t.is_index_warmed()),
+            "PrivateTab fetch_board must also warm preview Thread indices off-thread"
+        );
+    }
+
     assert!(
         !priv_storage.join("archive.db").exists() && !priv_storage.join("g").exists(),
         "PrivateTab background ingestion must write zero files or SQLite databases to disk"
+    );
+}
+
+#[tokio::test]
+async fn test_warm_and_cached_tab_switches_defer_sqlite_you_queries_off_thread_and_sync_ram_across_tabs()
+ {
+    use bough_plugin_chan::model::api::index::{IndexPage, PageThread};
+    use bough_plugin_chan::model::api::post::Thread;
+    use bough_runtime::PluginEvent;
+
+    let sandbox = TestSandbox::new("chan_warm_switch_offthread_you");
+    let profile = ShellProfile::sandboxed("bough", "Bough", false, &sandbox);
+    let shell_settings = ShellSettings::default();
+    let mut router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
+    let _ = router.init_all(&profile, &shell_settings);
+
+    let store = router
+        .plugin::<ChanCore>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .archive
+        .clone();
+    let k_thread = Thread::new(vec![
+        Post {
+            no: 500,
+            resto: 0,
+            time: 1_710_500_000,
+            name: "Anonymous".to_string(),
+            sub: Some("Cached /k/ Thread".to_string()),
+            com: Some("OP 500".to_string()),
+            ..Default::default()
+        },
+        Post {
+            no: 501,
+            resto: 500,
+            time: 1_710_500_010,
+            name: "Anonymous".to_string(),
+            com: Some(">>500 reply 501".to_string()),
+            ..Default::default()
+        },
+    ]);
+    store.save_thread("k", 500, &k_thread).expect("save /k/500");
+    store.record_user_post("k", 500, 500, "pw_500");
+
+    let win_id = RuntimeWindowId::unique();
+    let mut workspace = ShellWorkspace::new();
+    let mut media = MediaStore::new();
+    let tree = router.default_tree(true);
+    let fx_open = workspace.open_window(
+        win_id,
+        tree,
+        WindowGeometry {
+            width: 1280.0,
+            height: 840.0,
+            sidebar_visible: true,
+        },
+        true,
+    );
+    let _ = router.reconcile(
+        &workspace,
+        &fx_open,
+        KeyModifiers::EMPTY,
+        &mut media,
+        &shell_settings,
+        true,
+    );
+
+    fn enc(router: &RuntimeRouter, r: &ChanRoute) -> PluginRoute {
+        router
+            .encode_route::<ChanCore>(CHAN_PLUGIN_ID, r)
+            .expect("encode")
+    }
+
+    // 1. Add cached /k/500 tab while board "k" is NOT yet in `public_board_you_posts`:
+    // Synchronous `TabActivated` (fixture client -> `needs_catchup_check == false`) must:
+    // - NOT run `thread.warm_index()` eagerly on the UI thread,
+    // - NOT query SQLite synchronously on the UI thread (`you_posts_loaded == false` before pumping),
+    // - Return a route-stamped background task that loads `(You)` off-thread!
+    let k_route = enc(
+        &router,
+        &ChanRoute::Thread {
+            board_code: "k".to_string(),
+            thread_no: 500,
+            title: String::new(),
+            site: "4chan".to_string(),
+        },
+    );
+    let k_fx = workspace.modify_tab(
+        win_id,
+        TabModifyOp::AddTab {
+            parent_id: None,
+            title: "/k/ - #500".to_string(),
+            kind: ShellTabKind::View(k_route.clone()),
+            force_private: false,
+            select: true,
+        },
+    );
+    let k_tid = k_fx.affected_tab.expect("k_tid");
+    let mut k_outs: Vec<_> = router
+        .reconcile(
+            &workspace,
+            &k_fx,
+            KeyModifiers::EMPTY,
+            &mut media,
+            &shell_settings,
+            true,
+        )
+        .into_iter()
+        .map(|(_, o)| o)
+        .collect();
+    assert_eq!(k_outs.len(), 1);
+    let k_out = k_outs.pop().expect("k_out");
+
+    {
+        let k_st = router
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(k_tid))
+            .expect("k_st");
+        let td = k_st.thread_data().expect("cached /k/500 loaded");
+        assert!(
+            !td.is_index_warmed(),
+            "switch_to_tab_kind must NOT eagerly run O(N) HTML warm_index() on the UI thread"
+        );
+        assert!(
+            !k_st.you_posts_loaded,
+            "switch_to_tab_kind must NOT synchronously query SQLite for (You) posts on the UI thread"
+        );
+        assert!(
+            !k_out.tasks.is_empty(),
+            "switch_to_tab_kind must spawn a background PluginTask for cold board (You) resolution"
+        );
+    }
+
+    // Verify route-stamp guard: navigate `k_tid` away to `/v/999` BEFORE delivering `k_out.tasks`!
+    let stale_msgs = k_out.tasks.collect_all().await;
+    let v_route = enc(
+        &router,
+        &ChanRoute::Board {
+            board_code: "v".to_string(),
+            page: 1,
+            site: "4chan".to_string(),
+        },
+    );
+    let nav_away = workspace.modify_tab(
+        win_id,
+        TabModifyOp::UpdateRouteInPlace {
+            tab_id: k_tid,
+            title: Some("/v/".to_string()),
+            kind: ShellTabKind::View(v_route),
+            record_history: true,
+        },
+    );
+    let _ = router.reconcile(
+        &workspace,
+        &nav_away,
+        KeyModifiers::EMPTY,
+        &mut media,
+        &shell_settings,
+        true,
+    );
+    let ctx = PluginUpdateContext {
+        active_tab: Some(k_tid),
+        is_private: false,
+        current_window: Some(win_id),
+        window_size: Size2D::new(1280.0, 840.0),
+        modifiers: KeyModifiers::EMPTY,
+    };
+    for rmsg in stale_msgs {
+        let _ = router.update_plugin(&workspace, ctx, &mut media, rmsg);
+    }
+    assert!(
+        !router
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(k_tid))
+            .is_some_and(|s| s.is_you_post(500)),
+        "Stale PreparedYouPostsLoaded from /k/500 must NOT apply onto /v/ after rapid navigation"
+    );
+
+    // Navigate back to `/k/500` and pump background `(You)` task to completion
+    let nav_back = workspace.modify_tab(
+        win_id,
+        TabModifyOp::UpdateRouteInPlace {
+            tab_id: k_tid,
+            title: Some("/k/ - #500".to_string()),
+            kind: ShellTabKind::View(k_route),
+            record_history: true,
+        },
+    );
+    for (_, out) in router.reconcile(
+        &workspace,
+        &nav_back,
+        KeyModifiers::EMPTY,
+        &mut media,
+        &shell_settings,
+        true,
+    ) {
+        for rmsg in out.tasks.collect_all().await {
+            let _ = router.update_plugin(&workspace, ctx, &mut media, rmsg);
+        }
+    }
+    assert!(
+        router
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(k_tid))
+            .is_some_and(|s| s.you_posts_loaded && s.is_you_post(500)),
+        "Pumping PreparedYouPostsLoaded must populate /k/500 (You) posts and public_board_you_posts"
+    );
+
+    // 2. Open a second warm `/k/` Board tab, mutate `(You)` on `k_tid` via BOTH `ToggleYouPost`
+    // and `PostSubmitted`, and verify switching to `k_board_tid` resolves 100% from RAM with
+    // zero SQLite queries and zero async tasks!
+    let kb_route = enc(
+        &router,
+        &ChanRoute::Board {
+            board_code: "k".to_string(),
+            page: 1,
+            site: "4chan".to_string(),
+        },
+    );
+    let kb_fx = workspace.modify_tab(
+        win_id,
+        TabModifyOp::AddTab {
+            parent_id: None,
+            title: "/k/ - Board".to_string(),
+            kind: ShellTabKind::View(kb_route.clone()),
+            force_private: false,
+            select: false,
+        },
+    );
+    let kb_tid = kb_fx.affected_tab.expect("kb_tid");
+    router
+        .plugin_tabs_mut::<ChanCore>(CHAN_PLUGIN_ID)
+        .expect("tabs")
+        .entry_or_default(kb_tid, false)
+        .set_board_data(Some(IndexPage {
+            threads: vec![PageThread::new(k_thread.posts.clone())],
+        }));
+
+    // Toggle #501 -> (You) and submit #502 -> (You) on `k_tid`
+    let _ = router.update_plugin(
+        &workspace,
+        ctx,
+        &mut media,
+        RouterMessage::new(
+            CHAN_PLUGIN_ID,
+            Message::QuickReplyForTab(
+                k_tid,
+                QuickReplyMessage::ToggleYouPost {
+                    post_no: 501,
+                    board_code: "k".to_string(),
+                    thread_no: 500,
+                },
+            ),
+        ),
+    );
+    let _ = router.update_plugin(
+        &workspace,
+        ctx,
+        &mut media,
+        RouterMessage::new(
+            CHAN_PLUGIN_ID,
+            Message::QuickReplyForTab(
+                k_tid,
+                QuickReplyMessage::PostSubmitted {
+                    tab_id: k_tid,
+                    is_new_thread: false,
+                    password: "pw_502".to_string(),
+                    subject: String::new(),
+                    comment: "submitted reply".to_string(),
+                    result: Ok(PostSubmissionOutcome {
+                        board: "k".to_string(),
+                        thread_no: 500,
+                        post_no: 502,
+                        set_cookies: Vec::new(),
+                    }),
+                },
+            ),
+        ),
+    );
+
+    // Write #9999 directly to SQLite behind `ChanCore`'s back: switching to `kb_tid` MUST serve
+    // `public_board_you_posts` from RAM without querying SQLite!
+    store.record_user_post("k", 500, 9999, "sqlite_only_sentinel");
+
+    let _ = workspace.modify_tab(win_id, TabModifyOp::Select(kb_tid));
+    let kb_ctx = PluginUpdateContext {
+        active_tab: Some(kb_tid),
+        ..ctx
+    };
+    let sw_out = router.dispatch_event(
+        &workspace,
+        CHAN_PLUGIN_ID,
+        kb_ctx,
+        &mut media,
+        PluginEvent::TabActivated {
+            tab_id: kb_tid,
+            route: kb_route,
+            is_private: false,
+        },
+    );
+    assert!(
+        sw_out.tasks.is_empty(),
+        "Warm tab switch when board is already in public_board_you_posts must complete in RAM with zero tasks"
+    );
+    let kb_st = router
+        .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(kb_tid))
+        .expect("kb_st");
+    assert!(kb_st.you_posts_loaded);
+    assert!(kb_st.is_you_post(500), "Initial (You) #500 must be present in RAM");
+    assert!(kb_st.is_you_post(501), "ToggleYouPost #501 must be synced in RAM");
+    assert!(kb_st.is_you_post(502), "PostSubmitted #502 must be synced in RAM");
+    assert!(
+        !kb_st.is_you_post(9999),
+        "Warm tab switch must NOT re-query SQLite when public_board_you_posts already holds board"
     );
 }

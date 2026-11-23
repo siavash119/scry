@@ -263,7 +263,6 @@ impl ChanCore {
                     && !child.is_private
                     && let Some(t) = self.archive.load_thread(&child.board_code, child.thread_no)
                 {
-                    t.warm_index();
                     self.client
                         .download_thread_media(Some(&self.archive), &child.board_code, &t);
                     cached_threads.push((child.board_code.clone(), child.thread_no, t));
@@ -272,31 +271,14 @@ impl ChanCore {
         }
 
         if all_loaded_in_memory {
-            let mut ram_maps = std::collections::HashMap::new();
-            let mut all_boards_in_ram = true;
-            for child in &current_child_threads {
-                if child.is_private {
-                    continue;
-                }
-                let cb = crate::model::archive_store::ArchiveStore::clean_board(&child.board_code);
-                if let Some(bm) = self.public_board_you_posts.get(&cb) {
-                    ram_maps.insert(cb, bm.clone());
-                } else {
-                    all_boards_in_ram = false;
-                    break;
-                }
-            }
-            if is_private || all_boards_in_ram {
-                self.apply_prepared_multi_board_you_posts(
-                    tabs,
-                    topo,
-                    out,
-                    container_id,
-                    (!is_private).then_some(ram_maps),
-                );
-            } else {
-                self.load_you_posts_for_tab_kind(tabs, topo, out, container_id, &TabKind::Container);
-            }
+            let you_task = self.request_you_posts_for_tab_kind(
+                tabs,
+                topo,
+                out,
+                container_id,
+                &TabKind::Container,
+            );
+            out.push_task(you_task);
         }
 
         let state = tabs.entry_or_default(container_id, is_private);
@@ -345,7 +327,8 @@ impl ChanCore {
                 board_code, page, ..
             }) => {
                 if tabs.get(tab_id).is_some_and(|s| s.board_data().is_some()) {
-                    self.load_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
+                    let you_task =
+                        self.request_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
                     let scroll_y = tabs.entry_or_default(tab_id, is_private).scroll_y;
                     self.is_refreshing = false;
                     self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
@@ -354,7 +337,7 @@ impl ChanCore {
                         scroller: StreamScrollerKind::Board,
                         op: ScrollOp::ScrollToY(scroll_y),
                     });
-                    return PluginTask::none();
+                    return you_task;
                 }
                 if !is_private
                     && let Some(cached_text) = self
@@ -362,7 +345,8 @@ impl ChanCore {
                         .load_cached_file(board_code, &format!("index_page_{}.json", page))
                     && let Ok(index) = parse_index_page(&cached_text)
                 {
-                    self.load_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
+                    let you_task =
+                        self.request_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
                     self.client
                         .download_index_thumbnails(Some(&self.archive), board_code, &index);
                     let scroll_y = {
@@ -378,7 +362,7 @@ impl ChanCore {
                         scroller: StreamScrollerKind::Board,
                         op: ScrollOp::ScrollToY(scroll_y),
                     });
-                    return PluginTask::none();
+                    return you_task;
                 }
                 self.is_refreshing = true;
                 fetch_board(tab_client, store_opt, tab_id, board_code, *page)
@@ -402,7 +386,8 @@ impl ChanCore {
                 if let Some(existing_thread) =
                     tabs.entry_or_default(tab_id, is_private).thread_data().cloned()
                 {
-                    self.load_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
+                    let you_task =
+                        self.request_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
                     Self::sync_loaded_thread_tab_title(
                         tabs,
                         topo,
@@ -444,7 +429,7 @@ impl ChanCore {
                                 mode: ScrollAlignMode::FocusStep { is_down: false },
                             },
                         });
-                        return PluginTask::none();
+                        return you_task;
                     }
                     let scroll_y = state.scroll_y;
                     self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
@@ -453,18 +438,19 @@ impl ChanCore {
                         scroller: StreamScrollerKind::Thread,
                         op: ScrollOp::ScrollToY(scroll_y),
                     });
-                    return PluginTask::none();
+                    return you_task;
                 }
                 tabs.entry_or_default(tab_id, is_private).show_archive_subposts =
                     self.settings.show_archive_subposts;
                 if !is_private
                     && let Some(thread) = self.archive.load_thread(board_code, *thread_no)
                 {
-                    thread.warm_index();
                     let needs_catchup_check = !self.client.is_fixture()
                         && !(thread.is_dead() && thread.external_archive_synced);
+                    let mut you_task = PluginTask::none();
                     if !needs_catchup_check {
-                        self.load_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
+                        you_task =
+                            self.request_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
                     } else if let Some(ram_you) = self
                         .public_board_you_posts
                         .get(&crate::model::archive_store::ArchiveStore::clean_board(board_code))
@@ -547,7 +533,7 @@ impl ChanCore {
                                 *thread_no,
                             );
                         }
-                        return PluginTask::none();
+                        return you_task;
                     }
                     out.scroll_intents.push(ScrollIntent {
                         tab_id,
@@ -563,7 +549,7 @@ impl ChanCore {
                             *thread_no,
                         );
                     }
-                    return PluginTask::none();
+                    return you_task;
                 }
                 self.is_refreshing = true;
                 fetch_thread(
@@ -576,7 +562,8 @@ impl ChanCore {
             }
             TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                 if tabs.get(tab_id).is_some_and(|s| s.catalog_data().is_some()) {
-                    self.load_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
+                    let you_task =
+                        self.request_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
                     self.is_refreshing = false;
                     let scroll_y = tabs.entry_or_default(tab_id, is_private).scroll_y;
                     out.scroll_intents.push(ScrollIntent {
@@ -584,14 +571,15 @@ impl ChanCore {
                         scroller: StreamScrollerKind::Catalog,
                         op: ScrollOp::ScrollToY(scroll_y),
                     });
-                    return PluginTask::none();
+                    return you_task;
                 }
                 if !is_private
                     && let Some(cached_text) =
                         self.archive.load_cached_file(board_code, "catalog.json")
                     && let Ok(catalog) = parse_catalog(&cached_text)
                 {
-                    self.load_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
+                    let you_task =
+                        self.request_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
                     self.client.download_catalog_thumbnails(
                         Some(&self.archive),
                         board_code,
@@ -611,7 +599,7 @@ impl ChanCore {
                         scroller: StreamScrollerKind::Catalog,
                         op: ScrollOp::ScrollToY(scroll_y),
                     });
-                    return PluginTask::none();
+                    return you_task;
                 }
                 self.is_refreshing = true;
                 fetch_catalog(tab_client, store_opt, tab_id, board_code)

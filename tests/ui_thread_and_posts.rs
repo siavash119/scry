@@ -5134,6 +5134,7 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
                         ..Default::default()
                     },
                 ],
+                ..Default::default()
             },
             PageThread {
                 posts: vec![Post {
@@ -5142,6 +5143,7 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
                     com: Some("Archived board thread".to_string()),
                     ..Default::default()
                 }],
+                ..Default::default()
             },
         ],
     }));
@@ -8557,7 +8559,7 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
             self.inner.view(core, tab_id, route, snap, ctx)
         }
 
-        fn offscreen_screenshot_renderer(&self) -> Option<OffscreenScreenshotRenderer> {
+        fn render_screenshot(&self) -> Option<OffscreenScreenshotRenderer> {
             let fast_finished = Arc::clone(&self.fast_finished);
             Some(Arc::new(move |payload, _private_bytes, _palette| {
                 let job = payload

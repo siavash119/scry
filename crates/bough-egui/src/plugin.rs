@@ -180,15 +180,7 @@ pub trait PluginView<C: PluginCore>: Any + Send + 'static {
         None
     }
 
-    fn render_screenshot(
-        &mut self,
-        _payload: &(dyn Any + Send + Sync),
-        _private_bytes: &SharedPrivateBytes,
-    ) -> Result<RenderedScreenshot, String> {
-        Err("Screenshot rasterizer not implemented for this plugin".to_string())
-    }
-
-    fn offscreen_screenshot_renderer(&self) -> Option<OffscreenScreenshotRenderer> {
+    fn render_screenshot(&self) -> Option<OffscreenScreenshotRenderer> {
         None
     }
 

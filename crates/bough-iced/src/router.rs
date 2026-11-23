@@ -22,8 +22,8 @@ use crate::plugin::{
     OpenPanelInfo, PluginCore, PluginEvent, PluginHeaderAction, PluginHeaderContext,
     PluginInputEvent, PluginInputRole, PluginOutcome, PluginRoute, PluginSettingsSection,
     PluginSnapshot, PluginStateRef, PluginTask, PluginTopology, PluginUpdateContext, PluginView,
-    PluginViewContext, RegisteredPluginTypes, RenderedScreenshot, RouteInPlaceUpdate,
-    SYSTEM_PLUGIN_ID, ViewEvent, clipboard_payload_to_iced,
+    PluginViewContext, RegisteredPluginTypes, RouteInPlaceUpdate, SYSTEM_PLUGIN_ID, ViewEvent,
+    clipboard_payload_to_iced,
 };
 use crate::profile::{PluginContext, ShellProfile};
 use crate::search_bar::SearchStatus;
@@ -320,18 +320,7 @@ trait ErasedViewPlugin: Send + 'static {
         None
     }
 
-    fn render_screenshot_erased(
-        &mut self,
-        _workspace: &ShellWorkspace,
-        _tab_id: Option<TabId>,
-        _payload: &(dyn Any + Send + Sync),
-        _media: &MediaCache,
-        _palette: AppPalette,
-    ) -> Result<RenderedScreenshot, String> {
-        Err("Screenshot rasterizer not implemented for this view".to_string())
-    }
-
-    fn offscreen_screenshot_renderer(&self) -> Option<OffscreenScreenshotRenderer> {
+    fn render_screenshot(&self) -> Option<OffscreenScreenshotRenderer> {
         None
     }
 
@@ -1419,30 +1408,8 @@ impl<C: PluginCore, V: PluginView<C>> ErasedViewPlugin for PairedPluginWrapper<C
         self.view.resolve_input_widget_id(role)
     }
 
-    fn render_screenshot_erased(
-        &mut self,
-        workspace: &ShellWorkspace,
-        tab_id: Option<TabId>,
-        payload: &(dyn Any + Send + Sync),
-        media: &MediaCache,
-        palette: AppPalette,
-    ) -> Result<RenderedScreenshot, String> {
-        let snap = PluginSnapshot {
-            tabs: &self.tabs,
-            topology: PluginTopology::new(
-                workspace,
-                self.core.id(),
-                tab_id,
-                &self.open_panels_cache,
-            ),
-            media,
-        };
-        self.view
-            .render_screenshot(&self.core, tab_id, payload, snap, palette)
-    }
-
-    fn offscreen_screenshot_renderer(&self) -> Option<OffscreenScreenshotRenderer> {
-        self.view.offscreen_screenshot_renderer()
+    fn render_screenshot(&self) -> Option<OffscreenScreenshotRenderer> {
+        self.view.render_screenshot()
     }
 
     fn subscription_erased(
@@ -1748,35 +1715,14 @@ impl ViewRouter {
             .and_then(|e| e.plugin.resolve_input_widget_id(role))
     }
 
-    pub(crate) fn render_plugin_screenshot(
-        &mut self,
-        plugin_id: &str,
-        workspace: &ShellWorkspace,
-        tab_id: Option<TabId>,
-        payload: &(dyn Any + Send + Sync),
-        media: &MediaCache,
-        palette: AppPalette,
-    ) -> Result<RenderedScreenshot, String> {
-        let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.plugin.id() == plugin_id)
-        else {
-            return Err(format!("No plugin registered for '{plugin_id}'"));
-        };
-        entry
-            .plugin
-            .render_screenshot_erased(workspace, tab_id, payload, media, palette)
-    }
-
-    pub(crate) fn plugin_offscreen_screenshot_renderer(
+    pub(crate) fn plugin_screenshot_renderer(
         &self,
         plugin_id: &str,
-    ) -> Option<OffscreenScreenshotRenderer> {
-        self.entries
-            .iter()
-            .find(|e| e.plugin.id() == plugin_id)
-            .and_then(|e| e.plugin.offscreen_screenshot_renderer())
+    ) -> Result<Option<OffscreenScreenshotRenderer>, String> {
+        let Some(entry) = self.entries.iter().find(|e| e.plugin.id() == plugin_id) else {
+            return Err(format!("No plugin registered for '{plugin_id}'"));
+        };
+        Ok(entry.plugin.render_screenshot())
     }
 
     pub fn cli_subcommand_specs(&self) -> Vec<(&'static str, &'static [PluginCliSubcommand])> {

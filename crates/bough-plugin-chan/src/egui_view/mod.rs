@@ -11,7 +11,6 @@ pub mod screenshot;
 pub mod state;
 pub mod thread_view;
 
-use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::Instant;
@@ -22,9 +21,7 @@ use bough_egui::{
     RegisteredPluginBundle, ScrollIntent, focus_and_select_all_text_edit,
     set_active_private_rendering_tab, unfocus_all, unimplemented_route_placeholder,
 };
-use bough_runtime::{
-    FocusTarget, MediaStore, PluginCore, PluginInputRole, RenderedScreenshot, SharedPrivateBytes,
-};
+use bough_runtime::{FocusTarget, MediaStore, PluginCore, PluginInputRole};
 use egui::{
     Align, CornerRadius, Frame, Id, Layout, Margin, RichText, Stroke, TextEdit, Ui,
 };
@@ -523,18 +520,7 @@ impl PluginView<ChanCore> for ChanEguiView {
         meta
     }
 
-    fn render_screenshot(
-        &mut self,
-        payload: &(dyn Any + Send + Sync),
-        private_bytes: &SharedPrivateBytes,
-    ) -> Result<RenderedScreenshot, String> {
-        let Some(job) = payload.downcast_ref::<ChanScreenshotJob>() else {
-            return Err("Invalid screenshot payload for ChanEguiView".to_string());
-        };
-        screenshot::render_chan_screenshot_job_with_private_bytes(job, Some(private_bytes))
-    }
-
-    fn offscreen_screenshot_renderer(&self) -> Option<bough_egui::OffscreenScreenshotRenderer> {
+    fn render_screenshot(&self) -> Option<bough_egui::OffscreenScreenshotRenderer> {
         Some(std::sync::Arc::new(|payload, private_bytes| {
             let Some(job) = payload.downcast_ref::<ChanScreenshotJob>() else {
                 return Err("Invalid screenshot payload for ChanEguiView".to_string());

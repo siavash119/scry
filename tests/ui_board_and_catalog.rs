@@ -30,6 +30,7 @@ fn test_o_keybind_from_board_view_opens_thread_not_expand_image() {
                 ext: Some(".jpg".to_string()),
                 ..Default::default()
             }],
+            ..Default::default()
         }],
     };
     app.tab_mut(board_tab_id).set_board_data(Some(board_index));
@@ -80,6 +81,7 @@ fn test_e_keybind_from_board_view_expands_image_and_toggles() {
                 ext: Some(".jpg".to_string()),
                 ..Default::default()
             }],
+            ..Default::default()
         }],
     };
     app.tab_mut(board_tab_id).set_board_data(Some(board_index));
@@ -161,6 +163,7 @@ fn test_e_keybind_from_board_view_opens_video() {
                 ext: Some(".webm".to_string()),
                 ..Default::default()
             }],
+            ..Default::default()
         }],
     };
     app.tab_mut(board_tab_id).set_board_data(Some(board_index));
@@ -206,6 +209,7 @@ fn test_board_view_nested_reply_media_expansion() {
                     ..Default::default()
                 },
             ],
+            ..Default::default()
         }],
     };
     app.tab_mut(board_tab_id).set_board_data(Some(board_index));
@@ -273,6 +277,7 @@ fn test_board_view_renders_nested_replies() {
                 ..Default::default()
             },
         ],
+        ..Default::default()
     };
 
     let index_page = rschan::model::api::index::IndexPage {
@@ -438,6 +443,7 @@ fn test_board_index_op_image_and_name_under_header() {
     let index_page = IndexPage {
         threads: vec![PageThread {
             posts: vec![op_post, reply_post],
+            ..Default::default()
         }],
     };
 
@@ -495,6 +501,7 @@ fn test_refreshing_board_view_tab_scrolls_back_to_top() {
                 name: "Anonymous".to_string(),
                 ..Default::default()
             }],
+            ..Default::default()
         }],
     };
     let _ = app.send(Message::BoardLoaded {
@@ -551,6 +558,7 @@ fn test_board_view_selectable_post_text() {
                     ..Default::default()
                 },
             ],
+            ..Default::default()
         }],
     };
 
@@ -894,6 +902,7 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
                     com: Some("Body 1001".to_string()),
                     ..Default::default()
                 }],
+                ..Default::default()
             },
             rschan::model::api::index::PageThread {
                 posts: vec![rschan::model::api::post::Post {
@@ -903,6 +912,7 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
                     com: Some("Body 1002".to_string()),
                     ..Default::default()
                 }],
+                ..Default::default()
             },
         ],
     };

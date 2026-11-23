@@ -14,7 +14,7 @@ use crate::model::command::AppCommand;
 use crate::model::db::{ArchivedThreadRecord, ScanReport};
 use crate::model::session::{CatalogSort, MergedPostItem, PostDestination, ThreadViewMode};
 use crate::model::settings::SettingsMessage;
-use crate::model::tab::TabId;
+use crate::model::tab::{TabId, TabKind};
 
 #[derive(Debug, Clone)]
 pub struct PreparedThreadData {
@@ -46,6 +46,18 @@ pub struct PreparedMergedData {
     pub public_threads: Vec<(String, u64, std::sync::Arc<Thread>)>,
     pub per_board_you_posts:
         Option<std::collections::HashMap<String, std::collections::HashMap<u64, String>>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScreenshotCompletion {
+    pub tab_id: TabId,
+    pub seq: Option<u64>,
+    pub is_private: bool,
+    pub private_epoch_snapshot: u64,
+    pub cancelled_by_epoch: bool,
+    pub filename: String,
+    pub copy_to_clipboard: bool,
+    pub result: Result<RenderedScreenshot, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -349,16 +361,7 @@ pub enum Message {
         copy_to_clipboard: bool,
         result: Result<RenderedScreenshot, String>,
     },
-    SequenceScreenshotCompleted {
-        tab_id: TabId,
-        seq: u64,
-        is_private: bool,
-        private_epoch_snapshot: u64,
-        cancelled_by_epoch: bool,
-        filename: String,
-        copy_to_clipboard: bool,
-        result: Result<RenderedScreenshot, String>,
-    },
+    SequenceScreenshotCompleted(ScreenshotCompletion),
     ExpireScreenshotStatus(TabId),
     CommandTriggered(AppCommand),
     Board(BoardMessage),
@@ -432,6 +435,13 @@ pub enum Message {
         tab_id: TabId,
         board_code: String,
         result: Result<PreparedCatalogData, String>,
+    },
+    PreparedYouPostsLoaded {
+        tab_id: TabId,
+        expected_kind: TabKind,
+        expected_container_child_ids: Vec<TabId>,
+        per_board_you_posts:
+            std::collections::HashMap<String, std::collections::HashMap<u64, String>>,
     },
     ArchiveThreadsLoaded {
         tab_id: TabId,

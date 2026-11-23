@@ -804,6 +804,13 @@ pub struct RenderedScreenshot {
     pub png_bytes: Vec<u8>,
 }
 
+/// Auto-sized worker count (`2..=4` threads) for background media, async runtime, and HTTP tasks.
+pub fn default_io_worker_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 4))
+        .unwrap_or(2)
+}
+
 /// Auto-sized process-wide concurrency bound (`1..=2` jobs) for offscreen screenshot rasterization
 /// and PNG encoding so rapid `PostScreenshot` triggers cannot exhaust RAM or VRAM.
 pub fn screenshot_worker_concurrency() -> usize {
@@ -812,55 +819,154 @@ pub fn screenshot_worker_concurrency() -> usize {
         .unwrap_or(1)
 }
 
-struct ScreenshotConcurrencyLimiter {
-    active: std::sync::Mutex<usize>,
-    cvar: std::sync::Condvar,
-    limit: usize,
+type ScreenshotJobFn = Box<dyn FnOnce() + Send + 'static>;
+
+struct ScreenshotPoolState {
+    jobs: std::collections::VecDeque<ScreenshotJobFn>,
+    shutdown: bool,
 }
 
-struct ScreenshotPermitGuard<'a> {
-    limiter: &'a ScreenshotConcurrencyLimiter,
+/// Persistent bounded (`1..=2` threads) worker pool (`bough-screenshot-worker-0..N`) executing both
+/// offscreen screenshot rasterization and `on_complete` persistence inside each worker slot so
+/// OS thread spawns and live RGBA/PNG buffer concurrency remain strictly bounded.
+pub struct ScreenshotWorkerPool {
+    state: Arc<(std::sync::Mutex<ScreenshotPoolState>, std::sync::Condvar)>,
+    worker_count: usize,
+    workers: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
-impl Drop for ScreenshotPermitGuard<'_> {
-    fn drop(&mut self) {
-        let mut guard = self
-            .limiter
-            .active
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        *guard = guard.saturating_sub(1);
+impl ScreenshotWorkerPool {
+    pub fn new(worker_count: usize) -> Self {
+        let limit = worker_count.clamp(1, 2);
+        let state = Arc::new((
+            std::sync::Mutex::new(ScreenshotPoolState {
+                jobs: std::collections::VecDeque::new(),
+                shutdown: false,
+            }),
+            std::sync::Condvar::new(),
+        ));
+        let mut handles = Vec::with_capacity(limit);
+        for idx in 0..limit {
+            let shared = Arc::clone(&state);
+            if let Ok(handle) = std::thread::Builder::new()
+                .name(format!("bough-screenshot-worker-{idx}"))
+                .spawn(move || Self::worker_loop(shared))
+            {
+                handles.push(handle);
+            }
+        }
+        let actual_count = handles.len();
+        if actual_count == 0 {
+            let mut guard = state.0.lock().unwrap_or_else(|e| e.into_inner());
+            guard.shutdown = true;
+        }
+        Self {
+            state,
+            worker_count: actual_count,
+            workers: std::sync::Mutex::new(handles),
+        }
+    }
+
+    pub fn worker_count(&self) -> usize {
+        self.worker_count
+    }
+
+    #[cfg(test)]
+    pub(crate) fn worker_thread_names(&self) -> Vec<String> {
+        let guard = self.workers.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .iter()
+            .map(|jh| jh.thread().name().unwrap_or_default().to_string())
+            .collect()
+    }
+
+    pub fn shutdown(&self) {
+        let (lock, cvar) = &*self.state;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        guard.shutdown = true;
         drop(guard);
-        self.limiter.cvar.notify_one();
+        cvar.notify_all();
+    }
+
+    /// Enqueues a screenshot job onto the bounded worker pool.
+    ///
+    /// Inside the worker slot, runs `render_fn()`, then `on_complete(res)` (including disk/clipboard
+    /// buffer persistence) and `deliver_fn(Some(reply))` before popping the next queued job.
+    /// If the pool is shut down or unavailable, synchronously invokes `on_complete(Err(...))` and
+    /// returns `Some(reply)` so callers never strand a pending capture status.
+    pub fn dispatch<M, RenderFn, DeliverFn>(
+        &self,
+        on_complete: Box<dyn FnOnce(Result<RenderedScreenshot, String>) -> M + Send>,
+        render_fn: RenderFn,
+        deliver_fn: DeliverFn,
+    ) -> Option<M>
+    where
+        M: Send + 'static,
+        RenderFn: FnOnce() -> Option<Result<RenderedScreenshot, String>> + Send + 'static,
+        DeliverFn: FnOnce(Option<M>) + Send + 'static,
+    {
+        let (lock, cvar) = &*self.state;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.shutdown {
+            drop(guard);
+            drop(render_fn);
+            drop(deliver_fn);
+            return Some(on_complete(Err(
+                "Screenshot worker pool unavailable".to_string(),
+            )));
+        }
+        guard.jobs.push_back(Box::new(move || match render_fn() {
+            Some(res) => {
+                let reply = on_complete(res);
+                deliver_fn(Some(reply));
+            }
+            None => {
+                drop(on_complete);
+                deliver_fn(None);
+            }
+        }));
+        drop(guard);
+        cvar.notify_one();
+        None
+    }
+
+    fn worker_loop(state: Arc<(std::sync::Mutex<ScreenshotPoolState>, std::sync::Condvar)>) {
+        loop {
+            let job = {
+                let (lock, cvar) = &*state;
+                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if let Some(next_job) = guard.jobs.pop_front() {
+                        break next_job;
+                    }
+                    if guard.shutdown {
+                        return;
+                    }
+                    guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+                }
+            };
+            job();
+        }
     }
 }
 
-fn global_screenshot_limiter() -> &'static ScreenshotConcurrencyLimiter {
-    static LIMITER: std::sync::OnceLock<ScreenshotConcurrencyLimiter> = std::sync::OnceLock::new();
-    LIMITER.get_or_init(|| ScreenshotConcurrencyLimiter {
-        active: std::sync::Mutex::new(0),
-        cvar: std::sync::Condvar::new(),
-        limit: screenshot_worker_concurrency(),
-    })
+impl Drop for ScreenshotWorkerPool {
+    fn drop(&mut self) {
+        self.shutdown();
+        let mut guard = self.workers.lock().unwrap_or_else(|e| e.into_inner());
+        let current_id = std::thread::current().id();
+        for jh in guard.drain(..) {
+            if jh.thread().id() != current_id {
+                let _ = jh.join();
+            }
+        }
+    }
 }
 
-/// Executes `f` under the process-wide bounded offscreen screenshot concurrency limit (`1..=2` jobs).
-pub fn run_bounded_screenshot<R>(f: impl FnOnce() -> R) -> R {
-    let limiter = global_screenshot_limiter();
-    let mut active = limiter
-        .active
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    while *active >= limiter.limit {
-        active = limiter
-            .cvar
-            .wait(active)
-            .unwrap_or_else(|e| e.into_inner());
-    }
-    *active = active.saturating_add(1);
-    drop(active);
-    let _permit = ScreenshotPermitGuard { limiter };
-    f()
+/// Process-wide bounded persistent worker pool (`1..=2` threads) for offscreen screenshots.
+pub fn global_screenshot_pool() -> &'static ScreenshotWorkerPool {
+    static POOL: std::sync::OnceLock<ScreenshotWorkerPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| ScreenshotWorkerPool::new(screenshot_worker_concurrency()))
 }
 
 /// Toolkit-free offscreen screenshot rasterization request emitted by [`PluginCore`].

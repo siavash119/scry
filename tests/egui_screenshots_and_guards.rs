@@ -247,7 +247,7 @@ fn test_egui_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
             self.inner.ui(ui, core, tab_id, route, snap, ctx, emit);
         }
 
-        fn offscreen_screenshot_renderer(&self) -> Option<bough_egui::OffscreenScreenshotRenderer> {
+        fn render_screenshot(&self) -> Option<bough_egui::OffscreenScreenshotRenderer> {
             let fast_finished = Arc::clone(&self.fast_finished);
             Some(Arc::new(move |payload, _private_bytes| {
                 let job = payload
