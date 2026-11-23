@@ -4,16 +4,18 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use bough_core::{
     CompiledKeybinds, CompiledPluginKeybinds, CookieClass, CookieDomainSpec, CookieImportFormat,
-    CookieStore, CustomColors, DEFAULT_SHELL_USER_AGENT, DockablePanelPrefs, ImageScalingMode,
-    KeyPressInput, KeySequenceState, MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH,
+    CookieStore, CustomColors, DEFAULT_SHELL_USER_AGENT, DockablePanelPrefs, DomainKey,
+    DomainKeyCode, DomainNamedKey, ImageScalingMode, KeyPressInput, KeySequenceState, KeybindChord,
+    KeybindCollision, KeybindSequence, MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH,
     PluginKeybindSpec, PluginThemeOverride, SequenceMatchOutcome, SettingsBundle, ShellCommand,
     ShellSettings, ThemePreset, assign_plugin_keybind_exclusive, assign_shell_keybind_exclusive,
-    default_stream_keybind_specs, format_cookie_expiry, normalize_cookie_domain,
-    parse_cookie_import_input, parse_keybind_sequence_csv, resolve_bare_cookie_name,
-    resolve_domain_key, resolve_theme_colors,
+    default_shell_keybinds, default_stream_keybind_specs, extract_candidate_chords,
+    format_cookie_expiry, normalize_cookie_domain, parse_cookie_import_input,
+    parse_keybind_sequence_csv, resolve_bare_cookie_name, resolve_domain_key, resolve_theme_colors,
 };
 
 use crate::cookies::{
@@ -24,66 +26,71 @@ use crate::cookies::{
 use crate::plugin::{ClipboardPayload, ClipboardReadKind, ClipboardReadRequest};
 use crate::profile::{ShellProfile, launch_external_url, open_local_folder, persist_file_nonblocking};
 use crate::route::SettingsStatus;
+use crate::settings_spec::{
+    SettingsBadgeSpec, SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption,
+    SettingsControlSpec, SettingsPathRowData, SettingsSectionSpec, SettingsTone, parse_hex_rgba,
+};
 
 pub const UNIFIED_FEED_KEYBIND_SCOPE: &str = "__unified_feed__";
 
 /// Scope identifier targeting every enabled plugin that exposes a [`SharedCookieStore`].
 pub const ALL_PLUGINS_COOKIE_SCOPE: &str = "__all__";
 
-/// Summary of an enabled cookie-capable plugin for `Session & Privacy` selector pills.
+/// Default idle window after which a multi-chord recording auto-commits when ticked by a host shell.
+pub const DEFAULT_KEYBIND_RECORD_TIMEOUT: Duration = Duration::from_millis(1500);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PrivacyCookieTargetSummary {
-    pub plugin_id: String,
-    pub plugin_name: String,
-    pub total_cookies: usize,
-    pub has_warning: bool,
+struct PrivacyCookieTargetSummary {
+    plugin_id: String,
+    plugin_name: String,
+    total_cookies: usize,
+    has_warning: bool,
 }
 
-/// Summary of a stored or declared origin domain inside the `Session & Privacy` cookie inspector.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PrivacyCookieDomainSummary {
-    pub domain_key: String,
-    pub cookie_count: usize,
-    pub is_cf_challenged: bool,
-    pub has_unverified_clearance_ua: bool,
+struct PrivacyCookieDomainSummary {
+    domain_key: String,
+    cookie_count: usize,
+    is_cf_challenged: bool,
+    has_unverified_clearance_ua: bool,
 }
 
-/// Toolkit-independent presentation row for a single [`bough_core::StoredCookie`] in `Session & Privacy`.
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PrivacyStoredCookieRow {
-    pub name: String,
-    pub value_preview: String,
-    pub path: String,
-    pub secure: bool,
-    pub host_only: bool,
-    pub class: CookieClass,
-    pub class_overridden: bool,
-    pub expiry_label: String,
-    pub is_expired: bool,
+struct PrivacyStoredCookieRow {
+    name: String,
+    value_preview: String,
+    path: String,
+    secure: bool,
+    host_only: bool,
+    class: CookieClass,
+    class_overridden: bool,
+    expiry_label: String,
+    is_expired: bool,
 }
 
-/// Complete toolkit-independent snapshot of the `Session & Privacy` Cookie & `User-Agent` Manager.
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PrivacyCookiesViewModel {
-    pub use_account_cookies_in_private_tabs: bool,
-    pub default_user_agent_draft: String,
-    pub is_default_user_agent_modified: bool,
-    pub import_scope: String,
-    pub import_domain_draft: String,
-    pub import_domain_pills: Vec<String>,
-    pub import_text_draft: String,
-    pub targets: Vec<PrivacyCookieTargetSummary>,
-    pub active_plugin_id: Option<String>,
-    pub active_plugin_name: Option<String>,
-    pub active_plugin_total_cookies: usize,
-    pub domains: Vec<PrivacyCookieDomainSummary>,
-    pub active_domain: Option<String>,
-    pub active_domain_is_cf_challenged: bool,
-    pub active_domain_has_unverified_clearance_ua: bool,
-    pub active_domain_ua_verified: bool,
-    pub active_domain_user_agent_draft: String,
-    pub active_domain_has_custom_ua: bool,
-    pub cookies: Vec<PrivacyStoredCookieRow>,
+struct PrivacyCookiesViewModel {
+    use_account_cookies_in_private_tabs: bool,
+    default_user_agent_draft: String,
+    is_default_user_agent_modified: bool,
+    import_scope: String,
+    import_domain_draft: String,
+    import_domain_pills: Vec<String>,
+    import_text_draft: String,
+    targets: Vec<PrivacyCookieTargetSummary>,
+    active_plugin_id: Option<String>,
+    active_plugin_name: Option<String>,
+    active_plugin_total_cookies: usize,
+    domains: Vec<PrivacyCookieDomainSummary>,
+    active_domain: Option<String>,
+    active_domain_is_cf_challenged: bool,
+    active_domain_has_unverified_clearance_ua: bool,
+    active_domain_ua_verified: bool,
+    active_domain_user_agent_draft: String,
+    active_domain_has_custom_ua: bool,
+    cookies: Vec<PrivacyStoredCookieRow>,
 }
 
 /// Which profile storage location is being inspected or relocated.
@@ -95,7 +102,7 @@ pub enum ProfilePathKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum ColorDraftKey {
+enum ColorDraftKey {
     Global(String),
     Plugin { plugin_id: String, field: String },
 }
@@ -108,6 +115,18 @@ pub enum KeybindDraftKey {
         plugin_id: String,
         action_id: String,
     },
+}
+
+/// Alias identifying the target action of an active key-chord capture in [`SettingsController`].
+pub type RecordingTarget = KeybindDraftKey;
+
+/// Active live keybind chord/sequence recording state owned by [`SettingsController`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveKeybindRecording {
+    pub target: RecordingTarget,
+    pub steps: Vec<KeybindChord>,
+    pub last_step_at: Instant,
+    pub from_window: bool,
 }
 
 /// Summary of a registered plugin's metadata, settings sections, and keybind specs.
@@ -135,41 +154,41 @@ pub enum PendingSettingsReset {
     AllKeybindings,
 }
 
-/// Shared copy and pre-computed stepper bounds/dirty flags for the Appearance `"Display & Typography"` card.
-pub const DISPLAY_TYPOGRAPHY_CARD_TITLE: &str = "Display & Typography";
-pub const DISPLAY_TYPOGRAPHY_CARD_SUBTITLE: &str =
+const DISPLAY_TYPOGRAPHY_CARD_TITLE: &str = "Display & Typography";
+const DISPLAY_TYPOGRAPHY_CARD_SUBTITLE: &str =
     "Configure application-wide DPI zoom alongside specific base point sizes for UI chrome and sidebar tabs.";
-pub const UI_SCALE_ROW_LABEL: &str = "UI & Font Scale";
-pub const UI_SCALE_ROW_DESC: &str = "Scales the entire application in 0.1x steps (0.5x – 2.5x).";
-pub const UI_FONT_ROW_LABEL: &str = "UI Chrome Font Size";
-pub const UI_FONT_ROW_DESC: &str =
+const UI_SCALE_ROW_LABEL: &str = "UI & Font Scale";
+const UI_SCALE_ROW_DESC: &str = "Scales the entire application in 0.1x steps (0.5x – 2.5x).";
+const UI_FONT_ROW_LABEL: &str = "UI Chrome Font Size";
+const UI_FONT_ROW_DESC: &str =
     "Base point size (9pt – 24pt, default 13pt) for general shell UI text, buttons, and menus.";
-pub const TAB_FONT_ROW_LABEL: &str = "Sidebar Tab Font Size";
-pub const TAB_FONT_ROW_DESC: &str =
+const TAB_FONT_ROW_LABEL: &str = "Sidebar Tab Font Size";
+const TAB_FONT_ROW_DESC: &str =
     "Base point size (9pt – 22pt, default 12pt) for Tree Style Tab titles and sidebar chrome.";
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
-pub struct DisplayTypographyViewModel {
-    pub ui_scale: f32,
-    pub can_dec_scale: bool,
-    pub can_inc_scale: bool,
-    pub is_scale_modified: bool,
-    pub scale_pill_label: String,
-    pub ui_font_pt: u16,
-    pub can_dec_ui_pt: bool,
-    pub can_inc_ui_pt: bool,
-    pub is_ui_pt_modified: bool,
-    pub ui_font_pill_label: String,
-    pub tab_font_pt: u16,
-    pub can_dec_tab_pt: bool,
-    pub can_inc_tab_pt: bool,
-    pub is_tab_pt_modified: bool,
-    pub tab_font_pill_label: String,
-    pub any_modified: bool,
+struct DisplayTypographyViewModel {
+    ui_scale: f32,
+    can_dec_scale: bool,
+    can_inc_scale: bool,
+    is_scale_modified: bool,
+    scale_pill_label: String,
+    ui_font_pt: u16,
+    can_dec_ui_pt: bool,
+    can_inc_ui_pt: bool,
+    is_ui_pt_modified: bool,
+    ui_font_pill_label: String,
+    tab_font_pt: u16,
+    can_dec_tab_pt: bool,
+    can_inc_tab_pt: bool,
+    is_tab_pt_modified: bool,
+    tab_font_pill_label: String,
+    any_modified: bool,
 }
 
 impl DisplayTypographyViewModel {
-    pub fn from_settings(shell_settings: &bough_core::ShellSettings) -> Self {
+    fn from_settings(shell_settings: &bough_core::ShellSettings) -> Self {
         let ui_scale = bough_core::normalize_ui_scale(shell_settings.ui_scale);
         let can_dec_scale = ui_scale > bough_core::MIN_UI_SCALE + 0.01;
         let can_inc_scale = ui_scale < bough_core::MAX_UI_SCALE - 0.01;
@@ -294,6 +313,9 @@ pub enum ShellSettingsMessage {
         action_id: String,
     },
     ResetAllPluginKeybinds(String),
+    StartRecordingKeybind(KeybindDraftKey),
+    CommitRecordingKeybind,
+    CancelRecordingKeybind,
     RequestResetAllKeybindings,
     SetFallbackBrowser(String),
     ClearClosedHistory,
@@ -478,6 +500,7 @@ pub struct SettingsOutcome {
     pub rebind_plugins: Option<bool>,
     pub activate_current_tab: bool,
     pub save_session: bool,
+    pub unfocus_inputs: bool,
 }
 
 impl std::fmt::Debug for SettingsOutcome {
@@ -493,6 +516,7 @@ impl std::fmt::Debug for SettingsOutcome {
             .field("rebind_plugins", &self.rebind_plugins)
             .field("activate_current_tab", &self.activate_current_tab)
             .field("save_session", &self.save_session)
+            .field("unfocus_inputs", &self.unfocus_inputs)
             .finish()
     }
 }
@@ -510,6 +534,7 @@ impl SettingsOutcome {
             rebind_plugins: None,
             activate_current_tab: false,
             save_session: false,
+            unfocus_inputs: false,
         }
     }
 
@@ -1008,6 +1033,7 @@ pub struct SettingsController {
     pending_reset: Option<PendingSettingsReset>,
     custom_color_drafts: HashMap<ColorDraftKey, String>,
     keybind_drafts: HashMap<KeybindDraftKey, String>,
+    recording_keybind: Option<ActiveKeybindRecording>,
     keybind_filter_query: String,
     fallback_browser_draft: String,
     default_user_agent_draft: String,
@@ -1113,6 +1139,7 @@ impl SettingsController {
             pending_reset: None,
             custom_color_drafts: HashMap::new(),
             keybind_drafts: HashMap::new(),
+            recording_keybind: None,
             keybind_filter_query: String::new(),
             fallback_browser_draft,
             default_user_agent_draft,
@@ -1213,6 +1240,7 @@ impl SettingsController {
     fn clear_all_drafts(&mut self) {
         self.custom_color_drafts.clear();
         self.keybind_drafts.clear();
+        self.recording_keybind = None;
         self.domain_user_agent_drafts.clear();
         self.pending_reset = None;
         self.fallback_browser_draft = self
@@ -1320,20 +1348,8 @@ impl SettingsController {
         }
     }
 
-    pub fn fallback_browser_draft(&self) -> &str {
-        &self.fallback_browser_draft
-    }
-
     pub fn keybind_filter_query(&self) -> &str {
         &self.keybind_filter_query
-    }
-
-    pub fn custom_color_drafts(&self) -> &HashMap<ColorDraftKey, String> {
-        &self.custom_color_drafts
-    }
-
-    pub fn keybind_drafts(&self) -> &HashMap<KeybindDraftKey, String> {
-        &self.keybind_drafts
     }
 
     pub fn global_color_draft(&self, field: &str) -> Option<&str> {
@@ -1342,24 +1358,9 @@ impl SettingsController {
             .map(String::as_str)
     }
 
-    pub fn plugin_color_draft(&self, plugin_id: &str, field: &str) -> Option<&str> {
-        self.custom_color_drafts
-            .get(&ColorDraftKey::Plugin {
-                plugin_id: plugin_id.to_string(),
-                field: field.to_string(),
-            })
-            .map(String::as_str)
-    }
-
     pub fn shell_keybind_draft(&self, action_name: &str) -> Option<&str> {
         self.keybind_drafts
             .get(&KeybindDraftKey::Shell(action_name.to_string()))
-            .map(String::as_str)
-    }
-
-    pub fn stream_keybind_draft(&self, action_id: &str) -> Option<&str> {
-        self.keybind_drafts
-            .get(&KeybindDraftKey::Stream(action_id.to_string()))
             .map(String::as_str)
     }
 
@@ -1378,6 +1379,122 @@ impl SettingsController {
             ProfilePathKind::DataDir => &self.profile_data_dir_draft,
             ProfilePathKind::SessionFile => &self.profile_session_file_draft,
         }
+    }
+
+    // --- Live Keybind Chord & Sequence Recording ---
+
+    pub fn is_recording_keybind(&self) -> bool {
+        self.recording_keybind.is_some()
+    }
+
+    pub fn active_keybind_recording(&self) -> Option<&ActiveKeybindRecording> {
+        self.recording_keybind.as_ref()
+    }
+
+    pub fn begin_keybind_recording(&mut self, target: RecordingTarget, from_window: bool) {
+        self.recording_keybind = Some(ActiveKeybindRecording {
+            target,
+            steps: Vec::new(),
+            last_step_at: Instant::now(),
+            from_window,
+        });
+    }
+
+    pub fn cancel_keybind_recording(&mut self) -> bool {
+        self.recording_keybind.take().is_some()
+    }
+
+    pub fn cancel_keybind_recording_for_surface(&mut self, from_window: bool) -> bool {
+        if self
+            .recording_keybind
+            .as_ref()
+            .is_some_and(|r| r.from_window == from_window)
+        {
+            self.recording_keybind = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn finish_keybind_recording(&mut self, host: &mut impl SettingsPluginHost) -> SettingsOutcome {
+        let Some(rec) = self.recording_keybind.take() else {
+            return SettingsOutcome::none();
+        };
+        if rec.steps.is_empty() {
+            return SettingsOutcome::none();
+        }
+        let formatted = KeybindSequence { steps: rec.steps }.format_display();
+        match rec.target {
+            KeybindDraftKey::Shell(action_name) => {
+                self.set_shell_keybind(action_name, formatted);
+            }
+            KeybindDraftKey::Stream(action_id) => {
+                self.set_stream_keybind(action_id, formatted);
+            }
+            KeybindDraftKey::Plugin {
+                plugin_id,
+                action_id,
+            } => {
+                self.set_plugin_keybind(plugin_id, action_id, formatted, host);
+            }
+        }
+        SettingsOutcome::none()
+    }
+
+    pub fn flush_recording_timeout(
+        &mut self,
+        now: Instant,
+        timeout: Duration,
+        host: &mut impl SettingsPluginHost,
+    ) -> Option<SettingsOutcome> {
+        let expired = self.recording_keybind.as_ref().is_some_and(|rec| {
+            !rec.steps.is_empty() && now.saturating_duration_since(rec.last_step_at) >= timeout
+        });
+        expired.then(|| self.finish_keybind_recording(host))
+    }
+
+    pub fn handle_recording_key_input(
+        &mut self,
+        input: KeyPressInput,
+        host: &mut impl SettingsPluginHost,
+    ) -> SettingsOutcome {
+        if self.recording_keybind.is_none() {
+            return SettingsOutcome::none();
+        }
+        let is_plain_escape = !input.ctrl
+            && !input.alt
+            && !input.shift
+            && !input.command
+            && (input.code == DomainKeyCode::Escape
+                || matches!(input.key, DomainKey::Named(DomainNamedKey::Escape)));
+        if is_plain_escape {
+            self.recording_keybind = None;
+            return SettingsOutcome::none();
+        }
+
+        let is_plain_enter = !input.ctrl
+            && !input.alt
+            && !input.shift
+            && !input.command
+            && (input.code == DomainKeyCode::Enter
+                || matches!(input.key, DomainKey::Named(DomainNamedKey::Enter)));
+        if is_plain_enter
+            && self
+                .recording_keybind
+                .as_ref()
+                .is_some_and(|r| !r.steps.is_empty())
+        {
+            return self.finish_keybind_recording(host);
+        }
+
+        if let Some(chord) = extract_candidate_chords(&input).into_iter().next()
+            && let Some(ref mut rec) = self.recording_keybind
+        {
+            rec.steps.push(chord);
+            rec.last_step_at = Instant::now();
+        }
+        SettingsOutcome::none()
     }
 
     pub fn opened_folders(&self) -> &[PathBuf] {
@@ -1478,11 +1595,13 @@ impl SettingsController {
 
     pub fn select_window_section(&mut self, section: impl Into<String>) {
         self.pending_reset = None;
+        let _ = self.cancel_keybind_recording_for_surface(true);
         self.window_section = section.into();
     }
 
     pub fn mark_window_open(&mut self, section: Option<&str>) {
         if let Some(sec) = section.map(str::trim).filter(|s| !s.is_empty()) {
+            let _ = self.cancel_keybind_recording_for_surface(true);
             self.window_section = sec.to_string();
         }
         self.pending_reset = None;
@@ -1492,6 +1611,7 @@ impl SettingsController {
     pub fn mark_window_closed(&mut self) {
         self.is_window_open = false;
         self.pending_reset = None;
+        let _ = self.cancel_keybind_recording_for_surface(true);
     }
 
     pub fn on_settings_window_resized(&mut self, width: f32, height: f32) {
@@ -1520,6 +1640,7 @@ impl SettingsController {
         if let Some(sec) = sections.get(next_idx) {
             self.window_section = sec.clone();
             self.pending_reset = None;
+            let _ = self.cancel_keybind_recording_for_surface(true);
         }
     }
 
@@ -2495,6 +2616,7 @@ impl SettingsController {
         match msg {
             ShellSettingsMessage::SelectSection(sec) => {
                 self.pending_reset = None;
+                let _ = self.cancel_keybind_recording_for_surface(from_window);
                 if from_window {
                     self.window_section = sec;
                     SettingsOutcome::none()
@@ -2507,6 +2629,7 @@ impl SettingsController {
             ShellSettingsMessage::CloseSettingsWindow => {
                 self.is_window_open = false;
                 self.pending_reset = None;
+                let _ = self.cancel_keybind_recording_for_surface(true);
                 let mut out = SettingsOutcome::none();
                 out.close_window = true;
                 out
@@ -2642,6 +2765,17 @@ impl SettingsController {
             }
             ShellSettingsMessage::ResetAllPluginKeybinds(plugin_id) => {
                 self.reset_all_plugin_keybinds(&plugin_id, host);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::StartRecordingKeybind(target) => {
+                self.begin_keybind_recording(target, from_window);
+                let mut out = SettingsOutcome::none();
+                out.unfocus_inputs = true;
+                out
+            }
+            ShellSettingsMessage::CommitRecordingKeybind => self.finish_keybind_recording(host),
+            ShellSettingsMessage::CancelRecordingKeybind => {
+                let _ = self.cancel_keybind_recording();
                 SettingsOutcome::none()
             }
             ShellSettingsMessage::RequestResetAllKeybindings => {
@@ -2937,22 +3071,6 @@ impl SettingsController {
 
     // --- Session & Privacy: HTTP User-Agent, Private Policy, Cookie Import & Inspector ---
 
-    pub fn default_user_agent_draft(&self) -> &str {
-        &self.default_user_agent_draft
-    }
-
-    pub fn cookie_import_scope(&self) -> &str {
-        &self.cookie_import_scope
-    }
-
-    pub fn cookie_import_domain_draft(&self) -> &str {
-        &self.cookie_import_domain_draft
-    }
-
-    pub fn cookie_import_text_draft(&self) -> &str {
-        &self.cookie_import_text_draft
-    }
-
     /// Configures deterministic sandbox browser profile directories used when
     /// [`ShellSettingsMessage::ImportCookiesFromLocalBrowser`] runs inside a sandboxed profile.
     pub fn set_sandbox_browser_dirs(&mut self, dirs: Vec<PathBuf>) {
@@ -2987,7 +3105,7 @@ impl SettingsController {
         self.persist_shell_settings();
     }
 
-    pub fn select_cookie_import_scope(&mut self, scope: impl Into<String>) {
+    fn select_cookie_import_scope(&mut self, scope: impl Into<String>) {
         let s = scope.into();
         let trimmed = s.trim();
         if trimmed.is_empty() {
@@ -3547,8 +3665,7 @@ impl SettingsController {
         )));
     }
 
-    /// Builds a pure, toolkit-independent [`PrivacyCookiesViewModel`] snapshot for `Session & Privacy`.
-    pub fn privacy_cookies_view_model<H: SettingsPluginHost + ?Sized>(
+    fn privacy_cookies_view_model<H: SettingsPluginHost + ?Sized>(
         &self,
         host: &H,
     ) -> PrivacyCookiesViewModel {
@@ -3737,6 +3854,1535 @@ impl SettingsController {
             active_domain_has_custom_ua,
             cookies,
         }
+    }
+
+    // --- Declarative Global Shell SettingsSectionSpec Projection ---
+
+    /// Emits a complete, toolkit-free [`SettingsSectionSpec<ShellSettingsMessage>`] for any of the
+    /// 5 built-in global shell sections (`"appearance"`, `"privacy"`, `"keybindings"`, `"plugins"`, `"backup"`).
+    pub fn global_section_spec<H: SettingsPluginHost + ?Sized>(
+        &self,
+        section_id: &str,
+        host: &H,
+    ) -> SettingsSectionSpec<ShellSettingsMessage> {
+        let summaries = host.settings_summaries(&self.settings, self.profile.is_standalone);
+        match section_id.trim() {
+            "keybindings" => self.build_keybindings_spec(&summaries),
+            "privacy" => self.build_privacy_spec(host),
+            "plugins" if !self.profile.is_standalone => self.build_plugins_spec(&summaries),
+            "backup" => self.build_backup_spec(),
+            _ => self.build_appearance_spec(&summaries),
+        }
+    }
+
+    fn build_appearance_spec(
+        &self,
+        plugins: &[PluginSettingsSummary],
+    ) -> SettingsSectionSpec<ShellSettingsMessage> {
+        let mut cards = Vec::new();
+        let is_custom = self.settings.theme.eq_ignore_ascii_case("custom");
+
+        // 1. Global Shell Theme
+        let mut preset_opts = Vec::with_capacity(ThemePreset::ALL.len() + 1);
+        for &preset in ThemePreset::ALL {
+            preset_opts.push(SettingsChoiceOption::new(
+                preset.id(),
+                preset.label(),
+                self.settings.theme.eq_ignore_ascii_case(preset.id()),
+                ShellSettingsMessage::SetGlobalTheme(preset.id().to_string()),
+            ));
+        }
+        preset_opts.push(SettingsChoiceOption::new(
+            "custom",
+            "Custom",
+            is_custom,
+            ShellSettingsMessage::SetGlobalTheme("custom".to_string()),
+        ));
+
+        let mut global_theme_controls = vec![SettingsControlSpec::SegmentedChoices {
+            label: None,
+            description: None,
+            options: preset_opts,
+            trailing_badges: Vec::new(),
+            reset: None,
+        }];
+        if is_custom {
+            let seed_buttons: Vec<SettingsButtonSpec<ShellSettingsMessage>> = ThemePreset::ALL
+                .iter()
+                .map(|&preset| {
+                    SettingsButtonSpec::secondary(
+                        preset.label(),
+                        ShellSettingsMessage::LoadPresetIntoGlobalCustom(preset.id().to_string()),
+                    )
+                })
+                .collect();
+            global_theme_controls.push(SettingsControlSpec::ButtonRow {
+                label: Some("Load Preset into Custom".to_string()),
+                description: Some(
+                    "Seed all 19 semantic color tokens from a built-in theme preset.".to_string(),
+                ),
+                buttons: seed_buttons,
+            });
+        }
+        cards.push(
+            SettingsCardSpec::new("Global Shell Theme", global_theme_controls).with_subtitle(
+                "Applies across Browser Shell chrome and plugins that follow the global theme.",
+            ),
+        );
+
+        if is_custom {
+            let custom = self
+                .settings
+                .custom_colors
+                .clone()
+                .unwrap_or_else(|| self.settings.global_colors());
+            self.append_custom_color_group_cards(
+                &mut cards,
+                &custom,
+                None,
+                |field, value| ShellSettingsMessage::SetCustomColorField { field, value },
+            );
+        }
+
+        // 2. Display & Typography
+        let vm = DisplayTypographyViewModel::from_settings(&self.settings);
+        let mut typo_card = SettingsCardSpec::new(
+            DISPLAY_TYPOGRAPHY_CARD_TITLE,
+            vec![
+                SettingsControlSpec::Stepper {
+                    label: UI_SCALE_ROW_LABEL.to_string(),
+                    description: Some(UI_SCALE_ROW_DESC.to_string()),
+                    value_display: vm.scale_pill_label,
+                    inline_input: None,
+                    decrement_label: "−".to_string(),
+                    on_decrement: vm
+                        .can_dec_scale
+                        .then_some(ShellSettingsMessage::DecreaseUiScale),
+                    increment_label: "+".to_string(),
+                    on_increment: vm
+                        .can_inc_scale
+                        .then_some(ShellSettingsMessage::IncreaseUiScale),
+                    extra_chips: Vec::new(),
+                    reset: vm.is_scale_modified.then(|| {
+                        SettingsButtonSpec::chip("Reset", ShellSettingsMessage::ResetUiScale)
+                    }),
+                },
+                SettingsControlSpec::Stepper {
+                    label: UI_FONT_ROW_LABEL.to_string(),
+                    description: Some(UI_FONT_ROW_DESC.to_string()),
+                    value_display: vm.ui_font_pill_label,
+                    inline_input: None,
+                    decrement_label: "−1pt".to_string(),
+                    on_decrement: vm
+                        .can_dec_ui_pt
+                        .then_some(ShellSettingsMessage::DecreaseUiFontSize),
+                    increment_label: "+1pt".to_string(),
+                    on_increment: vm
+                        .can_inc_ui_pt
+                        .then_some(ShellSettingsMessage::IncreaseUiFontSize),
+                    extra_chips: Vec::new(),
+                    reset: vm.is_ui_pt_modified.then(|| {
+                        SettingsButtonSpec::chip("Reset", ShellSettingsMessage::ResetUiFontSize)
+                    }),
+                },
+                SettingsControlSpec::Stepper {
+                    label: TAB_FONT_ROW_LABEL.to_string(),
+                    description: Some(TAB_FONT_ROW_DESC.to_string()),
+                    value_display: vm.tab_font_pill_label,
+                    inline_input: None,
+                    decrement_label: "−1pt".to_string(),
+                    on_decrement: vm
+                        .can_dec_tab_pt
+                        .then_some(ShellSettingsMessage::DecreaseTabFontSize),
+                    increment_label: "+1pt".to_string(),
+                    on_increment: vm
+                        .can_inc_tab_pt
+                        .then_some(ShellSettingsMessage::IncreaseTabFontSize),
+                    extra_chips: Vec::new(),
+                    reset: vm.is_tab_pt_modified.then(|| {
+                        SettingsButtonSpec::chip("Reset", ShellSettingsMessage::ResetTabFontSize)
+                    }),
+                },
+            ],
+        )
+        .with_subtitle(DISPLAY_TYPOGRAPHY_CARD_SUBTITLE);
+        if vm.any_modified {
+            typo_card = typo_card.with_reset(
+                "Reset All",
+                ShellSettingsMessage::ResetDisplayAndTypography,
+            );
+        }
+        cards.push(typo_card);
+
+        // 3. Expanded Image Scaling
+        let scaling_opts: Vec<SettingsChoiceOption<ShellSettingsMessage>> = ImageScalingMode::ALL
+            .iter()
+            .map(|&mode| {
+                SettingsChoiceOption::new(
+                    format!("bough_settings_image_scaling_{}", mode.id()),
+                    mode.label(),
+                    self.settings.image_scaling_mode == mode,
+                    ShellSettingsMessage::SetImageScalingMode(mode),
+                )
+            })
+            .collect();
+        let mut scaling_card = SettingsCardSpec::new(
+            "Expanded Image Scaling",
+            vec![SettingsControlSpec::SegmentedChoices {
+                label: Some("Scaling Backend".to_string()),
+                description: Some(
+                    "Switch live to compare sharpness and scrolling performance.".to_string(),
+                ),
+                options: scaling_opts,
+                trailing_badges: Vec::new(),
+                reset: None,
+            }],
+        )
+        .with_subtitle(
+            "Tiled CPU resamples static expanded images with Catmull-Rom bicubic filtering to exact window physical pixels across seamless synchronous tiles; Direct GPU uploads uncapped full-resolution textures directly.",
+        );
+        if self.settings.image_scaling_mode != ImageScalingMode::default() {
+            scaling_card = scaling_card.with_reset(
+                "Reset",
+                ShellSettingsMessage::SetImageScalingMode(ImageScalingMode::default()),
+            );
+        }
+        cards.push(scaling_card);
+
+        // 4. Smooth Scrolling
+        let mut smooth_card = SettingsCardSpec::new(
+            "Smooth Scrolling",
+            vec![
+                SettingsControlSpec::toggle_with_id(
+                    "bough_settings_smooth_wheel_scrolling",
+                    "Mouse wheel & scrollbar",
+                    Some(
+                        "Smoothly interpolate discrete mouse-wheel notches and scrollbar rail clicks across frames."
+                            .to_string(),
+                    ),
+                    self.settings.smooth_wheel_scrolling,
+                    ShellSettingsMessage::ToggleSmoothWheelScrolling,
+                ),
+                SettingsControlSpec::toggle_with_id(
+                    "bough_settings_smooth_keyboard_scrolling",
+                    "Keyboard & navigation",
+                    Some(
+                        "Animate keyboard steps, half/full-page scrolls, quote jumps, and search navigation."
+                            .to_string(),
+                    ),
+                    self.settings.smooth_keyboard_scrolling,
+                    ShellSettingsMessage::ToggleSmoothKeyboardScrolling,
+                ),
+            ],
+        )
+        .with_subtitle(
+            "Interpolate scroll movements across frames instead of jumping immediately. Disabled by default for instant response.",
+        );
+        if self.settings.smooth_wheel_scrolling || self.settings.smooth_keyboard_scrolling {
+            smooth_card =
+                smooth_card.with_reset("Reset", ShellSettingsMessage::ResetSmoothScrolling);
+        }
+        cards.push(smooth_card);
+
+        // 5. Sidebar Chrome & Per-Plugin Theme Overrides (multi-plugin shell)
+        if !self.profile.is_standalone && !plugins.is_empty() {
+            cards.push(SettingsCardSpec::new(
+                "Sidebar Chrome Theme",
+                vec![SettingsControlSpec::toggle(
+                    "Keep sidebar on global theme",
+                    Some(
+                        "Keep sidebar chrome on the global theme when viewing plugin tabs with custom overrides."
+                            .to_string(),
+                    ),
+                    self.settings.keep_sidebar_global_theme,
+                    ShellSettingsMessage::ToggleKeepSidebarGlobal,
+                )],
+            ));
+
+            for plug in plugins {
+                let current_override = self.settings.plugin_themes.get(&plug.plugin_id);
+                let current_theme = current_override.map(|o| o.theme.as_str());
+                let plug_is_custom =
+                    current_theme.is_some_and(|cur| cur.eq_ignore_ascii_case("custom"));
+
+                let ov_opts = self.build_plugin_theme_override_options(&plug.plugin_id, current_theme);
+                let mut plug_controls = vec![SettingsControlSpec::SegmentedChoices {
+                    label: None,
+                    description: None,
+                    options: ov_opts,
+                    trailing_badges: Vec::new(),
+                    reset: None,
+                }];
+
+                if plug_is_custom {
+                    let pid_seed = plug.plugin_id.clone();
+                    let seed_buttons: Vec<SettingsButtonSpec<ShellSettingsMessage>> =
+                        ThemePreset::ALL
+                            .iter()
+                            .map(|&preset| {
+                                SettingsButtonSpec::secondary(
+                                    preset.label(),
+                                    ShellSettingsMessage::LoadPresetIntoPluginCustom {
+                                        plugin_id: pid_seed.clone(),
+                                        preset_id: preset.id().to_string(),
+                                    },
+                                )
+                            })
+                            .collect();
+                    plug_controls.push(SettingsControlSpec::ButtonRow {
+                        label: Some("Load Preset into Custom".to_string()),
+                        description: None,
+                        buttons: seed_buttons,
+                    });
+                }
+
+                let mut plug_card = SettingsCardSpec::new(
+                    format!("{} ({})", plug.plugin_name, plug.plugin_id),
+                    plug_controls,
+                )
+                .with_subtitle("Per-plugin theme override.");
+                if current_theme.is_some() {
+                    plug_card = plug_card.with_reset(
+                        "Reset",
+                        ShellSettingsMessage::SetPluginThemeOverride {
+                            plugin_id: plug.plugin_id.clone(),
+                            theme: None,
+                        },
+                    );
+                }
+                cards.push(plug_card);
+
+                if plug_is_custom {
+                    let plug_colors = current_override
+                        .and_then(|o| o.custom_colors.clone())
+                        .unwrap_or_else(|| self.settings.global_colors());
+                    let pid_edit = plug.plugin_id.clone();
+                    self.append_custom_color_group_cards(
+                        &mut cards,
+                        &plug_colors,
+                        Some(&plug.plugin_id),
+                        move |field, value| ShellSettingsMessage::SetPluginCustomColorField {
+                            plugin_id: pid_edit.clone(),
+                            field,
+                            value,
+                        },
+                    );
+                }
+            }
+        }
+
+        SettingsSectionSpec::new(cards)
+    }
+
+    fn build_plugin_theme_override_options(
+        &self,
+        plugin_id: &str,
+        current_theme: Option<&str>,
+    ) -> Vec<SettingsChoiceOption<ShellSettingsMessage>> {
+        let mut opts = Vec::with_capacity(ThemePreset::ALL.len() + 2);
+        opts.push(SettingsChoiceOption::new(
+            format!("{plugin_id}_theme_inherit"),
+            "Inherit Global",
+            current_theme.is_none(),
+            ShellSettingsMessage::SetPluginThemeOverride {
+                plugin_id: plugin_id.to_string(),
+                theme: None,
+            },
+        ));
+        for &preset in ThemePreset::ALL {
+            opts.push(SettingsChoiceOption::new(
+                format!("{plugin_id}_theme_{}", preset.id()),
+                preset.label(),
+                current_theme.is_some_and(|cur| cur.eq_ignore_ascii_case(preset.id())),
+                ShellSettingsMessage::SetPluginThemeOverride {
+                    plugin_id: plugin_id.to_string(),
+                    theme: Some(preset.id().to_string()),
+                },
+            ));
+        }
+        opts.push(SettingsChoiceOption::new(
+            format!("{plugin_id}_theme_custom"),
+            "Custom",
+            current_theme.is_some_and(|cur| cur.eq_ignore_ascii_case("custom")),
+            ShellSettingsMessage::SetPluginThemeOverride {
+                plugin_id: plugin_id.to_string(),
+                theme: Some("custom".to_string()),
+            },
+        ));
+        opts
+    }
+
+    fn append_custom_color_group_cards(
+        &self,
+        cards: &mut Vec<SettingsCardSpec<ShellSettingsMessage>>,
+        colors: &CustomColors,
+        plugin_scope: Option<&str>,
+        make_msg: impl Fn(String, String) -> ShellSettingsMessage + Clone + Send + Sync + 'static,
+    ) {
+        for &(group_title, fields) in CustomColors::GROUPS {
+            let mut rows = Vec::with_capacity(fields.len());
+            for &(field_key, field_label) in fields {
+                let valid_hex = colors.get_field(field_key).unwrap_or("#000000").to_string();
+                let draft_key = match plugin_scope {
+                    Some(pid) => ColorDraftKey::Plugin {
+                        plugin_id: pid.to_string(),
+                        field: field_key.to_string(),
+                    },
+                    None => ColorDraftKey::Global(field_key.to_string()),
+                };
+                let shown_val = self
+                    .custom_color_drafts
+                    .get(&draft_key)
+                    .cloned()
+                    .unwrap_or_else(|| valid_hex.clone());
+                let preview_rgba = parse_hex_rgba(&shown_val);
+                let fallback_rgba = parse_hex_rgba(&valid_hex);
+                let fk_change = field_key.to_string();
+                let cb = make_msg.clone();
+                let revert_btn = (shown_val != valid_hex).then(|| {
+                    SettingsButtonSpec::chip(
+                        "Revert",
+                        make_msg(field_key.to_string(), valid_hex.clone()),
+                    )
+                });
+                rows.push(SettingsControlSpec::ColorHexRow {
+                    label: field_label.to_string(),
+                    description: Some(field_key.to_string()),
+                    value: shown_val,
+                    preview_rgba,
+                    fallback_rgba,
+                    on_change: Arc::new(move |val| cb(fk_change.clone(), val)),
+                    reset: revert_btn,
+                });
+            }
+            let card_title = match plugin_scope {
+                Some(pid) => format!("{group_title} ({pid})"),
+                None => group_title.to_string(),
+            };
+            cards.push(SettingsCardSpec::new(card_title, rows));
+        }
+    }
+
+    fn collect_all_keybind_collisions(
+        &self,
+        plugins: &[PluginSettingsSummary],
+    ) -> Vec<KeybindCollision> {
+        let mut collisions = Vec::new();
+        let empty_overrides = HashMap::new();
+        for plug in plugins {
+            if !self.profile.is_standalone && !plug.enabled {
+                continue;
+            }
+            if plug.keybind_specs.is_empty() {
+                continue;
+            }
+            let ov = self
+                .settings
+                .plugin_keybinds
+                .get(&plug.plugin_id)
+                .unwrap_or(&empty_overrides);
+            let compiled = CompiledPluginKeybinds::compile(&plug.keybind_specs, ov);
+            collisions.extend(
+                compiled.detect_shell_collisions(&plug.plugin_id, &self.compiled_keybinds),
+            );
+        }
+        if !self.profile.is_standalone || !self.settings.stream_keybinds.is_empty() {
+            collisions.extend(
+                self.compiled_stream_keybinds
+                    .detect_shell_collisions(UNIFIED_FEED_KEYBIND_SCOPE, &self.compiled_keybinds),
+            );
+        }
+        collisions
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_keybind_capture_row(
+        &self,
+        draft_key: KeybindDraftKey,
+        label: String,
+        description: Option<String>,
+        default_vec: &[String],
+        effective_vec: &[String],
+        collision_opt: Option<&KeybindCollision>,
+        on_csv: impl Fn(String) -> ShellSettingsMessage + Send + Sync + 'static,
+        reset_msg: ShellSettingsMessage,
+    ) -> SettingsControlSpec<ShellSettingsMessage> {
+        let effective_csv = effective_vec.join(", ");
+        let shown_csv = self
+            .keybind_drafts
+            .get(&draft_key)
+            .cloned()
+            .unwrap_or_else(|| effective_csv.clone());
+        let is_modified = effective_vec != default_vec;
+        let is_invalid = parse_keybind_sequence_csv(&shown_csv).is_err();
+        let show_row_reset = is_modified
+            || is_invalid
+            || (self.keybind_drafts.contains_key(&draft_key)
+                && shown_csv != default_vec.join(", "));
+
+        let active_rec = self
+            .recording_keybind
+            .as_ref()
+            .filter(|r| r.target == draft_key);
+        let is_recording = active_rec.is_some();
+        let has_steps = active_rec.is_some_and(|r| !r.steps.is_empty());
+        let recording_prompt = match active_rec {
+            Some(rec) if !rec.steps.is_empty() => format!(
+                "{} (Enter to save, Esc to cancel)",
+                KeybindSequence {
+                    steps: rec.steps.clone()
+                }
+                .format_display()
+            ),
+            _ => "Press keys… (Esc to cancel)".to_string(),
+        };
+
+        let collision_badge = collision_opt.map(|c| {
+            SettingsBadgeSpec::new(
+                format!("⚠ Overlaps Shell '{}'", c.shell_command.description()),
+                SettingsTone::Warning,
+            )
+        });
+
+        SettingsControlSpec::KeybindCaptureRow {
+            label,
+            description,
+            sequences: effective_vec.to_vec(),
+            is_modified,
+            is_recording,
+            recording_prompt,
+            collision_badge,
+            csv_value: shown_csv,
+            is_invalid,
+            on_csv_change: Some(Arc::new(on_csv)),
+            on_start_record: ShellSettingsMessage::StartRecordingKeybind(draft_key),
+            on_commit_record: has_steps.then_some(ShellSettingsMessage::CommitRecordingKeybind),
+            on_cancel_record: ShellSettingsMessage::CancelRecordingKeybind,
+            on_reset: show_row_reset.then_some(reset_msg),
+        }
+    }
+
+    fn build_keybindings_spec(
+        &self,
+        plugins: &[PluginSettingsSummary],
+    ) -> SettingsSectionSpec<ShellSettingsMessage> {
+        let mut cards = Vec::new();
+        let filter_lower = self.keybind_filter_query.trim().to_lowercase();
+        let defaults = default_shell_keybinds();
+        let collisions = self.collect_all_keybind_collisions(plugins);
+
+        // 0. Header & Filter Card
+        let mut header_controls = vec![SettingsControlSpec::TextInput {
+            label: "Filter Shortcuts".to_string(),
+            description: Some(
+                "Filter actions by name, category, description, or bound chord sequence."
+                    .to_string(),
+            ),
+            value: self.keybind_filter_query.clone(),
+            placeholder: "Filter actions or chords...".to_string(),
+            is_password: false,
+            input_width: Some(260.0),
+            on_input: Arc::new(ShellSettingsMessage::FilterKeybindsChanged),
+            on_submit: None,
+            trailing_button: None,
+            reset: (!self.keybind_filter_query.is_empty()).then(|| {
+                SettingsButtonSpec::chip(
+                    "Clear",
+                    ShellSettingsMessage::FilterKeybindsChanged(String::new()),
+                )
+            }),
+        }];
+
+        if matches!(self.pending_reset, Some(PendingSettingsReset::AllKeybindings)) {
+            header_controls.push(SettingsControlSpec::InfoCallout {
+                text: "Reset all Browser Shell and plugin keyboard shortcuts back to factory defaults?"
+                    .to_string(),
+                tone: SettingsTone::Danger,
+                trailing_button: None,
+            });
+            header_controls.push(SettingsControlSpec::ButtonRow {
+                label: None,
+                description: None,
+                buttons: vec![
+                    SettingsButtonSpec::danger(
+                        "Confirm Reset All Keybindings",
+                        ShellSettingsMessage::ConfirmPendingReset,
+                    ),
+                    SettingsButtonSpec::secondary(
+                        "Cancel",
+                        ShellSettingsMessage::CancelPendingReset,
+                    ),
+                ],
+            });
+        }
+
+        if !collisions.is_empty() {
+            header_controls.push(SettingsControlSpec::InfoCallout {
+                text: format!(
+                    "⚠ {} plugin keybinding(s) overlap with Browser Shell shortcuts (shell shortcuts take priority unless rebound).",
+                    collisions.len()
+                ),
+                tone: SettingsTone::Warning,
+                trailing_button: None,
+            });
+        }
+
+        cards.push(
+            SettingsCardSpec::new("Keyboard Shortcuts", header_controls)
+                .with_subtitle(
+                    "Click Record to capture live chords or multi-key sequences, or edit comma-separated bindings directly.",
+                )
+                .with_reset(
+                    "Reset All Keybindings",
+                    ShellSettingsMessage::RequestResetAllKeybindings,
+                ),
+        );
+
+        // 1. Browser Shell Keybinds
+        let has_shell_overrides = !self.settings.shell_keybinds.is_empty()
+            || self
+                .keybind_drafts
+                .keys()
+                .any(|k| matches!(k, KeybindDraftKey::Shell(_)));
+        let mut shell_rows = Vec::new();
+        for &cmd in ShellCommand::ALL {
+            let act_name = cmd.action_name();
+            let desc = cmd.description();
+            let default_vec = defaults.get(act_name).cloned().unwrap_or_default();
+            let effective_vec = self
+                .settings
+                .shell_keybinds
+                .get(act_name)
+                .cloned()
+                .unwrap_or_else(|| default_vec.clone());
+            let effective_csv = effective_vec.join(", ");
+            let draft_key = KeybindDraftKey::Shell(act_name.to_string());
+            let shown_csv = self
+                .keybind_drafts
+                .get(&draft_key)
+                .cloned()
+                .unwrap_or_else(|| effective_csv.clone());
+
+            if !filter_lower.is_empty()
+                && !act_name.to_lowercase().contains(&filter_lower)
+                && !desc.to_lowercase().contains(&filter_lower)
+                && !effective_csv.to_lowercase().contains(&filter_lower)
+                && !shown_csv.to_lowercase().contains(&filter_lower)
+            {
+                continue;
+            }
+            let act_owned = act_name.to_string();
+            shell_rows.push(self.make_keybind_capture_row(
+                draft_key,
+                desc.to_string(),
+                None,
+                &default_vec,
+                &effective_vec,
+                None,
+                move |raw_csv| ShellSettingsMessage::SetShellKeybind {
+                    action_name: act_owned.clone(),
+                    raw_csv,
+                },
+                ShellSettingsMessage::ResetShellKeybind(act_name.to_string()),
+            ));
+        }
+        if !shell_rows.is_empty() || filter_lower.is_empty() {
+            let mut shell_card = SettingsCardSpec::new("Browser Shell", shell_rows);
+            if has_shell_overrides {
+                shell_card = shell_card.with_reset(
+                    "Reset Section",
+                    ShellSettingsMessage::ResetAllShellKeybinds,
+                );
+            }
+            cards.push(shell_card);
+        }
+
+        // 1b. Built-in Stream (`UnifiedFeed`) Keybinds
+        if !self.profile.is_standalone || !self.settings.stream_keybinds.is_empty() {
+            let stream_specs = default_stream_keybind_specs();
+            let has_stream_overrides = !self.settings.stream_keybinds.is_empty()
+                || self
+                    .keybind_drafts
+                    .keys()
+                    .any(|k| matches!(k, KeybindDraftKey::Stream(_)));
+            let mut stream_rows = Vec::new();
+            for spec in &stream_specs {
+                let effective_seqs = self
+                    .settings
+                    .stream_keybinds
+                    .get(&spec.action_id)
+                    .unwrap_or(&spec.default_sequences);
+                let effective_csv = effective_seqs.join(", ");
+                let draft_key = KeybindDraftKey::Stream(spec.action_id.clone());
+                let shown_csv = self
+                    .keybind_drafts
+                    .get(&draft_key)
+                    .cloned()
+                    .unwrap_or_else(|| effective_csv.clone());
+                if !filter_lower.is_empty()
+                    && !spec.action_id.to_lowercase().contains(&filter_lower)
+                    && !spec.label.to_lowercase().contains(&filter_lower)
+                    && !"unified feed stream navigation".contains(&filter_lower)
+                    && !effective_csv.to_lowercase().contains(&filter_lower)
+                    && !shown_csv.to_lowercase().contains(&filter_lower)
+                {
+                    continue;
+                }
+                let collision_opt = collisions.iter().find(|c| {
+                    c.plugin_id == UNIFIED_FEED_KEYBIND_SCOPE
+                        && c.plugin_action_id == spec.action_id
+                });
+                let aid_owned = spec.action_id.clone();
+                stream_rows.push(self.make_keybind_capture_row(
+                    draft_key,
+                    spec.label.clone(),
+                    None,
+                    &spec.default_sequences,
+                    effective_seqs,
+                    collision_opt,
+                    move |raw_csv| ShellSettingsMessage::SetStreamKeybind {
+                        action_id: aid_owned.clone(),
+                        raw_csv,
+                    },
+                    ShellSettingsMessage::ResetStreamKeybind(spec.action_id.clone()),
+                ));
+            }
+            if !stream_rows.is_empty() || filter_lower.is_empty() {
+                let mut stream_card = SettingsCardSpec::new("Unified Feed", stream_rows)
+                    .with_subtitle(
+                        "Built-in cross-plugin Container Unified Feed stream navigation shortcuts.",
+                    );
+                if has_stream_overrides {
+                    stream_card = stream_card.with_reset(
+                        "Reset Section",
+                        ShellSettingsMessage::ResetAllStreamKeybinds,
+                    );
+                }
+                cards.push(stream_card);
+            }
+        }
+
+        // 2. Per-Plugin Keybinds
+        for plug in plugins {
+            if plug.keybind_specs.is_empty() {
+                continue;
+            }
+            let plug_overrides = self.settings.plugin_keybinds.get(&plug.plugin_id);
+            let has_plug_overrides = plug_overrides.is_some_and(|m| !m.is_empty())
+                || self.keybind_drafts.keys().any(|k| {
+                    matches!(
+                        k,
+                        KeybindDraftKey::Plugin { plugin_id, .. } if plugin_id == &plug.plugin_id
+                    )
+                });
+
+            let mut category_order: Vec<String> = Vec::new();
+            for spec in &plug.keybind_specs {
+                let cat = spec
+                    .category
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("General");
+                if !category_order.iter().any(|c| c == cat) {
+                    category_order.push(cat.to_string());
+                }
+            }
+            let show_category_headers = category_order.len() > 1
+                || category_order.first().is_some_and(|c| c != "General");
+
+            let mut plug_controls = Vec::new();
+            for cat in &category_order {
+                let mut cat_rows = Vec::new();
+                for spec in &plug.keybind_specs {
+                    let spec_cat = spec
+                        .category
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("General");
+                    if spec_cat != cat {
+                        continue;
+                    }
+                    let effective_seqs = plug_overrides
+                        .and_then(|m| m.get(&spec.action_id))
+                        .unwrap_or(&spec.default_sequences);
+                    let effective_csv = effective_seqs.join(", ");
+                    let draft_key = KeybindDraftKey::Plugin {
+                        plugin_id: plug.plugin_id.clone(),
+                        action_id: spec.action_id.clone(),
+                    };
+                    let shown_csv = self
+                        .keybind_drafts
+                        .get(&draft_key)
+                        .cloned()
+                        .unwrap_or_else(|| effective_csv.clone());
+                    if !filter_lower.is_empty()
+                        && !spec.action_id.to_lowercase().contains(&filter_lower)
+                        && !spec.label.to_lowercase().contains(&filter_lower)
+                        && !spec_cat.to_lowercase().contains(&filter_lower)
+                        && !effective_csv.to_lowercase().contains(&filter_lower)
+                        && !shown_csv.to_lowercase().contains(&filter_lower)
+                    {
+                        continue;
+                    }
+                    let collision_opt = collisions.iter().find(|c| {
+                        c.plugin_id == plug.plugin_id && c.plugin_action_id == spec.action_id
+                    });
+                    let pid_in = plug.plugin_id.clone();
+                    let aid_in = spec.action_id.clone();
+                    cat_rows.push(self.make_keybind_capture_row(
+                        draft_key,
+                        spec.label.clone(),
+                        None,
+                        &spec.default_sequences,
+                        effective_seqs,
+                        collision_opt,
+                        move |raw_csv| ShellSettingsMessage::SetPluginKeybind {
+                            plugin_id: pid_in.clone(),
+                            action_id: aid_in.clone(),
+                            raw_csv,
+                        },
+                        ShellSettingsMessage::ResetPluginKeybind {
+                            plugin_id: plug.plugin_id.clone(),
+                            action_id: spec.action_id.clone(),
+                        },
+                    ));
+                }
+                if !cat_rows.is_empty() {
+                    if show_category_headers {
+                        plug_controls.push(SettingsControlSpec::InfoCallout {
+                            text: cat.clone(),
+                            tone: SettingsTone::Muted,
+                            trailing_button: None,
+                        });
+                    }
+                    plug_controls.extend(cat_rows);
+                }
+            }
+
+            if !plug_controls.is_empty() {
+                let mut plug_card = SettingsCardSpec::new(&plug.plugin_name, plug_controls);
+                if has_plug_overrides {
+                    plug_card = plug_card.with_reset(
+                        "Reset Section",
+                        ShellSettingsMessage::ResetAllPluginKeybinds(plug.plugin_id.clone()),
+                    );
+                }
+                cards.push(plug_card);
+            }
+        }
+
+        SettingsSectionSpec::new(cards)
+    }
+
+    fn build_privacy_spec<H: SettingsPluginHost + ?Sized>(
+        &self,
+        host: &H,
+    ) -> SettingsSectionSpec<ShellSettingsMessage> {
+        let vm = self.privacy_cookies_view_model(host);
+        let mut cards = Vec::with_capacity(5);
+
+        // 1. Privacy & HTTP User-Agent Policy Card
+        let ua_reset = if vm.is_default_user_agent_modified {
+            SettingsButtonSpec::chip("Reset", ShellSettingsMessage::ResetDefaultUserAgent)
+        } else {
+            SettingsButtonSpec::disabled("Reset")
+        };
+        cards.push(
+            SettingsCardSpec::new(
+                "Privacy & HTTP User-Agent Policy",
+                vec![
+                    SettingsControlSpec::toggle_with_id(
+                        "bough_settings_privacy_account_in_private_toggle",
+                        "Use Account Cookies in Private Tabs",
+                        Some(
+                            "Allow Private Tabs and Private Windows to send AccountCookies (login and session tokens). Set-Cookie updates in Private Tabs remain ephemeral in RAM and are never written to disk."
+                                .to_string(),
+                        ),
+                        vm.use_account_cookies_in_private_tabs,
+                        ShellSettingsMessage::ToggleUseAccountCookiesInPrivateTabs,
+                    ),
+                    SettingsControlSpec::TextInput {
+                        label: "Global Default HTTP User-Agent".to_string(),
+                        description: Some(
+                            "Standard browser User-Agent sent when a domain does not have an imported or custom User-Agent binding."
+                                .to_string(),
+                        ),
+                        value: vm.default_user_agent_draft,
+                        placeholder: DEFAULT_SHELL_USER_AGENT.to_string(),
+                        is_password: false,
+                        input_width: Some(300.0),
+                        on_input: Arc::new(ShellSettingsMessage::SetDefaultUserAgent),
+                        on_submit: None,
+                        trailing_button: None,
+                        reset: Some(ua_reset),
+                    },
+                ],
+            )
+            .with_id("bough_settings_privacy_policy_card")
+            .with_subtitle(
+                "Control how AccountCookies behave in Private Tabs and configure the global fallback HTTP User-Agent.",
+            ),
+        );
+
+        // 2. Import Cookies & Browser Clearance Card
+        let mut scope_opts = vec![SettingsChoiceOption::new(
+            ALL_PLUGINS_COOKIE_SCOPE,
+            "All Enabled Plugins",
+            vm.import_scope == ALL_PLUGINS_COOKIE_SCOPE,
+            ShellSettingsMessage::SelectCookieImportScope(ALL_PLUGINS_COOKIE_SCOPE.to_string()),
+        )];
+        for target in &vm.targets {
+            scope_opts.push(SettingsChoiceOption::new(
+                format!("import_scope_{}", target.plugin_id),
+                target.plugin_name.clone(),
+                vm.import_scope == target.plugin_id,
+                ShellSettingsMessage::SelectCookieImportScope(target.plugin_id.clone()),
+            ));
+        }
+
+        let mut dom_opts = vec![SettingsChoiceOption::new(
+            "import_dom_auto",
+            "Auto-detect",
+            vm.import_domain_draft.trim().is_empty(),
+            ShellSettingsMessage::SetCookieImportDomain(String::new()),
+        )];
+        for dom in &vm.import_domain_pills {
+            dom_opts.push(SettingsChoiceOption::new(
+                format!("import_dom_{dom}"),
+                dom.clone(),
+                vm.import_domain_draft.trim().eq_ignore_ascii_case(dom),
+                ShellSettingsMessage::SetCookieImportDomain(dom.clone()),
+            ));
+        }
+
+        let import_text_btn = if !vm.import_text_draft.trim().is_empty() {
+            SettingsButtonSpec::primary_active(
+                "Import Text",
+                true,
+                ShellSettingsMessage::ImportCookiesFromText,
+            )
+        } else {
+            SettingsButtonSpec::disabled("Import Text")
+        };
+
+        cards.push(
+            SettingsCardSpec::new(
+                "Import Cookies & Browser Clearance",
+                vec![
+                    SettingsControlSpec::SegmentedChoices {
+                        label: Some("Target Plugin Scope".to_string()),
+                        description: None,
+                        options: scope_opts,
+                        trailing_badges: Vec::new(),
+                        reset: None,
+                    },
+                    SettingsControlSpec::SegmentedChoices {
+                        label: Some("Optional Domain Scope".to_string()),
+                        description: Some("For hostless Cookie: strings.".to_string()),
+                        options: dom_opts,
+                        trailing_badges: Vec::new(),
+                        reset: None,
+                    },
+                    SettingsControlSpec::TextInput {
+                        label: "Domain Override".to_string(),
+                        description: None,
+                        value: vm.import_domain_draft,
+                        placeholder: "e.g. desuarchive.org".to_string(),
+                        is_password: false,
+                        input_width: Some(220.0),
+                        on_input: Arc::new(ShellSettingsMessage::SetCookieImportDomain),
+                        on_submit: None,
+                        trailing_button: None,
+                        reset: None,
+                    },
+                    SettingsControlSpec::TextInput {
+                        label: "Raw Cookie / cURL Input".to_string(),
+                        description: None,
+                        value: vm.import_text_draft,
+                        placeholder:
+                            "Paste Copy as cURL, Request Headers, Cookie-Editor JSON, or cookies.txt…"
+                                .to_string(),
+                        is_password: false,
+                        input_width: Some(320.0),
+                        on_input: Arc::new(ShellSettingsMessage::SetCookieImportText),
+                        on_submit: Some(ShellSettingsMessage::ImportCookiesFromText),
+                        trailing_button: None,
+                        reset: None,
+                    },
+                    SettingsControlSpec::ButtonRow {
+                        label: None,
+                        description: None,
+                        buttons: vec![
+                            import_text_btn,
+                            SettingsButtonSpec::secondary(
+                                "📋 Paste & Import Clipboard",
+                                ShellSettingsMessage::PasteAndImportCookies,
+                            )
+                            .with_id("bough_settings_privacy_paste_import_btn"),
+                            SettingsButtonSpec::secondary(
+                                "📂 Import Cookie File…",
+                                ShellSettingsMessage::BrowseCookieImportFile,
+                            ),
+                            SettingsButtonSpec::secondary(
+                                "🌐 Import from Local Browser",
+                                ShellSettingsMessage::ImportCookiesFromLocalBrowser,
+                            )
+                            .with_id("bough_settings_privacy_local_browser_import_btn"),
+                        ],
+                    },
+                ],
+            )
+            .with_id("bough_settings_privacy_import_card")
+            .with_subtitle(
+                "Import Cloudflare clearance and session cookies from DevTools Copy as cURL, HTTP headers, Cookie-Editor JSON, Netscape cookies.txt, or local Firefox and Chromium profiles.",
+            ),
+        );
+
+        // 3. Stored Cookies & Per-Domain User-Agent Card
+        let mut insp_controls = Vec::new();
+        if vm.targets.is_empty() {
+            insp_controls.push(SettingsControlSpec::InfoCallout {
+                text: "No enabled plugins use cookie storage.".to_string(),
+                tone: SettingsTone::Muted,
+                trailing_button: None,
+            });
+        } else {
+            let plug_opts: Vec<SettingsChoiceOption<ShellSettingsMessage>> = vm
+                .targets
+                .iter()
+                .map(|target| {
+                    let is_active =
+                        vm.active_plugin_id.as_deref() == Some(target.plugin_id.as_str());
+                    let warn_suffix = if target.has_warning { " ⚠" } else { "" };
+                    let lbl = format!(
+                        "{} ({}){}",
+                        target.plugin_name, target.total_cookies, warn_suffix
+                    );
+                    SettingsChoiceOption::new(
+                        format!("insp_plug_{}", target.plugin_id),
+                        lbl,
+                        is_active,
+                        ShellSettingsMessage::SelectCookieInspectorPlugin(
+                            target.plugin_id.clone(),
+                        ),
+                    )
+                })
+                .collect();
+            let clear_plug_btn = vm
+                .active_plugin_id
+                .as_ref()
+                .filter(|_| vm.active_plugin_total_cookies > 0)
+                .map(|pid| {
+                    SettingsButtonSpec::danger(
+                        "Clear Plugin Cookies",
+                        ShellSettingsMessage::ClearPluginCookies {
+                            plugin_id: pid.clone(),
+                        },
+                    )
+                });
+            insp_controls.push(SettingsControlSpec::SegmentedChoices {
+                label: None,
+                description: None,
+                options: plug_opts,
+                trailing_badges: Vec::new(),
+                reset: clear_plug_btn,
+            });
+
+            if !vm.domains.is_empty() {
+                let dom_opts: Vec<SettingsChoiceOption<ShellSettingsMessage>> = vm
+                    .domains
+                    .iter()
+                    .map(|dom| {
+                        let is_active =
+                            vm.active_domain.as_deref() == Some(dom.domain_key.as_str());
+                        let flag = if dom.is_cf_challenged {
+                            " ⚠ CF"
+                        } else if dom.has_unverified_clearance_ua {
+                            " ⚠ UA"
+                        } else {
+                            ""
+                        };
+                        let lbl = format!("{} ({}){}", dom.domain_key, dom.cookie_count, flag);
+                        SettingsChoiceOption::new(
+                            format!("insp_dom_{}", dom.domain_key),
+                            lbl,
+                            is_active,
+                            ShellSettingsMessage::SelectCookieInspectorDomain(
+                                dom.domain_key.clone(),
+                            ),
+                        )
+                    })
+                    .collect();
+                insp_controls.push(SettingsControlSpec::SegmentedChoices {
+                    label: None,
+                    description: None,
+                    options: dom_opts,
+                    trailing_badges: Vec::new(),
+                    reset: None,
+                });
+            }
+
+            if let (Some(pid), Some(dom)) = (&vm.active_plugin_id, &vm.active_domain) {
+                let mut badges = vec![SettingsBadgeSpec::muted(dom.clone())];
+                if vm.active_domain_is_cf_challenged {
+                    badges.push(SettingsBadgeSpec::new("⚠ CF Challenge", SettingsTone::Danger));
+                }
+                if vm.active_domain_has_unverified_clearance_ua {
+                    badges.push(SettingsBadgeSpec::new("⚠ Unmatched UA", SettingsTone::Warning));
+                } else if vm.active_domain_has_custom_ua {
+                    badges.push(SettingsBadgeSpec::new(
+                        "✓ Bound User-Agent",
+                        SettingsTone::Success,
+                    ));
+                } else {
+                    badges.push(SettingsBadgeSpec::muted("Global Default User-Agent"));
+                }
+                insp_controls.push(SettingsControlSpec::StatusBadges { badges });
+
+                if vm.active_domain_has_unverified_clearance_ua {
+                    insp_controls.push(SettingsControlSpec::InfoCallout {
+                        text: format!(
+                            "⚠ cf_clearance is stored for {dom} without a matched browser User-Agent. Cloudflare binds cf_clearance to the exact User-Agent that solved the challenge — set this domain's User-Agent below or re-import via Copy as cURL or Import from Local Browser."
+                        ),
+                        tone: SettingsTone::Warning,
+                        trailing_button: None,
+                    });
+                }
+
+                let pid_for_ua = pid.clone();
+                let dom_for_ua = dom.clone();
+                let clear_ua = (vm.active_domain_has_custom_ua
+                    || !vm.active_domain_user_agent_draft.is_empty())
+                .then(|| {
+                    SettingsButtonSpec::chip(
+                        "Clear UA",
+                        ShellSettingsMessage::ClearCookieDomainUserAgent {
+                            plugin_id: pid.clone(),
+                            domain_key: dom.clone(),
+                        },
+                    )
+                });
+                insp_controls.push(SettingsControlSpec::TextInput {
+                    label: "Domain HTTP User-Agent".to_string(),
+                    description: Some(
+                        "Overrides the global User-Agent strictly for requests to this domain."
+                            .to_string(),
+                    ),
+                    value: vm.active_domain_user_agent_draft,
+                    placeholder: "Uses global default HTTP User-Agent".to_string(),
+                    is_password: false,
+                    input_width: Some(260.0),
+                    on_input: Arc::new(move |user_agent| {
+                        ShellSettingsMessage::SetCookieDomainUserAgent {
+                            plugin_id: pid_for_ua.clone(),
+                            domain_key: dom_for_ua.clone(),
+                            user_agent,
+                        }
+                    }),
+                    on_submit: None,
+                    trailing_button: None,
+                    reset: clear_ua,
+                });
+
+                if vm.cookies.is_empty() {
+                    insp_controls.push(SettingsControlSpec::InfoCallout {
+                        text: format!("No cookies stored for {dom}."),
+                        tone: SettingsTone::Muted,
+                        trailing_button: None,
+                    });
+                } else {
+                    for cookie in &vm.cookies {
+                        let exp_txt = if cookie.is_expired {
+                            "⚠ Expired"
+                        } else {
+                            cookie.expiry_label.as_str()
+                        };
+                        let desc = if cookie.path != "/" {
+                            format!("{} · Path: {} · {exp_txt}", cookie.value_preview, cookie.path)
+                        } else {
+                            format!("{} · {exp_txt}", cookie.value_preview)
+                        };
+                        insp_controls.push(SettingsControlSpec::ButtonRow {
+                            label: Some(cookie.name.clone()),
+                            description: Some(desc),
+                            buttons: vec![
+                                SettingsButtonSpec::primary_active(
+                                    cookie.class.label(),
+                                    cookie.class == CookieClass::Access,
+                                    ShellSettingsMessage::ToggleCookieClass {
+                                        plugin_id: pid.clone(),
+                                        domain_key: dom.clone(),
+                                        cookie_name: cookie.name.clone(),
+                                    },
+                                )
+                                .with_id(format!("bough_settings_cookie_class_{}", cookie.name)),
+                                SettingsButtonSpec::chip(
+                                    "✕",
+                                    ShellSettingsMessage::DeleteStoredCookie {
+                                        plugin_id: pid.clone(),
+                                        domain_key: dom.clone(),
+                                        cookie_name: cookie.name.clone(),
+                                    },
+                                ),
+                            ],
+                        });
+                    }
+                }
+
+                if !vm.cookies.is_empty() || vm.active_domain_has_custom_ua {
+                    insp_controls.push(SettingsControlSpec::ButtonRow {
+                        label: None,
+                        description: None,
+                        buttons: vec![
+                            SettingsButtonSpec::secondary(
+                                "Clear Domain",
+                                ShellSettingsMessage::ClearCookieDomain {
+                                    plugin_id: pid.clone(),
+                                    domain_key: dom.clone(),
+                                },
+                            )
+                            .with_id("bough_settings_privacy_clear_domain_btn"),
+                        ],
+                    });
+                }
+            }
+        }
+        cards.push(
+            SettingsCardSpec::new("Stored Cookies & Per-Domain User-Agent", insp_controls)
+                .with_id("bough_settings_privacy_inspector_card")
+                .with_subtitle(
+                    "Inspect per-plugin origin jars, verify Cloudflare User-Agent bindings, and toggle cookies between Access and Account privacy classes.",
+                ),
+        );
+
+        // 4. Fallback External Browser Command Card
+        cards.push(
+            SettingsCardSpec::new(
+                "Fallback External Browser Command",
+                vec![SettingsControlSpec::TextInput {
+                    label: "Browser Command".to_string(),
+                    description: Some(
+                        "Optional explicit command (for example: firefox or chromium %u)."
+                            .to_string(),
+                    ),
+                    value: self.fallback_browser_draft.clone(),
+                    placeholder: "e.g. firefox --new-tab %u".to_string(),
+                    is_password: false,
+                    input_width: Some(280.0),
+                    on_input: Arc::new(ShellSettingsMessage::SetFallbackBrowser),
+                    on_submit: None,
+                    trailing_button: None,
+                    reset: None,
+                }],
+            )
+            .with_subtitle(
+                "Used when opening unclaimed links and prevents recursive OS default-browser loops when Bough handles HTTP links.",
+            ),
+        );
+
+        // 5. Closed Tabs & Windows History Card
+        cards.push(
+            SettingsCardSpec::new(
+                "Closed Tabs & Windows History",
+                vec![SettingsControlSpec::ButtonRow {
+                    label: Some("Recently Closed History".to_string()),
+                    description: Some(
+                        "Clears recently closed tabs and windows from the current session."
+                            .to_string(),
+                    ),
+                    buttons: vec![SettingsButtonSpec::secondary(
+                        "Clear Closed History",
+                        ShellSettingsMessage::ClearClosedHistory,
+                    )],
+                }],
+            )
+            .with_subtitle(
+                "Private tabs and private windows never touch disk and automatically purge RAM caches when closed.",
+            ),
+        );
+
+        SettingsSectionSpec::new(cards)
+    }
+
+    fn build_plugins_spec(
+        &self,
+        plugins: &[PluginSettingsSummary],
+    ) -> SettingsSectionSpec<ShellSettingsMessage> {
+        let mut cards = Vec::with_capacity(plugins.len() + 1);
+        cards.push(
+            SettingsCardSpec::new(
+                "Installed Plugins & URL Routing Priority",
+                vec![SettingsControlSpec::InfoCallout {
+                    text: "Enabled plugins are queried from top to bottom when routing URLs. Disabling a plugin preserves its open tabs non-destructively as dormant tabs.".to_string(),
+                    tone: SettingsTone::Info,
+                    trailing_button: None,
+                }],
+            ),
+        );
+
+        for (idx, plug) in plugins.iter().enumerate() {
+            let status_badge = if plug.enabled { "Enabled" } else { "Disabled" };
+            let tone = if plug.enabled {
+                SettingsTone::Success
+            } else {
+                SettingsTone::Muted
+            };
+            let mut action_btns = Vec::new();
+            if idx > 0 {
+                action_btns.push(SettingsButtonSpec::secondary(
+                    "↑",
+                    ShellSettingsMessage::MovePluginPriority {
+                        plugin_id: plug.plugin_id.clone(),
+                        up: true,
+                    },
+                ));
+            }
+            if idx + 1 < plugins.len() {
+                action_btns.push(SettingsButtonSpec::secondary(
+                    "↓",
+                    ShellSettingsMessage::MovePluginPriority {
+                        plugin_id: plug.plugin_id.clone(),
+                        up: false,
+                    },
+                ));
+            }
+            if plug.enabled
+                && let Some((sid, _)) = plug.sections.first()
+            {
+                action_btns.push(SettingsButtonSpec::secondary(
+                    "Configure",
+                    ShellSettingsMessage::SelectSection(format!("{}:{sid}", plug.plugin_id)),
+                ));
+            }
+            action_btns.push(SettingsButtonSpec::secondary(
+                if plug.enabled { "Disable" } else { "Enable" },
+                ShellSettingsMessage::TogglePluginEnabled {
+                    plugin_id: plug.plugin_id.clone(),
+                    enabled: !plug.enabled,
+                },
+            ));
+
+            let current_theme = self
+                .settings
+                .plugin_themes
+                .get(&plug.plugin_id)
+                .map(|o| o.theme.as_str());
+            let theme_opts =
+                self.build_plugin_theme_override_options(&plug.plugin_id, current_theme);
+            let theme_reset = current_theme.is_some().then(|| {
+                SettingsButtonSpec::chip(
+                    "Reset",
+                    ShellSettingsMessage::SetPluginThemeOverride {
+                        plugin_id: plug.plugin_id.clone(),
+                        theme: None,
+                    },
+                )
+            });
+
+            cards.push(
+                SettingsCardSpec::new(
+                    format!("#{} {}", idx + 1, plug.plugin_name),
+                    vec![
+                        SettingsControlSpec::StatusBadges {
+                            badges: vec![SettingsBadgeSpec::new(
+                                format!("({}) — {status_badge}", plug.plugin_id),
+                                tone,
+                            )],
+                        },
+                        SettingsControlSpec::ButtonRow {
+                            label: Some("Routing & Status".to_string()),
+                            description: None,
+                            buttons: action_btns,
+                        },
+                        SettingsControlSpec::SegmentedChoices {
+                            label: Some("Theme Override".to_string()),
+                            description: Some(
+                                "Per-plugin palette preference when viewing tabs owned by this plugin."
+                                    .to_string(),
+                            ),
+                            options: theme_opts,
+                            trailing_badges: Vec::new(),
+                            reset: theme_reset,
+                        },
+                    ],
+                )
+                .with_subtitle(plug.description.clone()),
+            );
+        }
+
+        SettingsSectionSpec::new(cards)
+    }
+
+    fn build_backup_spec(&self) -> SettingsSectionSpec<ShellSettingsMessage> {
+        let default_backup_str = self
+            .profile
+            .default_settings_backup_path()
+            .to_string_lossy()
+            .into_owned();
+        let show_backup_reset = self.backup_path_draft.trim() != default_backup_str;
+
+        let mut backup_path_data = SettingsPathRowData::new(
+            "Settings Bundle Backup File",
+            "Path to settings-backup.json...",
+            &self.backup_path_draft,
+            &default_backup_str,
+            ShellSettingsMessage::BackupPathChanged,
+        )
+        .with_on_browse(ShellSettingsMessage::BrowseSettingsBackupFile)
+        .with_open_folder(ShellSettingsMessage::OpenBackupFolder)
+        .with_reset(show_backup_reset.then_some(ShellSettingsMessage::ResetSettingsBackupPath));
+        backup_path_data.show_active_caption = false;
+
+        let bundle_card = SettingsCardSpec::new(
+            "Export & Import Settings Bundle",
+            vec![
+                SettingsControlSpec::PathRow(backup_path_data),
+                SettingsControlSpec::ButtonRow {
+                    label: None,
+                    description: None,
+                    buttons: vec![
+                        SettingsButtonSpec::secondary(
+                            "Export All Settings",
+                            ShellSettingsMessage::ExportAllSettings,
+                        ),
+                        SettingsButtonSpec::secondary(
+                            "Export to File…",
+                            ShellSettingsMessage::BrowseExportSettingsFile,
+                        ),
+                        SettingsButtonSpec::secondary(
+                            "Import All Settings",
+                            ShellSettingsMessage::ImportAllSettings,
+                        ),
+                        SettingsButtonSpec::secondary(
+                            "Import from File…",
+                            ShellSettingsMessage::BrowseImportSettingsFile,
+                        ),
+                    ],
+                },
+            ],
+        )
+        .with_subtitle(
+            "Saves or restores Browser Shell preferences and every registered plugin's configuration in a single portable JSON file. Authentication cookies, open tab sessions, and downloaded archives are never exported or overwritten.",
+        );
+
+        let default_config_str = self.profile.default_config_dir.to_string_lossy().into_owned();
+        let default_data_str = self.profile.default_data_dir.to_string_lossy().into_owned();
+        let default_session_str = self
+            .profile
+            .default_session_file_path()
+            .to_string_lossy()
+            .into_owned();
+        let active_config_str = self.profile.config_dir.to_string_lossy().into_owned();
+        let active_data_str = self.profile.data_dir.to_string_lossy().into_owned();
+        let active_session_str = self
+            .profile
+            .session_file_path()
+            .to_string_lossy()
+            .into_owned();
+
+        let is_config_custom = self.profile.config_dir != self.profile.default_config_dir;
+        let is_data_custom = self.profile.data_dir != self.profile.default_data_dir;
+        let is_session_custom = self.profile.custom_session_file.is_some();
+
+        let show_config_reset =
+            is_config_custom || self.profile_config_dir_draft.trim() != default_config_str;
+        let show_data_reset =
+            is_data_custom || self.profile_data_dir_draft.trim() != default_data_str;
+        let show_session_reset =
+            is_session_custom || self.profile_session_file_draft.trim() != default_session_str;
+
+        let mut cfg_row = SettingsPathRowData::new(
+            "Config Directory",
+            "Path to config directory...",
+            &self.profile_config_dir_draft,
+            &active_config_str,
+            ShellSettingsMessage::ProfileConfigDirChanged,
+        )
+        .with_save(ShellSettingsMessage::SaveProfileConfigDir)
+        .with_on_browse(ShellSettingsMessage::BrowseProfileConfigDir)
+        .with_open_folder(ShellSettingsMessage::OpenProfileConfigFolder)
+        .with_reset(show_config_reset.then_some(ShellSettingsMessage::ResetProfileConfigDir));
+        cfg_row.show_active_caption = is_config_custom;
+
+        let mut data_row = SettingsPathRowData::new(
+            "Data Directory",
+            "Path to data directory...",
+            &self.profile_data_dir_draft,
+            &active_data_str,
+            ShellSettingsMessage::ProfileDataDirChanged,
+        )
+        .with_save(ShellSettingsMessage::SaveProfileDataDir)
+        .with_on_browse(ShellSettingsMessage::BrowseProfileDataDir)
+        .with_open_folder(ShellSettingsMessage::OpenProfileDataFolder)
+        .with_reset(show_data_reset.then_some(ShellSettingsMessage::ResetProfileDataDir));
+        data_row.show_active_caption = is_data_custom;
+
+        let mut sess_row = SettingsPathRowData::new(
+            "Session File",
+            "Path to tab_tree_session.json...",
+            &self.profile_session_file_draft,
+            &active_session_str,
+            ShellSettingsMessage::ProfileSessionFileChanged,
+        )
+        .with_save(ShellSettingsMessage::SaveProfileSessionFile)
+        .with_on_browse(ShellSettingsMessage::BrowseProfileSessionFile)
+        .with_open_folder(ShellSettingsMessage::OpenProfileSessionFolder)
+        .with_reset(show_session_reset.then_some(ShellSettingsMessage::ResetProfileSessionFile));
+        sess_row.show_active_caption = is_session_custom;
+
+        let profile_paths_card = SettingsCardSpec::new(
+            "Active Profile Paths",
+            vec![
+                SettingsControlSpec::PathRow(cfg_row),
+                SettingsControlSpec::PathRow(data_row),
+                SettingsControlSpec::PathRow(sess_row),
+            ],
+        )
+        .with_subtitle(
+            "Configure where Browser Shell preferences, plugin data, and Tree Style Tab sessions are stored for this profile.",
+        );
+
+        let is_confirming_all =
+            matches!(self.pending_reset, Some(PendingSettingsReset::AllSettings));
+        let reset_controls = if is_confirming_all {
+            vec![
+                SettingsControlSpec::InfoCallout {
+                    text: "Confirm resetting all Browser Shell and plugin settings to factory defaults?"
+                        .to_string(),
+                    tone: SettingsTone::Danger,
+                    trailing_button: None,
+                },
+                SettingsControlSpec::ButtonRow {
+                    label: None,
+                    description: None,
+                    buttons: vec![
+                        SettingsButtonSpec::danger(
+                            "Confirm Reset All",
+                            ShellSettingsMessage::ConfirmPendingReset,
+                        ),
+                        SettingsButtonSpec::secondary(
+                            "Cancel",
+                            ShellSettingsMessage::CancelPendingReset,
+                        ),
+                    ],
+                },
+            ]
+        } else {
+            vec![SettingsControlSpec::ButtonRow {
+                label: None,
+                description: None,
+                buttons: vec![SettingsButtonSpec::danger(
+                    "Reset All Settings to Default",
+                    ShellSettingsMessage::RequestResetAllSettings,
+                )],
+            }]
+        };
+        let reset_card = SettingsCardSpec::new("Reset All Settings to Default", reset_controls)
+            .with_subtitle(
+                "Restores factory defaults across Browser Shell themes, keybindings, plugin routing, profile paths, and all registered plugin settings immediately. Cookies, open tabs, and local archives are preserved.",
+            );
+
+        SettingsSectionSpec::new(vec![bundle_card, profile_paths_card, reset_card])
     }
 }
 
@@ -4160,5 +5806,308 @@ mod tests {
                 .value,
             "async_file_cf"
         );
+    }
+
+    #[test]
+    fn test_global_section_specs_all_5_sections_color_hex_swatches_and_live_keybind_recording() {
+        use crate::settings_spec::{SettingsControlSpec, SettingsTone, parse_hex_rgba};
+        use bough_core::{
+            DomainKeyCode, DomainNamedKey, ImageScalingMode, KeyPressInput, PluginKeybindSpec,
+            STREAM_ACTION_BOTTOM, STREAM_ACTION_TOP,
+        };
+        use std::time::{Duration, Instant};
+
+        struct KeybindAndCookiePlugin {
+            id: &'static str,
+            name: &'static str,
+            domain: &'static str,
+            store: SharedCookieStore,
+        }
+
+        impl PluginCore for KeybindAndCookiePlugin {
+            type Route = String;
+            type Settings = ();
+            type Message = ();
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                self.id
+            }
+
+            fn name(&self) -> &'static str {
+                self.name
+            }
+
+            fn description(&self) -> &'static str {
+                "Test plugin for declarative global settings"
+            }
+
+            fn settings_sections(&self) -> Vec<crate::route::PluginSettingsSection> {
+                vec![crate::route::PluginSettingsSection {
+                    id: "general".to_string(),
+                    label: "General".to_string(),
+                }]
+            }
+
+            fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
+                vec![PluginKeybindSpec {
+                    action_id: "refresh_feed".to_string(),
+                    label: "Refresh Feed".to_string(),
+                    category: Some("Navigation".to_string()),
+                    default_sequences: vec!["r".to_string()],
+                    allow_while_input_focused: false,
+                }]
+            }
+
+            fn route_meta(&self, r: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("{}://{r}", self.id)),
+                    default_title: r.clone(),
+                    icon: "🔌".to_string(),
+                    display_type: "Test".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                _input: &str,
+                _active: Option<&Self::Route>,
+                _priv: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                None
+            }
+
+            fn update(
+                &mut self,
+                _ctx: crate::plugin::PluginUpdateContext,
+                _state: crate::plugin::PluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: Self::Message,
+            ) -> crate::plugin::PluginOutcome<Self::Route, Self::Message> {
+                crate::plugin::PluginOutcome::none()
+            }
+
+            fn cookie_store(&self) -> Option<SharedCookieStore> {
+                Some(self.store.clone())
+            }
+
+            fn cookie_domains(&self) -> Vec<CookieDomainSpec> {
+                vec![CookieDomainSpec::new(self.domain)]
+            }
+        }
+
+        assert_eq!(parse_hex_rgba("#ff3366"), Some([0xff, 0x33, 0x66, 0xff]));
+        assert_eq!(parse_hex_rgba("11223380"), Some([0x11, 0x22, 0x33, 0x80]));
+        assert_eq!(parse_hex_rgba("#12"), None);
+
+        let sandbox = TestSandbox::new("global_section_spec_all_5");
+        let mut ctrl = SettingsController::sandboxed(sandbox.path());
+        let alpha_store = SharedCookieStore::in_memory_with_specs(
+            "alpha.example",
+            &[CookieDomainSpec::new("alpha.example")],
+        );
+        let _ = alpha_store.import_from_str(
+            "Cookie: cf_clearance=spec_cf_tok",
+            Some("alpha.example"),
+            "cf_clearance",
+            false,
+        );
+        let mut router = RuntimeRouter::new()
+            .with_plugin(KeybindAndCookiePlugin {
+                id: "alpha",
+                name: "Alpha Plugin",
+                domain: "alpha.example",
+                store: alpha_store,
+            })
+            .with_plugin(KeybindAndCookiePlugin {
+                id: "beta",
+                name: "Beta Plugin",
+                domain: "beta.example",
+                store: SharedCookieStore::in_memory(),
+            });
+
+        // 1. Appearance spec: switch to custom, test valid & malformed ColorHexRow swatches + .map(...)
+        let _ = ctrl.set_global_theme("custom");
+        let _ = ctrl.set_custom_color("accent", "#ff3366");
+        let _ = ctrl.set_custom_color("bg_base", "#12");
+        ctrl.set_image_scaling_mode(ImageScalingMode::DirectGpu);
+
+        let app_spec = ctrl.global_section_spec("appearance", &router);
+        assert!(!app_spec.is_empty());
+        let mapped_app = app_spec.map(|msg| format!("{msg:?}"));
+        let mut saw_valid_accent = false;
+        let mut saw_invalid_bg = false;
+        for c in mapped_app.iter_controls() {
+            if let SettingsControlSpec::ColorHexRow {
+                label,
+                value,
+                preview_rgba,
+                fallback_rgba,
+                ..
+            } = c
+            {
+                if label == "Primary Accent" {
+                    assert_eq!(value, "#ff3366");
+                    assert_eq!(*preview_rgba, Some([0xff, 0x33, 0x66, 0xff]));
+                    saw_valid_accent = true;
+                }
+                if label == "Base Canvas" {
+                    assert_eq!(value, "#12");
+                    assert_eq!(*preview_rgba, None);
+                    assert!(fallback_rgba.is_some());
+                    saw_invalid_bg = true;
+                }
+            }
+        }
+        assert!(saw_valid_accent && saw_invalid_bg);
+
+        // 2. Keybindings spec & SettingsController chord recording (single chord, multi-chord, timeout, Escape cancel, collision badge)
+        assert!(!ctrl.is_recording_keybind());
+        let _ = ctrl.handle(
+            SettingsEvent::ui(
+                ShellSettingsMessage::StartRecordingKeybind(KeybindDraftKey::Shell(
+                    "new_tab".to_string(),
+                )),
+                true,
+            ),
+            &mut router,
+        );
+        assert!(ctrl.is_recording_keybind());
+
+        let kb_recording_spec = ctrl.global_section_spec("keybindings", &router);
+        let new_tab_row = kb_recording_spec
+            .iter_controls()
+            .find_map(|c| match c {
+                SettingsControlSpec::KeybindCaptureRow {
+                    label,
+                    is_recording,
+                    recording_prompt,
+                    ..
+                } if label == "New Tab" => Some((*is_recording, recording_prompt.clone())),
+                _ => None,
+            })
+            .expect("New Tab KeybindCaptureRow");
+        assert!(new_tab_row.0);
+        assert_eq!(new_tab_row.1, "Press keys… (Esc to cancel)");
+
+        // Press Ctrl+w then Enter -> commits "Ctrl+w" to new_tab and strips from close_active_tab
+        let _ = ctrl.handle_recording_key_input(
+            KeyPressInput::char("w", DomainKeyCode::KeyW).with_ctrl(),
+            &mut router,
+        );
+        let _ = ctrl.handle_recording_key_input(
+            KeyPressInput::named(DomainNamedKey::Enter, DomainKeyCode::Enter),
+            &mut router,
+        );
+        assert!(!ctrl.is_recording_keybind());
+        assert_eq!(
+            ctrl.shell_settings().shell_keybinds.get("new_tab"),
+            Some(&vec!["Ctrl+w".to_string()])
+        );
+        assert!(
+            !ctrl
+                .shell_settings()
+                .shell_keybinds
+                .get("close_active_tab")
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case("Ctrl+w"))
+        );
+
+        // Multi-chord capture (`g m`) via timeout auto-commit (does NOT strip `g g` on top!)
+        ctrl.begin_keybind_recording(
+            KeybindDraftKey::Stream(STREAM_ACTION_BOTTOM.to_string()),
+            true,
+        );
+        let _ = ctrl.handle_recording_key_input(
+            KeyPressInput::char("g", DomainKeyCode::KeyG),
+            &mut router,
+        );
+        let _ = ctrl.handle_recording_key_input(
+            KeyPressInput::char("m", DomainKeyCode::KeyM),
+            &mut router,
+        );
+        assert!(
+            ctrl.flush_recording_timeout(
+                Instant::now() + Duration::from_secs(3),
+                Duration::from_millis(1500),
+                &mut router,
+            )
+            .is_some()
+        );
+        assert!(!ctrl.is_recording_keybind());
+        assert_eq!(
+            ctrl.shell_settings()
+                .stream_keybinds
+                .get(STREAM_ACTION_BOTTOM),
+            Some(&vec!["g m".to_string()])
+        );
+        assert!(!ctrl.shell_settings().stream_keybinds.contains_key(STREAM_ACTION_TOP));
+
+        // Escape cancels recording without mutating binding
+        ctrl.begin_keybind_recording(KeybindDraftKey::Shell("open_search".to_string()), true);
+        let _ = ctrl.handle_recording_key_input(
+            KeyPressInput::char("p", DomainKeyCode::KeyP).with_ctrl(),
+            &mut router,
+        );
+        let _ = ctrl.handle_recording_key_input(
+            KeyPressInput::named(DomainNamedKey::Escape, DomainKeyCode::Escape),
+            &mut router,
+        );
+        assert!(!ctrl.is_recording_keybind());
+        assert!(!ctrl.shell_settings().shell_keybinds.contains_key("open_search"));
+
+        // Bind plugin action to Ctrl+w -> verify collision_badge appears on KeybindCaptureRow!
+        ctrl.set_plugin_keybind("alpha", "refresh_feed", "Ctrl+w", &mut router);
+        let kb_collision_spec = ctrl.global_section_spec("keybindings", &router);
+        let has_collision_badge = kb_collision_spec.iter_controls().any(|c| {
+            matches!(
+                c,
+                SettingsControlSpec::KeybindCaptureRow {
+                    label,
+                    collision_badge: Some(badge),
+                    ..
+                } if label == "Refresh Feed" && badge.tone == SettingsTone::Warning && badge.label.contains("New Tab")
+            )
+        });
+        assert!(has_collision_badge, "Expected collision badge on overlapping plugin KeybindCaptureRow");
+
+        // 3. Session & Privacy spec: verifies unmatched-UA warning callout & cookie class row
+        let priv_spec = ctrl.global_section_spec("privacy", &router);
+        assert_eq!(priv_spec.cards.len(), 5);
+        assert!(priv_spec.iter_controls().any(|c| {
+            matches!(
+                c,
+                SettingsControlSpec::InfoCallout { text, tone: SettingsTone::Warning, .. }
+                if text.contains("cf_clearance")
+            )
+        }));
+
+        // 4. Plugins spec: priority buttons, enable/disable, and per-plugin Theme Override choices
+        let plug_spec = ctrl.global_section_spec("plugins", &router);
+        assert!(!plug_spec.is_empty());
+        assert!(plug_spec.iter_controls().any(|c| {
+            matches!(
+                c,
+                SettingsControlSpec::SegmentedChoices { label: Some(lbl), .. }
+                if lbl == "Theme Override"
+            )
+        }));
+
+        // 5. Backup & Reset spec: 4 PathRows (backup bundle + 3 profile paths) + inline factory reset confirmation
+        ctrl.request_reset(PendingSettingsReset::AllSettings);
+        let backup_spec = ctrl.global_section_spec("backup", &router);
+        let path_row_count = backup_spec
+            .iter_controls()
+            .filter(|c| matches!(c, SettingsControlSpec::PathRow(_)))
+            .count();
+        assert_eq!(path_row_count, 4);
+        assert!(backup_spec.iter_controls().any(|c| {
+            matches!(
+                c,
+                SettingsControlSpec::ButtonRow { buttons, .. }
+                if buttons.iter().any(|b| b.label == "Confirm Reset All")
+            )
+        }));
     }
 }

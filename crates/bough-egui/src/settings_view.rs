@@ -1,20 +1,13 @@
 //! Shell & plugin settings surface (`SettingsWindow` and `bough://settings` `SettingsTab`).
 
-use bough_core::{
-    CookieClass, CustomColors, DEFAULT_SHELL_USER_AGENT, ImageScalingMode, KeybindCollision,
-    KeybindSequence, ShellCommand, ThemePreset, default_shell_keybinds,
-    default_stream_keybind_specs, parse_keybind_sequence_csv,
-};
 use bough_runtime::{
-    ALL_PLUGINS_COOKIE_SCOPE, ColorDraftKey, KeybindDraftKey, PendingSettingsReset,
-    PluginSettingsSummary, PrivacyCookiesViewModel, ProfilePathKind, SettingsControlSpec,
-    SettingsEvent, SettingsStatus, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
-    ordered_settings_sections,
+    PendingSettingsReset, PluginSettingsSummary, SettingsBadgeSpec, SettingsControlSpec,
+    SettingsEvent, SettingsStatus, SettingsTone, ShellSettingsMessage, ordered_settings_sections,
 };
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Stroke, Vec2};
 
-use crate::shell::{BrowserShell, KeybindRecordingState};
-use crate::theme::{AppPalette, contrast_text_on_color, hex_to_color32};
+use crate::shell::BrowserShell;
+use crate::theme::{AppPalette, contrast_text_on_color};
 
 /// Settings surface width threshold below which the `210px` left rail collapses into a wrapping top bar.
 pub const SETTINGS_TOP_NAV_BREAKPOINT: f32 = 680.0;
@@ -24,31 +17,6 @@ pub const SETTINGS_ROW_STACK_BREAKPOINT: f32 = 500.0;
 
 /// Fixed height reserved at the bottom of `SettingsWindow` / `SettingsTab` for non-shifting status notifications.
 pub const SETTINGS_STATUS_FOOTER_HEIGHT: f32 = 28.0;
-
-#[derive(Debug, Clone)]
-enum KeybindRowRecordingAction {
-    Start(KeybindDraftKey),
-    Finish,
-    Cancel,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum ColorScope<'a> {
-    Global,
-    Plugin(&'a str),
-}
-
-impl ColorScope<'_> {
-    fn key(self, field: &str) -> ColorDraftKey {
-        match self {
-            ColorScope::Global => ColorDraftKey::Global(field.to_string()),
-            ColorScope::Plugin(plugin_id) => ColorDraftKey::Plugin {
-                plugin_id: plugin_id.to_string(),
-                field: field.to_string(),
-            },
-        }
-    }
-}
 
 fn ui_settings_colored_pill(
     ui: &mut egui::Ui,
@@ -400,24 +368,13 @@ pub fn ui_settings_surface(
         .and_then(|(pid, _)| summaries.iter().find(|s| s.plugin_id == pid))
         .map(|s| (s.plugin_id.clone(), s.plugin_name.clone()));
 
-    let mut collisions =
-        shell
-            .router
-            .keybind_collisions(shell.settings.compiled_keybinds(), &shell.settings, is_standalone);
-    collisions.extend(
-        shell
-            .settings
-            .compiled_stream_keybinds()
-            .detect_shell_collisions(UNIFIED_FEED_KEYBIND_SCOPE, shell.settings.compiled_keybinds()),
-    );
-
     let surface_w = ui.available_width().max(260.0);
     let use_top_nav = surface_w < SETTINGS_TOP_NAV_BREAKPOINT;
 
     let mut shell_msgs: Vec<ShellSettingsMessage> = Vec::new();
+    let mut shell_dialogs: Vec<bough_runtime::FileDialogRequest<ShellSettingsMessage>> = Vec::new();
     let mut plugin_msgs = Vec::new();
     let mut plugin_dialogs = Vec::new();
-    let mut recording_act: Option<KeybindRowRecordingAction> = None;
 
     // 1. Top Toolbar
     egui::Panel::top(egui::Id::unique(("bough_settings_toolbar", from_window)))
@@ -497,7 +454,7 @@ pub fn ui_settings_surface(
             }
         });
 
-    // 3. Optional Inline Two-Step Reset Confirmation Banner (`AllSettings` / `PluginSettings`)
+    // 3. Optional Inline Two-Step Reset Confirmation Banner (`AllSettings` / `PluginSettings` / `AllKeybindings`)
     match shell.settings.pending_reset().cloned() {
         Some(PendingSettingsReset::AllSettings) => {
             egui::Panel::top(egui::Id::unique(("bough_settings_reset_banner", from_window)))
@@ -537,7 +494,25 @@ pub fn ui_settings_surface(
                     );
                 });
         }
-        _ => {}
+        Some(PendingSettingsReset::AllKeybindings) => {
+            egui::Panel::top(egui::Id::unique(("bough_settings_reset_banner", from_window)))
+                .frame(
+                    Frame::NONE
+                        .fill(p.bg_card)
+                        .stroke(Stroke::new(1.0, p.danger))
+                        .inner_margin(Margin::symmetric(14, 8)),
+                )
+                .show(ui, |b_ui| {
+                    ui_inline_confirm_banner(
+                        b_ui,
+                        "Reset all Browser Shell, Unified Feed, and plugin keyboard shortcuts to factory defaults?",
+                        "Confirm Reset All Shortcuts",
+                        &p,
+                        &mut shell_msgs,
+                    );
+                });
+        }
+        None => {}
     }
 
     // 4. Responsive Navigation (`< 680px` top wrapping bar vs `>= 680px` `210px` left rail)
@@ -613,80 +588,24 @@ pub fn ui_settings_surface(
                                     &mut plugin_dialogs,
                                 );
                             } else {
-                                match resolved_section.as_str() {
-                                    "keybindings" => ui_keybindings_section(
-                                        ui,
-                                        &shell.settings,
-                                        is_standalone,
-                                        &summaries,
-                                        &collisions,
-                                        shell.recording_keybind.as_ref(),
-                                        detail_width,
-                                        &p,
-                                        &mut shell_msgs,
-                                        &mut recording_act,
-                                    ),
-                                    "privacy" => {
-                                        let privacy_vm = shell
-                                            .settings
-                                            .privacy_cookies_view_model(&shell.router);
-                                        ui_privacy_section(
-                                            ui,
-                                            &shell.settings,
-                                            &privacy_vm,
-                                            detail_width,
-                                            &p,
-                                            &mut shell_msgs,
-                                        );
-                                    }
-                                    "plugins" if !is_standalone => ui_plugins_section(
-                                        ui,
-                                        &summaries,
-                                        detail_width,
-                                        &p,
-                                        &mut shell_msgs,
-                                    ),
-                                    "backup" => {
-                                        ui_backup_section(ui, &shell.settings, &p, &mut shell_msgs);
-                                    }
-                                    _ => ui_appearance_section(
-                                        ui,
-                                        &shell.settings,
-                                        is_standalone,
-                                        &summaries,
-                                        detail_width,
-                                        &p,
-                                        &mut shell_msgs,
-                                    ),
-                                }
+                                let global_spec = shell
+                                    .settings
+                                    .global_section_spec(&resolved_section, &shell.router);
+                                render_settings_section_spec(
+                                    ui,
+                                    &global_spec,
+                                    detail_width,
+                                    &p,
+                                    &mut shell_msgs,
+                                    &mut shell_dialogs,
+                                );
                             }
                         });
                 });
         });
 
-    if let Some(act) = recording_act {
-        match act {
-            KeybindRowRecordingAction::Start(target) => {
-                shell.begin_keybind_recording(target, from_window);
-            }
-            KeybindRowRecordingAction::Finish => {
-                shell.finish_keybind_recording();
-            }
-            KeybindRowRecordingAction::Cancel => {
-                shell.cancel_keybind_recording();
-            }
-        }
-    }
-
+    let _ = shell_dialogs;
     for msg in shell_msgs {
-        if matches!(msg, ShellSettingsMessage::SelectSection(_))
-            && shell
-                .recording_keybind
-                .as_ref()
-                .is_some_and(|r| r.from_window == from_window)
-        {
-            shell.cancel_keybind_recording();
-        }
         let out = shell
             .settings
             .handle(SettingsEvent::ui(msg, from_window), &mut shell.router);
@@ -711,7 +630,6 @@ pub fn ui_settings_badge_spec(
     badge: &bough_runtime::SettingsBadgeSpec,
     palette: &AppPalette,
 ) {
-    use bough_runtime::SettingsTone;
     if badge.tone == SettingsTone::Muted {
         ui_settings_pill(ui, &badge.label, palette);
         return;
@@ -765,9 +683,10 @@ pub fn ui_settings_button_spec<M: Clone>(
     }
 }
 
-/// Renders a complete declarative [`bough_runtime::SettingsSectionSpec<M>`] covering all 10
+/// Renders a complete declarative [`bough_runtime::SettingsSectionSpec<M>`] covering all 12
 /// [`SettingsControlSpec<M>`] variants (`Toggle`, `Stepper`, `TextInput`, `InputRow`,
-/// `SegmentedChoices`, `PathRow`, `TextArea`, `StatusBadges`, `InfoCallout`, and `ButtonRow`).
+/// `SegmentedChoices`, `PathRow`, `TextArea`, `StatusBadges`, `InfoCallout`, `ButtonRow`,
+/// `ColorHexRow`, and `KeybindCaptureRow`).
 pub fn render_settings_section_spec<M: Clone>(
     ui: &mut egui::Ui,
     spec: &bough_runtime::SettingsSectionSpec<M>,
@@ -776,8 +695,6 @@ pub fn render_settings_section_spec<M: Clone>(
     out_msgs: &mut Vec<M>,
     out_dialogs: &mut Vec<bough_runtime::FileDialogRequest<M>>,
 ) {
-    use bough_runtime::SettingsTone;
-
     for (card_idx, card) in spec.cards.iter().enumerate() {
         let (rst_clicked, ()) = ui_settings_card(
             ui,
@@ -793,6 +710,7 @@ pub fn render_settings_section_spec<M: Clone>(
                     let ctrl_id_salt = (card_idx, c_idx, card.title.as_str());
                     match ctrl {
                         SettingsControlSpec::Toggle {
+                            id: _,
                             label,
                             description,
                             value,
@@ -1149,7 +1067,8 @@ pub fn render_settings_section_spec<M: Clone>(
                             }
                         }
                         SettingsControlSpec::PathRow(data) => {
-                            let has_browse = data.browse_dialog.is_some() || data.on_browse.is_some();
+                            let has_browse =
+                                data.browse_dialog.is_some() || data.on_browse.is_some();
                             let ix = ui_settings_path_row_controls(
                                 ui,
                                 ("bough_spec_path_row", ctrl_id_salt, data.label.as_str()),
@@ -1280,7 +1199,35 @@ pub fn render_settings_section_spec<M: Clone>(
                                 SettingsTone::Info => p.text_secondary,
                                 SettingsTone::Muted => p.text_muted,
                             };
-                            if let Some(btn) = trailing_button {
+                            if matches!(tone, SettingsTone::Warning | SettingsTone::Danger) {
+                                Frame::NONE
+                                    .fill(p.bg_input)
+                                    .stroke(Stroke::new(1.0, txt_color))
+                                    .corner_radius(CornerRadius::same(4))
+                                    .inner_margin(Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        if let Some(btn) = trailing_button {
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.label(
+                                                    RichText::new(text).size(11.0).color(txt_color),
+                                                );
+                                                ui.with_layout(
+                                                    Layout::right_to_left(Align::Center),
+                                                    |ui| {
+                                                        ui_settings_button_spec(
+                                                            ui, btn, p, out_msgs,
+                                                        );
+                                                    },
+                                                );
+                                            });
+                                        } else {
+                                            ui.label(
+                                                RichText::new(text).size(11.0).color(txt_color),
+                                            );
+                                        }
+                                    });
+                            } else if let Some(btn) = trailing_button {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(RichText::new(text).size(11.0).color(txt_color));
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1314,6 +1261,230 @@ pub fn render_settings_section_spec<M: Clone>(
                                     for b in buttons {
                                         ui_settings_button_spec(ui, b, p, out_msgs);
                                     }
+                                });
+                            }
+                        }
+                        SettingsControlSpec::ColorHexRow {
+                            label,
+                            description,
+                            value,
+                            preview_rgba,
+                            fallback_rgba,
+                            on_change,
+                            reset,
+                        } => {
+                            let is_invalid = preview_rgba.is_none();
+                            let rgba_to_c32 = |[r, g, b, a]: [u8; 4]| {
+                                Color32::from_rgba_unmultiplied(r, g, b, a)
+                            };
+                            let swatch_color = preview_rgba
+                                .map(rgba_to_c32)
+                                .or_else(|| fallback_rgba.map(rgba_to_c32))
+                                .unwrap_or(p.bg_card);
+                            let swatch_border = if is_invalid { p.danger } else { p.border_color };
+
+                            let render_hex = |ui: &mut egui::Ui, out_msgs: &mut Vec<M>| {
+                                let (swatch_rect, _) = ui
+                                    .allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
+                                if ui.is_rect_visible(swatch_rect) {
+                                    ui.painter().rect(
+                                        swatch_rect,
+                                        CornerRadius::same(3),
+                                        swatch_color,
+                                        Stroke::new(1.0, swatch_border),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
+                                let mut draft = value.clone();
+                                ui.scope(|ui| {
+                                    if is_invalid {
+                                        ui.style_mut().visuals.widgets.inactive.bg_stroke =
+                                            Stroke::new(1.5, p.danger);
+                                        ui.style_mut().visuals.widgets.active.bg_stroke =
+                                            Stroke::new(1.5, p.danger);
+                                        ui.style_mut().visuals.widgets.hovered.bg_stroke =
+                                            Stroke::new(1.5, p.danger);
+                                    }
+                                    let resp = ui.add(
+                                        egui::TextEdit::singleline(&mut draft)
+                                            .id_salt(("bough_spec_color_hex", ctrl_id_salt, label))
+                                            .hint_text("#rrggbb")
+                                            .desired_width(110.0),
+                                    );
+                                    if resp.changed() {
+                                        out_msgs.push(on_change(draft));
+                                    }
+                                });
+                                if is_invalid {
+                                    let inv =
+                                        SettingsBadgeSpec::new("Invalid hex", SettingsTone::Danger);
+                                    ui_settings_badge_spec(ui, &inv, p);
+                                }
+                                if let Some(rst) = reset {
+                                    ui_settings_button_spec(ui, rst, p, out_msgs);
+                                }
+                            };
+
+                            ui_settings_row(
+                                ui,
+                                label,
+                                description.as_deref(),
+                                detail_width,
+                                p,
+                                |ui| {
+                                    render_hex(ui, out_msgs);
+                                },
+                            );
+                        }
+                        SettingsControlSpec::KeybindCaptureRow {
+                            label,
+                            description,
+                            sequences,
+                            is_modified,
+                            is_recording,
+                            recording_prompt,
+                            collision_badge,
+                            csv_value,
+                            is_invalid,
+                            on_csv_change,
+                            on_start_record,
+                            on_commit_record,
+                            on_cancel_record,
+                            on_reset,
+                        } => {
+                            let stack_rows = detail_width < SETTINGS_ROW_STACK_BREAKPOINT;
+                            let label_text = if *is_modified {
+                                format!("{label} •")
+                            } else {
+                                label.clone()
+                            };
+                            let label_color = if *is_modified { p.accent } else { p.text_primary };
+
+                            let render_controls =
+                                |ui: &mut egui::Ui, out_msgs: &mut Vec<M>| {
+                                    if *is_recording {
+                                        let rec_badge = SettingsBadgeSpec::new(
+                                            recording_prompt.clone(),
+                                            SettingsTone::Info,
+                                        );
+                                        ui_settings_badge_spec(ui, &rec_badge, p);
+                                        if let Some(commit_msg) = on_commit_record
+                                            && ui_settings_toggle_button(ui, "✓ Save", true, p)
+                                                .clicked()
+                                        {
+                                            out_msgs.push(commit_msg.clone());
+                                        }
+                                        if ui_settings_reset_chip(ui, "Cancel", p).clicked() {
+                                            out_msgs.push(on_cancel_record.clone());
+                                        }
+                                    } else {
+                                        if sequences.is_empty() {
+                                            ui_settings_pill(ui, "Unbound", p);
+                                        } else {
+                                            for seq in sequences {
+                                                ui_settings_pill(ui, seq, p);
+                                            }
+                                        }
+                                        if let Some(on_csv) = on_csv_change {
+                                            let mut buf = csv_value.clone();
+                                            let input_w = if stack_rows {
+                                                (ui.available_width() - 130.0).max(110.0)
+                                            } else {
+                                                140.0
+                                            };
+                                            ui.scope(|ui| {
+                                                if *is_invalid {
+                                                    ui.style_mut()
+                                                        .visuals
+                                                        .widgets
+                                                        .inactive
+                                                        .bg_stroke = Stroke::new(1.5, p.danger);
+                                                    ui.style_mut()
+                                                        .visuals
+                                                        .widgets
+                                                        .active
+                                                        .bg_stroke = Stroke::new(1.5, p.danger);
+                                                    ui.style_mut()
+                                                        .visuals
+                                                        .widgets
+                                                        .hovered
+                                                        .bg_stroke = Stroke::new(1.5, p.danger);
+                                                }
+                                                if ui
+                                                    .add(
+                                                        egui::TextEdit::singleline(&mut buf)
+                                                            .id_salt((
+                                                                "bough_spec_keybind_csv",
+                                                                ctrl_id_salt,
+                                                                label,
+                                                            ))
+                                                            .hint_text("Unbound")
+                                                            .desired_width(input_w),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    out_msgs.push(on_csv(buf));
+                                                }
+                                            });
+                                        }
+                                        if ui_settings_reset_chip(ui, "Record", p).clicked() {
+                                            out_msgs.push(on_start_record.clone());
+                                        }
+                                        if let Some(rst_msg) = on_reset
+                                            && ui_settings_reset_chip(ui, "Reset", p).clicked()
+                                        {
+                                            out_msgs.push(rst_msg.clone());
+                                        }
+                                    }
+                                };
+
+                            if stack_rows {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(label_text).size(13.0).color(label_color),
+                                    );
+                                    if let Some(desc) = description.as_deref()
+                                        && !desc.is_empty()
+                                    {
+                                        ui.label(
+                                            RichText::new(desc).size(11.0).color(p.text_muted),
+                                        );
+                                    }
+                                    if let Some(badge) = collision_badge {
+                                        ui_settings_badge_spec(ui, badge, p);
+                                    }
+                                    ui.horizontal_wrapped(|ui| {
+                                        render_controls(ui, out_msgs);
+                                    });
+                                });
+                            } else {
+                                ui.horizontal(|ui| {
+                                    let max_left = (ui.available_width() - 290.0).max(120.0);
+                                    ui.vertical(|ui| {
+                                        ui.set_max_width(max_left);
+                                        ui.label(
+                                            RichText::new(label_text)
+                                                .size(13.0)
+                                                .color(label_color),
+                                        );
+                                        if let Some(desc) = description.as_deref()
+                                            && !desc.is_empty()
+                                        {
+                                            ui.label(
+                                                RichText::new(desc)
+                                                    .size(11.0)
+                                                    .color(p.text_muted),
+                                            );
+                                        }
+                                        if let Some(badge) = collision_badge {
+                                            ui_settings_badge_spec(ui, badge, p);
+                                        }
+                                    });
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            render_controls(ui, out_msgs);
+                                        });
+                                    });
                                 });
                             }
                         }
@@ -1499,1905 +1670,4 @@ fn ui_top_nav_bar(
             }
         }
     });
-}
-
-fn ui_appearance_section(
-    ui: &mut egui::Ui,
-    settings: &bough_runtime::SettingsController,
-    is_standalone: bool,
-    plugins: &[PluginSettingsSummary],
-    detail_width: f32,
-    p: &AppPalette,
-    shell_msgs: &mut Vec<ShellSettingsMessage>,
-) {
-    let shell_settings = settings.shell_settings();
-
-    // 1. Global Shell Theme
-    let _ = ui_settings_card(
-        ui,
-        "Global Shell Theme",
-        Some("Applies across Browser Shell chrome and plugins that follow the global theme."),
-        None,
-        p,
-        |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for &preset in ThemePreset::ALL {
-                    let active = shell_settings.theme.eq_ignore_ascii_case(preset.id());
-                    if ui_settings_toggle_button(ui, preset.label(), active, p).clicked() {
-                        shell_msgs.push(ShellSettingsMessage::SetGlobalTheme(
-                            preset.id().to_string(),
-                        ));
-                    }
-                }
-                let is_custom = shell_settings.theme.eq_ignore_ascii_case("custom");
-                if ui_settings_toggle_button(ui, "Custom", is_custom, p).clicked() {
-                    shell_msgs.push(ShellSettingsMessage::SetGlobalTheme("custom".to_string()));
-                }
-            });
-
-            if shell_settings.theme.eq_ignore_ascii_case("custom") {
-                ui.add_space(10.0);
-                let custom = shell_settings
-                    .custom_colors
-                    .clone()
-                    .unwrap_or_else(|| shell_settings.global_colors());
-                ui_custom_colors_editor(
-                    ui,
-                    &custom,
-                    ColorScope::Global,
-                    settings.custom_color_drafts(),
-                    detail_width,
-                    ShellSettingsMessage::LoadPresetIntoGlobalCustom,
-                    |field, value| ShellSettingsMessage::SetCustomColorField { field, value },
-                    p,
-                    shell_msgs,
-                );
-            }
-        },
-    );
-    ui.add_space(14.0);
-
-    // 2. Display & Typography (`UI & Font Scale`, `UI Chrome Font Size`, `Sidebar Tab Font Size`)
-    let vm = bough_runtime::DisplayTypographyViewModel::from_settings(shell_settings);
-    let (rst_typo, ()) = ui_settings_card(
-        ui,
-        bough_runtime::DISPLAY_TYPOGRAPHY_CARD_TITLE,
-        Some(bough_runtime::DISPLAY_TYPOGRAPHY_CARD_SUBTITLE),
-        vm.any_modified.then_some("Reset All"),
-        p,
-        |ui| {
-            ui_settings_row(
-                ui,
-                bough_runtime::UI_SCALE_ROW_LABEL,
-                Some(bough_runtime::UI_SCALE_ROW_DESC),
-                detail_width,
-                p,
-                |ui| {
-                    if vm.is_scale_modified && ui_settings_button(ui, "Reset", p).clicked() {
-                        shell_msgs.push(ShellSettingsMessage::ResetUiScale);
-                    }
-                    if vm.can_inc_scale {
-                        if ui_settings_button(ui, "+", p).clicked() {
-                            shell_msgs.push(ShellSettingsMessage::IncreaseUiScale);
-                        }
-                    } else {
-                        ui_settings_disabled_button(ui, "+", p);
-                    }
-                    ui_settings_pill(ui, &vm.scale_pill_label, p);
-                    if vm.can_dec_scale {
-                        if ui_settings_button(ui, "−", p).clicked() {
-                            shell_msgs.push(ShellSettingsMessage::DecreaseUiScale);
-                        }
-                    } else {
-                        ui_settings_disabled_button(ui, "−", p);
-                    }
-                },
-            );
-            ui.add_space(8.0);
-            ui_settings_row(
-                ui,
-                bough_runtime::UI_FONT_ROW_LABEL,
-                Some(bough_runtime::UI_FONT_ROW_DESC),
-                detail_width,
-                p,
-                |ui| {
-                    if vm.is_ui_pt_modified && ui_settings_button(ui, "Reset", p).clicked() {
-                        shell_msgs.push(ShellSettingsMessage::ResetUiFontSize);
-                    }
-                    if vm.can_inc_ui_pt {
-                        if ui_settings_button(ui, "+1pt", p).clicked() {
-                            shell_msgs.push(ShellSettingsMessage::IncreaseUiFontSize);
-                        }
-                    } else {
-                        ui_settings_disabled_button(ui, "+1pt", p);
-                    }
-                    ui_settings_pill(ui, &vm.ui_font_pill_label, p);
-                    if vm.can_dec_ui_pt {
-                        if ui_settings_button(ui, "−1pt", p).clicked() {
-                            shell_msgs.push(ShellSettingsMessage::DecreaseUiFontSize);
-                        }
-                    } else {
-                        ui_settings_disabled_button(ui, "−1pt", p);
-                    }
-                },
-            );
-            ui.add_space(8.0);
-            ui_settings_row(
-                ui,
-                bough_runtime::TAB_FONT_ROW_LABEL,
-                Some(bough_runtime::TAB_FONT_ROW_DESC),
-                detail_width,
-                p,
-                |ui| {
-                    if vm.is_tab_pt_modified && ui_settings_button(ui, "Reset", p).clicked() {
-                        shell_msgs.push(ShellSettingsMessage::ResetTabFontSize);
-                    }
-                    if vm.can_inc_tab_pt {
-                        if ui_settings_button(ui, "+1pt", p).clicked() {
-                            shell_msgs.push(ShellSettingsMessage::IncreaseTabFontSize);
-                        }
-                    } else {
-                        ui_settings_disabled_button(ui, "+1pt", p);
-                    }
-                    ui_settings_pill(ui, &vm.tab_font_pill_label, p);
-                    if vm.can_dec_tab_pt {
-                        if ui_settings_button(ui, "−1pt", p).clicked() {
-                            shell_msgs.push(ShellSettingsMessage::DecreaseTabFontSize);
-                        }
-                    } else {
-                        ui_settings_disabled_button(ui, "−1pt", p);
-                    }
-                },
-            );
-        },
-    );
-    if rst_typo {
-        shell_msgs.push(ShellSettingsMessage::ResetDisplayAndTypography);
-    }
-    ui.add_space(14.0);
-
-    // 3. Expanded Image Scaling
-    let show_scaling_reset = shell_settings.image_scaling_mode != ImageScalingMode::default();
-    let (rst_scaling, ()) = ui_settings_card(
-        ui,
-        "Expanded Image Scaling",
-        Some(
-            "Tiled CPU resamples static expanded images with Catmull-Rom bicubic filtering; Direct GPU uploads full-resolution mipmapped textures directly.",
-        ),
-        show_scaling_reset.then_some("Reset"),
-        p,
-        |ui| {
-            ui_settings_row(
-                ui,
-                "Scaling Backend",
-                Some("Switch live to compare sharpness and scrolling performance."),
-                detail_width,
-                p,
-                |ui| {
-                    for &mode in ImageScalingMode::ALL {
-                        let is_sel = shell_settings.image_scaling_mode == mode;
-                        if ui_settings_toggle_button(ui, mode.label(), is_sel, p).clicked() {
-                            shell_msgs.push(ShellSettingsMessage::SetImageScalingMode(mode));
-                        }
-                    }
-                },
-            );
-        },
-    );
-    if rst_scaling {
-        shell_msgs.push(ShellSettingsMessage::SetImageScalingMode(
-            ImageScalingMode::default(),
-        ));
-    }
-    ui.add_space(14.0);
-
-    // 3. Smooth Scrolling
-    let show_smooth_reset =
-        shell_settings.smooth_wheel_scrolling || shell_settings.smooth_keyboard_scrolling;
-    let (rst_smooth, ()) = ui_settings_card(
-        ui,
-        "Smooth Scrolling",
-        Some(
-            "Interpolate scroll movements across frames instead of jumping immediately. Disabled by default for instant response.",
-        ),
-        show_smooth_reset.then_some("Reset"),
-        p,
-        |ui| {
-            if let Some(next_wheel) = ui_settings_toggle_row(
-                ui,
-                "Mouse wheel & scrollbar",
-                Some(
-                    "Smoothly interpolate discrete mouse-wheel notches and scrollbar rail clicks across frames.",
-                ),
-                shell_settings.smooth_wheel_scrolling,
-                detail_width,
-                p,
-            ) {
-                shell_msgs.push(ShellSettingsMessage::ToggleSmoothWheelScrolling(next_wheel));
-            }
-            ui.add_space(8.0);
-            if let Some(next_kb) = ui_settings_toggle_row(
-                ui,
-                "Keyboard & navigation",
-                Some(
-                    "Animate keyboard steps, half/full-page scrolls, quote jumps, and search navigation.",
-                ),
-                shell_settings.smooth_keyboard_scrolling,
-                detail_width,
-                p,
-            ) {
-                shell_msgs.push(ShellSettingsMessage::ToggleSmoothKeyboardScrolling(next_kb));
-            }
-        },
-    );
-    if rst_smooth {
-        shell_msgs.push(ShellSettingsMessage::ResetSmoothScrolling);
-    }
-    ui.add_space(14.0);
-
-    // 4. Sidebar Chrome & Per-Plugin Theme Overrides
-    if !is_standalone && !plugins.is_empty() {
-        let _ = ui_settings_card(ui, "Sidebar Chrome Theme", None, None, p, |ui| {
-            if let Some(next_keep) = ui_settings_toggle_row(
-                ui,
-                "Keep sidebar on global theme",
-                Some(
-                    "Keep sidebar chrome on the global theme when viewing plugin tabs with custom overrides.",
-                ),
-                shell_settings.keep_sidebar_global_theme,
-                detail_width,
-                p,
-            ) {
-                shell_msgs.push(ShellSettingsMessage::ToggleKeepSidebarGlobal(next_keep));
-            }
-        });
-        ui.add_space(14.0);
-
-        for plug in plugins {
-            let current_override = shell_settings.plugin_themes.get(&plug.plugin_id);
-            let current_theme = current_override.map(|o| o.theme.as_str());
-            let (rst_plug, ()) = ui_settings_card(
-                ui,
-                &format!("{} ({})", plug.plugin_name, plug.plugin_id),
-                Some("Per-plugin theme override."),
-                current_theme.is_some().then_some("Reset"),
-                p,
-                |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui_settings_toggle_button(
-                            ui,
-                            "Inherit Global",
-                            current_theme.is_none(),
-                            p,
-                        )
-                        .clicked()
-                        {
-                            shell_msgs.push(ShellSettingsMessage::SetPluginThemeOverride {
-                                plugin_id: plug.plugin_id.clone(),
-                                theme: None,
-                            });
-                        }
-                        for &preset in ThemePreset::ALL {
-                            let is_sel = current_theme
-                                .is_some_and(|cur| cur.eq_ignore_ascii_case(preset.id()));
-                            if ui_settings_toggle_button(ui, preset.label(), is_sel, p).clicked() {
-                                shell_msgs.push(ShellSettingsMessage::SetPluginThemeOverride {
-                                    plugin_id: plug.plugin_id.clone(),
-                                    theme: Some(preset.id().to_string()),
-                                });
-                            }
-                        }
-                        let plug_is_custom =
-                            current_theme.is_some_and(|cur| cur.eq_ignore_ascii_case("custom"));
-                        if ui_settings_toggle_button(ui, "Custom", plug_is_custom, p).clicked() {
-                            shell_msgs.push(ShellSettingsMessage::SetPluginThemeOverride {
-                                plugin_id: plug.plugin_id.clone(),
-                                theme: Some("custom".to_string()),
-                            });
-                        }
-                    });
-
-                    if current_theme.is_some_and(|cur| cur.eq_ignore_ascii_case("custom")) {
-                        ui.add_space(10.0);
-                        let plug_colors = current_override
-                            .and_then(|o| o.custom_colors.clone())
-                            .unwrap_or_else(|| shell_settings.global_colors());
-                        let pid_load = plug.plugin_id.clone();
-                        let pid_edit = plug.plugin_id.clone();
-                        ui_custom_colors_editor(
-                            ui,
-                            &plug_colors,
-                            ColorScope::Plugin(&plug.plugin_id),
-                            settings.custom_color_drafts(),
-                            (detail_width - 32.0).max(240.0),
-                            move |preset_id| ShellSettingsMessage::LoadPresetIntoPluginCustom {
-                                plugin_id: pid_load.clone(),
-                                preset_id,
-                            },
-                            move |field, value| ShellSettingsMessage::SetPluginCustomColorField {
-                                plugin_id: pid_edit.clone(),
-                                field,
-                                value,
-                            },
-                            p,
-                            shell_msgs,
-                        );
-                    }
-                },
-            );
-            if rst_plug {
-                shell_msgs.push(ShellSettingsMessage::SetPluginThemeOverride {
-                    plugin_id: plug.plugin_id.clone(),
-                    theme: None,
-                });
-            }
-            ui.add_space(14.0);
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn ui_custom_colors_editor(
-    ui: &mut egui::Ui,
-    colors: &CustomColors,
-    scope: ColorScope<'_>,
-    drafts: &std::collections::HashMap<ColorDraftKey, String>,
-    available_width: f32,
-    on_load_preset: impl Fn(String) -> ShellSettingsMessage,
-    on_edit_field: impl Fn(String, String) -> ShellSettingsMessage,
-    p: &AppPalette,
-    shell_msgs: &mut Vec<ShellSettingsMessage>,
-) {
-    let _ = ui_settings_card(ui, "Preset Template", None, None, p, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new("Load Preset into Custom:")
-                    .size(12.0)
-                    .color(p.text_secondary),
-            );
-            for &preset in ThemePreset::ALL {
-                if ui_settings_button(ui, preset.label(), p).clicked() {
-                    shell_msgs.push(on_load_preset(preset.id().to_string()));
-                }
-            }
-        });
-    });
-
-    let two_columns = available_width >= 520.0;
-    for &(group_title, fields) in CustomColors::GROUPS {
-        ui.add_space(10.0);
-        let _ = ui_settings_card(ui, group_title, None, None, p, |ui| {
-            if two_columns {
-                ui.columns(2, |cols| {
-                    for (idx, &(field_key, field_label)) in fields.iter().enumerate() {
-                        let col_ui = &mut cols[idx % 2];
-                        ui_color_field_cell(
-                            col_ui,
-                            colors,
-                            scope,
-                            drafts,
-                            field_key,
-                            field_label,
-                            &on_edit_field,
-                            p,
-                            shell_msgs,
-                        );
-                        col_ui.add_space(6.0);
-                    }
-                });
-            } else {
-                for &(field_key, field_label) in fields {
-                    ui_color_field_cell(
-                        ui,
-                        colors,
-                        scope,
-                        drafts,
-                        field_key,
-                        field_label,
-                        &on_edit_field,
-                        p,
-                        shell_msgs,
-                    );
-                    ui.add_space(6.0);
-                }
-            }
-        });
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn ui_color_field_cell(
-    ui: &mut egui::Ui,
-    colors: &CustomColors,
-    scope: ColorScope<'_>,
-    drafts: &std::collections::HashMap<ColorDraftKey, String>,
-    field_key: &str,
-    field_label: &str,
-    on_edit_field: &impl Fn(String, String) -> ShellSettingsMessage,
-    p: &AppPalette,
-    shell_msgs: &mut Vec<ShellSettingsMessage>,
-) {
-    let valid_hex = colors.get_field(field_key).unwrap_or("#000000").to_string();
-    let draft_key = scope.key(field_key);
-    let shown_val = drafts
-        .get(&draft_key)
-        .cloned()
-        .unwrap_or_else(|| valid_hex.clone());
-    let is_invalid = !CustomColors::is_valid_hex_color(&shown_val);
-    let swatch_color = hex_to_color32(&shown_val)
-        .or_else(|| hex_to_color32(&valid_hex))
-        .unwrap_or(p.bg_card);
-
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
-        ui.painter().rect(
-            rect,
-            CornerRadius::same(3),
-            swatch_color,
-            Stroke::new(1.0, p.border_color),
-            egui::StrokeKind::Inside,
-        );
-        ui.label(RichText::new(field_label).size(12.0).color(p.text_secondary));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let mut buf = shown_val;
-            ui.scope(|ui| {
-                if is_invalid {
-                    ui.style_mut().visuals.widgets.inactive.bg_stroke = Stroke::new(1.5, p.danger);
-                    ui.style_mut().visuals.widgets.active.bg_stroke = Stroke::new(1.5, p.danger);
-                    ui.style_mut().visuals.widgets.hovered.bg_stroke = Stroke::new(1.5, p.danger);
-                }
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut buf)
-                            .id_salt(("bough_color_hex", &draft_key))
-                            .hint_text("#rrggbb")
-                            .desired_width(96.0),
-                    )
-                    .changed()
-                {
-                    shell_msgs.push(on_edit_field(field_key.to_string(), buf));
-                }
-            });
-        });
-    });
-}
-
-#[allow(clippy::too_many_arguments)]
-fn ui_keybindings_section(
-    ui: &mut egui::Ui,
-    settings: &bough_runtime::SettingsController,
-    is_standalone: bool,
-    plugins: &[PluginSettingsSummary],
-    collisions: &[KeybindCollision],
-    active_recording: Option<&KeybindRecordingState>,
-    detail_width: f32,
-    p: &AppPalette,
-    shell_msgs: &mut Vec<ShellSettingsMessage>,
-    recording_act: &mut Option<KeybindRowRecordingAction>,
-) {
-    let shell_settings = settings.shell_settings();
-    let filter_lower = settings.keybind_filter_query().trim().to_lowercase();
-    let defaults = default_shell_keybinds();
-    let stack_rows = detail_width < 580.0;
-
-    ui.horizontal_wrapped(|ui| {
-        ui.label(
-            RichText::new("Keyboard Shortcuts")
-                .size(16.0)
-                .strong()
-                .color(p.text_primary),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui_settings_button(ui, "Reset All Keybindings", p).clicked() {
-                shell_msgs.push(ShellSettingsMessage::RequestResetAllKeybindings);
-            }
-        });
-    });
-    ui.add_space(6.0);
-
-    let mut filter_buf = settings.keybind_filter_query().to_string();
-    if ui
-        .add(
-            egui::TextEdit::singleline(&mut filter_buf)
-                .id_salt("bough_keybind_filter_input")
-                .hint_text("Filter actions or chords...")
-                .desired_width(f32::INFINITY),
-        )
-        .changed()
-    {
-        shell_msgs.push(ShellSettingsMessage::FilterKeybindsChanged(filter_buf));
-    }
-    ui.add_space(10.0);
-
-    if matches!(
-        settings.pending_reset(),
-        Some(PendingSettingsReset::AllKeybindings)
-    ) {
-        Frame::NONE
-            .fill(p.bg_card)
-            .stroke(Stroke::new(1.0, p.danger))
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(Margin::symmetric(14, 8))
-            .show(ui, |ui| {
-                ui_inline_confirm_banner(
-                    ui,
-                    "Reset all Browser Shell and plugin keyboard shortcuts back to factory defaults?",
-                    "Confirm Reset All Keybindings",
-                    p,
-                    shell_msgs,
-                );
-            });
-        ui.add_space(10.0);
-    }
-
-    if !collisions.is_empty() {
-        let warn_fg = contrast_text_on_color(p, p.accent_orange);
-        Frame::NONE
-            .fill(p.accent_orange)
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(Margin::symmetric(12, 8))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(
-                    RichText::new(format!(
-                        "⚠ {} plugin keybinding(s) overlap with Browser Shell shortcuts (shell shortcuts take priority unless rebound).",
-                        collisions.len()
-                    ))
-                    .size(12.0)
-                    .color(warn_fg),
-                );
-            });
-        ui.add_space(10.0);
-    }
-
-    // 1. Browser Shell Keybinds
-    let has_shell_overrides = !shell_settings.shell_keybinds.is_empty()
-        || settings
-            .keybind_drafts()
-            .keys()
-            .any(|k| matches!(k, KeybindDraftKey::Shell(_)));
-    let shell_rows: Vec<(ShellCommand, Vec<String>, String)> = ShellCommand::ALL
-        .iter()
-        .copied()
-        .filter_map(|cmd| {
-            let act_name = cmd.action_name();
-            let desc = cmd.description();
-            let default_vec = defaults.get(act_name).cloned().unwrap_or_default();
-            let effective_vec = shell_settings
-                .shell_keybinds
-                .get(act_name)
-                .cloned()
-                .unwrap_or_else(|| default_vec.clone());
-            let effective_csv = effective_vec.join(", ");
-            let draft_key = KeybindDraftKey::Shell(act_name.to_string());
-            let shown_csv = settings
-                .keybind_drafts()
-                .get(&draft_key)
-                .cloned()
-                .unwrap_or_else(|| effective_csv.clone());
-            if !filter_lower.is_empty()
-                && !act_name.to_lowercase().contains(&filter_lower)
-                && !desc.to_lowercase().contains(&filter_lower)
-                && !effective_csv.to_lowercase().contains(&filter_lower)
-                && !shown_csv.to_lowercase().contains(&filter_lower)
-            {
-                return None;
-            }
-            Some((cmd, default_vec, shown_csv))
-        })
-        .collect();
-
-    if !shell_rows.is_empty() || filter_lower.is_empty() {
-        let (rst_sec, ()) = ui_settings_card(
-            ui,
-            "Browser Shell",
-            Some("Click Record to capture live chords or multi-key sequences; press Enter to apply or Escape to cancel."),
-            has_shell_overrides.then_some("Reset Section"),
-            p,
-            |ui| {
-                for (r_idx, (cmd, default_vec, shown_csv)) in shell_rows.iter().enumerate() {
-                    if r_idx > 0 {
-                        ui.add_space(6.0);
-                    }
-                    let act_name = cmd.action_name();
-                    let effective_vec = shell_settings
-                        .shell_keybinds
-                        .get(act_name)
-                        .unwrap_or(default_vec);
-                    let draft_key = KeybindDraftKey::Shell(act_name.to_string());
-                    let is_modified = effective_vec != default_vec;
-                    let is_invalid = parse_keybind_sequence_csv(shown_csv).is_err();
-                    let show_row_reset = is_modified
-                        || is_invalid
-                        || (settings.keybind_drafts().contains_key(&draft_key)
-                            && *shown_csv != default_vec.join(", "));
-                    let (edited_csv, rst_row) = ui_keybind_editor_row(
-                        ui,
-                        &draft_key,
-                        cmd.description(),
-                        None,
-                        shown_csv,
-                        is_modified,
-                        is_invalid,
-                        show_row_reset,
-                        active_recording,
-                        stack_rows,
-                        p,
-                        recording_act,
-                    );
-                    if let Some(new_csv) = edited_csv {
-                        shell_msgs.push(ShellSettingsMessage::SetShellKeybind {
-                            action_name: act_name.to_string(),
-                            raw_csv: new_csv,
-                        });
-                    }
-                    if rst_row {
-                        shell_msgs.push(ShellSettingsMessage::ResetShellKeybind(
-                            act_name.to_string(),
-                        ));
-                    }
-                }
-            },
-        );
-        if rst_sec {
-            shell_msgs.push(ShellSettingsMessage::ResetAllShellKeybinds);
-        }
-        ui.add_space(12.0);
-    }
-
-    // 1b. Built-in Stream (`UnifiedFeed`) Keybinds
-    if !is_standalone || !shell_settings.stream_keybinds.is_empty() {
-        let stream_specs = default_stream_keybind_specs();
-        let has_stream_overrides = !shell_settings.stream_keybinds.is_empty()
-            || settings
-                .keybind_drafts()
-                .keys()
-                .any(|k| matches!(k, KeybindDraftKey::Stream(_)));
-        let visible_stream: Vec<_> = stream_specs
-            .into_iter()
-            .filter_map(|spec| {
-                let effective_seqs = shell_settings
-                    .stream_keybinds
-                    .get(&spec.action_id)
-                    .unwrap_or(&spec.default_sequences);
-                let effective_csv = effective_seqs.join(", ");
-                let draft_key = KeybindDraftKey::Stream(spec.action_id.clone());
-                let shown_csv = settings
-                    .keybind_drafts()
-                    .get(&draft_key)
-                    .cloned()
-                    .unwrap_or_else(|| effective_csv.clone());
-                if !filter_lower.is_empty()
-                    && !spec.action_id.to_lowercase().contains(&filter_lower)
-                    && !spec.label.to_lowercase().contains(&filter_lower)
-                    && !"unified feed stream navigation".contains(&filter_lower)
-                    && !effective_csv.to_lowercase().contains(&filter_lower)
-                    && !shown_csv.to_lowercase().contains(&filter_lower)
-                {
-                    return None;
-                }
-                Some((spec, shown_csv))
-            })
-            .collect();
-
-        if !visible_stream.is_empty() || filter_lower.is_empty() {
-            let (rst_stream, ()) = ui_settings_card(
-                ui,
-                "Unified Feed",
-                Some("Built-in cross-plugin Container Unified Feed stream navigation shortcuts."),
-                has_stream_overrides.then_some("Reset Section"),
-                p,
-                |ui| {
-                    for (r_idx, (spec, shown_csv)) in visible_stream.iter().enumerate() {
-                        if r_idx > 0 {
-                            ui.add_space(6.0);
-                        }
-                        let effective_seqs = shell_settings
-                            .stream_keybinds
-                            .get(&spec.action_id)
-                            .unwrap_or(&spec.default_sequences);
-                        let draft_key = KeybindDraftKey::Stream(spec.action_id.clone());
-                        let is_modified = effective_seqs != &spec.default_sequences;
-                        let is_invalid = parse_keybind_sequence_csv(shown_csv).is_err();
-                        let show_row_reset = is_modified
-                            || is_invalid
-                            || (settings.keybind_drafts().contains_key(&draft_key)
-                                && *shown_csv != spec.default_sequences.join(", "));
-                        let overlap_warn = collisions
-                            .iter()
-                            .find(|c| {
-                                c.plugin_id == UNIFIED_FEED_KEYBIND_SCOPE
-                                    && c.plugin_action_id == spec.action_id
-                            })
-                            .map(|c| format!("⚠ Overlaps Shell '{}'", c.shell_command.description()));
-                        let (edited_csv, rst_row) = ui_keybind_editor_row(
-                            ui,
-                            &draft_key,
-                            &spec.label,
-                            overlap_warn.as_deref(),
-                            shown_csv,
-                            is_modified,
-                            is_invalid,
-                            show_row_reset,
-                            active_recording,
-                            stack_rows,
-                            p,
-                            recording_act,
-                        );
-                        if let Some(new_csv) = edited_csv {
-                            shell_msgs.push(ShellSettingsMessage::SetStreamKeybind {
-                                action_id: spec.action_id.clone(),
-                                raw_csv: new_csv,
-                            });
-                        }
-                        if rst_row {
-                            shell_msgs.push(ShellSettingsMessage::ResetStreamKeybind(
-                                spec.action_id.clone(),
-                            ));
-                        }
-                    }
-                },
-            );
-            if rst_stream {
-                shell_msgs.push(ShellSettingsMessage::ResetAllStreamKeybinds);
-            }
-            ui.add_space(12.0);
-        }
-    }
-
-    // 2. Per-Plugin Keybinds
-    for plug in plugins {
-        if plug.keybind_specs.is_empty() {
-            continue;
-        }
-        let plug_overrides = shell_settings.plugin_keybinds.get(&plug.plugin_id);
-        let has_plug_overrides = plug_overrides.is_some_and(|m| !m.is_empty())
-            || settings.keybind_drafts().keys().any(|k| {
-                matches!(
-                    k,
-                    KeybindDraftKey::Plugin { plugin_id, .. } if plugin_id == &plug.plugin_id
-                )
-            });
-
-        let mut category_order: Vec<String> = Vec::new();
-        for spec in &plug.keybind_specs {
-            let cat = spec
-                .category
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .unwrap_or("General");
-            if !category_order.iter().any(|c| c == cat) {
-                category_order.push(cat.to_string());
-            }
-        }
-        let show_category_headers = category_order.len() > 1
-            || category_order.first().is_some_and(|c| c != "General");
-
-        let mut any_plug_visible = false;
-        for spec in &plug.keybind_specs {
-            let spec_cat = spec
-                .category
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .unwrap_or("General");
-            let effective_seqs = plug_overrides
-                .and_then(|m| m.get(&spec.action_id))
-                .unwrap_or(&spec.default_sequences);
-            let effective_csv = effective_seqs.join(", ");
-            let draft_key = KeybindDraftKey::Plugin {
-                plugin_id: plug.plugin_id.clone(),
-                action_id: spec.action_id.clone(),
-            };
-            let shown_csv = settings
-                .keybind_drafts()
-                .get(&draft_key)
-                .cloned()
-                .unwrap_or_else(|| effective_csv.clone());
-            if filter_lower.is_empty()
-                || spec.action_id.to_lowercase().contains(&filter_lower)
-                || spec.label.to_lowercase().contains(&filter_lower)
-                || spec_cat.to_lowercase().contains(&filter_lower)
-                || effective_csv.to_lowercase().contains(&filter_lower)
-                || shown_csv.to_lowercase().contains(&filter_lower)
-            {
-                any_plug_visible = true;
-                break;
-            }
-        }
-        if !any_plug_visible {
-            continue;
-        }
-
-        let (rst_plug, ()) = ui_settings_card(
-            ui,
-            &plug.plugin_name,
-            None,
-            has_plug_overrides.then_some("Reset Section"),
-            p,
-            |ui| {
-                for (c_idx, cat) in category_order.iter().enumerate() {
-                    let matching_specs: Vec<_> = plug
-                        .keybind_specs
-                        .iter()
-                        .filter(|spec| {
-                            let spec_cat = spec
-                                .category
-                                .as_deref()
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or("General");
-                            if spec_cat != cat {
-                                return false;
-                            }
-                            let effective_seqs = plug_overrides
-                                .and_then(|m| m.get(&spec.action_id))
-                                .unwrap_or(&spec.default_sequences);
-                            let effective_csv = effective_seqs.join(", ");
-                            let draft_key = KeybindDraftKey::Plugin {
-                                plugin_id: plug.plugin_id.clone(),
-                                action_id: spec.action_id.clone(),
-                            };
-                            let shown_csv = settings
-                                .keybind_drafts()
-                                .get(&draft_key)
-                                .cloned()
-                                .unwrap_or_else(|| effective_csv.clone());
-                            filter_lower.is_empty()
-                                || spec.action_id.to_lowercase().contains(&filter_lower)
-                                || spec.label.to_lowercase().contains(&filter_lower)
-                                || spec_cat.to_lowercase().contains(&filter_lower)
-                                || effective_csv.to_lowercase().contains(&filter_lower)
-                                || shown_csv.to_lowercase().contains(&filter_lower)
-                        })
-                        .collect();
-
-                    if matching_specs.is_empty() {
-                        continue;
-                    }
-                    if c_idx > 0 {
-                        ui.add_space(8.0);
-                    }
-                    if show_category_headers {
-                        ui.label(RichText::new(cat).size(12.0).color(p.text_muted));
-                        ui.add_space(4.0);
-                    }
-                    for (r_idx, spec) in matching_specs.iter().enumerate() {
-                        if r_idx > 0 {
-                            ui.add_space(6.0);
-                        }
-                        let effective_seqs = plug_overrides
-                            .and_then(|m| m.get(&spec.action_id))
-                            .unwrap_or(&spec.default_sequences);
-                        let effective_csv = effective_seqs.join(", ");
-                        let draft_key = KeybindDraftKey::Plugin {
-                            plugin_id: plug.plugin_id.clone(),
-                            action_id: spec.action_id.clone(),
-                        };
-                        let shown_csv = settings
-                            .keybind_drafts()
-                            .get(&draft_key)
-                            .cloned()
-                            .unwrap_or(effective_csv);
-                        let is_modified = effective_seqs != &spec.default_sequences;
-                        let is_invalid = parse_keybind_sequence_csv(&shown_csv).is_err();
-                        let show_row_reset = is_modified
-                            || is_invalid
-                            || (settings.keybind_drafts().contains_key(&draft_key)
-                                && shown_csv != spec.default_sequences.join(", "));
-                        let overlap_warn = collisions
-                            .iter()
-                            .find(|c| {
-                                c.plugin_id == plug.plugin_id
-                                    && c.plugin_action_id == spec.action_id
-                            })
-                            .map(|c| {
-                                format!("⚠ Overlaps Shell '{}'", c.shell_command.description())
-                            });
-                        let (edited_csv, rst_row) = ui_keybind_editor_row(
-                            ui,
-                            &draft_key,
-                            &spec.label,
-                            overlap_warn.as_deref(),
-                            &shown_csv,
-                            is_modified,
-                            is_invalid,
-                            show_row_reset,
-                            active_recording,
-                            stack_rows,
-                            p,
-                            recording_act,
-                        );
-                        if let Some(new_csv) = edited_csv {
-                            shell_msgs.push(ShellSettingsMessage::SetPluginKeybind {
-                                plugin_id: plug.plugin_id.clone(),
-                                action_id: spec.action_id.clone(),
-                                raw_csv: new_csv,
-                            });
-                        }
-                        if rst_row {
-                            shell_msgs.push(ShellSettingsMessage::ResetPluginKeybind {
-                                plugin_id: plug.plugin_id.clone(),
-                                action_id: spec.action_id.clone(),
-                            });
-                        }
-                    }
-                }
-            },
-        );
-        if rst_plug {
-            shell_msgs.push(ShellSettingsMessage::ResetAllPluginKeybinds(
-                plug.plugin_id.clone(),
-            ));
-        }
-        ui.add_space(12.0);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn ui_keybind_editor_row(
-    ui: &mut egui::Ui,
-    draft_key: &KeybindDraftKey,
-    label: &str,
-    overlap_warn: Option<&str>,
-    shown_csv: &str,
-    is_modified: bool,
-    is_invalid: bool,
-    show_row_reset: bool,
-    active_recording: Option<&KeybindRecordingState>,
-    stack_rows: bool,
-    p: &AppPalette,
-    recording_act: &mut Option<KeybindRowRecordingAction>,
-) -> (Option<String>, bool) {
-    let label_text = if is_modified {
-        format!("{label} •")
-    } else {
-        label.to_string()
-    };
-    let label_color = if is_modified { p.accent } else { p.text_primary };
-    let is_recording_this = active_recording.is_some_and(|r| &r.target == draft_key);
-    let mut edited_csv: Option<String> = None;
-    let mut reset_clicked = false;
-
-    let mut render_controls = |ui: &mut egui::Ui| {
-        if is_recording_this {
-            let preview = active_recording
-                .map(|r| {
-                    if r.steps.is_empty() {
-                        "Press keys…".to_string()
-                    } else {
-                        KeybindSequence {
-                            steps: r.steps.clone(),
-                        }
-                        .format_display()
-                    }
-                })
-                .unwrap_or_default();
-            ui_settings_pill(ui, &preview, p);
-            let has_steps = active_recording.is_some_and(|r| !r.steps.is_empty());
-            if has_steps && ui_settings_toggle_button(ui, "✓ Save", true, p).clicked() {
-                *recording_act = Some(KeybindRowRecordingAction::Finish);
-            }
-            if ui_settings_reset_chip(ui, "✕", p).clicked() {
-                *recording_act = Some(KeybindRowRecordingAction::Cancel);
-            }
-        } else {
-            let mut buf = shown_csv.to_string();
-            let input_w = if stack_rows {
-                (ui.available_width() - 130.0).max(110.0)
-            } else {
-                168.0
-            };
-            ui.scope(|ui| {
-                if is_invalid {
-                    ui.style_mut().visuals.widgets.inactive.bg_stroke = Stroke::new(1.5, p.danger);
-                    ui.style_mut().visuals.widgets.active.bg_stroke = Stroke::new(1.5, p.danger);
-                    ui.style_mut().visuals.widgets.hovered.bg_stroke = Stroke::new(1.5, p.danger);
-                }
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut buf)
-                            .id_salt(("bough_keybind_csv", draft_key))
-                            .hint_text("Unbound")
-                            .desired_width(input_w),
-                    )
-                    .changed()
-                {
-                    edited_csv = Some(buf);
-                }
-            });
-            if ui_settings_reset_chip(ui, "Record", p).clicked() {
-                *recording_act = Some(KeybindRowRecordingAction::Start(draft_key.clone()));
-            }
-            if show_row_reset && ui_settings_reset_chip(ui, "Reset", p).clicked() {
-                reset_clicked = true;
-            }
-        }
-    };
-
-    if stack_rows {
-        ui.vertical(|ui| {
-            ui.label(RichText::new(label_text).size(13.0).color(label_color));
-            if let Some(warn) = overlap_warn {
-                ui.label(RichText::new(warn).size(11.0).color(p.accent_orange));
-            }
-            ui.horizontal_wrapped(|ui| {
-                render_controls(ui);
-            });
-        });
-    } else {
-        ui.horizontal(|ui| {
-            let max_left = (ui.available_width() - 290.0).max(120.0);
-            ui.vertical(|ui| {
-                ui.set_max_width(max_left);
-                ui.label(RichText::new(label_text).size(13.0).color(label_color));
-                if let Some(warn) = overlap_warn {
-                    ui.label(RichText::new(warn).size(11.0).color(p.accent_orange));
-                }
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.horizontal(|ui| {
-                    render_controls(ui);
-                });
-            });
-        });
-    }
-
-    (edited_csv, reset_clicked)
-}
-
-fn ui_privacy_section(
-    ui: &mut egui::Ui,
-    settings: &bough_runtime::SettingsController,
-    privacy_vm: &PrivacyCookiesViewModel,
-    detail_width: f32,
-    p: &AppPalette,
-    shell_msgs: &mut Vec<ShellSettingsMessage>,
-) {
-    let (body_pt, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
-
-    // 1. Privacy & HTTP User-Agent Policy Card
-    let _ = ui_settings_card(
-        ui,
-        "Privacy & HTTP User-Agent Policy",
-        Some(
-            "Control how AccountCookies behave in Private Tabs and configure the global fallback HTTP User-Agent.",
-        ),
-        None,
-        p,
-        |ui| {
-            if let Some(enabled) = ui_settings_toggle_row(
-                ui,
-                "Use Account Cookies in Private Tabs",
-                Some(
-                    "Allow Private Tabs and Private Windows to send AccountCookies (login and session tokens). Set-Cookie updates in Private Tabs remain ephemeral in RAM and are never written to disk.",
-                ),
-                privacy_vm.use_account_cookies_in_private_tabs,
-                detail_width,
-                p,
-            ) {
-                shell_msgs.push(ShellSettingsMessage::ToggleUseAccountCookiesInPrivateTabs(
-                    enabled,
-                ));
-            }
-
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(6.0);
-
-            ui_settings_row(
-                ui,
-                "Global Default HTTP User-Agent",
-                Some(
-                    "Standard browser User-Agent sent when a domain does not have an imported or custom User-Agent binding.",
-                ),
-                detail_width,
-                p,
-                |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let mut ua_buf = privacy_vm.default_user_agent_draft.clone();
-                        let input_w = if detail_width < SETTINGS_ROW_STACK_BREAKPOINT {
-                            (ui.available_width() - 64.0).max(160.0)
-                        } else {
-                            280.0
-                        };
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut ua_buf)
-                                    .id_salt("bough_default_user_agent_input")
-                                    .hint_text(DEFAULT_SHELL_USER_AGENT)
-                                    .desired_width(input_w),
-                            )
-                            .changed()
-                        {
-                            shell_msgs.push(ShellSettingsMessage::SetDefaultUserAgent(ua_buf));
-                        }
-                        if privacy_vm.is_default_user_agent_modified {
-                            if ui_settings_reset_chip(ui, "Reset", p).clicked() {
-                                shell_msgs.push(ShellSettingsMessage::ResetDefaultUserAgent);
-                            }
-                        } else {
-                            ui_settings_disabled_button(ui, "Reset", p);
-                        }
-                    });
-                },
-            );
-        },
-    );
-    ui.add_space(14.0);
-
-    // 2. Import Cookies & Browser Clearance Card
-    let _ = ui_settings_card(
-        ui,
-        "Import Cookies & Browser Clearance",
-        Some(
-            "Import Cloudflare clearance and session cookies from DevTools Copy as cURL, HTTP headers, Cookie-Editor JSON, Netscape cookies.txt, or local Firefox and Chromium profiles.",
-        ),
-        None,
-        p,
-        |ui| {
-            ui.label(
-                RichText::new("Target Plugin Scope")
-                    .size(body_pt)
-                    .color(p.text_primary),
-            );
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                let all_active = privacy_vm.import_scope == ALL_PLUGINS_COOKIE_SCOPE;
-                if ui_settings_toggle_button(ui, "All Enabled Plugins", all_active, p).clicked() {
-                    shell_msgs.push(ShellSettingsMessage::SelectCookieImportScope(
-                        ALL_PLUGINS_COOKIE_SCOPE.to_string(),
-                    ));
-                }
-                for target in &privacy_vm.targets {
-                    let is_active = privacy_vm.import_scope == target.plugin_id;
-                    if ui_settings_toggle_button(ui, &target.plugin_name, is_active, p).clicked() {
-                        shell_msgs.push(ShellSettingsMessage::SelectCookieImportScope(
-                            target.plugin_id.clone(),
-                        ));
-                    }
-                }
-            });
-
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("Optional Domain Scope (for hostless Cookie: strings)")
-                    .size(small_pt)
-                    .color(p.text_muted),
-            );
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                let auto_sel = privacy_vm.import_domain_draft.trim().is_empty();
-                if ui_settings_toggle_button(ui, "Auto-detect", auto_sel, p).clicked() {
-                    shell_msgs.push(ShellSettingsMessage::SetCookieImportDomain(String::new()));
-                }
-                for dom in &privacy_vm.import_domain_pills {
-                    let dom_sel = privacy_vm.import_domain_draft.trim().eq_ignore_ascii_case(dom);
-                    if ui_settings_toggle_button(ui, dom, dom_sel, p).clicked() {
-                        shell_msgs.push(ShellSettingsMessage::SetCookieImportDomain(dom.clone()));
-                    }
-                }
-                let mut dom_buf = privacy_vm.import_domain_draft.clone();
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut dom_buf)
-                            .id_salt("bough_cookie_import_domain_input")
-                            .hint_text("e.g. desuarchive.org")
-                            .desired_width(180.0),
-                    )
-                    .changed()
-                {
-                    shell_msgs.push(ShellSettingsMessage::SetCookieImportDomain(dom_buf));
-                }
-            });
-
-            ui.add_space(8.0);
-            let mut text_buf = privacy_vm.import_text_draft.clone();
-            if ui
-                .add(
-                    egui::TextEdit::multiline(&mut text_buf)
-                        .id_salt("bough_cookie_import_text_input")
-                        .hint_text(
-                            "Paste Copy as cURL, Request Headers, Cookie-Editor JSON, or cookies.txt…",
-                        )
-                        .desired_rows(2)
-                        .desired_width(ui.available_width()),
-                )
-                .changed()
-            {
-                shell_msgs.push(ShellSettingsMessage::SetCookieImportText(text_buf));
-            }
-
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                if !privacy_vm.import_text_draft.trim().is_empty() {
-                    if ui_settings_toggle_button(ui, "Import Text", true, p).clicked() {
-                        shell_msgs.push(ShellSettingsMessage::ImportCookiesFromText);
-                    }
-                } else {
-                    ui_settings_disabled_button(ui, "Import Text", p);
-                }
-                if ui_settings_button(ui, "📋 Paste & Import Clipboard", p).clicked() {
-                    shell_msgs.push(ShellSettingsMessage::PasteAndImportCookies);
-                }
-                if ui_settings_button(ui, "📂 Import Cookie File…", p).clicked() {
-                    shell_msgs.push(ShellSettingsMessage::BrowseCookieImportFile);
-                }
-                if ui_settings_button(ui, "🌐 Import from Local Browser", p).clicked() {
-                    shell_msgs.push(ShellSettingsMessage::ImportCookiesFromLocalBrowser);
-                }
-            });
-        },
-    );
-    ui.add_space(14.0);
-
-    // 3. Stored Cookies & Per-Domain User-Agent Card
-    let _ = ui_settings_card(
-        ui,
-        "Stored Cookies & Per-Domain User-Agent",
-        Some(
-            "Inspect per-plugin origin jars, verify Cloudflare User-Agent bindings, and toggle cookies between Access and Account privacy classes.",
-        ),
-        None,
-        p,
-        |ui| {
-            if privacy_vm.targets.is_empty() {
-                ui.label(
-                    RichText::new("No enabled plugins use cookie storage.")
-                        .size(small_pt)
-                        .color(p.text_muted),
-                );
-                return;
-            }
-
-            ui.horizontal_wrapped(|ui| {
-                for target in &privacy_vm.targets {
-                    let is_active =
-                        privacy_vm.active_plugin_id.as_deref() == Some(target.plugin_id.as_str());
-                    let warn_suffix = if target.has_warning { " ⚠" } else { "" };
-                    let lbl = format!(
-                        "{} ({}){}",
-                        target.plugin_name, target.total_cookies, warn_suffix
-                    );
-                    if ui_settings_toggle_button(ui, &lbl, is_active, p).clicked() {
-                        shell_msgs.push(ShellSettingsMessage::SelectCookieInspectorPlugin(
-                            target.plugin_id.clone(),
-                        ));
-                    }
-                }
-                if let Some(ref pid) = privacy_vm.active_plugin_id
-                    && privacy_vm.active_plugin_total_cookies > 0
-                    && ui_settings_danger_button(ui, "Clear Plugin Cookies", p).clicked()
-                {
-                    shell_msgs.push(ShellSettingsMessage::ClearPluginCookies {
-                        plugin_id: pid.clone(),
-                    });
-                }
-            });
-
-            if !privacy_vm.domains.is_empty() {
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    for dom in &privacy_vm.domains {
-                        let is_active =
-                            privacy_vm.active_domain.as_deref() == Some(dom.domain_key.as_str());
-                        let flag = if dom.is_cf_challenged {
-                            " ⚠ CF"
-                        } else if dom.has_unverified_clearance_ua {
-                            " ⚠ UA"
-                        } else {
-                            ""
-                        };
-                        let lbl = format!("{} ({}){}", dom.domain_key, dom.cookie_count, flag);
-                        if ui_settings_toggle_button(ui, &lbl, is_active, p).clicked() {
-                            shell_msgs.push(ShellSettingsMessage::SelectCookieInspectorDomain(
-                                dom.domain_key.clone(),
-                            ));
-                        }
-                    }
-                });
-            }
-
-            if let (Some(pid), Some(dom)) =
-                (&privacy_vm.active_plugin_id, &privacy_vm.active_domain)
-            {
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(6.0);
-
-                ui.horizontal_wrapped(|ui| {
-                    ui_settings_pill(ui, dom, p);
-                    if privacy_vm.active_domain_is_cf_challenged {
-                        let _ = ui_settings_colored_pill(
-                            ui,
-                            "⚠ CF Challenge",
-                            small_pt,
-                            p.bg_input,
-                            Stroke::new(1.0, p.danger),
-                            p.danger,
-                        );
-                    }
-                    if privacy_vm.active_domain_has_unverified_clearance_ua {
-                        let _ = ui_settings_colored_pill(
-                            ui,
-                            "⚠ Unmatched UA",
-                            small_pt,
-                            p.bg_input,
-                            Stroke::new(1.0, p.accent_orange),
-                            p.accent_orange,
-                        );
-                    } else if privacy_vm.active_domain_has_custom_ua {
-                        let _ = ui_settings_colored_pill(
-                            ui,
-                            "✓ Bound User-Agent",
-                            small_pt,
-                            p.bg_input,
-                            Stroke::new(1.0, p.accent_green),
-                            p.accent_green,
-                        );
-                    } else {
-                        ui_settings_pill(ui, "Global Default User-Agent", p);
-                    }
-                });
-
-                if privacy_vm.active_domain_has_unverified_clearance_ua {
-                    ui.add_space(6.0);
-                    Frame::NONE
-                        .fill(p.bg_input)
-                        .stroke(Stroke::new(1.0, p.accent_orange))
-                        .corner_radius(CornerRadius::same(4))
-                        .inner_margin(Margin::same(10))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "⚠ cf_clearance is stored for {dom} without a matched browser User-Agent. Cloudflare binds cf_clearance to the exact User-Agent that solved the challenge — set this domain's User-Agent below or re-import via Copy as cURL or Import from Local Browser."
-                                ))
-                                .size(small_pt)
-                                .color(p.accent_orange),
-                            );
-                        });
-                }
-
-                ui.add_space(6.0);
-                ui_settings_row(
-                    ui,
-                    "Domain HTTP User-Agent",
-                    Some("Overrides the global User-Agent strictly for requests to this domain."),
-                    detail_width,
-                    p,
-                    |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            let mut dom_ua = privacy_vm.active_domain_user_agent_draft.clone();
-                            let w = if detail_width < SETTINGS_ROW_STACK_BREAKPOINT {
-                                (ui.available_width() - 72.0).max(150.0)
-                            } else {
-                                260.0
-                            };
-                            if ui
-                                .add(
-                                    egui::TextEdit::singleline(&mut dom_ua)
-                                        .id_salt(("bough_domain_ua_input", pid, dom))
-                                        .hint_text("Uses global default HTTP User-Agent")
-                                        .desired_width(w),
-                                )
-                                .changed()
-                            {
-                                shell_msgs.push(ShellSettingsMessage::SetCookieDomainUserAgent {
-                                    plugin_id: pid.clone(),
-                                    domain_key: dom.clone(),
-                                    user_agent: dom_ua,
-                                });
-                            }
-                            if (privacy_vm.active_domain_has_custom_ua
-                                || !privacy_vm.active_domain_user_agent_draft.is_empty())
-                                && ui_settings_reset_chip(ui, "Clear UA", p).clicked()
-                            {
-                                shell_msgs.push(
-                                    ShellSettingsMessage::ClearCookieDomainUserAgent {
-                                        plugin_id: pid.clone(),
-                                        domain_key: dom.clone(),
-                                    },
-                                );
-                            }
-                        });
-                    },
-                );
-
-                ui.add_space(8.0);
-                if privacy_vm.cookies.is_empty() {
-                    ui.label(
-                        RichText::new(format!("No cookies stored for {dom}."))
-                            .size(small_pt)
-                            .color(p.text_muted),
-                    );
-                } else {
-                    for cookie in &privacy_vm.cookies {
-                        Frame::NONE
-                            .fill(p.bg_surface)
-                            .stroke(Stroke::new(1.0, p.border_subtle))
-                            .corner_radius(CornerRadius::same(4))
-                            .inner_margin(Margin::symmetric(10, 6))
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        RichText::new(&cookie.name)
-                                            .size(body_pt)
-                                            .strong()
-                                            .color(p.text_primary),
-                                    );
-                                    ui.label(
-                                        RichText::new(&cookie.value_preview)
-                                            .size(small_pt)
-                                            .color(p.text_muted),
-                                    );
-                                    if cookie.path != "/" {
-                                        ui_settings_pill(ui, &cookie.path, p);
-                                    }
-                                    if ui_settings_toggle_button(
-                                        ui,
-                                        cookie.class.label(),
-                                        cookie.class == CookieClass::Access,
-                                        p,
-                                    )
-                                    .clicked()
-                                    {
-                                        shell_msgs.push(ShellSettingsMessage::ToggleCookieClass {
-                                            plugin_id: pid.clone(),
-                                            domain_key: dom.clone(),
-                                            cookie_name: cookie.name.clone(),
-                                        });
-                                    }
-                                    if cookie.is_expired {
-                                        let _ = ui_settings_colored_pill(
-                                            ui,
-                                            "⚠ Expired",
-                                            small_pt,
-                                            p.bg_input,
-                                            Stroke::new(1.0, p.danger),
-                                            p.danger,
-                                        );
-                                    } else {
-                                        ui_settings_pill(ui, &cookie.expiry_label, p);
-                                    }
-                                    if ui_settings_reset_chip(ui, "✕", p).clicked() {
-                                        shell_msgs.push(ShellSettingsMessage::DeleteStoredCookie {
-                                            plugin_id: pid.clone(),
-                                            domain_key: dom.clone(),
-                                            cookie_name: cookie.name.clone(),
-                                        });
-                                    }
-                                });
-                            });
-                        ui.add_space(4.0);
-                    }
-                }
-
-                if !privacy_vm.cookies.is_empty() || privacy_vm.active_domain_has_custom_ua {
-                    ui.add_space(4.0);
-                    if ui_settings_button(ui, "Clear Domain", p).clicked() {
-                        shell_msgs.push(ShellSettingsMessage::ClearCookieDomain {
-                            plugin_id: pid.clone(),
-                            domain_key: dom.clone(),
-                        });
-                    }
-                }
-            }
-        },
-    );
-    ui.add_space(14.0);
-
-    // 4. Fallback External Browser Command Card
-    let _ = ui_settings_card(
-        ui,
-        "Fallback External Browser Command",
-        Some(
-            "Used when opening unclaimed links and prevents recursive OS default-browser loops when Bough handles HTTP links.",
-        ),
-        None,
-        p,
-        |ui| {
-            ui_settings_row(
-                ui,
-                "Browser Command",
-                Some("Optional explicit command (for example: firefox or chromium %u)."),
-                detail_width,
-                p,
-                |ui| {
-                    let mut buf = settings.fallback_browser_draft().to_string();
-                    let w = if detail_width < SETTINGS_ROW_STACK_BREAKPOINT {
-                        ui.available_width()
-                    } else {
-                        280.0
-                    };
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut buf)
-                                .id_salt("bough_fallback_browser_input")
-                                .hint_text("e.g. firefox --new-tab %u")
-                                .desired_width(w),
-                        )
-                        .changed()
-                    {
-                        shell_msgs.push(ShellSettingsMessage::SetFallbackBrowser(buf));
-                    }
-                },
-            );
-        },
-    );
-    ui.add_space(14.0);
-
-    // 5. Closed Tabs & Windows History Card
-    let _ = ui_settings_card(
-        ui,
-        "Closed Tabs & Windows History",
-        Some(
-            "Private tabs and private windows never touch disk and automatically purge RAM caches when closed.",
-        ),
-        None,
-        p,
-        |ui| {
-            ui_settings_row(
-                ui,
-                "Recently Closed History",
-                Some("Clears recently closed tabs and windows from the current session."),
-                detail_width,
-                p,
-                |ui| {
-                    if ui_settings_button(ui, "Clear Closed History", p).clicked() {
-                        shell_msgs.push(ShellSettingsMessage::ClearClosedHistory);
-                    }
-                },
-            );
-        },
-    );
-}
-
-fn ui_plugins_section(
-    ui: &mut egui::Ui,
-    plugins: &[PluginSettingsSummary],
-    detail_width: f32,
-    p: &AppPalette,
-    shell_msgs: &mut Vec<ShellSettingsMessage>,
-) {
-    ui.label(
-        RichText::new("Installed Plugins & URL Routing Priority")
-            .size(16.0)
-            .strong()
-            .color(p.text_primary),
-    );
-    ui.add_space(4.0);
-    ui.label(
-        RichText::new(
-            "Enabled plugins are queried from top to bottom when routing URLs. Disabling a plugin preserves its open tabs non-destructively as dormant tabs.",
-        )
-        .size(12.0)
-        .color(p.text_secondary),
-    );
-    ui.add_space(12.0);
-
-    let stack = detail_width < 520.0;
-    for (idx, plug) in plugins.iter().enumerate() {
-        let first_sec = plug
-            .sections
-            .first()
-            .map(|(sid, _)| format!("{}:{}", plug.plugin_id, sid));
-        let status_badge = if plug.enabled { "Enabled" } else { "Disabled" };
-        let badge_color = if plug.enabled {
-            p.accent_green
-        } else {
-            p.text_muted
-        };
-
-        let _ = ui_settings_card(
-            ui,
-            &format!("#{} {}", idx + 1, plug.plugin_name),
-            None,
-            None,
-            p,
-            |ui| {
-                let render_actions =
-                    |ui: &mut egui::Ui, shell_msgs: &mut Vec<ShellSettingsMessage>| {
-                        if idx > 0 && ui_settings_button(ui, "↑", p).clicked() {
-                            shell_msgs.push(ShellSettingsMessage::MovePluginPriority {
-                                plugin_id: plug.plugin_id.clone(),
-                                up: true,
-                            });
-                        }
-                        if idx + 1 < plugins.len() && ui_settings_button(ui, "↓", p).clicked() {
-                            shell_msgs.push(ShellSettingsMessage::MovePluginPriority {
-                                plugin_id: plug.plugin_id.clone(),
-                                up: false,
-                            });
-                        }
-                        if let Some(ref sec_key) = first_sec
-                            && plug.enabled
-                            && ui_settings_button(ui, "Configure", p).clicked()
-                        {
-                            shell_msgs.push(ShellSettingsMessage::SelectSection(sec_key.clone()));
-                        }
-                        let toggle_lbl = if plug.enabled { "Disable" } else { "Enable" };
-                        if ui_settings_button(ui, toggle_lbl, p).clicked() {
-                            shell_msgs.push(ShellSettingsMessage::TogglePluginEnabled {
-                                plugin_id: plug.plugin_id.clone(),
-                                enabled: !plug.enabled,
-                            });
-                        }
-                    };
-
-                if stack {
-                    ui.label(
-                        RichText::new(format!("({}) — {status_badge}", plug.plugin_id))
-                            .size(12.0)
-                            .color(badge_color),
-                    );
-                    ui.label(
-                        RichText::new(&plug.description)
-                            .size(12.0)
-                            .color(p.text_secondary),
-                    );
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| render_actions(ui, shell_msgs));
-                } else {
-                    ui.horizontal(|ui| {
-                        let max_left = (ui.available_width() - 220.0).max(140.0);
-                        ui.vertical(|ui| {
-                            ui.set_max_width(max_left);
-                            ui.label(
-                                RichText::new(format!("({}) — {status_badge}", plug.plugin_id))
-                                    .size(12.0)
-                                    .color(badge_color),
-                            );
-                            ui.label(
-                                RichText::new(&plug.description)
-                                    .size(12.0)
-                                    .color(p.text_secondary),
-                            );
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.horizontal_wrapped(|ui| render_actions(ui, shell_msgs));
-                        });
-                    });
-                }
-            },
-        );
-        ui.add_space(12.0);
-    }
-}
-
-fn ui_backup_section(
-    ui: &mut egui::Ui,
-    settings: &bough_runtime::SettingsController,
-    p: &AppPalette,
-    shell_msgs: &mut Vec<ShellSettingsMessage>,
-) {
-    let profile = settings.profile();
-    let default_backup_str = profile
-        .default_settings_backup_path()
-        .to_string_lossy()
-        .into_owned();
-    let show_backup_reset = settings.backup_path_draft().trim() != default_backup_str;
-
-    let _ = ui_settings_card(
-        ui,
-        "Export & Import Settings Bundle",
-        Some(
-            "Saves or restores Browser Shell preferences and every registered plugin's configuration in a single portable JSON file. Authentication cookies, open tab sessions, and downloaded archives are never exported or overwritten.",
-        ),
-        None,
-        p,
-        |ui| {
-            let ix = ui_settings_path_row_controls(
-                ui,
-                "backup_bundle_path",
-                "Settings Bundle Backup File",
-                None,
-                "Path to settings-backup.json...",
-                settings.backup_path_draft(),
-                &default_backup_str,
-                false,
-                false,
-                false,
-                true,
-                true,
-                show_backup_reset,
-                p,
-            );
-            if let Some(d) = ix.edited_draft {
-                shell_msgs.push(ShellSettingsMessage::BackupPathChanged(d));
-            }
-            if ix.browse_clicked {
-                shell_msgs.push(ShellSettingsMessage::BrowseSettingsBackupFile);
-            }
-            if ix.open_folder_clicked {
-                shell_msgs.push(ShellSettingsMessage::OpenBackupFolder);
-            }
-            if ix.reset_clicked {
-                shell_msgs.push(ShellSettingsMessage::ResetSettingsBackupPath);
-            }
-
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui_settings_button(ui, "Export All Settings", p).clicked() {
-                    shell_msgs.push(ShellSettingsMessage::ExportAllSettings);
-                }
-                if ui_settings_button(ui, "Export to File…", p).clicked() {
-                    shell_msgs.push(ShellSettingsMessage::BrowseExportSettingsFile);
-                }
-                if ui_settings_button(ui, "Import All Settings", p).clicked() {
-                    shell_msgs.push(ShellSettingsMessage::ImportAllSettings);
-                }
-                if ui_settings_button(ui, "Import from File…", p).clicked() {
-                    shell_msgs.push(ShellSettingsMessage::BrowseImportSettingsFile);
-                }
-            });
-        },
-    );
-    ui.add_space(14.0);
-
-    let default_config_str = profile.default_config_dir.to_string_lossy().into_owned();
-    let default_data_str = profile.default_data_dir.to_string_lossy().into_owned();
-    let default_session_str = profile
-        .default_session_file_path()
-        .to_string_lossy()
-        .into_owned();
-    let active_config_str = profile.config_dir.to_string_lossy().into_owned();
-    let active_data_str = profile.data_dir.to_string_lossy().into_owned();
-    let active_session_str = profile.session_file_path().to_string_lossy().into_owned();
-
-    let is_config_custom = profile.config_dir != profile.default_config_dir;
-    let is_data_custom = profile.data_dir != profile.default_data_dir;
-    let is_session_custom = profile.custom_session_file.is_some();
-
-    let cfg_draft = settings.profile_path_draft(ProfilePathKind::ConfigDir);
-    let data_draft = settings.profile_path_draft(ProfilePathKind::DataDir);
-    let sess_draft = settings.profile_path_draft(ProfilePathKind::SessionFile);
-
-    let show_config_reset = is_config_custom || cfg_draft.trim() != default_config_str;
-    let show_data_reset = is_data_custom || data_draft.trim() != default_data_str;
-    let show_session_reset = is_session_custom || sess_draft.trim() != default_session_str;
-
-    let _ = ui_settings_card(
-        ui,
-        "Active Profile Paths",
-        Some(
-            "Configure where Browser Shell preferences, plugin data, and Tree Style Tab sessions are stored for this profile.",
-        ),
-        None,
-        p,
-        |ui| {
-            let ix_cfg = ui_settings_path_row_controls(
-                ui,
-                "profile_cfg_dir",
-                "Config Directory",
-                None,
-                "Path to config directory...",
-                cfg_draft,
-                &active_config_str,
-                is_config_custom,
-                true,
-                false,
-                true,
-                true,
-                show_config_reset,
-                p,
-            );
-            if let Some(d) = ix_cfg.edited_draft {
-                shell_msgs.push(ShellSettingsMessage::ProfileConfigDirChanged(d));
-            }
-            if ix_cfg.save_clicked {
-                shell_msgs.push(ShellSettingsMessage::SaveProfileConfigDir);
-            }
-            if ix_cfg.browse_clicked {
-                shell_msgs.push(ShellSettingsMessage::BrowseProfileConfigDir);
-            }
-            if ix_cfg.open_folder_clicked {
-                shell_msgs.push(ShellSettingsMessage::OpenProfileConfigFolder);
-            }
-            if ix_cfg.reset_clicked {
-                shell_msgs.push(ShellSettingsMessage::ResetProfileConfigDir);
-            }
-
-            ui.add_space(10.0);
-            let ix_data = ui_settings_path_row_controls(
-                ui,
-                "profile_data_dir",
-                "Data Directory",
-                None,
-                "Path to data directory...",
-                data_draft,
-                &active_data_str,
-                is_data_custom,
-                true,
-                false,
-                true,
-                true,
-                show_data_reset,
-                p,
-            );
-            if let Some(d) = ix_data.edited_draft {
-                shell_msgs.push(ShellSettingsMessage::ProfileDataDirChanged(d));
-            }
-            if ix_data.save_clicked {
-                shell_msgs.push(ShellSettingsMessage::SaveProfileDataDir);
-            }
-            if ix_data.browse_clicked {
-                shell_msgs.push(ShellSettingsMessage::BrowseProfileDataDir);
-            }
-            if ix_data.open_folder_clicked {
-                shell_msgs.push(ShellSettingsMessage::OpenProfileDataFolder);
-            }
-            if ix_data.reset_clicked {
-                shell_msgs.push(ShellSettingsMessage::ResetProfileDataDir);
-            }
-
-            ui.add_space(10.0);
-            let ix_sess = ui_settings_path_row_controls(
-                ui,
-                "profile_session_file",
-                "Session File",
-                None,
-                "Path to tab_tree_session.json...",
-                sess_draft,
-                &active_session_str,
-                is_session_custom,
-                true,
-                false,
-                true,
-                true,
-                show_session_reset,
-                p,
-            );
-            if let Some(d) = ix_sess.edited_draft {
-                shell_msgs.push(ShellSettingsMessage::ProfileSessionFileChanged(d));
-            }
-            if ix_sess.save_clicked {
-                shell_msgs.push(ShellSettingsMessage::SaveProfileSessionFile);
-            }
-            if ix_sess.browse_clicked {
-                shell_msgs.push(ShellSettingsMessage::BrowseProfileSessionFile);
-            }
-            if ix_sess.open_folder_clicked {
-                shell_msgs.push(ShellSettingsMessage::OpenProfileSessionFolder);
-            }
-            if ix_sess.reset_clicked {
-                shell_msgs.push(ShellSettingsMessage::ResetProfileSessionFile);
-            }
-        },
-    );
-    ui.add_space(14.0);
-
-    let is_confirming_all = matches!(
-        settings.pending_reset(),
-        Some(PendingSettingsReset::AllSettings)
-    );
-    let _ = ui_settings_card(
-        ui,
-        "Reset All Settings to Default",
-        Some(
-            "Restores factory defaults across Browser Shell themes, keybindings, plugin routing, profile paths, and all registered plugin settings immediately. Cookies, open tabs, and local archives are preserved.",
-        ),
-        None,
-        p,
-        |ui| {
-            if is_confirming_all {
-                ui.label(
-                    RichText::new(
-                        "Confirm resetting all Browser Shell and plugin settings to factory defaults?",
-                    )
-                    .size(13.0)
-                    .color(p.danger),
-                );
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    if ui_settings_danger_button(ui, "Confirm Reset All", p).clicked() {
-                        shell_msgs.push(ShellSettingsMessage::ConfirmPendingReset);
-                    }
-                    if ui_settings_button(ui, "Cancel", p).clicked() {
-                        shell_msgs.push(ShellSettingsMessage::CancelPendingReset);
-                    }
-                });
-            } else if ui_settings_danger_button(ui, "Reset All Settings to Default", p).clicked() {
-                shell_msgs.push(ShellSettingsMessage::RequestResetAllSettings);
-            }
-        },
-    );
 }

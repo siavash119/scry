@@ -727,3 +727,129 @@ fn test_egui_external_archives_and_network_settings_section_mutates_rate_limiter
         chan.settings.rate_limit_config()
     );
 }
+
+#[test]
+fn test_egui_all_5_declarative_global_shell_sections_color_hex_row_and_keybind_capture_row() {
+    use bough_runtime::KeybindDraftKey;
+
+    let sandbox = TestSandbox::new("egui_declarative_global_sections_all_5");
+    let profile =
+        ShellProfile::sandboxed("bough", "Bough", false, &sandbox).with_toolkit_id("egui");
+
+    let mut router = ViewRouter::new();
+    router.register_plugin(ChanPlugin::new_plugin());
+    router.register_plugin(NotesPlugin::new());
+
+    let mut shell = BrowserShell::new(profile, router);
+    let ctx = egui::Context::default();
+    let wide_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1600.0));
+    let narrow_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(580.0, 1600.0));
+    let raw_wide = || egui::RawInput {
+        screen_rect: Some(wide_rect),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    fn collect_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        let mut texts = Vec::new();
+        for clipped in shapes {
+            if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                texts.push(t.galley.text().to_string());
+            } else if let egui::epaint::Shape::Vec(inner) = &clipped.shape {
+                for s in inner {
+                    if let egui::epaint::Shape::Text(t) = s {
+                        texts.push(t.galley.text().to_string());
+                    }
+                }
+            }
+        }
+        texts
+    }
+
+    shell.open_settings(Some("appearance"));
+    shell.open_settings_tab(Some("appearance"));
+
+    // 1. Appearance: custom theme hex editor + invalid hex draft renders "Invalid hex" badge
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::SetGlobalTheme("custom".to_string()),
+        false,
+    ));
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::SetCustomColorField {
+            field: "bg_base".to_string(),
+            value: "bad-hex".to_string(),
+        },
+        false,
+    ));
+    let appearance_out = shell.run_headless_frame(&ctx, raw_wide());
+    let appearance_texts = collect_texts(&appearance_out.shapes);
+    assert!(
+        appearance_texts.iter().any(|t| t.contains("Invalid hex")),
+        "Appearance section must render ColorHexRow invalid-hex badge via SettingsSectionSpec; got: {appearance_texts:?}"
+    );
+
+    // 2. Keybindings: start recording via ShellSettingsMessage::StartRecordingKeybind -> renders "Press keys… (Esc to cancel)"!
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::SelectSection("keybindings".to_string()),
+        false,
+    ));
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::StartRecordingKeybind(KeybindDraftKey::Shell("new_tab".to_string())),
+        false,
+    ));
+    assert!(shell.settings().is_recording_keybind());
+    let kb_out = shell.run_headless_frame(&ctx, raw_wide());
+    let kb_texts = collect_texts(&kb_out.shapes);
+    assert!(
+        kb_texts
+            .iter()
+            .any(|t| t.contains("Press keys… (Esc to cancel)")),
+        "Keybindings section must render KeybindCaptureRow recording prompt via SettingsSectionSpec; got: {kb_texts:?}"
+    );
+
+    // Cancel recording with Escape key event
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(wide_rect),
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    assert!(!shell.settings().is_recording_keybind());
+
+    // 3. Render all 5 global sections ("appearance", "privacy", "keybindings", "plugins", "backup") at both wide & narrow widths!
+    for (sec_id, expected_heading) in [
+        ("appearance", "Global Shell Theme"),
+        ("privacy", "Privacy & HTTP User-Agent Policy"),
+        ("keybindings", "Keyboard Shortcuts"),
+        ("plugins", "Installed Plugins & URL Routing Priority"),
+        ("backup", "Export & Import Settings Bundle"),
+    ] {
+        shell.apply_settings_event(SettingsEvent::ui(
+            ShellSettingsMessage::SelectSection(sec_id.to_string()),
+            false,
+        ));
+        let out_w = shell.run_headless_frame(&ctx, raw_wide());
+        let texts_w = collect_texts(&out_w.shapes);
+        assert!(
+            texts_w.iter().any(|t| t.contains(expected_heading)),
+            "Global section '{sec_id}' must render '{expected_heading}' at wide width; got: {texts_w:?}"
+        );
+        let out_n = shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(narrow_rect),
+                predicted_dt: 0.016,
+                ..Default::default()
+            },
+        );
+        assert!(!out_n.shapes.is_empty());
+    }
+}

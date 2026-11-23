@@ -24,11 +24,10 @@ pub mod workspace;
 
 pub use bough_core::*;
 pub use bough_runtime::{
-    self, ALL_PLUGINS_COOKIE_SCOPE, BrowserCookieImportReport, BrowserKind,
-    PrivacyCookieDomainSummary, PrivacyCookieTargetSummary, PrivacyCookiesViewModel,
-    PrivacyStoredCookieRow, SharedCookieStore, import_cookies_from_browser_dirs,
-    import_cookies_from_browser_dirs_with_secret_provider, import_from_local_browsers,
-    seed_sandbox_chromium_profile, seed_sandbox_gecko_profile,
+    self, ALL_PLUGINS_COOKIE_SCOPE, ActiveKeybindRecording, BrowserCookieImportReport, BrowserKind,
+    DEFAULT_KEYBIND_RECORD_TIMEOUT, RecordingTarget, SharedCookieStore,
+    import_cookies_from_browser_dirs, import_cookies_from_browser_dirs_with_secret_provider,
+    import_from_local_browsers, seed_sandbox_chromium_profile, seed_sandbox_gecko_profile,
 };
 pub use collapsible::{
     CollapsibleContainer, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL, DEFAULT_COLLAPSIBLE_EXPAND_LABEL,
@@ -118,7 +117,7 @@ pub use selectable_text::{
     read_only_body_key_binding, scan_url_spans, url_at_char_col,
 };
 pub use settings_controller::{
-    ColorDraftKey, KeybindDraftKey, ProfilePathKind, SettingsAsyncFuture, SettingsController,
+    KeybindDraftKey, ProfilePathKind, SettingsAsyncFuture, SettingsController,
     SettingsControllerIcedExt, SettingsEvent, SettingsOutcome, SettingsPickerKind,
     SettingsPluginHost, SettingsSurface, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
 };
@@ -7632,5 +7631,92 @@ mod tests {
                 .is_empty(),
             "AllPrivateClosed must purge PrivateTab Set-Cookie RAM overlay in Iced"
         );
+    }
+
+    #[tokio::test]
+    async fn test_iced_browser_shell_declarative_global_sections_and_live_keybind_recording() {
+        let sandbox = TestSandbox::new("iced_declarative_global_sections_keybind_rec");
+        let profile = ShellProfile::sandboxed("bough-iced-rec", "Bough", false, &sandbox)
+            .with_toolkit_id("iced");
+        let router = ViewRouter::new()
+            .with_plugin((DummyNotesPlugin::default(), DummyNotesView))
+            .with_initial_typed_tab::<DummyNotesPlugin>(
+                "notes",
+                None,
+                &DummyNoteRoute {
+                    slug: "welcome".to_string(),
+                },
+            );
+        let (mut shell, _) = BrowserShell::new(profile, router);
+
+        let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+            .await
+            .expect("tiny-skia renderer");
+
+        let _ = shell.open_settings(Some("keybindings"));
+        let settings_wid = shell.settings_window_id().expect("settings window id");
+        let primary_wid = shell.primary_window_id().expect("primary wid");
+        let _ = shell.open_settings_tab(Some("keybindings"));
+
+        // Start recording `new_tab` inside SettingsWindow -> press Ctrl+w (must NOT close SettingsWindow!) -> press Enter -> commits!
+        let _ = shell.update(ShellMessage::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::StartRecordingKeybind(KeybindDraftKey::Shell(
+                "new_tab".to_string(),
+            )),
+            true,
+        )));
+        assert!(shell.settings().is_recording_keybind());
+
+        for wid in [settings_wid, primary_wid] {
+            let mut tree = Tree::empty();
+            let mut root = shell.view_window(wid);
+            tree.diff(&mut root);
+            root.layout(
+                &mut tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(960.0, 720.0)),
+            );
+            assert!(tree.size.height > 100.0);
+        }
+
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: Some(settings_wid),
+            input: KeyPressInput::char("w", DomainKeyCode::KeyW).with_ctrl(),
+            is_input_focused: false,
+        });
+        assert!(
+            shell.settings().is_window_open(),
+            "Ctrl+w during active keybind recording must be captured as a chord, not close SettingsWindow"
+        );
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: Some(settings_wid),
+            input: KeyPressInput::named(DomainNamedKey::Enter, DomainKeyCode::Enter),
+            is_input_focused: false,
+        });
+        assert!(!shell.settings().is_recording_keybind());
+        assert_eq!(
+            shell.settings().shell_keybinds.get("new_tab"),
+            Some(&vec!["Ctrl+w".to_string()])
+        );
+
+        // Start recording in SettingsTab (`from_window == false`), press Ctrl+p, then Escape -> cancels without mutating!
+        let _ = shell.update(ShellMessage::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::StartRecordingKeybind(KeybindDraftKey::Shell(
+                "open_search".to_string(),
+            )),
+            false,
+        )));
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: Some(primary_wid),
+            input: KeyPressInput::char("p", DomainKeyCode::KeyP).with_ctrl(),
+            is_input_focused: false,
+        });
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: Some(primary_wid),
+            input: KeyPressInput::named(DomainNamedKey::Escape, DomainKeyCode::Escape),
+            is_input_focused: false,
+        });
+        assert!(!shell.settings().is_recording_keybind());
+        assert!(!shell.settings().shell_keybinds.contains_key("open_search"));
     }
 }
