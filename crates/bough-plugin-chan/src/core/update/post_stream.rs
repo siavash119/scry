@@ -93,6 +93,215 @@ impl ChanCore {
         out.badge_updates.push((tab_id, badge));
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_prepared_thread_fetch_result(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        out: &mut ChanOutcome,
+        tab_id: TabId,
+        expected_board: &str,
+        expected_route_thread_no: u64,
+        actual_thread_no: u64,
+        result: Result<
+            crate::core::message::PreparedThreadData,
+            crate::core::message::PreparedThreadError,
+        >,
+        is_auto_update: bool,
+    ) -> PluginTask<Message> {
+        let route_matches = match Self::tab_kind(topo, tab_id) {
+            Some(TabKind::View(ChanRoute::Thread {
+                board_code: ref cur_b,
+                thread_no: cur_t,
+                ..
+            })) => {
+                crate::model::archive_store::ArchiveStore::clean_board(cur_b)
+                    == crate::model::archive_store::ArchiveStore::clean_board(expected_board)
+                    && cur_t == expected_route_thread_no
+            }
+            None => {
+                if !is_auto_update {
+                    self.is_refreshing = false;
+                }
+                false
+            }
+            _ => false,
+        };
+        if !route_matches {
+            return PluginTask::none();
+        }
+
+        if !is_auto_update {
+            self.is_refreshing = false;
+        }
+        let is_private = self.is_tab_private(tabs, topo, tab_id);
+        match result {
+            Ok(prepared) => {
+                let remote_thread = tabs
+                    .get(tab_id)
+                    .map(|s| s.merge_in_flight_ghost_posts(prepared.thread.clone()))
+                    .unwrap_or(prepared.thread);
+                if !is_private {
+                    let arc_t = std::sync::Arc::new(remote_thread.clone());
+                    self.index_public_thread(expected_board, actual_thread_no, &arc_t);
+                }
+                self.apply_prepared_single_board_you_posts(
+                    tabs,
+                    topo,
+                    out,
+                    tab_id,
+                    expected_board,
+                    prepared.board_you_posts,
+                );
+                let is_active = topo.active_tab == Some(tab_id);
+                let node_unread = Self::tab_unread_count(topo, tab_id);
+
+                let (target_post, is_initial_load, loaded_for_title) = {
+                    let state = tabs.entry_or_default(tab_id, is_private);
+                    state.cf_challenge = None;
+                    state.show_archive_subposts = self.settings.show_archive_subposts;
+                    let (_is_dead, _unread, target_post, is_initial_load) =
+                        state.apply_loaded_thread(remote_thread, is_active, node_unread);
+                    (target_post, is_initial_load, state.thread_data().cloned())
+                };
+                self.settings_state.sync_cookies(&self.cookie_store);
+                if let Some(loaded_thread) = loaded_for_title.as_ref() {
+                    Self::sync_loaded_thread_tab_title(
+                        tabs,
+                        topo,
+                        out,
+                        tab_id,
+                        expected_board,
+                        actual_thread_no,
+                        loaded_thread,
+                    );
+                }
+                self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
+
+                let mut affected_containers = Vec::new();
+                for (cid, state) in tabs.iter_live_mut() {
+                    if state.merged_container_thread_ids().contains(&tab_id) {
+                        state.clear_merged_container_thread_ids();
+                        affected_containers.push(cid);
+                    }
+                }
+                if let Some(active_cid) = topo
+                    .active_tab
+                    .filter(|cid| affected_containers.contains(cid))
+                {
+                    let _ = self.rebuild_container_merged_posts(tabs, topo, out, active_cid);
+                }
+
+                self.sync_tab_unread_badges(tabs, topo, out, tab_id);
+
+                if !is_auto_update
+                    && let Some(item_no) = target_post
+                {
+                    if let Some(state) = tabs.get_mut(tab_id) {
+                        state.set_pending_scroll_realign_nav(Some(NavTarget::FocusPostBody {
+                            item_no,
+                            nested_path: None,
+                            is_down: false,
+                        }));
+                    }
+                    out.scroll_intents.push(ScrollIntent {
+                        tab_id,
+                        scroller: StreamScrollerKind::Thread,
+                        op: ScrollOp::AlignItem {
+                            item_key: item_no,
+                            sub_path: None,
+                            slot: ScrollSlot::Body,
+                            mode: ScrollAlignMode::FocusStep { is_down: false },
+                        },
+                    });
+                    return PluginTask::none();
+                }
+
+                self.ensure_focused_item_visible(tabs, topo, tab_id);
+
+                if !is_auto_update && is_initial_load {
+                    out.scroll_intents.push(ScrollIntent {
+                        tab_id,
+                        scroller: StreamScrollerKind::Thread,
+                        op: ScrollOp::ScrollToY(0.0),
+                    });
+                }
+            }
+            Err(prepared_err) => {
+                if let crate::model::api::ChanTaskError::CloudflareChallenge {
+                    domain,
+                    url,
+                    message,
+                } = prepared_err.error
+                {
+                    let state = tabs.entry_or_default(tab_id, is_private);
+                    state.set_is_auto_updating(false);
+                    state.reset_refresh_timer();
+                    state.cf_challenge = Some(crate::model::session::CloudflareChallengeBanner {
+                        domain,
+                        url,
+                        message,
+                    });
+                    self.settings_state.sync_cookies(&self.cookie_store);
+                    self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
+                    self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
+                    return PluginTask::none();
+                }
+
+                let is_404 = prepared_err.error.is_not_found();
+                let mut cached_for_title = None;
+                let mut fallback_you = None;
+                {
+                    let state = tabs.entry_or_default(tab_id, is_private);
+                    state.set_is_auto_updating(false);
+                    state.reset_refresh_timer();
+                    if is_404 {
+                        state.mark_dead();
+                        if !is_private
+                            && state.thread_data().is_none()
+                            && let Some(cached_prep) = prepared_err.fallback_cached
+                        {
+                            self.client.download_thread_media(
+                                Some(&self.archive),
+                                expected_board,
+                                &cached_prep.thread,
+                            );
+                            cached_for_title = Some(cached_prep.thread.clone());
+                            fallback_you = cached_prep.board_you_posts;
+                            state.set_thread_data(Some(cached_prep.thread));
+                            self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
+                        }
+                    }
+                }
+                if fallback_you.is_some() {
+                    self.apply_prepared_single_board_you_posts(
+                        tabs,
+                        topo,
+                        out,
+                        tab_id,
+                        expected_board,
+                        fallback_you,
+                    );
+                }
+                if let Some(cached_thread) = cached_for_title {
+                    Self::sync_loaded_thread_tab_title(
+                        tabs,
+                        topo,
+                        out,
+                        tab_id,
+                        expected_board,
+                        actual_thread_no,
+                        &cached_thread,
+                    );
+                }
+                if is_404 {
+                    self.sync_tab_unread_badges(tabs, topo, out, tab_id);
+                }
+            }
+        }
+        PluginTask::none()
+    }
+
     pub(crate) fn apply_thread_fetch_result(
         &mut self,
         tabs: &mut PluginTabStore<TabSession>,

@@ -7,7 +7,7 @@ use crate::core::geometry::clamp_focus_to_viewport_headless;
 use crate::core::message::Message;
 use crate::core::tasks::{
     fetch_archive_threads, fetch_board, fetch_catalog, fetch_container, fetch_thread,
-    fetch_thread_from_post_url, fetch_thread_with_existing,
+    fetch_thread_auto_update, fetch_thread_from_post_url, fetch_thread_with_existing,
 };
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession, ViewSyncHint};
 use crate::model::api::{CatalogExt, parse_catalog, parse_index_page};
@@ -247,9 +247,7 @@ impl ChanCore {
                 return true;
             }
             state.merged_session_mut().thread_ids = current_child_ids;
-            state.you_posts_loaded = false;
         }
-        self.load_you_posts_for_tab_kind(tabs, topo, out, container_id, &TabKind::Container);
 
         let mut cached_threads = Vec::with_capacity(current_child_threads.len());
         let mut all_loaded_in_memory = !current_child_threads.is_empty();
@@ -265,10 +263,39 @@ impl ChanCore {
                     && !child.is_private
                     && let Some(t) = self.archive.load_thread(&child.board_code, child.thread_no)
                 {
+                    t.warm_index();
                     self.client
                         .download_thread_media(Some(&self.archive), &child.board_code, &t);
                     cached_threads.push((child.board_code.clone(), child.thread_no, t));
                 }
+            }
+        }
+
+        if all_loaded_in_memory {
+            let mut ram_maps = std::collections::HashMap::new();
+            let mut all_boards_in_ram = true;
+            for child in &current_child_threads {
+                if child.is_private {
+                    continue;
+                }
+                let cb = crate::model::archive_store::ArchiveStore::clean_board(&child.board_code);
+                if let Some(bm) = self.public_board_you_posts.get(&cb) {
+                    ram_maps.insert(cb, bm.clone());
+                } else {
+                    all_boards_in_ram = false;
+                    break;
+                }
+            }
+            if is_private || all_boards_in_ram {
+                self.apply_prepared_multi_board_you_posts(
+                    tabs,
+                    topo,
+                    out,
+                    container_id,
+                    (!is_private).then_some(ram_maps),
+                );
+            } else {
+                self.load_you_posts_for_tab_kind(tabs, topo, out, container_id, &TabKind::Container);
             }
         }
 
@@ -300,7 +327,9 @@ impl ChanCore {
         }
         let store_opt = (!is_private).then(|| self.archive.clone());
         let tab_client = self.client.for_tab(is_private);
-        self.load_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
+        if is_private {
+            tabs.entry_or_default(tab_id, true).you_posts_loaded = true;
+        }
         let node_unread = Self::tab_unread_count(topo, tab_id);
         let node_unread_you = Self::tab_unread_you_count(topo, tab_id);
         {
@@ -315,19 +344,17 @@ impl ChanCore {
             TabKind::View(ChanRoute::Board {
                 board_code, page, ..
             }) => {
-                {
-                    let state = tabs.entry_or_default(tab_id, is_private);
-                    if state.board_data().is_some() {
-                        self.is_refreshing = false;
-                        let scroll_y = state.scroll_y;
-                        self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
-                        out.scroll_intents.push(ScrollIntent {
-                            tab_id,
-                            scroller: StreamScrollerKind::Board,
-                            op: ScrollOp::ScrollToY(scroll_y),
-                        });
-                        return PluginTask::none();
-                    }
+                if tabs.get(tab_id).is_some_and(|s| s.board_data().is_some()) {
+                    self.load_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
+                    let scroll_y = tabs.entry_or_default(tab_id, is_private).scroll_y;
+                    self.is_refreshing = false;
+                    self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
+                    out.scroll_intents.push(ScrollIntent {
+                        tab_id,
+                        scroller: StreamScrollerKind::Board,
+                        op: ScrollOp::ScrollToY(scroll_y),
+                    });
+                    return PluginTask::none();
                 }
                 if !is_private
                     && let Some(cached_text) = self
@@ -335,6 +362,7 @@ impl ChanCore {
                         .load_cached_file(board_code, &format!("index_page_{}.json", page))
                     && let Ok(index) = parse_index_page(&cached_text)
                 {
+                    self.load_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
                     self.client
                         .download_index_thumbnails(Some(&self.archive), board_code, &index);
                     let scroll_y = {
@@ -374,6 +402,7 @@ impl ChanCore {
                 if let Some(existing_thread) =
                     tabs.entry_or_default(tab_id, is_private).thread_data().cloned()
                 {
+                    self.load_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
                     Self::sync_loaded_thread_tab_title(
                         tabs,
                         topo,
@@ -390,8 +419,8 @@ impl ChanCore {
                     let found_idx = pending_target.and_then(|target_post| {
                         state
                             .thread_data()
-                            .and_then(|t| t.posts.iter().position(|p| p.no == target_post))
-                            .map(|idx| (target_post, idx))
+                            .and_then(|t| t.find_post_with_index(target_post))
+                            .map(|(idx, _)| (target_post, idx))
                     });
                     if let Some((target_post, idx)) = found_idx {
                         state.focused_idx = idx;
@@ -431,8 +460,25 @@ impl ChanCore {
                 if !is_private
                     && let Some(thread) = self.archive.load_thread(board_code, *thread_no)
                 {
+                    thread.warm_index();
                     let needs_catchup_check = !self.client.is_fixture()
                         && !(thread.is_dead() && thread.external_archive_synced);
+                    if !needs_catchup_check {
+                        self.load_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
+                    } else if let Some(ram_you) = self
+                        .public_board_you_posts
+                        .get(&crate::model::archive_store::ArchiveStore::clean_board(board_code))
+                        .cloned()
+                    {
+                        self.apply_prepared_single_board_you_posts(
+                            tabs,
+                            topo,
+                            out,
+                            tab_id,
+                            board_code,
+                            Some(ram_you),
+                        );
+                    }
                     if !thread.external_archive_synced {
                         self.client
                             .download_thread_media(Some(&self.archive), board_code, &thread);
@@ -458,13 +504,8 @@ impl ChanCore {
                         let target_idx = pending_target_post.and_then(|target_post| {
                             state
                                 .thread_data()
-                                .and_then(|t| {
-                                    t.posts.iter().position(|p| {
-                                        p.stream_key() == target_post
-                                            || (p.subnum == 0 && p.no == target_post)
-                                    })
-                                })
-                                .map(|idx| (target_post, idx))
+                                .and_then(|t| t.find_post_with_index(target_post))
+                                .map(|(idx, _)| (target_post, idx))
                         });
                         if let Some((target_post, idx)) = target_idx {
                             state.focused_idx = idx;
@@ -534,24 +575,23 @@ impl ChanCore {
                 )
             }
             TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
-                {
-                    let state = tabs.entry_or_default(tab_id, is_private);
-                    if state.catalog_data().is_some() {
-                        self.is_refreshing = false;
-                        let scroll_y = state.scroll_y;
-                        out.scroll_intents.push(ScrollIntent {
-                            tab_id,
-                            scroller: StreamScrollerKind::Catalog,
-                            op: ScrollOp::ScrollToY(scroll_y),
-                        });
-                        return PluginTask::none();
-                    }
+                if tabs.get(tab_id).is_some_and(|s| s.catalog_data().is_some()) {
+                    self.load_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
+                    self.is_refreshing = false;
+                    let scroll_y = tabs.entry_or_default(tab_id, is_private).scroll_y;
+                    out.scroll_intents.push(ScrollIntent {
+                        tab_id,
+                        scroller: StreamScrollerKind::Catalog,
+                        op: ScrollOp::ScrollToY(scroll_y),
+                    });
+                    return PluginTask::none();
                 }
                 if !is_private
                     && let Some(cached_text) =
                         self.archive.load_cached_file(board_code, "catalog.json")
                     && let Ok(catalog) = parse_catalog(&cached_text)
                 {
+                    self.load_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
                     self.client.download_catalog_thumbnails(
                         Some(&self.archive),
                         board_code,
@@ -962,30 +1002,16 @@ impl ChanCore {
             state.reset_refresh_timer();
             state.set_is_auto_updating(true);
             let existing_in_ram = state.thread_data().cloned();
-            let b = board_code;
-            let t_no = thread_no;
             let client = self.client.for_tab(is_private);
             let store = (!is_private).then(|| self.archive.clone());
-            tasks.push(PluginTask::perform(
-                async move {
-                    let res = client
-                        .fetch_thread_with_existing_and_priority(
-                            &b,
-                            t_no,
-                            store.as_ref(),
-                            existing_in_ram,
-                            crate::model::api::RequestPriority::Interactive,
-                        )
-                        .await
-                        .map_err(crate::model::api::ChanTaskError::from);
-                    (tab_id, b, t_no, res)
-                },
-                |(tab_id, board_code, thread_no, result)| Message::ThreadAutoUpdated {
-                    tab_id,
-                    board_code,
-                    thread_no,
-                    result,
-                },
+            tasks.push(fetch_thread_auto_update(
+                client,
+                store,
+                existing_in_ram,
+                tab_id,
+                &board_code,
+                thread_no,
+                crate::model::api::RequestPriority::Interactive,
             ));
         }
 

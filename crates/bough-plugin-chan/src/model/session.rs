@@ -435,10 +435,22 @@ impl<'a> PostStream<'a> {
     }
 
     pub fn find_by_no(&self, post_no: u64) -> Option<StreamPostRef<'a>> {
-        self.iter().find(|item| {
-            item.post.stream_key() == post_no
-                || (item.post.subnum == 0 && item.post.no == post_no)
-        })
+        match self {
+            Self::SingleThread {
+                board_code,
+                thread_no,
+                thread,
+            } => thread.find_post_with_index(post_no).map(|(index, post)| StreamPostRef {
+                index,
+                post,
+                board_code,
+                thread_no: *thread_no,
+            }),
+            Self::MergedContainer(_) => self.iter().find(|item| {
+                item.post.stream_key() == post_no
+                    || (item.post.subnum == 0 && item.post.no == post_no)
+            }),
+        }
     }
 
     pub fn position_by_no(&self, post_no: u64) -> Option<usize> {
@@ -659,6 +671,9 @@ pub struct TabSession {
     pub jump_list: JumpList,
     pub you_posts: HashMap<u64, String>,
     pub cross_board_you_posts: HashMap<String, HashMap<u64, String>>,
+    pub db_synced_you_posts: std::collections::HashSet<u64>,
+    pub explicitly_marked_you: HashMap<u64, (Option<String>, String)>,
+    pub explicitly_unmarked_you: std::collections::HashSet<u64>,
     pub you_posts_loaded: bool,
     pub unread_you_count: usize,
     pub selected_posts: std::collections::BTreeSet<u64>,
@@ -711,6 +726,9 @@ impl Default for TabSession {
             jump_list: JumpList::default(),
             you_posts: HashMap::new(),
             cross_board_you_posts: HashMap::new(),
+            db_synced_you_posts: std::collections::HashSet::new(),
+            explicitly_marked_you: HashMap::new(),
+            explicitly_unmarked_you: std::collections::HashSet::new(),
             you_posts_loaded: false,
             unread_you_count: 0,
             selected_posts: std::collections::BTreeSet::new(),
@@ -884,22 +902,10 @@ impl TabSession {
         thread: std::sync::Arc<Thread>,
     ) {
         let clean = board_code.trim().trim_matches('/').to_ascii_lowercase();
-        let mut rmap: HashMap<u64, Vec<u64>> = HashMap::new();
-        for p in &thread.posts {
-            let pk = p.stream_key();
-            for q in p.extract_reply_quotes() {
-                if q != pk {
-                    let list = rmap.entry(q).or_default();
-                    if !list.contains(&pk) {
-                        list.push(pk);
-                    }
-                }
-            }
-        }
+        let rmap = thread.replies_map();
         self.cross_threads
             .insert((clean.clone(), thread_no), thread);
-        self.cross_threads_replies
-            .insert((clean, thread_no), std::sync::Arc::new(rmap));
+        self.cross_threads_replies.insert((clean, thread_no), rmap);
         self.cross_quote_generation = self.cross_quote_generation.wrapping_add(1);
     }
 
@@ -1456,8 +1462,15 @@ impl TabSession {
             return std::sync::Arc::clone(cached);
         }
 
+        let single_thread_replies = match stream {
+            PostStream::SingleThread { thread, .. } => Some(thread.replies_map()),
+            PostStream::MergedContainer(_) => None,
+        };
         let mut total_images = 0usize;
-        let mut replies_map: HashMap<u64, Vec<u64>> = HashMap::with_capacity(len / 2);
+        let mut replies_map: HashMap<u64, Vec<u64>> = match &single_thread_replies {
+            Some(precomputed) => (**precomputed).clone(),
+            None => HashMap::with_capacity(len / 2),
+        };
         let mut clean_comments: HashMap<u64, String> = HashMap::with_capacity(len);
         let mut local_quotes_by_post: HashMap<u64, Vec<u64>> = HashMap::with_capacity(len / 2);
         let mut post_index_by_no: HashMap<u64, usize> = HashMap::with_capacity(len);
@@ -1469,8 +1482,15 @@ impl TabSession {
                 total_images += 1;
             }
             post_index_by_no.insert(p_key, item.index);
-            for q in post.extract_reply_quotes() {
-                replies_map.entry(q).or_default().push(p_key);
+            if single_thread_replies.is_none() {
+                for q in post.extract_reply_quotes() {
+                    if q != p_key {
+                        let list = replies_map.entry(q).or_default();
+                        if !list.contains(&p_key) {
+                            list.push(p_key);
+                        }
+                    }
+                }
             }
             if let Some(clean) = post.clean_com() {
                 if clean.contains(">>") {
@@ -2021,6 +2041,27 @@ impl TabSession {
         }
     }
 
+    /// Records a live in-session `(You)` post so background SQLite merges never overwrite it.
+    pub fn record_live_you_post(
+        &mut self,
+        board_code: Option<&str>,
+        post_no: u64,
+        password: &str,
+    ) {
+        let clean_b = board_code
+            .map(crate::model::archive_store::ArchiveStore::clean_board)
+            .filter(|s| !s.is_empty());
+        self.explicitly_unmarked_you.remove(&post_no);
+        self.explicitly_marked_you
+            .insert(post_no, (clean_b.clone(), password.to_string()));
+        self.you_posts.insert(post_no, password.to_string());
+        if let Some(ref cb) = clean_b
+            && let Some(bm) = self.cross_board_you_posts.get_mut(cb)
+        {
+            bm.insert(post_no, password.to_string());
+        }
+    }
+
     /// Applies the result of a post/thread submission to `you_posts` and `draft`.
     pub fn apply_submission_outcome(
         &mut self,
@@ -2031,8 +2072,7 @@ impl TabSession {
         match result {
             Ok(outcome) => {
                 if outcome.post_no > 0 {
-                    self.you_posts
-                        .insert(outcome.post_no, password.to_string());
+                    self.record_live_you_post(Some(&outcome.board), outcome.post_no, password);
                     self.bump_body_pool_clear_epoch();
                 }
                 let stay_open = is_pinned || self.draft.keep_open;
@@ -2053,10 +2093,35 @@ impl TabSession {
 
     /// Updates `you_posts`, clears `delete_confirm` if `post_no` was unmarked, and recalculates unread `(You)` counts.
     pub fn apply_you_post_toggle(&mut self, post_no: u64, is_you: bool, password: &str) {
+        self.apply_you_post_toggle_on_board(None, post_no, is_you, password);
+    }
+
+    /// Board-aware `(You)` toggle recording explicit session marks/unmarks so in-flight background SQLite fetches preserve them.
+    pub fn apply_you_post_toggle_on_board(
+        &mut self,
+        board_code: Option<&str>,
+        post_no: u64,
+        is_you: bool,
+        password: &str,
+    ) {
         if is_you {
-            self.you_posts.insert(post_no, password.to_string());
+            self.record_live_you_post(board_code, post_no, password);
         } else {
             self.you_posts.remove(&post_no);
+            self.explicitly_marked_you.remove(&post_no);
+            self.explicitly_unmarked_you.insert(post_no);
+            let clean_b = board_code
+                .map(crate::model::archive_store::ArchiveStore::clean_board)
+                .filter(|s| !s.is_empty());
+            if let Some(cb) = clean_b {
+                if let Some(bm) = self.cross_board_you_posts.get_mut(&cb) {
+                    bm.remove(&post_no);
+                }
+            } else {
+                for bm in self.cross_board_you_posts.values_mut() {
+                    bm.remove(&post_no);
+                }
+            }
             if self
                 .delete_confirm
                 .as_ref()
@@ -2068,6 +2133,154 @@ impl TabSession {
         }
         self.recalculate_unread_you_count();
         self.bump_body_pool_clear_epoch();
+    }
+
+    /// Merges a single board's background SQLite `(You)` map with live `TabSession` `(You)` marks/unmarks and `GhostPost`s.
+    pub fn merge_single_board_you_posts(
+        &mut self,
+        board_code: &str,
+        db_you: HashMap<u64, String>,
+    ) -> bool {
+        let mut per_board = HashMap::with_capacity(1);
+        per_board.insert(
+            crate::model::archive_store::ArchiveStore::clean_board(board_code),
+            db_you,
+        );
+        self.merge_background_you_posts(per_board)
+    }
+
+    /// Merges per-board background SQLite `(You)` maps into `self.you_posts` and `self.cross_board_you_posts`
+    /// while preserving live `ToggleYou` additions/removals, in-flight post submissions, and `GhostPost`s.
+    /// Returns `true` if `self.you_posts` or `self.cross_board_you_posts` changed.
+    pub fn merge_background_you_posts(
+        &mut self,
+        per_board_db_you: HashMap<String, HashMap<u64, String>>,
+    ) -> bool {
+        let mut ghost_ids = std::collections::HashSet::new();
+        if let Some(td) = self.thread_data() {
+            for p in &td.posts {
+                if p.is_deleted() {
+                    ghost_ids.insert(p.no);
+                }
+            }
+        }
+        for item in self.merged_posts() {
+            if item.post.is_deleted() {
+                ghost_ids.insert(item.post.no);
+            }
+        }
+
+        let mut next_you_posts = HashMap::new();
+        for (&no, pwd) in &self.you_posts {
+            if (!self.db_synced_you_posts.contains(&no) || ghost_ids.contains(&no))
+                && !self.explicitly_unmarked_you.contains(&no)
+            {
+                next_you_posts.insert(no, pwd.clone());
+            }
+        }
+
+        let mut new_db_synced = std::collections::HashSet::new();
+        let mut cross_changed = false;
+
+        for (board, db_map) in per_board_db_you {
+            let clean_b = crate::model::archive_store::ArchiveStore::clean_board(&board);
+            if clean_b.is_empty() {
+                continue;
+            }
+            for &no in db_map.keys() {
+                new_db_synced.insert(no);
+            }
+            let mut effective_board_map = HashMap::with_capacity(db_map.len());
+            if let Some(prev_bm) = self.cross_board_you_posts.get(&clean_b) {
+                for (&no, pwd) in prev_bm {
+                    if ghost_ids.contains(&no) && !self.explicitly_unmarked_you.contains(&no) {
+                        effective_board_map.insert(no, pwd.clone());
+                    }
+                }
+            }
+            for (no, pwd) in db_map {
+                if !self.explicitly_unmarked_you.contains(&no) {
+                    effective_board_map
+                        .entry(no)
+                        .and_modify(|existing| {
+                            if existing.is_empty() && !pwd.is_empty() {
+                                *existing = pwd.clone();
+                            }
+                        })
+                        .or_insert(pwd);
+                }
+            }
+            for (&no, (opt_b, pwd)) in &self.explicitly_marked_you {
+                if opt_b.as_deref().is_none_or(|eb| eb == clean_b) {
+                    effective_board_map.insert(no, pwd.clone());
+                }
+            }
+            for (&no, pwd) in &effective_board_map {
+                next_you_posts
+                    .entry(no)
+                    .and_modify(|existing| {
+                        if existing.is_empty() && !pwd.is_empty() {
+                            *existing = pwd.clone();
+                        }
+                    })
+                    .or_insert_with(|| pwd.clone());
+            }
+            let prev = self
+                .cross_board_you_posts
+                .insert(clean_b, effective_board_map.clone());
+            if prev.as_ref() != Some(&effective_board_map) {
+                cross_changed = true;
+            }
+        }
+
+        for (&no, (_opt_b, pwd)) in &self.explicitly_marked_you {
+            next_you_posts.insert(no, pwd.clone());
+        }
+        for no in &self.explicitly_unmarked_you {
+            next_you_posts.remove(no);
+        }
+
+        self.db_synced_you_posts = new_db_synced;
+        let you_changed = self.you_posts != next_you_posts;
+        self.you_posts = next_you_posts;
+        self.you_posts_loaded = true;
+        self.recalculate_unread_you_count();
+        if you_changed || cross_changed {
+            self.bump_body_pool_clear_epoch();
+        }
+        you_changed || cross_changed
+    }
+
+    /// Preserves any in-memory `GhostPost`s (`deleted` / `filedeleted`) or posts present in `self.thread_data()`
+    /// for the same OP thread that were absent from an in-flight background `incoming` fetch.
+    pub fn merge_in_flight_ghost_posts(&self, incoming: Thread) -> Thread {
+        let Some(existing) = self.thread_data() else {
+            return incoming;
+        };
+        let existing_op = existing.op().map(|p| p.no).unwrap_or(0);
+        let incoming_op = incoming.op().map(|p| p.no).unwrap_or(0);
+        if existing_op == 0 || existing_op != incoming_op {
+            return incoming;
+        }
+
+        let needs_merge = existing.posts.iter().any(|ep| {
+            let found = incoming.find_post(ep.stream_key());
+            match found {
+                None => ep.subnum == 0,
+                Some(ip) => {
+                    (ep.is_deleted() && !ip.is_deleted())
+                        || (ep.filedeleted == Some(1) && ip.filedeleted != Some(1))
+                }
+            }
+        });
+
+        if !needs_merge {
+            return incoming;
+        }
+
+        let merged = existing.merge_with_remote(&incoming);
+        merged.warm_index();
+        merged
     }
 
     /// Returns `true` if `record` is visible in the current `ArchiveView` (`archive_full_media_only` + `search_filter`).
@@ -5566,5 +5779,98 @@ mod tests {
             ">>2001\n>>2002\n>>2009\n>>2015\n>>>/g/3050\n> cross quote\n"
         );
         assert_eq!(session.draft.comment_cursor, Some((14, 14)));
+    }
+
+    #[test]
+    fn test_merge_background_you_posts_preserves_live_toggle_marks_unmarks_submissions_and_ghost_posts() {
+        let mut initial_thread = sample_thread();
+        initial_thread.posts.push(Post {
+            no: 104,
+            resto: 100,
+            deleted: Some(1),
+            com: Some("Local GhostPost".to_string()),
+            ..Default::default()
+        });
+        let mut session = TabSession::with_thread(initial_thread);
+
+        // 1. Initial background SQLite load brings {100, 101}
+        let mut initial_db = HashMap::new();
+        initial_db.insert(100, "pw_db".to_string());
+        initial_db.insert(101, "pw_db".to_string());
+        assert!(session.merge_single_board_you_posts("g", initial_db.clone()));
+        assert!(session.you_posts_loaded);
+        assert!(session.is_you_post(100));
+        assert!(session.is_you_post(101));
+
+        // 2. While a background auto-update is in flight (carrying stale `initial_db = {100, 101}`):
+        //    - User unmarks #101 via ToggleYou
+        //    - User marks #102 via ToggleYou
+        //    - User submits new post #105 via QuickReply
+        //    - GhostPost #104 has in-memory (You)
+        session.apply_you_post_toggle(101, false, "");
+        session.apply_you_post_toggle(102, true, "pw_manual");
+        let sub_outcome = PostSubmissionOutcome {
+            board: "g".to_string(),
+            thread_no: 100,
+            post_no: 105,
+            set_cookies: Vec::new(),
+        };
+        session.apply_submission_outcome(Ok(&sub_outcome), "pw_sub", false);
+        session.you_posts.insert(104, "pw_ghost".to_string());
+
+        // Remote update arrives without GhostPost #104 and with new reply #106 quoting >>102 (manual You)
+        let mut remote_update = sample_thread();
+        remote_update.posts.push(Post {
+            no: 106,
+            resto: 100,
+            com: Some(">>102 replying to manual (You)".to_string()),
+            ..Default::default()
+        });
+        remote_update.warm_index();
+
+        let reconciled_thread = session.merge_in_flight_ghost_posts(remote_update);
+        session.merge_single_board_you_posts("g", initial_db.clone());
+        let (_dead, unread, _target, _init) = session.apply_loaded_thread(reconciled_thread, false, 0);
+        assert_eq!(unread, 1);
+
+        assert!(session.is_you_post(100), "DB (You) #100 must remain");
+        assert!(
+            !session.is_you_post(101),
+            "Manually unmarked #101 must NOT be resurrected by stale background SQLite map"
+        );
+        assert_eq!(
+            session.you_posts.get(&102).map(String::as_str),
+            Some("pw_manual"),
+            "Manually marked #102 must survive background SQLite merge"
+        );
+        assert_eq!(
+            session.you_posts.get(&105).map(String::as_str),
+            Some("pw_sub"),
+            "In-flight submitted post #105 must survive background SQLite merge"
+        );
+        assert_eq!(
+            session.you_posts.get(&104).map(String::as_str),
+            Some("pw_ghost"),
+            "In-memory GhostPost #104 (You) must survive background SQLite merge"
+        );
+        assert!(
+            session
+                .thread_data()
+                .and_then(|t| t.find_post(104))
+                .is_some_and(|p| p.is_deleted()),
+            "In-memory GhostPost #104 must survive incoming thread update"
+        );
+        assert_eq!(
+            session.unread_you_count, 1,
+            "New post #106 quoting manual (You) #102 must count toward unread_you_count"
+        );
+
+        // 3. Re-marking #101 clears tombstone and persists across subsequent merges
+        session.apply_you_post_toggle(101, true, "pw_remark");
+        session.merge_single_board_you_posts("g", HashMap::new());
+        assert_eq!(
+            session.you_posts.get(&101).map(String::as_str),
+            Some("pw_remark")
+        );
     }
 }

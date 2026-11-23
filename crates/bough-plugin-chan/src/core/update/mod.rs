@@ -17,7 +17,9 @@ use bough_runtime::{
 
 use crate::core::geometry::fast_archive_card_height_estimate;
 use crate::core::message::{ArchiveMessage, CatalogMessage, Message};
-use crate::core::tasks::{fetch_archive_threads, rescan_archive_task};
+use crate::core::tasks::{
+    fetch_archive_threads, fetch_thread_auto_update, rescan_archive_task,
+};
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession, ViewSyncHint};
 use crate::model::api::CatalogExt;
 use crate::model::archive_store::ArchiveStore;
@@ -70,30 +72,16 @@ impl ChanCore {
                     state.reset_refresh_timer();
                     state.set_is_auto_updating(true);
                     let existing_in_ram = state.thread_data().cloned();
-                    let b = board_code;
-                    let t_no = thread_no;
                     let client = self.client.for_tab(is_private);
                     let store = (!is_private).then(|| self.archive.clone());
-                    tasks.push(PluginTask::perform(
-                        async move {
-                            let res = client
-                                .fetch_thread_with_existing_and_priority(
-                                    &b,
-                                    t_no,
-                                    store.as_ref(),
-                                    existing_in_ram,
-                                    crate::model::api::RequestPriority::Background,
-                                )
-                                .await
-                                .map_err(crate::model::api::ChanTaskError::from);
-                            (tab_id, b, t_no, res)
-                        },
-                        |(tab_id, board_code, thread_no, result)| Message::ThreadAutoUpdated {
-                            tab_id,
-                            board_code,
-                            thread_no,
-                            result,
-                        },
+                    tasks.push(fetch_thread_auto_update(
+                        client,
+                        store,
+                        existing_in_ram,
+                        tab_id,
+                        &board_code,
+                        thread_no,
+                        crate::model::api::RequestPriority::Background,
                     ));
                 }
 
@@ -406,9 +394,76 @@ impl ChanCore {
                 }
                 PluginTask::none()
             }
+            Message::PreparedBoardLoaded {
+                tab_id,
+                board_code,
+                page,
+                result,
+            } => {
+                let route_matches = match Self::tab_kind(topo, tab_id) {
+                    Some(TabKind::View(ChanRoute::Board {
+                        board_code: ref cur_b,
+                        page: cur_page,
+                        ..
+                    })) => {
+                        ArchiveStore::clean_board(cur_b) == ArchiveStore::clean_board(&board_code)
+                            && cur_page == page
+                    }
+                    None => {
+                        self.is_refreshing = false;
+                        false
+                    }
+                    _ => false,
+                };
+                if !route_matches {
+                    return PluginTask::none();
+                }
+                self.is_refreshing = false;
+                if let Ok(prepared) = result {
+                    self.apply_prepared_single_board_you_posts(
+                        tabs,
+                        topo,
+                        out,
+                        tab_id,
+                        &board_code,
+                        prepared.board_you_posts,
+                    );
+                    let is_private = self.is_tab_private(tabs, topo, tab_id);
+                    {
+                        let state = tabs.entry_or_default(tab_id, is_private);
+                        state.set_board_data(Some(prepared.page));
+                        state.scroll_y = 0.0;
+                    }
+                    self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
+                    self.ensure_focused_item_visible(tabs, topo, tab_id);
+                    out.scroll_intents.push(ScrollIntent {
+                        tab_id,
+                        scroller: StreamScrollerKind::Board,
+                        op: ScrollOp::ScrollToY(0.0),
+                    });
+                }
+                PluginTask::none()
+            }
             Message::ThreadLoaded { tab_id, result } => {
                 self.apply_thread_fetch_result(tabs, topo, out, tab_id, result, false)
             }
+            Message::PreparedThreadLoaded {
+                tab_id,
+                board_code,
+                thread_no,
+                is_auto_update,
+                result,
+            } => self.apply_prepared_thread_fetch_result(
+                tabs,
+                topo,
+                out,
+                tab_id,
+                &board_code,
+                thread_no,
+                thread_no,
+                result,
+                is_auto_update,
+            ),
             Message::CrossQuoteResolved {
                 tab_id,
                 child_key,
@@ -438,16 +493,13 @@ impl ChanCore {
                             self.public_board_you_posts
                                 .insert(clean_board.clone(), board_you_posts.clone());
                         }
-                        if let Some(state) = tabs.get_mut(tab_id) {
+                        if let Some(state) = tabs.get_mut(tab_id)
+                            && state.cross_quote_states.contains_key(&child_key)
+                        {
                             if !is_private {
-                                let prev = state
-                                    .cross_board_you_posts
-                                    .insert(clean_board.clone(), board_you_posts);
-                                if prev.is_none_or(|p| {
-                                    Some(&p) != state.cross_board_you_posts.get(&clean_board)
-                                }) {
-                                    state.bump_body_pool_clear_epoch();
-                                }
+                                let mut single = std::collections::HashMap::with_capacity(1);
+                                single.insert(clean_board.clone(), board_you_posts);
+                                state.merge_background_you_posts(single);
                             }
                             state.insert_cross_thread(
                                 &clean_board,
@@ -637,6 +689,89 @@ impl ChanCore {
                 }
                 self.apply_thread_fetch_result(tabs, topo, out, tab_id, result, false)
             }
+            Message::PreparedArchivePostThreadResolved {
+                tab_id,
+                board_code,
+                post_no,
+                resolved_thread_no,
+                result,
+            } => {
+                let clean_b = ArchiveStore::clean_board(&board_code);
+                let lookup_key = (clean_b.clone(), post_no);
+                let route_matches = match Self::tab_kind(topo, tab_id) {
+                    Some(TabKind::View(ChanRoute::Thread {
+                        board_code: ref cur_b,
+                        thread_no: cur_t,
+                        ..
+                    })) => {
+                        ArchiveStore::clean_board(cur_b) == clean_b
+                            && (cur_t == post_no || cur_t == resolved_thread_no)
+                    }
+                    None => {
+                        self.is_refreshing = false;
+                        false
+                    }
+                    _ => false,
+                };
+                if !route_matches {
+                    self.pending_route_target_posts.remove(&lookup_key);
+                    return PluginTask::none();
+                }
+
+                let is_private = self.is_tab_private(tabs, topo, tab_id);
+                let target_post = self
+                    .pending_route_target_posts
+                    .remove(&lookup_key)
+                    .unwrap_or(post_no);
+                if resolved_thread_no == post_no
+                    && result
+                        .as_ref()
+                        .is_err_and(|e| e.error.is_cloudflare_challenge())
+                {
+                    self.pending_post_url_lookups.insert(lookup_key.clone());
+                    self.pending_route_target_posts
+                        .insert(lookup_key, target_post);
+                }
+                {
+                    let st = tabs.entry_or_default(tab_id, is_private);
+                    st.show_archive_subposts = self.settings.show_archive_subposts;
+                    st.set_pending_target_post(Some(target_post));
+                }
+                let current_route_thread_no = match Self::tab_kind(topo, tab_id) {
+                    Some(TabKind::View(ChanRoute::Thread { thread_no, .. })) => thread_no,
+                    _ => post_no,
+                };
+                if resolved_thread_no != post_no {
+                    let new_title = match &result {
+                        Ok(prep) => prep.thread.default_tab_title(&clean_b, resolved_thread_no),
+                        Err(_) => format!("/{clean_b}/ - #{resolved_thread_no}"),
+                    };
+                    tabs.entry_or_default(tab_id, is_private)
+                        .set_last_auto_thread_title(Some(new_title.clone()));
+                    out.route_updates.push(RouteInPlaceUpdate {
+                        tab_id,
+                        route: ChanRoute::Thread {
+                            board_code: clean_b.clone(),
+                            thread_no: resolved_thread_no,
+                            title: String::new(),
+                            site: self.settings.site.name.clone(),
+                        },
+                        new_title: Some(new_title),
+                        record_history: false,
+                    });
+                }
+                self.apply_prepared_thread_fetch_result(
+                    tabs,
+                    topo,
+                    out,
+                    tab_id,
+                    &clean_b,
+                    current_route_thread_no,
+                    resolved_thread_no,
+                    result,
+                    false,
+                )
+            }
             Message::MergedLoaded { tab_id, result } => {
                 self.is_refreshing = false;
                 if let Ok(posts) = result {
@@ -644,6 +779,50 @@ impl ChanCore {
                     let is_private = self.is_tab_private(tabs, topo, tab_id);
                     let state = tabs.entry_or_default(tab_id, is_private);
                     state.set_merged_posts(posts);
+                    self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
+                }
+                PluginTask::none()
+            }
+            Message::PreparedMergedLoaded {
+                tab_id,
+                expected_child_ids,
+                result,
+            } => {
+                let route_matches = match Self::tab_kind(topo, tab_id) {
+                    Some(TabKind::Container) => {
+                        let current_ids: Vec<TabId> = Self::collect_child_threads(topo, tab_id)
+                            .into_iter()
+                            .map(|c| c.tab_id)
+                            .collect();
+                        current_ids == expected_child_ids
+                    }
+                    None => {
+                        self.is_refreshing = false;
+                        false
+                    }
+                    _ => false,
+                };
+                if !route_matches {
+                    return PluginTask::none();
+                }
+                self.is_refreshing = false;
+                if let Ok(prepared) = result {
+                    let is_private = self.is_tab_private(tabs, topo, tab_id);
+                    if !is_private {
+                        for (b_code, t_no, arc_t) in &prepared.public_threads {
+                            self.index_public_thread(b_code, *t_no, arc_t);
+                        }
+                    }
+                    self.apply_prepared_multi_board_you_posts(
+                        tabs,
+                        topo,
+                        out,
+                        tab_id,
+                        prepared.per_board_you_posts,
+                    );
+                    let state = tabs.entry_or_default(tab_id, is_private);
+                    state.merged_session_mut().thread_ids = expected_child_ids;
+                    state.set_merged_posts(prepared.posts);
                     self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
                 }
                 PluginTask::none()
@@ -680,6 +859,53 @@ impl ChanCore {
                     {
                         let state = tabs.entry_or_default(tab_id, is_private);
                         state.set_catalog_data(Some(all_threads));
+                        state.scroll_y = 0.0;
+                    }
+                    self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
+                    self.ensure_focused_item_visible(tabs, topo, tab_id);
+                    out.scroll_intents.push(ScrollIntent {
+                        tab_id,
+                        scroller: StreamScrollerKind::Catalog,
+                        op: ScrollOp::ScrollToY(0.0),
+                    });
+                }
+                PluginTask::none()
+            }
+            Message::PreparedCatalogLoaded {
+                tab_id,
+                board_code,
+                result,
+            } => {
+                let route_matches = match Self::tab_kind(topo, tab_id) {
+                    Some(TabKind::View(ChanRoute::Catalog {
+                        board_code: ref cur_b,
+                        ..
+                    })) => {
+                        ArchiveStore::clean_board(cur_b) == ArchiveStore::clean_board(&board_code)
+                    }
+                    None => {
+                        self.is_refreshing = false;
+                        false
+                    }
+                    _ => false,
+                };
+                if !route_matches {
+                    return PluginTask::none();
+                }
+                self.is_refreshing = false;
+                if let Ok(prepared) = result {
+                    self.apply_prepared_single_board_you_posts(
+                        tabs,
+                        topo,
+                        out,
+                        tab_id,
+                        &board_code,
+                        prepared.board_you_posts,
+                    );
+                    let is_private = self.is_tab_private(tabs, topo, tab_id);
+                    {
+                        let state = tabs.entry_or_default(tab_id, is_private);
+                        state.set_catalog_data(Some(prepared.threads));
                         state.scroll_y = 0.0;
                     }
                     self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });

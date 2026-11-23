@@ -7,8 +7,11 @@ use bough_runtime::{
     ClipboardPayload, PluginTask, open_ephemeral_media_player, open_native_media_player,
 };
 
-use crate::core::message::{CrossQuoteFetchOutcome, Message};
-use crate::model::api::RequestPriority;
+use crate::core::message::{
+    CrossQuoteFetchOutcome, Message, PreparedBoardData, PreparedCatalogData, PreparedMergedData,
+    PreparedThreadData, PreparedThreadError,
+};
+use crate::model::api::{CatalogExt, ChanTaskError, RequestPriority};
 use crate::model::api::client::ChanClient;
 use crate::model::api::post::{Post, Thread, decode_archive_subpost_key};
 use crate::model::archive_store::ArchiveStore;
@@ -163,6 +166,72 @@ pub async fn download_and_open_video(
     (post_no, result)
 }
 
+async fn prepare_thread_fetch_result(
+    board_code: String,
+    thread_no: u64,
+    store: Option<ArchiveStore>,
+    res: Result<Thread, ChanTaskError>,
+) -> Result<PreparedThreadData, PreparedThreadError> {
+    let join_res = tokio::task::spawn_blocking(move || match res {
+        Ok(thread) => {
+            thread.warm_index();
+            let board_you_posts = if let Some(s) = store {
+                let clean_b = ArchiveStore::clean_board(&board_code);
+                for p in &thread.posts {
+                    if p.has_file() {
+                        let _ = s.resolve_thread_thumbnail(&clean_b, thread_no, p);
+                    }
+                }
+                let mut b_map = s.get_user_posts_for_board(&clean_b);
+                b_map.extend(s.get_user_posts_for_thread(&clean_b, thread_no));
+                Some(b_map)
+            } else {
+                None
+            };
+            Ok(PreparedThreadData {
+                thread,
+                board_you_posts,
+            })
+        }
+        Err(error) => {
+            let fallback_cached = if error.is_not_found()
+                && let Some(s) = store
+            {
+                let clean_b = ArchiveStore::clean_board(&board_code);
+                s.load_thread(&clean_b, thread_no).map(|cached| {
+                    cached.warm_index();
+                    for p in &cached.posts {
+                        if p.has_file() {
+                            let _ = s.resolve_thread_thumbnail(&clean_b, thread_no, p);
+                        }
+                    }
+                    let mut b_map = s.get_user_posts_for_board(&clean_b);
+                    b_map.extend(s.get_user_posts_for_thread(&clean_b, thread_no));
+                    Box::new(PreparedThreadData {
+                        thread: cached,
+                        board_you_posts: Some(b_map),
+                    })
+                })
+            } else {
+                None
+            };
+            Err(PreparedThreadError {
+                error,
+                fallback_cached,
+            })
+        }
+    })
+    .await;
+
+    match join_res {
+        Ok(prepared) => prepared,
+        Err(join_err) => Err(PreparedThreadError {
+            error: ChanTaskError::Other(join_err.to_string()),
+            fallback_cached: None,
+        }),
+    }
+}
+
 pub fn fetch_board(
     client: ChanClient,
     store: Option<ArchiveStore>,
@@ -170,32 +239,41 @@ pub fn fetch_board(
     board_code: &str,
     page: u32,
 ) -> PluginTask<Message> {
-    let b = board_code.to_string();
+    let clean_b = ArchiveStore::clean_board(board_code);
+    let b_for_msg = clean_b.clone();
     PluginTask::perform(
         async move {
-            let res = client
-                .fetch_index_page(&b, page, store.as_ref())
+            let index = client
+                .fetch_index_page(&clean_b, page, store.as_ref())
                 .await
-                .map_err(|e| e.to_string());
-            if let (Ok(index), Some(s)) = (&res, store) {
-                let b_warm = b.clone();
-                let ops: Vec<Post> = index
-                    .threads
-                    .iter()
-                    .filter_map(|t| t.op().cloned())
-                    .collect();
-                let _ = tokio::task::spawn_blocking(move || {
-                    for op in &ops {
-                        if op.has_file() {
-                            let _ = s.resolve_board_thumbnail(&b_warm, op);
+                .map_err(|e| e.to_string())?;
+            tokio::task::spawn_blocking(move || {
+                let board_you_posts = if let Some(s) = store {
+                    for thread in &index.threads {
+                        for post in &thread.posts {
+                            if post.has_file() {
+                                let _ = s.resolve_board_thumbnail(&clean_b, post);
+                            }
                         }
                     }
-                })
-                .await;
-            }
-            res
+                    Some(s.get_user_posts_for_board(&clean_b))
+                } else {
+                    None
+                };
+                PreparedBoardData {
+                    page: index,
+                    board_you_posts,
+                }
+            })
+            .await
+            .map_err(|e| e.to_string())
         },
-        move |result| Message::BoardLoaded { tab_id, result },
+        move |result| Message::PreparedBoardLoaded {
+            tab_id,
+            board_code: b_for_msg,
+            page,
+            result,
+        },
     )
 }
 
@@ -205,15 +283,50 @@ pub fn fetch_catalog(
     tab_id: TabId,
     board_code: &str,
 ) -> PluginTask<Message> {
-    let b = board_code.to_string();
+    let clean_b = ArchiveStore::clean_board(board_code);
+    let b_for_msg = clean_b.clone();
     PluginTask::perform(
         async move {
-            client
-                .fetch_catalog(&b, store.as_ref())
+            let catalog = client
+                .fetch_catalog(&clean_b, store.as_ref())
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            tokio::task::spawn_blocking(move || {
+                let threads: Vec<_> = CatalogExt::all_threads(catalog.as_slice())
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                let board_you_posts = if let Some(s) = store {
+                    for ct in &threads {
+                        if let Some(tim) = ct.tim {
+                            let ym = ArchiveStore::year_month_from_timestamp(ct.time);
+                            let fname = format!("{}s.jpg", tim);
+                            let p1 = s.board_index_thumbnails_dir(&clean_b, &ym).join(&fname);
+                            if !s.is_valid_media(&p1) {
+                                let p2 = s
+                                    .thread_thumbnails_dir(&clean_b, ct.time, ct.no)
+                                    .join(&fname);
+                                let _ = s.is_valid_media(&p2);
+                            }
+                        }
+                    }
+                    Some(s.get_user_posts_for_board(&clean_b))
+                } else {
+                    None
+                };
+                PreparedCatalogData {
+                    threads,
+                    board_you_posts,
+                }
+            })
+            .await
+            .map_err(|e| e.to_string())
         },
-        move |result| Message::CatalogLoaded { tab_id, result },
+        move |result| Message::PreparedCatalogLoaded {
+            tab_id,
+            board_code: b_for_msg,
+            result,
+        },
     )
 }
 
@@ -235,34 +348,74 @@ pub fn fetch_thread_with_existing(
     board_code: &str,
     thread_no: u64,
 ) -> PluginTask<Message> {
-    let b = board_code.to_string();
+    fetch_thread_with_existing_and_mode(
+        client,
+        store,
+        existing_in_ram,
+        tab_id,
+        board_code,
+        thread_no,
+        RequestPriority::Interactive,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn fetch_thread_auto_update(
+    client: ChanClient,
+    store: Option<ArchiveStore>,
+    existing_in_ram: Option<Thread>,
+    tab_id: TabId,
+    board_code: &str,
+    thread_no: u64,
+    priority: RequestPriority,
+) -> PluginTask<Message> {
+    fetch_thread_with_existing_and_mode(
+        client,
+        store,
+        existing_in_ram,
+        tab_id,
+        board_code,
+        thread_no,
+        priority,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fetch_thread_with_existing_and_mode(
+    client: ChanClient,
+    store: Option<ArchiveStore>,
+    existing_in_ram: Option<Thread>,
+    tab_id: TabId,
+    board_code: &str,
+    thread_no: u64,
+    priority: RequestPriority,
+    is_auto_update: bool,
+) -> PluginTask<Message> {
+    let clean_b = ArchiveStore::clean_board(board_code);
+    let b_for_msg = clean_b.clone();
     PluginTask::perform(
         async move {
             let res = client
                 .fetch_thread_with_existing_and_priority(
-                    &b,
+                    &clean_b,
                     thread_no,
                     store.as_ref(),
                     existing_in_ram,
-                    RequestPriority::Interactive,
+                    priority,
                 )
                 .await
-                .map_err(crate::model::api::ChanTaskError::from);
-            if let (Ok(thread), Some(s)) = (&res, store) {
-                let b_warm = b.clone();
-                let posts = thread.posts.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    for p in &posts {
-                        if p.has_file() {
-                            let _ = s.resolve_thread_thumbnail(&b_warm, thread_no, p);
-                        }
-                    }
-                })
-                .await;
-            }
-            res
+                .map_err(ChanTaskError::from);
+            prepare_thread_fetch_result(clean_b, thread_no, store, res).await
         },
-        move |result| Message::ThreadLoaded { tab_id, result },
+        move |result| Message::PreparedThreadLoaded {
+            tab_id,
+            board_code: b_for_msg,
+            thread_no,
+            is_auto_update,
+            result,
+        },
     )
 }
 
@@ -273,43 +426,40 @@ pub fn fetch_thread_from_post_url(
     board_code: &str,
     post_no: u64,
 ) -> PluginTask<Message> {
-    let b = board_code.to_string();
+    let clean_b = ArchiveStore::clean_board(board_code);
     PluginTask::perform(
         async move {
             let resolved_thread_no = match client
                 .resolve_post_thread_no(
-                    &b,
+                    &clean_b,
                     post_no,
                     store.as_ref(),
-                    crate::model::api::RequestPriority::Interactive,
+                    RequestPriority::Interactive,
                 )
                 .await
             {
                 Ok(t_no) => t_no,
                 Err(e) if e.is_cloudflare_challenge() => {
-                    return (b, post_no, Err(crate::model::api::ChanTaskError::from(e)));
+                    return (
+                        clean_b,
+                        post_no,
+                        Err(PreparedThreadError {
+                            error: ChanTaskError::from(e),
+                            fallback_cached: None,
+                        }),
+                    );
                 }
                 Err(_) => post_no,
             };
             let res = client
-                .fetch_thread(&b, resolved_thread_no, store.as_ref())
+                .fetch_thread(&clean_b, resolved_thread_no, store.as_ref())
                 .await
-                .map_err(crate::model::api::ChanTaskError::from);
-            if let (Ok(thread), Some(s)) = (&res, store) {
-                let b_warm = b.clone();
-                let posts = thread.posts.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    for p in &posts {
-                        if p.has_file() {
-                            let _ = s.resolve_thread_thumbnail(&b_warm, resolved_thread_no, p);
-                        }
-                    }
-                })
-                .await;
-            }
-            (b, resolved_thread_no, res)
+                .map_err(ChanTaskError::from);
+            let prepared =
+                prepare_thread_fetch_result(clean_b.clone(), resolved_thread_no, store, res).await;
+            (clean_b, resolved_thread_no, prepared)
         },
-        move |(board_code, resolved_thread_no, result)| Message::ArchivePostThreadResolved {
+        move |(board_code, resolved_thread_no, result)| Message::PreparedArchivePostThreadResolved {
             tab_id,
             board_code,
             post_no,
@@ -380,23 +530,40 @@ pub fn resolve_and_fetch_cross_quote(
                 )
                 .await
             {
-                Ok(thread) if thread.find_post(post_key).is_some() => {
-                    let board_you_posts = if let Some(s) = store {
-                        let b_you = clean_board.clone();
-                        tokio::task::spawn_blocking(move || s.get_user_posts_for_board(&b_you))
-                            .await
-                            .unwrap_or_default()
-                    } else {
-                        std::collections::HashMap::new()
-                    };
-                    (
-                        clean_board,
-                        CrossQuoteFetchOutcome::Resolved {
-                            thread_no: resolved_thread_no,
-                            thread,
-                            board_you_posts,
-                        },
-                    )
+                Ok(thread) => {
+                    let b_you = clean_board.clone();
+                    let prepared_opt = tokio::task::spawn_blocking(move || {
+                        thread.warm_index();
+                        thread.find_post(post_key)?;
+                        let board_you_posts = if let Some(s) = store {
+                            for p in &thread.posts {
+                                if p.has_file() {
+                                    let _ = s.resolve_thread_thumbnail(&b_you, resolved_thread_no, p);
+                                }
+                            }
+                            let mut bm = s.get_user_posts_for_board(&b_you);
+                            bm.extend(s.get_user_posts_for_thread(&b_you, resolved_thread_no));
+                            bm
+                        } else {
+                            std::collections::HashMap::new()
+                        };
+                        Some((thread, board_you_posts))
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+
+                    match prepared_opt {
+                        Some((thread, board_you_posts)) => (
+                            clean_board,
+                            CrossQuoteFetchOutcome::Resolved {
+                                thread_no: resolved_thread_no,
+                                thread,
+                                board_you_posts,
+                            },
+                        ),
+                        None => (clean_board, CrossQuoteFetchOutcome::NotFound),
+                    }
                 }
                 Err(e) => {
                     if let Some((domain, url, _)) = e.cloudflare_challenge_details() {
@@ -412,7 +579,6 @@ pub fn resolve_and_fetch_cross_quote(
                         (clean_board, CrossQuoteFetchOutcome::NotFound)
                     }
                 }
-                _ => (clean_board, CrossQuoteFetchOutcome::NotFound),
             }
         },
         move |(board_code, outcome)| Message::CrossQuoteResolved {
@@ -464,17 +630,24 @@ pub fn fetch_container(
     target_tab_id: TabId,
     threads: Vec<ChildThreadInfo>,
 ) -> PluginTask<Message> {
+    let expected_child_ids: Vec<TabId> = threads.iter().map(|t| t.tab_id).collect();
+    let non_private_targets: Vec<(String, u64)> = threads
+        .iter()
+        .filter(|t| !t.is_private && !client.is_private_scope())
+        .map(|t| (ArchiveStore::clean_board(&t.board_code), t.thread_no))
+        .collect();
     PluginTask::perform(
         async move {
             let mut handles = Vec::with_capacity(threads.len());
             for t in threads {
-                let c = client.for_tab(t.is_private || client.is_private_scope());
-                let child_store = if t.is_private { None } else { store.clone() };
+                let is_priv = t.is_private || client.is_private_scope();
+                let c = client.for_tab(is_priv);
+                let child_store = if is_priv { None } else { store.clone() };
                 handles.push(tokio::spawn(async move {
                     c.fetch_thread(&t.board_code, t.thread_no, child_store.as_ref())
                         .await
                         .ok()
-                        .map(|thread| (t.board_code, t.thread_no, thread))
+                        .map(|thread| (t.board_code, t.thread_no, is_priv, thread))
                 }));
             }
             let mut fetched = Vec::with_capacity(handles.len());
@@ -484,13 +657,56 @@ pub fn fetch_container(
                 }
             }
             tokio::task::spawn_blocking(move || {
-                crate::model::session::TabSession::build_merged_posts(fetched)
+                let mut public_threads = Vec::new();
+                let mut for_merge = Vec::with_capacity(fetched.len());
+                for (board_code, thread_no, is_priv, thread) in fetched {
+                    thread.warm_index();
+                    if !is_priv {
+                        if let Some(ref s) = store {
+                            let clean_b = ArchiveStore::clean_board(&board_code);
+                            for p in &thread.posts {
+                                if p.has_file() {
+                                    let _ = s.resolve_thread_thumbnail(&clean_b, thread_no, p);
+                                }
+                            }
+                        }
+                        public_threads.push((
+                            board_code.clone(),
+                            thread_no,
+                            Arc::new(thread.clone()),
+                        ));
+                    }
+                    for_merge.push((board_code, thread_no, thread));
+                }
+                let per_board_you_posts = store.map(|s| {
+                    let mut map: std::collections::HashMap<
+                        String,
+                        std::collections::HashMap<u64, String>,
+                    > = std::collections::HashMap::new();
+                    for (clean_b, thread_no) in non_private_targets {
+                        if clean_b.is_empty() {
+                            continue;
+                        }
+                        let entry = map
+                            .entry(clean_b.clone())
+                            .or_insert_with(|| s.get_user_posts_for_board(&clean_b));
+                        entry.extend(s.get_user_posts_for_thread(&clean_b, thread_no));
+                    }
+                    map
+                });
+                let posts = crate::model::session::TabSession::build_merged_posts(for_merge);
+                PreparedMergedData {
+                    posts,
+                    public_threads,
+                    per_board_you_posts,
+                }
             })
             .await
             .map_err(|e| e.to_string())
         },
-        move |result| Message::MergedLoaded {
+        move |result| Message::PreparedMergedLoaded {
             tab_id: target_tab_id,
+            expected_child_ids,
             result,
         },
     )

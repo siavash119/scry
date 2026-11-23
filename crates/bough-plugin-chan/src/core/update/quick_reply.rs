@@ -452,7 +452,6 @@ impl ChanCore {
             self.sync_tab_unread_badges(tabs, topo, out, tab_id);
             return;
         }
-        let mut you_map = std::collections::HashMap::new();
         let mut per_board_maps = std::collections::HashMap::new();
         match kind {
             TabKind::View(ChanRoute::Thread {
@@ -465,8 +464,7 @@ impl ChanCore {
                 b_map.extend(self.archive.get_user_posts_for_thread(&clean_b, *thread_no));
                 self.public_board_you_posts
                     .insert(clean_b.clone(), b_map.clone());
-                per_board_maps.insert(clean_b, b_map.clone());
-                you_map.extend(b_map);
+                per_board_maps.insert(clean_b, b_map);
             }
             TabKind::View(ChanRoute::Board { board_code, .. })
             | TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
@@ -474,21 +472,23 @@ impl ChanCore {
                 let b_map = self.archive.get_user_posts_for_board(&clean_b);
                 self.public_board_you_posts
                     .insert(clean_b.clone(), b_map.clone());
-                per_board_maps.insert(clean_b, b_map.clone());
-                you_map.extend(b_map);
+                per_board_maps.insert(clean_b, b_map);
             }
             TabKind::Container => {
-                let mut seen_boards = std::collections::HashSet::new();
                 for child in Self::collect_child_threads(topo, tab_id) {
+                    if child.is_private {
+                        continue;
+                    }
                     let clean_b =
                         crate::model::archive_store::ArchiveStore::clean_board(&child.board_code);
-                    if seen_boards.insert(clean_b.clone()) {
-                        let b_map = self.archive.get_user_posts_for_board(&clean_b);
-                        self.public_board_you_posts
-                            .insert(clean_b.clone(), b_map.clone());
-                        you_map.extend(b_map.clone());
-                        per_board_maps.insert(clean_b, b_map);
-                    }
+                    let entry = per_board_maps
+                        .entry(clean_b.clone())
+                        .or_insert_with(|| self.archive.get_user_posts_for_board(&clean_b));
+                    entry.extend(self.archive.get_user_posts_for_thread(&clean_b, child.thread_no));
+                }
+                for (clean_b, b_map) in &per_board_maps {
+                    self.public_board_you_posts
+                        .insert(clean_b.clone(), b_map.clone());
                 }
             }
             _ => {}
@@ -496,20 +496,92 @@ impl ChanCore {
 
         {
             let state = tabs.entry_or_default(tab_id, false);
-            let changed = state.you_posts != you_map;
-            state.you_posts = you_map;
-            for (b, bm) in per_board_maps {
-                state.cross_board_you_posts.insert(b, bm);
-            }
-            state.you_posts_loaded = true;
-            state.recalculate_unread_you_count();
+            let changed = state.merge_background_you_posts(per_board_maps);
             if changed {
-                state.bump_body_pool_clear_epoch();
                 self.push_view_hint(ViewSyncHint::RebuildComments {
                     tab_id,
                     is_private: false,
                 });
             }
+        }
+        self.sync_tab_unread_badges(tabs, topo, out, tab_id);
+    }
+
+    pub(crate) fn apply_prepared_single_board_you_posts(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        out: &mut ChanOutcome,
+        tab_id: TabId,
+        board_code: &str,
+        board_you_posts: Option<std::collections::HashMap<u64, String>>,
+    ) {
+        let is_private = self.is_tab_private(tabs, topo, tab_id);
+        if is_private {
+            let state = tabs.entry_or_default(tab_id, true);
+            state.you_posts_loaded = true;
+            state.recalculate_unread_you_count();
+            self.sync_tab_unread_badges(tabs, topo, out, tab_id);
+            return;
+        }
+        let Some(db_you) = board_you_posts else {
+            let state = tabs.entry_or_default(tab_id, false);
+            state.you_posts_loaded = true;
+            state.recalculate_unread_you_count();
+            self.sync_tab_unread_badges(tabs, topo, out, tab_id);
+            return;
+        };
+        let clean_b = crate::model::archive_store::ArchiveStore::clean_board(board_code);
+        let mut per_board = std::collections::HashMap::with_capacity(1);
+        per_board.insert(clean_b, db_you);
+        self.apply_prepared_multi_board_you_posts(tabs, topo, out, tab_id, Some(per_board));
+    }
+
+    pub(crate) fn apply_prepared_multi_board_you_posts(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        out: &mut ChanOutcome,
+        tab_id: TabId,
+        per_board_you_posts: Option<
+            std::collections::HashMap<String, std::collections::HashMap<u64, String>>,
+        >,
+    ) {
+        let is_private = self.is_tab_private(tabs, topo, tab_id);
+        if is_private {
+            let state = tabs.entry_or_default(tab_id, true);
+            state.you_posts_loaded = true;
+            state.recalculate_unread_you_count();
+            self.sync_tab_unread_badges(tabs, topo, out, tab_id);
+            return;
+        }
+        let Some(per_board) = per_board_you_posts else {
+            let state = tabs.entry_or_default(tab_id, false);
+            state.you_posts_loaded = true;
+            state.recalculate_unread_you_count();
+            self.sync_tab_unread_badges(tabs, topo, out, tab_id);
+            return;
+        };
+        let board_keys: Vec<String> = per_board
+            .keys()
+            .map(|b| crate::model::archive_store::ArchiveStore::clean_board(b))
+            .filter(|b| !b.is_empty())
+            .collect();
+        let changed = {
+            let state = tabs.entry_or_default(tab_id, false);
+            let ch = state.merge_background_you_posts(per_board);
+            for cb in board_keys {
+                if let Some(effective) = state.cross_board_you_posts.get(&cb) {
+                    self.public_board_you_posts.insert(cb, effective.clone());
+                }
+            }
+            ch
+        };
+        if changed {
+            self.push_view_hint(ViewSyncHint::RebuildComments {
+                tab_id,
+                is_private: false,
+            });
         }
         self.sync_tab_unread_badges(tabs, topo, out, tab_id);
     }
@@ -702,7 +774,7 @@ impl ChanCore {
         };
 
         tabs.entry_or_default(tab_id, is_private)
-            .apply_you_post_toggle(post_no, is_now_you, &default_pwd);
+            .apply_you_post_toggle_on_board(Some(&board_code), post_no, is_now_you, &default_pwd);
         let clean_b = crate::model::archive_store::ArchiveStore::clean_board(&board_code);
         if !is_private {
             if let Some(bm) = self.public_board_you_posts.get_mut(&clean_b) {
@@ -712,16 +784,45 @@ impl ChanCore {
                     bm.remove(&post_no);
                 }
             }
-            for (other_id, state) in tabs.iter_live_mut() {
-                if let Some(bm) = state.cross_board_you_posts.get_mut(&clean_b) {
-                    if is_now_you {
-                        bm.insert(post_no, default_pwd.clone());
-                    } else {
-                        bm.remove(&post_no);
-                    }
-                    state.bump_body_pool_clear_epoch();
+            let other_ids: Vec<TabId> = tabs
+                .iter_live_mut()
+                .filter_map(|(oid, _)| (oid != tab_id).then_some(oid))
+                .collect();
+            for other_id in other_ids {
+                if self.is_tab_private(tabs, topo, other_id) {
+                    continue;
                 }
-                if other_id != tab_id {
+                let matches_board = match Self::tab_kind(topo, other_id) {
+                    Some(TabKind::View(ChanRoute::Thread {
+                        board_code: ref b, ..
+                    }))
+                    | Some(TabKind::View(ChanRoute::Board {
+                        board_code: ref b, ..
+                    }))
+                    | Some(TabKind::View(ChanRoute::Catalog {
+                        board_code: ref b, ..
+                    })) => b.eq_ignore_ascii_case(&clean_b),
+                    Some(TabKind::Container) => Self::collect_child_threads(topo, other_id)
+                        .iter()
+                        .any(|c| c.board_code.eq_ignore_ascii_case(&clean_b)),
+                    _ => false,
+                };
+                if let Some(state) = tabs.get_mut(other_id) {
+                    if matches_board {
+                        state.apply_you_post_toggle_on_board(
+                            Some(&clean_b),
+                            post_no,
+                            is_now_you,
+                            &default_pwd,
+                        );
+                    } else if let Some(bm) = state.cross_board_you_posts.get_mut(&clean_b) {
+                        if is_now_you {
+                            bm.insert(post_no, default_pwd.clone());
+                        } else {
+                            bm.remove(&post_no);
+                        }
+                        state.bump_body_pool_clear_epoch();
+                    }
                     state.you_posts_loaded = false;
                 }
             }
@@ -1381,7 +1482,11 @@ impl ChanCore {
                                 };
                                 if let Some(state) = tabs.get_mut(other_id) {
                                     if matches_board {
-                                        state.you_posts.insert(outcome.post_no, password.clone());
+                                        state.record_live_you_post(
+                                            Some(&outcome.board),
+                                            outcome.post_no,
+                                            &password,
+                                        );
                                     }
                                     if !tab_priv {
                                         state.you_posts_loaded = false;
