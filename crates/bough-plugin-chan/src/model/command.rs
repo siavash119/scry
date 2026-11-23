@@ -45,6 +45,7 @@ pub enum AppCommand {
     NavigateNextNested,
     NavigatePrevNested,
     ToggleSubNesting,
+    CloseFocusedNestedPost,
     JumpBackward,
     JumpForward,
     ScrollViewUp,
@@ -88,6 +89,7 @@ impl AppCommand {
                 AppCommand::NavigatePrevNested,
                 AppCommand::TogglePostNesting,
                 AppCommand::ToggleSubNesting,
+                AppCommand::CloseFocusedNestedPost,
                 AppCommand::JumpToNewPosts,
                 AppCommand::JumpBackward,
                 AppCommand::JumpForward,
@@ -190,6 +192,7 @@ impl AppCommand {
             AppCommand::NavigateNextNested,
             AppCommand::NavigatePrevNested,
             AppCommand::ToggleSubNesting,
+            AppCommand::CloseFocusedNestedPost,
             AppCommand::JumpBackward,
             AppCommand::JumpForward,
             AppCommand::ScrollViewUp,
@@ -251,6 +254,7 @@ impl AppCommand {
             AppCommand::NavigateNextNested => "navigate_next_nested",
             AppCommand::NavigatePrevNested => "navigate_prev_nested",
             AppCommand::ToggleSubNesting => "toggle_sub_nesting",
+            AppCommand::CloseFocusedNestedPost => "close_focused_nested_post",
             AppCommand::JumpBackward => "jump_backward",
             AppCommand::JumpForward => "jump_forward",
             AppCommand::ScrollViewUp => "scroll_view_up",
@@ -312,6 +316,7 @@ impl AppCommand {
             AppCommand::NavigateNextNested => "Select Next Nested Reply",
             AppCommand::NavigatePrevNested => "Select Prev Nested Reply",
             AppCommand::ToggleSubNesting => "Toggle Sub-Post Nesting / Expand All OP Posts",
+            AppCommand::CloseFocusedNestedPost => "Close Focused Nested Post",
             AppCommand::JumpBackward => "Jump Backward in Jump List",
             AppCommand::JumpForward => "Jump Forward in Jump List",
             AppCommand::ScrollViewUp => "Scroll View Up",
@@ -373,6 +378,7 @@ impl AppCommand {
             "navigate_next_nested" => Some(AppCommand::NavigateNextNested),
             "navigate_prev_nested" => Some(AppCommand::NavigatePrevNested),
             "toggle_sub_nesting" => Some(AppCommand::ToggleSubNesting),
+            "close_focused_nested_post" => Some(AppCommand::CloseFocusedNestedPost),
             "jump_backward" => Some(AppCommand::JumpBackward),
             "jump_forward" => Some(AppCommand::JumpForward),
             "scroll_view_up" => Some(AppCommand::ScrollViewUp),
@@ -556,6 +562,10 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert(
         "toggle_sub_nesting".to_string(),
         vec!["C".to_string(), "Shift+c".to_string()],
+    );
+    m.insert(
+        "close_focused_nested_post".to_string(),
+        vec!["d".to_string()],
     );
     m.insert("jump_backward".to_string(), vec!["Ctrl+o".to_string()]);
     m.insert("jump_forward".to_string(), vec!["Ctrl+i".to_string()]);

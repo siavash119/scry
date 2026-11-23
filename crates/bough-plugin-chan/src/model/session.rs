@@ -3166,6 +3166,62 @@ impl TabSession {
         }
     }
 
+    /// Closes (unnests) the currently `J`/`K`-focused inline nested post (`stream.sub_focus`)
+    /// along with any deeper nested descendants underneath it, stepping `sub_focus` to the next
+    /// sorted sibling nested post, else the previous sibling, else the parent nested post, else
+    /// back to the root post (`None`). Returns `None` if no removable nested post is focused.
+    pub fn close_focused_nested_post(&mut self) -> Option<NavTarget> {
+        let focused_path = self.focused_nested_path()?.to_vec();
+        if focused_path.len() < 2 {
+            return None;
+        }
+        let root_no = *focused_path.first()?;
+        let quoted_no = *focused_path.last()?;
+        let parent_path = focused_path[..focused_path.len() - 1].to_vec();
+        if !self.nested_quotes.contains(&(parent_path.clone(), quoted_no)) {
+            return None;
+        }
+
+        let mut siblings: Vec<u64> = self
+            .nested_quotes
+            .iter()
+            .filter_map(|(p, q)| (p == &parent_path).then_some(*q))
+            .collect();
+        siblings.sort_unstable();
+        siblings.dedup();
+        let sib_pos = siblings.iter().position(|&q| q == quoted_no).unwrap_or(0);
+
+        self.toggle_quote_at_path(parent_path.clone(), quoted_no);
+
+        let next_focus = if let Some(&next_sib) = siblings.get(sib_pos + 1) {
+            let mut next = parent_path;
+            next.push(next_sib);
+            Some(next)
+        } else if let Some(prev_idx) = sib_pos.checked_sub(1)
+            && let Some(&prev_sib) = siblings.get(prev_idx)
+        {
+            let mut prev = parent_path;
+            prev.push(prev_sib);
+            Some(prev)
+        } else if parent_path.len() > 1 {
+            Some(parent_path)
+        } else {
+            None
+        };
+
+        let is_down = next_focus
+            .as_ref()
+            .and_then(|nf| nf.last())
+            .is_some_and(|&k| k > quoted_no);
+        self.set_focused_nested_path(next_focus.clone());
+
+        Some(NavTarget::FocusCard {
+            item_no: root_no,
+            nested_path: next_focus,
+            is_down,
+        })
+    }
+
     /// Toggles media expansion at `path` across `Thread`, `Container`, `Board`, and `Archive` views.
     /// Videos always return `MediaToggleOutcome::OpenVideo` without entering `stream.expanded_media`.
     pub fn toggle_media_at_path(
