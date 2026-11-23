@@ -76,6 +76,90 @@ enum AsyncShellEvent {
     ExternalOpen(ExternalOpenRequest),
 }
 
+#[derive(Default)]
+struct EguiScreenshotTrackerState {
+    in_flight: usize,
+    aborted: bool,
+}
+
+#[derive(Default)]
+struct EguiScreenshotTracker {
+    state: Mutex<EguiScreenshotTrackerState>,
+    cvar: std::sync::Condvar,
+}
+
+impl EguiScreenshotTracker {
+    fn is_aborted(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .aborted
+    }
+
+    fn in_flight(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .in_flight
+    }
+
+    fn abort_and_wait(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.aborted = true;
+        while guard.in_flight > 0 {
+            guard = self.cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn wait_idle(&self, timeout: Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while guard.in_flight > 0 {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (next_guard, res) = self
+                .cvar
+                .wait_timeout(guard, deadline.saturating_duration_since(now))
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next_guard;
+            if res.timed_out() && guard.in_flight > 0 {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+struct EguiScreenshotInFlightGuard {
+    tracker: Arc<EguiScreenshotTracker>,
+}
+
+impl EguiScreenshotInFlightGuard {
+    fn acquire(tracker: &Arc<EguiScreenshotTracker>) -> Self {
+        let mut guard = tracker.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.in_flight = guard.in_flight.saturating_add(1);
+        drop(guard);
+        Self {
+            tracker: Arc::clone(tracker),
+        }
+    }
+}
+
+impl Drop for EguiScreenshotInFlightGuard {
+    fn drop(&mut self) {
+        let mut guard = self
+            .tracker
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.in_flight = guard.in_flight.saturating_sub(1);
+        drop(guard);
+        self.tracker.cvar.notify_all();
+    }
+}
+
 /// Per-window transient sidebar, search bar, rename, and focus chrome state.
 #[derive(Debug, Clone, Default)]
 pub struct EguiWindowChrome {
@@ -273,6 +357,7 @@ pub struct BrowserShell {
     async_tx: tokio::sync::mpsc::UnboundedSender<AsyncShellEvent>,
     async_rx: tokio::sync::mpsc::UnboundedReceiver<AsyncShellEvent>,
     repaint_ctx: Arc<Mutex<RepaintBroadcast>>,
+    screenshot_tracker: Arc<EguiScreenshotTracker>,
     task_aborts: Vec<tokio::task::AbortHandle>,
     timer_aborts: HashMap<String, tokio::task::AbortHandle>,
     wakeup_aborts: HashMap<String, tokio::task::AbortHandle>,
@@ -293,6 +378,7 @@ impl Drop for BrowserShell {
         for (_, ab) in self.wakeup_aborts.drain() {
             ab.abort();
         }
+        self.screenshot_tracker.abort_and_wait();
     }
 }
 
@@ -545,6 +631,7 @@ impl BrowserShell {
             async_tx,
             async_rx,
             repaint_ctx: Arc::new(Mutex::new(RepaintBroadcast::default())),
+            screenshot_tracker: Arc::new(EguiScreenshotTracker::default()),
             task_aborts: Vec::new(),
             timer_aborts: HashMap::new(),
             wakeup_aborts: HashMap::new(),
@@ -1229,6 +1316,32 @@ impl BrowserShell {
         }
     }
 
+    /// Returns the number of background offscreen screenshot jobs currently in flight for this shell.
+    pub fn pending_screenshot_count(&self) -> usize {
+        self.screenshot_tracker.in_flight()
+    }
+
+    /// Blocks up to `timeout` until all in-flight offscreen screenshot jobs for this shell finish,
+    /// then drains resulting async plugin completions onto the shell state.
+    pub fn wait_for_pending_screenshots(&mut self, timeout: Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let now = std::time::Instant::now();
+            let remaining = deadline.saturating_duration_since(now);
+            if !self.screenshot_tracker.wait_idle(remaining) {
+                self.drain_async_events();
+                return false;
+            }
+            self.drain_async_events();
+            if self.screenshot_tracker.in_flight() == 0 {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+        }
+    }
+
     fn spawn_plugin_task(&mut self, task: PluginTask<RouterMessage>) {
         let (ready, futures) = task.into_parts();
         for msg in ready {
@@ -1810,13 +1923,52 @@ impl BrowserShell {
         }
 
         if let Some(pid) = source_plugin_id {
+            let offscreen_renderer = self.router.plugin_offscreen_screenshot_renderer(pid);
             for shot_req in outcome.screenshot_requests {
-                let res = self.router.render_plugin_screenshot(
-                    pid,
-                    &*shot_req.payload,
-                    self.media.private_bytes(),
-                );
-                immediate_followups.push((shot_req.on_complete)(res));
+                if let Some(ref renderer) = offscreen_renderer {
+                    let renderer = Arc::clone(renderer);
+                    let private_snapshot =
+                        bough_runtime::snapshot_shared_private_bytes(self.media.private_bytes());
+                    let tx = self.async_tx.clone();
+                    let repaint = Arc::clone(&self.repaint_ctx);
+                    let tracker = Arc::clone(&self.screenshot_tracker);
+                    let in_flight_guard = EguiScreenshotInFlightGuard::acquire(&tracker);
+                    let payload = shot_req.payload;
+                    let on_complete = shot_req.on_complete;
+                    if std::thread::Builder::new()
+                        .name("bough-egui-screenshot".to_string())
+                        .spawn(move || {
+                            let _guard = in_flight_guard;
+                            if tracker.is_aborted() {
+                                return;
+                            }
+                            let res = bough_runtime::run_bounded_screenshot(|| {
+                                if tracker.is_aborted() {
+                                    return Err("Screenshot aborted during shutdown".to_string());
+                                }
+                                renderer(payload.as_ref(), &private_snapshot)
+                            });
+                            if tracker.is_aborted() {
+                                return;
+                            }
+                            let reply = on_complete(res);
+                            let _ = tx.send(AsyncShellEvent::Plugin(reply));
+                            if let Ok(guard) = repaint.lock() {
+                                guard.request_all();
+                            }
+                        })
+                        .is_err()
+                    {
+                        tracing::error!(plugin = %pid, "failed spawning offscreen screenshot worker thread");
+                    }
+                } else {
+                    let res = self.router.render_plugin_screenshot(
+                        pid,
+                        &*shot_req.payload,
+                        self.media.private_bytes(),
+                    );
+                    immediate_followups.push((shot_req.on_complete)(res));
+                }
             }
         }
 

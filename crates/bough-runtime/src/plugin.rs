@@ -804,6 +804,65 @@ pub struct RenderedScreenshot {
     pub png_bytes: Vec<u8>,
 }
 
+/// Auto-sized process-wide concurrency bound (`1..=2` jobs) for offscreen screenshot rasterization
+/// and PNG encoding so rapid `PostScreenshot` triggers cannot exhaust RAM or VRAM.
+pub fn screenshot_worker_concurrency() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| (n.get() / 2).clamp(1, 2))
+        .unwrap_or(1)
+}
+
+struct ScreenshotConcurrencyLimiter {
+    active: std::sync::Mutex<usize>,
+    cvar: std::sync::Condvar,
+    limit: usize,
+}
+
+struct ScreenshotPermitGuard<'a> {
+    limiter: &'a ScreenshotConcurrencyLimiter,
+}
+
+impl Drop for ScreenshotPermitGuard<'_> {
+    fn drop(&mut self) {
+        let mut guard = self
+            .limiter
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = guard.saturating_sub(1);
+        drop(guard);
+        self.limiter.cvar.notify_one();
+    }
+}
+
+fn global_screenshot_limiter() -> &'static ScreenshotConcurrencyLimiter {
+    static LIMITER: std::sync::OnceLock<ScreenshotConcurrencyLimiter> = std::sync::OnceLock::new();
+    LIMITER.get_or_init(|| ScreenshotConcurrencyLimiter {
+        active: std::sync::Mutex::new(0),
+        cvar: std::sync::Condvar::new(),
+        limit: screenshot_worker_concurrency(),
+    })
+}
+
+/// Executes `f` under the process-wide bounded offscreen screenshot concurrency limit (`1..=2` jobs).
+pub fn run_bounded_screenshot<R>(f: impl FnOnce() -> R) -> R {
+    let limiter = global_screenshot_limiter();
+    let mut active = limiter
+        .active
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    while *active >= limiter.limit {
+        active = limiter
+            .cvar
+            .wait(active)
+            .unwrap_or_else(|e| e.into_inner());
+    }
+    *active = active.saturating_add(1);
+    drop(active);
+    let _permit = ScreenshotPermitGuard { limiter };
+    f()
+}
+
 /// Toolkit-free offscreen screenshot rasterization request emitted by [`PluginCore`].
 pub struct PluginScreenshotRequest<M> {
     pub tab_id: Option<TabId>,

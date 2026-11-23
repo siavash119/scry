@@ -8424,6 +8424,378 @@ async fn test_iced_one_to_one_expanded_image_2d_middle_click_autoscroll() {
     );
 }
 
+#[test]
+fn test_iced_async_screenshot_shows_immediate_in_progress_status_then_drains_png_and_clipboard() {
+    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+    use rschan::model::command::AppCommand;
+    use rschan::model::tab::ChanTabKindExt;
+
+    let mut app = common::create_test_app();
+    let shots_dir = app.temp_dir.join("iced_async_shots");
+    std::fs::create_dir_all(&shots_dir).expect("create iced_async_shots");
+
+    let _ = app.send(Message::Settings(SettingsMessage::ScreenshotsInputChanged(
+        shots_dir.to_string_lossy().to_string(),
+    )));
+    let _ = app.send(Message::Settings(
+        SettingsMessage::SaveScreenshotsDirectory,
+    ));
+
+    let t_id = app.add_tab(
+        None,
+        "/g/ - Async Iced Shot",
+        TabKind::thread("g", 940_100, "Async Iced Shot", "4chan"),
+    );
+    let _ = app.select_tab(t_id);
+    let _ = app.send(Message::ThreadLoaded {
+        tab_id: t_id,
+        result: Ok(Thread::new(vec![
+            Post {
+                no: 940_100,
+                resto: 0,
+                time: 1_710_940_100,
+                name: "Anonymous".to_string(),
+                sub: Some("Async Offscreen Iced".to_string()),
+                com: Some("Immediate status before tiny-skia finishes on worker".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 940_101,
+                resto: 940_100,
+                time: 1_710_940_110,
+                name: "Anonymous".to_string(),
+                com: Some("Reply post".to_string()),
+                ..Default::default()
+            },
+        ])),
+    });
+
+    // Press `Shift+S` (`ScreenshotSelectedPosts`) — returns immediately without blocking on tiny-skia!
+    let _ = app.press_iced_key(
+        &iced::keyboard::Key::Character("S".into()),
+        &iced::keyboard::key::Code::KeyS,
+        &iced::keyboard::Modifiers::SHIFT,
+        false,
+    );
+    assert_eq!(
+        app.tab(t_id).screenshot_status.as_deref(),
+        Some("⏳ Capturing screenshot..."),
+        "Pressing Shift+S in bough-iced must immediately set in-progress status before worker completion drains"
+    );
+    assert!(
+        app.tab(t_id).screenshot_status_set_at.is_none(),
+        "In-progress status must not start expiration timer before completion"
+    );
+    assert!(
+        app.last_clipboard_content().is_none(),
+        "Clipboard must remain empty before background screenshot completion drains"
+    );
+
+    // Drain background screenshot worker deterministically
+    assert!(
+        app.wait_for_pending_screenshots(std::time::Duration::from_secs(10)),
+        "Background Iced screenshot worker must complete within timeout"
+    );
+    assert_eq!(app.pending_screenshot_count(), 0);
+
+    let status = app.tab(t_id).screenshot_status.clone().unwrap_or_default();
+    assert!(
+        status.starts_with("📸 Saved & Copied ("),
+        "Tab screenshot_status must update to Saved & Copied after drain, got {status:?}"
+    );
+    assert!(app.tab(t_id).screenshot_status_set_at.is_some());
+    assert!(matches!(
+        app.last_clipboard_content(),
+        Some(iced::clipboard::Content::Image(_))
+    ));
+    let _ = AppCommand::ScreenshotSelectedPosts;
+
+    let saved_entries: Vec<_> = std::fs::read_dir(&shots_dir)
+        .expect("read shots_dir")
+        .flatten()
+        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("png"))
+        .collect();
+    assert_eq!(saved_entries.len(), 1, "Expected 1 PNG saved in shots_dir");
+    let decoded = image::open(saved_entries[0].path()).expect("decode saved PNG");
+    assert!(decoded.width() > 200 && decoded.height() > 40);
+}
+
+#[test]
+fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_both_files() {
+    use rschan::bough_iced::{
+        BrowserShell, OffscreenScreenshotRenderer, PluginSnapshot, PluginView, PluginViewContext,
+        ShellProfile, ViewEvent, ViewRouter,
+    };
+    use rschan::core::ChanCore;
+    use rschan::gui::app::{CHAN_PLUGIN_ID, ChanIcedView, ChanViewMessage, TabSession};
+    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+    use rschan::model::command::AppCommand;
+    use rschan::model::settings::TestSandbox;
+    use rschan::model::tab::ChanRoute;
+    use std::sync::{Arc, Condvar, Mutex};
+
+    struct ReorderingIcedChanView {
+        inner: ChanIcedView,
+        fast_finished: Arc<(Mutex<bool>, Condvar)>,
+    }
+
+    impl PluginView<ChanCore> for ReorderingIcedChanView {
+        type ViewMessage = ChanViewMessage;
+
+        fn view<'a>(
+            &'a self,
+            core: &'a ChanCore,
+            tab_id: rschan::bough_core::TabId,
+            route: &ChanRoute,
+            snap: PluginSnapshot<'a, ChanRoute, TabSession>,
+            ctx: PluginViewContext<'a>,
+        ) -> iced::Element<'a, ViewEvent<rschan::core::Message, ChanViewMessage>> {
+            self.inner.view(core, tab_id, route, snap, ctx)
+        }
+
+        fn offscreen_screenshot_renderer(&self) -> Option<OffscreenScreenshotRenderer> {
+            let fast_finished = Arc::clone(&self.fast_finished);
+            Some(Arc::new(move |payload, _private_bytes, _palette| {
+                let job = payload
+                    .downcast_ref::<rschan::core::screenshot::ChanScreenshotJob>()
+                    .ok_or_else(|| "invalid job".to_string())?;
+                let is_multi_post = job.plan.post_nos.len() > 1;
+                if is_multi_post && rschan::bough_runtime::screenshot_worker_concurrency() >= 2 {
+                    let (lock, cvar) = &*fast_finished;
+                    let mut done = lock.lock().expect("lock");
+                    let deadline =
+                        std::time::Instant::now() + std::time::Duration::from_millis(800);
+                    while !*done {
+                        let now = std::time::Instant::now();
+                        if now >= deadline {
+                            break;
+                        }
+                        let (next, res) = cvar
+                            .wait_timeout(done, deadline.saturating_duration_since(now))
+                            .expect("wait");
+                        done = next;
+                        if res.timed_out() {
+                            break;
+                        }
+                    }
+                }
+                let (w, h, color) = if is_multi_post {
+                    (28_u32, 52_u32, [220_u8, 30, 40, 255])
+                } else {
+                    (14_u32, 16_u32, [20_u8, 210, 60, 255])
+                };
+                let img = image::RgbaImage::from_pixel(w, h, image::Rgba(color));
+                let mut png_bytes = Vec::new();
+                image::DynamicImage::ImageRgba8(img.clone())
+                    .write_to(
+                        &mut std::io::Cursor::new(&mut png_bytes),
+                        image::ImageFormat::Png,
+                    )
+                    .expect("encode png");
+                if !is_multi_post {
+                    let (lock, cvar) = &*fast_finished;
+                    *lock.lock().expect("lock") = true;
+                    cvar.notify_all();
+                }
+                Ok(rschan::bough_runtime::RenderedScreenshot {
+                    width: w,
+                    height: h,
+                    rgba: Arc::new(img.into_raw()),
+                    png_bytes,
+                })
+            }))
+        }
+    }
+
+    if rschan::bough_runtime::screenshot_worker_concurrency() < 2 {
+        return;
+    }
+
+    let sandbox = TestSandbox::new("iced_out_of_order_screenshots");
+    let shots_dir = sandbox.join("iced_reordered_shots");
+    std::fs::create_dir_all(&shots_dir).expect("create iced_reordered_shots");
+    let profile = ShellProfile::sandboxed("rschan-iced", "rschan", true, &sandbox);
+    let thread_route = ChanRoute::Thread {
+        board_code: "g".to_string(),
+        thread_no: 940_200,
+        title: "Reordered Iced".to_string(),
+        site: "4chan".to_string(),
+    };
+    let router = ViewRouter::new()
+        .with_core_and_view(
+            ChanCore::new_plugin(),
+            ReorderingIcedChanView {
+                inner: ChanIcedView::default(),
+                fast_finished: Arc::new((Mutex::new(false), Condvar::new())),
+            },
+        )
+        .with_initial_typed_tab::<ChanCore>(CHAN_PLUGIN_ID, None, &thread_route);
+    let (mut shell, _) = BrowserShell::new(profile, router);
+    let tid = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("thread tab");
+
+    let _ = shell.send_plugin_message::<ChanCore>(
+        CHAN_PLUGIN_ID,
+        rschan::core::Message::Settings(SettingsMessage::ScreenshotsInputChanged(
+            shots_dir.to_string_lossy().to_string(),
+        )),
+    );
+    let _ = shell.send_plugin_message::<ChanCore>(
+        CHAN_PLUGIN_ID,
+        rschan::core::Message::Settings(SettingsMessage::SaveScreenshotsDirectory),
+    );
+    let _ = shell.send_plugin_message::<ChanCore>(
+        CHAN_PLUGIN_ID,
+        rschan::core::Message::ThreadLoaded {
+            tab_id: tid,
+            result: Ok(Thread::new(vec![
+                Post {
+                    no: 940_200,
+                    resto: 0,
+                    time: 1_710_940_200,
+                    name: "Anonymous".to_string(),
+                    sub: Some("Reordered Iced".to_string()),
+                    com: Some("OP".to_string()),
+                    ..Default::default()
+                },
+                Post {
+                    no: 940_201,
+                    resto: 940_200,
+                    time: 1_710_940_210,
+                    name: "Anonymous".to_string(),
+                    com: Some("Reply".to_string()),
+                    ..Default::default()
+                },
+            ])),
+        },
+    );
+
+    // Trigger seq 1 (full thread -> 28x52, finishes second) then seq 2 (single post -> 14x16, finishes first)
+    let _ = shell.send_plugin_message::<ChanCore>(
+        CHAN_PLUGIN_ID,
+        rschan::core::Message::CommandTriggered(AppCommand::ScreenshotThread),
+    );
+    let _ = shell.send_plugin_message::<ChanCore>(
+        CHAN_PLUGIN_ID,
+        rschan::core::Message::CommandTriggered(AppCommand::ScreenshotSelectedPosts),
+    );
+    assert!(shell.wait_for_pending_screenshots(std::time::Duration::from_secs(10)));
+
+    let saved_entries: Vec<_> = std::fs::read_dir(&shots_dir)
+        .expect("read shots_dir")
+        .flatten()
+        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("png"))
+        .collect();
+    assert_eq!(
+        saved_entries.len(),
+        2,
+        "Both overlapping non-private screenshots must persist their PNGs"
+    );
+
+    match shell.last_clipboard_content() {
+        Some(iced::clipboard::Content::Image(img)) => {
+            assert_eq!(
+                (img.size.width, img.size.height),
+                (14, 16),
+                "Newer seq 2 (14x16) must win last_clipboard_content over older seq 1 (28x52)"
+            );
+        }
+        other => panic!("expected 14x16 Image in last_clipboard_content, got {other:?}"),
+    }
+    let status = shell
+        .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tid))
+        .and_then(|s| s.screenshot_status.as_deref())
+        .unwrap_or("");
+    assert!(
+        status.contains("-p940200.png"),
+        "Newer seq 2 status banner must win over older seq 1, got {status:?}"
+    );
+}
+
+#[test]
+fn test_iced_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_without_leak() {
+    use rschan::bough_core::ShellCommand;
+    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+    use rschan::model::tab::ChanTabKindExt;
+
+    let mut app = common::create_test_app();
+    let shots_dir = app.temp_dir.join("iced_priv_epoch_shots");
+    std::fs::create_dir_all(&shots_dir).expect("create iced_priv_epoch_shots");
+
+    let _ = app.send(Message::Settings(SettingsMessage::ScreenshotsInputChanged(
+        shots_dir.to_string_lossy().to_string(),
+    )));
+    let _ = app.send(Message::Settings(
+        SettingsMessage::SaveScreenshotsDirectory,
+    ));
+
+    let _ = app.shell_cmd(ShellCommand::NewPrivateWindow);
+    let priv_tid = app.add_private_tab(
+        None,
+        "Private /g/ - #940300",
+        TabKind::thread("g", 940_300, "Private Shot", "4chan"),
+    );
+    let _ = app.select_tab(priv_tid);
+    let _ = app.send(Message::ThreadLoaded {
+        tab_id: priv_tid,
+        result: Ok(Thread::new(vec![Post {
+            no: 940_300,
+            resto: 0,
+            time: 1_710_940_300,
+            name: "Anonymous".to_string(),
+            sub: Some("Secret Iced Thread".to_string()),
+            com: Some("Must not leak onto clipboard after AllPrivateClosed".to_string()),
+            ..Default::default()
+        }])),
+    });
+
+    // Trigger screenshot in PrivateTab (`Shift+S`)
+    let _ = app.press_iced_key(
+        &iced::keyboard::Key::Character("S".into()),
+        &iced::keyboard::key::Code::KeyS,
+        &iced::keyboard::Modifiers::SHIFT,
+        false,
+    );
+    assert_eq!(app.pending_screenshot_count(), 1);
+
+    // Close the PrivateWindow (`AllPrivateClosed`) BEFORE draining background screenshot worker!
+    let priv_wid = app.focused_window_id().expect("private window id");
+    let _ = app.update(rschan::bough_iced::ShellMessage::WindowClosed(priv_wid));
+    assert!(app.workspace().all_private_live_tab_ids().is_empty());
+
+    // Now drain background screenshot worker completion
+    assert!(app.wait_for_pending_screenshots(std::time::Duration::from_secs(10)));
+
+    let saved_entries: Vec<_> = std::fs::read_dir(&shots_dir)
+        .expect("read shots_dir")
+        .flatten()
+        .collect();
+    assert!(
+        saved_entries.is_empty(),
+        "PrivateTab screenshot must write zero files to disk"
+    );
+    assert!(
+        app.last_clipboard_content().is_none(),
+        "PrivateTab screenshot finishing after AllPrivateClosed must NOT leak into last_clipboard_content"
+    );
+    assert!(
+        app.chan().last_clipboard_payload.is_none(),
+        "PrivateTab screenshot finishing after AllPrivateClosed must NOT leak into last_clipboard_payload"
+    );
+}
+
+
+
+
 
 
 

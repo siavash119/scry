@@ -1390,7 +1390,7 @@ async fn test_headless_chan_core_declarative_settings_and_screenshot_pipeline() 
     );
     h.pump_outcome(load_out).await;
 
-    // Turn 1: ScreenshotThread sets screenshot_status "⏳ Capturing screenshot..." and yields
+    // Turn 1: ScreenshotThread immediately sets screenshot_status "⏳ Capturing screenshot..." and emits PluginScreenshotRequest
     let ctx = h.ctx();
     let turn1_out = h.router.send_plugin_message::<ChanCore>(
         &h.workspace,
@@ -1406,19 +1406,8 @@ async fn test_headless_chan_core_declarative_settings_and_screenshot_pipeline() 
             .and_then(|s| s.screenshot_status.as_deref()),
         Some("⏳ Capturing screenshot...")
     );
-    let yield_msgs = turn1_out.tasks.collect_all().await;
-    assert_eq!(yield_msgs.len(), 1);
-
-    // Turn 2: ExecuteScreenshotCapture emits PluginScreenshotRequest containing ChanScreenshotJob
-    let ctx = h.ctx();
-    let turn2_out = h.router.update_plugin(
-        &h.workspace,
-        ctx,
-        &mut h.media,
-        yield_msgs.into_iter().next().expect("yield msg"),
-    );
-    assert_eq!(turn2_out.screenshot_requests.len(), 1);
-    let req = turn2_out
+    assert_eq!(turn1_out.screenshot_requests.len(), 1);
+    let req = turn1_out
         .screenshot_requests
         .into_iter()
         .next()
@@ -2143,19 +2132,7 @@ async fn test_zero_gui_non_iced_plugin_view_harness_with_chan_and_notes_cores() 
         CHAN_PLUGIN_ID,
         Message::CommandTriggered(AppCommand::ScreenshotThread),
     );
-    let yield_msg = shot_turn1
-        .tasks
-        .collect_all()
-        .await
-        .into_iter()
-        .next()
-        .expect("screenshot yield msg");
-    let ctx = shell.ctx();
-    let shot_turn2 =
-        shell
-            .router
-            .update_plugin(&shell.workspace, ctx, &mut shell.media, yield_msg);
-    let shot_req = shot_turn2
+    let shot_req = shot_turn1
         .screenshot_requests
         .into_iter()
         .next()
@@ -2322,3 +2299,368 @@ async fn test_zero_gui_non_iced_plugin_view_harness_with_chan_and_notes_cores() 
         );
     }
 }
+
+#[tokio::test]
+async fn test_out_of_order_screenshot_completions_save_both_files_while_newer_wins_clipboard_and_status() {
+    use bough_plugin_chan::core::screenshot::ChanScreenshotJob;
+    use bough_plugin_chan::model::command::AppCommand;
+    use bough_plugin_chan::model::settings::SettingsMessage;
+    use bough_runtime::{ClipboardPayload, RenderedScreenshot};
+    use std::sync::Arc;
+
+    let mut h = HeadlessChanHarness::new("chan_out_of_order_screenshots");
+    let shots_dir = h.sandbox.join("out_of_order_shots");
+    std::fs::create_dir_all(&shots_dir).expect("create shots_dir");
+
+    for msg in [
+        SettingsMessage::ScreenshotsInputChanged(shots_dir.to_string_lossy().to_string()),
+        SettingsMessage::SaveScreenshotsDirectory,
+    ] {
+        let ctx = h.ctx();
+        let out = h.router.send_plugin_message::<ChanCore>(
+            &h.workspace,
+            ctx,
+            &mut h.media,
+            CHAN_PLUGIN_ID,
+            Message::Settings(msg),
+        );
+        h.pump_outcome(out).await;
+    }
+
+    let (nav, _) = h
+        .router
+        .parse_url(
+            "https://boards.4chan.org/g/thread/777000",
+            None,
+            false,
+            &h.shell_settings,
+            false,
+        )
+        .expect("thread url");
+    let route = match nav {
+        NavAction::FocusOrOpen { route, .. } | NavAction::OpenNew { route, .. } => route,
+        other => panic!("unexpected: {other:?}"),
+    };
+    let fx = h.workspace.modify_tab(
+        h.win_id,
+        TabModifyOp::AddTab {
+            parent_id: None,
+            title: "/g/ - #777000".to_string(),
+            kind: ShellTabKind::View(route),
+            force_private: false,
+            select: true,
+        },
+    );
+    let tid = fx.affected_tab.expect("tid");
+    for (_, out) in h.router.reconcile(
+        &h.workspace,
+        &fx,
+        KeyModifiers::EMPTY,
+        &mut h.media,
+        &h.shell_settings,
+        true,
+    ) {
+        h.pump_outcome(out).await;
+    }
+
+    let ctx = h.ctx();
+    let load_out = h.router.send_plugin_message::<ChanCore>(
+        &h.workspace,
+        ctx,
+        &mut h.media,
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id: tid,
+            result: Ok(Thread::new(vec![
+                Post {
+                    no: 777_000,
+                    resto: 0,
+                    time: 1_710_777_000,
+                    name: "Anonymous".to_string(),
+                    sub: Some("Sequence Ordering Thread".to_string()),
+                    com: Some("OP post".to_string()),
+                    ..Default::default()
+                },
+                Post {
+                    no: 777_001,
+                    resto: 777_000,
+                    time: 1_710_777_010,
+                    name: "Anonymous".to_string(),
+                    com: Some("Reply 1".to_string()),
+                    ..Default::default()
+                },
+                Post {
+                    no: 777_002,
+                    resto: 777_000,
+                    time: 1_710_777_020,
+                    name: "Anonymous".to_string(),
+                    com: Some("Reply 2".to_string()),
+                    ..Default::default()
+                },
+            ])),
+        },
+    );
+    h.pump_outcome(load_out).await;
+
+    // 1. Trigger seq 1 (slower full-thread ScreenshotThread -> `-all.png`)
+    let ctx = h.ctx();
+    let req1_out = h.router.send_plugin_message::<ChanCore>(
+        &h.workspace,
+        ctx,
+        &mut h.media,
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::ScreenshotThread),
+    );
+    let req1 = req1_out
+        .screenshot_requests
+        .into_iter()
+        .next()
+        .expect("seq 1 screenshot request");
+    let job1_filename = req1
+        .payload
+        .downcast_ref::<ChanScreenshotJob>()
+        .expect("ChanScreenshotJob 1")
+        .plan
+        .filename
+        .clone();
+
+    // 2. Immediately trigger seq 2 (faster single-post ScreenshotSelectedPosts -> `-p777000.png`)
+    let ctx = h.ctx();
+    let req2_out = h.router.send_plugin_message::<ChanCore>(
+        &h.workspace,
+        ctx,
+        &mut h.media,
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::ScreenshotSelectedPosts),
+    );
+    let req2 = req2_out
+        .screenshot_requests
+        .into_iter()
+        .next()
+        .expect("seq 2 screenshot request");
+    let job2_filename = req2
+        .payload
+        .downcast_ref::<ChanScreenshotJob>()
+        .expect("ChanScreenshotJob 2")
+        .plan
+        .filename
+        .clone();
+    assert_ne!(job1_filename, job2_filename);
+
+    let encode_solid = |w: u32, h: u32, px: [u8; 4]| -> RenderedScreenshot {
+        let img = image::RgbaImage::from_pixel(w, h, image::Rgba(px));
+        let mut png_bytes = Vec::new();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
+        .expect("encode solid png");
+        RenderedScreenshot {
+            width: w,
+            height: h,
+            rgba: Arc::new(img.into_raw()),
+            png_bytes,
+        }
+    };
+
+    // 3. Newer seq 2 finishes FIRST (8x6 green)
+    let msg2 = (req2.on_complete)(Ok(encode_solid(8, 6, [10, 220, 40, 255])));
+    let ctx = h.ctx();
+    let complete2_out = h
+        .router
+        .update_plugin(&h.workspace, ctx, &mut h.media, msg2);
+    assert!(matches!(
+        &complete2_out.clipboard_write,
+        Some(ClipboardPayload::RgbaImage { width: 8, height: 6, .. })
+    ));
+
+    // 4. Older seq 1 finishes SECOND (12x24 red)
+    let msg1 = (req1.on_complete)(Ok(encode_solid(12, 24, [220, 20, 30, 255])));
+    let ctx = h.ctx();
+    let complete1_out = h
+        .router
+        .update_plugin(&h.workspace, ctx, &mut h.media, msg1);
+
+    // Both archive PNGs MUST be saved on disk:
+    assert!(
+        shots_dir.join(&job1_filename).is_file(),
+        "Older non-private screenshot seq 1 must still persist its archive PNG"
+    );
+    assert!(
+        shots_dir.join(&job2_filename).is_file(),
+        "Newer non-private screenshot seq 2 must persist its archive PNG"
+    );
+
+    // Older seq 1 MUST NOT overwrite clipboard or tab status banner!
+    assert!(
+        complete1_out.clipboard_write.is_none(),
+        "Older screenshot seq 1 completing second must NOT emit clipboard_write"
+    );
+    assert!(matches!(
+        &h.router.plugin::<ChanCore>(CHAN_PLUGIN_ID).expect("chan").last_clipboard_payload,
+        Some(ClipboardPayload::RgbaImage { width: 8, height: 6, .. })
+    ));
+    assert_eq!(
+        h.router
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .and_then(|s| s.screenshot_status.as_deref()),
+        Some(format!("📸 Saved & Copied ({job2_filename})").as_str()),
+        "Older screenshot seq 1 completing second must NOT clobber newer seq 2 status banner"
+    );
+}
+
+#[tokio::test]
+async fn test_private_tab_in_flight_screenshot_discarded_after_all_private_closed() {
+    use bough_plugin_chan::model::command::AppCommand;
+    use bough_plugin_chan::model::settings::SettingsMessage;
+    use bough_runtime::RenderedScreenshot;
+    use std::sync::Arc;
+
+    let mut h = HeadlessChanHarness::new("chan_private_epoch_screenshot_cancel");
+    let shots_dir = h.sandbox.join("priv_cancel_shots");
+    std::fs::create_dir_all(&shots_dir).expect("create shots_dir");
+
+    for msg in [
+        SettingsMessage::ScreenshotsInputChanged(shots_dir.to_string_lossy().to_string()),
+        SettingsMessage::SaveScreenshotsDirectory,
+    ] {
+        let ctx = h.ctx();
+        let out = h.router.send_plugin_message::<ChanCore>(
+            &h.workspace,
+            ctx,
+            &mut h.media,
+            CHAN_PLUGIN_ID,
+            Message::Settings(msg),
+        );
+        h.pump_outcome(out).await;
+    }
+
+    let (nav, _) = h
+        .router
+        .parse_url(
+            "https://boards.4chan.org/g/thread/888111",
+            None,
+            true,
+            &h.shell_settings,
+            false,
+        )
+        .expect("private thread url");
+    let route = match nav {
+        NavAction::FocusOrOpen { route, .. } | NavAction::OpenNew { route, .. } => route,
+        other => panic!("unexpected: {other:?}"),
+    };
+    let fx = h.workspace.modify_tab(
+        h.win_id,
+        TabModifyOp::AddTab {
+            parent_id: None,
+            title: "Private /g/ - #888111".to_string(),
+            kind: ShellTabKind::View(route),
+            force_private: true,
+            select: true,
+        },
+    );
+    let priv_tid = fx.affected_tab.expect("priv_tid");
+    for (_, out) in h.router.reconcile(
+        &h.workspace,
+        &fx,
+        KeyModifiers::EMPTY,
+        &mut h.media,
+        &h.shell_settings,
+        true,
+    ) {
+        h.pump_outcome(out).await;
+    }
+
+    let ctx = h.ctx();
+    let load_out = h.router.send_plugin_message::<ChanCore>(
+        &h.workspace,
+        ctx,
+        &mut h.media,
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id: priv_tid,
+            result: Ok(Thread::new(vec![Post {
+                no: 888_111,
+                resto: 0,
+                time: 1_710_888_111,
+                name: "Anonymous".to_string(),
+                com: Some("Confidential private post".to_string()),
+                ..Default::default()
+            }])),
+        },
+    );
+    h.pump_outcome(load_out).await;
+
+    // Trigger screenshot in PrivateTab
+    let ctx = h.ctx();
+    let shot_out = h.router.send_plugin_message::<ChanCore>(
+        &h.workspace,
+        ctx,
+        &mut h.media,
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::ScreenshotSelectedPosts),
+    );
+    let req = shot_out
+        .screenshot_requests
+        .into_iter()
+        .next()
+        .expect("private screenshot request");
+
+    // Close & purge all private state (`AllPrivateClosed`) BEFORE the background screenshot worker completes!
+    let _ = h.workspace.close_tab(priv_tid);
+    let close_fx = h.workspace.purge_all_private_state();
+    assert!(close_fx.all_private_closed);
+    for (_, out) in h.router.reconcile(
+        &h.workspace,
+        &close_fx,
+        KeyModifiers::EMPTY,
+        &mut h.media,
+        &h.shell_settings,
+        true,
+    ) {
+        h.pump_outcome(out).await;
+    }
+
+    // Now the in-flight background worker finishes and delivers completion
+    let img = image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 10, 200, 255]));
+    let mut png_bytes = Vec::new();
+    img.write_to(
+        &mut std::io::Cursor::new(&mut png_bytes),
+        image::ImageFormat::Png,
+    )
+    .expect("encode png");
+    let msg = (req.on_complete)(Ok(RenderedScreenshot {
+        width: 8,
+        height: 8,
+        rgba: Arc::new(img.into_raw()),
+        png_bytes,
+    }));
+    let ctx = h.ctx();
+    let complete_out = h
+        .router
+        .update_plugin(&h.workspace, ctx, &mut h.media, msg);
+
+    let saved_files: Vec<_> = std::fs::read_dir(&shots_dir)
+        .expect("read shots_dir")
+        .flatten()
+        .collect();
+    assert!(
+        saved_files.is_empty(),
+        "Cancelled PrivateTab screenshot must write zero files to disk"
+    );
+    assert!(
+        complete_out.clipboard_write.is_none(),
+        "PrivateTab screenshot completing after AllPrivateClosed must NOT emit clipboard_write"
+    );
+    assert!(
+        h.router
+            .plugin::<ChanCore>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .last_clipboard_payload
+            .is_none(),
+        "PrivateTab screenshot completing after AllPrivateClosed must NOT populate last_clipboard_payload"
+    );
+}
+
+

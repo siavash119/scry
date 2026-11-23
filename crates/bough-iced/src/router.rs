@@ -18,12 +18,12 @@ pub use bough_runtime::{
 use crate::dockable_panel::{DockablePanelContent, DockablePanelId, DockablePanelState};
 use crate::media::MediaCache;
 use crate::plugin::{
-    CorePluginOutcome, CorePluginSnapshot, CorePluginStateRef, OpenPanelInfo, PluginCore,
-    PluginEvent, PluginHeaderAction, PluginHeaderContext, PluginInputEvent, PluginInputRole,
-    PluginOutcome, PluginRoute, PluginSettingsSection, PluginSnapshot, PluginStateRef, PluginTask,
-    PluginTopology, PluginUpdateContext, PluginView, PluginViewContext, RegisteredPluginTypes,
-    RenderedScreenshot, RouteInPlaceUpdate, SYSTEM_PLUGIN_ID, ViewEvent,
-    clipboard_payload_to_iced,
+    CorePluginOutcome, CorePluginSnapshot, CorePluginStateRef, OffscreenScreenshotRenderer,
+    OpenPanelInfo, PluginCore, PluginEvent, PluginHeaderAction, PluginHeaderContext,
+    PluginInputEvent, PluginInputRole, PluginOutcome, PluginRoute, PluginSettingsSection,
+    PluginSnapshot, PluginStateRef, PluginTask, PluginTopology, PluginUpdateContext, PluginView,
+    PluginViewContext, RegisteredPluginTypes, RenderedScreenshot, RouteInPlaceUpdate,
+    SYSTEM_PLUGIN_ID, ViewEvent, clipboard_payload_to_iced,
 };
 use crate::profile::{PluginContext, ShellProfile};
 use crate::search_bar::SearchStatus;
@@ -329,6 +329,10 @@ trait ErasedViewPlugin: Send + 'static {
         _palette: AppPalette,
     ) -> Result<RenderedScreenshot, String> {
         Err("Screenshot rasterizer not implemented for this view".to_string())
+    }
+
+    fn offscreen_screenshot_renderer(&self) -> Option<OffscreenScreenshotRenderer> {
+        None
     }
 
     fn subscription_erased(
@@ -1437,6 +1441,10 @@ impl<C: PluginCore, V: PluginView<C>> ErasedViewPlugin for PairedPluginWrapper<C
             .render_screenshot(&self.core, tab_id, payload, snap, palette)
     }
 
+    fn offscreen_screenshot_renderer(&self) -> Option<OffscreenScreenshotRenderer> {
+        self.view.offscreen_screenshot_renderer()
+    }
+
     fn subscription_erased(
         &self,
         workspace: &ShellWorkspace,
@@ -1759,6 +1767,16 @@ impl ViewRouter {
         entry
             .plugin
             .render_screenshot_erased(workspace, tab_id, payload, media, palette)
+    }
+
+    pub(crate) fn plugin_offscreen_screenshot_renderer(
+        &self,
+        plugin_id: &str,
+    ) -> Option<OffscreenScreenshotRenderer> {
+        self.entries
+            .iter()
+            .find(|e| e.plugin.id() == plugin_id)
+            .and_then(|e| e.plugin.offscreen_screenshot_renderer())
     }
 
     pub fn cli_subcommand_specs(&self) -> Vec<(&'static str, &'static [PluginCliSubcommand])> {

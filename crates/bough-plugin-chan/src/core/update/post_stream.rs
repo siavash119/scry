@@ -1155,10 +1155,10 @@ impl ChanCore {
                 PluginTask::none()
             }
             PostStreamMessage::ScreenshotSelectedPosts => {
-                self.trigger_active_screenshot(tabs, topo, ScreenshotScope::SelectedOrFocused)
+                self.trigger_active_screenshot(tabs, topo, out, ScreenshotScope::SelectedOrFocused)
             }
             PostStreamMessage::ScreenshotThread => {
-                self.trigger_active_screenshot(tabs, topo, ScreenshotScope::EntireThread)
+                self.trigger_active_screenshot(tabs, topo, out, ScreenshotScope::EntireThread)
             }
             PostStreamMessage::CfOpenInBrowser { url } => {
                 out.cross_url_actions.push(CrossUrlRequest {
@@ -1248,10 +1248,159 @@ impl ChanCore {
         }
     }
 
+    pub(crate) fn enqueue_screenshot_job(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        mut job: ChanScreenshotJob,
+        out: &mut ChanOutcome,
+    ) {
+        let seq = self.next_screenshot_seq;
+        self.next_screenshot_seq = self.next_screenshot_seq.saturating_add(1);
+        let tab_id = job.tab_id;
+        let is_private = self.is_tab_private(tabs, topo, tab_id);
+        if is_private {
+            job.save_dest = None;
+        }
+        let private_epoch_snapshot = self
+            .private_screenshot_epoch
+            .load(std::sync::atomic::Ordering::Acquire);
+        let epoch_ref = std::sync::Arc::clone(&self.private_screenshot_epoch);
+        let filename = job.plan.filename.clone();
+        let copy_to_clipboard = job.copy_to_clipboard;
+        if let Some(state) = tabs.get_mut(tab_id) {
+            state.latest_screenshot_seq = seq;
+        }
+        if !is_private && copy_to_clipboard {
+            self.latest_clipboard_screenshot_seq = seq;
+        }
+        let job_for_persist = job.clone();
+        out.screenshot_requests
+            .push(bough_runtime::PluginScreenshotRequest::new(
+                Some(tab_id),
+                job,
+                move |raw_res| {
+                    if is_private
+                        && epoch_ref.load(std::sync::atomic::Ordering::Acquire)
+                            != private_epoch_snapshot
+                    {
+                        return Message::SequenceScreenshotCompleted {
+                            tab_id,
+                            seq,
+                            is_private: true,
+                            private_epoch_snapshot,
+                            cancelled_by_epoch: true,
+                            filename,
+                            copy_to_clipboard,
+                            result: Err("Private session closed".to_string()),
+                        };
+                    }
+                    let result = raw_res.and_then(|raw| job_for_persist.persist_rendered(raw));
+                    Message::SequenceScreenshotCompleted {
+                        tab_id,
+                        seq,
+                        is_private,
+                        private_epoch_snapshot,
+                        cancelled_by_epoch: false,
+                        filename,
+                        copy_to_clipboard,
+                        result,
+                    }
+                },
+            ));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_screenshot_completed(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        out: &mut ChanOutcome,
+        tab_id: bough_core::TabId,
+        seq: Option<u64>,
+        is_private: bool,
+        private_epoch_snapshot: u64,
+        cancelled_by_epoch: bool,
+        filename: String,
+        copy_to_clipboard: bool,
+        result: Result<crate::core::screenshot::RenderedScreenshot, String>,
+    ) -> PluginTask<Message> {
+        if is_private {
+            let current_epoch = self
+                .private_screenshot_epoch
+                .load(std::sync::atomic::Ordering::Acquire);
+            if cancelled_by_epoch
+                || private_epoch_snapshot != current_epoch
+                || !tabs.contains_live(tab_id)
+            {
+                if let Some(state) = tabs.get_mut(tab_id)
+                    && seq.is_none_or(|s| s >= state.latest_screenshot_seq)
+                    && state.screenshot_status.as_deref() == Some("⏳ Capturing screenshot...")
+                {
+                    state.set_screenshot_status(None);
+                }
+                return PluginTask::none();
+            }
+        }
+
+        let mut status_updated = false;
+        match result {
+            Ok(rendered) => {
+                if let Some(state) = tabs.get_mut(tab_id)
+                    && seq.is_none_or(|s| s >= state.latest_screenshot_seq)
+                {
+                    if let Some(s) = seq {
+                        state.latest_screenshot_seq = s;
+                    }
+                    let status = match (rendered.saved_path.is_some(), copy_to_clipboard) {
+                        (true, true) => Some(format!("📸 Saved & Copied ({})", filename)),
+                        (true, false) => Some(format!("📸 Saved {}", filename)),
+                        (false, true) => Some("📸 Copied to clipboard".to_string()),
+                        (false, false) => None,
+                    };
+                    state.set_screenshot_status(status);
+                    status_updated = true;
+                }
+                if copy_to_clipboard
+                    && seq.is_none_or(|s| s >= self.latest_clipboard_screenshot_seq)
+                {
+                    if let Some(s) = seq {
+                        self.latest_clipboard_screenshot_seq = s;
+                    }
+                    let payload = rendered.to_clipboard_payload();
+                    self.last_clipboard_payload = Some(payload.clone());
+                    out.clipboard_write = Some(payload);
+                }
+            }
+            Err(err) => {
+                if let Some(state) = tabs.get_mut(tab_id)
+                    && seq.is_none_or(|s| s >= state.latest_screenshot_seq)
+                {
+                    if let Some(s) = seq {
+                        state.latest_screenshot_seq = s;
+                    }
+                    state.set_screenshot_status(Some(format!("⚠ {}", err)));
+                    status_updated = true;
+                }
+            }
+        }
+        if status_updated {
+            PluginTask::perform(
+                async move {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    tab_id
+                },
+                Message::ExpireScreenshotStatus,
+            )
+        } else {
+            PluginTask::none()
+        }
+    }
+
     pub(crate) fn trigger_active_screenshot(
         &mut self,
         tabs: &mut PluginTabStore<TabSession>,
         topo: ChanTopology<'_>,
+        out: &mut ChanOutcome,
         scope: ScreenshotScope,
     ) -> PluginTask<Message> {
         let Some(active_id) = topo.active_tab else {
@@ -1264,10 +1413,8 @@ impl ChanCore {
                         "⏳ Capturing screenshot...".to_string(),
                     );
                 }
-                PluginTask::future(async move {
-                    tokio::task::yield_now().await;
-                    Message::ExecuteScreenshotCapture(Box::new(job))
-                })
+                self.enqueue_screenshot_job(tabs, topo, job, out);
+                PluginTask::none()
             }
             Err(err) => {
                 if let Some(state) = tabs.get_mut(active_id) {

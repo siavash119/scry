@@ -1047,11 +1047,17 @@ impl ChanCore {
                 return self.trigger_active_screenshot(
                     tabs,
                     topo,
+                    out,
                     ScreenshotScope::SelectedOrFocused,
                 );
             }
             AppCommand::ScreenshotThread => {
-                return self.trigger_active_screenshot(tabs, topo, ScreenshotScope::EntireThread);
+                return self.trigger_active_screenshot(
+                    tabs,
+                    topo,
+                    out,
+                    ScreenshotScope::EntireThread,
+                );
             }
         }
         PluginTask::none()

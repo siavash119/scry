@@ -34,6 +34,17 @@ type PendingGpuDecodeList = Vec<(MediaKey, MediaCacheEpoch, Arc<image::RgbaImage
 /// Thread-safe shared map of ephemeral in-memory media bytes for private tabs/windows.
 pub type SharedPrivateBytes = Arc<RwLock<PrivateBytesMap>>;
 
+/// Captures a detached point-in-time snapshot of `src` by cloning only the `String -> Arc<Vec<u8>>`
+/// map handles when non-empty, so background offscreen screenshot workers never contend with or
+/// race a concurrent `clear_private()` on the UI thread.
+pub fn snapshot_shared_private_bytes(src: &SharedPrivateBytes) -> SharedPrivateBytes {
+    let map = match src.read() {
+        Ok(guard) if !guard.is_empty() => guard.clone(),
+        _ => HashMap::new(),
+    };
+    Arc::new(RwLock::new(map))
+}
+
 /// Decoded RGBA8 pixel buffer (`width * height * 4` bytes).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecodedRgbaBuffer {

@@ -534,6 +534,15 @@ impl PluginView<ChanCore> for ChanEguiView {
         screenshot::render_chan_screenshot_job_with_private_bytes(job, Some(private_bytes))
     }
 
+    fn offscreen_screenshot_renderer(&self) -> Option<bough_egui::OffscreenScreenshotRenderer> {
+        Some(std::sync::Arc::new(|payload, private_bytes| {
+            let Some(job) = payload.downcast_ref::<ChanScreenshotJob>() else {
+                return Err("Invalid screenshot payload for ChanEguiView".to_string());
+            };
+            screenshot::render_chan_screenshot_job_with_private_bytes(job, Some(private_bytes))
+        }))
+    }
+
     fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
         self.tabs
             .entry(intent.tab_id)

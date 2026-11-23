@@ -163,13 +163,17 @@ impl ArchiveStore {
 
     /// Atomically writes `bytes` to `dest` on disk via a temporary `.part` sibling file.
     pub fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<(), String> {
+        static WRITE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed creating directory {}: {}", parent.display(), e))?;
         }
+        let seq = WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let pid = std::process::id();
         let temp_dest = match dest.file_name().and_then(|n| n.to_str()) {
-            Some(fname) => dest.with_file_name(format!("{}.part", fname)),
-            None => dest.with_extension("part"),
+            Some(fname) => dest.with_file_name(format!("{fname}.{pid}.{seq}.part")),
+            None => dest.with_extension(format!("{pid}.{seq}.part")),
         };
         std::fs::write(&temp_dest, bytes)
             .map_err(|e| format!("Storage write error ({}): {}", temp_dest.display(), e))?;

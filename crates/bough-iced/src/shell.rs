@@ -131,6 +131,180 @@ pub enum ShellMessage {
     },
 }
 
+struct IcedScreenshotSlot {
+    reply: std::sync::Mutex<Option<RouterMessage>>,
+    is_done: std::sync::atomic::AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+impl IcedScreenshotSlot {
+    fn new() -> Self {
+        Self {
+            reply: std::sync::Mutex::new(None),
+            is_done: std::sync::atomic::AtomicBool::new(false),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn finish(&self, reply: Option<RouterMessage>) {
+        let mut guard = self.reply.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = reply;
+        self.is_done
+            .store(true, std::sync::atomic::Ordering::Release);
+        drop(guard);
+        self.notify.notify_waiters();
+    }
+
+    fn take_sync(&self) -> Option<RouterMessage> {
+        self.reply.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    fn has_unconsumed(&self) -> bool {
+        self.reply
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    async fn wait_and_take_async(self: std::sync::Arc<Self>) -> Option<RouterMessage> {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Some(msg) = self.take_sync() {
+                return Some(msg);
+            }
+            if self.is_done.load(std::sync::atomic::Ordering::Acquire) {
+                return self.take_sync();
+            }
+            notified.await;
+        }
+    }
+}
+
+#[derive(Default)]
+struct IcedScreenshotQueueState {
+    in_flight: usize,
+    aborted: bool,
+    all_slots: std::collections::VecDeque<std::sync::Arc<IcedScreenshotSlot>>,
+    completed_order: std::collections::VecDeque<std::sync::Arc<IcedScreenshotSlot>>,
+}
+
+#[derive(Default)]
+struct IcedScreenshotQueue {
+    state: std::sync::Mutex<IcedScreenshotQueueState>,
+    cvar: std::sync::Condvar,
+}
+
+impl IcedScreenshotQueue {
+    fn is_aborted(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .aborted
+    }
+
+    fn pending_count(&self) -> usize {
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let unconsumed = guard
+            .completed_order
+            .iter()
+            .filter(|s| s.has_unconsumed())
+            .count();
+        guard.in_flight.saturating_add(unconsumed)
+    }
+
+    fn prune_finished(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.completed_order.retain(|s| s.has_unconsumed());
+        guard.all_slots.retain(|s| {
+            !s.is_done.load(std::sync::atomic::Ordering::Acquire) || s.has_unconsumed()
+        });
+    }
+
+    fn drain_ready_replies(&self) -> Vec<RouterMessage> {
+        let slots: Vec<std::sync::Arc<IcedScreenshotSlot>> = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let drained: Vec<_> = guard.completed_order.drain(..).collect();
+            guard
+                .all_slots
+                .retain(|s| !s.is_done.load(std::sync::atomic::Ordering::Acquire));
+            drained
+        };
+        let mut out = Vec::with_capacity(slots.len());
+        for slot in slots {
+            if let Some(msg) = slot.take_sync() {
+                out.push(msg);
+            }
+        }
+        out
+    }
+
+    fn wait_in_flight_idle(&self, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while guard.in_flight > 0 {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (next_guard, res) = self
+                .cvar
+                .wait_timeout(guard, deadline.saturating_duration_since(now))
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next_guard;
+            if res.timed_out() && guard.in_flight > 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn abort_and_wait(&self) {
+        let slots: Vec<std::sync::Arc<IcedScreenshotSlot>> = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.aborted = true;
+            guard.completed_order.clear();
+            guard.all_slots.drain(..).collect()
+        };
+        for slot in slots {
+            slot.finish(None);
+        }
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while guard.in_flight > 0 {
+            guard = self.cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+struct IcedScreenshotInFlightGuard {
+    queue: std::sync::Arc<IcedScreenshotQueue>,
+}
+
+impl IcedScreenshotInFlightGuard {
+    fn acquire(
+        queue: &std::sync::Arc<IcedScreenshotQueue>,
+        slot: &std::sync::Arc<IcedScreenshotSlot>,
+    ) -> Self {
+        let mut guard = queue.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.in_flight = guard.in_flight.saturating_add(1);
+        guard.all_slots.push_back(std::sync::Arc::clone(slot));
+        drop(guard);
+        Self {
+            queue: std::sync::Arc::clone(queue),
+        }
+    }
+}
+
+impl Drop for IcedScreenshotInFlightGuard {
+    fn drop(&mut self) {
+        let mut guard = self.queue.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.in_flight = guard.in_flight.saturating_sub(1);
+        drop(guard);
+        self.queue.cvar.notify_all();
+    }
+}
+
 /// Unified multi-window Tree Style Tab desktop browser shell hosting one or more [`ViewPlugin`]s.
 /// Both multi-plugin `bough` and standalone single-plugin builds (`rschan`) run on this exact struct.
 pub struct BrowserShell {
@@ -160,6 +334,13 @@ pub struct BrowserShell {
     pub(crate) unified_feeds: PluginTabStore<VirtualStreamController<()>>,
     pub(crate) empty_unified_feed: VirtualStreamController<()>,
     pub(crate) last_clipboard_content: Option<iced::clipboard::Content>,
+    screenshot_queue: std::sync::Arc<IcedScreenshotQueue>,
+}
+
+impl Drop for BrowserShell {
+    fn drop(&mut self) {
+        self.screenshot_queue.abort_and_wait();
+    }
 }
 
 impl BrowserShell {
@@ -338,6 +519,7 @@ impl BrowserShell {
             unified_feeds: PluginTabStore::new(),
             empty_unified_feed: VirtualStreamController::new(),
             last_clipboard_content: None,
+            screenshot_queue: std::sync::Arc::new(IcedScreenshotQueue::default()),
         };
 
         shell.sync_smooth_scrolling_prefs();
@@ -783,6 +965,37 @@ impl BrowserShell {
         msg: P::Message,
     ) -> Task<ShellMessage> {
         self.update(ShellMessage::Plugin(RouterMessage::new(plugin_id, msg)))
+    }
+
+    /// Returns the number of background offscreen screenshot jobs currently in flight or awaiting
+    /// completion delivery for this shell.
+    pub fn pending_screenshot_count(&self) -> usize {
+        self.screenshot_queue.pending_count()
+    }
+
+    /// Blocks up to `timeout` until all in-flight offscreen screenshot jobs for this shell finish
+    /// and delivers any unconsumed completions through `self.update` in completion order.
+    pub fn wait_for_pending_screenshots(&mut self, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let now = std::time::Instant::now();
+            let remaining = deadline.saturating_duration_since(now);
+            if !self.screenshot_queue.wait_in_flight_idle(remaining) {
+                for reply in self.screenshot_queue.drain_ready_replies() {
+                    let _ = self.update(ShellMessage::Plugin(reply));
+                }
+                return false;
+            }
+            for reply in self.screenshot_queue.drain_ready_replies() {
+                let _ = self.update(ShellMessage::Plugin(reply));
+            }
+            if self.screenshot_queue.pending_count() == 0 {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+        }
     }
 
     /// Dispatches an [`iced::widget::text_editor::Action`] to a declarative `SettingsControlSpec::TextArea`
@@ -2641,22 +2854,92 @@ impl BrowserShell {
             }
         }
 
+        let offscreen_renderer = source_plugin_id
+            .and_then(|pid| self.router.plugin_offscreen_screenshot_renderer(pid));
         for shot_req in outcome.screenshot_requests {
-            let res = if let Some(pid) = source_plugin_id {
+            if let (Some(pid), Some(renderer)) = (source_plugin_id, offscreen_renderer.as_ref()) {
                 let pal = self.content_palette_for_plugin(Some(pid));
-                self.router.render_plugin_screenshot(
-                    pid,
-                    &self.workspace,
-                    shot_req.tab_id,
-                    shot_req.payload.as_ref(),
-                    &self.media_cache,
-                    pal,
-                )
+                let private_snapshot =
+                    bough_runtime::snapshot_shared_private_bytes(self.media_cache.private_bytes());
+                let renderer = std::sync::Arc::clone(renderer);
+                let queue = std::sync::Arc::clone(&self.screenshot_queue);
+                let slot = std::sync::Arc::new(IcedScreenshotSlot::new());
+                let in_flight_guard = IcedScreenshotInFlightGuard::acquire(&queue, &slot);
+                let slot_for_worker = std::sync::Arc::clone(&slot);
+                let queue_for_worker = std::sync::Arc::clone(&queue);
+                let payload = shot_req.payload;
+                let on_complete = shot_req.on_complete;
+                if std::thread::Builder::new()
+                    .name("bough-iced-screenshot".to_string())
+                    .spawn(move || {
+                        let _guard = in_flight_guard;
+                        if queue_for_worker.is_aborted() {
+                            slot_for_worker.finish(None);
+                            return;
+                        }
+                        let res = bough_runtime::run_bounded_screenshot(|| {
+                            if queue_for_worker.is_aborted() {
+                                return Err("Screenshot aborted during shutdown".to_string());
+                            }
+                            renderer(payload.as_ref(), &private_snapshot, pal)
+                        });
+                        if queue_for_worker.is_aborted() {
+                            slot_for_worker.finish(None);
+                            return;
+                        }
+                        let reply = on_complete(res);
+                        {
+                            let mut guard = queue_for_worker
+                                .state
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            if guard.aborted {
+                                drop(guard);
+                                slot_for_worker.finish(None);
+                                return;
+                            }
+                            guard
+                                .completed_order
+                                .push_back(std::sync::Arc::clone(&slot_for_worker));
+                        }
+                        slot_for_worker.finish(Some(reply));
+                    })
+                    .is_ok()
+                {
+                    let slot_for_task = std::sync::Arc::clone(&slot);
+                    let queue_for_task = std::sync::Arc::clone(&self.screenshot_queue);
+                    tasks.push(
+                        Task::perform(
+                            async move {
+                                let out = slot_for_task.wait_and_take_async().await;
+                                queue_for_task.prune_finished();
+                                out
+                            },
+                            |maybe_reply| maybe_reply.map(ShellMessage::Plugin),
+                        )
+                        .and_then(Task::done),
+                    );
+                } else {
+                    slot.finish(None);
+                    tracing::error!(plugin = %pid, "failed spawning offscreen screenshot worker thread");
+                }
             } else {
-                Err("Screenshot request missing source plugin ID".to_string())
-            };
-            let reply = (shot_req.on_complete)(res);
-            tasks.push(self.update(ShellMessage::Plugin(reply)));
+                let res = if let Some(pid) = source_plugin_id {
+                    let pal = self.content_palette_for_plugin(Some(pid));
+                    self.router.render_plugin_screenshot(
+                        pid,
+                        &self.workspace,
+                        shot_req.tab_id,
+                        shot_req.payload.as_ref(),
+                        &self.media_cache,
+                        pal,
+                    )
+                } else {
+                    Err("Screenshot request missing source plugin ID".to_string())
+                };
+                let reply = (shot_req.on_complete)(res);
+                tasks.push(self.update(ShellMessage::Plugin(reply)));
+            }
         }
 
         let has_ws_mutations = !outcome.badge_updates.is_empty()

@@ -87,7 +87,10 @@ impl ChanScreenshotJob {
         }
 
         let is_private = core.is_tab_private(tabs, topo, tab_id);
-        let client = core.client.clone();
+        let mut client = core.client.clone();
+        client.bind_private_bytes(bough_runtime::snapshot_shared_private_bytes(
+            core.client.private_bytes(),
+        ));
         let archive = core.archive_for_tab(tabs, topo, tab_id).cloned();
         let effective_theme = core.effective_theme_colors();
         let state = tabs.entry_or_default(tab_id, is_private);
