@@ -24,13 +24,16 @@ pub use bough_core::{
     StoredCookie, TabId, TestSandbox,
 };
 pub use bough_runtime::{
-    ALL_PLUGINS_COOKIE_SCOPE, ActiveKeybindRecording, BrowserCookieImportReport, BrowserKind,
-    DEFAULT_KEYBIND_RECORD_TIMEOUT, PluginContext, PluginCore, PluginEvent, PluginOutcome,
-    PluginRoute, PluginRouteMeta, PluginSnapshot, PluginStateRef, PluginTask, PluginUpdateContext,
-    RecordingTarget, RenderedScreenshot, RouterHeaderAction, RouterMessage, RuntimeWindowId,
-    ScrollIntent, SharedCookieStore, ShellProfile, ShellWorkspace, TabSearchState,
-    import_cookies_from_browser_dirs, import_cookies_from_browser_dirs_with_secret_provider,
-    import_from_local_browsers, seed_sandbox_chromium_profile, seed_sandbox_gecko_profile,
+    ALL_PLUGINS_COOKIE_SCOPE, ActiveKeybindRecording, ActiveSurface, BrowserCookieImportReport,
+    BrowserKind, DEFAULT_KEYBIND_RECORD_TIMEOUT, HostCapabilities, HostEffects, LogicalPanelId,
+    LogicalPanelState, LogicalPanelUiAction, PanelFrame, PluginContext, PluginCore, PluginEvent,
+    PluginOutcome, PluginRoute, PluginRouteMeta, PluginSnapshot, PluginStateRef, PluginTask,
+    PluginUpdateContext, RecordingTarget, RenderedScreenshot, RouterHeaderAction, RouterMessage,
+    RuntimeWindowChrome, RuntimeWindowId, ScrollIntent, SettingsWindowFrame, SharedCookieStore,
+    ShellAction, ShellBoot, ShellCore, ShellFocusRequest, ShellFrame, ShellProfile,
+    ShellWorkspace, TabSearchState, WindowFrame, import_cookies_from_browser_dirs,
+    import_cookies_from_browser_dirs_with_secret_provider, import_from_local_browsers,
+    seed_sandbox_chromium_profile, seed_sandbox_gecko_profile,
 };
 
 pub use dockable_panel::{DockablePanelId, DockablePanelState, DockablePanelUiAction};

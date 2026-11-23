@@ -1581,3 +1581,24 @@ pub trait PluginCore: Any + Send + 'static {
         Err(1)
     }
 }
+
+/// Associated route, message, and tab-state descriptor enabling typed router and shell accessors
+/// (`plugin_tabs::<P>`, `send_plugin_message::<P>`, `encode_route::<P>`) for any [`PluginCore`].
+pub trait RegisteredPluginTypes: Any + Send + 'static {
+    type Route: Serialize
+        + DeserializeOwned
+        + Clone
+        + PartialEq
+        + std::fmt::Debug
+        + Send
+        + Sync
+        + 'static;
+    type Message: Clone + std::fmt::Debug + Send + 'static;
+    type TabState: Default + Send + 'static;
+}
+
+impl<C: PluginCore> RegisteredPluginTypes for C {
+    type Route = C::Route;
+    type Message = C::Message;
+    type TabState = C::TabState;
+}

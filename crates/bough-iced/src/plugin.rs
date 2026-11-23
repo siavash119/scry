@@ -5,9 +5,6 @@ use bough_core::{
 };
 use iced::widget::{column, container, text};
 use iced::{Alignment, Border, Element, Length, Subscription, Task, Widget};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-
 use crate::dockable_panel::DockablePanelContent;
 use crate::media::MediaCache;
 use crate::scroll_ops::MaybeSend;
@@ -22,11 +19,11 @@ pub use bough_runtime::{
     PluginHeaderAction, PluginHeaderContext, PluginInputEvent, PluginInputRole, PluginPanelAction,
     PluginRoute, PluginRouteMeta, PluginScreenshotRequest, PluginSettingsSection,
     PluginSubscriptions, PluginTask, PluginTimerSpec, PluginTopology, PluginWakeupSpec,
-    RenderedScreenshot, RouteInPlaceUpdate, SYSTEM_PLUGIN_ID, ScrollAlignMode, ScrollIntent,
-    ScrollOp, ScrollSlot, SettingsBadgeSpec, SettingsButtonKind, SettingsButtonSpec,
-    SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec, SettingsInlineInput,
-    SettingsInputField, SettingsPathRowData, SettingsSectionSpec, SettingsStatus, SettingsTone,
-    StreamScrollerKind,
+    RegisteredPluginTypes, RenderedScreenshot, RouteInPlaceUpdate, SYSTEM_PLUGIN_ID,
+    ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, SettingsBadgeSpec, SettingsButtonKind,
+    SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec,
+    SettingsInlineInput, SettingsInputField, SettingsPathRowData, SettingsSectionSpec,
+    SettingsStatus, SettingsTone, StreamScrollerKind,
 };
 
 /// Toolkit-free update context alias for [`PluginCore`].
@@ -313,27 +310,6 @@ pub trait PluginView<C: PluginCore>: Any + Send + 'static {
     fn on_tab_reset(&mut self, _tab_id: TabId) {}
     fn on_prune_closed(&mut self, _retained_live_or_closed_ids: &std::collections::HashSet<TabId>) {}
     fn on_all_private_closed(&mut self) {}
-}
-
-/// Associated route, message, and tab-state descriptor enabling typed `ViewRouter` / `BrowserShell`
-/// accessors (`plugin_tabs::<P>`, `send_plugin_message::<P>`, `encode_route::<P>`) for any [`PluginCore`].
-pub trait RegisteredPluginTypes: Any + Send + 'static {
-    type Route: Serialize
-        + DeserializeOwned
-        + Clone
-        + PartialEq
-        + std::fmt::Debug
-        + Send
-        + Sync
-        + 'static;
-    type Message: Clone + std::fmt::Debug + Send + 'static;
-    type TabState: Default + Send + 'static;
-}
-
-impl<C: PluginCore> RegisteredPluginTypes for C {
-    type Route = C::Route;
-    type Message = C::Message;
-    type TabState = C::TabState;
 }
 
 /// Declarative Iced side-effect bundle produced by mapped `(PluginCore, PluginView)` updates.

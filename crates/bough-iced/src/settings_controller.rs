@@ -425,7 +425,7 @@ pub(crate) fn run_settings_picker_task(req: SettingsPickerKind) -> Task<Settings
 
 impl SettingsPluginHost for ViewRouter {
     fn registered_ids(&self) -> Vec<&str> {
-        self.registered_ids()
+        self.runtime().registered_ids()
     }
 
     fn settings_summaries(
@@ -433,19 +433,19 @@ impl SettingsPluginHost for ViewRouter {
         settings: &bough_core::ShellSettings,
         is_standalone: bool,
     ) -> Vec<PluginSettingsSummary> {
-        self.settings_summaries(settings, is_standalone)
+        self.runtime().settings_summaries(settings, is_standalone)
     }
 
     fn plugin_keybind_specs(&self, plugin_id: &str) -> Vec<bough_core::PluginKeybindSpec> {
-        self.plugin_keybind_specs(plugin_id)
+        self.runtime().plugin_keybind_specs(plugin_id)
     }
 
     fn recompile_plugin_keybinds(&mut self, settings: &bough_core::ShellSettings) {
-        self.recompile_plugin_keybinds(settings);
+        self.runtime_mut().recompile_plugin_keybinds(settings);
     }
 
     fn export_all_plugin_settings(&self) -> HashMap<String, serde_json::Value> {
-        self.export_all_plugin_settings()
+        self.runtime().export_all_plugin_settings()
     }
 
     fn import_all_plugin_settings_with_writer(
@@ -467,9 +467,10 @@ impl SettingsPluginHost for ViewRouter {
         settings: &bough_core::ShellSettings,
         write_fn: &mut dyn FnMut(&Path, &str),
     ) {
-        self.save_plugin_settings_with_writer(plugin_id, profile, settings, |p, j| {
-            write_fn(p, j);
-        });
+        self.runtime()
+            .save_plugin_settings_with_writer(plugin_id, profile, settings, |p, j| {
+                write_fn(p, j);
+            });
     }
 
     fn reset_plugin_settings_with_writer(
@@ -496,11 +497,11 @@ impl SettingsPluginHost for ViewRouter {
     }
 
     fn plugin_cookie_store(&self, plugin_id: &str) -> Option<bough_runtime::SharedCookieStore> {
-        self.plugin_cookie_store(plugin_id)
+        self.runtime().plugin_cookie_store(plugin_id)
     }
 
     fn plugin_cookie_domains(&self, plugin_id: &str) -> Vec<bough_core::CookieDomainSpec> {
-        self.plugin_cookie_domains(plugin_id)
+        self.runtime().plugin_cookie_domains(plugin_id)
     }
 
     fn notify_plugin_cookies_updated(&mut self, plugin_id: &str) {
@@ -516,7 +517,8 @@ impl SettingsPluginHost for ViewRouter {
         settings: &bough_core::ShellSettings,
         is_standalone: bool,
     ) -> Vec<bough_runtime::PluginCookieTarget> {
-        self.enabled_plugin_cookie_targets(settings, is_standalone)
+        self.runtime()
+            .enabled_plugin_cookie_targets(settings, is_standalone)
     }
 }
 
