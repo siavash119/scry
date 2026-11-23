@@ -62,6 +62,10 @@ _Avoid_: PreferencesDialog, OptionsPopup
 
 ### Archiving, Persistence & Auth
 
+**ChanRepository**:
+The unified imageboard data and ingestion authority that satisfies board, catalog, thread, cross-thread quote, and media requests across `ChanSite`, `ExternalArchive`s, and privacy-scoped storage (`ArchiveStore` for normal tabs versus ephemeral memory for `PrivateTab`s).
+_Avoid_: ChanDataService, FetchManager, ThreadLoader
+
 **ChanSite**:
 The configured remote imageboard identity defining the base endpoints for board and thread data, uploaded media, static assets, and post submission, along with URL matching and generation rules.
 _Avoid_: EndpointConfig, BoardHost, SiteUrls
