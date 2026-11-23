@@ -5719,10 +5719,12 @@ impl BrowserShell {
             }
         }
 
-        iced::widget::Stack::with_children(layers)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .boxed()
+        crate::media::wrap_iced_autoscroll_root(
+            iced::widget::Stack::with_children(layers)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .boxed(),
+        )
     }
 
     /// Resolves the effective [`ContainerViewMode`] rendered for `container_id` on the focused

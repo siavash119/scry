@@ -216,6 +216,13 @@ impl ChanEguiView {
             .is_some_and(|c| c.post_stream.autoscroll.is_active())
     }
 
+    /// Returns the `1:1` horizontal media scroller ID bound to active post-stream auto-scroll on `tab_id`, if any.
+    pub fn post_stream_autoscroll_hscroll_id(&self, tab_id: TabId) -> Option<u64> {
+        self.tabs
+            .get(&tab_id)
+            .and_then(|c| c.post_stream.autoscroll.target_hscroll_id())
+    }
+
     /// Returns the last recorded screen-space media slot rectangle for `(post_no, sub_path)` on `tab_id`.
     pub fn post_stream_media_rect(
         &self,

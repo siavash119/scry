@@ -74,19 +74,37 @@ fn open_url_and_settle(
     url: &str,
 ) -> bough_core::TabId {
     shell.submit_url(url);
-    std::thread::sleep(std::time::Duration::from_millis(15));
-    shell.run_headless_frame(
-        ctx,
-        egui::RawInput {
-            screen_rect: Some(screen),
-            predicted_dt: 0.016,
-            ..Default::default()
-        },
-    );
-    shell
+    let active_id = shell
         .focused_tree()
         .and_then(|t| t.active_tab_id)
-        .expect("active tab after submit_url")
+        .expect("active tab after submit_url");
+    for _ in 0..60 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        shell.run_headless_frame(
+            ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                ..Default::default()
+            },
+        );
+        let still_refreshing = shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .is_some_and(|c| c.is_refreshing);
+        let loaded = shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(active_id))
+            .is_some_and(|s| {
+                s.thread_data().is_some()
+                    || s.board_data().is_some()
+                    || s.catalog_data().is_some()
+                    || s.archive_threads().is_some()
+            });
+        if !still_refreshing && loaded {
+            break;
+        }
+    }
+    active_id
 }
 
 #[test]
@@ -591,12 +609,21 @@ fn test_archive_explorer_virtualizes_threads_filters_boards_full_media_collapsib
         CHAN_PLUGIN_ID,
         Message::OpenArchive { board_code: None },
     );
-    std::thread::sleep(std::time::Duration::from_millis(15));
-    shell.run_headless_frame(&ctx, frame_input());
     let archive_tab = shell
         .focused_tree()
         .and_then(|t| t.active_tab_id)
         .expect("archive tab id");
+    for _ in 0..60 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        shell.run_headless_frame(&ctx, frame_input());
+        if shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(archive_tab))
+            .is_some_and(|s| s.archive_threads().is_some())
+        {
+            break;
+        }
+    }
 
     let tall_archive_com = (0..28)
         .map(|l| format!("Archived OP detailed history line #{l}"))
@@ -7536,6 +7563,238 @@ fn test_egui_returning_to_main_post_from_many_nested_posts_scrolls_main_content_
         );
     }
 }
+
+#[test]
+fn test_egui_one_to_one_expanded_image_2d_middle_click_autoscroll() {
+    use bough_core::MediaExpansionMode;
+    use rschan::egui_view::ChanEguiView;
+    use std::io::Cursor;
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_1to1_expanded_image_2d_autoscroll");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 760.0));
+    let mut sim_time = 1.0_f64;
+    let mut run_events = |shell: &mut BrowserShell, events: Vec<egui::Event>| {
+        sim_time += 0.04;
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(sim_time),
+                predicted_dt: 0.04,
+                events,
+                ..Default::default()
+            },
+        )
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/950000");
+
+    let thumb_jpg = {
+        let img = image::RgbImage::from_pixel(125, 95, image::Rgb([55, 115, 195]));
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Jpeg)
+            .expect("encode thumb");
+        buf
+    };
+    // Oversized 1500x1200 image: overflows BOTH horizontally (1500 > ~732) and vertically (1200 > 760)!
+    let full_png = {
+        use image::ImageEncoder as _;
+        let img = image::RgbImage::from_pixel(1500, 1200, image::Rgb([90, 200, 140]));
+        let mut buf = Vec::new();
+        let enc = image::codecs::png::PngEncoder::new_with_quality(
+            &mut buf,
+            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::FilterType::NoFilter,
+        );
+        enc.write_image(
+            img.as_raw(),
+            1500,
+            1200,
+            image::ExtendedColorType::Rgb8,
+        )
+        .expect("encode fast png");
+        buf
+    };
+
+    let op_time = 1_717_950_000_u64;
+    let tim = 1_717_950_000_001_u64;
+    let posts = vec![
+        Post {
+            no: 950_000,
+            resto: 0,
+            time: op_time,
+            name: "Anonymous".to_string(),
+            com: Some("1:1 2D autoscroll OP".to_string()),
+            tim: Some(tim),
+            filename: Some("huge_diagram".to_string()),
+            ext: Some(".png".to_string()),
+            w: Some(1500),
+            h: Some(1200),
+            tn_w: Some(125),
+            tn_h: Some(95),
+            fsize: Some(640_000),
+            ..Default::default()
+        },
+        Post {
+            no: 950_001,
+            resto: 950_000,
+            time: op_time + 1,
+            name: "Anonymous".to_string(),
+            com: Some("Reply below".to_string()),
+            ..Default::default()
+        },
+    ];
+    let thread = Thread::new(posts);
+    {
+        let store = &shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .archive;
+        store
+            .save_thread("g", 950_000, &thread)
+            .expect("save thread");
+        let tdir = store.resolve_thread_dir("g", op_time, 950_000);
+        std::fs::create_dir_all(tdir.join("thumbnails")).expect("thumb dir");
+        std::fs::write(tdir.join("thumbnails").join(format!("{tim}s.jpg")), &thumb_jpg)
+            .expect("write thumb");
+        std::fs::write(tdir.join(format!("{tim}.png")), &full_png).expect("write full");
+        store.invalidate_negative_caches();
+    }
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(thread),
+        },
+    );
+    let _ = run_events(&mut shell, Vec::new());
+
+    // Press `z` (`ToggleMediaZoom`) to expand #950000 directly into 1:1 `FullResolution` mode
+    let _ = run_events(
+        &mut shell,
+        vec![egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: Some(egui::Key::Z),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    for _ in 0..4 {
+        let _ = run_events(&mut shell, Vec::new());
+    }
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .map(|s| s.media_expansion_mode_at_path(&[950_000])),
+        Some(MediaExpansionMode::FullResolution)
+    );
+
+    let op_card =
+        bough_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(tab_id, 950_000))
+            .expect("OP card rect");
+    let img_origin = egui::pos2(op_card.min.x + 220.0, op_card.min.y + 220.0);
+
+    // Middle-click (press + release) inside the 1:1 expanded image -> latches 2D autoscroll ON!
+    let _ = run_events(
+        &mut shell,
+        vec![
+            egui::Event::PointerMoved(img_origin),
+            egui::Event::PointerButton {
+                pos: img_origin,
+                button: egui::PointerButton::Middle,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let _ = run_events(
+        &mut shell,
+        vec![egui::Event::PointerButton {
+            pos: img_origin,
+            button: egui::PointerButton::Middle,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+
+    let hscroll_id = shell
+        .router()
+        .plugin_view::<ChanEguiView>(CHAN_PLUGIN_ID)
+        .and_then(|v| v.post_stream_autoscroll_hscroll_id(tab_id))
+        .expect("middle-click inside 1:1 expanded image must bind target_hscroll_id");
+    assert_eq!(bough_egui::media_hscroll_offset_by_id_hash(&ctx, hscroll_id), 0.0);
+
+    // Move pointer diagonally right + down -> BOTH horizontal image scroll_x AND vertical stream scroll_y advance!
+    let diag_pt = egui::pos2(img_origin.x + 180.0, img_origin.y + 160.0);
+    for _ in 0..6 {
+        let _ = run_events(&mut shell, vec![egui::Event::PointerMoved(diag_pt)]);
+    }
+
+    let scroll_x = bough_egui::media_hscroll_offset_by_id_hash(&ctx, hscroll_id);
+    let scroll_y = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map_or(0.0, |s| s.scroll_y);
+    assert!(
+        scroll_x > 80.0,
+        "2D autoscroll inside 1:1 expanded image must pan horizontally (got scroll_x={scroll_x:.1})"
+    );
+    assert!(
+        scroll_y > 60.0,
+        "2D autoscroll inside 1:1 expanded image must also scroll vertically (got scroll_y={scroll_y:.1})"
+    );
+
+    // Move pointer purely left (`dy == 0`, `dx < 0`) -> pans back left horizontally without collapsing image!
+    let left_pt = egui::pos2(img_origin.x - 180.0, img_origin.y);
+    for _ in 0..4 {
+        let _ = run_events(&mut shell, vec![egui::Event::PointerMoved(left_pt)]);
+    }
+    let scroll_x_after_left = bough_egui::media_hscroll_offset_by_id_hash(&ctx, hscroll_id);
+    assert!(
+        scroll_x_after_left < scroll_x - 30.0,
+        "moving pointer left of autoscroll origin must pan 1:1 image back left ({scroll_x:.1} -> {scroll_x_after_left:.1})"
+    );
+
+    // Click middle mouse again -> cancels autoscroll cleanly without collapsing the 1:1 image!
+    let _ = run_events(
+        &mut shell,
+        vec![
+            egui::Event::PointerButton {
+                pos: left_pt,
+                button: egui::PointerButton::Middle,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: left_pt,
+                button: egui::PointerButton::Middle,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(
+        !shell
+            .router()
+            .plugin_view::<ChanEguiView>(CHAN_PLUGIN_ID)
+            .is_some_and(|v| v.is_post_stream_autoscroll_active(tab_id)),
+        "second middle-click must exit 1:1 autoscroll"
+    );
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .map(|s| s.media_expansion_mode_at_path(&[950_000])),
+        Some(MediaExpansionMode::FullResolution),
+        "exiting autoscroll must keep 1:1 expanded image open"
+    );
+}
+
 
 
 

@@ -22,7 +22,10 @@ pub use bough_core::{
 pub use bough_runtime::{ExternalMediaPlayer, open_native_media_player};
 
 use crate::theme::AppPalette;
-use crate::universal_card::mark_card_pointer_consumed;
+use crate::universal_card::{
+    active_hscroll_step_for, mark_card_pointer_consumed, mark_middle_reserved_for_autoscroll,
+    register_hscroll_media_region,
+};
 
 /// Shared registry mapping each live `PrivateTab` [`TabId`] to the ephemeral [`MediaKey`]s it has
 /// loaded or rendered, enabling deterministic `ctx.forget_image` eviction when an individual
@@ -231,6 +234,7 @@ pub struct CardMediaResponse {
     pub rect: Rect,
     pub zoom_button_rect: Option<Rect>,
     pub hscroll_active: bool,
+    pub scroll_x: f32,
     pub toggle_expand_clicked: bool,
     pub toggle_zoom_clicked: bool,
     pub secondary_clicked: bool,
@@ -242,11 +246,30 @@ impl Default for CardMediaResponse {
             rect: Rect::NOTHING,
             zoom_button_rect: None,
             hscroll_active: false,
+            scroll_x: 0.0,
             toggle_expand_clicked: false,
             toggle_zoom_clicked: false,
             secondary_clicked: false,
         }
     }
+}
+
+fn media_hscroll_offset_slot(id_hash: u64) -> Id {
+    Id::unique(("bough_egui_media_hscroll_x", id_hash))
+}
+
+/// Reads the most recently clamped horizontal scroll offset (`px`) of the `1:1` full-resolution
+/// media horizontal scroller identified by `id_hash`.
+pub fn media_hscroll_offset_by_id_hash(ctx: &egui::Context, id_hash: u64) -> f32 {
+    ctx.data(|d| d.get_temp::<f32>(media_hscroll_offset_slot(id_hash)).unwrap_or(0.0))
+}
+
+/// Reads the most recently clamped horizontal scroll offset (`px`) of the `1:1` full-resolution
+/// [`CardMedia`] constructed with `CardMedia::new(id_salt)`.
+pub fn media_hscroll_offset(ctx: &egui::Context, id_salt: impl Hash) -> f32 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    id_salt.hash(&mut h);
+    media_hscroll_offset_by_id_hash(ctx, h.finish())
 }
 
 /// Interactive media widget builder for [`crate::universal_card::UniversalCard`], rendering
@@ -615,23 +638,39 @@ impl CardMedia {
                     let mut img_resp_opt: Option<egui::Response> = None;
                     let slot_rect = if is_full_res && disp_w > avail_w + 0.5 {
                         out.hscroll_active = true;
-                        let sa_out = ScrollArea::horizontal()
+                        let offset_slot = media_hscroll_offset_slot(self.id_hash);
+                        let prev_x = ui
+                            .ctx()
+                            .data(|d| d.get_temp::<f32>(offset_slot))
+                            .unwrap_or(0.0);
+                        let mut hscroll = ScrollArea::horizontal()
                             .id_salt(("bough_egui_media_hscroll", self.id_hash))
                             .max_width(avail_w)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                let r = render_exact_media_image_with_fallback(
-                                    ui,
-                                    media_hit_id,
-                                    &uri,
-                                    fallback_uri.as_deref(),
-                                    Vec2::new(disp_w, disp_h),
-                                    CornerRadius::ZERO,
-                                    tex_opts,
-                                    &p,
-                                );
-                                img_resp_opt = Some(r);
-                            });
+                            .auto_shrink([false, true]);
+                        if let Some(dx_step) = active_hscroll_step_for(ui.ctx(), self.id_hash) {
+                            let max_x = (disp_w - avail_w).max(0.0);
+                            let next_x = (prev_x + dx_step).clamp(0.0, max_x);
+                            hscroll = hscroll.horizontal_scroll_offset(next_x);
+                            ui.ctx().input_mut(|i| i.smooth_scroll_delta.x = 0.0);
+                        }
+                        let sa_out = hscroll.show(ui, |ui| {
+                            let r = render_exact_media_image_with_fallback(
+                                ui,
+                                media_hit_id,
+                                &uri,
+                                fallback_uri.as_deref(),
+                                Vec2::new(disp_w, disp_h),
+                                CornerRadius::ZERO,
+                                tex_opts,
+                                &p,
+                            );
+                            img_resp_opt = Some(r);
+                        });
+                        let clamped_x = sa_out.state.clamped_offset().x.max(0.0);
+                        out.scroll_x = clamped_x;
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(offset_slot, clamped_x));
+                        register_hscroll_media_region(ui.ctx(), self.id_hash, sa_out.inner_rect);
                         sa_out.inner_rect
                     } else {
                         let r = render_exact_media_image_with_fallback(
@@ -650,6 +689,16 @@ impl CardMedia {
                     };
 
                     out.rect = slot_rect;
+                    if is_full_res
+                        && ui.rect_contains_pointer(slot_rect)
+                        && ui.ctx().input(|i| {
+                            i.pointer.button_pressed(PointerButton::Middle)
+                                || i.pointer.button_down(PointerButton::Middle)
+                                || i.pointer.button_clicked(PointerButton::Middle)
+                        })
+                    {
+                        mark_middle_reserved_for_autoscroll(ui.ctx());
+                    }
 
                     if is_thumb_fallback && !self.for_screenshot {
                         let badge_rect = Rect::from_min_size(
