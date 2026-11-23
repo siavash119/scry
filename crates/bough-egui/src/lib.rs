@@ -3732,4 +3732,195 @@ mod tests {
             "AllPrivateClosed must purge PrivateTab Set-Cookie RAM overlay"
         );
     }
+
+    #[test]
+    fn test_egui_close_child_tabs_and_close_404_threads_context_menu_and_keybinds() {
+        let sandbox = TestSandbox::new("egui_close_children_and_404");
+        let profile = ShellProfile::sandboxed("bough", "Bough", false, &sandbox);
+        let router = ViewRouter::new().with_core_only(DemoCore::default());
+        let mut shell = BrowserShell::new(profile, router);
+        let ctx = egui::Context::default();
+        shell.install_loaders(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0));
+        let base_input = || egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        };
+
+        let wid = shell.workspace().focused_id().unwrap();
+        let root_board = shell.focused_tree().and_then(|t| t.active_tab_id).unwrap();
+
+        let make_demo_route = |slug: &str| {
+            bough_core::ShellTabKind::View(
+                bough_runtime::PluginRoute::from_typed(
+                    "demo",
+                    bough_runtime::PluginRouteMeta {
+                        canonical_uri: Some(format!("demo://{slug}")),
+                        default_title: slug.to_string(),
+                        icon: "📄".to_string(),
+                        display_type: "Demo".to_string(),
+                    },
+                    &DemoRoute {
+                        slug: slug.to_string(),
+                    },
+                )
+                .expect("demo route"),
+            )
+        };
+
+        let fx1 = shell.workspace.modify_tab(
+            wid,
+            bough_core::TabModifyOp::AddTab {
+                parent_id: Some(root_board),
+                title: "Dead Thread".to_string(),
+                kind: make_demo_route("dead-1"),
+                force_private: false,
+                select: false,
+            },
+        );
+        let dead_child = fx1.affected_tab.unwrap();
+        shell.commit(fx1);
+
+        let fx2 = shell.workspace.modify_tab(
+            wid,
+            bough_core::TabModifyOp::AddTab {
+                parent_id: Some(dead_child),
+                title: "Live Grandchild".to_string(),
+                kind: make_demo_route("live-2"),
+                force_private: false,
+                select: false,
+            },
+        );
+        let live_grandchild = fx2.affected_tab.unwrap();
+        shell.commit(fx2);
+
+        let fx3 = shell.workspace.modify_tab(
+            wid,
+            bough_core::TabModifyOp::AddTab {
+                parent_id: None,
+                title: "Other Dead Root".to_string(),
+                kind: make_demo_route("dead-99"),
+                force_private: false,
+                select: false,
+            },
+        );
+        let other_dead_root = fx3.affected_tab.unwrap();
+        shell.commit(fx3);
+
+        let dead_badge = bough_core::TabBadge {
+            alert_label: Some("404".to_string()),
+            ..Default::default()
+        };
+        for tid in [dead_child, other_dead_root] {
+            let fx = shell.workspace.modify_tab(
+                wid,
+                bough_core::TabModifyOp::SetBadge {
+                    tab_id: tid,
+                    badge: dead_badge.clone(),
+                },
+            );
+            shell.commit(fx);
+        }
+
+        // Render frame so sidebar row rects are populated, then right-click `root_board`!
+        shell.run_headless_frame(&ctx, base_input());
+        let row_rect = crate::sidebar_tab_row_rect(&ctx, wid, root_board)
+            .expect("sidebar row rect for root_board");
+        let rclick_pos = egui::pos2(row_rect.center().x, row_rect.center().y);
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                events: vec![
+                    egui::Event::PointerMoved(rclick_pos),
+                    egui::Event::PointerButton {
+                        pos: rclick_pos,
+                        button: egui::PointerButton::Secondary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: rclick_pos,
+                        button: egui::PointerButton::Secondary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        let menu_out = shell.run_headless_frame(&ctx, base_input());
+
+        fn find_substr_center(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<egui::Pos2> {
+            fn walk(shape: &egui::epaint::Shape, needle: &str) -> Option<egui::Pos2> {
+                match shape {
+                    egui::epaint::Shape::Text(t) => t
+                        .galley
+                        .text()
+                        .contains(needle)
+                        .then(|| egui::Rect::from_min_size(t.pos, t.galley.size()).center()),
+                    egui::epaint::Shape::Vec(v) => v.iter().find_map(|s| walk(s, needle)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|c| walk(&c.shape, needle))
+        }
+
+        assert!(
+            find_substr_center(&menu_out.shapes, "Close Child Tabs").is_some(),
+            "Tab right-click context menu must render 'Close Child Tabs'"
+        );
+        let close_404_pos = find_substr_center(&menu_out.shapes, "Close 404'd Threads")
+            .expect("Tab right-click context menu must render 'Close 404'd Threads'");
+
+        // Click "Close 404'd Threads" in context menu -> closes `dead_child`, promotes `live_grandchild`, leaves `other_dead_root`!
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                events: vec![
+                    egui::Event::PointerMoved(close_404_pos),
+                    egui::Event::PointerButton {
+                        pos: close_404_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: close_404_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        shell.run_headless_frame(&ctx, base_input());
+
+        assert!(shell.focused_tree().unwrap().get_node(dead_child).is_none());
+        assert_eq!(
+            shell
+                .focused_tree()
+                .unwrap()
+                .get_node(root_board)
+                .unwrap()
+                .children,
+            vec![live_grandchild],
+            "Live grandchild must be promoted up to root_board when 404 parent closes"
+        );
+        assert!(shell.focused_tree().unwrap().get_node(other_dead_root).is_some());
+
+        // Execute CloseWindowDeadTabs -> closes `other_dead_root`!
+        shell.execute_shell_command(Some(wid), bough_core::ShellCommand::CloseWindowDeadTabs);
+        assert!(shell.focused_tree().unwrap().get_node(other_dead_root).is_none());
+
+        // Execute CloseChildTabs (`X`) -> closes `live_grandchild` while keeping `root_board`!
+        shell.execute_shell_command(Some(wid), bough_core::ShellCommand::CloseChildTabs);
+        assert!(shell.focused_tree().unwrap().get_node(live_grandchild).is_none());
+        assert!(shell.focused_tree().unwrap().get_node(root_board).is_some());
+    }
 }

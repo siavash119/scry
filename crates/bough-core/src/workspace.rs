@@ -1027,6 +1027,152 @@ impl<W: Copy + Eq + Hash, R: Clone> WindowWorkspace<W, R> {
         fx
     }
 
+    /// Closes all direct child subtrees under `parent_id` while keeping `parent_id` itself open.
+    /// Direct children are closed in reverse sibling order so repeated `ReopenClosedTab` restores
+    /// them in their original order.
+    pub fn close_child_tabs(&mut self, parent_id: TabId) -> WorkspaceEffects<W, R> {
+        let Some(wid) = self.window_containing_tab(parent_id) else {
+            return WorkspaceEffects::default();
+        };
+        let (prev_active, child_ids) = match self.windows.get(&wid) {
+            Some(win) => {
+                let children: Vec<TabId> = win
+                    .tab_tree
+                    .nodes
+                    .get(&parent_id)
+                    .map(|n| n.children.iter().copied().rev().collect())
+                    .unwrap_or_default();
+                (win.tab_tree.active_tab_id, children)
+            }
+            None => return WorkspaceEffects::default(),
+        };
+        if child_ids.is_empty() {
+            return WorkspaceEffects::default();
+        }
+
+        let mut fx = WorkspaceEffects::default();
+        for child_id in child_ids {
+            if self.window_containing_tab(child_id) == Some(wid) {
+                let child_fx = self.close_tab(child_id);
+                fx.merge(child_fx);
+            }
+        }
+        self.finalize_batch_close_effects(wid, prev_active, Some(parent_id), &mut fx);
+        fx
+    }
+
+    /// Closes all 404'd (`badge.alert_label == "404"`) tabs within `root_id`'s subtree (including
+    /// `root_id` itself if 404'd), promoting any live (non-404) child tabs up one level so live
+    /// descendants stay open.
+    pub fn close_subtree_dead_tabs(&mut self, root_id: TabId) -> WorkspaceEffects<W, R> {
+        let Some(wid) = self.window_containing_tab(root_id) else {
+            return WorkspaceEffects::default();
+        };
+        let (prev_active, dead_ids) = match self.windows.get(&wid) {
+            Some(win) => (
+                win.tab_tree.active_tab_id,
+                win.tab_tree.dead_tabs_post_order_in_subtree(root_id),
+            ),
+            None => return WorkspaceEffects::default(),
+        };
+        self.close_dead_tab_ids_in_window(wid, prev_active, Some(root_id), &dead_ids)
+    }
+
+    /// Closes all 404'd (`badge.alert_label == "404"`) tabs across `wid`, promoting any live
+    /// (non-404) child tabs up one level so live descendants stay open.
+    pub fn close_window_dead_tabs(&mut self, wid: W) -> WorkspaceEffects<W, R> {
+        let (prev_active, dead_ids) = match self.windows.get(&wid) {
+            Some(win) => (
+                win.tab_tree.active_tab_id,
+                win.tab_tree.dead_tabs_post_order_in_tree(),
+            ),
+            None => return WorkspaceEffects::default(),
+        };
+        self.close_dead_tab_ids_in_window(wid, prev_active, None, &dead_ids)
+    }
+
+    fn close_dead_tab_ids_in_window(
+        &mut self,
+        wid: W,
+        prev_active: Option<TabId>,
+        scope_root: Option<TabId>,
+        dead_ids: &[TabId],
+    ) -> WorkspaceEffects<W, R> {
+        if dead_ids.is_empty() {
+            return WorkspaceEffects::default();
+        }
+        let mut fx = WorkspaceEffects::default();
+        for &dead_id in dead_ids {
+            if self.window_containing_tab(dead_id) != Some(wid) {
+                continue;
+            }
+            if let Some(win) = self.windows.get_mut(&wid) {
+                win.tab_tree.promote_direct_children(dead_id);
+            }
+            let step_fx = self.close_tab(dead_id);
+            fx.merge(step_fx);
+        }
+        self.finalize_batch_close_effects(wid, prev_active, scope_root, &mut fx);
+        fx
+    }
+
+    fn finalize_batch_close_effects(
+        &self,
+        wid: W,
+        prev_active: Option<TabId>,
+        scope_root: Option<TabId>,
+        fx: &mut WorkspaceEffects<W, R>,
+    ) {
+        fx.activated_tabs
+            .retain(|&(w, tid, _, _)| self.window_containing_tab(tid) == Some(w));
+        fx.dirty_containers
+            .retain(|&(w, cid, _)| self.window_containing_tab(cid) == Some(w));
+
+        if let Some(win) = self.windows.get(&wid) {
+            if let Some(act_node) = win.tab_tree.get_active_tab() {
+                let act_priv = win.tab_tree.is_private_window || act_node.is_private;
+                if Some(act_node.id) != prev_active {
+                    fx.activated_tabs
+                        .retain(|&(w, tid, _, _)| w != wid || tid == act_node.id);
+                    if !fx
+                        .activated_tabs
+                        .iter()
+                        .any(|&(w, tid, _, _)| w == wid && tid == act_node.id)
+                    {
+                        fx.activated_tabs.push((
+                            wid,
+                            act_node.id,
+                            act_node.kind.clone(),
+                            act_priv,
+                        ));
+                    }
+                    fx.affected_tab = Some(act_node.id);
+                } else {
+                    fx.activated_tabs.retain(|&(w, _, _, _)| w != wid);
+                    if act_node.is_container()
+                        && !fx
+                            .dirty_containers
+                            .iter()
+                            .any(|&(w, cid, _)| w == wid && cid == act_node.id)
+                    {
+                        fx.dirty_containers.push((wid, act_node.id, act_priv));
+                    }
+                }
+            }
+            if let Some(root_id) = scope_root
+                && let Some(root_node) = win.tab_tree.nodes.get(&root_id)
+                && root_node.is_container()
+                && !fx
+                    .dirty_containers
+                    .iter()
+                    .any(|&(w, cid, _)| w == wid && cid == root_id)
+            {
+                let root_priv = win.tab_tree.is_private_window || root_node.is_private;
+                fx.dirty_containers.push((wid, root_id, root_priv));
+            }
+        }
+    }
+
     pub fn reopen_closed_tab(
         &mut self,
         wid: W,
@@ -2470,5 +2616,131 @@ mod tests {
             fx.activated_tabs.last().map(|(w, t, _, _)| (*w, *t)),
             Some((102, sec_pub))
         );
+    }
+
+    #[test]
+    fn test_close_child_tabs_and_close_dead_404_tabs_promotes_live_children_and_preserves_reopen_order() {
+        let mut tree = TabTree::new();
+        let container = tree.add_tab(None, "Tech Container".to_string(), ShellTabKind::Container);
+        let c1 = tree.add_tab(
+            Some(container),
+            "Child 1".to_string(),
+            ShellTabKind::View(WsTestRoute::Thread(1)),
+        );
+        let g1 = tree.add_tab(
+            Some(c1),
+            "Grandchild 1".to_string(),
+            ShellTabKind::View(WsTestRoute::Thread(11)),
+        );
+        let c2 = tree.add_tab(
+            Some(container),
+            "Child 2".to_string(),
+            ShellTabKind::View(WsTestRoute::Thread(2)),
+        );
+        let c3 = tree.add_tab(
+            Some(container),
+            "Child 3".to_string(),
+            ShellTabKind::View(WsTestRoute::Thread(3)),
+        );
+        tree.select_tab(g1);
+
+        let (mut ws, _) = WindowWorkspace::from_single_tree(1u64, tree, WindowGeometry::default());
+
+        // 1. close_child_tabs closes all direct child subtrees while keeping `container` open & active,
+        //    and marks `container` in `dirty_containers`.
+        let close_children_fx = ws.close_child_tabs(container);
+        assert_eq!(
+            ws.window(1).unwrap().active_tab_id(),
+            Some(container),
+            "Closing child tabs while a grandchild was active must fall back to the parent tab"
+        );
+        assert!(
+            !ws.window(1).unwrap().tab_tree().has_children(container),
+            "All children under container must be closed"
+        );
+        assert!(
+            close_children_fx
+                .dirty_containers
+                .iter()
+                .any(|&(w, cid, _)| w == 1 && cid == container),
+            "Container whose children were closed must be marked dirty"
+        );
+
+        // Reopening 3 times via ReopenClosedTab restores [c1 (with g1), c2, c3] in exact original order!
+        let _ = ws.reopen_closed_tab(1, None);
+        let _ = ws.reopen_closed_tab(1, None);
+        let _ = ws.reopen_closed_tab(1, None);
+        assert_eq!(
+            ws.get_tab(container).unwrap().children,
+            vec![c1, c2, c3],
+            "Reopening closed child tabs must restore original sibling order"
+        );
+        assert_eq!(ws.get_tab(c1).unwrap().children, vec![g1]);
+
+        // 2. Mark c1, g1, and c3 as 404'd, add a live grandchild g2 under c1, plus an unrelated root 404 tab!
+        let g2_live = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: Some(c1),
+                    title: "Grandchild 2 Live".to_string(),
+                    kind: ShellTabKind::View(WsTestRoute::Thread(12)),
+                    force_private: false,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+        let other_root_dead = ws
+            .modify_tab(
+                1,
+                TabModifyOp::AddTab {
+                    parent_id: None,
+                    title: "Other Root Dead".to_string(),
+                    kind: ShellTabKind::View(WsTestRoute::Thread(99)),
+                    force_private: false,
+                    select: false,
+                },
+            )
+            .affected_tab
+            .unwrap();
+
+        let dead_badge = crate::tab::TabBadge {
+            alert_label: Some("404".to_string()),
+            ..Default::default()
+        };
+        for tid in [c1, g1, c3, other_root_dead] {
+            let _ = ws.modify_tab(
+                1,
+                TabModifyOp::SetBadge {
+                    tab_id: tid,
+                    badge: dead_badge.clone(),
+                },
+            );
+        }
+
+        // Subtree dead sweep on `container`: closes g1, c1, and c3, promotes g2_live under `container`,
+        // and leaves `other_root_dead` untouched!
+        let sub_fx = ws.close_subtree_dead_tabs(container);
+        assert!(!sub_fx.stashed_tabs.is_empty());
+        assert!(ws.get_tab(c1).is_none());
+        assert!(ws.get_tab(g1).is_none());
+        assert!(ws.get_tab(c3).is_none());
+        assert_eq!(
+            ws.get_tab(container).unwrap().children,
+            vec![g2_live, c2],
+            "Live grandchild g2_live must be promoted up one level into container ahead of c2"
+        );
+        assert_eq!(ws.get_tab(g2_live).unwrap().parent_id, Some(container));
+        assert!(
+            ws.get_tab(other_root_dead).is_some(),
+            "Subtree dead sweep on `container` must not close unrelated root 404 tabs"
+        );
+
+        // 3. Window dead sweep closes `other_root_dead` across the whole window!
+        let win_fx = ws.close_window_dead_tabs(1);
+        assert!(!win_fx.stashed_tabs.is_empty());
+        assert!(ws.get_tab(other_root_dead).is_none());
+        assert!(!ws.window(1).unwrap().tab_tree().has_any_dead_tabs());
     }
 }

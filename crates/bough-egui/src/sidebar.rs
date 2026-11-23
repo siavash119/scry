@@ -45,6 +45,8 @@ enum DeferredSidebarOp {
     SelectTab(TabId),
     ToggleCollapse(TabId),
     CloseTab(TabId),
+    CloseChildTabs(TabId),
+    CloseSubtreeDeadTabs(TabId),
     StartRename(TabId, String),
     CommitRename(TabId, String),
     CancelRename,
@@ -624,6 +626,52 @@ pub fn ui_sidebar_for_window(
                                                         }
                                                         menu_ui.separator();
                                                         if menu_ui
+                                                            .add_enabled(
+                                                                item.has_children,
+                                                                egui::Button::new(
+                                                                    RichText::new("Close Child Tabs")
+                                                                        .color(if item.has_children {
+                                                                            p.danger
+                                                                        } else {
+                                                                            p.text_muted
+                                                                        }),
+                                                                ),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            ops.push(
+                                                                DeferredSidebarOp::CloseChildTabs(
+                                                                    item.id,
+                                                                ),
+                                                            );
+                                                            menu_ui.close();
+                                                        }
+                                                        if menu_ui
+                                                            .add_enabled(
+                                                                item.has_dead_in_subtree,
+                                                                egui::Button::new(
+                                                                    RichText::new(
+                                                                        "Close 404'd Threads",
+                                                                    )
+                                                                    .color(
+                                                                        if item.has_dead_in_subtree {
+                                                                            p.danger
+                                                                        } else {
+                                                                            p.text_muted
+                                                                        },
+                                                                    ),
+                                                                ),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            ops.push(
+                                                                DeferredSidebarOp::CloseSubtreeDeadTabs(
+                                                                    item.id,
+                                                                ),
+                                                            );
+                                                            menu_ui.close();
+                                                        }
+                                                        if menu_ui
                                                             .button(
                                                                 RichText::new("Close Tab")
                                                                     .color(p.danger),
@@ -816,6 +864,8 @@ fn apply_sidebar_op(shell: &mut BrowserShell, wid: RuntimeWindowId, op: Deferred
             shell.commit(fx);
         }
         DeferredSidebarOp::CloseTab(tid) => shell.close_tab_by_id(tid),
+        DeferredSidebarOp::CloseChildTabs(tid) => shell.close_child_tabs_by_id(tid),
+        DeferredSidebarOp::CloseSubtreeDeadTabs(tid) => shell.close_subtree_dead_tabs_by_id(tid),
         DeferredSidebarOp::StartRename(tid, title) => {
             let ch = shell.chrome.entry(wid).or_default();
             ch.renaming_tab = Some(tid);

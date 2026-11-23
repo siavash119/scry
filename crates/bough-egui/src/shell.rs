@@ -2749,6 +2749,39 @@ impl BrowserShell {
         self.commit(fx);
     }
 
+    pub fn close_child_tabs_by_id(&mut self, id: TabId) {
+        let fx = self.workspace.close_child_tabs(id);
+        if self
+            .drag_state
+            .is_some_and(|d| fx.stashed_tabs.iter().any(|(tid, _, _)| *tid == d.dragged_tab))
+        {
+            self.drag_state = None;
+        }
+        self.commit(fx);
+    }
+
+    pub fn close_subtree_dead_tabs_by_id(&mut self, id: TabId) {
+        let fx = self.workspace.close_subtree_dead_tabs(id);
+        if self
+            .drag_state
+            .is_some_and(|d| fx.stashed_tabs.iter().any(|(tid, _, _)| *tid == d.dragged_tab))
+        {
+            self.drag_state = None;
+        }
+        self.commit(fx);
+    }
+
+    pub fn close_window_dead_tabs_by_id(&mut self, wid: RuntimeWindowId) {
+        let fx = self.workspace.close_window_dead_tabs(wid);
+        if self
+            .drag_state
+            .is_some_and(|d| fx.stashed_tabs.iter().any(|(tid, _, _)| *tid == d.dragged_tab))
+        {
+            self.drag_state = None;
+        }
+        self.commit(fx);
+    }
+
     pub fn move_tab_subtree_to_new_window(&mut self, id: TabId) {
         let fx = self
             .workspace
@@ -2886,6 +2919,27 @@ impl BrowserShell {
                     .and_then(|w| w.active_tab_id())
                 {
                     self.close_tab_by_id(active_id);
+                }
+            }
+            ShellCommand::CloseChildTabs => {
+                if let Some(active_id) = eff_wid
+                    .and_then(|w| self.workspace.window(w))
+                    .and_then(|w| w.active_tab_id())
+                {
+                    self.close_child_tabs_by_id(active_id);
+                }
+            }
+            ShellCommand::CloseSubtreeDeadTabs => {
+                if let Some(active_id) = eff_wid
+                    .and_then(|w| self.workspace.window(w))
+                    .and_then(|w| w.active_tab_id())
+                {
+                    self.close_subtree_dead_tabs_by_id(active_id);
+                }
+            }
+            ShellCommand::CloseWindowDeadTabs => {
+                if let Some(wid) = eff_wid {
+                    self.close_window_dead_tabs_by_id(wid);
                 }
             }
             ShellCommand::ReopenClosedTab => {

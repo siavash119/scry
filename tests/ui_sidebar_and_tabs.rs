@@ -2270,3 +2270,123 @@ fn test_url_visited_thread_uses_same_auto_default_title_as_catalog_and_board_ind
         "Sibling opened from a root PrivateTab must preserve private context"
     );
 }
+
+#[test]
+fn test_close_child_tabs_and_close_404_threads_commands_keybinds_and_context_menu() {
+    use rschan::bough_core::{
+        CompiledKeybinds, DomainKeyCode, KeyPressInput, TabBadge, default_shell_keybinds,
+    };
+
+    // 1. Verify factory defaults:
+    //    - CloseChildTabs -> ["X", "Shift+x", "Ctrl+Alt+w"]
+    //    - CloseSubtreeDeadTabs -> ["Alt+x"]
+    //    - CloseWindowDeadTabs -> [] (unbound by default)
+    let defaults = default_shell_keybinds();
+    assert_eq!(
+        defaults.get("close_child_tabs").cloned(),
+        Some(vec![
+            "X".to_string(),
+            "Shift+x".to_string(),
+            "Ctrl+Alt+w".to_string()
+        ])
+    );
+    assert_eq!(
+        defaults.get("close_subtree_dead_tabs").cloned(),
+        Some(vec!["Alt+x".to_string()])
+    );
+    assert_eq!(
+        defaults.get("close_window_dead_tabs").cloned(),
+        Some(Vec::<String>::new())
+    );
+
+    let compiled = CompiledKeybinds::<ShellCommand>::from_overrides(&Default::default());
+    assert_eq!(
+        compiled.match_single(
+            &KeyPressInput::char("X", DomainKeyCode::KeyX).with_shift(),
+            false,
+        ),
+        Some(ShellCommand::CloseChildTabs)
+    );
+    assert_eq!(
+        compiled.match_single(
+            &KeyPressInput::char("x", DomainKeyCode::KeyX).with_alt(),
+            false,
+        ),
+        Some(ShellCommand::CloseSubtreeDeadTabs)
+    );
+
+    // 2. Context menu & keybind behavior in Iced BrowserShell:
+    let mut app = create_test_app();
+    app.reset_empty_tree();
+
+    let board_tab = app.add_tab(None, "/g/ - Technology", TabKind::board("g", "4chan"));
+    let dead_parent = app.add_tab(
+        Some(board_tab),
+        "/g/ - Dead Thread 1",
+        TabKind::thread("g", 1001, "Dead Thread 1", "4chan"),
+    );
+    let live_grandchild = app.add_tab(
+        Some(dead_parent),
+        "/g/ - Live Child General",
+        TabKind::thread("g", 1002, "Live Child General", "4chan"),
+    );
+    let dead_sibling = app.add_tab(
+        Some(board_tab),
+        "/g/ - Dead Thread 2",
+        TabKind::thread("g", 1003, "Dead Thread 2", "4chan"),
+    );
+    let unrelated_dead_root = app.add_tab(
+        None,
+        "/v/ - Dead Root",
+        TabKind::thread("v", 2001, "Dead Root", "4chan"),
+    );
+
+    let dead_badge = TabBadge {
+        alert_label: Some("404".to_string()),
+        ..Default::default()
+    };
+    for tid in [dead_parent, dead_sibling, unrelated_dead_root] {
+        let _ = app.shell.modify_focused_tab(rschan::bough_core::TabModifyOp::SetBadge {
+            tab_id: tid,
+            badge: dead_badge.clone(),
+        });
+    }
+
+    // Open right-click context menu on `board_tab` (renders both "Close Child Tabs" and "Close 404'd Threads")
+    let _ = app.sidebar(SidebarMessage::TabContextMenu(board_tab));
+    let _view = app.view();
+    drop(_view);
+
+    // Trigger "Close 404'd Threads" on `board_tab`'s subtree via context menu:
+    // - `dead_parent` and `dead_sibling` close
+    // - `live_grandchild` promotes up to become direct child of `board_tab`
+    // - `unrelated_dead_root` stays open!
+    let _ = app.sidebar(SidebarMessage::CloseSubtreeDeadTabs(board_tab));
+    assert!(app.tree().get_node(dead_parent).is_none());
+    assert!(app.tree().get_node(dead_sibling).is_none());
+    assert_eq!(
+        app.tree().get_node(board_tab).unwrap().children,
+        vec![live_grandchild],
+        "Live child of closed 404 thread must be promoted up to board_tab"
+    );
+    assert!(
+        app.tree().get_node(unrelated_dead_root).is_some(),
+        "Subtree 404 close on board_tab must not close unrelated root 404 tabs"
+    );
+
+    // Trigger CloseWindowDeadTabs command -> closes `unrelated_dead_root`!
+    let _ = app.shell_cmd(ShellCommand::CloseWindowDeadTabs);
+    assert!(app.tree().get_node(unrelated_dead_root).is_none());
+    assert!(app.tree().get_node(live_grandchild).is_some());
+
+    // Select `board_tab` and trigger `CloseChildTabs` (`X` / `Shift+x`) -> closes `live_grandchild`, keeps `board_tab`!
+    let _ = app.select_tab(board_tab);
+    let _ = app.shell.update(rschan::bough_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("X", DomainKeyCode::KeyX).with_shift(),
+        is_input_focused: false,
+    });
+    assert!(app.tree().get_node(live_grandchild).is_none());
+    assert!(app.tree().get_node(board_tab).is_some());
+    assert_eq!(app.active_tab_id(), Some(board_tab));
+}

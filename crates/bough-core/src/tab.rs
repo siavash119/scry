@@ -138,6 +138,10 @@ impl TabBadge {
             && self.highlight_count == 0
             && self.alert_label.as_deref().is_none_or(str::is_empty)
     }
+
+    pub fn is_dead_404(&self) -> bool {
+        self.alert_label.as_deref() == Some("404")
+    }
 }
 
 fn default_empty_vec<T>() -> Vec<T> {
@@ -290,6 +294,10 @@ impl<R> TabNode<R> {
     pub fn is_empty_container(&self) -> bool {
         self.is_container() && self.children.is_empty()
     }
+
+    pub fn is_dead_404(&self) -> bool {
+        self.badge.is_dead_404()
+    }
 }
 
 /// Flattened visible row item produced by [`TabTree::flatten_visible`] for sidebar rendering.
@@ -301,6 +309,7 @@ pub struct FlatTabItem<R> {
     pub kind: ShellTabKind<R>,
     pub is_collapsed: bool,
     pub has_children: bool,
+    pub has_dead_in_subtree: bool,
     pub children_count: usize,
     pub is_active: bool,
     pub is_container: bool,
@@ -757,7 +766,72 @@ impl<R> TabTree<R> {
         }
     }
 
-    fn promote_direct_children(&mut self, id: TabId) {
+    pub fn has_children(&self, id: TabId) -> bool {
+        self.nodes.get(&id).is_some_and(|n| !n.children.is_empty())
+    }
+
+    pub fn has_any_dead_tabs(&self) -> bool {
+        self.nodes.values().any(TabNode::is_dead_404)
+    }
+
+    pub fn has_dead_tabs_in_subtree(&self, id: TabId) -> bool {
+        let mut stack = vec![id];
+        let mut visited = HashSet::new();
+        while let Some(cur) = stack.pop() {
+            if !visited.insert(cur) {
+                continue;
+            }
+            if let Some(node) = self.nodes.get(&cur) {
+                if node.is_dead_404() {
+                    return true;
+                }
+                stack.extend(node.children.iter().copied());
+            }
+        }
+        false
+    }
+
+    /// Collects all 404'd (`badge.alert_label == "404"`) tab IDs in `root_id`'s subtree
+    /// (including `root_id` itself if 404'd) in reverse-sibling post-order so closing them
+    /// after [`Self::promote_direct_children`] preserves live descendants and closed-tab order.
+    pub fn dead_tabs_post_order_in_subtree(&self, root_id: TabId) -> Vec<TabId> {
+        let mut out = Vec::new();
+        let mut visited = HashSet::new();
+        self.collect_dead_post_order(root_id, &mut visited, &mut out);
+        out
+    }
+
+    /// Collects all 404'd (`badge.alert_label == "404"`) tab IDs across the entire tree
+    /// in reverse-sibling post-order.
+    pub fn dead_tabs_post_order_in_tree(&self) -> Vec<TabId> {
+        let mut out = Vec::new();
+        let mut visited = HashSet::new();
+        for &root_id in self.root_tabs.iter().rev() {
+            self.collect_dead_post_order(root_id, &mut visited, &mut out);
+        }
+        out
+    }
+
+    fn collect_dead_post_order(
+        &self,
+        id: TabId,
+        visited: &mut HashSet<TabId>,
+        out: &mut Vec<TabId>,
+    ) {
+        if !visited.insert(id) {
+            return;
+        }
+        if let Some(node) = self.nodes.get(&id) {
+            for &child_id in node.children.iter().rev() {
+                self.collect_dead_post_order(child_id, visited, out);
+            }
+            if node.is_dead_404() {
+                out.push(id);
+            }
+        }
+    }
+
+    pub fn promote_direct_children(&mut self, id: TabId) {
         let Some(old_parent) = self.nodes.get(&id).map(|n| n.parent_id) else {
             return;
         };
@@ -1472,6 +1546,7 @@ impl<R: Clone> TabTree<R> {
         if let Some(node) = self.nodes.get(&id) {
             let is_active = self.active_tab_id == Some(id);
             let has_children = !node.children.is_empty();
+            let has_dead_in_subtree = self.has_dead_tabs_in_subtree(id);
             let total_primary_count = self.total_primary_count(id);
             let total_highlight_count = self.total_highlight_count(id);
             let effective_highlight_label = self.effective_highlight_label(id);
@@ -1484,6 +1559,7 @@ impl<R: Clone> TabTree<R> {
                 kind: node.kind.clone(),
                 is_collapsed: node.is_collapsed,
                 has_children,
+                has_dead_in_subtree,
                 children_count: node.children.len(),
                 is_active,
                 is_container: node.is_container(),
