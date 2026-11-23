@@ -32,7 +32,10 @@ pub use media::{
     MediaCacheEpoch, MediaStore, RgbaTile, SharedPrivateBytes, TiledRgbaImage, cap_rgba_buffer,
     load_capped_rgba_from_bytes, slice_rgba_into_sync_tiles, try_load_capped_rgba_from_path,
 };
-pub use player::{ExternalMediaPlayer, open_native_media_player};
+pub use player::{
+    ExternalMediaPlayer, open_ephemeral_media_player, open_native_media_player,
+    purge_ephemeral_player_files,
+};
 pub use plugin::{
     ClipboardPayload, ClipboardReadData, ClipboardReadKind, ClipboardReadRequest, CrossUrlMode,
     CrossUrlRequest, FocusCycleIntent, FocusTarget, LivePluginTab, OpenPanelInfo, PluginBoxFuture,

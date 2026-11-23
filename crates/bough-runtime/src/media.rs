@@ -778,6 +778,7 @@ impl Drop for MediaWorkerOwner {
         {
             let _ = jh.join();
         }
+        crate::player::purge_ephemeral_player_files();
     }
 }
 
@@ -1362,10 +1363,12 @@ impl MediaStore {
         }
         self.gifs
             .retain(|key, _| !key.is_ephemeral() && !purged_keys.contains(key));
+        crate::player::purge_ephemeral_player_files();
         purged_keys
     }
 
     pub fn clear_all(&mut self) {
+        crate::player::purge_ephemeral_player_files();
         let s = &self.owner.shared;
         if let Ok(mut ep) = s.epochs.write() {
             ep.bump_global();

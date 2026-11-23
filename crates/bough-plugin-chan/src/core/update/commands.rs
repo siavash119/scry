@@ -1,15 +1,12 @@
 use bough_core::PluginTabStore;
-use bough_runtime::{
-    ClipboardPayload, FocusTarget, MediaStore, PluginTask, open_local_folder,
-    open_native_media_player,
-};
+use bough_runtime::{ClipboardPayload, FocusTarget, MediaStore, PluginTask, open_local_folder};
 
 use crate::core::message::{
     ArchiveMessage, BoardMessage, CatalogMessage, Message, PostStreamMessage, QuickReplyMessage,
 };
 use crate::core::tasks::{
     download_and_load_clipboard_media_payload, download_thread_post_original,
-    load_media_clipboard_payload,
+    load_media_clipboard_payload, open_resolved_chan_media_in_player,
 };
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession};
 use crate::model::command::AppCommand;
@@ -287,15 +284,20 @@ impl ChanCore {
                                 self.client
                                     .resolve_thread_media(store, &board_code, thread_no, &post)
                             {
-                                if let Some(disk_path) = target.as_disk_path() {
-                                    let _ = open_native_media_player(
-                                        &disk_path.to_string_lossy(),
-                                        is_sandboxed,
-                                    );
-                                }
+                                let _ = open_resolved_chan_media_in_player(
+                                    &self.client,
+                                    &target,
+                                    is_sandboxed,
+                                );
                             } else {
                                 let client = self.client.for_tab(is_priv);
-                                let store_cloned = store.cloned();
+                                let open_client = client.clone();
+                                let store_cloned = store
+                                    .filter(|s| {
+                                        self.settings.auto_archive
+                                            || s.find_thread_dir(&board_code, thread_no).is_some()
+                                    })
+                                    .cloned();
                                 let op_time = self.op_time_for_tab(tabs, id, post.time);
                                 return PluginTask::perform(
                                     download_thread_post_original(
@@ -307,11 +309,10 @@ impl ChanCore {
                                         post,
                                     ),
                                     move |(p_no, result)| {
-                                        if let Ok(key) = &result
-                                            && let Some(disk_path) = key.as_disk_path()
-                                        {
-                                            let _ = open_native_media_player(
-                                                &disk_path.to_string_lossy(),
+                                        if let Ok(key) = &result {
+                                            let _ = open_resolved_chan_media_in_player(
+                                                &open_client,
+                                                key,
                                                 is_sandboxed,
                                             );
                                         }
