@@ -80,6 +80,7 @@ pub struct EguiWindowChrome {
     pub is_search_open: bool,
     pub is_history_open: bool,
     pub context_menu_tab: Option<TabId>,
+    pub context_menu_pos: Option<egui::Pos2>,
     pub renaming_tab: Option<TabId>,
     pub renaming_title: String,
     pub pending_focus_url: bool,
@@ -105,6 +106,7 @@ impl EguiWindowChrome {
     pub fn clear_tab_ephemeral(&mut self, tab_id: TabId) {
         if self.context_menu_tab == Some(tab_id) {
             self.context_menu_tab = None;
+            self.context_menu_pos = None;
         }
         if self.renaming_tab == Some(tab_id) {
             self.renaming_tab = None;
@@ -459,6 +461,7 @@ impl BrowserShell {
         let ui_font_pt = self.settings.shell_settings().ui_font_size;
         let scroll_prefs = self.settings.shell_settings().scroll_prefs();
         let mut desired_style = (*ctx.global_style()).clone();
+        desired_style.animation_time = 0.0;
         crate::theme::apply_typography_with_size_to_style(&mut desired_style, ui_font_pt);
         desired_style.visuals = palette_to_visuals(&global_p);
         crate::theme::apply_scroll_prefs_to_style(&mut desired_style, scroll_prefs);
@@ -3247,6 +3250,7 @@ impl BrowserShell {
             }
             if ch.context_menu_tab.is_some() {
                 ch.context_menu_tab = None;
+                ch.context_menu_pos = None;
                 return;
             }
             if ch.is_history_open {
@@ -4067,6 +4071,7 @@ impl BrowserShell {
         let ui_font_pt = self.settings.shell_settings().ui_font_size;
         let scroll_prefs = self.settings.shell_settings().scroll_prefs();
         let mut global_style = (*ctx.global_style()).clone();
+        global_style.animation_time = 0.0;
         crate::theme::apply_typography_with_size_to_style(&mut global_style, ui_font_pt);
         global_style.visuals = palette_to_visuals(&global_p);
         crate::theme::apply_scroll_prefs_to_style(&mut global_style, scroll_prefs);

@@ -3825,6 +3825,11 @@ mod tests {
 
         // Render frame so sidebar row rects are populated, then right-click `root_board`!
         shell.run_headless_frame(&ctx, base_input());
+        assert_eq!(
+            ctx.global_style().animation_time,
+            0.0,
+            "Global egui style must have animation_time = 0.0 so context menus never fade in"
+        );
         let row_rect = crate::sidebar_tab_row_rect(&ctx, wid, root_board)
             .expect("sidebar row rect for root_board");
         let rclick_pos = egui::pos2(row_rect.center().x, row_rect.center().y);
@@ -3832,7 +3837,8 @@ mod tests {
             &ctx,
             egui::RawInput {
                 screen_rect: Some(screen),
-                predicted_dt: 0.016,
+                time: Some(10.0),
+                predicted_dt: 0.0,
                 events: vec![
                     egui::Event::PointerMoved(rclick_pos),
                     egui::Event::PointerButton {
@@ -3851,16 +3857,42 @@ mod tests {
                 ..Default::default()
             },
         );
-        let menu_out = shell.run_headless_frame(&ctx, base_input());
+        // Zero elapsed time (`time: Some(10.0), predicted_dt: 0.0`): any fade-in animation would yield opacity 0.0!
+        let menu_out = shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(10.0),
+                predicted_dt: 0.0,
+                ..Default::default()
+            },
+        );
 
-        fn find_substr_center(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<egui::Pos2> {
-            fn walk(shape: &egui::epaint::Shape, needle: &str) -> Option<egui::Pos2> {
+        fn find_substr_center_and_alpha(
+            shapes: &[egui::epaint::ClippedShape],
+            needle: &str,
+        ) -> Option<(egui::Pos2, u8)> {
+            fn walk(shape: &egui::epaint::Shape, needle: &str) -> Option<(egui::Pos2, u8)> {
                 match shape {
-                    egui::epaint::Shape::Text(t) => t
-                        .galley
-                        .text()
-                        .contains(needle)
-                        .then(|| egui::Rect::from_min_size(t.pos, t.galley.size()).center()),
+                    egui::epaint::Shape::Text(t) if t.galley.text().contains(needle) => {
+                        let alpha = t
+                            .override_text_color
+                            .map(|c| c.a())
+                            .or_else(|| t.galley.rows.first().and_then(|r| r.glyphs.first().map(|_| 255)))
+                            .unwrap_or(255);
+                        let row_alpha = t
+                            .galley
+                            .job
+                            .sections
+                            .first()
+                            .map_or(alpha, |sec| sec.format.color.a().min(alpha));
+                        Some((
+                            egui::Rect::from_min_size(t.pos, t.galley.size()).center(),
+                            row_alpha.min(
+                                (t.opacity_factor.clamp(0.0, 1.0) * 255.0).round() as u8,
+                            ),
+                        ))
+                    }
                     egui::epaint::Shape::Vec(v) => v.iter().find_map(|s| walk(s, needle)),
                     _ => None,
                 }
@@ -3868,12 +3900,20 @@ mod tests {
             shapes.iter().find_map(|c| walk(&c.shape, needle))
         }
 
-        assert!(
-            find_substr_center(&menu_out.shapes, "Close Child Tabs").is_some(),
-            "Tab right-click context menu must render 'Close Child Tabs'"
+        let (_, close_children_alpha) =
+            find_substr_center_and_alpha(&menu_out.shapes, "Close Child Tabs")
+                .expect("Tab right-click context menu must render 'Close Child Tabs' on frame 0");
+        assert_eq!(
+            close_children_alpha, 255,
+            "Context menu must render immediately at 100% opacity with zero fade-in animation (even with predicted_dt = 0.0)"
         );
-        let close_404_pos = find_substr_center(&menu_out.shapes, "Close 404'd Threads")
-            .expect("Tab right-click context menu must render 'Close 404'd Threads'");
+        let (close_404_pos, close_404_alpha) =
+            find_substr_center_and_alpha(&menu_out.shapes, "Close 404'd Threads")
+                .expect("Tab right-click context menu must render 'Close 404'd Threads' on frame 0");
+        assert_eq!(
+            close_404_alpha, 255,
+            "Context menu item must have opacity_factor == 1.0 (alpha 255) on the very first frame"
+        );
 
         // Click "Close 404'd Threads" in context menu -> closes `dead_child`, promotes `live_grandchild`, leaves `other_dead_root`!
         shell.run_headless_frame(
