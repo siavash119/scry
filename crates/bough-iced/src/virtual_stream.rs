@@ -1139,6 +1139,23 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
                     })
                 })
             }
+            StreamScrollTarget::FocusBody {
+                ref sub_key,
+                index,
+                is_down,
+            } => {
+                let body_id = resolve_body_id(index, sub_key.as_ref());
+                self.stream.pending_scroll_realign = Some(target);
+                self.stream.suppress_next_scroll_focus_clamp = true;
+                let mode = ScrollAlignmentMode::FocusStep { is_down };
+                iced::advanced::widget::operate(find_bounds(body_id)).map(move |placement| {
+                    map_msg(VirtualStreamMessage::BoundsResolved {
+                        placement,
+                        mode,
+                        clear_realign: false,
+                    })
+                })
+            }
             StreamScrollTarget::AlignEdge {
                 ref sub_key,
                 index,
@@ -1670,6 +1687,26 @@ impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
                         let card_id = resolve_card_id(index, sub_key.as_ref());
                         let mode = ScrollAlignmentMode::FocusStep { is_down };
                         iced::advanced::widget::operate(find_bounds(card_id)).map(
+                            move |placement| {
+                                map_msg(VirtualStreamMessage::BoundsResolved {
+                                    placement,
+                                    mode,
+                                    clear_realign: true,
+                                })
+                            },
+                        )
+                    }
+                    Some(StreamScrollTarget::FocusBody {
+                        index,
+                        sub_key,
+                        is_down,
+                    }) => {
+                        let body_id = match params.resolve_body_id {
+                            Some(resolve_body) => resolve_body(index, sub_key.as_ref()),
+                            None => resolve_card_id(index, sub_key.as_ref()),
+                        };
+                        let mode = ScrollAlignmentMode::FocusStep { is_down };
+                        iced::advanced::widget::operate(find_bounds(body_id)).map(
                             move |placement| {
                                 map_msg(VirtualStreamMessage::BoundsResolved {
                                     placement,

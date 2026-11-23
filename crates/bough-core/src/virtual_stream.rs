@@ -180,6 +180,11 @@ pub enum StreamScrollTarget<SubKey = ()> {
         sub_key: Option<SubKey>,
         is_down: bool,
     },
+    FocusBody {
+        index: usize,
+        sub_key: Option<SubKey>,
+        is_down: bool,
+    },
     AlignEdge {
         index: usize,
         sub_key: Option<SubKey>,

@@ -180,7 +180,7 @@ impl ChanCore {
                     && let Some(item_no) = target_post
                 {
                     if let Some(state) = tabs.get_mut(tab_id) {
-                        state.set_pending_scroll_realign_nav(Some(NavTarget::FocusCard {
+                        state.set_pending_scroll_realign_nav(Some(NavTarget::FocusPostBody {
                             item_no,
                             nested_path: None,
                             is_down: false,
@@ -192,7 +192,7 @@ impl ChanCore {
                         op: ScrollOp::AlignItem {
                             item_key: item_no,
                             sub_path: None,
-                            slot: ScrollSlot::Card,
+                            slot: ScrollSlot::Body,
                             mode: ScrollAlignMode::FocusStep { is_down: false },
                         },
                     });

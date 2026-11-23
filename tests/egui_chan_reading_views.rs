@@ -7315,6 +7315,229 @@ fn test_egui_url_visited_thread_auto_default_title_matches_catalog_and_board_ind
     );
 }
 
+#[test]
+fn test_egui_returning_to_main_post_from_many_nested_posts_scrolls_main_content_into_view() {
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_return_to_main_post_from_nested");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0));
+    let frame_input = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/930000");
+
+    // Post #930000 has a normal-height OP body (~140px), quoted by 18 multi-line replies
+    // (#930001..=#930018) so expanding nested replies makes #930000's outer card > 2,200px tall
+    // (over 3x the 720px viewport height!), plus a trailing post #930019 below it.
+    let mut posts = vec![Post {
+        no: 930_000,
+        resto: 0,
+        time: 1_716_930_000,
+        name: "Anonymous".to_string(),
+        sub: Some("Main Post Content Anchor".to_string()),
+        com: Some(
+            "OP main post line 1.<br>OP main post line 2.<br>OP main post line 3.".to_string(),
+        ),
+        ..Default::default()
+    }];
+    for i in 1..=18_u64 {
+        let no = 930_000 + i;
+        posts.push(Post {
+            no,
+            resto: 930_000,
+            time: 1_716_930_000 + i,
+            name: "Anonymous".to_string(),
+            com: Some(format!(
+                "&gt;&gt;930000 Nested reply #{i} line 1.<br>\
+                 Nested reply #{i} line 2.<br>\
+                 Nested reply #{i} line 3.<br>\
+                 Nested reply #{i} line 4.<br>\
+                 Nested reply #{i} line 5."
+            )),
+            ..Default::default()
+        });
+    }
+    posts.push(Post {
+        no: 930_019,
+        resto: 930_000,
+        time: 1_716_930_019,
+        name: "Anonymous".to_string(),
+        com: Some("Trailing unquoted post #930019.".to_string()),
+        ..Default::default()
+    });
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(Thread::new(posts)),
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+
+    let press_key = |shell: &mut BrowserShell, key: egui::Key, shift: bool| {
+        let modifiers = egui::Modifiers {
+            shift,
+            ..Default::default()
+        };
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            },
+        );
+        for _ in 0..4 {
+            shell.run_headless_frame(&ctx, frame_input());
+        }
+    };
+
+    // Expand all 18 nested replies under #930000 with `c`
+    press_key(&mut shell, egui::Key::C, false);
+    let op_outer_rect =
+        bough_egui::card_rect_by_id(&ctx, rschan::egui_view::egui_post_card_id(tab_id, 930_000))
+            .expect("OP outer card mounted");
+    assert!(
+        op_outer_rect.height() > 1600.0,
+        "18 expanded nested posts must make #930000 outer card much taller than viewport (got {:.1}px)",
+        op_outer_rect.height()
+    );
+
+    // 1. Step `J` (`NavigateNextNested`) onto first nested post `[930000, 930001]`, then press `K`
+    // (`NavigatePrevNested`) to return to main post #930000 (`sub_focus == None`):
+    // Must keep #930000's main post content at the top of the viewport instead of scrolling to the
+    // bottom of the 18 nested posts!
+    press_key(&mut shell, egui::Key::J, true);
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .and_then(|s| s.focused_nested_path().map(<[u64]>::to_vec)),
+        Some(vec![930_000, 930_001])
+    );
+    press_key(&mut shell, egui::Key::K, true);
+    {
+        let sess = shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .expect("tab session");
+        assert_eq!(sess.focused_nested_path(), None);
+        let op_rect_after_k = bough_egui::card_rect_by_id(
+            &ctx,
+            rschan::egui_view::egui_post_card_id(tab_id, 930_000),
+        )
+        .expect("OP mounted after K");
+        assert!(
+            op_rect_after_k.min.y >= 20.0 && op_rect_after_k.min.y < 260.0,
+            "stepping K back to main post must keep main post content in view near top (got op_rect.min.y={:.1}, scroll_y={:.1})!",
+            op_rect_after_k.min.y,
+            sess.scroll_y
+        );
+    }
+
+    // 2. Step `J` 18 times down to the very last nested post `[930000, 930018]` (scrolling main post
+    // content > 1,000px above the top of the viewport), then press `J` once more to wrap back to
+    // main post #930000 (`sub_focus == None`): must scroll back UP to put main post content in view!
+    for _ in 0..18 {
+        press_key(&mut shell, egui::Key::J, true);
+    }
+    {
+        let sess = shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .expect("tab session at bottom nested");
+        assert_eq!(sess.focused_nested_path(), Some(&[930_000, 930_018][..]));
+        assert!(
+            sess.scroll_y > 800.0,
+            "navigating to 18th nested post must scroll deep down into nested posts (got scroll_y={:.1})",
+            sess.scroll_y
+        );
+    }
+    press_key(&mut shell, egui::Key::J, true);
+    {
+        let sess = shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .expect("tab session after J wrap to main post");
+        assert_eq!(sess.focused_nested_path(), None);
+        let op_rect_after_wrap = bough_egui::card_rect_by_id(
+            &ctx,
+            rschan::egui_view::egui_post_card_id(tab_id, 930_000),
+        )
+        .expect("OP mounted after J wrap");
+        assert!(
+            op_rect_after_wrap.min.y >= 20.0 && op_rect_after_wrap.min.y < 260.0,
+            "wrapping J from bottom nested post back to main post must scroll main post content into view (got op_rect.min.y={:.1}, scroll_y={:.1})!",
+            op_rect_after_wrap.min.y,
+            sess.scroll_y
+        );
+    }
+
+    // 3. Also test when focus is on `[930000, 930001]` while user manually scrolled to the bottom of
+    // the nested posts, then presses `K` to return to main post #930000: must scroll UP to put main
+    // post content in view!
+    press_key(&mut shell, egui::Key::J, true);
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .and_then(|s| s.focused_nested_path().map(<[u64]>::to_vec)),
+        Some(vec![930_000, 930_001])
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(rschan::core::PostStreamMessage::NestedPostFocused(vec![
+            930_000, 930_001,
+        ])),
+    );
+    // Scroll down via PageDown without changing nested focus? Wait: PageDown clamps focus, so instead
+    // step `j` to post #930001 below #930000, then press `k` (`NavigatePrev`) back onto #930000!
+    press_key(&mut shell, egui::Key::J, false);
+    {
+        let sess = shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .expect("tab session on #930001");
+        assert_eq!(sess.focused_idx, 1);
+        assert!(
+            sess.scroll_y > 800.0,
+            "stepping j past 18-nested-reply OP to #930001 must scroll past OP's nested replies (got scroll_y={:.1})",
+            sess.scroll_y
+        );
+    }
+    press_key(&mut shell, egui::Key::K, false);
+    {
+        let sess = shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .expect("tab session after k back to #930000");
+        assert_eq!(sess.focused_idx, 0);
+        assert_eq!(sess.focused_nested_path(), None);
+        let op_rect_after_prev = bough_egui::card_rect_by_id(
+            &ctx,
+            rschan::egui_view::egui_post_card_id(tab_id, 930_000),
+        )
+        .expect("OP mounted after k");
+        assert!(
+            op_rect_after_prev.min.y >= 20.0 && op_rect_after_prev.min.y < 260.0,
+            "stepping k onto main post #930000 must put main post content in view instead of scrolling to bottom of nested posts (got op_rect.min.y={:.1}, scroll_y={:.1})!",
+            op_rect_after_prev.min.y,
+            sess.scroll_y
+        );
+    }
+}
+
+
 
 
 

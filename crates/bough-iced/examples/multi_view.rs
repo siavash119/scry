@@ -713,6 +713,12 @@ impl BookmarksCore {
                 slot: ScrollSlot::Card,
                 mode: ScrollAlignMode::FocusStep { is_down },
             },
+            StreamScrollTarget::FocusBody { index, is_down, .. } => ScrollOp::AlignItem {
+                item_key: index as u64,
+                sub_path: None,
+                slot: ScrollSlot::Body,
+                mode: ScrollAlignMode::FocusStep { is_down },
+            },
             StreamScrollTarget::AlignEdge {
                 index, align_top, ..
             } => ScrollOp::AlignItem {

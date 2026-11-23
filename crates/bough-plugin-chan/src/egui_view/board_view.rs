@@ -718,15 +718,13 @@ pub fn ui_board_view(
                             r_slots.media_rect,
                         );
                     } else {
-                        let op_own_rect = egui::Rect::from_min_max(
-                            resp.card_rect.min,
-                            egui::pos2(
-                                resp.card_rect.max.x,
-                                (resp.body_rect.max.y + 12.0).min(resp.card_rect.max.y),
-                            ),
-                        );
+                        let card_slot_rect = if sub_path.is_some() {
+                            resp.body_rect
+                        } else {
+                            resp.card_rect
+                        };
                         scroll_plan.record_aligned_slots(
-                            op_own_rect,
+                            card_slot_rect,
                             resp.body_rect,
                             resp.media_rect,
                         );

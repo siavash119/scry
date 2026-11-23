@@ -7923,4 +7923,166 @@ async fn test_iced_comment_text_never_disappears_after_virtual_stream_recycle() 
     );
 }
 
+#[tokio::test]
+async fn test_iced_returning_to_main_post_from_many_nested_posts_targets_main_post_body() {
+    use iced::advanced::Layout;
+    use iced::advanced::Widget as _;
+    use iced::advanced::layout::Limits;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::Operation as _;
+    use iced::advanced::widget::Tree;
+    use iced::advanced::widget::operation::Outcome;
+    use iced::{Rectangle, Size};
+    use rschan::bough_iced::scroll_ops::{
+        ScrollAlignmentMode, WidgetPlacement, compute_placement_scroll_delta, find_bounds,
+    };
+    use rschan::gui::components::thread_view::{post_body_card_id, post_card_id};
+
+    let mut app = create_test_app();
+    let thread_no = 940_000u64;
+    let tab_id = app.add_tab(
+        None,
+        "/g/ - #940000".to_string(),
+        TabKind::thread(
+            "g".to_string(),
+            thread_no,
+            "Main Post Body Scroll".to_string(),
+            "4chan".to_string(),
+        ),
+    );
+    let _ = app.select_tab(tab_id);
+
+    let mut posts = vec![rschan::model::api::post::Post {
+        no: thread_no,
+        resto: 0,
+        time: 1_716_940_000,
+        name: "Anonymous".to_string(),
+        sub: Some("Main Post Header".to_string()),
+        com: Some("Main post line 1.<br>Main post line 2.".to_string()),
+        ..Default::default()
+    }];
+    for i in 1..=16_u64 {
+        posts.push(rschan::model::api::post::Post {
+            no: thread_no + i,
+            resto: thread_no,
+            time: 1_716_940_000 + i,
+            name: "Anonymous".to_string(),
+            com: Some(format!(
+                "&gt;&gt;{thread_no} Nested reply #{i} line 1.<br>\
+                 Nested reply #{i} line 2.<br>\
+                 Nested reply #{i} line 3.<br>\
+                 Nested reply #{i} line 4."
+            )),
+            ..Default::default()
+        });
+    }
+
+    app.tab_mut(tab_id)
+        .set_thread_data(Some(rschan::model::api::Thread::new(posts)));
+    app.tab_mut(tab_id).viewport_width = 1000.0;
+    app.tab_mut(tab_id).viewport_height = 680.0;
+
+    // Expand all 16 nested replies under #940000 via `c`
+    let _ = app.cmd(rschan::model::command::AppCommand::TogglePostNesting);
+    assert_eq!(app.tab(tab_id).nested_quotes.len(), 16);
+    app.ensure_comment_contents(tab_id);
+
+    let renderer = <iced::Renderer as Headless>::new(
+        iced::advanced::renderer::Settings::default(),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("headless tiny-skia renderer");
+    let win_size = Size::new(1000.0, 720.0);
+    let limits = Limits::new(Size::ZERO, win_size);
+    let viewport = Rectangle::with_size(win_size);
+    let (outer_placement, body_placement) = {
+        let mut root = app.view();
+        let mut tree = Tree::empty();
+        tree.diff(&mut root);
+        root.layout(&mut tree, &renderer, &limits);
+        let tree_size = tree.size;
+
+        let mut resolve_id_bounds = |id: iced::widget::Id| -> WidgetPlacement {
+            let mut op = find_bounds(id);
+            root.operate(
+                &mut tree,
+                Layout::new(tree_size),
+                &viewport,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+            match op.finish() {
+                Outcome::Some(Some(p)) => p,
+                other => panic!("expected laid-out bounds for widget id, got {other:?}"),
+            }
+        };
+
+        (
+            resolve_id_bounds(post_card_id(thread_no)),
+            resolve_id_bounds(post_body_card_id(thread_no)),
+        )
+    };
+    assert!(
+        outer_placement.card_screen_bounds.height > 1400.0,
+        "outer card with 16 nested posts must exceed viewport height (got {:.1}px)",
+        outer_placement.card_screen_bounds.height
+    );
+    assert!(
+        body_placement.card_screen_bounds.height < 260.0,
+        "post_body_card_id must cover only the main post's own content excluding nested replies (got {:.1}px)",
+        body_placement.card_screen_bounds.height
+    );
+
+    // Step `J` into first nested post `[940000, 940001]`, then `K` back to main post (`None`):
+    let _ = app.cmd(rschan::model::command::AppCommand::NavigateNextNested);
+    assert_eq!(
+        app.tab(tab_id).focused_nested_path(),
+        Some(&[thread_no, thread_no + 1][..])
+    );
+    let _ = app.cmd(rschan::model::command::AppCommand::NavigatePrevNested);
+    assert_eq!(app.tab(tab_id).focused_nested_path(), None);
+
+    // `pending_scroll_realign` must record `FocusBody` (not `FocusStep` on the 1,500px outer card!)
+    assert_eq!(
+        app.tab(tab_id).stream.pending_scroll_realign,
+        Some(rschan::bough_core::StreamScrollTarget::FocusBody {
+            index: thread_no as usize,
+            sub_key: None,
+            is_down: false,
+        })
+    );
+
+    // When at top of thread (`scroll_y == 0`), stepping `K` back to main post via `body_placement`
+    // computes `None` (already in view!), whereas `outer_placement` would have jumped +900px down!
+    assert_eq!(
+        compute_placement_scroll_delta(
+            &body_placement,
+            ScrollAlignmentMode::FocusStep { is_down: false },
+        ),
+        None,
+        "main post body already at top of viewport must NOT scroll down to bottom of nested posts!"
+    );
+
+    // And when scrolled 1,100px down into the nested posts (`body_placement` shifted up by -1100px),
+    // returning to main post (`is_down = false` or `is_down = true`) scrolls UP to put main post body in view!
+    let mut scrolled_body = body_placement;
+    scrolled_body.card_screen_bounds.y -= 1100.0;
+    let delta_up_k = compute_placement_scroll_delta(
+        &scrolled_body,
+        ScrollAlignmentMode::FocusStep { is_down: false },
+    )
+    .expect("must scroll up when main post body is above viewport");
+    let delta_up_j = compute_placement_scroll_delta(
+        &scrolled_body,
+        ScrollAlignmentMode::FocusStep { is_down: true },
+    )
+    .expect("must scroll up on J wrap-around when main post body is above viewport");
+    assert!(
+        delta_up_k < -900.0 && (delta_up_k - delta_up_j).abs() < 1.0,
+        "both K and J-wrap back to main post must scroll up to main post body (got K={delta_up_k:.1}, J={delta_up_j:.1})"
+    );
+}
+
+
 
