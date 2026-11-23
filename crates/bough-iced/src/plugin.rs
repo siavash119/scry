@@ -190,6 +190,17 @@ pub type PluginViewUpdateResult<C, V> = (
     Task<ViewEvent<<C as PluginCore>::Message, V>>,
 );
 
+/// Thread-safe offscreen screenshot rasterizer closure executed off the UI thread by `BrowserShell`.
+pub type OffscreenScreenshotRenderer = std::sync::Arc<
+    dyn Fn(
+            &(dyn Any + Send + Sync),
+            &bough_runtime::SharedPrivateBytes,
+            AppPalette,
+        ) -> Result<RenderedScreenshot, String>
+        + Send
+        + Sync,
+>;
+
 /// Iced rendering surface paired with a toolkit-free [`PluginCore`].
 ///
 /// Owns transient widget caches (such as `HydratedBodyPool` and `MeasuredLayoutCache`) keyed by
@@ -290,6 +301,10 @@ pub trait PluginView<C: PluginCore>: Any + Send + 'static {
         _palette: AppPalette,
     ) -> Result<RenderedScreenshot, String> {
         Err("Screenshot rasterizer not implemented for this view".to_string())
+    }
+
+    fn offscreen_screenshot_renderer(&self) -> Option<OffscreenScreenshotRenderer> {
+        None
     }
 
     fn visual_subscription(

@@ -11,8 +11,7 @@ use std::time::{Duration, Instant};
 
 use bough_core::{NavAction, PluginTabStore};
 use bough_runtime::{
-    MediaStore, PluginScreenshotRequest, PluginTask, RouteInPlaceUpdate, ScrollIntent, ScrollOp,
-    StreamScrollerKind,
+    MediaStore, PluginTask, RouteInPlaceUpdate, ScrollIntent, ScrollOp, StreamScrollerKind,
 };
 
 use crate::core::geometry::fast_archive_card_height_estimate;
@@ -289,65 +288,47 @@ impl ChanCore {
                 PluginTask::none()
             }
             Message::ExecuteScreenshotCapture(job_box) => {
-                let job = *job_box;
-                let tab_id = job.tab_id;
-                let filename = job.plan.filename.clone();
-                let copy_to_clipboard = job.copy_to_clipboard;
-                let job_for_persist = job.clone();
-                out.screenshot_requests.push(PluginScreenshotRequest::new(
-                    Some(tab_id),
-                    job,
-                    move |raw_res| {
-                        let result = raw_res.and_then(|raw| job_for_persist.persist_rendered(raw));
-                        Message::ScreenshotCompleted {
-                            tab_id,
-                            filename,
-                            copy_to_clipboard,
-                            result,
-                        }
-                    },
-                ));
+                self.enqueue_screenshot_job(tabs, topo, *job_box, out);
                 PluginTask::none()
             }
+            Message::SequenceScreenshotCompleted {
+                tab_id,
+                seq,
+                is_private,
+                private_epoch_snapshot,
+                cancelled_by_epoch,
+                filename,
+                copy_to_clipboard,
+                result,
+            } => self.apply_screenshot_completed(
+                tabs,
+                out,
+                tab_id,
+                Some(seq),
+                is_private,
+                private_epoch_snapshot,
+                cancelled_by_epoch,
+                filename,
+                copy_to_clipboard,
+                result,
+            ),
             Message::ScreenshotCompleted {
                 tab_id,
                 filename,
                 copy_to_clipboard,
                 result,
-            } => {
-                let expire_task = PluginTask::perform(
-                    async move {
-                        tokio::time::sleep(Duration::from_secs(3)).await;
-                        tab_id
-                    },
-                    Message::ExpireScreenshotStatus,
-                );
-                match result {
-                    Ok(rendered) => {
-                        if let Some(state) = tabs.get_mut(tab_id) {
-                            let status = match (rendered.saved_path.is_some(), copy_to_clipboard) {
-                                (true, true) => Some(format!("📸 Saved & Copied ({})", filename)),
-                                (true, false) => Some(format!("📸 Saved {}", filename)),
-                                (false, true) => Some("📸 Copied to clipboard".to_string()),
-                                (false, false) => None,
-                            };
-                            state.set_screenshot_status(status);
-                        }
-                        if copy_to_clipboard {
-                            let payload = rendered.to_clipboard_payload();
-                            self.last_clipboard_payload = Some(payload.clone());
-                            out.clipboard_write = Some(payload);
-                        }
-                        expire_task
-                    }
-                    Err(err) => {
-                        if let Some(state) = tabs.get_mut(tab_id) {
-                            state.set_screenshot_status(Some(format!("⚠ {}", err)));
-                        }
-                        expire_task
-                    }
-                }
-            }
+            } => self.apply_screenshot_completed(
+                tabs,
+                out,
+                tab_id,
+                None,
+                false,
+                0,
+                false,
+                filename,
+                copy_to_clipboard,
+                result,
+            ),
             Message::ExpireScreenshotStatus(tab_id) => {
                 if let Some(state) = tabs.get_mut(tab_id) {
                     state.expire_screenshot_status_if_older_than(

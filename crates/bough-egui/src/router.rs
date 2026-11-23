@@ -19,8 +19,8 @@ use bough_runtime::{
 };
 
 use crate::plugin::{
-    EguiPanelMeta, EguiViewContext, PlaceholderPluginView, PluginView, ViewPlugin,
-    unimplemented_route_placeholder,
+    EguiPanelMeta, EguiViewContext, OffscreenScreenshotRenderer, PlaceholderPluginView, PluginView,
+    ViewPlugin, unimplemented_route_placeholder,
 };
 use crate::theme::AppPalette;
 
@@ -82,6 +82,8 @@ trait ErasedEguiPluginView: Send + 'static {
         payload: &(dyn Any + Send + Sync),
         private_bytes: &SharedPrivateBytes,
     ) -> Result<RenderedScreenshot, String>;
+
+    fn offscreen_screenshot_renderer(&self) -> Option<OffscreenScreenshotRenderer>;
 
     fn on_scroll_intent(&mut self, intent: &ScrollIntent);
     fn on_focus_target(&mut self, target: &FocusTarget, ctx: &egui::Context);
@@ -271,6 +273,10 @@ impl<C: PluginCore, V: PluginView<C>> ErasedEguiPluginView for ViewSlotWrapper<C
         private_bytes: &SharedPrivateBytes,
     ) -> Result<RenderedScreenshot, String> {
         self.view.render_screenshot(payload, private_bytes)
+    }
+
+    fn offscreen_screenshot_renderer(&self) -> Option<OffscreenScreenshotRenderer> {
+        self.view.offscreen_screenshot_renderer()
     }
 
     fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
@@ -542,6 +548,15 @@ impl ViewRouter {
             return Err(format!("Unknown plugin '{plugin_id}' for screenshot"));
         };
         view.render_screenshot_erased(payload, private_bytes)
+    }
+
+    pub fn plugin_offscreen_screenshot_renderer(
+        &self,
+        plugin_id: &str,
+    ) -> Option<OffscreenScreenshotRenderer> {
+        self.views
+            .get(plugin_id)
+            .and_then(|v| v.offscreen_screenshot_renderer())
     }
 
     pub fn notify_scroll_intents(&mut self, plugin_id: &str, intents: &[ScrollIntent]) {

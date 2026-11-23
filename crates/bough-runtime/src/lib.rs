@@ -30,7 +30,8 @@ pub use ipc::{
 pub use media::{
     DecodedRgbaBuffer, GifAnimation, GifFrameRgba, MAX_ATLAS_TILE_WIDTH, MAX_SYNC_RGBA_PIXELS,
     MediaCacheEpoch, MediaStore, RgbaTile, SharedPrivateBytes, TiledRgbaImage, cap_rgba_buffer,
-    load_capped_rgba_from_bytes, slice_rgba_into_sync_tiles, try_load_capped_rgba_from_path,
+    load_capped_rgba_from_bytes, slice_rgba_into_sync_tiles, snapshot_shared_private_bytes,
+    try_load_capped_rgba_from_path,
 };
 pub use player::{
     ExternalMediaPlayer, open_ephemeral_media_player, open_native_media_player,
@@ -44,6 +45,7 @@ pub use plugin::{
     PluginSubscriptions, PluginTask, PluginTimerSpec, PluginTopology, PluginUpdateContext,
     PluginWakeupSpec, RenderedScreenshot, RouteInPlaceUpdate, ScrollAlignMode, ScrollIntent,
     ScrollOp, ScrollSlot, SearchMatchStatus, SearchStatus, StreamScrollerKind, TabSearchState,
+    run_bounded_screenshot, screenshot_worker_concurrency,
 };
 pub use profile::{
     DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, launch_external_url, open_local_folder,
@@ -572,9 +574,11 @@ mod tests {
         assert!(store.has_cached_tiled_render(&pub_key, 900, 600));
         assert_eq!(store.cached_tiled_render_count_for(&pub_key), 2);
 
-        // 5. PrivateTab epoch invalidation rejects in-flight worker decode and purges all private caches
+        // 5. PrivateTab epoch invalidation rejects in-flight worker decode and purges all private caches,
+        // while a point-in-time `snapshot_shared_private_bytes` remains detached & immutable for off-thread screenshots!
         let secret_img_key = MediaKey::ephemeral("in_flight_secret.png");
         store.store_private_bytes(&secret_img_key, encode_png(2200, 1500, [200, 30, 120, 255]));
+        let detached_snapshot = snapshot_shared_private_bytes(store.private_bytes());
         let pre_epoch = store.current_epoch_for(&secret_img_key).expect("secret epoch");
         assert!(store.peek_or_enqueue_tiled_rgba(&secret_img_key, 1600, 1100).is_none());
         std::thread::sleep(Duration::from_millis(15));
@@ -584,6 +588,36 @@ mod tests {
 
         assert!(!store.is_epoch_valid(&secret_img_key, pre_epoch));
         assert!(!store.has_private_bytes(&secret_img_key));
+        assert!(
+            detached_snapshot
+                .read()
+                .expect("read snapshot")
+                .contains_key("in_flight_secret.png"),
+            "Point-in-time SharedPrivateBytes snapshot must stay isolated from concurrent clear_private()"
+        );
+
+        let bound = screenshot_worker_concurrency();
+        assert!((1..=2).contains(&bound));
+        let active_now = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let peak_seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        std::thread::scope(|s| {
+            for _ in 0..6 {
+                let active_c = std::sync::Arc::clone(&active_now);
+                let peak_c = std::sync::Arc::clone(&peak_seen);
+                s.spawn(move || {
+                    run_bounded_screenshot(|| {
+                        let cur = active_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                        peak_c.fetch_max(cur, std::sync::atomic::Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(10));
+                        active_c.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    });
+                });
+            }
+        });
+        assert!(
+            peak_seen.load(std::sync::atomic::Ordering::SeqCst) <= bound,
+            "run_bounded_screenshot peak concurrency must never exceed {bound}"
+        );
         assert!(!store.has_cached_full_media(&secret_img_key));
         assert_eq!(store.resolve_full_dimensions(&secret_img_key), None);
         assert!(store.resolve_preview_buffer(&secret_img_key).is_none());

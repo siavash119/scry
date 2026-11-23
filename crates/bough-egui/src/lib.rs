@@ -48,8 +48,8 @@ pub use media::{
     should_push_down_expanded_media, trilinear_mipmap_texture_options,
 };
 pub use plugin::{
-    EguiPanelMeta, EguiViewContext, PlaceholderPluginView, PluginView, ViewPlugin,
-    unimplemented_route_placeholder,
+    EguiPanelMeta, EguiViewContext, OffscreenScreenshotRenderer, PlaceholderPluginView, PluginView,
+    ViewPlugin, unimplemented_route_placeholder,
 };
 pub use x11_wm_class::format_wm_class_bytes;
 pub use router::{IntoRegisteredPlugin, RegisteredPluginBundle, ViewRouter};

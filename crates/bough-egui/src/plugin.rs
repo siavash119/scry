@@ -116,6 +116,13 @@ pub fn unimplemented_route_placeholder(
     let _ = Align::Center;
 }
 
+/// Thread-safe offscreen screenshot rasterizer closure executed off the UI thread by `BrowserShell`.
+pub type OffscreenScreenshotRenderer = std::sync::Arc<
+    dyn Fn(&(dyn Any + Send + Sync), &SharedPrivateBytes) -> Result<RenderedScreenshot, String>
+        + Send
+        + Sync,
+>;
+
 /// Immediate-mode `egui` rendering surface paired with a toolkit-independent [`PluginCore`].
 pub trait PluginView<C: PluginCore>: Any + Send + 'static {
     #[allow(clippy::too_many_arguments)]
@@ -179,6 +186,10 @@ pub trait PluginView<C: PluginCore>: Any + Send + 'static {
         _private_bytes: &SharedPrivateBytes,
     ) -> Result<RenderedScreenshot, String> {
         Err("Screenshot rasterizer not implemented for this plugin".to_string())
+    }
+
+    fn offscreen_screenshot_renderer(&self) -> Option<OffscreenScreenshotRenderer> {
+        None
     }
 
     fn on_scroll_intent(&mut self, _intent: &ScrollIntent) {}

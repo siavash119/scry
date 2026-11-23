@@ -85,6 +85,7 @@ fn send_key_and_drain(
             ..Default::default()
         },
     );
+    let _ = shell.wait_for_pending_screenshots(std::time::Duration::from_secs(10));
     for _ in 0..4 {
         std::thread::sleep(std::time::Duration::from_millis(10));
         shell.run_headless_frame(
@@ -96,6 +97,423 @@ fn send_key_and_drain(
             },
         );
     }
+}
+
+#[cfg(feature = "egui")]
+#[test]
+fn test_async_screenshot_shows_immediate_in_progress_status_then_drains_png_and_clipboard() {
+    if !bough_egui::is_offscreen_wgpu_available() {
+        return;
+    }
+
+    let (sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_async_screenshot_immediate_status_and_drain");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let shots_dir = sandbox.join("async_shots");
+    std::fs::create_dir_all(&shots_dir).expect("create async_shots");
+
+    for msg in [
+        SettingsMessage::ScreenshotsInputChanged(shots_dir.to_string_lossy().to_string()),
+        SettingsMessage::SaveScreenshotsDirectory,
+    ] {
+        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, Message::Settings(msg));
+    }
+
+    shell.submit_url("/g/thread/710100");
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        },
+    );
+    let tab_id = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("active thread tab");
+
+    let thread = Thread::new(vec![
+        Post {
+            no: 710_100,
+            resto: 0,
+            time: 1_710_710_100,
+            name: "Anonymous".to_string(),
+            sub: Some("Async Offscreen Egui".to_string()),
+            com: Some("Immediate status before off-thread wgpu completes".to_string()),
+            ..Default::default()
+        },
+        Post {
+            no: 710_101,
+            resto: 710_100,
+            time: 1_710_710_110,
+            name: "Anonymous".to_string(),
+            com: Some("Second post in thread".to_string()),
+            ..Default::default()
+        },
+    ]);
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(thread),
+        },
+    );
+
+    // Trigger PostScreenshot (`Shift+S` / ScreenshotSelectedPosts) without draining background completion yet!
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(rschan::model::command::AppCommand::ScreenshotSelectedPosts),
+    );
+
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .and_then(|s| s.screenshot_status.as_deref()),
+        Some("⏳ Capturing screenshot..."),
+        "Triggering screenshot in bough-egui must immediately set in-progress status before worker finishes"
+    );
+    assert!(
+        shell.sandbox_clipboard().is_none(),
+        "Clipboard must remain empty before background screenshot completion is drained"
+    );
+
+    // Navigate the tab to Catalog while the screenshot is still in flight on the background worker!
+    shell.submit_url("/g/catalog");
+
+    assert!(
+        shell.wait_for_pending_screenshots(std::time::Duration::from_secs(10)),
+        "In-flight background screenshot must finish within timeout"
+    );
+    assert_eq!(shell.pending_screenshot_count(), 0);
+
+    let mut saved_pngs = Vec::new();
+    find_png_files(&shots_dir, &mut saved_pngs);
+    assert_eq!(
+        saved_pngs.len(),
+        1,
+        "Point-in-time ChanScreenshotJob must complete cleanly even after tab navigated away"
+    );
+    let shot = image::open(&saved_pngs[0])
+        .expect("open saved async PNG")
+        .into_rgba8();
+    assert!(
+        shot.width() >= 200 && shot.height() >= 40,
+        "unexpected screenshot dimensions: {:?}",
+        shot.dimensions()
+    );
+
+    match shell.sandbox_clipboard() {
+        Some(ClipboardPayload::RgbaImage {
+            width,
+            height,
+            rgba,
+        }) => {
+            assert_eq!((*width, *height), shot.dimensions());
+            assert_eq!(rgba.len(), (*width as usize) * (*height as usize) * 4);
+        }
+        other => panic!("expected RgbaImage in sandbox_clipboard after drain, got {other:?}"),
+    }
+}
+
+#[cfg(feature = "egui")]
+#[test]
+fn test_egui_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_both_files() {
+    use std::sync::{Arc, Condvar, Mutex};
+
+    struct ReorderingEguiChanView {
+        inner: rschan::egui_view::ChanEguiView,
+        fast_finished: Arc<(Mutex<bool>, Condvar)>,
+    }
+
+    impl bough_egui::PluginView<rschan::ChanCore> for ReorderingEguiChanView {
+        fn ui(
+            &mut self,
+            ui: &mut egui::Ui,
+            core: &rschan::ChanCore,
+            tab_id: bough_core::TabId,
+            route: &rschan::model::tab::ChanRoute,
+            snap: bough_runtime::PluginSnapshot<
+                '_,
+                rschan::model::tab::ChanRoute,
+                rschan::model::session::TabSession,
+                bough_runtime::MediaStore,
+            >,
+            ctx: &bough_egui::EguiViewContext<'_>,
+            emit: &mut dyn FnMut(Message),
+        ) {
+            self.inner.ui(ui, core, tab_id, route, snap, ctx, emit);
+        }
+
+        fn offscreen_screenshot_renderer(&self) -> Option<bough_egui::OffscreenScreenshotRenderer> {
+            let fast_finished = Arc::clone(&self.fast_finished);
+            Some(Arc::new(move |payload, _private_bytes| {
+                let job = payload
+                    .downcast_ref::<rschan::core::screenshot::ChanScreenshotJob>()
+                    .ok_or_else(|| "invalid job".to_string())?;
+                let is_multi_post = job.plan.post_nos.len() > 1;
+                if is_multi_post && bough_runtime::screenshot_worker_concurrency() >= 2 {
+                    let (lock, cvar) = &*fast_finished;
+                    let mut done = lock.lock().expect("lock");
+                    let deadline =
+                        std::time::Instant::now() + std::time::Duration::from_millis(800);
+                    while !*done {
+                        let now = std::time::Instant::now();
+                        if now >= deadline {
+                            break;
+                        }
+                        let (next, res) = cvar
+                            .wait_timeout(done, deadline.saturating_duration_since(now))
+                            .expect("wait");
+                        done = next;
+                        if res.timed_out() {
+                            break;
+                        }
+                    }
+                }
+                let (w, h, color) = if is_multi_post {
+                    (24_u32, 48_u32, [220_u8, 30, 40, 255])
+                } else {
+                    (10_u32, 12_u32, [20_u8, 210, 60, 255])
+                };
+                let img = RgbaImage::from_pixel(w, h, Rgba(color));
+                let mut png_bytes = Vec::new();
+                image::DynamicImage::ImageRgba8(img.clone())
+                    .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+                    .expect("encode png");
+                if !is_multi_post {
+                    let (lock, cvar) = &*fast_finished;
+                    *lock.lock().expect("lock") = true;
+                    cvar.notify_all();
+                }
+                Ok(bough_runtime::RenderedScreenshot {
+                    width: w,
+                    height: h,
+                    rgba: Arc::new(img.into_raw()),
+                    png_bytes,
+                })
+            }))
+        }
+    }
+
+    if bough_runtime::screenshot_worker_concurrency() < 2 {
+        return;
+    }
+
+    let sandbox = TestSandbox::new("egui_out_of_order_screenshots");
+    let profile =
+        ShellProfile::sandboxed("rschan-egui", "rschan", true, &sandbox).with_toolkit_id("egui");
+    let mut router = ViewRouter::new();
+    router.register_core_and_view(
+        rschan::ChanCore::new_plugin(),
+        ReorderingEguiChanView {
+            inner: rschan::egui_view::ChanEguiView::new(),
+            fast_finished: Arc::new((Mutex::new(false), Condvar::new())),
+        },
+    );
+    let mut init_tree: TabTree<PluginRoute> = TabTree::new();
+    init_tree.add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
+    let mut shell = BrowserShell::new_with_tree(profile, router, init_tree);
+    let shots_dir = sandbox.join("reordered_shots");
+    std::fs::create_dir_all(&shots_dir).expect("create reordered_shots");
+    for msg in [
+        SettingsMessage::SiteApiBaseChanged("http://127.0.0.1:9".to_string()),
+        SettingsMessage::SaveSiteConfig,
+        SettingsMessage::ScreenshotsInputChanged(shots_dir.to_string_lossy().to_string()),
+        SettingsMessage::SaveScreenshotsDirectory,
+    ] {
+        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, Message::Settings(msg));
+    }
+
+    shell.submit_url("/g/thread/720100");
+    let tab_id = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("active tab");
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(Thread::new(vec![
+                Post {
+                    no: 720_100,
+                    resto: 0,
+                    time: 1_710_720_100,
+                    name: "Anonymous".to_string(),
+                    sub: Some("Reordered Egui".to_string()),
+                    com: Some("OP".to_string()),
+                    ..Default::default()
+                },
+                Post {
+                    no: 720_101,
+                    resto: 720_100,
+                    time: 1_710_720_110,
+                    name: "Anonymous".to_string(),
+                    com: Some("Reply".to_string()),
+                    ..Default::default()
+                },
+            ])),
+        },
+    );
+
+    // Dispatch seq 1 (full thread -> 24x48, waits for seq 2) then seq 2 (single post -> 10x12, finishes first)
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(rschan::model::command::AppCommand::ScreenshotThread),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(rschan::model::command::AppCommand::ScreenshotSelectedPosts),
+    );
+    assert!(shell.wait_for_pending_screenshots(std::time::Duration::from_secs(10)));
+
+    let mut saved_pngs = Vec::new();
+    find_png_files(&shots_dir, &mut saved_pngs);
+    assert_eq!(
+        saved_pngs.len(),
+        2,
+        "Both overlapping non-private screenshots must write their PNG files to disk"
+    );
+
+    match shell.sandbox_clipboard() {
+        Some(ClipboardPayload::RgbaImage { width, height, .. }) => {
+            assert_eq!(
+                (*width, *height),
+                (10, 12),
+                "Newer seq 2 (10x12) must win sandbox_clipboard over older seq 1 (24x48)"
+            );
+        }
+        other => panic!("expected 10x12 RgbaImage in sandbox_clipboard, got {other:?}"),
+    }
+    let status = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .and_then(|s| s.screenshot_status.as_deref())
+        .unwrap_or("");
+    assert!(
+        status.contains("-p720100.png"),
+        "Newer seq 2 status banner must win over older seq 1, got {status:?}"
+    );
+}
+
+#[cfg(feature = "egui")]
+#[test]
+fn test_egui_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_without_leak() {
+    if !bough_egui::is_offscreen_wgpu_available() {
+        return;
+    }
+
+    let (sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_private_tab_in_flight_screenshot_epoch_cancel");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let shots_dir = sandbox.join("priv_epoch_shots");
+    std::fs::create_dir_all(&shots_dir).expect("create priv_epoch_shots");
+    for msg in [
+        SettingsMessage::ScreenshotsInputChanged(shots_dir.to_string_lossy().to_string()),
+        SettingsMessage::SaveScreenshotsDirectory,
+    ] {
+        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, Message::Settings(msg));
+    }
+
+    let wid = shell.workspace().focused_id().expect("primary wid");
+    shell.execute_shell_command(Some(wid), ShellCommand::NewPrivateWindow);
+    let priv_wid = shell.workspace().focused_id().expect("priv wid");
+    shell.submit_url("/g/thread/889100");
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        },
+    );
+    let priv_tid = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("private tab id");
+
+    let priv_tim = 1_710_889_100_444_u64;
+    let priv_post = Post {
+        no: 889_100,
+        resto: 0,
+        time: 1_710_889_100,
+        name: "Anonymous".to_string(),
+        com: Some("Ephemeral private post cancelled on AllPrivateClosed".to_string()),
+        tim: Some(priv_tim),
+        filename: Some("secret_cyan".to_string()),
+        ext: Some(".png".to_string()),
+        fsize: Some(16_000),
+        w: Some(200),
+        h: Some(150),
+        tn_w: Some(200),
+        tn_h: Some(150),
+        ..Default::default()
+    };
+    let mut cyan_png = Vec::new();
+    image::DynamicImage::ImageRgba8(RgbaImage::from_pixel(200, 150, Rgba([20, 220, 220, 255])))
+        .write_to(&mut Cursor::new(&mut cyan_png), ImageFormat::Png)
+        .expect("encode cyan png");
+    let thumb_ephem =
+        rschan::model::api::ChanClient::private_thread_thumbnail_key("g", 889_100, &priv_post);
+    shell
+        .media_store_mut()
+        .store_private_bytes(&thumb_ephem, cyan_png.clone());
+    let client_ref = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .client
+        .clone();
+    if let Ok(mut g) = client_ref.private_bytes().write()
+        && let MediaKey::Ephemeral(k) = &thumb_ephem
+    {
+        g.insert(k.clone(), std::sync::Arc::new(cyan_png));
+    }
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id: priv_tid,
+            result: Ok(Thread::new(vec![priv_post])),
+        },
+    );
+
+    // Trigger PrivateTab screenshot onto background wgpu worker
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(rschan::model::command::AppCommand::ScreenshotSelectedPosts),
+    );
+
+    // Immediately close the PrivateWindow (`AllPrivateClosed`) BEFORE draining background completion!
+    shell.execute_shell_command(Some(priv_wid), ShellCommand::CloseActiveTab);
+    assert!(
+        shell.workspace().all_private_live_tab_ids().is_empty(),
+        "All private tabs must now be closed"
+    );
+
+    // Drain background screenshot worker completion after AllPrivateClosed
+    assert!(shell.wait_for_pending_screenshots(std::time::Duration::from_secs(10)));
+
+    let mut leaked_pngs = Vec::new();
+    find_png_files(&sandbox, &mut leaked_pngs);
+    assert!(
+        leaked_pngs.is_empty(),
+        "Zero PNG files may be written when PrivateTab closes mid-screenshot, found {leaked_pngs:?}"
+    );
+    assert!(
+        shell.sandbox_clipboard().is_none(),
+        "PrivateTab screenshot finishing after AllPrivateClosed must NEVER leak to sandbox_clipboard"
+    );
+    assert!(
+        shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .last_clipboard_payload
+            .is_none(),
+        "PrivateTab screenshot finishing after AllPrivateClosed must NEVER leak to last_clipboard_payload"
+    );
 }
 
 #[cfg(feature = "egui")]

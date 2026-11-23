@@ -2184,6 +2184,33 @@ impl PluginView<ChanCore> for ChanIcedView {
         })
     }
 
+    fn offscreen_screenshot_renderer(&self) -> Option<bough_iced::OffscreenScreenshotRenderer> {
+        Some(std::sync::Arc::new(|payload, private_bytes, palette| {
+            let Some(core_job) = payload.downcast_ref::<ChanScreenshotJob>() else {
+                return Err("Invalid screenshot payload for ChanIcedView".to_string());
+            };
+            let mut render_job = ScreenshotRenderJob::from_core_job(core_job);
+            let job_empty = render_job
+                .client
+                .private_bytes()
+                .read()
+                .map_or(true, |g| g.is_empty());
+            let fb_nonempty = private_bytes.read().is_ok_and(|g| !g.is_empty());
+            if job_empty && fb_nonempty {
+                render_job.client.bind_private_bytes(private_bytes.clone());
+            }
+            render_job.palette = palette;
+            render_job.save_dest = None;
+            let out = render_job.execute()?;
+            Ok(RuntimeRenderedScreenshot {
+                width: out.width,
+                height: out.height,
+                rgba: std::sync::Arc::new(out.rgba),
+                png_bytes: out.png_bytes,
+            })
+        }))
+    }
+
     fn visual_subscription(
         &self,
         _core: &ChanCore,
