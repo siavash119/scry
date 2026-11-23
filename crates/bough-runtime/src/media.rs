@@ -440,7 +440,7 @@ impl WorkerQueue {
             let Some(job) = self.tiled_jobs.remove(&key) else {
                 continue;
             };
-            if job.ready_at <= now {
+            if job.ready_at <= now && !self.active_tiled_keys.contains(&key) {
                 self.active_jobs = self.active_jobs.saturating_add(1);
                 self.active_tiled_keys.insert(key.clone());
                 return Some(WorkerJob::Tiled(key, job));
@@ -456,8 +456,9 @@ impl WorkerQueue {
             return Some(Duration::ZERO);
         }
         self.tiled_jobs
-            .values()
-            .map(|j| j.ready_at.saturating_duration_since(now))
+            .iter()
+            .filter(|(k, _)| !self.active_tiled_keys.contains(*k))
+            .map(|(_, j)| j.ready_at.saturating_duration_since(now))
             .min()
     }
 }
@@ -470,10 +471,34 @@ struct MediaStoreShared {
     full_images: RwLock<HashMap<MediaKey, Arc<image::RgbaImage>>>,
     pending_gpu_decodes: Mutex<PendingGpuDecodeList>,
     tiled_renders: RwLock<HashMap<TiledRenderKey, Arc<TiledRgbaImage>>>,
+    inflight_decodes: Mutex<HashSet<MediaKey>>,
+    decode_condvar: Condvar,
     queue: Mutex<WorkerQueue>,
     condvar: Condvar,
     idle_condvar: Condvar,
     completion_notify: Arc<tokio::sync::Notify>,
+}
+
+struct InflightDecodeGuard<'a> {
+    shared: &'a MediaStoreShared,
+    key: MediaKey,
+}
+
+impl Drop for InflightDecodeGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut inflight) = self.shared.inflight_decodes.lock() {
+            inflight.remove(&self.key);
+            let now_empty = inflight.is_empty();
+            drop(inflight);
+            self.shared.decode_condvar.notify_all();
+            if now_empty
+                && let Ok(q) = self.shared.queue.lock()
+                && q.is_idle()
+            {
+                self.shared.idle_condvar.notify_all();
+            }
+        }
+    }
 }
 
 impl MediaStoreShared {
@@ -486,11 +511,20 @@ impl MediaStoreShared {
             full_images: RwLock::new(HashMap::new()),
             pending_gpu_decodes: Mutex::new(Vec::new()),
             tiled_renders: RwLock::new(HashMap::new()),
+            inflight_decodes: Mutex::new(HashSet::new()),
+            decode_condvar: Condvar::new(),
             queue: Mutex::new(WorkerQueue::default()),
             condvar: Condvar::new(),
             idle_condvar: Condvar::new(),
             completion_notify: Arc::new(tokio::sync::Notify::new()),
         }
+    }
+
+    fn has_inflight_decodes(&self) -> bool {
+        self.inflight_decodes
+            .lock()
+            .ok()
+            .is_some_and(|g| !g.is_empty())
     }
 
     fn has_private_bytes(&self, key: &MediaKey) -> bool {
@@ -530,10 +564,29 @@ impl MediaStoreShared {
         }
         if let Ok(mut q) = self.queue.lock() {
             q.remove_key(key);
-            if q.is_idle() {
+            if q.is_idle() && !self.has_inflight_decodes() {
                 self.idle_condvar.notify_all();
             }
         }
+    }
+
+    fn lookup_cached_full_image(
+        &self,
+        key: &MediaKey,
+        expected_epoch: MediaCacheEpoch,
+    ) -> Result<Option<Arc<image::RgbaImage>>, ()> {
+        let Ok(ep) = self.epochs.read() else {
+            return Err(());
+        };
+        if !self.is_epoch_valid_under_lock(&ep, key, expected_epoch) {
+            return Err(());
+        }
+        let cached = self
+            .full_images
+            .read()
+            .ok()
+            .and_then(|guard| guard.get(key).cloned());
+        Ok(cached)
     }
 
     fn decode_or_get_full_image(
@@ -541,17 +594,35 @@ impl MediaStoreShared {
         key: &MediaKey,
         expected_epoch: MediaCacheEpoch,
     ) -> Option<Arc<image::RgbaImage>> {
-        if let Ok(ep) = self.epochs.read() {
-            if !self.is_epoch_valid_under_lock(&ep, key, expected_epoch) {
+        let _decode_guard = loop {
+            match self.lookup_cached_full_image(key, expected_epoch) {
+                Ok(Some(existing)) => return Some(existing),
+                Ok(None) => {}
+                Err(()) => return None,
+            }
+
+            let Ok(mut inflight) = self.inflight_decodes.lock() else {
                 return None;
+            };
+            if inflight.contains(key) {
+                match self.decode_condvar.wait(inflight) {
+                    Ok(_) => continue,
+                    Err(_) => return None,
+                }
             }
-            if let Ok(guard) = self.full_images.read()
-                && let Some(existing) = guard.get(key)
-            {
-                return Some(Arc::clone(existing));
-            }
-        } else {
-            return None;
+            inflight.insert(key.clone());
+            break InflightDecodeGuard {
+                shared: self,
+                key: key.clone(),
+            };
+        };
+
+        // Re-check after claiming `inflight_decodes` in case a sibling worker populated
+        // `full_images` and released its guard right before we locked `inflight_decodes`.
+        match self.lookup_cached_full_image(key, expected_epoch) {
+            Ok(Some(existing)) => return Some(existing),
+            Ok(None) => {}
+            Err(()) => return None,
         }
 
         let decoded = match key {
@@ -682,33 +753,46 @@ impl MediaStoreShared {
     }
 }
 
+fn media_worker_pool_size() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 4))
+        .unwrap_or(2)
+}
+
 struct MediaWorkerOwner {
     shared: Arc<MediaStoreShared>,
-    join_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
+    worker_count: usize,
+    join_handles: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
 impl MediaWorkerOwner {
     fn new(private_bytes: SharedPrivateBytes) -> Self {
         Self {
             shared: Arc::new(MediaStoreShared::new(private_bytes)),
-            join_handle: Mutex::new(None),
+            worker_count: media_worker_pool_size(),
+            join_handles: Mutex::new(Vec::new()),
         }
     }
 
     fn ensure_spawned(&self) {
-        let Ok(mut jh_guard) = self.join_handle.lock() else {
+        let Ok(mut jh_guard) = self.join_handles.lock() else {
             return;
         };
-        if jh_guard.is_some() {
+        if !jh_guard.is_empty() {
             return;
         }
-        let shared = Arc::clone(&self.shared);
-        if let Ok(handle) = std::thread::Builder::new()
-            .name("bough-media-worker".to_string())
-            .spawn(move || Self::worker_loop(shared))
-        {
-            *jh_guard = Some(handle);
+        let count = self.worker_count.max(2);
+        let mut handles = Vec::with_capacity(count);
+        for idx in 0..count {
+            let shared = Arc::clone(&self.shared);
+            if let Ok(handle) = std::thread::Builder::new()
+                .name(format!("bough-media-worker-{idx}"))
+                .spawn(move || Self::worker_loop(shared))
+            {
+                handles.push(handle);
+            }
         }
+        *jh_guard = handles;
     }
 
     fn worker_loop(shared: Arc<MediaStoreShared>) {
@@ -731,7 +815,9 @@ impl MediaWorkerOwner {
                             Err(_) => return,
                         }
                     } else {
-                        shared.idle_condvar.notify_all();
+                        if q.is_idle() && !shared.has_inflight_decodes() {
+                            shared.idle_condvar.notify_all();
+                        }
                         match shared.condvar.wait(q) {
                             Ok(next_q) => q = next_q,
                             Err(_) => return,
@@ -756,7 +842,7 @@ impl MediaWorkerOwner {
                 if let Some(ref tk) = tiled_key_to_clear {
                     q.active_tiled_keys.remove(tk);
                 }
-                if q.is_idle() {
+                if q.is_idle() && !shared.has_inflight_decodes() {
                     shared.idle_condvar.notify_all();
                 }
             }
@@ -771,12 +857,15 @@ impl Drop for MediaWorkerOwner {
             q.clear_all();
         }
         self.shared.condvar.notify_all();
+        self.shared.decode_condvar.notify_all();
         self.shared.idle_condvar.notify_all();
-        if let Ok(mut jh_guard) = self.join_handle.lock()
-            && let Some(jh) = jh_guard.take()
-            && jh.thread().id() != std::thread::current().id()
-        {
-            let _ = jh.join();
+        if let Ok(mut jh_guard) = self.join_handles.lock() {
+            let current_id = std::thread::current().id();
+            for jh in jh_guard.drain(..) {
+                if jh.thread().id() != current_id {
+                    let _ = jh.join();
+                }
+            }
         }
         crate::player::purge_ephemeral_player_files();
     }
@@ -864,21 +953,21 @@ impl MediaStore {
 
     /// Blocks up to `timeout` until all queued and active background decode/resample jobs complete.
     pub fn wait_for_background_idle(&self, timeout: Duration) -> bool {
+        let s = &self.owner.shared;
         let has_worker = self
             .owner
-            .join_handle
+            .join_handles
             .lock()
             .ok()
-            .is_some_and(|g| g.is_some());
-        if !has_worker {
+            .is_some_and(|g| !g.is_empty());
+        if !has_worker && !s.has_inflight_decodes() {
             return true;
         }
-        let s = &self.owner.shared;
         let deadline = Instant::now() + timeout;
         let Ok(mut q) = s.queue.lock() else {
             return false;
         };
-        while !q.is_idle() && !q.shutdown {
+        while (!q.is_idle() || s.has_inflight_decodes()) && !q.shutdown {
             let now = Instant::now();
             let Some(remaining) = deadline.checked_duration_since(now) else {
                 return false;
@@ -886,7 +975,7 @@ impl MediaStore {
             match s.idle_condvar.wait_timeout(q, remaining) {
                 Ok((next_q, timeout_res)) => {
                     q = next_q;
-                    if timeout_res.timed_out() && !q.is_idle() {
+                    if timeout_res.timed_out() && (!q.is_idle() || s.has_inflight_decodes()) {
                         return false;
                     }
                 }
@@ -894,6 +983,26 @@ impl MediaStore {
             }
         }
         true
+    }
+
+    /// Alias for [`Self::wait_for_background_idle`] blocking up to `timeout` until all queued
+    /// jobs, active worker jobs, and in-flight decodes have settled.
+    pub fn wait_until_idle(&self, timeout: Duration) -> bool {
+        self.wait_for_background_idle(timeout)
+    }
+
+    /// Names of spawned background media worker threads (`bough-media-worker-0..N`).
+    pub fn worker_thread_names(&self) -> Vec<String> {
+        self.owner
+            .join_handles
+            .lock()
+            .ok()
+            .map(|g| {
+                g.iter()
+                    .map(|jh| jh.thread().name().unwrap_or_default().to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub fn private_bytes(&self) -> &SharedPrivateBytes {
@@ -964,40 +1073,57 @@ impl MediaStore {
         self.invalidate_key(key);
     }
 
+    /// Evicts cached buffers and bumps the per-key [`MediaCacheEpoch`] for `key`.
+    pub fn evict_key(&self, key: impl Into<MediaKey>) {
+        self.invalidate_key(key);
+    }
+
     fn cache_probed_dimensions(
         &self,
         key: &MediaKey,
         dims: (u32, u32),
         expected_epoch: MediaCacheEpoch,
-    ) {
+    ) -> bool {
         if dims.0 == 0 || dims.1 == 0 {
-            return;
+            return false;
         }
         let s = &self.owner.shared;
-        if let Ok(ep) = s.epochs.read()
-            && s.is_epoch_valid_under_lock(&ep, key, expected_epoch)
-            && let Ok(mut guard) = s.full_dimensions.write()
-        {
+        let Ok(ep) = s.epochs.read() else {
+            return false;
+        };
+        if !s.is_epoch_valid_under_lock(&ep, key, expected_epoch) {
+            return false;
+        }
+        if let Ok(mut guard) = s.full_dimensions.write() {
             if guard.len() >= MAX_CACHED_IMAGE_HANDLES {
                 guard.clear();
             }
             guard.insert(key.clone(), dims);
         }
+        true
     }
 
     fn probe_header_dimensions(&self, key: &MediaKey) -> Option<(u32, u32)> {
         let s = &self.owner.shared;
-        if let Ok(guard) = s.full_dimensions.read()
-            && let Some(&dims) = guard.get(key)
-        {
-            return (dims.0 > 1 || dims.1 > 1).then_some(dims);
-        }
-        let epoch = self.current_epoch_for(key)?;
+        let epoch = {
+            let ep = s.epochs.read().ok()?;
+            if key.is_ephemeral() && !s.has_private_bytes(key) {
+                return None;
+            }
+            if let Ok(guard) = s.full_dimensions.read()
+                && let Some(&dims) = guard.get(key)
+            {
+                return (dims.0 > 1 || dims.1 > 1).then_some(dims);
+            }
+            ep.snapshot(key)
+        };
         if let Ok(guard) = s.full_images.read()
             && let Some(img) = guard.get(key)
         {
             let dims = (img.width(), img.height());
-            self.cache_probed_dimensions(key, dims, epoch);
+            if !self.cache_probed_dimensions(key, dims, epoch) {
+                return None;
+            }
             return (dims.0 > 1 || dims.1 > 1).then_some(dims);
         }
 
@@ -1036,7 +1162,9 @@ impl MediaStore {
             }
         }?;
 
-        self.cache_probed_dimensions(key, probed, epoch);
+        if !self.cache_probed_dimensions(key, probed, epoch) {
+            return None;
+        }
         (probed.0 > 1 || probed.1 > 1).then_some(probed)
     }
 
@@ -1059,8 +1187,13 @@ impl MediaStore {
         &self,
         key: &MediaKey,
     ) -> Option<(MediaCacheEpoch, DecodedRgbaBuffer)> {
-        let epoch = self.current_epoch_for(key)?;
-        let guard = self.owner.shared.preview_buffers.read().ok()?;
+        let s = &self.owner.shared;
+        let ep = s.epochs.read().ok()?;
+        if key.is_ephemeral() && !s.has_private_bytes(key) {
+            return None;
+        }
+        let epoch = ep.snapshot(key);
+        let guard = s.preview_buffers.read().ok()?;
         let existing = guard.get(key)?;
         (existing.width > 1 || existing.height > 1).then(|| (epoch, existing.clone()))
     }
@@ -1081,10 +1214,11 @@ impl MediaStore {
         }?;
 
         let s = &self.owner.shared;
-        if let Ok(ep) = s.epochs.read()
-            && s.is_epoch_valid_under_lock(&ep, key, epoch)
-            && let Ok(mut guard) = s.preview_buffers.write()
-        {
+        let ep = s.epochs.read().ok()?;
+        if !s.is_epoch_valid_under_lock(&ep, key, epoch) {
+            return None;
+        }
+        if let Ok(mut guard) = s.preview_buffers.write() {
             if guard.len() >= MAX_CACHED_IMAGE_HANDLES {
                 guard.clear();
             }
@@ -1148,17 +1282,25 @@ impl MediaStore {
         target_physical_w: u32,
         target_physical_h: u32,
     ) -> Option<(MediaCacheEpoch, Arc<TiledRgbaImage>)> {
-        let epoch = self.current_epoch_for(key)?;
+        let s = &self.owner.shared;
         let phys_w = target_physical_w.max(1);
         let phys_h = target_physical_h.max(1);
         let cache_key = (key.clone(), phys_w, phys_h);
-        if let Ok(guard) = self.owner.shared.tiled_renders.read()
-            && let Some(existing) = guard.get(&cache_key)
-        {
-            return Some((epoch, Arc::clone(existing)));
-        }
+        let epoch = {
+            let ep = s.epochs.read().ok()?;
+            if key.is_ephemeral() && !s.has_private_bytes(key) {
+                return None;
+            }
+            let snap = ep.snapshot(key);
+            if let Ok(guard) = s.tiled_renders.read()
+                && let Some(existing) = guard.get(&cache_key)
+            {
+                return Some((snap, Arc::clone(existing)));
+            }
+            snap
+        };
 
-        let src = self.owner.shared.decode_or_get_full_image(key, epoch)?;
+        let src = s.decode_or_get_full_image(key, epoch)?;
         let tiled = if src.width() == phys_w && src.height() == phys_h {
             slice_rgba_into_sync_tiles(&src)
         } else {
@@ -1171,11 +1313,11 @@ impl MediaStore {
             slice_rgba_into_sync_tiles(&resampled)
         };
         let shared = Arc::new(tiled);
-        let s = &self.owner.shared;
-        if let Ok(ep) = s.epochs.read()
-            && s.is_epoch_valid_under_lock(&ep, key, epoch)
-            && let Ok(mut guard) = s.tiled_renders.write()
-        {
+        let ep = s.epochs.read().ok()?;
+        if !s.is_epoch_valid_under_lock(&ep, key, epoch) {
+            return None;
+        }
+        if let Ok(mut guard) = s.tiled_renders.write() {
             if guard.len() >= MAX_CACHED_TILED_RENDERS {
                 guard.clear();
             }
@@ -1201,17 +1343,25 @@ impl MediaStore {
         target_physical_w: u32,
         target_physical_h: u32,
     ) -> Option<(MediaCacheEpoch, Arc<TiledRgbaImage>)> {
-        let epoch = self.current_epoch_for(key)?;
+        let s = &self.owner.shared;
         let phys_w = target_physical_w.max(1);
         let phys_h = target_physical_h.max(1);
         let cache_key = (key.clone(), phys_w, phys_h);
-        let has_prior_tiled = if let Ok(guard) = self.owner.shared.tiled_renders.read() {
-            if let Some(existing) = guard.get(&cache_key) {
-                return Some((epoch, Arc::clone(existing)));
+        let (epoch, has_prior_tiled) = {
+            let ep = s.epochs.read().ok()?;
+            if key.is_ephemeral() && !s.has_private_bytes(key) {
+                return None;
             }
-            guard.keys().any(|(k, _, _)| k == key)
-        } else {
-            false
+            let snap = ep.snapshot(key);
+            let prior = if let Ok(guard) = s.tiled_renders.read() {
+                if let Some(existing) = guard.get(&cache_key) {
+                    return Some((snap, Arc::clone(existing)));
+                }
+                guard.keys().any(|(k, _, _)| k == key)
+            } else {
+                false
+            };
+            (snap, prior)
         };
 
         self.owner.ensure_spawned();
@@ -1356,7 +1506,7 @@ impl MediaStore {
             }
             if let Ok(mut q) = s.queue.lock() {
                 q.purge_private(&purged_keys);
-                if q.is_idle() {
+                if q.is_idle() && !s.has_inflight_decodes() {
                     s.idle_condvar.notify_all();
                 }
             }
@@ -1393,12 +1543,438 @@ impl MediaStore {
             }
             if let Ok(mut q) = s.queue.lock() {
                 q.clear_all();
-                if q.is_idle() {
+                if q.is_idle() && !s.has_inflight_decodes() {
                     s.idle_condvar.notify_all();
                 }
             }
         }
         self.gifs.clear();
         self.private_gif_keys.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bough_core::TestSandbox;
+    use image::{ImageFormat, Rgba, RgbaImage};
+
+    fn encode_solid_png(w: u32, h: u32, color: [u8; 4]) -> Vec<u8> {
+        let img = RgbaImage::from_pixel(w, h, Rgba(color));
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+            .expect("encode test png");
+        out
+    }
+
+    fn encode_patterned_png(w: u32, h: u32, seed: u8) -> Vec<u8> {
+        let mut raw = vec![0u8; (w as usize) * (h as usize) * 4];
+        let mut state: u32 = u32::from(seed).wrapping_mul(0x9E37_79B9).wrapping_add(1);
+        for px in raw.as_chunks_mut::<4>().0 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            px[0] = (state & 0xFF) as u8;
+            px[1] = ((state >> 8) & 0xFF) as u8;
+            px[2] = ((state >> 16) & 0xFF) as u8;
+            px[3] = 255;
+        }
+        let img = RgbaImage::from_raw(w, h, raw).expect("build patterned rgba");
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+            .expect("encode patterned png");
+        out
+    }
+
+    #[tokio::test]
+    async fn test_multi_worker_pool_parallel_execution_wait_until_idle_and_drop_join() {
+        let sandbox = TestSandbox::new("media_store_multi_worker_pool");
+        let expected_workers = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(2, 4))
+            .unwrap_or(2);
+        assert!((2..=4).contains(&expected_workers));
+
+        let shared_priv: SharedPrivateBytes = Arc::new(RwLock::new(HashMap::new()));
+        assert_eq!(Arc::strong_count(&shared_priv), 1);
+
+        let store = MediaStore::with_shared_private_bytes(Arc::clone(&shared_priv));
+        store.set_progressive_async(true);
+        assert!(store.worker_thread_names().is_empty());
+
+        // Prepare one large ephemeral image and three disk images in TestSandbox.
+        let blocked_ephem = MediaKey::ephemeral("blocked_worker_0.png");
+        store.store_private_bytes(&blocked_ephem, encode_patterned_png(1024, 1024, 7));
+
+        let mut disk_keys = Vec::new();
+        for idx in 0..3u8 {
+            let p = sandbox.join(format!("parallel_{idx}.png"));
+            std::fs::write(&p, encode_solid_png(640, 480, [idx * 60 + 20, 120, 200, 255]))
+                .expect("write disk png");
+            disk_keys.push(MediaKey::from(p.as_path()));
+        }
+
+        // Enqueue `blocked_ephem` first (FIFO index 0), then hold a write guard on `shared_priv`
+        // on a dedicated OS thread so the worker that pops `blocked_ephem` blocks deterministically
+        // on `private_bytes.read()`. Sibling workers (`1..N`) must still decode all three `Disk`
+        // keys concurrently without stalling!
+        store.enqueue_direct_gpu_decode(blocked_ephem.clone());
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let holder_priv = Arc::clone(&shared_priv);
+        let holder_thread = std::thread::spawn(move || {
+            let _guard = holder_priv.write().expect("acquire private_bytes write guard");
+            locked_tx.send(()).expect("signal write guard held");
+            let _ = release_rx.recv();
+        });
+        locked_rx.recv().expect("wait for write guard");
+
+        let notify = store.completion_notify();
+        for dk in &disk_keys {
+            store.enqueue_direct_gpu_decode(dk.clone());
+        }
+
+        let expected_names: Vec<String> = (0..expected_workers)
+            .map(|i| format!("bough-media-worker-{i}"))
+            .collect();
+        assert_eq!(store.worker_thread_names(), expected_names);
+
+        let mut completed_disk = HashSet::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while completed_disk.len() < disk_keys.len() {
+            for (k, _, img) in store.drain_pending_gpu_decodes() {
+                if disk_keys.contains(&k) {
+                    assert_eq!((img.width(), img.height()), (640, 480));
+                    completed_disk.insert(k);
+                }
+            }
+            if completed_disk.len() == disk_keys.len() {
+                break;
+            }
+            let now = tokio::time::Instant::now();
+            assert!(
+                now < deadline,
+                "Sibling media workers failed to complete disk decodes while worker 0 was blocked; completed {}/{}",
+                completed_disk.len(),
+                disk_keys.len()
+            );
+            let _ = tokio::time::timeout(deadline - now, notify.notified()).await;
+        }
+        assert_eq!(completed_disk.len(), disk_keys.len());
+
+        // Release `blocked_ephem` and verify `wait_until_idle` drains the blocked worker cleanly.
+        let _ = release_tx.send(());
+        holder_thread.join().expect("join write guard holder");
+        assert!(store.wait_until_idle(Duration::from_secs(5)));
+        let remaining = store.drain_pending_gpu_decodes();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].0, blocked_ephem);
+        assert_eq!((remaining[0].2.width(), remaining[0].2.height()), (1024, 1024));
+
+        // Enqueue heavy multi-key work and drop `store` immediately without waiting:
+        // `Drop` must join every `bough-media-worker-0..N` thread before returning, dropping
+        // every worker's `Arc<MediaStoreShared>` so `shared_priv` strong_count is immediately 1.
+        for idx in 0..4u8 {
+            let p = sandbox.join(format!("drop_inflight_{idx}.png"));
+            std::fs::write(&p, encode_patterned_png(900, 900, idx + 40)).expect("write drop png");
+            let k = MediaKey::from(p.as_path());
+            let _ = store.peek_or_enqueue_tiled_rgba(&k, 700, 700);
+        }
+        drop(store);
+        assert_eq!(
+            Arc::strong_count(&shared_priv),
+            1,
+            "All bough-media-worker-0..N threads must be joined before MediaStore::drop returns"
+        );
+    }
+
+    #[test]
+    fn test_per_key_inflight_decode_coalescing_shares_single_arc_and_cleans_up_on_invalid_decode() {
+        use std::sync::Barrier;
+
+        let sandbox = TestSandbox::new("media_store_decode_coalescing");
+        let store = MediaStore::new();
+        store.set_progressive_async(true);
+
+        // 1. Corrupt / invalid image early-return must release the RAII in-flight guard cleanly
+        // without stranding waiters or blocking `wait_until_idle`, and recover once valid bytes exist.
+        let bad_path = sandbox.join("corrupt_then_valid.png");
+        std::fs::write(&bad_path, b"not-a-valid-image-stream").expect("write corrupt file");
+        let bad_key = MediaKey::from(bad_path.as_path());
+
+        let bad_barrier = Arc::new(Barrier::new(3));
+        let (bad_r1, bad_r2) = std::thread::scope(|s| {
+            let st1 = store.shallow_static_clone();
+            let b1 = Arc::clone(&bad_barrier);
+            let k1 = bad_key.clone();
+            let h1 = s.spawn(move || {
+                b1.wait();
+                st1.resolve_full_image_with_epoch(&k1)
+            });
+
+            let st2 = store.shallow_static_clone();
+            let b2 = Arc::clone(&bad_barrier);
+            let k2 = bad_key.clone();
+            let h2 = s.spawn(move || {
+                b2.wait();
+                st2.resolve_full_image_with_epoch(&k2)
+            });
+
+            store.enqueue_direct_gpu_decode(bad_key.clone());
+            let _ = store.peek_or_enqueue_tiled_rgba(&bad_key, 400, 300);
+            bad_barrier.wait();
+
+            (
+                h1.join().expect("join bad_r1"),
+                h2.join().expect("join bad_r2"),
+            )
+        });
+        assert!(bad_r1.is_none());
+        assert!(bad_r2.is_none());
+        assert!(store.wait_until_idle(Duration::from_secs(5)));
+
+        // Replace corrupt file with valid PNG and evict key: decode must succeed immediately
+        // (proving `bad_key` was removed from `inflight_decodes` on early return).
+        std::fs::write(&bad_path, encode_solid_png(320, 240, [30, 180, 90, 255]))
+            .expect("overwrite valid png");
+        store.evict_key(&bad_key);
+        let (_, recovered) = store
+            .resolve_full_image_with_epoch(&bad_key)
+            .expect("decode recovered png");
+        assert_eq!((recovered.width(), recovered.height()), (320, 240));
+
+        // 2. Concurrent DirectGpu + Tiled worker jobs + barrier-synchronized callers on the same
+        // large patterned PNG must perform a single full-image decode and share the exact same Arc!
+        let heavy_path = sandbox.join("coalesced_heavy.png");
+        std::fs::write(&heavy_path, encode_patterned_png(1600, 1200, 99))
+            .expect("write heavy patterned png");
+        let heavy_key = MediaKey::from(heavy_path.as_path());
+
+        let barrier = Arc::new(Barrier::new(3));
+        let (res_a, res_b) = std::thread::scope(|s| {
+            let st_a = store.shallow_static_clone();
+            let b_a = Arc::clone(&barrier);
+            let k_a = heavy_key.clone();
+            let h_a = s.spawn(move || {
+                b_a.wait();
+                st_a.resolve_full_image_with_epoch(&k_a)
+            });
+
+            let st_b = store.shallow_static_clone();
+            let b_b = Arc::clone(&barrier);
+            let k_b = heavy_key.clone();
+            let h_b = s.spawn(move || {
+                b_b.wait();
+                st_b.resolve_full_image_with_epoch(&k_b)
+            });
+
+            store.enqueue_direct_gpu_decode(heavy_key.clone());
+            let _ = store.peek_or_enqueue_tiled_rgba(&heavy_key, 1200, 900);
+            barrier.wait();
+
+            (
+                h_a.join().expect("join caller A"),
+                h_b.join().expect("join caller B"),
+            )
+        });
+
+        assert!(store.wait_until_idle(Duration::from_secs(5)));
+        let (_, arc_a) = res_a.expect("caller A full image");
+        let (_, arc_b) = res_b.expect("caller B full image");
+        let gpu_decodes = store.drain_pending_gpu_decodes();
+        let (_, _, arc_gpu) = gpu_decodes
+            .iter()
+            .find(|(k, _, _)| k == &heavy_key)
+            .expect("DirectGpu decode for heavy_key");
+        let (_, arc_cached) = store
+            .resolve_full_image_with_epoch(&heavy_key)
+            .expect("cached full image for heavy_key");
+
+        assert!(
+            Arc::ptr_eq(&arc_a, &arc_b),
+            "Concurrent callers on the same MediaKey must coalesce onto the exact same Arc<RgbaImage>"
+        );
+        assert!(
+            Arc::ptr_eq(&arc_a, arc_gpu),
+            "DirectGpu worker job must share the exact same coalesced Arc<RgbaImage>"
+        );
+        assert!(
+            Arc::ptr_eq(&arc_a, &arc_cached),
+            "Cached full_images entry must match the coalesced Arc<RgbaImage>"
+        );
+        assert!(store.has_cached_tiled_render(&heavy_key, 1200, 900));
+
+        // 3. Pure worker-to-worker contention: simultaneous DirectGpu + Tiled jobs enqueued for
+        // the same uncached MediaKey across multiple keys must share the exact same Arc<RgbaImage>.
+        let mut pair_keys = Vec::new();
+        for idx in 0..4u8 {
+            let p = sandbox.join(format!("worker_pair_{idx}.png"));
+            std::fs::write(&p, encode_patterned_png(1400, 1050, idx + 10))
+                .expect("write worker pair png");
+            pair_keys.push(MediaKey::from(p.as_path()));
+        }
+        for k in &pair_keys {
+            let _ = store.peek_or_enqueue_tiled_rgba(k, 700, 525);
+            store.enqueue_direct_gpu_decode(k.clone());
+        }
+        assert!(store.wait_until_idle(Duration::from_secs(10)));
+        let pair_gpu = store.drain_pending_gpu_decodes();
+        for k in &pair_keys {
+            let (_, _, gpu_img) = pair_gpu
+                .iter()
+                .find(|(gk, _, _)| gk == k)
+                .expect("pair DirectGpu decode");
+            let (_, cached_img) = store
+                .resolve_full_image_with_epoch(k)
+                .expect("pair cached full image");
+            assert!(
+                Arc::ptr_eq(gpu_img, &cached_img),
+                "Simultaneous Tiled + DirectGpu worker jobs for {k:?} must share a single decoded Arc<RgbaImage>"
+            );
+            assert!(store.has_cached_tiled_render(k, 700, 525));
+        }
+    }
+
+    fn encode_tinted_patterned_png(w: u32, h: u32, dom_rgb: [u8; 3], seed: u8) -> Vec<u8> {
+        let mut raw = vec![0u8; (w as usize) * (h as usize) * 4];
+        let mut state: u32 = u32::from(seed).wrapping_mul(0x85EB_CA6B).wrapping_add(1);
+        for px in raw.as_chunks_mut::<4>().0 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let jitter = (state & 0x0F) as u8;
+            px[0] = dom_rgb[0].saturating_add(jitter);
+            px[1] = dom_rgb[1].saturating_add(jitter);
+            px[2] = dom_rgb[2].saturating_add(jitter);
+            px[3] = 255;
+        }
+        let img = RgbaImage::from_raw(w, h, raw).expect("build tinted rgba");
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+            .expect("encode tinted png");
+        out
+    }
+
+    #[test]
+    fn test_multi_worker_epoch_safety_on_clear_private_and_evict_key_while_decodes_in_flight() {
+        use std::sync::Barrier;
+
+        let sandbox = TestSandbox::new("media_store_multi_worker_epoch_safety");
+        let mut store = MediaStore::new();
+        store.set_progressive_async(true);
+
+        // 1. Multi-worker `clear_private()` while 6 private keys (DirectGpu + Tiled + sync preview)
+        // are actively decoding across the worker pool: zero private pixels or metadata may survive
+        // in any cache or return after `clear_private()`.
+        let mut priv_keys = Vec::new();
+        for idx in 0..6u8 {
+            let k = MediaKey::ephemeral(format!("secret_inflight_{idx}.png"));
+            store.store_private_bytes(
+                &k,
+                encode_tinted_patterned_png(1600, 1200, [200, 20, 140], idx + 1),
+            );
+            priv_keys.push(k);
+        }
+
+        let start_barrier = Arc::new(Barrier::new(2));
+        let preview_key = priv_keys[0].clone();
+        let in_flight_preview = std::thread::scope(|s| {
+            let st_reader = store.shallow_static_clone();
+            let b_reader = Arc::clone(&start_barrier);
+            let pk = preview_key.clone();
+            let reader_handle = s.spawn(move || {
+                b_reader.wait();
+                st_reader.resolve_preview_buffer(&pk)
+            });
+
+            for k in &priv_keys {
+                store.enqueue_direct_gpu_decode(k.clone());
+                let _ = store.peek_or_enqueue_tiled_rgba(k, 1000, 750);
+            }
+            start_barrier.wait();
+            // Let workers and `resolve_preview_buffer` enter active PNG decompression before purge
+            std::thread::sleep(Duration::from_millis(3));
+            let purged = store.clear_private();
+            assert_eq!(purged.len(), priv_keys.len());
+
+            reader_handle.join().expect("join preview reader")
+        });
+
+        assert!(
+            in_flight_preview.is_none(),
+            "In-flight preview decode invalidated by clear_private() must return None rather than leaking purged private pixels"
+        );
+        assert!(store.wait_until_idle(Duration::from_secs(10)));
+        assert!(
+            store.drain_pending_gpu_decodes().is_empty(),
+            "Zero stale private DirectGpu decodes may enter pending_gpu_decodes after clear_private()"
+        );
+        for k in &priv_keys {
+            assert!(!store.has_private_bytes(k));
+            assert!(!store.has_cached_full_media(k));
+            assert_eq!(store.cached_tiled_render_count_for(k), 0);
+            assert!(store.peek_preview_buffer(k).is_none());
+            assert_eq!(store.resolve_full_dimensions(k), None);
+        }
+
+        // 2. Multi-worker `evict_key()` while stale RED DirectGpu + Tiled decodes are in flight,
+        // immediately followed by atomic replacement with GREEN and re-enqueue:
+        // stale RED decodes must be discarded and coalesced waiters/new jobs must resolve GREEN.
+        let target_path = sandbox.join("mutable_media.png");
+        let tmp_green_path = sandbox.join("mutable_media.green.tmp");
+        std::fs::write(
+            &target_path,
+            encode_tinted_patterned_png(1600, 1200, [220, 10, 10], 51),
+        )
+        .expect("write initial red png");
+        std::fs::write(
+            &tmp_green_path,
+            encode_tinted_patterned_png(1600, 1200, [10, 220, 20], 77),
+        )
+        .expect("write replacement green png");
+
+        let disk_key = MediaKey::from(target_path.as_path());
+        let stale_epoch = store.current_epoch_for(&disk_key).expect("initial disk epoch");
+
+        // Launch stale RED DirectGpu + Tiled jobs across workers
+        store.enqueue_direct_gpu_decode(disk_key.clone());
+        let _ = store.peek_or_enqueue_tiled_rgba(&disk_key, 800, 600);
+        std::thread::sleep(Duration::from_millis(2));
+
+        // Atomically replace file on disk with GREEN, evict stale key epoch, and enqueue fresh jobs
+        std::fs::rename(&tmp_green_path, &target_path).expect("atomic rename to green png");
+        store.evict_key(&disk_key);
+        assert!(!store.is_epoch_valid(&disk_key, stale_epoch));
+
+        store.enqueue_direct_gpu_decode(disk_key.clone());
+        let _ = store.peek_or_enqueue_tiled_rgba(&disk_key, 800, 600);
+        assert!(store.wait_until_idle(Duration::from_secs(10)));
+
+        let gpu_items = store.drain_pending_gpu_decodes();
+        assert_eq!(gpu_items.len(), 1);
+        let (got_key, got_ep, got_gpu_img) = &gpu_items[0];
+        assert_eq!(got_key, &disk_key);
+        assert!(store.is_epoch_valid(&disk_key, *got_ep));
+        let px_gpu = got_gpu_img.get_pixel(0, 0).0;
+        assert!(
+            px_gpu[1] >= 220 && px_gpu[0] < 40,
+            "DirectGpu decode after evict_key() must contain fresh GREEN pixels, got {px_gpu:?}"
+        );
+
+        let (_, full_img) = store
+            .resolve_full_image_with_epoch(&disk_key)
+            .expect("fresh full image");
+        assert!(Arc::ptr_eq(got_gpu_img, &full_img));
+
+        let tiled = store
+            .peek_or_enqueue_tiled_rgba(&disk_key, 800, 600)
+            .expect("fresh cached 800x600 tiles");
+        let tile0_px = &tiled.tiles[0].rgba[0..4];
+        assert!(
+            tile0_px[1] >= 200 && tile0_px[0] < 50,
+            "Tiled render after evict_key() must contain fresh GREEN pixels, got {tile0_px:?}"
+        );
     }
 }
