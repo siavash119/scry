@@ -1,4 +1,14 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
+use std::time::SystemTime;
+
+static EPHEMERAL_PLAYER_SEQ: AtomicU64 = AtomicU64::new(1);
+static STAGED_EPHEMERAL_PLAYER_FILES: LazyLock<Mutex<Vec<(PathBuf, PathBuf)>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
 
 /// Launcher for opening video, audio, or external media targets in the user's native OS player,
 /// honoring sandboxed test isolation (`is_sandboxed == true`).
@@ -85,4 +95,140 @@ pub fn open_native_media_player(path_or_url: &str, is_sandboxed: bool) -> Result
     }
 
     Ok(())
+}
+
+fn sanitize_media_extension(ext: Option<&str>) -> String {
+    let cleaned: String = ext
+        .unwrap_or_default()
+        .trim_start_matches('.')
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(8)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if cleaned.is_empty() {
+        "bin".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn resolve_ephemeral_runtime_base_dir() -> PathBuf {
+    if let Some(xdg_rt) = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+    {
+        return xdg_rt;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let shm = Path::new("/dev/shm");
+        if shm.is_dir() {
+            return shm.to_path_buf();
+        }
+    }
+    std::env::temp_dir()
+}
+
+fn create_private_ephemeral_dir(base: &Path) -> Result<PathBuf, String> {
+    let dir = base.join(format!("bough-ephemeral-media-{}", std::process::id()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder
+            .create(&dir)
+            .map_err(|e| format!("Failed to create ephemeral media directory: {e}"))?;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Failed to create ephemeral media directory: {e}"))?;
+    }
+    Ok(dir)
+}
+
+fn write_private_ephemeral_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|e| format!("Failed to stage ephemeral media file: {e}"))?;
+        file.write_all(bytes)
+            .map_err(|e| format!("Failed to write ephemeral media bytes: {e}"))?;
+        file.flush()
+            .map_err(|e| format!("Failed to flush ephemeral media bytes: {e}"))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, bytes)
+            .map_err(|e| format!("Failed to stage ephemeral media file: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Stages in-memory `PrivateTab` media bytes under an owner-only (`0700`/`0600`) runtime `tmpfs`
+/// directory with an opaque metadata-free filename so external OS media players can seek and play
+/// `MediaKey::Ephemeral` videos/media without touching `ArchiveStore`, and registers the staged
+/// path for automatic deletion on [`purge_ephemeral_player_files`] (`AllPrivateClosed` / exit).
+pub fn open_ephemeral_media_player(
+    bytes: &[u8],
+    extension: Option<&str>,
+    is_sandboxed: bool,
+) -> Result<PathBuf, String> {
+    if bytes.is_empty() {
+        return Err("Ephemeral media bytes must not be empty".to_string());
+    }
+    let ext = sanitize_media_extension(extension);
+    let seq = EPHEMERAL_PLAYER_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut hasher = DefaultHasher::new();
+    std::process::id().hash(&mut hasher);
+    seq.hash(&mut hasher);
+    SystemTime::now().hash(&mut hasher);
+    bytes.len().hash(&mut hasher);
+    let opaque_name = format!("media_{:016x}.{ext}", hasher.finish());
+
+    if is_sandboxed {
+        return Ok(PathBuf::from(format!("<sandboxed>/{opaque_name}")));
+    }
+
+    let dir = create_private_ephemeral_dir(&resolve_ephemeral_runtime_base_dir())?;
+    let file_path = dir.join(opaque_name);
+    write_private_ephemeral_file(&file_path, bytes)?;
+
+    if let Err(err) = open_native_media_player(&file_path.to_string_lossy(), false) {
+        let _ = std::fs::remove_file(&file_path);
+        return Err(err);
+    }
+
+    if let Ok(mut guard) = STAGED_EPHEMERAL_PLAYER_FILES.lock() {
+        guard.push((file_path.clone(), dir));
+    }
+    Ok(file_path)
+}
+
+/// Immediately deletes all staged ephemeral media playback files and removes empty staging directories.
+pub fn purge_ephemeral_player_files() {
+    let entries: Vec<(PathBuf, PathBuf)> = STAGED_EPHEMERAL_PLAYER_FILES
+        .lock()
+        .map(|mut g| std::mem::take(&mut *g))
+        .unwrap_or_default();
+    let mut dirs = Vec::new();
+    for (file_path, dir_path) in entries {
+        let _ = std::fs::remove_file(&file_path);
+        if !dirs.contains(&dir_path) {
+            dirs.push(dir_path);
+        }
+    }
+    for dir in dirs {
+        let _ = std::fs::remove_dir(&dir);
+    }
 }

@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use bough_core::MediaKey;
-use bough_runtime::{ClipboardPayload, PluginTask, open_native_media_player};
+use bough_runtime::{
+    ClipboardPayload, PluginTask, open_ephemeral_media_player, open_native_media_player,
+};
 
 use crate::core::message::{CrossQuoteFetchOutcome, Message};
 use crate::model::api::RequestPriority;
@@ -117,6 +119,26 @@ pub async fn download_and_load_clipboard_media_payload(
     (post_no, result, clipboard_payload)
 }
 
+/// Opens a resolved [`MediaKey`] (`MediaKey::Disk` or `PrivateTab` `MediaKey::Ephemeral`) in the
+/// user's native OS media player, staging ephemeral RAM media via [`open_ephemeral_media_player`].
+pub fn open_resolved_chan_media_in_player(
+    client: &ChanClient,
+    key: &MediaKey,
+    is_sandboxed: bool,
+) -> Result<(), String> {
+    match key {
+        MediaKey::Disk(disk_path) => {
+            open_native_media_player(&disk_path.to_string_lossy(), is_sandboxed)
+        }
+        MediaKey::Ephemeral(_) => {
+            let bytes = client
+                .get_private_media(key)
+                .ok_or_else(|| "Ephemeral media bytes missing".to_string())?;
+            open_ephemeral_media_player(&bytes, key.extension(), is_sandboxed).map(|_| ())
+        }
+    }
+}
+
 pub async fn download_and_open_video(
     client: ChanClient,
     store: Option<ArchiveStore>,
@@ -126,12 +148,17 @@ pub async fn download_and_open_video(
     post: Post,
     is_sandboxed: bool,
 ) -> (u64, Result<MediaKey, String>) {
-    let (post_no, result) =
-        download_thread_post_original(client, store, board_code, thread_no, op_time, post).await;
-    if let Ok(ref key) = result
-        && let Some(disk_path) = key.as_disk_path()
-    {
-        let _ = open_native_media_player(&disk_path.to_string_lossy(), is_sandboxed);
+    let (post_no, result) = download_thread_post_original(
+        client.clone(),
+        store,
+        board_code,
+        thread_no,
+        op_time,
+        post,
+    )
+    .await;
+    if let Ok(ref key) = result {
+        let _ = open_resolved_chan_media_in_player(&client, key, is_sandboxed);
     }
     (post_no, result)
 }
