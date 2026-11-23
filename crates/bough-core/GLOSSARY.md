@@ -7,8 +7,12 @@ General-purpose multi-window desktop browser shell with hierarchical Tree Style 
 ### Workspace & Windows
 
 **BrowserShell**:
-The multi-window browser runtime owning open application windows, single-instance command-line URL forwarding, cross-window tab drag-and-drop and tear-off, unified settings, sidebar chrome, session persistence, closed history, and in-page search chrome.
+The native user-interface host for a specific toolkit that binds `ShellCore` to operating-system windows, input and focus events, clipboard and file dialogs, GPU texture caches, and `PluginView` rendering.
 _Avoid_: AppWrapper, WindowManager, BrowserFrame
+
+**ShellCore**:
+The toolkit-independent heart of the browser shell owning `WindowWorkspace`, `ViewRouter` routing, unified settings, `MediaStore`, logical `DockablePanel` placement and privacy, `UnifiedFeed` state, single-instance command-line URL forwarding, and offscreen capture coordination.
+_Avoid_: ShellController, RuntimeState, AppEngine
 
 **ShellProfile**:
 The launch identity configuring a `BrowserShell` as either the multi-plugin Bough browser or a branded standalone single-plugin application, defining window branding, isolated configuration and data roots, bundled plugins, and plugin command-line subcommands.
