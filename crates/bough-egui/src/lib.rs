@@ -3743,7 +3743,7 @@ mod tests {
         let ctx = egui::Context::default();
         shell.install_loaders(&ctx);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0));
-        let base_input = || egui::RawInput {
+        let base_input = move || egui::RawInput {
             screen_rect: Some(screen),
             predicted_dt: 0.016,
             ..Default::default()
@@ -3963,5 +3963,203 @@ mod tests {
         shell.execute_shell_command(Some(wid), bough_core::ShellCommand::CloseChildTabs);
         assert!(shell.focused_tree().unwrap().get_node(live_grandchild).is_none());
         assert!(shell.focused_tree().unwrap().get_node(root_board).is_some());
+    }
+
+    #[test]
+    fn test_egui_primary_and_secondary_window_titles_follow_active_tab() {
+        let sandbox = TestSandbox::new("egui_dynamic_window_title");
+        let profile = ShellProfile::sandboxed("rschan", "rschan", true, &sandbox);
+        let mut shell = BrowserShell::new(
+            profile,
+            ViewRouter::new().with_core_only(DemoCore::default()),
+        );
+        let wid = shell.workspace().focused_id().expect("primary wid");
+        let init_tab_title = shell
+            .focused_tree()
+            .and_then(|t| t.get_active_tab())
+            .expect("initial active tab")
+            .title
+            .clone();
+        let expected_init = format!("rschan - {init_tab_title}");
+
+        let make_demo_route = |slug: &str| {
+            bough_core::ShellTabKind::View(
+                bough_runtime::PluginRoute::from_typed(
+                    "demo",
+                    bough_runtime::PluginRouteMeta {
+                        canonical_uri: Some(format!("demo://{slug}")),
+                        default_title: slug.to_string(),
+                        icon: "📄".to_string(),
+                        display_type: "Demo".to_string(),
+                    },
+                    &DemoRoute {
+                        slug: slug.to_string(),
+                    },
+                )
+                .expect("demo route"),
+            )
+        };
+
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0));
+        let base_input = move || egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        };
+        let extract_root_title_cmd = |out: &egui::FullOutput| -> Option<String> {
+            out.viewport_output
+                .get(&egui::ViewportId::ROOT)?
+                .commands
+                .iter()
+                .find_map(|cmd| match cmd {
+                    egui::ViewportCommand::Title(t) => Some(t.clone()),
+                    _ => None,
+                })
+        };
+
+        // 1. Initial frame emits `ViewportCommand::Title` matching the active default tab
+        assert_eq!(shell.title(), expected_init);
+        let out1 = shell.run_headless_frame(&ctx, base_input());
+        assert_eq!(
+            extract_root_title_cmd(&out1).as_deref(),
+            Some(expected_init.as_str())
+        );
+
+        // Unchanged subsequent frame does not spam duplicate `ViewportCommand::Title`
+        let out_idle = shell.run_headless_frame(&ctx, base_input());
+        assert_eq!(extract_root_title_cmd(&out_idle), None);
+
+        // 2. Opening & selecting a second tab updates `shell.title()` and emits `ViewportCommand::Title`
+        let fx_add = shell.workspace.modify_tab(
+            wid,
+            bough_core::TabModifyOp::AddTab {
+                parent_id: None,
+                title: "/g/ - Technology".to_string(),
+                kind: make_demo_route("tech"),
+                force_private: false,
+                select: true,
+            },
+        );
+        let tech_tid = fx_add.affected_tab.expect("tech tab");
+        shell.commit(fx_add);
+        let out2 = shell.run_headless_frame(&ctx, base_input());
+        assert_eq!(shell.title(), "rschan - /g/ - Technology");
+        assert_eq!(
+            extract_root_title_cmd(&out2).as_deref(),
+            Some("rschan - /g/ - Technology")
+        );
+
+        // 3. Renaming the active tab updates the window title
+        let fx_rename = shell.workspace.modify_tab(
+            wid,
+            bough_core::TabModifyOp::Rename {
+                tab_id: tech_tid,
+                title: "Custom Thread Name".to_string(),
+            },
+        );
+        shell.commit(fx_rename);
+        let out3 = shell.run_headless_frame(&ctx, base_input());
+        assert_eq!(
+            extract_root_title_cmd(&out3).as_deref(),
+            Some("rschan - Custom Thread Name")
+        );
+
+        // 4. Opening & selecting a PrivateTab inside the normal window prefixes `🕶️`
+        let fx_priv = shell.workspace.modify_tab(
+            wid,
+            bough_core::TabModifyOp::AddTab {
+                parent_id: None,
+                title: "/wsg/ - #700".to_string(),
+                kind: make_demo_route("priv700"),
+                force_private: true,
+                select: true,
+            },
+        );
+        shell.commit(fx_priv);
+        let out4 = shell.run_headless_frame(&ctx, base_input());
+        assert_eq!(
+            extract_root_title_cmd(&out4).as_deref(),
+            Some("rschan - 🕶️ /wsg/ - #700")
+        );
+
+        // 5. Opening a secondary PrivateWindow tracks its own active tab title independently
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+        let captured_child_titles: Arc<Mutex<HashMap<egui::ViewportId, Option<String>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let captured_clone = Arc::clone(&captured_child_titles);
+        std::thread::spawn(move || {
+            egui::Context::set_immediate_viewport_renderer(
+                move |egui_ctx, mut immediate_viewport| {
+                if let Ok(mut map) = captured_clone.lock() {
+                    map.insert(
+                        immediate_viewport.ids.this,
+                        immediate_viewport.builder.title.clone(),
+                    );
+                }
+                let vp_rect =
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 640.0));
+                let mut raw = egui::RawInput {
+                    viewport_id: immediate_viewport.ids.this,
+                    screen_rect: Some(vp_rect),
+                    ..Default::default()
+                };
+                raw.viewports.insert(
+                    immediate_viewport.ids.this,
+                    egui::ViewportInfo {
+                        parent: Some(immediate_viewport.ids.parent),
+                        inner_rect: Some(vp_rect),
+                        ..Default::default()
+                    },
+                );
+                let mut out = egui_ctx.run_ui(raw, |ui| {
+                    (immediate_viewport.viewport_ui_cb)(ui);
+                });
+                out.textures_delta.clear();
+            });
+
+            ctx.set_embed_viewports(false);
+            shell.execute_shell_command(Some(wid), bough_core::ShellCommand::NewPrivateWindow);
+            let priv_wid = shell.workspace().focused_id().expect("private wid");
+            assert_ne!(priv_wid, wid);
+            assert_eq!(shell.window_title(priv_wid), "rschan [Private] - New Tab");
+            assert_eq!(shell.window_title(wid), "rschan - 🕶️ /wsg/ - #700");
+
+            let priv_vp = shell.viewport_id_for_window(priv_wid);
+            shell.run_headless_frame(&ctx, base_input());
+            assert_eq!(
+                captured_child_titles
+                    .lock()
+                    .expect("lock")
+                    .get(&priv_vp)
+                    .and_then(Option::as_deref),
+                Some("rschan [Private] - New Tab")
+            );
+
+            // Navigating/adding a tab in the secondary PrivateWindow updates its title
+            let fx_priv_win_tab = shell.workspace.modify_tab(
+                priv_wid,
+                bough_core::TabModifyOp::AddTab {
+                    parent_id: None,
+                    title: "/a/ - Anime".to_string(),
+                    kind: make_demo_route("anime"),
+                    force_private: true,
+                    select: true,
+                },
+            );
+            shell.commit(fx_priv_win_tab);
+            shell.run_headless_frame(&ctx, base_input());
+            assert_eq!(
+                captured_child_titles
+                    .lock()
+                    .expect("lock")
+                    .get(&priv_vp)
+                    .and_then(Option::as_deref),
+                Some("rschan [Private] - /a/ - Anime")
+            );
+        })
+        .join()
+        .expect("join immediate viewport title test thread");
     }
 }

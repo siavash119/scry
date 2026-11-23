@@ -2275,22 +2275,7 @@ impl BrowserShell {
         else {
             return app_name.clone();
         };
-        let tree = win.tab_tree();
-        let prefix = if tree.is_private_window {
-            format!("{app_name} [Private]")
-        } else {
-            app_name.clone()
-        };
-        if let Some(tab) = tree.get_active_tab() {
-            let t = tab.title.trim();
-            if !t.is_empty() {
-                if tab.is_private && !tree.is_private_window {
-                    return format!("{prefix} - 🕶️ {t}");
-                }
-                return format!("{prefix} - {t}");
-            }
-        }
-        prefix
+        win.window_title(app_name)
     }
 
     pub fn title(&self) -> String {
