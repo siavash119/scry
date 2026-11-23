@@ -24,8 +24,11 @@ pub mod workspace;
 
 pub use bough_core::*;
 pub use bough_runtime::{
-    self, ALL_PLUGINS_COOKIE_SCOPE, ActiveKeybindRecording, BrowserCookieImportReport, BrowserKind,
-    DEFAULT_KEYBIND_RECORD_TIMEOUT, RecordingTarget, SharedCookieStore,
+    self, ALL_PLUGINS_COOKIE_SCOPE, ActiveKeybindRecording, ActiveSurface,
+    BrowserCookieImportReport, BrowserKind, DEFAULT_KEYBIND_RECORD_TIMEOUT, HostCapabilities,
+    HostEffects, LogicalPanelId, LogicalPanelState, LogicalPanelUiAction, PanelFrame,
+    RecordingTarget, RuntimeWindowChrome, SettingsWindowFrame, SharedCookieStore, ShellAction,
+    ShellBoot, ShellCore, ShellFocusRequest, ShellFrame, WindowFrame,
     import_cookies_from_browser_dirs, import_cookies_from_browser_dirs_with_secret_provider,
     import_from_local_browsers, seed_sandbox_chromium_profile, seed_sandbox_gecko_profile,
 };
@@ -7718,5 +7721,239 @@ mod tests {
         });
         assert!(!shell.settings().is_recording_keybind());
         assert!(!shell.settings().shell_keybinds.contains_key("open_search"));
+    }
+
+    #[test]
+    fn test_iced_view_router_delegates_to_runtime_router_with_disjoint_view_borrows() {
+        #[derive(Default)]
+        struct StatefulDummyView {
+            cached_counter: usize,
+        }
+
+        impl PluginView<DummyNotesPlugin> for StatefulDummyView {
+            type ViewMessage = usize;
+
+            fn view<'a>(
+                &'a self,
+                _core: &'a DummyNotesPlugin,
+                _tab_id: TabId,
+                route: &DummyNoteRoute,
+                _snap: PluginSnapshot<'a, DummyNoteRoute, String>,
+                ctx: PluginViewContext<'a>,
+            ) -> Element<'a, ViewEvent<DummyMsg, usize>> {
+                iced::widget::text(format!("Note: {} ({})", route.slug, self.cached_counter))
+                    .color(ctx.palette.text_primary)
+                    .boxed()
+            }
+
+            fn handle_view_message(
+                &mut self,
+                _core: &mut DummyNotesPlugin,
+                _ctx: CoreUpdateContext,
+                _state: PluginStateRef<'_, DummyNoteRoute, String>,
+                msg: usize,
+            ) -> PluginViewUpdateResult<DummyNotesPlugin, usize> {
+                self.cached_counter += msg;
+                (None, Task::none())
+            }
+        }
+
+        let mut router = ViewRouter::new()
+            .with_plugin((DummyNotesPlugin::default(), StatefulDummyView::default()));
+
+        // Verify ViewRouter embeds and derefs to `bough_runtime::RuntimeRouter`
+        let rt_ref: &bough_runtime::RuntimeRouter = router.runtime();
+        assert_eq!(rt_ref.registered_ids(), vec!["notes"]);
+        let deref_ref: &bough_runtime::RuntimeRouter = &router;
+        assert_eq!(deref_ref.plugin_name("notes"), Some("Notes"));
+
+        // Verify disjoint borrow: `&RuntimeRouter` (`&PluginCore` + `&PluginTabStore`) and `&mut PluginView` simultaneously!
+        {
+            let (rt, view_opt) = router.split_runtime_and_view_mut::<StatefulDummyView>("notes");
+            let core = rt.plugin::<DummyNotesPlugin>("notes").expect("core in runtime");
+            let view = view_opt.expect("disjoint view in router");
+            view.cached_counter = core.panel_closed_count + 7;
+        }
+        assert_eq!(
+            router
+                .plugin_view::<StatefulDummyView>("notes")
+                .map(|v| v.cached_counter),
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn test_iced_browser_shell_window_scoped_commands_and_single_window_capabilities() {
+        let sandbox = TestSandbox::new("iced_window_scoped_cmds_and_caps");
+        let profile = ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
+        let router =
+            ViewRouter::new().with_plugin((DummyNotesPlugin::default(), DummyNotesView));
+        let (mut shell, _) = BrowserShell::new(profile, router);
+
+        let primary_rid = shell.workspace().focused_id().expect("primary runtime wid");
+
+        // Open two notes in primary_iid so primary_iid has history
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+            "note:pri_one".to_string(),
+        )));
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+            "note:pri_two".to_string(),
+        )));
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
+
+        // Spawn secondary window (`secondary_iid`) and build route history in `secondary_iid`
+        let (secondary_iid, _) = shell.spawn_new_window_with_tree(
+            {
+                let mut t = TabTree::new();
+                t.add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
+                t
+            },
+            1024.0,
+            768.0,
+            true,
+        );
+        let primary_iid = shell.primary_window_id().expect("primary window");
+        assert_ne!(primary_iid, secondary_iid);
+        let secondary_rid = shell
+            .workspace()
+            .window_ids()
+            .iter()
+            .copied()
+            .find(|&r| r != primary_rid)
+            .expect("secondary runtime wid");
+
+        // Navigate secondary window in place (`bough://settings/appearance` -> `bough://settings/privacy`)
+        let _ = shell.update(ShellMessage::WindowFocused(secondary_iid));
+        let _ = shell.open_settings_tab(Some("appearance"));
+        let _ = shell.update(ShellMessage::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::SelectSection("privacy".to_string()),
+            false,
+        )));
+        assert_eq!(shell.active_url_input(), "bough://settings/privacy");
+
+        // Refocus `primary_iid`! All subsequent `execute_shell_command(Some(secondary_iid), ...)`
+        // MUST operate on `secondary_iid` rather than clobbering `primary_iid`!
+        let _ = shell.update(ShellMessage::WindowFocused(primary_iid));
+        assert_eq!(shell.focused_window_id(), Some(primary_iid));
+
+        let pri_tab_count_before = shell
+            .window(primary_iid)
+            .expect("pri win")
+            .tab_tree()
+            .nodes
+            .len();
+
+        // NavigateBack & NavigateForward scoped to `secondary_iid`
+        let _ = shell.execute_shell_command(Some(secondary_iid), ShellCommand::NavigateBack);
+        assert_eq!(
+            shell
+                .chrome(secondary_iid)
+                .map(|c| c.sidebar_url_input.as_str()),
+            Some("bough://settings/appearance")
+        );
+        let _ = shell.execute_shell_command(Some(secondary_iid), ShellCommand::NavigateForward);
+        assert_eq!(
+            shell
+                .chrome(secondary_iid)
+                .map(|c| c.sidebar_url_input.as_str()),
+            Some("bough://settings/privacy")
+        );
+
+        // ToggleSidebar, OpenSearch, RenameActiveTab, NewTab, NewPrivateTab, NewContainer, CloseActiveTab, ReopenClosedTab scoped to `secondary_iid`
+        let _ = shell.execute_shell_command(Some(secondary_iid), ShellCommand::ToggleSidebar);
+        assert!(
+            !shell
+                .window(secondary_iid)
+                .expect("sec")
+                .geometry
+                .sidebar_visible
+        );
+        assert!(
+            shell
+                .window(primary_iid)
+                .expect("pri")
+                .geometry
+                .sidebar_visible
+        );
+
+        let _ = shell.execute_shell_command(Some(secondary_iid), ShellCommand::OpenSearch);
+        assert!(
+            shell
+                .chrome(secondary_iid)
+                .is_some_and(|c| c.is_search_open)
+        );
+        assert!(!shell.chrome(primary_iid).is_some_and(|c| c.is_search_open));
+
+        let _ = shell.execute_shell_command(Some(secondary_iid), ShellCommand::RenameActiveTab);
+        assert!(
+            shell
+                .chrome(secondary_iid)
+                .and_then(|c| c.renaming_tab)
+                .is_some()
+        );
+        assert!(
+            shell
+                .chrome(primary_iid)
+                .and_then(|c| c.renaming_tab)
+                .is_none()
+        );
+
+        let _ = shell.execute_shell_command(Some(secondary_iid), ShellCommand::NewTab);
+        let _ = shell.execute_shell_command(Some(secondary_iid), ShellCommand::NewPrivateTab);
+        let _ = shell.execute_shell_command(Some(secondary_iid), ShellCommand::NewContainer);
+        assert_eq!(
+            shell
+                .window(primary_iid)
+                .expect("pri")
+                .tab_tree()
+                .nodes
+                .len(),
+            pri_tab_count_before,
+            "primary window tabs must remain untouched when window-scoped commands target secondary_iid"
+        );
+        assert_eq!(
+            shell
+                .workspace()
+                .window(secondary_rid)
+                .expect("sec")
+                .tab_tree()
+                .nodes
+                .len(),
+            4
+        );
+
+        let _ = shell.execute_shell_command(Some(secondary_iid), ShellCommand::CloseActiveTab);
+        assert_eq!(
+            shell
+                .workspace()
+                .window(secondary_rid)
+                .expect("sec")
+                .tab_tree()
+                .nodes
+                .len(),
+            3
+        );
+        let _ = shell.execute_shell_command(Some(secondary_iid), ShellCommand::ReopenClosedTab);
+        assert_eq!(
+            shell
+                .workspace()
+                .window(secondary_rid)
+                .expect("sec")
+                .tab_tree()
+                .nodes
+                .len(),
+            4
+        );
+
+        // Capability degradation on `bough-iced::BrowserShell` (`HostCapabilities::single_window()`)
+        let _ = shell.update(ShellMessage::WindowClosed(secondary_iid));
+        assert_eq!(shell.workspace().len(), 1);
+        shell.set_capabilities(bough_runtime::HostCapabilities::single_window());
+        let _ = shell.open_settings(Some("privacy"));
+        assert!(!shell.is_settings_window_open());
+        assert_eq!(shell.active_url_input(), "bough://settings/privacy");
+        let _ = shell.execute_shell_command(Some(primary_iid), ShellCommand::NewWindow);
+        assert_eq!(shell.workspace().len(), 1);
     }
 }

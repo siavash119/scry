@@ -853,3 +853,148 @@ fn test_egui_all_5_declarative_global_shell_sections_color_hex_row_and_keybind_c
         assert!(!out_n.shapes.is_empty());
     }
 }
+
+#[test]
+fn test_egui_unified_shell_core_settings_status_settings_tab_route_history_and_capabilities() {
+    use bough_runtime::{
+        HostCapabilities, PluginCore, PluginOutcome, PluginRouteMeta, PluginStateRef, PluginTask,
+        PluginUpdateContext, SettingsStatus,
+    };
+
+    #[derive(Default)]
+    struct BannerTestCore;
+
+    impl PluginCore for BannerTestCore {
+        type Route = String;
+        type Settings = ();
+        type Message = String;
+        type TabState = ();
+
+        fn id(&self) -> &'static str {
+            "banner_test"
+        }
+
+        fn name(&self) -> &'static str {
+            "Banner Test"
+        }
+
+        fn settings(&self) -> Self::Settings {}
+
+        fn apply_settings(
+            &mut self,
+            _settings: Self::Settings,
+            _tabs: &mut bough_core::PluginTabStore<Self::TabState>,
+        ) {
+        }
+
+        fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+            PluginRouteMeta {
+                canonical_uri: Some(format!("banner://{route}")),
+                default_title: route.clone(),
+                icon: "🔔".to_string(),
+                display_type: "Banner".to_string(),
+            }
+        }
+
+        fn parse_url(
+            &mut self,
+            input: &str,
+            _active: Option<&Self::Route>,
+            _is_private: bool,
+        ) -> Option<(bough_core::NavAction<Self::Route>, PluginTask<Self::Message>)> {
+            let slug = input.strip_prefix("banner://")?;
+            Some((
+                bough_core::NavAction::FocusOrOpen {
+                    route: slug.to_string(),
+                    title: slug.to_string(),
+                    focus: true,
+                },
+                PluginTask::none(),
+            ))
+        }
+
+        fn update(
+            &mut self,
+            _ctx: PluginUpdateContext,
+            _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+            msg: Self::Message,
+        ) -> PluginOutcome<Self::Route, Self::Message> {
+            PluginOutcome::none().with_settings_status(SettingsStatus::Success(msg))
+        }
+    }
+
+    let sandbox = TestSandbox::new("egui_unified_shell_core_behaviors");
+    let profile =
+        ShellProfile::sandboxed("bough", "Bough", false, &sandbox).with_toolkit_id("egui");
+    let mut router = ViewRouter::new();
+    router.register_core_only(BannerTestCore);
+    router.register_plugin(NotesPlugin::new());
+
+    let mut shell = BrowserShell::new(profile, router);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    // 1. `PluginOutcome::settings_status` updates `SettingsController` status banner in `bough-egui`!
+    shell.send_plugin_message::<BannerTestCore>(
+        "banner_test",
+        "Plugin banner surfaced in egui!".to_string(),
+    );
+    assert_eq!(
+        shell.settings().status().map(SettingsStatus::message),
+        Some("Plugin banner surfaced in egui!")
+    );
+
+    // 2. `SettingsTab` section navigation guards `route.is_settings()`, updates `sidebar_url_input`,
+    //    and records `RouteHistory` (`record_history: true`) so Back/Forward step through sections!
+    shell.submit_url("note:hello");
+    assert_eq!(shell.active_url_input(), "notes://hello");
+    // While on `notes://hello` (not a settings tab), `SelectSection(from_window=false)` must NOT clobber the tab!
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::SelectSection("privacy".to_string()),
+        false,
+    ));
+    assert_eq!(shell.active_url_input(), "notes://hello");
+
+    shell.open_settings_tab(Some("appearance"));
+    assert_eq!(shell.active_url_input(), "bough://settings/appearance");
+
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::SelectSection("privacy".to_string()),
+        false,
+    ));
+    assert_eq!(shell.active_url_input(), "bough://settings/privacy");
+
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::SelectSection("keybindings".to_string()),
+        false,
+    ));
+    assert_eq!(shell.active_url_input(), "bough://settings/keybindings");
+    let _ = shell.run_headless_frame(&ctx, raw());
+
+    let wid = shell.workspace().focused_id().expect("focused wid");
+    shell.execute_shell_command(Some(wid), ShellCommand::NavigateBack);
+    assert_eq!(shell.active_url_input(), "bough://settings/privacy");
+
+    shell.execute_shell_command(Some(wid), ShellCommand::NavigateBack);
+    assert_eq!(shell.active_url_input(), "bough://settings/appearance");
+
+    shell.execute_shell_command(Some(wid), ShellCommand::NavigateForward);
+    assert_eq!(shell.active_url_input(), "bough://settings/privacy");
+
+    // 3. `HostCapabilities::single_window()` degrades `open_settings` to inline `SettingsTab`
+    //    instead of opening `SettingsWindow`, and degrades `NewWindow` without opening a 2nd window!
+    shell.close_settings_window();
+    shell.set_capabilities(HostCapabilities::single_window());
+    shell.submit_url("note:after_cap");
+    assert_eq!(shell.active_url_input(), "notes://after_cap");
+    shell.open_settings(Some("backup"));
+    assert!(!shell.is_settings_window_open());
+    assert_eq!(shell.active_url_input(), "bough://settings/backup");
+    shell.execute_shell_command(Some(wid), ShellCommand::NewWindow);
+    assert_eq!(shell.workspace().len(), 1);
+}

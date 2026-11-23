@@ -308,6 +308,7 @@ impl Drop for IcedScreenshotInFlightGuard {
 /// Unified multi-window Tree Style Tab desktop browser shell hosting one or more [`ViewPlugin`]s.
 /// Both multi-plugin `bough` and standalone single-plugin builds (`rschan`) run on this exact struct.
 pub struct BrowserShell {
+    pub(crate) capabilities: bough_runtime::HostCapabilities,
     pub(crate) settings: SettingsController,
     pub(crate) settings_chrome: IcedSettingsChrome,
     pub(crate) router: ViewRouter,
@@ -493,6 +494,7 @@ impl BrowserShell {
 
         let open_multi_os_windows = workspace.len() > 1;
         let mut shell = Self {
+            capabilities: bough_runtime::HostCapabilities::desktop(),
             settings,
             settings_chrome,
             router,
@@ -580,6 +582,37 @@ impl BrowserShell {
 
     pub fn profile(&self) -> &ShellProfile {
         self.settings.profile()
+    }
+
+    pub fn capabilities(&self) -> bough_runtime::HostCapabilities {
+        self.capabilities
+    }
+
+    pub fn set_capabilities(&mut self, capabilities: bough_runtime::HostCapabilities) {
+        self.capabilities = capabilities;
+        if !self.can_open_settings_window() && self.settings.is_window_open() {
+            let _ = self.settings_chrome.close_window::<ShellMessage>(&mut self.settings);
+        }
+        if !self.can_detach_panels() {
+            for st in self.dockable_panels.values_mut() {
+                st.is_detached = false;
+                st.detached_window_id = None;
+            }
+            self.sync_plugins_open_panels();
+        }
+    }
+
+    pub fn with_capabilities(mut self, capabilities: bough_runtime::HostCapabilities) -> Self {
+        self.set_capabilities(capabilities);
+        self
+    }
+
+    fn can_open_settings_window(&self) -> bool {
+        self.capabilities.multi_window && self.capabilities.detached_auxiliary_windows
+    }
+
+    fn can_detach_panels(&self) -> bool {
+        self.capabilities.multi_window && self.capabilities.detached_auxiliary_windows
     }
 
     pub fn shell_settings(&self) -> &ShellSettings {
@@ -1538,6 +1571,7 @@ impl BrowserShell {
     // --- DockablePanel Hosting ---
 
     fn ensure_dockable_panel(&mut self, panel_id: &DockablePanelId) -> &mut DockablePanelState {
+        let can_detach = self.can_detach_panels();
         let prefs = self
             .settings
             .dockable_panels
@@ -1548,7 +1582,7 @@ impl BrowserShell {
             .entry(panel_id.clone())
             .or_insert_with(|| {
                 let mut st = DockablePanelState::new(prefs.width, prefs.height, 300.0, 200.0);
-                st.is_detached = prefs.detached;
+                st.is_detached = prefs.detached && can_detach;
                 st.always_on_top = prefs.always_on_top;
                 st.position = prefs.x.zip(prefs.y).map(|(x, y)| iced::Point::new(x, y));
                 st.detached_position = prefs
@@ -1560,6 +1594,7 @@ impl BrowserShell {
     }
 
     fn apply_saved_panel_prefs_if_closed(&mut self, panel_id: &DockablePanelId) {
+        let can_detach = self.can_detach_panels();
         let prefs_opt = self
             .settings
             .dockable_panels
@@ -1571,7 +1606,7 @@ impl BrowserShell {
         {
             st.width = prefs.width.max(st.min_width).max(160.0);
             st.height = prefs.height.max(st.min_height).max(80.0);
-            st.is_detached = prefs.detached;
+            st.is_detached = prefs.detached && can_detach;
             st.always_on_top = prefs.always_on_top;
             st.position = prefs.x.zip(prefs.y).map(|(x, y)| iced::Point::new(x, y));
             st.detached_position = prefs
@@ -1988,8 +2023,9 @@ impl BrowserShell {
                 Task::none()
             }
             DockablePanelAction::ToggleDetach => {
+                let can_detach = self.can_detach_panels();
                 let st = self.ensure_dockable_panel(&panel_id);
-                st.is_detached = !st.is_detached;
+                st.is_detached = can_detach && !st.is_detached;
                 st.end_pointer_interaction();
                 self.sync_plugins_open_panels();
                 self.persist_dockable_panel_prefs(&panel_id);
@@ -2035,7 +2071,7 @@ impl BrowserShell {
             DockableDragOutcome::None
         };
 
-        if matches!(outcome, DockableDragOutcome::AutoDetach) {
+        if matches!(outcome, DockableDragOutcome::AutoDetach) && self.can_detach_panels() {
             if let Some(st) = self.dockable_panels.get_mut(&panel_id) {
                 st.is_detached = true;
             }
@@ -2122,28 +2158,24 @@ impl BrowserShell {
             )
             .is_some();
         let explicit_mode = tab_tree.container_view_mode(container_id);
-        let resolved = match explicit_mode {
-            ContainerViewMode::PluginMerged if can_plugin_merge => ContainerViewMode::PluginMerged,
-            ContainerViewMode::UnifiedFeed => ContainerViewMode::UnifiedFeed,
-            ContainerViewMode::FolderOverview => ContainerViewMode::FolderOverview,
-            _ => {
-                if can_plugin_merge {
-                    ContainerViewMode::PluginMerged
-                } else if self.router.has_any_feed_items(
-                    &self.workspace,
-                    tab_tree,
-                    container_id,
-                    &self.media_cache,
-                    &self.settings,
-                    self.settings.profile().is_standalone,
-                ) {
-                    ContainerViewMode::UnifiedFeed
-                } else {
-                    ContainerViewMode::FolderOverview
-                }
-            }
+        let has_feed_items = match explicit_mode {
+            ContainerViewMode::UnifiedFeed | ContainerViewMode::FolderOverview => false,
+            ContainerViewMode::PluginMerged if can_plugin_merge => false,
+            _ if can_plugin_merge => false,
+            _ => self.router.has_any_feed_items(
+                &self.workspace,
+                tab_tree,
+                container_id,
+                &self.media_cache,
+                &self.settings,
+                self.settings.profile().is_standalone,
+            ),
         };
-        Some(resolved)
+        Some(bough_runtime::resolve_container_view_mode(
+            explicit_mode,
+            can_plugin_merge,
+            has_feed_items,
+        ))
     }
 
     fn active_unified_feed_container(&self) -> Option<TabId> {
@@ -2572,6 +2604,9 @@ impl BrowserShell {
     /// Opens or focuses the standalone singleton `SettingsWindow` (optional `section` selects the
     /// left-rail category) without creating or modifying any tab in any browser window.
     pub fn open_settings(&mut self, section: Option<&str>) -> Task<ShellMessage> {
+        if !self.can_open_settings_window() {
+            return self.open_settings_tab(section);
+        }
         self.settings_chrome.open_window(
             &mut self.settings,
             section,
@@ -2714,27 +2749,17 @@ impl BrowserShell {
         if out.close_window {
             tasks.push(self.settings_chrome.close_window(&mut self.settings));
         }
-        if let Some(sec) = out.select_tab_section
-            && let Some(wid) = self.workspace.focused_id()
-            && let Some(active_id) = self.workspace.window(wid).and_then(|w| {
-                let act = w.active_tab()?;
-                matches!(&act.kind, ShellTabKind::View(r) if r.is_settings()).then_some(act.id)
-            })
-        {
-            let new_route = PluginRoute::settings(Some(&sec));
-            if let Some(uri) = new_route.canonical_uri() {
-                self.chrome.entry(wid).or_default().sidebar_url_input = uri;
-            }
-            let fx = self.workspace.modify_tab(
-                wid,
-                TabModifyOp::UpdateRouteInPlace {
-                    tab_id: active_id,
-                    title: Some("Settings".to_string()),
-                    kind: ShellTabKind::View(new_route),
-                    record_history: true,
+        if let Some(sec) = out.select_tab_section {
+            let chrome = &mut self.chrome;
+            if let Some(fx) = bough_runtime::apply_settings_tab_section_update(
+                &mut self.workspace,
+                &sec,
+                |wid, uri| {
+                    chrome.entry(wid).or_default().sidebar_url_input = uri;
                 },
-            );
-            tasks.push(self.commit(fx));
+            ) {
+                tasks.push(self.commit(fx));
+            }
         }
         if out.clear_closed_history {
             let fx = self.workspace.clear_all_closed_history_both_scopes();
@@ -2794,15 +2819,13 @@ impl BrowserShell {
     ) -> Task<ShellMessage> {
         let mut tasks = vec![outcome.task.map(ShellMessage::Plugin)];
 
-        if outcome.save_settings
-            && let Some(pid) = source_plugin_id
-        {
-            self.settings.save_plugin_settings(pid, &self.router);
-        }
-
-        if let Some(st) = outcome.settings_status {
-            self.settings.set_status(Some(st));
-        }
+        bough_runtime::apply_plugin_outcome_core_mutations(
+            source_plugin_id,
+            &mut self.settings,
+            &self.router,
+            outcome.save_settings,
+            outcome.settings_status,
+        );
 
         if let Some(clip) = outcome.clipboard_write {
             self.last_clipboard_content = Some(clip.clone());
@@ -3150,6 +3173,19 @@ impl BrowserShell {
         is_private: bool,
     ) -> WorkspaceEffects<RuntimeWindowId, PluginRoute> {
         let update_matched = Self::should_update_matched_in_place(&nav);
+        if !self.capabilities.multi_window
+            && let Some(wid) = self.workspace.focused_id()
+        {
+            let router_ref = &self.router;
+            return self.workspace.navigate_in_window_with_privacy(
+                wid,
+                None,
+                is_private,
+                nav,
+                |a, b| router_ref.routes_match(a, b),
+                update_matched,
+            );
+        }
         let default_geom = self.default_window_geometry();
         let router_ref = &self.router;
         self.workspace.navigate_workspace(
@@ -3237,7 +3273,7 @@ impl BrowserShell {
         let geom = self.default_window_geometry();
         let focus = !req.background;
 
-        if req.private_window || req.new_window {
+        if self.capabilities.multi_window && (req.private_window || req.new_window) {
             let mut tree = if req.private_window {
                 TabTree::new_private_window()
             } else {
@@ -3270,8 +3306,10 @@ impl BrowserShell {
             return Task::batch(tasks);
         }
 
+        let want_private = req.private_window || req.private_tab;
         if req.urls.is_empty() {
-            if !req.private_tab
+            if !want_private
+                && self.capabilities.multi_window
                 && self
                     .workspace
                     .focused_window()
@@ -3292,15 +3330,15 @@ impl BrowserShell {
                     let new_wid = RuntimeWindowId::unique();
                     fx.merge(self.workspace.open_window(new_wid, tree, geom, true));
                 }
-            } else if req.private_tab
+            } else if (want_private || req.new_window)
                 && let Some(wid) = self.workspace.focused_id()
             {
                 fx.merge(self.workspace.modify_tab(
                     wid,
                     TabModifyOp::AddBlankTab {
                         parent_id: None,
-                        force_private: true,
-                        select: true,
+                        force_private: want_private,
+                        select: focus,
                     },
                 ));
             }
@@ -3312,7 +3350,6 @@ impl BrowserShell {
             return Task::batch(tasks);
         }
 
-        let want_private = req.private_tab;
         for raw_url in &req.urls {
             if let Some((parsed_nav, fetch_task)) =
                 self.resolve_url_to_nav(raw_url, None, want_private, false)
@@ -4012,10 +4049,32 @@ impl BrowserShell {
     }
 
     fn handle_search_bar_message(&mut self, smsg: SearchBarMessage) -> Task<ShellMessage> {
-        let Some(active_id) = self.focused_tree().and_then(|t| t.active_tab_id) else {
+        self.handle_search_bar_message_in_window(None, smsg)
+    }
+
+    fn handle_search_bar_message_in_window(
+        &mut self,
+        window_override: Option<RuntimeWindowId>,
+        smsg: SearchBarMessage,
+    ) -> Task<ShellMessage> {
+        let Some(wid) = bough_runtime::resolve_target_window(&self.workspace, window_override)
+        else {
             return Task::none();
         };
-        if self.active_unified_feed_container() == Some(active_id) {
+        let Some(active_id) = self.workspace.window(wid).and_then(|w| w.active_tab_id()) else {
+            return Task::none();
+        };
+        let is_uf = self
+            .workspace
+            .window(wid)
+            .and_then(|w| {
+                let act = w.active_tab()?;
+                act.is_container()
+                    .then(|| self.resolved_container_view_mode(w.tab_tree(), act.id))
+                    .flatten()
+            })
+            == Some(ContainerViewMode::UnifiedFeed);
+        if is_uf {
             return match smsg {
                 SearchBarMessage::QueryChanged(q) => {
                     self.search_states.entry(active_id).or_default().query = q;
@@ -4036,9 +4095,7 @@ impl BrowserShell {
                     Task::none()
                 }
                 SearchBarMessage::Close => {
-                    if let Some(wid) = self.workspace.focused_id() {
-                        self.chrome.entry(wid).or_default().is_search_open = false;
-                    }
+                    self.chrome.entry(wid).or_default().is_search_open = false;
                     if let Some(entry) = self.search_states.get_mut(&active_id) {
                         entry.highlight_enabled = false;
                     }
@@ -4047,18 +4104,17 @@ impl BrowserShell {
             };
         }
         let active_pid = self
-            .focused_tree()
-            .and_then(|t| self.active_plugin_for_tree(t))
+            .workspace
+            .window(wid)
+            .and_then(|w| self.active_plugin_for_tree(w.tab_tree()))
             .map(str::to_string);
         let Some(pid) = active_pid else {
-            if matches!(smsg, SearchBarMessage::Close)
-                && let Some(wid) = self.workspace.focused_id()
-            {
+            if matches!(smsg, SearchBarMessage::Close) {
                 self.chrome.entry(wid).or_default().is_search_open = false;
             }
             return Task::none();
         };
-        let ctx = self.make_plugin_update_ctx(None);
+        let ctx = self.make_plugin_update_ctx(self.to_iced_wid(wid));
         match smsg {
             SearchBarMessage::QueryChanged(q) => {
                 self.search_states.entry(active_id).or_default().query = q.clone();
@@ -4152,9 +4208,7 @@ impl BrowserShell {
                 self.apply_plugin_outcome(Some(&pid), out)
             }
             SearchBarMessage::Close => {
-                if let Some(wid) = self.workspace.focused_id() {
-                    self.chrome.entry(wid).or_default().is_search_open = false;
-                }
+                self.chrome.entry(wid).or_default().is_search_open = false;
                 if let Some(entry) = self.search_states.get_mut(&active_id) {
                     entry.highlight_enabled = false;
                 }
@@ -4540,7 +4594,15 @@ impl BrowserShell {
     }
 
     pub fn navigate_back(&mut self) -> Task<ShellMessage> {
-        let Some(wid) = self.workspace.focused_id() else {
+        self.navigate_back_in_window(None)
+    }
+
+    pub fn navigate_back_in_window(
+        &mut self,
+        window_override: Option<RuntimeWindowId>,
+    ) -> Task<ShellMessage> {
+        let Some(wid) = bough_runtime::resolve_target_window(&self.workspace, window_override)
+        else {
             return Task::none();
         };
         let Some(active_id) = self.workspace.window(wid).and_then(|w| w.active_tab_id()) else {
@@ -4557,7 +4619,15 @@ impl BrowserShell {
     }
 
     pub fn navigate_forward(&mut self) -> Task<ShellMessage> {
-        let Some(wid) = self.workspace.focused_id() else {
+        self.navigate_forward_in_window(None)
+    }
+
+    pub fn navigate_forward_in_window(
+        &mut self,
+        window_override: Option<RuntimeWindowId>,
+    ) -> Task<ShellMessage> {
+        let Some(wid) = bough_runtime::resolve_target_window(&self.workspace, window_override)
+        else {
             return Task::none();
         };
         let Some(active_id) = self.workspace.window(wid).and_then(|w| w.active_tab_id()) else {
@@ -4771,6 +4841,15 @@ impl BrowserShell {
         current_window: Option<iced::window::Id>,
         cmd: ShellCommand,
     ) -> Task<ShellMessage> {
+        let eff_rid = bough_runtime::resolve_target_window(
+            &self.workspace,
+            current_window.and_then(|w| self.to_runtime_wid(w)),
+        );
+        let eff_iid = eff_rid
+            .and_then(|r| self.to_iced_wid(r))
+            .or(current_window)
+            .or_else(|| self.focused_window_id());
+
         match cmd {
             ShellCommand::CloseOverlay => self.execute_close_overlay(current_window, false),
             ShellCommand::OpenSettings => self.open_settings(None),
@@ -4787,7 +4866,7 @@ impl BrowserShell {
                 Task::none()
             }
             ShellCommand::NewTab => {
-                if let Some(wid) = self.workspace.focused_id() {
+                if let Some(wid) = eff_rid {
                     let parent = self.workspace.window(wid).and_then(|w| w.active_tab_id());
                     let mut fx = self.workspace.ensure_sidebar_visible(wid);
                     fx.merge(self.workspace.modify_tab(
@@ -4808,7 +4887,7 @@ impl BrowserShell {
                 Task::none()
             }
             ShellCommand::NewContainer => {
-                if let Some(wid) = self.workspace.focused_id() {
+                if let Some(wid) = eff_rid {
                     let parent = self.workspace.window(wid).and_then(|w| w.active_tab_id());
                     let mut fx = self.workspace.ensure_sidebar_visible(wid);
                     let add_fx = self.workspace.modify_tab(
@@ -4834,7 +4913,7 @@ impl BrowserShell {
                 Task::none()
             }
             ShellCommand::NewPrivateTab => {
-                if let Some(wid) = self.workspace.focused_id() {
+                if let Some(wid) = eff_rid {
                     let parent = self.workspace.window(wid).and_then(|w| w.active_tab_id());
                     let mut fx = self.workspace.ensure_sidebar_visible(wid);
                     fx.merge(self.workspace.modify_tab(
@@ -4855,9 +4934,11 @@ impl BrowserShell {
                 Task::none()
             }
             ShellCommand::NewWindow => {
-                let (w, h) = self
-                    .workspace
-                    .focused_window()
+                if !self.capabilities.multi_window {
+                    return self.execute_shell_command(eff_iid, ShellCommand::NewTab);
+                }
+                let (w, h) = eff_rid
+                    .and_then(|wid| self.workspace.window(wid))
                     .map(|win| (win.geometry.width, win.geometry.height))
                     .unwrap_or((self.settings.window_width, self.settings.window_height));
                 let mut tree = TabTree::new();
@@ -4870,9 +4951,11 @@ impl BrowserShell {
                 ])
             }
             ShellCommand::NewPrivateWindow => {
-                let (w, h) = self
-                    .workspace
-                    .focused_window()
+                if !self.capabilities.multi_window {
+                    return self.execute_shell_command(eff_iid, ShellCommand::NewPrivateTab);
+                }
+                let (w, h) = eff_rid
+                    .and_then(|wid| self.workspace.window(wid))
                     .map(|win| (win.geometry.width, win.geometry.height))
                     .unwrap_or((self.settings.window_width, self.settings.window_height));
                 let mut tree = TabTree::new_private_window();
@@ -4885,48 +4968,60 @@ impl BrowserShell {
                 ])
             }
             ShellCommand::MoveTabToNewWindow => {
-                if let Some(active_id) = self.focused_tree().and_then(|t| t.active_tab_id) {
+                if let Some(active_id) = eff_rid
+                    .and_then(|wid| self.workspace.window(wid))
+                    .and_then(|w| w.active_tab_id())
+                {
                     return self.move_tab_subtree_to_new_window(active_id);
                 }
                 Task::none()
             }
             ShellCommand::CloseActiveTab => {
-                if let Some(active_id) = self.focused_tree().and_then(|t| t.active_tab_id) {
+                if let Some(active_id) = eff_rid
+                    .and_then(|wid| self.workspace.window(wid))
+                    .and_then(|w| w.active_tab_id())
+                {
                     return self.close_tab_by_id(active_id);
                 }
                 Task::none()
             }
             ShellCommand::CloseChildTabs => {
-                if let Some(active_id) = self.focused_tree().and_then(|t| t.active_tab_id) {
+                if let Some(active_id) = eff_rid
+                    .and_then(|wid| self.workspace.window(wid))
+                    .and_then(|w| w.active_tab_id())
+                {
                     return self.close_child_tabs_by_id(active_id);
                 }
                 Task::none()
             }
             ShellCommand::CloseSubtreeDeadTabs => {
-                if let Some(active_id) = self.focused_tree().and_then(|t| t.active_tab_id) {
+                if let Some(active_id) = eff_rid
+                    .and_then(|wid| self.workspace.window(wid))
+                    .and_then(|w| w.active_tab_id())
+                {
                     return self.close_subtree_dead_tabs_by_id(active_id);
                 }
                 Task::none()
             }
             ShellCommand::CloseWindowDeadTabs => {
-                if let Some(wid) = current_window
-                    .and_then(|w| self.to_runtime_wid(w))
-                    .or_else(|| self.workspace.focused_id())
-                {
+                if let Some(wid) = eff_rid {
                     return self.close_window_dead_tabs_by_id(wid);
                 }
                 Task::none()
             }
             ShellCommand::ReopenClosedTab => {
-                if let Some(wid) = self.workspace.focused_id() {
+                if let Some(wid) = eff_rid {
                     let fx = self.workspace.reopen_closed_tab(wid, None);
                     return self.commit(fx);
                 }
                 Task::none()
             }
             ShellCommand::ReopenClosedWindow => {
+                if !self.capabilities.multi_window {
+                    return Task::none();
+                }
                 let fx = self.workspace.reopen_closed_window(
-                    self.workspace.focused_id(),
+                    eff_rid,
                     None,
                     RuntimeWindowId::unique,
                 );
@@ -4935,82 +5030,134 @@ impl BrowserShell {
             ShellCommand::ClearClosedHistory => {
                 let fx = self
                     .workspace
-                    .prune_closed_history(self.workspace.focused_id(), HistoryPruneOp::ClearAll);
+                    .prune_closed_history(eff_rid, HistoryPruneOp::ClearAll);
                 self.commit(fx)
             }
             ShellCommand::SelectNextTab => {
-                let (_, task) = self.modify_focused_tab(TabModifyOp::Step(TabStep::NextVisible));
-                task
+                if let Some(wid) = eff_rid {
+                    let fx = self
+                        .workspace
+                        .modify_tab(wid, TabModifyOp::Step(TabStep::NextVisible));
+                    return self.commit(fx);
+                }
+                Task::none()
             }
             ShellCommand::SelectPrevTab => {
-                let (_, task) = self.modify_focused_tab(TabModifyOp::Step(TabStep::PrevVisible));
-                task
+                if let Some(wid) = eff_rid {
+                    let fx = self
+                        .workspace
+                        .modify_tab(wid, TabModifyOp::Step(TabStep::PrevVisible));
+                    return self.commit(fx);
+                }
+                Task::none()
             }
             ShellCommand::SwitchParentTab => {
-                let (_, task) = self.modify_focused_tab(TabModifyOp::Step(TabStep::Parent));
-                task
+                if let Some(wid) = eff_rid {
+                    let fx = self
+                        .workspace
+                        .modify_tab(wid, TabModifyOp::Step(TabStep::Parent));
+                    return self.commit(fx);
+                }
+                Task::none()
             }
             ShellCommand::SwitchChildTab => {
-                let (_, task) = self.modify_focused_tab(TabModifyOp::Step(TabStep::FirstChild));
-                task
+                if let Some(wid) = eff_rid {
+                    let fx = self
+                        .workspace
+                        .modify_tab(wid, TabModifyOp::Step(TabStep::FirstChild));
+                    return self.commit(fx);
+                }
+                Task::none()
             }
             ShellCommand::SwitchPrevSiblingTab => {
-                let (_, task) = self.modify_focused_tab(TabModifyOp::Step(TabStep::PrevSibling));
-                task
+                if let Some(wid) = eff_rid {
+                    let fx = self
+                        .workspace
+                        .modify_tab(wid, TabModifyOp::Step(TabStep::PrevSibling));
+                    return self.commit(fx);
+                }
+                Task::none()
             }
             ShellCommand::SwitchNextSiblingTab => {
-                let (_, task) = self.modify_focused_tab(TabModifyOp::Step(TabStep::NextSibling));
-                task
+                if let Some(wid) = eff_rid {
+                    let fx = self
+                        .workspace
+                        .modify_tab(wid, TabModifyOp::Step(TabStep::NextSibling));
+                    return self.commit(fx);
+                }
+                Task::none()
             }
             ShellCommand::MoveTabUp => {
-                if let Some(id) = self.focused_tree().and_then(|t| t.active_tab_id) {
-                    let (_, task) =
-                        self.modify_focused_tab(TabModifyOp::Arrange(TreeArrange::MoveUp(id)));
-                    return task;
+                if let Some(wid) = eff_rid
+                    && let Some(id) = self.workspace.window(wid).and_then(|w| w.active_tab_id())
+                {
+                    let fx = self
+                        .workspace
+                        .modify_tab(wid, TabModifyOp::Arrange(TreeArrange::MoveUp(id)));
+                    return self.commit(fx);
                 }
                 Task::none()
             }
             ShellCommand::MoveTabDown => {
-                if let Some(id) = self.focused_tree().and_then(|t| t.active_tab_id) {
-                    let (_, task) =
-                        self.modify_focused_tab(TabModifyOp::Arrange(TreeArrange::MoveDown(id)));
-                    return task;
+                if let Some(wid) = eff_rid
+                    && let Some(id) = self.workspace.window(wid).and_then(|w| w.active_tab_id())
+                {
+                    let fx = self
+                        .workspace
+                        .modify_tab(wid, TabModifyOp::Arrange(TreeArrange::MoveDown(id)));
+                    return self.commit(fx);
                 }
                 Task::none()
             }
             ShellCommand::IncreaseIndent => {
-                if let Some(id) = self.focused_tree().and_then(|t| t.active_tab_id) {
-                    let (_, task) = self
-                        .modify_focused_tab(TabModifyOp::Arrange(TreeArrange::IncreaseIndent(id)));
-                    return task;
+                if let Some(wid) = eff_rid
+                    && let Some(id) = self.workspace.window(wid).and_then(|w| w.active_tab_id())
+                {
+                    let fx = self
+                        .workspace
+                        .modify_tab(wid, TabModifyOp::Arrange(TreeArrange::IncreaseIndent(id)));
+                    return self.commit(fx);
                 }
                 Task::none()
             }
             ShellCommand::DecreaseIndent => {
-                if let Some(id) = self.focused_tree().and_then(|t| t.active_tab_id) {
-                    let (_, task) = self
-                        .modify_focused_tab(TabModifyOp::Arrange(TreeArrange::DecreaseIndent(id)));
-                    return task;
+                if let Some(wid) = eff_rid
+                    && let Some(id) = self.workspace.window(wid).and_then(|w| w.active_tab_id())
+                {
+                    let fx = self
+                        .workspace
+                        .modify_tab(wid, TabModifyOp::Arrange(TreeArrange::DecreaseIndent(id)));
+                    return self.commit(fx);
                 }
                 Task::none()
             }
             ShellCommand::CollapseActiveTab => {
-                let (_, task) = self.modify_focused_tab(TabModifyOp::CollapseOrSelectParent);
-                task
+                if let Some(wid) = eff_rid {
+                    let fx = self
+                        .workspace
+                        .modify_tab(wid, TabModifyOp::CollapseOrSelectParent);
+                    return self.commit(fx);
+                }
+                Task::none()
             }
             ShellCommand::ExpandActiveTab => {
-                let (_, task) = self.modify_focused_tab(TabModifyOp::ExpandOrSelectChild);
-                task
+                if let Some(wid) = eff_rid {
+                    let fx = self
+                        .workspace
+                        .modify_tab(wid, TabModifyOp::ExpandOrSelectChild);
+                    return self.commit(fx);
+                }
+                Task::none()
             }
             ShellCommand::ToggleSidebar => {
-                if let Some(wid) = self.workspace.focused_id() {
+                if let Some(wid) = eff_rid {
                     let fx = self.workspace.toggle_sidebar(wid);
                     return self.commit(fx);
                 }
                 Task::none()
             }
             ShellCommand::FocusUrlInput => {
-                if let Some(wid) = self.workspace.focused_id() {
+                if let Some(wid) = eff_rid {
                     let fx = self.workspace.ensure_sidebar_visible(wid);
                     let commit_task = self.commit(fx);
                     return Task::batch(vec![
@@ -5021,16 +5168,19 @@ impl BrowserShell {
                 focus_and_select_all(sidebar_url_input_id(None))
             }
             ShellCommand::OpenSearch => {
-                let wid = self.workspace.focused_id();
-                if let Some(wid) = wid {
+                if let Some(wid) = eff_rid {
                     self.chrome.entry(wid).or_default().is_search_open = true;
                 }
-                focus_and_select_all(bottom_search_input_id(self.focused_window_id()))
+                focus_and_select_all(bottom_search_input_id(eff_iid))
             }
-            ShellCommand::FindNext => self.handle_search_bar_message(SearchBarMessage::Next),
-            ShellCommand::FindPrev => self.handle_search_bar_message(SearchBarMessage::Prev),
+            ShellCommand::FindNext => {
+                self.handle_search_bar_message_in_window(eff_rid, SearchBarMessage::Next)
+            }
+            ShellCommand::FindPrev => {
+                self.handle_search_bar_message_in_window(eff_rid, SearchBarMessage::Prev)
+            }
             ShellCommand::RenameActiveTab => {
-                if let Some(wid) = self.workspace.focused_id()
+                if let Some(wid) = eff_rid
                     && let Some((tid, title)) = self
                         .workspace
                         .window(wid)
@@ -5044,12 +5194,15 @@ impl BrowserShell {
                 }
                 Task::none()
             }
-            ShellCommand::NavigateBack => self.navigate_back(),
-            ShellCommand::NavigateForward => self.navigate_forward(),
+            ShellCommand::NavigateBack => self.navigate_back_in_window(eff_rid),
+            ShellCommand::NavigateForward => self.navigate_forward_in_window(eff_rid),
         }
     }
 
     pub fn move_tab_subtree_to_new_window(&mut self, id: TabId) -> Task<ShellMessage> {
+        if !self.capabilities.multi_window {
+            return Task::none();
+        }
         let fx = self
             .workspace
             .tear_off_subtree(id, RuntimeWindowId::unique);

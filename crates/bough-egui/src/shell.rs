@@ -19,13 +19,14 @@ use bough_core::{
 use bough_runtime::{
     ActiveKeybindRecording, ClipboardPayload, ClipboardReadData, ClipboardReadKind, CrossUrlMode,
     CrossUrlRequest, FileDialogKind, FileDialogRequest, FileDialogSpec, FocusCycleIntent,
-    FocusTarget, KeybindDraftKey, MediaStore, OpenPanelInfo, PluginCore, PluginEvent,
-    PluginHeaderContext, PluginInputEvent, PluginOutcome, PluginPanelAction, PluginRoute,
-    PluginTask, PluginUpdateContext, RouterMessage, RuntimeCliOutcome, RuntimeWindowId,
-    SYSTEM_PLUGIN_ID, ScrollAlignMode, ScrollOp, ScrollSlot, SettingsController, SettingsEvent,
-    SettingsOutcome, SettingsPickerKind, ShellProfile, ShellWorkspace, TabSearchState,
-    UNIFIED_FEED_KEYBIND_SCOPE, bind_ipc_listener_for_profile, resolve_and_dispatch_cli,
-    try_forward_for_profile,
+    FocusTarget, HostCapabilities, KeybindDraftKey, MediaStore, OpenPanelInfo, PluginCore,
+    PluginEvent, PluginHeaderContext, PluginInputEvent, PluginOutcome, PluginPanelAction,
+    PluginRoute, PluginTask, PluginUpdateContext, RouterMessage, RuntimeCliOutcome,
+    RuntimeWindowId, SYSTEM_PLUGIN_ID, ScrollAlignMode, ScrollOp, ScrollSlot, SettingsController,
+    SettingsEvent, SettingsOutcome, SettingsPickerKind, ShellProfile, ShellWorkspace,
+    TabSearchState, UNIFIED_FEED_KEYBIND_SCOPE, apply_plugin_outcome_core_mutations,
+    apply_settings_tab_section_update, bind_ipc_listener_for_profile, resolve_and_dispatch_cli,
+    resolve_target_window, try_forward_for_profile,
 };
 use egui::{CentralPanel, CornerRadius, Frame, Margin, Stroke, Vec2};
 
@@ -319,6 +320,7 @@ impl eframe::App for EframeShellApp {
 
 /// Unified multi-window `egui` browser shell hosting [`ViewRouter`] and [`ShellWorkspace`].
 pub struct BrowserShell {
+    pub(crate) capabilities: HostCapabilities,
     pub(crate) settings: SettingsController,
     pub(crate) router: ViewRouter,
     pub(crate) workspace: ShellWorkspace,
@@ -592,6 +594,7 @@ impl BrowserShell {
         let (async_tx, async_rx) = tokio::sync::mpsc::unbounded_channel();
         let init_task = router.init_all(settings.profile(), &settings);
         let mut shell = Self {
+            capabilities: HostCapabilities::desktop(),
             settings,
             router,
             workspace,
@@ -847,6 +850,44 @@ impl BrowserShell {
 
     pub fn profile(&self) -> &ShellProfile {
         self.settings.profile()
+    }
+
+    pub fn capabilities(&self) -> HostCapabilities {
+        self.capabilities
+    }
+
+    pub fn set_capabilities(&mut self, capabilities: HostCapabilities) {
+        self.capabilities = capabilities;
+        if !self.can_open_settings_window() && self.settings.is_window_open() {
+            self.settings.mark_window_closed();
+        }
+        if !self.can_detach_panels() {
+            for st in self.dockable_panels.values_mut() {
+                st.is_detached = false;
+            }
+            self.sync_plugins_open_panels();
+        }
+    }
+
+    pub fn with_capabilities(mut self, capabilities: HostCapabilities) -> Self {
+        self.set_capabilities(capabilities);
+        self
+    }
+
+    pub fn is_settings_window_open(&self) -> bool {
+        self.can_open_settings_window() && self.settings.is_window_open()
+    }
+
+    pub fn close_settings_window(&mut self) {
+        self.settings.mark_window_closed();
+    }
+
+    fn can_open_settings_window(&self) -> bool {
+        self.capabilities.multi_window && self.capabilities.detached_auxiliary_windows
+    }
+
+    fn can_detach_panels(&self) -> bool {
+        self.capabilities.multi_window && self.capabilities.detached_auxiliary_windows
     }
 
     pub fn window_title(&self, wid: RuntimeWindowId) -> String {
@@ -1816,6 +1857,14 @@ impl BrowserShell {
         source_plugin_id: Option<&str>,
         outcome: PluginOutcome<PluginRoute, RouterMessage>,
     ) {
+        apply_plugin_outcome_core_mutations(
+            source_plugin_id,
+            &mut self.settings,
+            &self.router,
+            outcome.save_settings,
+            outcome.settings_status,
+        );
+
         if let Some(pid) = source_plugin_id {
             if !outcome.scroll_intents.is_empty() {
                 self.router
@@ -1828,9 +1877,6 @@ impl BrowserShell {
                     self.pending_plugin_focus
                         .push((pid.to_string(), target.clone()));
                 }
-            }
-            if outcome.save_settings {
-                self.settings.save_plugin_settings(pid, &self.router);
             }
         }
 
@@ -2198,21 +2244,15 @@ impl BrowserShell {
             self.settings.mark_window_closed();
         }
 
-        if let Some(sec) = out.select_tab_section
-            && let Some(wid) = self.workspace.focused_id()
-            && let Some(active_id) = self.workspace.window(wid).and_then(|w| w.active_tab_id())
-        {
-            let route = PluginRoute::settings(Some(&sec));
-            let fx = self.workspace.modify_tab(
-                wid,
-                TabModifyOp::UpdateRouteInPlace {
-                    tab_id: active_id,
-                    title: Some("Settings".to_string()),
-                    kind: ShellTabKind::View(route),
-                    record_history: false,
-                },
-            );
-            self.commit(fx);
+        if let Some(sec) = out.select_tab_section {
+            let chrome = &mut self.chrome;
+            if let Some(fx) =
+                apply_settings_tab_section_update(&mut self.workspace, &sec, |wid, uri| {
+                    chrome.entry(wid).or_default().sidebar_url_input = uri;
+                })
+            {
+                self.commit(fx);
+            }
         }
 
         if out.clear_closed_history {
@@ -2379,6 +2419,19 @@ impl BrowserShell {
         is_private: bool,
     ) -> WorkspaceEffects<RuntimeWindowId, PluginRoute> {
         let update_matched = Self::should_update_matched_in_place(&nav);
+        if !self.capabilities.multi_window
+            && let Some(wid) = self.workspace.focused_id()
+        {
+            let router_ref = &self.router;
+            return self.workspace.navigate_in_window_with_privacy(
+                wid,
+                None,
+                is_private,
+                nav,
+                |a, b| router_ref.routes_match(a, b),
+                update_matched,
+            );
+        }
         let default_geom = self.default_window_geometry();
         let router_ref = &self.router;
         self.workspace.navigate_workspace(
@@ -2454,7 +2507,7 @@ impl BrowserShell {
         let geom = self.default_window_geometry();
         let focus = !req.background;
 
-        if req.private_window || req.new_window {
+        if self.capabilities.multi_window && (req.private_window || req.new_window) {
             let mut tree = if req.private_window {
                 TabTree::new_private_window()
             } else {
@@ -2481,8 +2534,10 @@ impl BrowserShell {
             return;
         }
 
+        let want_private = req.private_window || req.private_tab;
         if req.urls.is_empty() {
-            if !req.private_tab
+            if !want_private
+                && self.capabilities.multi_window
                 && self
                     .workspace
                     .focused_window()
@@ -2504,15 +2559,15 @@ impl BrowserShell {
                     let new_wid = RuntimeWindowId::unique();
                     fx.merge(self.workspace.open_window(new_wid, tree, geom, true));
                 }
-            } else if req.private_tab
+            } else if (want_private || req.new_window)
                 && let Some(wid) = self.workspace.focused_id()
             {
                 fx.merge(self.workspace.modify_tab(
                     wid,
                     TabModifyOp::AddBlankTab {
                         parent_id: None,
-                        force_private: true,
-                        select: true,
+                        force_private: want_private,
+                        select: focus,
                     },
                 ));
             }
@@ -2520,7 +2575,6 @@ impl BrowserShell {
             return;
         }
 
-        let want_private = req.private_tab;
         for raw_url in &req.urls {
             if let Some(parsed_nav) = self.resolve_url_to_nav(raw_url, None, want_private, false) {
                 let nav = Self::with_nav_focus(parsed_nav, focus);
@@ -2549,6 +2603,10 @@ impl BrowserShell {
     }
 
     pub fn open_settings(&mut self, section: Option<&str>) {
+        if !self.can_open_settings_window() {
+            self.open_settings_tab(section);
+            return;
+        }
         self.settings.mark_window_open(section);
     }
 
@@ -2626,6 +2684,7 @@ impl BrowserShell {
     // --- DockablePanel Lifecycle ---
 
     fn ensure_dockable_panel(&mut self, panel_id: &DockablePanelId) -> &mut DockablePanelState {
+        let can_detach = self.can_detach_panels();
         let prefs = self
             .settings
             .dockable_panels
@@ -2636,7 +2695,7 @@ impl BrowserShell {
             .entry(panel_id.clone())
             .or_insert_with(|| {
                 let mut st = DockablePanelState::new(prefs.width, prefs.height, 300.0, 180.0);
-                st.is_detached = prefs.detached;
+                st.is_detached = prefs.detached && can_detach;
                 st.always_on_top = prefs.always_on_top;
                 st.position = prefs.x.zip(prefs.y).map(|(x, y)| egui::Pos2::new(x, y));
                 st.detached_position = prefs
@@ -2648,6 +2707,7 @@ impl BrowserShell {
     }
 
     fn apply_saved_panel_prefs_if_closed(&mut self, panel_id: &DockablePanelId) {
+        let can_detach = self.can_detach_panels();
         let prefs_opt = self
             .settings
             .dockable_panels
@@ -2659,7 +2719,7 @@ impl BrowserShell {
         {
             st.width = prefs.width.max(st.min_width).max(160.0);
             st.height = prefs.height.max(st.min_height).max(80.0);
-            st.is_detached = prefs.detached;
+            st.is_detached = prefs.detached && can_detach;
             st.always_on_top = prefs.always_on_top;
             st.position = prefs.x.zip(prefs.y).map(|(x, y)| egui::Pos2::new(x, y));
             st.detached_position = prefs
@@ -2842,22 +2902,24 @@ impl BrowserShell {
                 tab_id,
                 detached,
             } => {
+                let can_detach = self.can_detach_panels();
                 let id = match tab_id {
                     Some(tid) => DockablePanelId::for_tab(plugin_id, panel_key, tid),
                     None => DockablePanelId::new(plugin_id, panel_key),
                 };
                 let st = self.ensure_dockable_panel(&id);
-                st.is_detached = detached;
+                st.is_detached = detached && can_detach;
                 self.persist_dockable_panel_prefs(&id);
                 self.sync_plugins_open_panels();
             }
             PluginPanelAction::ToggleDetach { panel_key, tab_id } => {
+                let can_detach = self.can_detach_panels();
                 let id = match tab_id {
                     Some(tid) => DockablePanelId::for_tab(plugin_id, panel_key, tid),
                     None => DockablePanelId::new(plugin_id, panel_key),
                 };
                 let st = self.ensure_dockable_panel(&id);
-                st.is_detached = !st.is_detached;
+                st.is_detached = can_detach && !st.is_detached;
                 self.persist_dockable_panel_prefs(&id);
                 self.sync_plugins_open_panels();
             }
@@ -2890,8 +2952,9 @@ impl BrowserShell {
                 self.persist_dockable_panel_prefs(panel_id);
             }
             DockablePanelUiAction::ToggleDetach => {
+                let can_detach = self.can_detach_panels();
                 if let Some(st) = self.dockable_panels.get_mut(panel_id) {
-                    st.is_detached = !st.is_detached;
+                    st.is_detached = can_detach && !st.is_detached;
                     st.is_collapsed = false;
                 }
                 self.persist_dockable_panel_prefs(panel_id);
@@ -3099,6 +3162,9 @@ impl BrowserShell {
     }
 
     pub fn move_tab_subtree_to_new_window(&mut self, id: TabId) {
+        if !self.capabilities.multi_window {
+            return;
+        }
         let fx = self
             .workspace
             .tear_off_subtree(id, RuntimeWindowId::unique);
@@ -3112,9 +3178,7 @@ impl BrowserShell {
         current_window: Option<RuntimeWindowId>,
         cmd: ShellCommand,
     ) {
-        let eff_wid = current_window
-            .filter(|w| self.workspace.contains_window(*w))
-            .or_else(|| self.workspace.focused_id());
+        let eff_wid = resolve_target_window(&self.workspace, current_window);
 
         match cmd {
             ShellCommand::CloseOverlay => self.execute_close_overlay(eff_wid, false),
@@ -3190,6 +3254,10 @@ impl BrowserShell {
                 }
             }
             ShellCommand::NewWindow => {
+                if !self.capabilities.multi_window {
+                    self.execute_shell_command(eff_wid, ShellCommand::NewTab);
+                    return;
+                }
                 let geom = self.default_window_geometry();
                 let mut tree = TabTree::new();
                 tree.bump_next_id(self.workspace.next_tab_id());
@@ -3200,6 +3268,10 @@ impl BrowserShell {
                 self.chrome.entry(new_wid).or_default().pending_focus_url = true;
             }
             ShellCommand::NewPrivateWindow => {
+                if !self.capabilities.multi_window {
+                    self.execute_shell_command(eff_wid, ShellCommand::NewPrivateTab);
+                    return;
+                }
                 let geom = self.default_window_geometry();
                 let mut tree = TabTree::new_private_window();
                 tree.bump_next_id(self.workspace.next_tab_id());
@@ -3253,12 +3325,14 @@ impl BrowserShell {
                 }
             }
             ShellCommand::ReopenClosedWindow => {
-                let fx = self.workspace.reopen_closed_window(
-                    eff_wid,
-                    None,
-                    RuntimeWindowId::unique,
-                );
-                self.commit(fx);
+                if self.capabilities.multi_window {
+                    let fx = self.workspace.reopen_closed_window(
+                        eff_wid,
+                        None,
+                        RuntimeWindowId::unique,
+                    );
+                    self.commit(fx);
+                }
             }
             ShellCommand::ClearClosedHistory => {
                 let fx = self

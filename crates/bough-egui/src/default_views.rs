@@ -432,31 +432,7 @@ pub fn ui_container_tab(
     }
 }
 
-pub(crate) fn resolve_container_view_mode(
-    configured_mode: ContainerViewMode,
-    can_plugin_merge: bool,
-    has_feed_items: bool,
-) -> ContainerViewMode {
-    match configured_mode {
-        ContainerViewMode::Auto => {
-            if can_plugin_merge {
-                ContainerViewMode::PluginMerged
-            } else if has_feed_items {
-                ContainerViewMode::UnifiedFeed
-            } else {
-                ContainerViewMode::FolderOverview
-            }
-        }
-        ContainerViewMode::PluginMerged if !can_plugin_merge => {
-            if has_feed_items {
-                ContainerViewMode::UnifiedFeed
-            } else {
-                ContainerViewMode::FolderOverview
-            }
-        }
-        other => other,
-    }
-}
+pub use bough_runtime::resolve_container_view_mode;
 
 fn unified_feed_header_text(item: &FeedItem) -> String {
     match (&item.author, &item.title) {

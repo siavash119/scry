@@ -10,6 +10,7 @@ pub mod route;
 pub mod router;
 pub mod settings_controller;
 pub mod settings_spec;
+pub mod shell_core;
 pub mod workspace;
 
 pub use cookies::{
@@ -43,10 +44,10 @@ pub use plugin::{
     PluginCore, PluginEvent, PluginHeaderContext, PluginInputEvent, PluginInputRole, PluginOutcome,
     PluginPanelAction, PluginScreenshotRequest, PluginSnapshot, PluginStateRef,
     PluginSubscriptions, PluginTask, PluginTimerSpec, PluginTopology, PluginUpdateContext,
-    PluginWakeupSpec, RenderedScreenshot, RouteInPlaceUpdate, ScrollAlignMode, ScrollIntent,
-    ScrollOp, ScrollSlot, ScreenshotWorkerPool, SearchMatchStatus, SearchStatus,
-    StreamScrollerKind, TabSearchState, default_io_worker_threads, global_screenshot_pool,
-    screenshot_worker_concurrency,
+    PluginWakeupSpec, RegisteredPluginTypes, RenderedScreenshot, RouteInPlaceUpdate,
+    ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, ScreenshotWorkerPool, SearchMatchStatus,
+    SearchStatus, StreamScrollerKind, TabSearchState, default_io_worker_threads,
+    global_screenshot_pool, screenshot_worker_concurrency,
 };
 pub use profile::{
     DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, launch_external_url, open_local_folder,
@@ -57,9 +58,9 @@ pub use route::{
     SettingsStatus,
 };
 pub use router::{
-    CliDispatchHost, DynPluginMessage, NO_UI_FRONTEND_ERROR, RouterHeaderAction, RouterMessage,
-    RuntimeCliOutcome, RuntimeRouter, collect_view_descendants, format_runtime_shell_help,
-    resolve_and_dispatch_cli,
+    CliDispatchHost, DynPluginMessage, NO_UI_FRONTEND_ERROR, ReconciledPluginStep,
+    RouterHeaderAction, RouterMessage, RuntimeCliOutcome, RuntimeRouter, collect_view_descendants,
+    decode_plugin_event, format_runtime_shell_help, resolve_and_dispatch_cli,
 };
 pub use settings_controller::{
     ALL_PLUGINS_COOKIE_SCOPE, ActiveKeybindRecording, DEFAULT_KEYBIND_RECORD_TIMEOUT,
@@ -73,6 +74,13 @@ pub use settings_spec::{
     SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec,
     SettingsInlineInput, SettingsInputField, SettingsPathRowData, SettingsSectionSpec,
     SettingsTone, parse_hex_rgba,
+};
+pub use shell_core::{
+    ActiveSurface, HostCapabilities, HostEffects, LogicalPanelId, LogicalPanelState,
+    LogicalPanelUiAction, PanelFrame, RuntimeWindowChrome, SettingsWindowFrame, ShellAction,
+    ShellBoot, ShellCore, ShellFocusRequest, ShellFrame, WindowFrame,
+    apply_plugin_outcome_core_mutations, apply_settings_tab_section_update,
+    resolve_container_view_mode, resolve_target_window,
 };
 pub use workspace::{RuntimeWindowId, ShellWorkspace};
 
@@ -2062,5 +2070,530 @@ mod tests {
             panic!("expected Help");
         };
         assert!(help.contains("--toolkit <iced|egui>"));
+    }
+
+    #[tokio::test]
+    async fn test_shell_core_seam_boot_frame_settle_unified_outcomes_and_window_scoped_commands() {
+        use bough_core::{
+            ContainerViewMode, ExternalOpenRequest, FeedItem, KeyPressInput, NavAction,
+            PluginKeybindSpec, PluginTabStore, ShellCommand, TabId,
+        };
+
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+        struct SeamNoteRoute {
+            slug: String,
+        }
+
+        #[derive(Debug, Clone)]
+        enum SeamNoteMsg {
+            AsyncHydrated(TabId, String),
+            EmitSettingsBanner(String),
+            OpenComposePanel(TabId),
+        }
+
+        #[derive(Default)]
+        struct SeamNotePlugin {
+            hydrated: std::collections::HashMap<TabId, String>,
+        }
+
+        impl PluginCore for SeamNotePlugin {
+            type Route = SeamNoteRoute;
+            type Settings = ();
+            type Message = SeamNoteMsg;
+            type TabState = String;
+
+            fn id(&self) -> &'static str {
+                "notes"
+            }
+
+            fn name(&self) -> &'static str {
+                "Seam Notes"
+            }
+
+            fn settings(&self) -> Self::Settings {}
+
+            fn apply_settings(
+                &mut self,
+                _settings: Self::Settings,
+                _tabs: &mut PluginTabStore<Self::TabState>,
+            ) {
+            }
+
+            fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
+                vec![PluginKeybindSpec {
+                    action_id: "compose".to_string(),
+                    label: "Compose".to_string(),
+                    category: None,
+                    default_sequences: vec!["q".to_string()],
+                    allow_while_input_focused: false,
+                }]
+            }
+
+            fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("note:{}", route.slug)),
+                    default_title: format!("Note {}", route.slug),
+                    icon: "📝".to_string(),
+                    display_type: "Note".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                let slug = input.strip_prefix("note:")?.trim().to_string();
+                if slug.is_empty() {
+                    return None;
+                }
+                Some((
+                    NavAction::FocusOrOpen {
+                        route: SeamNoteRoute { slug: slug.clone() },
+                        title: format!("Note {slug}"),
+                        focus: true,
+                    },
+                    PluginTask::none(),
+                ))
+            }
+
+            fn on_event(
+                &mut self,
+                ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                event: PluginEvent<Self::Route>,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                match event {
+                    PluginEvent::TabActivated { tab_id, route, .. }
+                    | PluginEvent::TabOpenedBackground { tab_id, route, .. } => {
+                        let slug = route.slug;
+                        PluginOutcome::from_task(PluginTask::future(async move {
+                            tokio::task::yield_now().await;
+                            SeamNoteMsg::AsyncHydrated(tab_id, format!("Async body for {slug}"))
+                        }))
+                    }
+                    PluginEvent::KeybindAction(act) if act == "compose" => {
+                        if let Some(tid) = ctx.active_tab {
+                            PluginOutcome::from_task(PluginTask::done(
+                                SeamNoteMsg::OpenComposePanel(tid),
+                            ))
+                        } else {
+                            PluginOutcome::none()
+                        }
+                    }
+                    _ => PluginOutcome::none(),
+                }
+            }
+
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                match msg {
+                    SeamNoteMsg::AsyncHydrated(tid, text) => {
+                        self.hydrated.insert(tid, text.clone());
+                        *state.tabs.entry_or_default(tid, false) = text;
+                        PluginOutcome::none()
+                    }
+                    SeamNoteMsg::EmitSettingsBanner(text) => {
+                        PluginOutcome::none().with_settings_status(SettingsStatus::Success(text))
+                    }
+                    SeamNoteMsg::OpenComposePanel(tid) => PluginOutcome::none().with_panel_action(
+                        PluginPanelAction::OpenForTab {
+                            panel_key: "compose".to_string(),
+                            tab_id: tid,
+                        },
+                    ),
+                }
+            }
+
+            fn is_panel_active(
+                &self,
+                panel_key: &str,
+                _target_tab: Option<TabId>,
+                _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+            ) -> bool {
+                panel_key == "compose"
+            }
+
+            fn feed_items(
+                &self,
+                tab_id: TabId,
+                route: &Self::Route,
+                _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+            ) -> Vec<FeedItem> {
+                let body = self
+                    .hydrated
+                    .get(&tab_id)
+                    .cloned()
+                    .unwrap_or_else(|| route.slug.clone());
+                vec![FeedItem {
+                    id: route.slug.clone(),
+                    plugin_id: "notes".to_string(),
+                    plugin_badge: "notes".to_string(),
+                    source_tab_id: tab_id,
+                    source_label: format!("Note {}", route.slug),
+                    author: None,
+                    title: Some(format!("Note {}", route.slug)),
+                    body_summary: body,
+                    timestamp_unix: 1_700_000_000,
+                    timestamp_display: "now".to_string(),
+                    thumbnail_path: None,
+                    is_unread: false,
+                    is_highlighted: false,
+                    target_url: format!("note:{}", route.slug),
+                }]
+            }
+        }
+
+        let router = RuntimeRouter::new().with_plugin(SeamNotePlugin::default());
+        let (_sandbox, mut core) = ShellCore::sandboxed("shell_core_seam_desktop", router);
+        let _ = core.settle().await;
+
+        // Initial frame projects primary window with Blank surface
+        let primary_wid = {
+            let f = core.frame();
+            assert_eq!(f.windows.len(), 1);
+            assert!(matches!(f.windows[0].active_surface, ActiveSurface::Blank));
+            assert!(f.settings_window.is_none());
+            f.windows[0].id
+        };
+
+        // Submit URL -> activates PluginTab -> settle() drains async PluginTask future!
+        let _ = core.dispatch(ShellAction::SubmitUrl {
+            window_id: Some(primary_wid),
+            url: Some("note:alpha".to_string()),
+        });
+        let _ = core.settle().await;
+
+        let alpha_tab = {
+            let f = core.frame();
+            let ActiveSurface::PluginTab { tab_id, route, .. } = f.windows[0].active_surface
+            else {
+                panic!("expected PluginTab surface");
+            };
+            assert_eq!(route.uri, "note:alpha");
+            tab_id
+        };
+        assert_eq!(
+            core.router()
+                .plugin_tabs::<SeamNotePlugin>("notes")
+                .and_then(|t| t.get(alpha_tab))
+                .map(String::as_str),
+            Some("Async body for alpha")
+        );
+
+        // Unified behavior #1: `PluginOutcome::settings_status` updates `SettingsController::status()`
+        let _ = core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+            "notes",
+            SeamNoteMsg::EmitSettingsBanner("Saved from plugin!".to_string()),
+        )));
+        assert_eq!(
+            core.settings().status().map(SettingsStatus::message),
+            Some("Saved from plugin!")
+        );
+
+        // Unified behavior #2: `SettingsTab` section switches guard `route.is_settings()`,
+        // sync `sidebar_url_input`, and record `RouteHistory` (`record_history: true`) for Back/Forward!
+        // First: while active tab is `note:alpha` (NOT a settings tab), `SelectSection(from_window=false)`
+        // MUST NOT clobber `note:alpha` into a settings route!
+        let _ = core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::SelectSection("privacy".to_string()),
+            false,
+        )));
+        assert_eq!(
+            core.frame().windows[0].chrome.sidebar_url_input,
+            "note:alpha"
+        );
+
+        // Open inline `bough://settings` tab (`appearance` default) -> switch to `privacy` -> `keybindings`
+        let _ = core.dispatch(ShellAction::OpenSettingsTab {
+            window_id: Some(primary_wid),
+            section: Some("appearance".to_string()),
+        });
+        assert_eq!(
+            core.frame().windows[0].chrome.sidebar_url_input,
+            "bough://settings/appearance"
+        );
+        let _ = core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::SelectSection("privacy".to_string()),
+            false,
+        )));
+        assert_eq!(
+            core.frame().windows[0].chrome.sidebar_url_input,
+            "bough://settings/privacy"
+        );
+        let _ = core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::SelectSection("keybindings".to_string()),
+            false,
+        )));
+        assert_eq!(
+            core.frame().windows[0].chrome.sidebar_url_input,
+            "bough://settings/keybindings"
+        );
+        assert!(matches!(
+            core.frame().windows[0].active_surface,
+            ActiveSurface::SettingsTab {
+                section: "keybindings",
+                ..
+            }
+        ));
+
+        // NavigateBack (`Alt+[`) x2 -> `privacy` -> `appearance`, then NavigateForward (`Alt+]`) -> `privacy`!
+        let _ = core.dispatch(ShellAction::Command {
+            window_id: Some(primary_wid),
+            command: ShellCommand::NavigateBack,
+        });
+        assert_eq!(
+            core.frame().windows[0].chrome.sidebar_url_input,
+            "bough://settings/privacy"
+        );
+        let _ = core.dispatch(ShellAction::Command {
+            window_id: Some(primary_wid),
+            command: ShellCommand::NavigateBack,
+        });
+        assert_eq!(
+            core.frame().windows[0].chrome.sidebar_url_input,
+            "bough://settings/appearance"
+        );
+        let _ = core.dispatch(ShellAction::Command {
+            window_id: Some(primary_wid),
+            command: ShellCommand::NavigateForward,
+        });
+        assert_eq!(
+            core.frame().windows[0].chrome.sidebar_url_input,
+            "bough://settings/privacy"
+        );
+
+        // Unified behavior #3: Window-scoped `ShellCommand`s target `current_window` even when
+        // another window is currently focused in `ShellWorkspace`!
+        let _ = core.dispatch(ShellAction::Command {
+            window_id: Some(primary_wid),
+            command: ShellCommand::NewWindow,
+        });
+        let secondary_wid = core
+            .workspace()
+            .window_ids()
+            .iter()
+            .copied()
+            .find(|&w| w != primary_wid)
+            .expect("secondary window opened");
+        // Focus primary_wid, then issue window-scoped commands targeting secondary_wid!
+        let _ = core.dispatch(ShellAction::FocusWindow(primary_wid));
+        assert_eq!(core.workspace().focused_id(), Some(primary_wid));
+
+        let sec_tabs_before = core
+            .workspace()
+            .window(secondary_wid)
+            .expect("sec win")
+            .tab_tree()
+            .nodes
+            .len();
+        let pri_tabs_before = core
+            .workspace()
+            .window(primary_wid)
+            .expect("pri win")
+            .tab_tree()
+            .nodes
+            .len();
+
+        let _ = core.dispatch(ShellAction::Command {
+            window_id: Some(secondary_wid),
+            command: ShellCommand::NewPrivateTab,
+        });
+        assert_eq!(
+            core.workspace()
+                .window(primary_wid)
+                .expect("pri win")
+                .tab_tree()
+                .nodes
+                .len(),
+            pri_tabs_before,
+            "primary window tabs must not be mutated when targeting secondary_wid"
+        );
+        assert_eq!(
+            core.workspace()
+                .window(secondary_wid)
+                .expect("sec win")
+                .tab_tree()
+                .nodes
+                .len(),
+            sec_tabs_before + 1
+        );
+
+        let _ = core.dispatch(ShellAction::Command {
+            window_id: Some(secondary_wid),
+            command: ShellCommand::ToggleSidebar,
+        });
+        assert!(
+            !core
+                .workspace()
+                .window(secondary_wid)
+                .expect("sec win")
+                .geometry
+                .sidebar_visible
+        );
+        assert!(
+            core.workspace()
+                .window(primary_wid)
+                .expect("pri win")
+                .geometry
+                .sidebar_visible
+        );
+
+        let _ = core.dispatch(ShellAction::Command {
+            window_id: Some(secondary_wid),
+            command: ShellCommand::OpenSearch,
+        });
+        let _ = core.dispatch(ShellAction::Command {
+            window_id: Some(secondary_wid),
+            command: ShellCommand::RenameActiveTab,
+        });
+        {
+            let f = core.frame();
+            let pri_win = f.windows.iter().find(|w| w.id == primary_wid).expect("pri");
+            let sec_win = f
+                .windows
+                .iter()
+                .find(|w| w.id == secondary_wid)
+                .expect("sec");
+            assert!(!pri_win.chrome.is_search_open);
+            assert!(sec_win.chrome.is_search_open);
+            assert!(pri_win.chrome.renaming_tab.is_none());
+            assert!(sec_win.chrome.renaming_tab.is_some());
+        }
+
+        // Container UnifiedFeed projection + keybind dispatch in `ShellCore`
+        let _ = core.dispatch(ShellAction::SelectTab {
+            window_id: Some(primary_wid),
+            tab_id: alpha_tab,
+        });
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(primary_wid),
+            input: KeyPressInput::char("q", bough_core::DomainKeyCode::KeyQ),
+            is_input_focused: false,
+        });
+        let _ = core.settle().await;
+        {
+            let f = core.frame();
+            let pri_win = f.windows.iter().find(|w| w.id == primary_wid).expect("pri");
+            assert_eq!(pri_win.docked_panels.len(), 1);
+            assert_eq!(pri_win.docked_panels[0].id.panel_key, "compose");
+        }
+
+        let _ = core.dispatch(ShellAction::Command {
+            window_id: Some(primary_wid),
+            command: ShellCommand::NewContainer,
+        });
+        let cid = core
+            .workspace()
+            .window(primary_wid)
+            .and_then(|w| w.active_tab_id())
+            .expect("container id");
+        let _ = core.dispatch(ShellAction::MoveSubtree {
+            tab_id: alpha_tab,
+            target_window: primary_wid,
+            pos: bough_core::SubtreeDropPos::Into(cid),
+        });
+        let _ = core.dispatch(ShellAction::SelectTab {
+            window_id: Some(primary_wid),
+            tab_id: cid,
+        });
+        {
+            let f = core.frame();
+            let pri_win = f.windows.iter().find(|w| w.id == primary_wid).expect("pri");
+            let ActiveSurface::Container {
+                resolved_mode,
+                ref feed_items,
+                ..
+            } = pri_win.active_surface
+            else {
+                panic!("expected Container surface");
+            };
+            assert_eq!(resolved_mode, ContainerViewMode::UnifiedFeed);
+            assert_eq!(feed_items.len(), 1);
+        }
+
+        // Single-window / non-detached `HostCapabilities` graceful degradation!
+        let router_sw = RuntimeRouter::new().with_plugin(SeamNotePlugin::default());
+        let (_sandbox_sw, mut sw_core) = ShellCore::sandboxed_with_capabilities(
+            "shell_core_seam_single_window",
+            router_sw,
+            HostCapabilities::single_window(),
+        );
+        let _ = sw_core.settle().await;
+        let sw_wid = sw_core.frame().windows[0].id;
+
+        // 1) `OpenSettings` degrades to inline `bough://settings` `SettingsTab` instead of `SettingsWindow`!
+        let fx_open_settings = sw_core.dispatch(ShellAction::OpenSettings {
+            section: Some("privacy".to_string()),
+        });
+        assert!(fx_open_settings.open_settings_window.is_none());
+        assert!(sw_core.frame().settings_window.is_none());
+        assert!(matches!(
+            sw_core.frame().windows[0].active_surface,
+            ActiveSurface::SettingsTab {
+                section: "privacy",
+                ..
+            }
+        ));
+
+        // 2) `NewWindow`, `NewPrivateWindow`, `MoveTabToNewWindow`, and `ExternalOpen { new_window: true }`
+        // stay inside the single window without spawning secondary OS windows!
+        let fx_nw = sw_core.dispatch(ShellAction::Command {
+            window_id: Some(sw_wid),
+            command: ShellCommand::NewWindow,
+        });
+        assert!(fx_nw.opened_windows.is_empty());
+        assert_eq!(sw_core.workspace().len(), 1);
+
+        let fx_npw = sw_core.dispatch(ShellAction::Command {
+            window_id: Some(sw_wid),
+            command: ShellCommand::NewPrivateWindow,
+        });
+        assert!(fx_npw.opened_windows.is_empty());
+        assert_eq!(sw_core.workspace().len(), 1);
+
+        let fx_ext = sw_core.dispatch(ShellAction::ExternalOpen(ExternalOpenRequest {
+            urls: vec!["note:single_win".to_string()],
+            new_window: true,
+            ..ExternalOpenRequest::default()
+        }));
+        assert!(fx_ext.opened_windows.is_empty());
+        assert_eq!(sw_core.workspace().len(), 1);
+        let _ = sw_core.settle().await;
+
+        let active_note_tid = sw_core
+            .workspace()
+            .window(sw_wid)
+            .and_then(|w| w.active_tab_id())
+            .expect("active note tab");
+        let fx_tear = sw_core.dispatch(ShellAction::MoveTabToNewWindow(active_note_tid));
+        assert!(fx_tear.opened_windows.is_empty());
+        assert_eq!(sw_core.workspace().len(), 1);
+
+        // 3) `DockablePanel` detach requests stay docked inline when `detached_auxiliary_windows == false`!
+        let _ = sw_core.dispatch(ShellAction::PanelAction {
+            plugin_id: "notes".to_string(),
+            action: PluginPanelAction::OpenForTab {
+                panel_key: "compose".to_string(),
+                tab_id: active_note_tid,
+            },
+        });
+        let panel_id = LogicalPanelId::tab("notes", "compose", active_note_tid);
+        let fx_detach = sw_core.dispatch(ShellAction::PanelUi {
+            panel_id: panel_id.clone(),
+            action: LogicalPanelUiAction::ToggleDetach,
+        });
+        assert!(fx_detach.opened_auxiliary_panels.is_empty());
+        {
+            let f = sw_core.frame();
+            assert!(f.detached_panels.is_empty());
+            assert_eq!(f.windows[0].docked_panels.len(), 1);
+            assert!(!f.windows[0].docked_panels[0].state.is_detached);
+        }
     }
 }
