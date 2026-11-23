@@ -1349,8 +1349,50 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
         "'c' must reset focused_nested_path when un-nesting"
     );
 
+    // 12b. Test 'd' (`CloseFocusedNestedPost`):
+    //      Re-nest root 100 (`[100, 105]`, `[100, 110]`) and sub-nest `[100, 105, 108]`.
+    let _ = app.cmd(rschan::model::command::AppCommand::TogglePostNesting);
+    let _ = app.cmd(rschan::model::command::AppCommand::NavigateNextNested); // [100, 105]
+    let _ = app.cmd(rschan::model::command::AppCommand::ToggleSubNesting); // adds [100, 105, 108]
+    // Pressing 'd' on root post (`sub_focus == None`) is a clean no-op:
+    app.tab_mut(t_id).set_focused_nested_path(None);
+    let _ = app.cmd(rschan::model::command::AppCommand::CloseFocusedNestedPost);
+    assert!(app.tab(t_id).nested_quotes.contains(&(vec![100], 105)));
+    assert!(app.tab(t_id).nested_quotes.contains(&(vec![100, 105], 108)));
+    assert!(app.tab(t_id).nested_quotes.contains(&(vec![100], 110)));
+
+    // Focus `[100, 105, 108]` (sole child under `[100, 105]`) and press 'd':
+    // closes `[100, 105, 108]` and steps `sub_focus` up to parent nested card `[100, 105]`!
+    app.tab_mut(t_id)
+        .set_focused_nested_path(Some(vec![100, 105, 108]));
+    let _ = app.cmd(rschan::model::command::AppCommand::CloseFocusedNestedPost);
+    assert!(!app.tab(t_id).nested_quotes.contains(&(vec![100, 105], 108)));
+    assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105][..]));
+
+    // Now press 'd' on `[100, 105]`: closes `[100, 105]` and advances `sub_focus` to next sibling `[100, 110]`!
+    let _ = app.cmd(rschan::model::command::AppCommand::CloseFocusedNestedPost);
+    assert!(!app.tab(t_id).nested_quotes.contains(&(vec![100], 105)));
+    assert!(app.tab(t_id).nested_quotes.contains(&(vec![100], 110)));
+    assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 110][..]));
+
+    // Now press 'd' on last remaining nested reply `[100, 110]`: closes it and returns `sub_focus` to `None` (root post)!
+    let _ = app.cmd(rschan::model::command::AppCommand::CloseFocusedNestedPost);
+    assert!(app.tab(t_id).nested_quotes.is_empty());
+    assert_eq!(app.tab(t_id).focused_nested_path(), None);
+
     // 13. Keybind configuration parsing checks
     use rschan::bough_iced::key_press_input_from_iced;
+    assert_eq!(
+        rschan::model::command::parse_key_command(
+            &key_press_input_from_iced(
+                &iced::keyboard::Key::Character("d".into()),
+                &iced::keyboard::key::Code::KeyD,
+                &iced::keyboard::Modifiers::empty(),
+            ),
+            false,
+        ),
+        Some(rschan::model::command::AppCommand::CloseFocusedNestedPost)
+    );
     assert_eq!(
         rschan::model::command::parse_key_command(
             &key_press_input_from_iced(

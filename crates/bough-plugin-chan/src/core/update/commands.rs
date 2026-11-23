@@ -666,6 +666,26 @@ impl ChanCore {
                     }
                 }
             }
+            AppCommand::CloseFocusedNestedPost => {
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let closed = {
+                        let state = tabs.entry_or_default(id, is_priv);
+                        state
+                            .close_focused_nested_post()
+                            .map(|nav| (nav, state.view_mode))
+                    };
+                    if let Some((nav, view_mode)) = closed {
+                        self.push_view_hint(crate::core::ViewSyncHint::EnsureTab {
+                            tab_id: id,
+                            is_private: is_priv,
+                        });
+                        self.push_view_hint(crate::core::ViewSyncHint::InvalidateTabAllLayouts(id));
+                        return self
+                            .scroll_to_nav_target(tabs, topo, out, &tab_kind, view_mode, nav);
+                    }
+                }
+            }
             AppCommand::ScrollViewUp => {
                 return self.scroll_active_view(tabs, topo, out, -80.0);
             }
