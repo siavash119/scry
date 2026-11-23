@@ -129,6 +129,9 @@ Plugins using `VirtualStreamController` (e.g. `BookmarksPlugin` via `VirtualStre
 | `clear_closed_history` | `ClearClosedHistory` | `[]` | Clears all closed tab and closed window history entries for the active context (private or regular) |
 | `new_container` | `NewContainer` | `["Alt+t", "Ctrl+Shift+g"]` | Creates a new Container folder tab and opens inline rename with `"Container"` selected |
 | `close_active_tab` | `CloseActiveTab` | `["Ctrl+w", "x"]` | Closes the active tab (and its subtree), recording it in closed-tab history; auto-closes the window if it becomes empty while other app windows remain open |
+| `close_child_tabs` | `CloseChildTabs` | `["X", "Shift+x", "Ctrl+Alt+w"]` | Closes all child/descendant tabs under the active tab while keeping the active tab itself open (recording closed child subtrees in closed-tab history) |
+| `close_subtree_dead_tabs` | `CloseSubtreeDeadTabs` | `["Alt+x"]` | Closes all 404'd (`badge.alert_label == "404"`) tabs in the active tab's subtree (including the active tab if 404'd), promoting any live child tabs up one level |
+| `close_window_dead_tabs` | `CloseWindowDeadTabs` | `[]` | Closes all 404'd (`badge.alert_label == "404"`) tabs across the focused window, promoting any live child tabs up one level |
 | `toggle_sidebar` | `ToggleSidebar` | `["Ctrl+b"]` | Shows/hides the left Tree Style Tab sidebar |
 | `rename_active_tab` | `RenameActiveTab` | `["F2"]` | Starts inline renaming of the active tab with its existing title focused and selected |
 | `collapse_active_tab` | `CollapseActiveTab` | `["h", "ArrowLeft", "Left"]` | Collapses active tab's children (or selects parent if already collapsed/leaf) |

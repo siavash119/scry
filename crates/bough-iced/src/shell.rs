@@ -4289,6 +4289,39 @@ impl BrowserShell {
         self.commit(fx)
     }
 
+    pub fn close_child_tabs_by_id(&mut self, id: TabId) -> Task<ShellMessage> {
+        let fx = self.workspace.close_child_tabs(id);
+        if self
+            .dragged_tab
+            .is_some_and(|dt| fx.stashed_tabs.iter().any(|(tid, _, _)| *tid == dt))
+        {
+            self.cancel_drag_state();
+        }
+        self.commit(fx)
+    }
+
+    pub fn close_subtree_dead_tabs_by_id(&mut self, id: TabId) -> Task<ShellMessage> {
+        let fx = self.workspace.close_subtree_dead_tabs(id);
+        if self
+            .dragged_tab
+            .is_some_and(|dt| fx.stashed_tabs.iter().any(|(tid, _, _)| *tid == dt))
+        {
+            self.cancel_drag_state();
+        }
+        self.commit(fx)
+    }
+
+    pub fn close_window_dead_tabs_by_id(&mut self, wid: RuntimeWindowId) -> Task<ShellMessage> {
+        let fx = self.workspace.close_window_dead_tabs(wid);
+        if self
+            .dragged_tab
+            .is_some_and(|dt| fx.stashed_tabs.iter().any(|(tid, _, _)| *tid == dt))
+        {
+            self.cancel_drag_state();
+        }
+        self.commit(fx)
+    }
+
     fn execute_close_overlay(
         &mut self,
         current_window: Option<iced::window::Id>,
@@ -4571,6 +4604,27 @@ impl BrowserShell {
                 }
                 Task::none()
             }
+            ShellCommand::CloseChildTabs => {
+                if let Some(active_id) = self.focused_tree().and_then(|t| t.active_tab_id) {
+                    return self.close_child_tabs_by_id(active_id);
+                }
+                Task::none()
+            }
+            ShellCommand::CloseSubtreeDeadTabs => {
+                if let Some(active_id) = self.focused_tree().and_then(|t| t.active_tab_id) {
+                    return self.close_subtree_dead_tabs_by_id(active_id);
+                }
+                Task::none()
+            }
+            ShellCommand::CloseWindowDeadTabs => {
+                if let Some(wid) = current_window
+                    .and_then(|w| self.to_runtime_wid(w))
+                    .or_else(|| self.workspace.focused_id())
+                {
+                    return self.close_window_dead_tabs_by_id(wid);
+                }
+                Task::none()
+            }
             ShellCommand::ReopenClosedTab => {
                 if let Some(wid) = self.workspace.focused_id() {
                     let fx = self.workspace.reopen_closed_tab(wid, None);
@@ -4734,6 +4788,18 @@ impl BrowserShell {
                     self.chrome.entry(wid).or_default().context_menu_tab = None;
                 }
                 self.close_tab_by_id(id)
+            }
+            SidebarMessage::CloseChildTabs(id) => {
+                if let Some(wid) = self.workspace.focused_id() {
+                    self.chrome.entry(wid).or_default().context_menu_tab = None;
+                }
+                self.close_child_tabs_by_id(id)
+            }
+            SidebarMessage::CloseSubtreeDeadTabs(id) => {
+                if let Some(wid) = self.workspace.focused_id() {
+                    self.chrome.entry(wid).or_default().context_menu_tab = None;
+                }
+                self.close_subtree_dead_tabs_by_id(id)
             }
             SidebarMessage::UrlInputChanged(val) => {
                 if let Some(wid) = self.workspace.focused_id() {

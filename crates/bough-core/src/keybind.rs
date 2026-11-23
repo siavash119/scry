@@ -1274,6 +1274,9 @@ pub enum ShellCommand {
     NewPrivateWindow,
     NewContainer,
     CloseActiveTab,
+    CloseChildTabs,
+    CloseSubtreeDeadTabs,
+    CloseWindowDeadTabs,
     ReopenClosedTab,
     ReopenClosedWindow,
     MoveTabToNewWindow,
@@ -1313,6 +1316,9 @@ impl ShellCommand {
         Self::NewPrivateWindow,
         Self::NewContainer,
         Self::CloseActiveTab,
+        Self::CloseChildTabs,
+        Self::CloseSubtreeDeadTabs,
+        Self::CloseWindowDeadTabs,
         Self::ReopenClosedTab,
         Self::ReopenClosedWindow,
         Self::MoveTabToNewWindow,
@@ -1352,6 +1358,9 @@ impl ShellCommand {
             Self::NewPrivateWindow => "new_private_window",
             Self::NewContainer => "new_container",
             Self::CloseActiveTab => "close_active_tab",
+            Self::CloseChildTabs => "close_child_tabs",
+            Self::CloseSubtreeDeadTabs => "close_subtree_dead_tabs",
+            Self::CloseWindowDeadTabs => "close_window_dead_tabs",
             Self::ReopenClosedTab => "reopen_closed_tab",
             Self::ReopenClosedWindow => "reopen_closed_window",
             Self::MoveTabToNewWindow => "move_tab_to_new_window",
@@ -1392,6 +1401,9 @@ impl ShellCommand {
             Self::NewPrivateWindow => "New Private Window",
             Self::NewContainer => "New Container Tab",
             Self::CloseActiveTab => "Close Active Tab",
+            Self::CloseChildTabs => "Close Child Tabs",
+            Self::CloseSubtreeDeadTabs => "Close 404'd Threads in Subtree",
+            Self::CloseWindowDeadTabs => "Close All 404'd Threads in Window",
             Self::ReopenClosedTab => "Reopen Closed Tab",
             Self::ReopenClosedWindow => "Reopen Closed Window",
             Self::MoveTabToNewWindow => "Move Tab Subtree to New Window",
@@ -1469,6 +1481,19 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
         "close_active_tab".to_string(),
         vec!["Ctrl+w".to_string(), "x".to_string()],
     );
+    m.insert(
+        "close_child_tabs".to_string(),
+        vec![
+            "X".to_string(),
+            "Shift+x".to_string(),
+            "Ctrl+Alt+w".to_string(),
+        ],
+    );
+    m.insert(
+        "close_subtree_dead_tabs".to_string(),
+        vec!["Alt+x".to_string()],
+    );
+    m.insert("close_window_dead_tabs".to_string(), Vec::new());
     m.insert(
         "reopen_closed_tab".to_string(),
         vec!["Ctrl+Shift+t".to_string()],
@@ -1719,6 +1744,9 @@ impl KeybindAction for ShellCommand {
             "new_private_window" => Some(Self::NewPrivateWindow),
             "new_container" => Some(Self::NewContainer),
             "close_active_tab" => Some(Self::CloseActiveTab),
+            "close_child_tabs" => Some(Self::CloseChildTabs),
+            "close_subtree_dead_tabs" => Some(Self::CloseSubtreeDeadTabs),
+            "close_window_dead_tabs" => Some(Self::CloseWindowDeadTabs),
             "reopen_closed_tab" => Some(Self::ReopenClosedTab),
             "reopen_closed_window" => Some(Self::ReopenClosedWindow),
             "move_tab_to_new_window" => Some(Self::MoveTabToNewWindow),

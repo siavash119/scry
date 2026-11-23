@@ -80,6 +80,8 @@ pub enum SidebarMessage<A = ()> {
     NavigateForward,
     TabSelected(TabId),
     CloseTab(TabId),
+    CloseChildTabs(TabId),
+    CloseSubtreeDeadTabs(TabId),
     UrlInputChanged(String),
     UrlSubmitted,
     HeaderAction(A),
@@ -1068,6 +1070,90 @@ impl Sidebar {
                         .push(move_win_btn.on_press(SidebarMessage::MoveTabToNewWindow(id)));
                 } else {
                     menu_items = menu_items.push(move_win_btn);
+                }
+
+                let can_close_children = tab.has_children;
+                let close_children_btn = button(
+                    row![
+                        text("✕")
+                            .size(10)
+                            .color(if can_close_children {
+                                p.danger
+                            } else {
+                                p.text_muted
+                            }),
+                        text("Close Child Tabs").size(11).color(if can_close_children {
+                            p.text_primary
+                        } else {
+                            p.text_muted
+                        }),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([4, 8])
+                .style(move |_theme, status| iced::widget::button::Style {
+                    background: if matches!(status, iced::widget::button::Status::Hovered)
+                        && can_close_children
+                    {
+                        Some(p.bg_input.into())
+                    } else {
+                        None
+                    },
+                    border: iced::Border {
+                        radius: 3.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+                if can_close_children {
+                    menu_items = menu_items
+                        .push(close_children_btn.on_press(SidebarMessage::CloseChildTabs(id)));
+                } else {
+                    menu_items = menu_items.push(close_children_btn);
+                }
+
+                let can_close_dead = tab.has_dead_in_subtree;
+                let close_dead_btn = button(
+                    row![
+                        text("✕")
+                            .size(10)
+                            .color(if can_close_dead {
+                                p.danger
+                            } else {
+                                p.text_muted
+                            }),
+                        text("Close 404'd Threads").size(11).color(if can_close_dead {
+                            p.text_primary
+                        } else {
+                            p.text_muted
+                        }),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([4, 8])
+                .style(move |_theme, status| iced::widget::button::Style {
+                    background: if matches!(status, iced::widget::button::Status::Hovered)
+                        && can_close_dead
+                    {
+                        Some(p.bg_input.into())
+                    } else {
+                        None
+                    },
+                    border: iced::Border {
+                        radius: 3.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+                if can_close_dead {
+                    menu_items = menu_items
+                        .push(close_dead_btn.on_press(SidebarMessage::CloseSubtreeDeadTabs(id)));
+                } else {
+                    menu_items = menu_items.push(close_dead_btn);
                 }
 
                 let close_btn = button(
