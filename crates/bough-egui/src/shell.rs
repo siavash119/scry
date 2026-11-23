@@ -167,6 +167,7 @@ pub struct BrowserShell {
     pub(crate) folder_overviews: PluginTabStore<FolderOverviewState>,
     pub(crate) dockable_panels: HashMap<DockablePanelId, DockablePanelState>,
     pub(crate) last_content_sizes: HashMap<RuntimeWindowId, (f32, f32)>,
+    pub(crate) last_root_window_title: Option<String>,
     pub(crate) initialized_viewports: HashSet<egui::ViewportId>,
     pub(crate) sidebar_width_dirty: bool,
     pub(crate) drag_state: Option<TabDragState>,
@@ -292,6 +293,8 @@ impl BrowserShell {
         let geom = shell.default_window_geometry();
         let app_name = shell.settings.profile().app_name.clone();
         let app_id = shell.settings.profile().app_id.clone();
+        let initial_title = shell.title();
+        shell.last_root_window_title = Some(initial_title.clone());
 
         let renderer = {
             #[cfg(feature = "wgpu")]
@@ -305,7 +308,7 @@ impl BrowserShell {
         };
         let native_options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
-                .with_title(&app_name)
+                .with_title(&initial_title)
                 .with_app_id(&app_id)
                 .with_inner_size([geom.width, geom.height])
                 .with_min_inner_size([480.0, 360.0]),
@@ -402,6 +405,7 @@ impl BrowserShell {
             folder_overviews: PluginTabStore::new(),
             dockable_panels: HashMap::new(),
             last_content_sizes: HashMap::new(),
+            last_root_window_title: None,
             initialized_viewports: HashSet::new(),
             sidebar_width_dirty: false,
             drag_state: None,
@@ -587,6 +591,27 @@ impl BrowserShell {
 
     pub fn profile(&self) -> &ShellProfile {
         self.settings.profile()
+    }
+
+    pub fn window_title(&self, wid: RuntimeWindowId) -> String {
+        let app_name = &self.settings.profile().app_name;
+        self.workspace
+            .window(wid)
+            .or_else(|| self.workspace.focused_window())
+            .map(|win| win.window_title(app_name))
+            .unwrap_or_else(|| app_name.clone())
+    }
+
+    pub fn title(&self) -> String {
+        if let Some(wid) = self
+            .workspace
+            .focused_id()
+            .or_else(|| self.workspace.window_ids().first().copied())
+        {
+            self.window_title(wid)
+        } else {
+            self.settings.profile().app_name.clone()
+        }
     }
 
     pub fn settings(&self) -> &SettingsController {
@@ -4092,27 +4117,19 @@ impl BrowserShell {
                 primary_rect.height(),
             );
             self.ui_browser_window(ui, primary_wid);
+            let primary_title = self.window_title(primary_wid);
+            if self.last_root_window_title.as_deref() != Some(primary_title.as_str()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title(primary_title.clone()));
+                self.last_root_window_title = Some(primary_title);
+            }
         }
 
         // Render secondary & PrivateWindow viewports via `show_viewport_immediate`
         for &sec_wid in all_wids.iter().skip(1) {
-            let Some((win_title, geom)) = self.workspace.window(sec_wid).map(|win| {
-                let prefix = if win.is_private_window() {
-                    "🕶️ Private — "
-                } else {
-                    ""
-                };
-                let tab_title = win
-                    .active_tab()
-                    .map(|t| t.title.as_str())
-                    .unwrap_or(&self.settings.profile().app_name);
-                (
-                    format!("{prefix}{tab_title} — {}", self.settings.profile().app_name),
-                    win.geometry,
-                )
-            }) else {
+            let Some(geom) = self.workspace.window(sec_wid).map(|win| win.geometry) else {
                 continue;
             };
+            let win_title = self.window_title(sec_wid);
             let vp_id = Self::secondary_viewport_id(sec_wid);
             active_viewports.insert(vp_id);
             let is_initial = self.initialized_viewports.insert(vp_id);
@@ -4121,7 +4138,7 @@ impl BrowserShell {
                 .x11_wm_class
                 .snapshot_before_child_viewport(is_initial, ctx.embed_viewports());
             let mut builder = egui::ViewportBuilder::default()
-                .with_title(win_title)
+                .with_title(win_title.clone())
                 .with_app_id(&app_id)
                 .with_min_inner_size([480.0, 360.0]);
             if is_initial {
@@ -4150,6 +4167,10 @@ impl BrowserShell {
                     self.sync_browser_window_size(sec_wid, rect.width(), rect.height());
                 }
                 self.ui_browser_window(vp_ui, sec_wid);
+                let after_title = self.window_title(sec_wid);
+                if after_title != win_title {
+                    vp_ctx.send_viewport_cmd(egui::ViewportCommand::Title(after_title));
+                }
             });
             if x11_before.is_some() {
                 ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Visible(true));
@@ -4606,7 +4627,7 @@ impl BrowserShell {
                 .x11_wm_class
                 .snapshot_before_child_viewport(is_initial, ctx.embed_viewports());
             let mut builder = egui::ViewportBuilder::default()
-                .with_title(&meta.title)
+                .with_title(format!("{} — {}", self.settings.profile().app_name, meta.title))
                 .with_app_id(&wm_class)
                 .with_min_inner_size([min_w, min_h]);
             if is_initial {
@@ -4734,7 +4755,7 @@ impl BrowserShell {
             .x11_wm_class
             .snapshot_before_child_viewport(is_initial, ctx.embed_viewports());
         let mut builder = egui::ViewportBuilder::default()
-            .with_title(format!("Settings — {}", self.settings.profile().app_name))
+            .with_title(format!("{} — Settings", self.settings.profile().app_name))
             .with_app_id(&app_id)
             .with_min_inner_size([560.0, 420.0]);
         if is_initial {

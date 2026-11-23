@@ -68,6 +68,26 @@ impl<R> WorkspaceWindow<R> {
     pub fn active_tab(&self) -> Option<&TabNode<R>> {
         self.tab_tree.get_active_tab()
     }
+
+    /// Formats the OS window title for this browser window from `app_name`, `is_private_window`,
+    /// and the currently active tab's title and privacy state.
+    pub fn window_title(&self, app_name: &str) -> String {
+        let prefix = if self.tab_tree.is_private_window {
+            format!("{app_name} [Private]")
+        } else {
+            app_name.to_string()
+        };
+        if let Some(tab) = self.tab_tree.get_active_tab() {
+            let t = tab.title.trim();
+            if !t.is_empty() {
+                if tab.is_private && !self.tab_tree.is_private_window {
+                    return format!("{prefix} - 🕶️ {t}");
+                }
+                return format!("{prefix} - {t}");
+            }
+        }
+        prefix
+    }
 }
 
 /// Borrowed view of closed-tab and closed-window stacks scoped to regular or private browsing.
