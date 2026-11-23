@@ -2,7 +2,6 @@
 //! mappers, two-phase `scroll_ops` bounds resolution, `ChanViewCaches` hydration, `GifAnimation`
 //! visual ticks, and headless `tiny-skia` `PostScreenshot` rasterization.
 
-use std::any::Any;
 use std::collections::HashSet;
 
 use bough_core::{PluginTabStore, TabId};
@@ -2159,32 +2158,7 @@ impl PluginView<ChanCore> for ChanIcedView {
         }
     }
 
-    fn render_screenshot(
-        &mut self,
-        _core: &ChanCore,
-        _tab_id: Option<TabId>,
-        payload: &(dyn Any + Send + Sync),
-        _snap: PluginSnapshot<'_, ChanRoute, TabSession>,
-        palette: AppPalette,
-    ) -> Result<RuntimeRenderedScreenshot, String> {
-        let Some(core_job) = payload.downcast_ref::<ChanScreenshotJob>() else {
-            return Err("Invalid screenshot payload for ChanIcedView".to_string());
-        };
-        let mut render_job = ScreenshotRenderJob::from_core_job(core_job);
-        render_job.palette = palette;
-        // Let ChanCore persist the rendered bytes in its `on_complete` callback so disk saving
-        // occurs once in `ChanScreenshotJob::persist_rendered`.
-        render_job.save_dest = None;
-        let out = render_job.execute()?;
-        Ok(RuntimeRenderedScreenshot {
-            width: out.width,
-            height: out.height,
-            rgba: std::sync::Arc::new(out.rgba),
-            png_bytes: out.png_bytes,
-        })
-    }
-
-    fn offscreen_screenshot_renderer(&self) -> Option<bough_iced::OffscreenScreenshotRenderer> {
+    fn render_screenshot(&self) -> Option<bough_iced::OffscreenScreenshotRenderer> {
         Some(std::sync::Arc::new(|payload, private_bytes, palette| {
             let Some(core_job) = payload.downcast_ref::<ChanScreenshotJob>() else {
                 return Err("Invalid screenshot payload for ChanIcedView".to_string());

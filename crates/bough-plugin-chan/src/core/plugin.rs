@@ -754,6 +754,7 @@ impl PluginCore for ChanCore {
             PluginEvent::AllPrivateClosed => {
                 self.private_screenshot_epoch
                     .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                self.latest_private_clipboard_screenshot = None;
                 self.last_clipboard_payload = None;
                 PluginOutcome::none()
             }

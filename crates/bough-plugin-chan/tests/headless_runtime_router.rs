@@ -2663,4 +2663,272 @@ async fn test_private_tab_in_flight_screenshot_discarded_after_all_private_close
     );
 }
 
+#[tokio::test]
+async fn test_open_private_tab_screenshot_seq_blocks_older_public_screenshot_from_clobbering_clipboard_on_ok_and_err()
+ {
+    use bough_plugin_chan::model::command::AppCommand;
+    use bough_plugin_chan::model::settings::SettingsMessage;
+    use bough_runtime::{ClipboardPayload, RenderedScreenshot};
+    use std::sync::Arc;
+
+    let mut h = HeadlessChanHarness::new("chan_private_vs_public_clipboard_seq_guard");
+    let shots_dir = h.sandbox.join("priv_pub_seq_shots");
+    std::fs::create_dir_all(&shots_dir).expect("create shots_dir");
+
+    for msg in [
+        SettingsMessage::ScreenshotsInputChanged(shots_dir.to_string_lossy().to_string()),
+        SettingsMessage::SaveScreenshotsDirectory,
+    ] {
+        let ctx = h.ctx();
+        let out = h.router.send_plugin_message::<ChanCore>(
+            &h.workspace,
+            ctx,
+            &mut h.media,
+            CHAN_PLUGIN_ID,
+            Message::Settings(msg),
+        );
+        h.pump_outcome(out).await;
+    }
+
+    // Open public thread tab `pub_tid`
+    let (pub_nav, _) = h
+        .router
+        .parse_url(
+            "https://boards.4chan.org/g/thread/910000",
+            None,
+            false,
+            &h.shell_settings,
+            false,
+        )
+        .expect("public url");
+    let (NavAction::FocusOrOpen { route: pub_route, .. }
+    | NavAction::OpenNew { route: pub_route, .. }) = pub_nav
+    else {
+        panic!("unexpected nav");
+    };
+    let pub_fx = h.workspace.modify_tab(
+        h.win_id,
+        TabModifyOp::AddTab {
+            parent_id: None,
+            title: "/g/ - #910000".to_string(),
+            kind: ShellTabKind::View(pub_route),
+            force_private: false,
+            select: true,
+        },
+    );
+    let pub_tid = pub_fx.affected_tab.expect("pub_tid");
+    for (_, out) in h.router.reconcile(
+        &h.workspace,
+        &pub_fx,
+        KeyModifiers::EMPTY,
+        &mut h.media,
+        &h.shell_settings,
+        true,
+    ) {
+        h.pump_outcome(out).await;
+    }
+    let ctx = h.ctx();
+    let pub_load = h.router.send_plugin_message::<ChanCore>(
+        &h.workspace,
+        ctx,
+        &mut h.media,
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id: pub_tid,
+            result: Ok(Thread::new(vec![Post {
+                no: 910_000,
+                resto: 0,
+                time: 1_710_910_000,
+                name: "Anonymous".to_string(),
+                com: Some("Public OP".to_string()),
+                ..Default::default()
+            }])),
+        },
+    );
+    h.pump_outcome(pub_load).await;
+
+    // Open private thread tab `priv_tid`
+    let (priv_nav, _) = h
+        .router
+        .parse_url(
+            "https://boards.4chan.org/g/thread/920000",
+            None,
+            true,
+            &h.shell_settings,
+            false,
+        )
+        .expect("private url");
+    let (NavAction::FocusOrOpen { route: priv_route, .. }
+    | NavAction::OpenNew { route: priv_route, .. }) = priv_nav
+    else {
+        panic!("unexpected nav");
+    };
+    let priv_fx = h.workspace.modify_tab(
+        h.win_id,
+        TabModifyOp::AddTab {
+            parent_id: None,
+            title: "Private /g/ - #920000".to_string(),
+            kind: ShellTabKind::View(priv_route),
+            force_private: true,
+            select: false,
+        },
+    );
+    let priv_tid = priv_fx.affected_tab.expect("priv_tid");
+    for (_, out) in h.router.reconcile(
+        &h.workspace,
+        &priv_fx,
+        KeyModifiers::EMPTY,
+        &mut h.media,
+        &h.shell_settings,
+        true,
+    ) {
+        h.pump_outcome(out).await;
+    }
+    let ctx = h.ctx();
+    let priv_load = h.router.send_plugin_message::<ChanCore>(
+        &h.workspace,
+        ctx,
+        &mut h.media,
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id: priv_tid,
+            result: Ok(Thread::new(vec![Post {
+                no: 920_000,
+                resto: 0,
+                time: 1_710_920_000,
+                name: "Anonymous".to_string(),
+                com: Some("Private OP".to_string()),
+                ..Default::default()
+            }])),
+        },
+    );
+    h.pump_outcome(priv_load).await;
+
+    let encode_solid = |w: u32, h: u32, px: [u8; 4]| -> RenderedScreenshot {
+        let img = image::RgbaImage::from_pixel(w, h, image::Rgba(px));
+        let mut png_bytes = Vec::new();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
+        .expect("encode solid png");
+        RenderedScreenshot {
+            width: w,
+            height: h,
+            rgba: Arc::new(img.into_raw()),
+            png_bytes,
+        }
+    };
+
+    // Case 1 (Success on open PrivateTab seq = 2 vs slower public seq = 1):
+    // Enqueue public seq = 1 on `pub_tid`
+    let _ = h.workspace.modify_tab(h.win_id, TabModifyOp::Select(pub_tid));
+    let ctx = h.ctx();
+    let req1 = h
+        .router
+        .send_plugin_message::<ChanCore>(
+            &h.workspace,
+            ctx,
+            &mut h.media,
+            CHAN_PLUGIN_ID,
+            Message::CommandTriggered(AppCommand::ScreenshotThread),
+        )
+        .screenshot_requests
+        .into_iter()
+        .next()
+        .expect("public seq 1");
+
+    // Switch to open PrivateTab `priv_tid` and enqueue seq = 2
+    let _ = h.workspace.modify_tab(h.win_id, TabModifyOp::Select(priv_tid));
+    let ctx = h.ctx();
+    let req2 = h
+        .router
+        .send_plugin_message::<ChanCore>(
+            &h.workspace,
+            ctx,
+            &mut h.media,
+            CHAN_PLUGIN_ID,
+            Message::CommandTriggered(AppCommand::ScreenshotSelectedPosts),
+        )
+        .screenshot_requests
+        .into_iter()
+        .next()
+        .expect("private seq 2");
+
+    // Private seq = 2 completes FIRST with 6x6 cyan
+    let msg2 = (req2.on_complete)(Ok(encode_solid(6, 6, [20, 220, 220, 255])));
+    let ctx = h.ctx();
+    let out2 = h.router.update_plugin(&h.workspace, ctx, &mut h.media, msg2);
+    assert!(matches!(
+        &out2.clipboard_write,
+        Some(ClipboardPayload::RgbaImage { width: 6, height: 6, .. })
+    ));
+
+    // Older public seq = 1 completes SECOND with 16x16 red: MUST NOT overwrite seq = 2's clipboard!
+    let msg1 = (req1.on_complete)(Ok(encode_solid(16, 16, [220, 20, 20, 255])));
+    let ctx = h.ctx();
+    let out1 = h.router.update_plugin(&h.workspace, ctx, &mut h.media, msg1);
+    assert!(
+        out1.clipboard_write.is_none(),
+        "Older public screenshot seq 1 completing after newer open PrivateTab seq 2 (Ok) must NOT overwrite clipboard"
+    );
+    assert!(matches!(
+        &h.router.plugin::<ChanCore>(CHAN_PLUGIN_ID).expect("chan").last_clipboard_payload,
+        Some(ClipboardPayload::RgbaImage { width: 6, height: 6, .. })
+    ));
+
+    // Case 2 (Error on open PrivateTab seq = 4 vs slower public seq = 3):
+    // Enqueue public seq = 3 on `pub_tid`
+    let _ = h.workspace.modify_tab(h.win_id, TabModifyOp::Select(pub_tid));
+    let ctx = h.ctx();
+    let req3 = h
+        .router
+        .send_plugin_message::<ChanCore>(
+            &h.workspace,
+            ctx,
+            &mut h.media,
+            CHAN_PLUGIN_ID,
+            Message::CommandTriggered(AppCommand::ScreenshotThread),
+        )
+        .screenshot_requests
+        .into_iter()
+        .next()
+        .expect("public seq 3");
+
+    // Switch to open PrivateTab `priv_tid` and enqueue seq = 4
+    let _ = h.workspace.modify_tab(h.win_id, TabModifyOp::Select(priv_tid));
+    let ctx = h.ctx();
+    let req4 = h
+        .router
+        .send_plugin_message::<ChanCore>(
+            &h.workspace,
+            ctx,
+            &mut h.media,
+            CHAN_PLUGIN_ID,
+            Message::CommandTriggered(AppCommand::ScreenshotSelectedPosts),
+        )
+        .screenshot_requests
+        .into_iter()
+        .next()
+        .expect("private seq 4");
+
+    // Private seq = 4 fails FIRST with Err(...)
+    let msg4 = (req4.on_complete)(Err("Simulated offscreen adapter failure".to_string()));
+    let ctx = h.ctx();
+    let _ = h.router.update_plugin(&h.workspace, ctx, &mut h.media, msg4);
+
+    // Older public seq = 3 completes SECOND with 20x20 yellow: MUST NOT overwrite clipboard either!
+    let msg3 = (req3.on_complete)(Ok(encode_solid(20, 20, [240, 220, 10, 255])));
+    let ctx = h.ctx();
+    let out3 = h.router.update_plugin(&h.workspace, ctx, &mut h.media, msg3);
+    assert!(
+        out3.clipboard_write.is_none(),
+        "Older public screenshot seq 3 completing after newer open PrivateTab seq 4 (Err) must NOT overwrite clipboard"
+    );
+    assert!(matches!(
+        &h.router.plugin::<ChanCore>(CHAN_PLUGIN_ID).expect("chan").last_clipboard_payload,
+        Some(ClipboardPayload::RgbaImage { width: 6, height: 6, .. })
+    ));
+}
+
 

@@ -13,9 +13,8 @@ use bough_core::{
 use bough_runtime::{
     CliDispatchHost, FocusTarget, MediaStore, PluginCore, PluginEvent, PluginOutcome, PluginRoute,
     PluginRouteMeta, PluginSettingsSummary, PluginSnapshot, PluginTopology, PluginUpdateContext,
-    RenderedScreenshot, RouterMessage, RuntimeRouter, RuntimeWindowId, SYSTEM_PLUGIN_ID,
-    ScrollIntent, SettingsPluginHost, SharedPrivateBytes, ShellProfile, ShellWorkspace,
-    collect_view_descendants,
+    RouterMessage, RuntimeRouter, RuntimeWindowId, SYSTEM_PLUGIN_ID, ScrollIntent,
+    SettingsPluginHost, ShellProfile, ShellWorkspace, collect_view_descendants,
 };
 
 use crate::plugin::{
@@ -77,13 +76,7 @@ trait ErasedEguiPluginView: Send + 'static {
         out_messages: &mut Vec<RouterMessage>,
     ) -> Option<EguiPanelMeta>;
 
-    fn render_screenshot_erased(
-        &mut self,
-        payload: &(dyn Any + Send + Sync),
-        private_bytes: &SharedPrivateBytes,
-    ) -> Result<RenderedScreenshot, String>;
-
-    fn offscreen_screenshot_renderer(&self) -> Option<OffscreenScreenshotRenderer>;
+    fn render_screenshot(&self) -> Option<OffscreenScreenshotRenderer>;
 
     fn on_scroll_intent(&mut self, intent: &ScrollIntent);
     fn on_focus_target(&mut self, target: &FocusTarget, ctx: &egui::Context);
@@ -267,16 +260,8 @@ impl<C: PluginCore, V: PluginView<C>> ErasedEguiPluginView for ViewSlotWrapper<C
         )
     }
 
-    fn render_screenshot_erased(
-        &mut self,
-        payload: &(dyn Any + Send + Sync),
-        private_bytes: &SharedPrivateBytes,
-    ) -> Result<RenderedScreenshot, String> {
-        self.view.render_screenshot(payload, private_bytes)
-    }
-
-    fn offscreen_screenshot_renderer(&self) -> Option<OffscreenScreenshotRenderer> {
-        self.view.offscreen_screenshot_renderer()
+    fn render_screenshot(&self) -> Option<OffscreenScreenshotRenderer> {
+        self.view.render_screenshot()
     }
 
     fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
@@ -538,25 +523,14 @@ impl ViewRouter {
         )
     }
 
-    pub fn render_plugin_screenshot(
-        &mut self,
-        plugin_id: &str,
-        payload: &(dyn Any + Send + Sync),
-        private_bytes: &SharedPrivateBytes,
-    ) -> Result<RenderedScreenshot, String> {
-        let Some(view) = self.views.get_mut(plugin_id) else {
-            return Err(format!("Unknown plugin '{plugin_id}' for screenshot"));
-        };
-        view.render_screenshot_erased(payload, private_bytes)
-    }
-
-    pub fn plugin_offscreen_screenshot_renderer(
+    pub fn plugin_screenshot_renderer(
         &self,
         plugin_id: &str,
-    ) -> Option<OffscreenScreenshotRenderer> {
-        self.views
-            .get(plugin_id)
-            .and_then(|v| v.offscreen_screenshot_renderer())
+    ) -> Result<Option<OffscreenScreenshotRenderer>, String> {
+        let Some(view) = self.views.get(plugin_id) else {
+            return Err(format!("Unknown plugin '{plugin_id}' for screenshot"));
+        };
+        Ok(view.render_screenshot())
     }
 
     pub fn notify_scroll_intents(&mut self, plugin_id: &str, intents: &[ScrollIntent]) {

@@ -15,7 +15,7 @@ use crate::model::api::{CatalogExt, ChanTaskError, RequestPriority};
 use crate::model::api::client::ChanClient;
 use crate::model::api::post::{Post, Thread, decode_archive_subpost_key};
 use crate::model::archive_store::ArchiveStore;
-use crate::model::tab::{ChildThreadInfo, TabId};
+use crate::model::tab::{ChanRoute, ChildThreadInfo, TabId, TabKind};
 
 pub async fn download_thread_post_original(
     client: ChanClient,
@@ -248,6 +248,9 @@ pub fn fetch_board(
                 .await
                 .map_err(|e| e.to_string())?;
             tokio::task::spawn_blocking(move || {
+                for thread in &index.threads {
+                    thread.warm_index();
+                }
                 let board_you_posts = if let Some(s) = store {
                     for thread in &index.threads {
                         for post in &thread.posts {
@@ -298,17 +301,7 @@ pub fn fetch_catalog(
                     .collect();
                 let board_you_posts = if let Some(s) = store {
                     for ct in &threads {
-                        if let Some(tim) = ct.tim {
-                            let ym = ArchiveStore::year_month_from_timestamp(ct.time);
-                            let fname = format!("{}s.jpg", tim);
-                            let p1 = s.board_index_thumbnails_dir(&clean_b, &ym).join(&fname);
-                            if !s.is_valid_media(&p1) {
-                                let p2 = s
-                                    .thread_thumbnails_dir(&clean_b, ct.time, ct.no)
-                                    .join(&fname);
-                                let _ = s.is_valid_media(&p2);
-                            }
-                        }
+                        s.probe_catalog_thumbnail(&clean_b, ct);
                     }
                     Some(s.get_user_posts_for_board(&clean_b))
                 } else {
@@ -708,6 +701,73 @@ pub fn fetch_container(
             tab_id: target_tab_id,
             expected_child_ids,
             result,
+        },
+    )
+}
+
+pub fn fetch_you_posts_for_tab(
+    store: ArchiveStore,
+    tab_id: TabId,
+    expected_kind: TabKind,
+    child_threads: Vec<ChildThreadInfo>,
+) -> PluginTask<Message> {
+    let expected_container_child_ids: Vec<TabId> =
+        child_threads.iter().map(|c| c.tab_id).collect();
+    let kind_for_worker = expected_kind.clone();
+    PluginTask::perform(
+        async move {
+            tokio::task::spawn_blocking(move || {
+                let mut per_board: std::collections::HashMap<
+                    String,
+                    std::collections::HashMap<u64, String>,
+                > = std::collections::HashMap::new();
+                match &kind_for_worker {
+                    TabKind::View(ChanRoute::Thread {
+                        board_code,
+                        thread_no,
+                        ..
+                    }) => {
+                        let clean_b = ArchiveStore::clean_board(board_code);
+                        if !clean_b.is_empty() {
+                            let mut b_map = store.get_user_posts_for_board(&clean_b);
+                            b_map.extend(store.get_user_posts_for_thread(&clean_b, *thread_no));
+                            per_board.insert(clean_b, b_map);
+                        }
+                    }
+                    TabKind::View(ChanRoute::Board { board_code, .. })
+                    | TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
+                        let clean_b = ArchiveStore::clean_board(board_code);
+                        if !clean_b.is_empty() {
+                            per_board.insert(clean_b.clone(), store.get_user_posts_for_board(&clean_b));
+                        }
+                    }
+                    TabKind::Container => {
+                        for child in child_threads {
+                            if child.is_private {
+                                continue;
+                            }
+                            let clean_b = ArchiveStore::clean_board(&child.board_code);
+                            if clean_b.is_empty() {
+                                continue;
+                            }
+                            let entry = per_board
+                                .entry(clean_b.clone())
+                                .or_insert_with(|| store.get_user_posts_for_board(&clean_b));
+                            entry.extend(store.get_user_posts_for_thread(&clean_b, child.thread_no));
+                        }
+                    }
+                    _ => {}
+                }
+                per_board
+            })
+            .await
+            .unwrap_or_default()
+        },
+        move |per_board_you_posts| Message::PreparedYouPostsLoaded {
+            tab_id,
+            expected_kind,
+            expected_container_child_ids,
+            per_board_you_posts,
         },
     )
 }

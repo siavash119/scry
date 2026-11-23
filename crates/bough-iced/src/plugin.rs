@@ -292,18 +292,7 @@ pub trait PluginView<C: PluginCore>: Any + Send + 'static {
         Task::none()
     }
 
-    fn render_screenshot(
-        &mut self,
-        _core: &C,
-        _tab_id: Option<TabId>,
-        _payload: &(dyn Any + Send + Sync),
-        _snap: PluginSnapshot<'_, C::Route, C::TabState>,
-        _palette: AppPalette,
-    ) -> Result<RenderedScreenshot, String> {
-        Err("Screenshot rasterizer not implemented for this view".to_string())
-    }
-
-    fn offscreen_screenshot_renderer(&self) -> Option<OffscreenScreenshotRenderer> {
+    fn render_screenshot(&self) -> Option<OffscreenScreenshotRenderer> {
         None
     }
 

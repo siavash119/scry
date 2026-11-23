@@ -2429,9 +2429,7 @@ impl TabSession {
                 let index = self.board_data()?;
                 index.threads.iter().find_map(|t| {
                     let op_no = t.op().map(|o| o.no).unwrap_or(post_no);
-                    t.posts
-                        .iter()
-                        .find(|p| p.no == post_no)
+                    t.find_post(post_no)
                         .map(|p| (p.clone(), op_no, board_code.clone()))
                 })
             }
@@ -2522,7 +2520,7 @@ impl TabSession {
                 let post = if let Some(nested_path) = self.focused_nested_path()
                     && let Some(&target_no) = nested_path.last()
                 {
-                    thread.posts.iter().find(|p| p.no == target_no).unwrap_or(op)
+                    thread.find_post(target_no).unwrap_or(op)
                 } else {
                     op
                 };
@@ -5042,6 +5040,7 @@ mod tests {
         let mut board_session = TabSession::with_board(IndexPage {
             threads: vec![PageThread {
                 posts: sample_thread().posts,
+                ..Default::default()
             }],
         });
         assert!(matches!(

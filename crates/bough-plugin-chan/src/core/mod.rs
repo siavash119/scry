@@ -117,6 +117,7 @@ pub struct ChanCore {
     pub last_clipboard_payload: Option<ClipboardPayload>,
     pub next_screenshot_seq: u64,
     pub latest_clipboard_screenshot_seq: u64,
+    pub latest_private_clipboard_screenshot: Option<(u64, u64)>,
     pub private_screenshot_epoch: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub plugin_ctx: Option<PluginContext>,
     pub pending_route_target_posts: HashMap<(String, u64), u64>,
@@ -190,6 +191,7 @@ impl ChanCore {
             last_clipboard_payload: None,
             next_screenshot_seq: 1,
             latest_clipboard_screenshot_seq: 0,
+            latest_private_clipboard_screenshot: None,
             private_screenshot_epoch: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             plugin_ctx: None,
             pending_route_target_posts: HashMap::new(),
@@ -200,6 +202,17 @@ impl ChanCore {
             public_board_you_posts: HashMap::new(),
             view_hints: Mutex::new(Vec::new()),
         }
+    }
+
+    pub(crate) fn effective_clipboard_screenshot_seq(&self) -> u64 {
+        let cur_epoch = self
+            .private_screenshot_epoch
+            .load(std::sync::atomic::Ordering::Acquire);
+        let priv_seq = self
+            .latest_private_clipboard_screenshot
+            .filter(|&(_, ep)| ep == cur_epoch)
+            .map_or(0, |(s, _)| s);
+        self.latest_clipboard_screenshot_seq.max(priv_seq)
     }
 
     pub(crate) fn push_view_hint(&self, hint: ViewSyncHint) {

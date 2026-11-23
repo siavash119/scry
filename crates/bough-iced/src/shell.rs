@@ -2854,91 +2854,93 @@ impl BrowserShell {
             }
         }
 
-        let offscreen_renderer = source_plugin_id
-            .and_then(|pid| self.router.plugin_offscreen_screenshot_renderer(pid));
+        let renderer_lookup =
+            source_plugin_id.map(|pid| (pid, self.router.plugin_screenshot_renderer(pid)));
         for shot_req in outcome.screenshot_requests {
-            if let (Some(pid), Some(renderer)) = (source_plugin_id, offscreen_renderer.as_ref()) {
-                let pal = self.content_palette_for_plugin(Some(pid));
-                let private_snapshot =
-                    bough_runtime::snapshot_shared_private_bytes(self.media_cache.private_bytes());
-                let renderer = std::sync::Arc::clone(renderer);
-                let queue = std::sync::Arc::clone(&self.screenshot_queue);
-                let slot = std::sync::Arc::new(IcedScreenshotSlot::new());
-                let in_flight_guard = IcedScreenshotInFlightGuard::acquire(&queue, &slot);
-                let slot_for_worker = std::sync::Arc::clone(&slot);
-                let queue_for_worker = std::sync::Arc::clone(&queue);
-                let payload = shot_req.payload;
-                let on_complete = shot_req.on_complete;
-                if std::thread::Builder::new()
-                    .name("bough-iced-screenshot".to_string())
-                    .spawn(move || {
-                        let _guard = in_flight_guard;
-                        if queue_for_worker.is_aborted() {
-                            slot_for_worker.finish(None);
-                            return;
-                        }
-                        let res = bough_runtime::run_bounded_screenshot(|| {
-                            if queue_for_worker.is_aborted() {
-                                return Err("Screenshot aborted during shutdown".to_string());
+            match &renderer_lookup {
+                Some((pid, Ok(Some(renderer)))) => {
+                    let pal = self.content_palette_for_plugin(Some(pid));
+                    let private_snapshot = bough_runtime::snapshot_shared_private_bytes(
+                        self.media_cache.private_bytes(),
+                    );
+                    let renderer = std::sync::Arc::clone(renderer);
+                    let queue = std::sync::Arc::clone(&self.screenshot_queue);
+                    let slot = std::sync::Arc::new(IcedScreenshotSlot::new());
+                    let in_flight_guard = IcedScreenshotInFlightGuard::acquire(&queue, &slot);
+                    let slot_for_worker = std::sync::Arc::clone(&slot);
+                    let queue_for_render = std::sync::Arc::clone(&queue);
+                    let queue_for_deliver = std::sync::Arc::clone(&queue);
+                    let payload = shot_req.payload;
+                    let on_complete = shot_req.on_complete;
+                    if let Some(fallback_reply) = bough_runtime::global_screenshot_pool().dispatch(
+                        on_complete,
+                        move || {
+                            if queue_for_render.is_aborted() {
+                                return None;
                             }
-                            renderer(payload.as_ref(), &private_snapshot, pal)
-                        });
-                        if queue_for_worker.is_aborted() {
-                            slot_for_worker.finish(None);
-                            return;
-                        }
-                        let reply = on_complete(res);
-                        {
-                            let mut guard = queue_for_worker
-                                .state
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner());
-                            if guard.aborted {
-                                drop(guard);
+                            let res = renderer(payload.as_ref(), &private_snapshot, pal);
+                            if queue_for_render.is_aborted() {
+                                return None;
+                            }
+                            Some(res)
+                        },
+                        move |maybe_reply| {
+                            let _guard = in_flight_guard;
+                            let Some(reply) = maybe_reply else {
                                 slot_for_worker.finish(None);
                                 return;
+                            };
+                            {
+                                let mut guard = queue_for_deliver
+                                    .state
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner());
+                                if guard.aborted {
+                                    drop(guard);
+                                    slot_for_worker.finish(None);
+                                    return;
+                                }
+                                guard
+                                    .completed_order
+                                    .push_back(std::sync::Arc::clone(&slot_for_worker));
                             }
-                            guard
-                                .completed_order
-                                .push_back(std::sync::Arc::clone(&slot_for_worker));
-                        }
-                        slot_for_worker.finish(Some(reply));
-                    })
-                    .is_ok()
-                {
-                    let slot_for_task = std::sync::Arc::clone(&slot);
-                    let queue_for_task = std::sync::Arc::clone(&self.screenshot_queue);
-                    tasks.push(
-                        Task::perform(
-                            async move {
-                                let out = slot_for_task.wait_and_take_async().await;
-                                queue_for_task.prune_finished();
-                                out
-                            },
-                            |maybe_reply| maybe_reply.map(ShellMessage::Plugin),
-                        )
-                        .and_then(Task::done),
-                    );
-                } else {
-                    slot.finish(None);
-                    tracing::error!(plugin = %pid, "failed spawning offscreen screenshot worker thread");
+                            slot_for_worker.finish(Some(reply));
+                        },
+                    ) {
+                        slot.finish(None);
+                        tasks.push(self.update(ShellMessage::Plugin(fallback_reply)));
+                    } else {
+                        let slot_for_task = std::sync::Arc::clone(&slot);
+                        let queue_for_task = std::sync::Arc::clone(&self.screenshot_queue);
+                        tasks.push(
+                            Task::perform(
+                                async move {
+                                    let out = slot_for_task.wait_and_take_async().await;
+                                    queue_for_task.prune_finished();
+                                    out
+                                },
+                                |maybe_reply| maybe_reply.map(ShellMessage::Plugin),
+                            )
+                            .and_then(Task::done),
+                        );
+                    }
                 }
-            } else {
-                let res = if let Some(pid) = source_plugin_id {
-                    let pal = self.content_palette_for_plugin(Some(pid));
-                    self.router.render_plugin_screenshot(
-                        pid,
-                        &self.workspace,
-                        shot_req.tab_id,
-                        shot_req.payload.as_ref(),
-                        &self.media_cache,
-                        pal,
-                    )
-                } else {
-                    Err("Screenshot request missing source plugin ID".to_string())
-                };
-                let reply = (shot_req.on_complete)(res);
-                tasks.push(self.update(ShellMessage::Plugin(reply)));
+                Some((_, Ok(None))) => {
+                    let reply = (shot_req.on_complete)(Err(
+                        "Screenshot rasterizer not implemented for this view".to_string(),
+                    ));
+                    tasks.push(self.update(ShellMessage::Plugin(reply)));
+                }
+                Some((_, Err(err))) => {
+                    let reply = (shot_req.on_complete)(Err(err.clone()));
+                    tasks.push(self.update(ShellMessage::Plugin(reply)));
+                }
+                None => {
+                    let reply = (shot_req.on_complete)(Err(
+                        "Screenshot request missing source plugin ID".to_string(),
+                    ));
+                    tasks.push(self.update(ShellMessage::Plugin(reply)));
+                }
             }
         }
 

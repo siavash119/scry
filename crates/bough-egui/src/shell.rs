@@ -53,9 +53,7 @@ pub const MAX_SIDEBAR_WIDTH: f32 = 700.0;
 fn shared_tokio_runtime() -> Option<&'static tokio::runtime::Runtime> {
     static RT: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
     RT.get_or_init(|| {
-        let worker_threads = std::thread::available_parallelism()
-            .map(|n| n.get().clamp(2, 4))
-            .unwrap_or(2);
+        let worker_threads = bough_runtime::default_io_worker_threads();
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(worker_threads)
             .thread_name("bough-egui-async")
@@ -1923,51 +1921,59 @@ impl BrowserShell {
         }
 
         if let Some(pid) = source_plugin_id {
-            let offscreen_renderer = self.router.plugin_offscreen_screenshot_renderer(pid);
+            let renderer_lookup = self.router.plugin_screenshot_renderer(pid);
             for shot_req in outcome.screenshot_requests {
-                if let Some(ref renderer) = offscreen_renderer {
-                    let renderer = Arc::clone(renderer);
-                    let private_snapshot =
-                        bough_runtime::snapshot_shared_private_bytes(self.media.private_bytes());
-                    let tx = self.async_tx.clone();
-                    let repaint = Arc::clone(&self.repaint_ctx);
-                    let tracker = Arc::clone(&self.screenshot_tracker);
-                    let in_flight_guard = EguiScreenshotInFlightGuard::acquire(&tracker);
-                    let payload = shot_req.payload;
-                    let on_complete = shot_req.on_complete;
-                    if std::thread::Builder::new()
-                        .name("bough-egui-screenshot".to_string())
-                        .spawn(move || {
-                            let _guard = in_flight_guard;
-                            if tracker.is_aborted() {
-                                return;
-                            }
-                            let res = bough_runtime::run_bounded_screenshot(|| {
-                                if tracker.is_aborted() {
-                                    return Err("Screenshot aborted during shutdown".to_string());
-                                }
-                                renderer(payload.as_ref(), &private_snapshot)
-                            });
-                            if tracker.is_aborted() {
-                                return;
-                            }
-                            let reply = on_complete(res);
-                            let _ = tx.send(AsyncShellEvent::Plugin(reply));
-                            if let Ok(guard) = repaint.lock() {
-                                guard.request_all();
-                            }
-                        })
-                        .is_err()
-                    {
-                        tracing::error!(plugin = %pid, "failed spawning offscreen screenshot worker thread");
+                match &renderer_lookup {
+                    Ok(Some(renderer)) => {
+                        let renderer = Arc::clone(renderer);
+                        let private_snapshot = bough_runtime::snapshot_shared_private_bytes(
+                            self.media.private_bytes(),
+                        );
+                        let tx = self.async_tx.clone();
+                        let repaint = Arc::clone(&self.repaint_ctx);
+                        let tracker = Arc::clone(&self.screenshot_tracker);
+                        let tracker_for_render = Arc::clone(&tracker);
+                        let in_flight_guard = EguiScreenshotInFlightGuard::acquire(&tracker);
+                        let payload = shot_req.payload;
+                        let on_complete = shot_req.on_complete;
+                        if let Some(fallback_reply) =
+                            bough_runtime::global_screenshot_pool().dispatch(
+                                on_complete,
+                                move || {
+                                    if tracker_for_render.is_aborted() {
+                                        return None;
+                                    }
+                                    let res = renderer(payload.as_ref(), &private_snapshot);
+                                    if tracker_for_render.is_aborted() {
+                                        return None;
+                                    }
+                                    Some(res)
+                                },
+                                move |maybe_reply| {
+                                    let _guard = in_flight_guard;
+                                    if tracker.is_aborted() {
+                                        return;
+                                    }
+                                    if let Some(reply) = maybe_reply {
+                                        let _ = tx.send(AsyncShellEvent::Plugin(reply));
+                                        if let Ok(guard) = repaint.lock() {
+                                            guard.request_all();
+                                        }
+                                    }
+                                },
+                            )
+                        {
+                            immediate_followups.push(fallback_reply);
+                        }
                     }
-                } else {
-                    let res = self.router.render_plugin_screenshot(
-                        pid,
-                        &*shot_req.payload,
-                        self.media.private_bytes(),
-                    );
-                    immediate_followups.push((shot_req.on_complete)(res));
+                    Ok(None) => {
+                        immediate_followups.push((shot_req.on_complete)(Err(
+                            "Screenshot rasterizer not implemented for this view".to_string(),
+                        )));
+                    }
+                    Err(err) => {
+                        immediate_followups.push((shot_req.on_complete)(Err(err.clone())));
+                    }
                 }
             }
         }

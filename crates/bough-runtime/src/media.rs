@@ -764,12 +764,6 @@ impl MediaStoreShared {
     }
 }
 
-fn media_worker_pool_size() -> usize {
-    std::thread::available_parallelism()
-        .map(|n| n.get().clamp(2, 4))
-        .unwrap_or(2)
-}
-
 struct MediaWorkerOwner {
     shared: Arc<MediaStoreShared>,
     worker_count: usize,
@@ -780,7 +774,7 @@ impl MediaWorkerOwner {
     fn new(private_bytes: SharedPrivateBytes) -> Self {
         Self {
             shared: Arc::new(MediaStoreShared::new(private_bytes)),
-            worker_count: media_worker_pool_size(),
+            worker_count: crate::plugin::default_io_worker_threads(),
             join_handles: Mutex::new(Vec::new()),
         }
     }
@@ -996,13 +990,8 @@ impl MediaStore {
         true
     }
 
-    /// Alias for [`Self::wait_for_background_idle`] blocking up to `timeout` until all queued
-    /// jobs, active worker jobs, and in-flight decodes have settled.
-    pub fn wait_until_idle(&self, timeout: Duration) -> bool {
-        self.wait_for_background_idle(timeout)
-    }
-
     /// Names of spawned background media worker threads (`bough-media-worker-0..N`).
+    #[cfg(test)]
     pub fn worker_thread_names(&self) -> Vec<String> {
         self.owner
             .join_handles
@@ -1081,11 +1070,6 @@ impl MediaStore {
     }
 
     pub fn invalidate_handle(&self, key: impl Into<MediaKey>) {
-        self.invalidate_key(key);
-    }
-
-    /// Evicts cached buffers and bumps the per-key [`MediaCacheEpoch`] for `key`.
-    pub fn evict_key(&self, key: impl Into<MediaKey>) {
         self.invalidate_key(key);
     }
 
@@ -1677,7 +1661,7 @@ mod tests {
         // Release `blocked_ephem` and verify `wait_until_idle` drains the blocked worker cleanly.
         let _ = release_tx.send(());
         holder_thread.join().expect("join write guard holder");
-        assert!(store.wait_until_idle(Duration::from_secs(5)));
+        assert!(store.wait_for_background_idle(Duration::from_secs(5)));
         let remaining = store.drain_pending_gpu_decodes();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].0, blocked_ephem);
@@ -1743,13 +1727,13 @@ mod tests {
         });
         assert!(bad_r1.is_none());
         assert!(bad_r2.is_none());
-        assert!(store.wait_until_idle(Duration::from_secs(5)));
+        assert!(store.wait_for_background_idle(Duration::from_secs(5)));
 
         // Replace corrupt file with valid PNG and evict key: decode must succeed immediately
         // (proving `bad_key` was removed from `inflight_decodes` on early return).
         std::fs::write(&bad_path, encode_solid_png(320, 240, [30, 180, 90, 255]))
             .expect("overwrite valid png");
-        store.evict_key(&bad_key);
+        store.invalidate_key(&bad_key);
         let (_, recovered) = store
             .resolve_full_image_with_epoch(&bad_key)
             .expect("decode recovered png");
@@ -1790,7 +1774,7 @@ mod tests {
             )
         });
 
-        assert!(store.wait_until_idle(Duration::from_secs(5)));
+        assert!(store.wait_for_background_idle(Duration::from_secs(5)));
         let (_, arc_a) = res_a.expect("caller A full image");
         let (_, arc_b) = res_b.expect("caller B full image");
         let gpu_decodes = store.drain_pending_gpu_decodes();
@@ -1829,7 +1813,7 @@ mod tests {
             let _ = store.peek_or_enqueue_tiled_rgba(k, 700, 525);
             store.enqueue_direct_gpu_decode(k.clone());
         }
-        assert!(store.wait_until_idle(Duration::from_secs(10)));
+        assert!(store.wait_for_background_idle(Duration::from_secs(10)));
         let pair_gpu = store.drain_pending_gpu_decodes();
         for k in &pair_keys {
             let (_, _, gpu_img) = pair_gpu
@@ -1917,7 +1901,7 @@ mod tests {
             in_flight_preview.is_none(),
             "In-flight preview decode invalidated by clear_private() must return None rather than leaking purged private pixels"
         );
-        assert!(store.wait_until_idle(Duration::from_secs(10)));
+        assert!(store.wait_for_background_idle(Duration::from_secs(10)));
         assert!(
             store.drain_pending_gpu_decodes().is_empty(),
             "Zero stale private DirectGpu decodes may enter pending_gpu_decodes after clear_private()"
@@ -1956,12 +1940,12 @@ mod tests {
 
         // Atomically replace file on disk with GREEN, evict stale key epoch, and enqueue fresh jobs
         std::fs::rename(&tmp_green_path, &target_path).expect("atomic rename to green png");
-        store.evict_key(&disk_key);
+        store.invalidate_key(&disk_key);
         assert!(!store.is_epoch_valid(&disk_key, stale_epoch));
 
         store.enqueue_direct_gpu_decode(disk_key.clone());
         let _ = store.peek_or_enqueue_tiled_rgba(&disk_key, 800, 600);
-        assert!(store.wait_until_idle(Duration::from_secs(10)));
+        assert!(store.wait_for_background_idle(Duration::from_secs(10)));
 
         let gpu_items = store.drain_pending_gpu_decodes();
         assert_eq!(gpu_items.len(), 1);

@@ -421,28 +421,16 @@ impl ChanCore {
         (options, Some(dead_opt))
     }
 
-    pub(crate) fn load_you_posts_for_tab(
-        &mut self,
-        tabs: &mut PluginTabStore<TabSession>,
-        topo: ChanTopology<'_>,
-        out: &mut ChanOutcome,
-        tab_id: TabId,
-    ) {
-        if let Some(kind) = Self::tab_kind(topo, tab_id) {
-            self.load_you_posts_for_tab_kind(tabs, topo, out, tab_id, &kind);
-        }
-    }
-
-    pub(crate) fn load_you_posts_for_tab_kind(
+    pub(crate) fn request_you_posts_for_tab_kind(
         &mut self,
         tabs: &mut PluginTabStore<TabSession>,
         topo: ChanTopology<'_>,
         out: &mut ChanOutcome,
         tab_id: TabId,
         kind: &TabKind,
-    ) {
+    ) -> PluginTask<Message> {
         if tabs.get(tab_id).is_some_and(|s| s.you_posts_loaded) {
-            return;
+            return PluginTask::none();
         }
         let is_private = self.is_tab_private(tabs, topo, tab_id);
         if is_private {
@@ -450,61 +438,78 @@ impl ChanCore {
             state.you_posts_loaded = true;
             state.recalculate_unread_you_count();
             self.sync_tab_unread_badges(tabs, topo, out, tab_id);
-            return;
+            return PluginTask::none();
         }
-        let mut per_board_maps = std::collections::HashMap::new();
         match kind {
-            TabKind::View(ChanRoute::Thread {
-                board_code,
-                thread_no,
-                ..
-            }) => {
-                let clean_b = crate::model::archive_store::ArchiveStore::clean_board(board_code);
-                let mut b_map = self.archive.get_user_posts_for_board(&clean_b);
-                b_map.extend(self.archive.get_user_posts_for_thread(&clean_b, *thread_no));
-                self.public_board_you_posts
-                    .insert(clean_b.clone(), b_map.clone());
-                per_board_maps.insert(clean_b, b_map);
-            }
-            TabKind::View(ChanRoute::Board { board_code, .. })
+            TabKind::View(ChanRoute::Thread { board_code, .. })
+            | TabKind::View(ChanRoute::Board { board_code, .. })
             | TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                 let clean_b = crate::model::archive_store::ArchiveStore::clean_board(board_code);
-                let b_map = self.archive.get_user_posts_for_board(&clean_b);
-                self.public_board_you_posts
-                    .insert(clean_b.clone(), b_map.clone());
-                per_board_maps.insert(clean_b, b_map);
+                if let Some(ram_you) = self.public_board_you_posts.get(&clean_b).cloned() {
+                    self.apply_prepared_single_board_you_posts(
+                        tabs,
+                        topo,
+                        out,
+                        tab_id,
+                        &clean_b,
+                        Some(ram_you),
+                    );
+                    PluginTask::none()
+                } else {
+                    crate::core::tasks::fetch_you_posts_for_tab(
+                        self.archive.clone(),
+                        tab_id,
+                        kind.clone(),
+                        Vec::new(),
+                    )
+                }
             }
             TabKind::Container => {
-                for child in Self::collect_child_threads(topo, tab_id) {
+                let children = Self::collect_child_threads(topo, tab_id);
+                let mut ram_maps = std::collections::HashMap::new();
+                let mut all_boards_in_ram = true;
+                for child in &children {
                     if child.is_private {
                         continue;
                     }
-                    let clean_b =
+                    let cb =
                         crate::model::archive_store::ArchiveStore::clean_board(&child.board_code);
-                    let entry = per_board_maps
-                        .entry(clean_b.clone())
-                        .or_insert_with(|| self.archive.get_user_posts_for_board(&clean_b));
-                    entry.extend(self.archive.get_user_posts_for_thread(&clean_b, child.thread_no));
+                    if cb.is_empty() {
+                        continue;
+                    }
+                    if let Some(bm) = self.public_board_you_posts.get(&cb) {
+                        ram_maps.insert(cb, bm.clone());
+                    } else {
+                        all_boards_in_ram = false;
+                        break;
+                    }
                 }
-                for (clean_b, b_map) in &per_board_maps {
-                    self.public_board_you_posts
-                        .insert(clean_b.clone(), b_map.clone());
+                if all_boards_in_ram {
+                    self.apply_prepared_multi_board_you_posts(
+                        tabs,
+                        topo,
+                        out,
+                        tab_id,
+                        Some(ram_maps),
+                    );
+                    PluginTask::none()
+                } else {
+                    crate::core::tasks::fetch_you_posts_for_tab(
+                        self.archive.clone(),
+                        tab_id,
+                        TabKind::Container,
+                        children,
+                    )
                 }
             }
-            _ => {}
-        }
-
-        {
-            let state = tabs.entry_or_default(tab_id, false);
-            let changed = state.merge_background_you_posts(per_board_maps);
-            if changed {
-                self.push_view_hint(ViewSyncHint::RebuildComments {
-                    tab_id,
-                    is_private: false,
-                });
+            _ => {
+                let state = tabs.entry_or_default(tab_id, false);
+                state.you_posts_loaded = true;
+                state.recalculate_unread_you_count();
+                self.sync_tab_unread_badges(tabs, topo, out, tab_id);
+                PluginTask::none()
             }
         }
-        self.sync_tab_unread_badges(tabs, topo, out, tab_id);
     }
 
     pub(crate) fn apply_prepared_single_board_you_posts(
@@ -582,6 +587,7 @@ impl ChanCore {
                 tab_id,
                 is_private: false,
             });
+            self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
         }
         self.sync_tab_unread_badges(tabs, topo, out, tab_id);
     }
@@ -777,13 +783,16 @@ impl ChanCore {
             .apply_you_post_toggle_on_board(Some(&board_code), post_no, is_now_you, &default_pwd);
         let clean_b = crate::model::archive_store::ArchiveStore::clean_board(&board_code);
         if !is_private {
-            if let Some(bm) = self.public_board_you_posts.get_mut(&clean_b) {
+            let has_board_in_ram = if let Some(bm) = self.public_board_you_posts.get_mut(&clean_b) {
                 if is_now_you {
                     bm.insert(post_no, default_pwd.clone());
                 } else {
                     bm.remove(&post_no);
                 }
-            }
+                true
+            } else {
+                false
+            };
             let other_ids: Vec<TabId> = tabs
                 .iter_live_mut()
                 .filter_map(|(oid, _)| (oid != tab_id).then_some(oid))
@@ -815,6 +824,9 @@ impl ChanCore {
                             is_now_you,
                             &default_pwd,
                         );
+                        if !has_board_in_ram {
+                            state.you_posts_loaded = false;
+                        }
                     } else if let Some(bm) = state.cross_board_you_posts.get_mut(&clean_b) {
                         if is_now_you {
                             bm.insert(post_no, default_pwd.clone());
@@ -823,7 +835,6 @@ impl ChanCore {
                         }
                         state.bump_body_pool_clear_epoch();
                     }
-                    state.you_posts_loaded = false;
                 }
             }
         }
@@ -1446,14 +1457,26 @@ impl ChanCore {
                             } else {
                                 outcome.post_no
                             };
-                            if !tab_priv {
+                            let clean_b =
+                                crate::model::archive_store::ArchiveStore::clean_board(
+                                    &outcome.board,
+                                );
+                            let has_board_in_ram = if !tab_priv {
                                 self.archive.record_user_post(
                                     &outcome.board,
                                     t_no,
                                     outcome.post_no,
                                     &password,
                                 );
-                            }
+                                if let Some(bm) = self.public_board_you_posts.get_mut(&clean_b) {
+                                    bm.insert(outcome.post_no, password.clone());
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            };
                             let other_ids: Vec<TabId> = tabs
                                 .iter_live_mut()
                                 .filter_map(|(oid, _)| (oid != tab_id).then_some(oid))
@@ -1487,9 +1510,15 @@ impl ChanCore {
                                             outcome.post_no,
                                             &password,
                                         );
-                                    }
-                                    if !tab_priv {
-                                        state.you_posts_loaded = false;
+                                        if !tab_priv && !has_board_in_ram {
+                                            state.you_posts_loaded = false;
+                                        }
+                                    } else if !tab_priv
+                                        && let Some(bm) =
+                                            state.cross_board_you_posts.get_mut(&clean_b)
+                                    {
+                                        bm.insert(outcome.post_no, password.clone());
+                                        state.bump_body_pool_clear_epoch();
                                     }
                                 }
                             }

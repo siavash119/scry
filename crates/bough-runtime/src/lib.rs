@@ -44,8 +44,9 @@ pub use plugin::{
     PluginPanelAction, PluginScreenshotRequest, PluginSnapshot, PluginStateRef,
     PluginSubscriptions, PluginTask, PluginTimerSpec, PluginTopology, PluginUpdateContext,
     PluginWakeupSpec, RenderedScreenshot, RouteInPlaceUpdate, ScrollAlignMode, ScrollIntent,
-    ScrollOp, ScrollSlot, SearchMatchStatus, SearchStatus, StreamScrollerKind, TabSearchState,
-    run_bounded_screenshot, screenshot_worker_concurrency,
+    ScrollOp, ScrollSlot, ScreenshotWorkerPool, SearchMatchStatus, SearchStatus,
+    StreamScrollerKind, TabSearchState, default_io_worker_threads, global_screenshot_pool,
+    screenshot_worker_concurrency,
 };
 pub use profile::{
     DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, launch_external_url, open_local_folder,
@@ -598,25 +599,89 @@ mod tests {
 
         let bound = screenshot_worker_concurrency();
         assert!((1..=2).contains(&bound));
+        let pool = ScreenshotWorkerPool::new(2);
+        assert_eq!(pool.worker_count(), 2);
+        assert_eq!(
+            pool.worker_thread_names(),
+            vec![
+                "bough-screenshot-worker-0".to_string(),
+                "bough-screenshot-worker-1".to_string(),
+            ]
+        );
         let active_now = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let peak_seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        std::thread::scope(|s| {
-            for _ in 0..6 {
-                let active_c = std::sync::Arc::clone(&active_now);
-                let peak_c = std::sync::Arc::clone(&peak_seen);
-                s.spawn(move || {
-                    run_bounded_screenshot(|| {
-                        let cur = active_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                        peak_c.fetch_max(cur, std::sync::atomic::Ordering::SeqCst);
-                        std::thread::sleep(Duration::from_millis(10));
-                        active_c.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-                    });
-                });
-            }
-        });
+        let persist_peak = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        for idx in 0..6u32 {
+            let active_render = std::sync::Arc::clone(&active_now);
+            let active_persist = std::sync::Arc::clone(&active_now);
+            let peak_render = std::sync::Arc::clone(&peak_seen);
+            let peak_persist = std::sync::Arc::clone(&persist_peak);
+            let tx = done_tx.clone();
+            let fallback = pool.dispatch(
+                Box::new(move |res| {
+                    // Verify `on_complete` (buffer persistence) runs BEFORE releasing the worker slot!
+                    let cur = active_persist.load(std::sync::atomic::Ordering::SeqCst);
+                    peak_persist.fetch_max(cur, std::sync::atomic::Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(8));
+                    active_persist.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    let tname = std::thread::current()
+                        .name()
+                        .unwrap_or_default()
+                        .to_string();
+                    (idx, res.is_ok(), tname)
+                }),
+                move || {
+                    let cur = active_render.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    peak_render.fetch_max(cur, std::sync::atomic::Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(8));
+                    Some(Ok(RenderedScreenshot {
+                        width: 2,
+                        height: 2,
+                        rgba: std::sync::Arc::new(vec![0u8; 16]),
+                        png_bytes: vec![1, 2, 3],
+                    }))
+                },
+                move |maybe_reply| {
+                    if let Some(r) = maybe_reply {
+                        let _ = tx.send(r);
+                    }
+                },
+            );
+            assert!(fallback.is_none());
+        }
+        drop(done_tx);
+        let mut completed = Vec::new();
+        while let Ok(item) = done_rx.recv_timeout(Duration::from_secs(5)) {
+            assert!(item.1);
+            assert!(
+                item.2.starts_with("bough-screenshot-worker-"),
+                "job must run on persistent screenshot worker, got {}",
+                item.2
+            );
+            completed.push(item.0);
+        }
+        assert_eq!(completed.len(), 6);
         assert!(
-            peak_seen.load(std::sync::atomic::Ordering::SeqCst) <= bound,
-            "run_bounded_screenshot peak concurrency must never exceed {bound}"
+            peak_seen.load(std::sync::atomic::Ordering::SeqCst) <= 2,
+            "ScreenshotWorkerPool peak render+persist concurrency must never exceed 2"
+        );
+        assert!(
+            persist_peak.load(std::sync::atomic::Ordering::SeqCst) <= 2,
+            "on_complete persistence must execute inside the bounded worker slot"
+        );
+        // Failed-enqueue safety: once shut down, dispatch synchronously invokes `on_complete(Err(...))`
+        pool.shutdown();
+        let shut_fallback = pool.dispatch(
+            Box::new(|res| res.err().unwrap_or_default()),
+            || None,
+            |_| {},
+        );
+        assert!(
+            shut_fallback
+                .as_deref()
+                .is_some_and(|e| e.contains("unavailable")),
+            "Shut-down ScreenshotWorkerPool must synchronously fire on_complete(Err(...))"
         );
         assert!(!store.has_cached_full_media(&secret_img_key));
         assert_eq!(store.resolve_full_dimensions(&secret_img_key), None);
