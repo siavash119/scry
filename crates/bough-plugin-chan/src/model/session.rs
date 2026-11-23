@@ -222,6 +222,11 @@ pub enum NavTarget {
         nested_path: Option<NestedReplyPath>,
         is_down: bool,
     },
+    FocusPostBody {
+        item_no: u64,
+        nested_path: Option<NestedReplyPath>,
+        is_down: bool,
+    },
     AlignCard {
         item_no: u64,
         nested_path: Option<NestedReplyPath>,
@@ -245,6 +250,15 @@ impl NavTarget {
                 nested_path,
                 is_down,
             } => Some(bough_core::StreamScrollTarget::FocusStep {
+                index: *item_no as usize,
+                sub_key: nested_path.clone(),
+                is_down: *is_down,
+            }),
+            Self::FocusPostBody {
+                item_no,
+                nested_path,
+                is_down,
+            } => Some(bough_core::StreamScrollTarget::FocusBody {
                 index: *item_no as usize,
                 sub_key: nested_path.clone(),
                 is_down: *is_down,
@@ -281,6 +295,15 @@ impl NavTarget {
                 sub_key,
                 is_down,
             } => Self::FocusCard {
+                item_no: index as u64,
+                nested_path: sub_key,
+                is_down,
+            },
+            bough_core::StreamScrollTarget::FocusBody {
+                index,
+                sub_key,
+                is_down,
+            } => Self::FocusPostBody {
                 item_no: index as u64,
                 nested_path: sub_key,
                 is_down,
@@ -3215,7 +3238,7 @@ impl TabSession {
             .is_some_and(|&k| k > quoted_no);
         self.set_focused_nested_path(next_focus.clone());
 
-        Some(NavTarget::FocusCard {
+        Some(NavTarget::FocusPostBody {
             item_no: root_no,
             nested_path: next_focus,
             is_down,
@@ -4093,16 +4116,9 @@ impl TabSession {
             return NavTarget::None;
         }
         let target_path = self.stream.sub_focus.clone();
-        let scroll_nested_path =
-            if target_path.is_none() && matches!(tab_kind, TabKind::View(ChanRoute::Board { .. }))
-            {
-                Some(vec![root_post_no])
-            } else {
-                target_path
-            };
-        NavTarget::FocusCard {
+        NavTarget::FocusPostBody {
             item_no: root_post_no,
-            nested_path: scroll_nested_path,
+            nested_path: target_path,
             is_down: is_forward,
         }
     }
@@ -4905,7 +4921,7 @@ mod tests {
         // NavigateNested ('J' / 'K') cycles through nested paths and back to root
         assert_eq!(
             session.navigate_nested(&kind, true),
-            NavTarget::FocusCard {
+            NavTarget::FocusPostBody {
                 item_no: 101,
                 nested_path: Some(vec![101, 100]),
                 is_down: true
@@ -4913,7 +4929,7 @@ mod tests {
         );
         assert_eq!(
             session.navigate_nested(&kind, true),
-            NavTarget::FocusCard {
+            NavTarget::FocusPostBody {
                 item_no: 101,
                 nested_path: Some(vec![101, 102]),
                 is_down: true
@@ -4921,7 +4937,7 @@ mod tests {
         );
         assert_eq!(
             session.navigate_nested(&kind, true),
-            NavTarget::FocusCard {
+            NavTarget::FocusPostBody {
                 item_no: 101,
                 nested_path: None,
                 is_down: true

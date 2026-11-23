@@ -67,6 +67,7 @@ impl ChanCore {
                 }
             }
             NavTarget::FocusCard { .. }
+            | NavTarget::FocusPostBody { .. }
             | NavTarget::AlignCard { .. }
             | NavTarget::AlignPostBody { .. } => {
                 {
@@ -96,10 +97,31 @@ impl ChanCore {
                 item_no,
                 nested_path,
                 is_down,
+            } => {
+                let slot = if matches!(
+                    tab_kind,
+                    TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
+                ) && _view_mode != ThreadViewMode::Gallery
+                {
+                    ScrollSlot::Body
+                } else {
+                    ScrollSlot::Card
+                };
+                ScrollOp::AlignItem {
+                    item_key: item_no,
+                    sub_path: nested_path,
+                    slot,
+                    mode: ScrollAlignMode::FocusStep { is_down },
+                }
+            }
+            NavTarget::FocusPostBody {
+                item_no,
+                nested_path,
+                is_down,
             } => ScrollOp::AlignItem {
                 item_key: item_no,
                 sub_path: nested_path,
-                slot: ScrollSlot::Card,
+                slot: ScrollSlot::Body,
                 mode: ScrollAlignMode::FocusStep { is_down },
             },
             NavTarget::AlignCard {
@@ -373,7 +395,7 @@ impl ChanCore {
                     });
                     if let Some((target_post, idx)) = found_idx {
                         state.focused_idx = idx;
-                        state.set_pending_scroll_realign_nav(Some(NavTarget::FocusCard {
+                        state.set_pending_scroll_realign_nav(Some(NavTarget::FocusPostBody {
                             item_no: target_post,
                             nested_path: None,
                             is_down: false,
@@ -389,7 +411,7 @@ impl ChanCore {
                             op: ScrollOp::AlignItem {
                                 item_key: target_post,
                                 sub_path: None,
-                                slot: ScrollSlot::Card,
+                                slot: ScrollSlot::Body,
                                 mode: ScrollAlignMode::FocusStep { is_down: false },
                             },
                         });
@@ -446,7 +468,7 @@ impl ChanCore {
                         });
                         if let Some((target_post, idx)) = target_idx {
                             state.focused_idx = idx;
-                            state.set_pending_scroll_realign_nav(Some(NavTarget::FocusCard {
+                            state.set_pending_scroll_realign_nav(Some(NavTarget::FocusPostBody {
                                 item_no: target_post,
                                 nested_path: None,
                                 is_down: false,
@@ -471,7 +493,7 @@ impl ChanCore {
                             op: ScrollOp::AlignItem {
                                 item_key: target_post,
                                 sub_path: None,
-                                slot: ScrollSlot::Card,
+                                slot: ScrollSlot::Body,
                                 mode: ScrollAlignMode::FocusStep { is_down: false },
                             },
                         });

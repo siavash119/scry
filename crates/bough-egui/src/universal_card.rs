@@ -664,7 +664,7 @@ impl<'a> UniversalCard<'a> {
 
         let mut media_rect: Option<Rect> = None;
         let mut body_toggle_clicked = false;
-        let mut body_rect = Rect::NOTHING;
+        let mut body_content_bottom_y: Option<f32> = None;
 
         let header_left_fn = self.header_left;
         let header_right_fn = self.header_right;
@@ -675,6 +675,7 @@ impl<'a> UniversalCard<'a> {
         let mut footer = self.footer;
         let media_slot = self.media;
         let extra_children = self.extra_children;
+        let had_extra_children = extra_children.is_some();
 
         {
             let root_cui = &mut prepared.content_ui;
@@ -908,11 +909,7 @@ impl<'a> UniversalCard<'a> {
                     render_right_column(cui);
                 }
 
-                let body_bottom_y = cui.min_rect().max.y.max(body_top.y + 1.0);
-                body_rect = Rect::from_min_max(
-                    body_top,
-                    Pos2::new(body_top.x + target_inner_w, body_bottom_y),
-                );
+                body_content_bottom_y = Some(cui.min_rect().max.y.max(body_top.y + 1.0));
 
                 if let Some(extra_fn) = extra_children {
                     cui.add_space(8.0);
@@ -923,6 +920,13 @@ impl<'a> UniversalCard<'a> {
 
         let outer_resp = prepared.end(ui);
         let card_rect = outer_resp.rect;
+        let body_rect = if had_extra_children && let Some(bottom_y) = body_content_bottom_y {
+            let own_max_y = (bottom_y + f32::from(margin.bottom))
+                .clamp(card_rect.min.y + 1.0, card_rect.max.y);
+            Rect::from_min_max(card_rect.min, Pos2::new(card_rect.max.x, own_max_y))
+        } else {
+            card_rect
+        };
 
         if custom_border && border_width > 0.0 {
             ui.painter().rect_stroke(

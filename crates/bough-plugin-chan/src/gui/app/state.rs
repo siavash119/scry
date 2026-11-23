@@ -764,6 +764,11 @@ impl ChanTabViewCache {
                 nested_path,
                 ..
             }
+            | NavTarget::FocusPostBody {
+                item_no,
+                nested_path,
+                ..
+            }
             | NavTarget::AlignCard {
                 item_no,
                 nested_path,

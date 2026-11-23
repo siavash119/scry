@@ -653,6 +653,19 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                     mode: ScrollAlignMode::FocusStep { is_down },
                 });
             }
+            StreamScrollTarget::FocusBody {
+                index,
+                sub_key,
+                is_down,
+            } => {
+                let (item_key, sub_path) = resolve_key(index, sub_key.as_ref());
+                self.queue_scroll_op(ScrollOp::AlignItem {
+                    item_key,
+                    sub_path,
+                    slot: ScrollSlot::Body,
+                    mode: ScrollAlignMode::FocusStep { is_down },
+                });
+            }
             StreamScrollTarget::AlignEdge {
                 index,
                 sub_key,
