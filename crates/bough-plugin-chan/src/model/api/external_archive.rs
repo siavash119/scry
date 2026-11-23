@@ -1055,6 +1055,7 @@ pub fn parse_foolfuuka_thread_response(
         posts,
         external_archive_source: Some(source_domain.to_string()),
         external_archive_synced: true,
+        ..Default::default()
     })
 }
 

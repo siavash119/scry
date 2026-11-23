@@ -6,7 +6,7 @@ use bough_core::MediaKey;
 use bough_runtime::{ClipboardPayload, GifAnimation};
 
 use crate::core::screenshot::{ChanScreenshotJob, RenderedScreenshot};
-use crate::model::api::catalog::CatalogResponse;
+use crate::model::api::catalog::{CatalogResponse, CatalogThread};
 use crate::model::api::index::IndexPage;
 use crate::model::api::post::QuoteTarget;
 use crate::model::api::{CaptchaChallenge, ChanTaskError, PostSubmissionOutcome, Thread};
@@ -15,6 +15,38 @@ use crate::model::db::{ArchivedThreadRecord, ScanReport};
 use crate::model::session::{CatalogSort, MergedPostItem, PostDestination, ThreadViewMode};
 use crate::model::settings::SettingsMessage;
 use crate::model::tab::TabId;
+
+#[derive(Debug, Clone)]
+pub struct PreparedThreadData {
+    pub thread: Thread,
+    pub board_you_posts: Option<std::collections::HashMap<u64, String>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PreparedThreadError {
+    pub error: ChanTaskError,
+    pub fallback_cached: Option<Box<PreparedThreadData>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PreparedBoardData {
+    pub page: IndexPage,
+    pub board_you_posts: Option<std::collections::HashMap<u64, String>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PreparedCatalogData {
+    pub threads: Vec<CatalogThread>,
+    pub board_you_posts: Option<std::collections::HashMap<u64, String>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PreparedMergedData {
+    pub posts: Vec<MergedPostItem>,
+    pub public_threads: Vec<(String, u64, std::sync::Arc<Thread>)>,
+    pub per_board_you_posts:
+        Option<std::collections::HashMap<String, std::collections::HashMap<u64, String>>>,
+}
 
 #[derive(Debug, Clone)]
 pub enum CrossQuoteFetchOutcome {
@@ -329,9 +361,22 @@ pub enum Message {
         tab_id: TabId,
         result: Result<IndexPage, String>,
     },
+    PreparedBoardLoaded {
+        tab_id: TabId,
+        board_code: String,
+        page: u32,
+        result: Result<PreparedBoardData, String>,
+    },
     ThreadLoaded {
         tab_id: TabId,
         result: Result<Thread, ChanTaskError>,
+    },
+    PreparedThreadLoaded {
+        tab_id: TabId,
+        board_code: String,
+        thread_no: u64,
+        is_auto_update: bool,
+        result: Result<PreparedThreadData, PreparedThreadError>,
     },
     ArchivePostThreadResolved {
         tab_id: TabId,
@@ -339,6 +384,13 @@ pub enum Message {
         post_no: u64,
         resolved_thread_no: u64,
         result: Result<Thread, ChanTaskError>,
+    },
+    PreparedArchivePostThreadResolved {
+        tab_id: TabId,
+        board_code: String,
+        post_no: u64,
+        resolved_thread_no: u64,
+        result: Result<PreparedThreadData, PreparedThreadError>,
     },
     CrossQuoteResolved {
         tab_id: TabId,
@@ -357,9 +409,19 @@ pub enum Message {
         tab_id: TabId,
         result: Result<Vec<MergedPostItem>, String>,
     },
+    PreparedMergedLoaded {
+        tab_id: TabId,
+        expected_child_ids: Vec<TabId>,
+        result: Result<PreparedMergedData, String>,
+    },
     CatalogLoaded {
         tab_id: TabId,
         result: Result<CatalogResponse, String>,
+    },
+    PreparedCatalogLoaded {
+        tab_id: TabId,
+        board_code: String,
+        result: Result<PreparedCatalogData, String>,
     },
     ArchiveThreadsLoaded {
         tab_id: TabId,

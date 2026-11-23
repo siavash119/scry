@@ -772,6 +772,32 @@ impl Post {
     }
 }
 
+#[derive(Debug)]
+struct ThreadIndex {
+    fingerprint: (usize, u64, u64, u64),
+    by_key: std::collections::HashMap<u64, usize>,
+    replies_to: std::sync::Arc<std::collections::HashMap<u64, Vec<u64>>>,
+}
+
+/// Transient `#[serde(skip)]` $O(1)$ post-lookup and `replies_to` backlink index cache for [`Thread`].
+#[derive(Debug, Default)]
+pub struct ThreadIndexCache(std::sync::RwLock<Option<std::sync::Arc<ThreadIndex>>>);
+
+impl Clone for ThreadIndexCache {
+    fn clone(&self) -> Self {
+        let cached = self.0.read().ok().and_then(|g| g.clone());
+        Self(std::sync::RwLock::new(cached))
+    }
+}
+
+impl PartialEq for ThreadIndexCache {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for ThreadIndexCache {}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Thread {
     pub posts: Vec<Post>,
@@ -779,6 +805,9 @@ pub struct Thread {
     pub external_archive_source: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub external_archive_synced: bool,
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub index_cache: ThreadIndexCache,
 }
 
 impl Thread {
@@ -787,7 +816,95 @@ impl Thread {
             posts,
             external_archive_source: None,
             external_archive_synced: false,
+            index_cache: ThreadIndexCache::default(),
         }
+    }
+
+    fn index_fingerprint(&self) -> (usize, u64, u64, u64) {
+        let len = self.posts.len();
+        if len == 0 {
+            return (0, 0, 0, 0);
+        }
+        let first = &self.posts[0];
+        let mid = &self.posts[len / 2];
+        let last = &self.posts[len - 1];
+        let com_sig = (first.com.as_ref().map_or(0, String::len) as u64)
+            ^ (mid.com.as_ref().map_or(0, String::len) as u64).rotate_left(16)
+            ^ (last.com.as_ref().map_or(0, String::len) as u64).rotate_left(32)
+            ^ mid.stream_key().rotate_left(48);
+        (len, first.stream_key(), last.stream_key(), com_sig)
+    }
+
+    fn build_index(&self) -> std::sync::Arc<ThreadIndex> {
+        let fp = self.index_fingerprint();
+        let mut by_key = std::collections::HashMap::with_capacity(self.posts.len());
+        let mut replies_to: std::collections::HashMap<u64, Vec<u64>> =
+            std::collections::HashMap::with_capacity(self.posts.len() / 2);
+
+        for (idx, post) in self.posts.iter().enumerate() {
+            let sk = post.stream_key();
+            by_key.entry(sk).or_insert(idx);
+            if post.subnum == 0 {
+                by_key.entry(post.no).or_insert(idx);
+            }
+            for quoted in post.extract_reply_quotes() {
+                if quoted != sk {
+                    let list = replies_to.entry(quoted).or_default();
+                    if !list.contains(&sk) {
+                        list.push(sk);
+                    }
+                }
+            }
+        }
+
+        let built = std::sync::Arc::new(ThreadIndex {
+            fingerprint: fp,
+            by_key,
+            replies_to: std::sync::Arc::new(replies_to),
+        });
+        if let Ok(mut guard) = self.index_cache.0.write() {
+            *guard = Some(std::sync::Arc::clone(&built));
+        }
+        built
+    }
+
+    fn ensure_index(&self) -> std::sync::Arc<ThreadIndex> {
+        let fp = self.index_fingerprint();
+        if let Ok(guard) = self.index_cache.0.read()
+            && let Some(ref cached) = *guard
+            && cached.fingerprint == fp
+        {
+            return std::sync::Arc::clone(cached);
+        }
+        self.build_index()
+    }
+
+    /// Pre-computes the transient $O(1)$ post-lookup and `replies_to` backlink index on background workers.
+    pub fn warm_index(&self) {
+        let _ = self.ensure_index();
+    }
+
+    /// Clears the cached transient post-lookup and backlink index so the next query rebuilds it.
+    pub fn invalidate_index(&self) {
+        if let Ok(mut guard) = self.index_cache.0.write() {
+            *guard = None;
+        }
+    }
+
+    /// Returns `true` when this thread currently holds an up-to-date pre-computed index.
+    pub fn is_index_warmed(&self) -> bool {
+        let fp = self.index_fingerprint();
+        self.index_cache
+            .0
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().map(|idx| idx.fingerprint == fp))
+            .unwrap_or(false)
+    }
+
+    /// Returns the shared pre-computed `post_key -> [reply_stream_keys]` backlink map for this thread.
+    pub fn replies_map(&self) -> std::sync::Arc<std::collections::HashMap<u64, Vec<u64>>> {
+        std::sync::Arc::clone(&self.ensure_index().replies_to)
     }
 
     /// True if the thread OP is archived or closed, or if recovered from an `ExternalArchive`.
@@ -839,23 +956,30 @@ impl Thread {
         self.posts.iter().filter(|p| p.has_file()).count()
     }
 
-    /// Finds a specific post by post number or synthetic `ArchiveSubpost` stream key.
-    pub fn find_post(&self, no: u64) -> Option<&Post> {
-        self.posts
-            .iter()
-            .find(|p| p.stream_key() == no || (p.subnum == 0 && p.no == no))
+    /// Finds a specific post and its slice index by post number or synthetic `ArchiveSubpost` stream key in $O(1)$.
+    pub fn find_post_with_index(&self, no: u64) -> Option<(usize, &Post)> {
+        let idx_arc = self.ensure_index();
+        if let Some(&idx) = idx_arc.by_key.get(&no)
+            && let Some(p) = self.posts.get(idx)
+            && (p.stream_key() == no || (p.subnum == 0 && p.no == no))
+        {
+            return Some((idx, p));
+        }
+        None
     }
 
-    /// Returns the stream keys of all posts in this thread that quote/reply to `post_no`.
+    /// Finds a specific post by post number or synthetic `ArchiveSubpost` stream key in $O(1)$.
+    pub fn find_post(&self, no: u64) -> Option<&Post> {
+        self.find_post_with_index(no).map(|(_, p)| p)
+    }
+
+    /// Returns the stream keys of all posts in this thread that quote/reply to `post_no` in $O(1)$.
     pub fn replies_to(&self, post_no: u64) -> Vec<u64> {
-        self.posts
-            .iter()
-            .filter(|p| {
-                let k = p.stream_key();
-                k != post_no && p.extract_reply_quotes().contains(&post_no)
-            })
-            .map(|p| p.stream_key())
-            .collect()
+        self.ensure_index()
+            .replies_to
+            .get(&post_no)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Merges this existing archived thread with an update from the remote API:
@@ -959,6 +1083,7 @@ pub fn merge_thread_posts(existing: &Thread, remote: &Thread) -> Thread {
             .clone()
             .or_else(|| existing.external_archive_source.clone()),
         external_archive_synced: existing.external_archive_synced || remote.external_archive_synced,
+        index_cache: ThreadIndexCache::default(),
     }
 }
 
@@ -1713,6 +1838,152 @@ mod tests {
         assert_eq!(
             quote_target_at_col(line, 48),
             Some(QuoteTarget::Url("https://4chan.org/test!".to_string()))
+        );
+    }
+
+    #[test]
+    fn test_thread_prewarmed_index_find_post_subposts_replies_serde_and_merge_parity() {
+        let sub1_key = encode_archive_subpost_key(101, 1);
+        let orphan_sub_key = encode_archive_subpost_key(777, 1);
+
+        let unwarmed = Thread::new(vec![
+            Post {
+                no: 100,
+                subnum: 0,
+                resto: 0,
+                time: 1_700_000_000,
+                com: Some("&gt;&gt;100 OP self-quote ignored".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 101,
+                subnum: 0,
+                resto: 100,
+                time: 1_700_000_010,
+                com: Some("&gt;&gt;100 &gt;&gt;100 duplicate quote to OP".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 101,
+                subnum: 1,
+                resto: 100,
+                time: 1_700_000_015,
+                com: Some(">>100 >>101 >>101,1 archive subpost".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 102,
+                subnum: 0,
+                resto: 100,
+                time: 1_700_000_020,
+                com: Some("&gt;&gt;101,1 &gt;&gt;100 reply to subpost and OP".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 777,
+                subnum: 1,
+                resto: 100,
+                time: 1_700_000_025,
+                com: Some(">>102 subpost without subnum=0 parent".to_string()),
+                ..Default::default()
+            },
+        ]);
+
+        assert!(!unwarmed.is_index_warmed());
+
+        let thread = unwarmed.clone();
+        thread.warm_index();
+        assert!(thread.is_index_warmed());
+        assert_eq!(thread, unwarmed, "warm_index must preserve PartialEq with unwarmed Thread");
+
+        let cloned_warm = thread.clone();
+        assert!(cloned_warm.is_index_warmed(), "Clone of warmed Thread must retain warmed index");
+
+        // O(1) find_post parity for main posts and ArchiveSubposts
+        assert_eq!(thread.find_post(100).map(|p| (p.no, p.subnum)), Some((100, 0)));
+        assert_eq!(thread.find_post(101).map(|p| (p.no, p.subnum)), Some((101, 0)));
+        assert_eq!(thread.find_post(sub1_key).map(|p| (p.no, p.subnum)), Some((101, 1)));
+        assert_eq!(thread.find_post(777), None, "subnum > 0 post must not match bare parent no");
+        assert_eq!(thread.find_post(orphan_sub_key).map(|p| (p.no, p.subnum)), Some((777, 1)));
+        assert_eq!(thread.find_post(999_999), None);
+
+        // O(1) replies_to parity (order preserved, deduplicated, self-replies excluded)
+        assert_eq!(thread.replies_to(100), vec![101, sub1_key, 102]);
+        assert_eq!(thread.replies_to(101), vec![sub1_key]);
+        assert_eq!(thread.replies_to(sub1_key), vec![102]);
+        assert_eq!(thread.replies_to(102), vec![orphan_sub_key]);
+        assert!(thread.replies_to(999_999).is_empty());
+
+        // Serde roundtrip omits index fields and preserves equality + lookup results
+        let json = serde_json::to_string(&thread).expect("serialize thread");
+        assert!(!json.contains("index"), "serialized Thread JSON must not leak transient index");
+        let roundtripped: Thread = serde_json::from_str(&json).expect("deserialize thread");
+        assert!(!roundtripped.is_index_warmed());
+        assert_eq!(roundtripped, thread);
+        assert_eq!(roundtripped.replies_to(100), vec![101, sub1_key, 102]);
+        assert_eq!(roundtripped.find_post(sub1_key).map(|p| (p.no, p.subnum)), Some((101, 1)));
+
+        // merge_with_remote rebuilds/updates index (102 becomes GhostPost, 103 added quoting 101)
+        let remote = Thread::new(vec![
+            unwarmed.posts[0].clone(),
+            unwarmed.posts[1].clone(),
+            Post {
+                no: 103,
+                subnum: 0,
+                resto: 100,
+                time: 1_700_000_030,
+                com: Some("&gt;&gt;101 new remote reply".to_string()),
+                ..Default::default()
+            },
+        ]);
+        let mut merged = thread.merge_with_remote(&remote);
+        assert!(merged.find_post(102).is_some_and(|p| p.is_deleted()));
+        assert_eq!(merged.find_post(103).map(|p| p.no), Some(103));
+        assert_eq!(merged.replies_to(101), vec![sub1_key, 103]);
+
+        // Direct in-place post mutation invalidates stale index automatically
+        merged.warm_index();
+        merged.posts.push(Post {
+            no: 104,
+            subnum: 0,
+            resto: 100,
+            time: 1_700_000_040,
+            com: Some("&gt;&gt;103 pushed directly".to_string()),
+            ..Default::default()
+        });
+        assert_eq!(merged.find_post(104).map(|p| p.no), Some(104));
+        assert_eq!(merged.replies_to(103), vec![104]);
+
+        // O(1) throughput check on 1,500-post thread (would take seconds with O(N^2) HTML scanning)
+        let mut large_posts = Vec::with_capacity(1500);
+        for i in 0..1500_u64 {
+            let no = 500_000 + i;
+            let com = if i == 0 {
+                "OP of large thread".to_string()
+            } else {
+                format!("&gt;&gt;500000 &gt;&gt;{} body line {}", 500_000 + (i / 2), i)
+            };
+            large_posts.push(Post {
+                no,
+                resto: if i == 0 { 0 } else { 500_000 },
+                time: 1_700_000_000 + i,
+                com: Some(com),
+                ..Default::default()
+            });
+        }
+        let large_thread = Thread::new(large_posts);
+        large_thread.warm_index();
+        let t0 = std::time::Instant::now();
+        for i in 0..2000_u64 {
+            let target = 500_000 + (i % 1500);
+            assert!(large_thread.find_post(target).is_some());
+            let _ = large_thread.replies_to(target);
+        }
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed.as_millis() < 100,
+            "2,000 O(1) find_post + replies_to lookups took {:?} (expected < 100ms)",
+            elapsed
         );
     }
 }
