@@ -1140,7 +1140,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         if override_scroll_y.is_none()
             && let Some(anim) = self.smooth_target
         {
-            let (now, dt) = ui.input(|i| (i.time, i.stable_dt.min(0.1)));
+            let (now, dt) = ui.input(|i| (i.time, i.predicted_dt.min(i.stable_dt).min(0.02)));
             let span = (anim.end_time - anim.start_time).max(0.001);
             // Advance by `dt` on the starting frame too so frame 1 shows immediate smooth motion
             let elapsed = (now - anim.start_time).max(dt as f64);

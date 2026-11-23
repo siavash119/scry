@@ -146,13 +146,96 @@ fn read_child_viewport_info(
 ) -> egui::ViewportInfo {
     ctx.input(|i| {
         i.raw.viewports.get(&vp_id).cloned().unwrap_or_else(|| {
-            if vp_class == egui::ViewportClass::Immediate {
+            if matches!(
+                vp_class,
+                egui::ViewportClass::Immediate | egui::ViewportClass::Deferred
+            ) {
                 i.viewport().clone()
             } else {
                 egui::ViewportInfo::default()
             }
         })
     })
+}
+
+fn is_viewport_occluded(ctx: &egui::Context, vp_id: egui::ViewportId) -> bool {
+    ctx.input(|i| {
+        i.raw
+            .viewports
+            .get(&vp_id)
+            .and_then(|v| v.occluded)
+            .unwrap_or(false)
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct RepaintBroadcast {
+    pub(crate) ctx: Option<egui::Context>,
+    pub(crate) visible_viewports: Vec<egui::ViewportId>,
+}
+
+impl RepaintBroadcast {
+    pub(crate) fn request_all(&self) {
+        let Some(ref ctx) = self.ctx else {
+            return;
+        };
+        if self.visible_viewports.is_empty() {
+            ctx.request_repaint();
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+            return;
+        }
+        for &vp_id in &self.visible_viewports {
+            ctx.request_repaint_of(vp_id);
+        }
+    }
+
+    pub(crate) fn request_peer_viewports(&self) {
+        let Some(ref ctx) = self.ctx else {
+            return;
+        };
+        if self.visible_viewports.len() <= 1 {
+            return;
+        }
+        for &vp_id in &self.visible_viewports {
+            ctx.request_repaint_of(vp_id);
+        }
+    }
+}
+
+#[cfg(any(feature = "wgpu", feature = "glow"))]
+struct EframeShellApp {
+    shell: Arc<Mutex<BrowserShell>>,
+}
+
+#[cfg(any(feature = "wgpu", feature = "glow"))]
+impl eframe::App for EframeShellApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let _rt_guard = enter_shared_tokio_runtime();
+        if let Ok(mut sh) = self.shell.lock() {
+            sh.sync_visible_viewports_from_input(ctx);
+            sh.drain_async_events();
+        }
+    }
+
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if let Ok(mut sh) = self.shell.lock() {
+            eframe::App::raw_input_hook(&mut *sh, ctx, raw_input);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if let Ok(mut sh) = self.shell.lock() {
+            eframe::App::ui(&mut *sh, ui, frame);
+        }
+    }
+
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        if let Ok(sh) = self.shell.lock() {
+            eframe::App::clear_color(&*sh, visuals)
+        } else {
+            [0.0, 0.0, 0.0, 1.0]
+        }
+    }
 }
 
 /// Unified multi-window `egui` browser shell hosting [`ViewRouter`] and [`ShellWorkspace`].
@@ -167,8 +250,10 @@ pub struct BrowserShell {
     pub(crate) folder_overviews: PluginTabStore<FolderOverviewState>,
     pub(crate) dockable_panels: HashMap<DockablePanelId, DockablePanelState>,
     pub(crate) last_content_sizes: HashMap<RuntimeWindowId, (f32, f32)>,
-    pub(crate) last_root_window_title: Option<String>,
+    pub(crate) last_window_titles: HashMap<RuntimeWindowId, String>,
     pub(crate) initialized_viewports: HashSet<egui::ViewportId>,
+    pub(crate) deferred_self: Option<std::sync::Weak<Mutex<BrowserShell>>>,
+    pub(crate) pending_x11_wm_snapshots: HashMap<egui::ViewportId, (HashSet<u32>, String, String)>,
     pub(crate) sidebar_width_dirty: bool,
     pub(crate) drag_state: Option<TabDragState>,
     pub(crate) recording_keybind: Option<KeybindRecordingState>,
@@ -184,7 +269,7 @@ pub struct BrowserShell {
     x11_wm_class: crate::x11_wm_class::X11WmClassApplier,
     async_tx: tokio::sync::mpsc::UnboundedSender<AsyncShellEvent>,
     async_rx: tokio::sync::mpsc::UnboundedReceiver<AsyncShellEvent>,
-    repaint_ctx: Arc<Mutex<Option<egui::Context>>>,
+    repaint_ctx: Arc<Mutex<RepaintBroadcast>>,
     task_aborts: Vec<tokio::task::AbortHandle>,
     timer_aborts: HashMap<String, tokio::task::AbortHandle>,
     wakeup_aborts: HashMap<String, tokio::task::AbortHandle>,
@@ -294,7 +379,11 @@ impl BrowserShell {
         let app_name = shell.settings.profile().app_name.clone();
         let app_id = shell.settings.profile().app_id.clone();
         let initial_title = shell.title();
-        shell.last_root_window_title = Some(initial_title.clone());
+        if let Some(&primary_wid) = shell.workspace.window_ids().first() {
+            shell
+                .last_window_titles
+                .insert(primary_wid, initial_title.clone());
+        }
 
         let renderer = {
             #[cfg(feature = "wgpu")]
@@ -313,6 +402,9 @@ impl BrowserShell {
                 .with_inner_size([geom.width, geom.height])
                 .with_min_inner_size([480.0, 360.0]),
             renderer,
+            #[cfg(feature = "wgpu")]
+            wgpu_options: egui_wgpu::WgpuConfiguration::default()
+                .with_surface_config(Self::default_wgpu_surface_config()),
             persist_window: false,
             ..Default::default()
         };
@@ -326,9 +418,34 @@ impl BrowserShell {
                     .x11_wm_class
                     .init_from_creation_context(cc, &root_class, &root_class);
                 shell.install_loaders(&cc.egui_ctx);
-                Ok(Box::new(shell))
+                let shared_shell = shell.into_shared();
+                Ok(Box::new(EframeShellApp {
+                    shell: shared_shell,
+                }))
             }),
         )
+    }
+
+    /// Non-blocking `wgpu` swapchain configuration (`PresentMode::AutoNoVsync` / `Mailbox` with
+    /// `desired_maximum_frame_latency = Some(2)`) so multi-window X11/Wayland sessions never stall
+    /// `vkAcquireNextImageKHR` for `1,000ms` when a peer window is unmapped or occluded by the WM.
+    #[cfg(feature = "wgpu")]
+    pub fn default_wgpu_surface_config() -> egui_wgpu::SurfaceConfig {
+        egui_wgpu::SurfaceConfig {
+            present_mode: wgpu::PresentMode::AutoNoVsync,
+            desired_maximum_frame_latency: Some(2),
+        }
+    }
+
+    /// Wraps this [`BrowserShell`] in a shared handle so native child viewports (`SecondaryWindow`,
+    /// detached `DockablePanel`s, and `SettingsWindow`) render independently via
+    /// [`egui::Context::show_viewport_deferred`].
+    pub fn into_shared(self) -> Arc<Mutex<Self>> {
+        let arc = Arc::new(Mutex::new(self));
+        if let Ok(mut guard) = arc.lock() {
+            guard.deferred_self = Some(Arc::downgrade(&arc));
+        }
+        arc
     }
 
     #[cfg(not(any(feature = "wgpu", feature = "glow")))]
@@ -405,8 +522,10 @@ impl BrowserShell {
             folder_overviews: PluginTabStore::new(),
             dockable_panels: HashMap::new(),
             last_content_sizes: HashMap::new(),
-            last_root_window_title: None,
+            last_window_titles: HashMap::new(),
             initialized_viewports: HashSet::new(),
+            deferred_self: None,
+            pending_x11_wm_snapshots: HashMap::new(),
             sidebar_width_dirty: false,
             drag_state: None,
             recording_keybind: None,
@@ -422,7 +541,7 @@ impl BrowserShell {
             x11_wm_class: crate::x11_wm_class::X11WmClassApplier::new(),
             async_tx,
             async_rx,
-            repaint_ctx: Arc::new(Mutex::new(None)),
+            repaint_ctx: Arc::new(Mutex::new(RepaintBroadcast::default())),
             task_aborts: Vec::new(),
             timer_aborts: HashMap::new(),
             wakeup_aborts: HashMap::new(),
@@ -445,7 +564,66 @@ impl BrowserShell {
         );
         self.sync_zoom_factor_before_pass(ctx);
         if let Ok(mut guard) = self.repaint_ctx.lock() {
-            *guard = Some(ctx.clone());
+            guard.ctx = Some(ctx.clone());
+        }
+        self.sync_visible_viewports_from_input(ctx);
+    }
+
+    pub(crate) fn sync_visible_viewports_from_map(
+        &self,
+        ctx: &egui::Context,
+        vp_map: Option<&egui::ViewportIdMap<egui::ViewportInfo>>,
+    ) {
+        let is_occ = |vp_id: egui::ViewportId| -> bool {
+            if let Some(map) = vp_map {
+                map.get(&vp_id).and_then(|v| v.occluded).unwrap_or(false)
+            } else {
+                is_viewport_occluded(ctx, vp_id)
+            }
+        };
+        let mut visible = Vec::with_capacity(4);
+        if !is_occ(egui::ViewportId::ROOT) {
+            visible.push(egui::ViewportId::ROOT);
+        }
+        for &sec_wid in self.workspace.window_ids().iter().skip(1) {
+            let vp = Self::secondary_viewport_id(sec_wid);
+            if !is_occ(vp) && !visible.contains(&vp) {
+                visible.push(vp);
+            }
+        }
+        for (panel_id, st) in &self.dockable_panels {
+            if st.is_open && st.is_detached {
+                let vp = panel_id.viewport_id();
+                if !is_occ(vp) && !visible.contains(&vp) {
+                    visible.push(vp);
+                }
+            }
+        }
+        if self.settings.is_window_open() {
+            let vp = Self::settings_viewport_id();
+            if !is_occ(vp) && !visible.contains(&vp) {
+                visible.push(vp);
+            }
+        }
+        if let Ok(mut guard) = self.repaint_ctx.lock() {
+            guard.ctx = Some(ctx.clone());
+            guard.visible_viewports = visible;
+        }
+    }
+
+    pub(crate) fn sync_visible_viewports_from_input(&self, ctx: &egui::Context) {
+        self.sync_visible_viewports_from_map(ctx, None);
+    }
+
+    pub(crate) fn request_visible_viewports_repaint(&self) {
+        if let Ok(guard) = self.repaint_ctx.lock() {
+            guard.request_all();
+        }
+    }
+
+    pub(crate) fn request_peer_viewports_repaint(&self) {
+        if let Ok(guard) = self.repaint_ctx.lock() {
+            guard.request_peer_viewports();
         }
     }
 
@@ -500,10 +678,8 @@ impl BrowserShell {
                     if tx.send(AsyncShellEvent::ExternalOpen(req)).is_err() {
                         break;
                     }
-                    if let Ok(guard) = repaint.lock()
-                        && let Some(ref ctx) = *guard
-                    {
-                        ctx.request_repaint();
+                    if let Ok(guard) = repaint.lock() {
+                        guard.request_all();
                     }
                 }
             }
@@ -1072,10 +1248,8 @@ impl BrowserShell {
             let handle = rt.spawn(async move {
                 let msg = fut.await;
                 let _ = tx.send(AsyncShellEvent::Plugin(msg));
-                if let Ok(guard) = repaint.lock()
-                    && let Some(ref ctx) = *guard
-                {
-                    ctx.request_repaint();
+                if let Ok(guard) = repaint.lock() {
+                    guard.request_all();
                 }
             });
             self.task_aborts.push(handle.abort_handle());
@@ -1139,10 +1313,8 @@ impl BrowserShell {
                     if tx.send(AsyncShellEvent::Plugin(msg)).is_err() {
                         break;
                     }
-                    if let Ok(guard) = repaint.lock()
-                        && let Some(ref ctx) = *guard
-                    {
-                        ctx.request_repaint();
+                    if let Ok(guard) = repaint.lock() {
+                        guard.request_all();
                     }
                 }
             });
@@ -1164,10 +1336,8 @@ impl BrowserShell {
                     if tx.send(AsyncShellEvent::Plugin(msg)).is_err() {
                         break;
                     }
-                    if let Ok(guard) = repaint.lock()
-                        && let Some(ref ctx) = *guard
-                    {
-                        ctx.request_repaint();
+                    if let Ok(guard) = repaint.lock() {
+                        guard.request_all();
                     }
                 }
             });
@@ -1179,7 +1349,7 @@ impl BrowserShell {
         if self.settings.profile().is_sandboxed {
             if let ClipboardPayload::Text(ref s) = payload
                 && let Ok(guard) = self.repaint_ctx.lock()
-                && let Some(ref ctx) = *guard
+                && let Some(ref ctx) = guard.ctx
             {
                 ctx.copy_text(s.clone());
             }
@@ -1190,7 +1360,7 @@ impl BrowserShell {
         match payload {
             ClipboardPayload::Text(s) => {
                 if let Ok(guard) = self.repaint_ctx.lock()
-                    && let Some(ref ctx) = *guard
+                    && let Some(ref ctx) = guard.ctx
                 {
                     ctx.copy_text(s.clone());
                 }
@@ -1314,10 +1484,8 @@ impl BrowserShell {
                 }
             };
             let _ = tx.send(on_done(picked));
-            if let Ok(guard) = repaint.lock()
-                && let Some(ref ctx) = *guard
-            {
-                ctx.request_repaint();
+            if let Ok(guard) = repaint.lock() {
+                guard.request_all();
             }
         });
         self.task_aborts.push(handle.abort_handle());
@@ -1440,7 +1608,7 @@ impl BrowserShell {
         }
         if !per_tab_evicted.is_empty() {
             if let Ok(guard) = self.repaint_ctx.lock()
-                && let Some(ref ctx) = *guard
+                && let Some(ref ctx) = guard.ctx
             {
                 forget_private_media_keys(ctx, &per_tab_evicted);
             }
@@ -1481,7 +1649,7 @@ impl BrowserShell {
             }
             let purged = self.media.clear_private();
             if let Ok(guard) = self.repaint_ctx.lock()
-                && let Some(ref ctx) = *guard
+                && let Some(ref ctx) = guard.ctx
             {
                 forget_private_media_keys(ctx, &purged);
             }
@@ -1528,6 +1696,7 @@ impl BrowserShell {
             self.persist_session();
         }
         self.sync_plugin_subscriptions();
+        self.request_peer_viewports_repaint();
     }
 
     pub(crate) fn persist_session(&self) {
@@ -1618,10 +1787,8 @@ impl BrowserShell {
                     .unwrap_or_default();
                     let msg = (read_req.on_read)(data);
                     let _ = tx.send(AsyncShellEvent::Plugin(msg));
-                    if let Ok(guard) = repaint.lock()
-                        && let Some(ref ctx) = *guard
-                    {
-                        ctx.request_repaint();
+                    if let Ok(guard) = repaint.lock() {
+                        guard.request_all();
                     }
                 });
                 self.task_aborts.push(handle.abort_handle());
@@ -1731,6 +1898,7 @@ impl BrowserShell {
                 .update_plugin(&self.workspace, ctx, &mut self.media, msg);
             self.apply_plugin_outcome(Some(&pid), out);
         }
+        self.request_peer_viewports_repaint();
     }
 
     pub(crate) fn apply_settings_outcome(&mut self, out: SettingsOutcome) {
@@ -1767,10 +1935,8 @@ impl BrowserShell {
                     .unwrap_or_default();
                     let sev = (read_req.on_read)(data);
                     let _ = tx.send(AsyncShellEvent::Settings(sev));
-                    if let Ok(guard) = repaint.lock()
-                        && let Some(ref ctx) = *guard
-                    {
-                        ctx.request_repaint();
+                    if let Ok(guard) = repaint.lock() {
+                        guard.request_all();
                     }
                 });
                 self.task_aborts.push(handle.abort_handle());
@@ -1785,10 +1951,8 @@ impl BrowserShell {
             let handle = rt.spawn(async move {
                 let sev = fut.await;
                 let _ = tx.send(AsyncShellEvent::Settings(sev));
-                if let Ok(guard) = repaint.lock()
-                    && let Some(ref ctx) = *guard
-                {
-                    ctx.request_repaint();
+                if let Ok(guard) = repaint.lock() {
+                    guard.request_all();
                 }
             });
             self.task_aborts.push(handle.abort_handle());
@@ -1952,6 +2116,7 @@ impl BrowserShell {
         if out.save_session {
             self.persist_session();
         }
+        self.request_peer_viewports_repaint();
     }
 
     // --- URL & Navigation Helpers ---
@@ -2833,27 +2998,15 @@ impl BrowserShell {
             ShellCommand::OpenSettings => self.open_settings(None),
             ShellCommand::IncreaseUiScale => {
                 self.settings.step_ui_scale(bough_core::UI_SCALE_STEP);
-                if let Ok(guard) = self.repaint_ctx.lock()
-                    && let Some(ref ctx) = *guard
-                {
-                    ctx.request_repaint();
-                }
+                self.request_visible_viewports_repaint();
             }
             ShellCommand::DecreaseUiScale => {
                 self.settings.step_ui_scale(-bough_core::UI_SCALE_STEP);
-                if let Ok(guard) = self.repaint_ctx.lock()
-                    && let Some(ref ctx) = *guard
-                {
-                    ctx.request_repaint();
-                }
+                self.request_visible_viewports_repaint();
             }
             ShellCommand::ResetUiScale => {
                 self.settings.reset_ui_scale();
-                if let Ok(guard) = self.repaint_ctx.lock()
-                    && let Some(ref ctx) = *guard
-                {
-                    ctx.request_repaint();
-                }
+                self.request_visible_viewports_repaint();
             }
             ShellCommand::NewTab => {
                 if let Some(wid) = eff_wid {
@@ -3832,6 +3985,7 @@ impl BrowserShell {
         for ev in events.drain(..) {
             match ev {
                 egui::Event::WindowFocused(true) => {
+                    self.sync_visible_viewports_from_input(ctx);
                     if self.drag_state.is_none()
                         && let ViewportTarget::BrowserWindow(wid) = self.classify_viewport(vp_id)
                         && self.workspace.focused_id() != Some(wid)
@@ -3839,6 +3993,7 @@ impl BrowserShell {
                         let fx = self.workspace.focus_window(wid);
                         self.commit(fx);
                     }
+                    self.request_visible_viewports_repaint();
                     kept_events.push(ev);
                 }
                 egui::Event::Key {
@@ -4118,13 +4273,16 @@ impl BrowserShell {
             );
             self.ui_browser_window(ui, primary_wid);
             let primary_title = self.window_title(primary_wid);
-            if self.last_root_window_title.as_deref() != Some(primary_title.as_str()) {
+            if self.last_window_titles.get(&primary_wid).map(String::as_str)
+                != Some(primary_title.as_str())
+            {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(primary_title.clone()));
-                self.last_root_window_title = Some(primary_title);
+                self.last_window_titles.insert(primary_wid, primary_title);
             }
         }
 
-        // Render secondary & PrivateWindow viewports via `show_viewport_immediate`
+        // Render secondary & PrivateWindow viewports (`show_viewport_deferred` on native eframe,
+        // or occlusion-guarded `show_viewport_immediate` in non-shared headless tests)
         for &sec_wid in all_wids.iter().skip(1) {
             let Some(geom) = self.workspace.window(sec_wid).map(|win| win.geometry) else {
                 continue;
@@ -4133,57 +4291,58 @@ impl BrowserShell {
             let vp_id = Self::secondary_viewport_id(sec_wid);
             active_viewports.insert(vp_id);
             let is_initial = self.initialized_viewports.insert(vp_id);
+            if is_initial {
+                self.last_window_titles
+                    .insert(sec_wid, win_title.clone());
+            }
             let app_id = self.settings.profile().app_id.clone();
-            let x11_before = self
-                .x11_wm_class
-                .snapshot_before_child_viewport(is_initial, ctx.embed_viewports());
+            if is_initial
+                && let Some(before) = self
+                    .x11_wm_class
+                    .snapshot_before_child_viewport(true, ctx.embed_viewports())
+            {
+                self.pending_x11_wm_snapshots
+                    .insert(vp_id, (before, app_id.clone(), app_id.clone()));
+            }
+            let has_pending_x11 = self.pending_x11_wm_snapshots.contains_key(&vp_id);
             let mut builder = egui::ViewportBuilder::default()
-                .with_title(win_title.clone())
+                .with_title(win_title)
                 .with_app_id(&app_id)
                 .with_min_inner_size([480.0, 360.0]);
             if is_initial {
                 builder = builder.with_inner_size([geom.width.max(480.0), geom.height.max(360.0)]);
-                if x11_before.is_some() {
+                if has_pending_x11 {
                     builder = builder.with_visible(false);
                 }
-            } else if self.x11_wm_class.is_active_x11() && !ctx.embed_viewports() {
+            } else if self.x11_wm_class.is_active_x11()
+                && !ctx.embed_viewports()
+                && !has_pending_x11
+            {
                 builder = builder.with_visible(true);
             }
-            let mut close_req = false;
-            ctx.show_viewport_immediate(vp_id, builder, |vp_ui, vp_class| {
-                if let Some(ref before) = x11_before {
-                    self.x11_wm_class
-                        .apply_to_new_child_viewport(before, &app_id, &app_id);
-                }
-                let vp_ctx = vp_ui.ctx().clone();
-                self.intercept_child_viewport_input(&vp_ctx, vp_id, vp_class);
-                let vp_info = read_child_viewport_info(&vp_ctx, vp_id, vp_class);
-                if vp_info.close_requested() {
-                    close_req = true;
-                }
-                if let Some(rect) = vp_info.inner_rect.or_else(|| {
-                    (vp_class == egui::ViewportClass::Immediate).then(|| vp_ctx.content_rect())
-                }) {
-                    self.sync_browser_window_size(sec_wid, rect.width(), rect.height());
-                }
-                self.ui_browser_window(vp_ui, sec_wid);
-                let after_title = self.window_title(sec_wid);
-                if after_title != win_title {
-                    vp_ctx.send_viewport_cmd(egui::ViewportCommand::Title(after_title));
-                }
-            });
-            if x11_before.is_some() {
-                ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Visible(true));
-                ctx.request_repaint();
-            }
-            if close_req {
-                self.initialized_viewports.remove(&vp_id);
-                let fx = self.workspace.close_window(sec_wid);
-                self.commit(fx);
+
+            if ctx.embed_viewports() {
+                ctx.show_viewport_immediate(vp_id, builder, |vp_ui, vp_class| {
+                    self.render_secondary_viewport_contents(vp_ui, vp_class, sec_wid, vp_id);
+                });
+            } else if let Some(arc) = self.deferred_self.as_ref().and_then(std::sync::Weak::upgrade)
+            {
+                ctx.show_viewport_deferred(vp_id, builder, move |vp_ui, vp_class| {
+                    let _rt_guard = enter_shared_tokio_runtime();
+                    if let Ok(mut sh) = arc.lock() {
+                        sh.render_secondary_viewport_contents(vp_ui, vp_class, sec_wid, vp_id);
+                    }
+                });
+            } else if is_viewport_occluded(&ctx, vp_id) {
+                ctx.show_viewport_deferred(vp_id, builder, |_, _| {});
+            } else {
+                ctx.show_viewport_immediate(vp_id, builder, |vp_ui, vp_class| {
+                    self.render_secondary_viewport_contents(vp_ui, vp_class, sec_wid, vp_id);
+                });
             }
         }
 
-        // Render detached `AuxiliaryWindow` DockablePanels via `show_viewport_immediate`
+        // Render detached `AuxiliaryWindow` DockablePanels
         self.ui_detached_panels(&ctx, &mut active_viewports);
 
         // Render standalone `SettingsWindow` viewport when open
@@ -4193,6 +4352,58 @@ impl BrowserShell {
 
         self.initialized_viewports
             .retain(|vp_id| active_viewports.contains(vp_id));
+        self.pending_x11_wm_snapshots
+            .retain(|vp_id, _| active_viewports.contains(vp_id));
+        self.last_window_titles
+            .retain(|wid, _| self.workspace.contains_window(*wid));
+        self.sync_visible_viewports_from_input(&ctx);
+    }
+
+    fn render_secondary_viewport_contents(
+        &mut self,
+        vp_ui: &mut egui::Ui,
+        vp_class: egui::ViewportClass,
+        sec_wid: RuntimeWindowId,
+        vp_id: egui::ViewportId,
+    ) {
+        let vp_ctx = vp_ui.ctx().clone();
+        if let Some((before, inst, cls)) = self.pending_x11_wm_snapshots.remove(&vp_id) {
+            self.x11_wm_class
+                .apply_to_new_child_viewport(&before, &inst, &cls);
+            vp_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            vp_ctx.request_repaint();
+        }
+        if vp_class == egui::ViewportClass::Immediate {
+            self.intercept_child_viewport_input(&vp_ctx, vp_id, vp_class);
+        } else {
+            self.apply_pending_focus_ops(&vp_ctx);
+        }
+        let vp_info = read_child_viewport_info(&vp_ctx, vp_id, vp_class);
+        if vp_info.close_requested() {
+            self.initialized_viewports.remove(&vp_id);
+            self.pending_x11_wm_snapshots.remove(&vp_id);
+            let fx = self.workspace.close_window(sec_wid);
+            self.commit(fx);
+            return;
+        }
+        if !self.workspace.contains_window(sec_wid) {
+            return;
+        }
+        if let Some(rect) = vp_info.inner_rect.or_else(|| {
+            matches!(
+                vp_class,
+                egui::ViewportClass::Immediate | egui::ViewportClass::Deferred
+            )
+            .then(|| vp_ctx.content_rect())
+        }) {
+            self.sync_browser_window_size(sec_wid, rect.width(), rect.height());
+        }
+        self.ui_browser_window(vp_ui, sec_wid);
+        let cur_title = self.window_title(sec_wid);
+        if self.last_window_titles.get(&sec_wid).map(String::as_str) != Some(cur_title.as_str()) {
+            vp_ctx.send_viewport_cmd(egui::ViewportCommand::Title(cur_title.clone()));
+            self.last_window_titles.insert(sec_wid, cur_title);
+        }
     }
 
     fn ui_browser_window(&mut self, ui: &mut egui::Ui, wid: RuntimeWindowId) {
@@ -4623,9 +4834,15 @@ impl BrowserShell {
                 .window_instance
                 .clone()
                 .unwrap_or_else(|| panel_id.panel_key.clone());
-            let x11_before = self
-                .x11_wm_class
-                .snapshot_before_child_viewport(is_initial, ctx.embed_viewports());
+            if is_initial
+                && let Some(before) = self
+                    .x11_wm_class
+                    .snapshot_before_child_viewport(true, ctx.embed_viewports())
+            {
+                self.pending_x11_wm_snapshots
+                    .insert(vp_id, (before, wm_instance.clone(), wm_class.clone()));
+            }
+            let has_pending_x11 = self.pending_x11_wm_snapshots.contains_key(&vp_id);
             let mut builder = egui::ViewportBuilder::default()
                 .with_title(format!("{} — {}", self.settings.profile().app_name, meta.title))
                 .with_app_id(&wm_class)
@@ -4635,107 +4852,147 @@ impl BrowserShell {
                 if let Some(pos) = st.detached_position {
                     builder = builder.with_position([pos.x, pos.y]);
                 }
-                if x11_before.is_some() {
+                if has_pending_x11 {
                     builder = builder.with_visible(false);
                 }
-            } else if self.x11_wm_class.is_active_x11() && !ctx.embed_viewports() {
+            } else if self.x11_wm_class.is_active_x11()
+                && !ctx.embed_viewports()
+                && !has_pending_x11
+            {
                 builder = builder.with_visible(true);
             }
             if st.always_on_top {
                 builder = builder.with_always_on_top();
             }
 
-            let mut out_msgs = Vec::new();
-            let mut actions = Vec::new();
-            let mut close_req = false;
-            let mut synced_size: Option<(f32, f32)> = None;
-            let mut synced_pos: Option<egui::Pos2> = None;
-
-            ctx.show_viewport_immediate(vp_id, builder, |vp_ui, vp_class| {
-                if let Some(ref before) = x11_before {
-                    self.x11_wm_class
-                        .apply_to_new_child_viewport(before, &wm_instance, &wm_class);
-                }
-                let vp_ctx = vp_ui.ctx().clone();
-                self.intercept_child_viewport_input(&vp_ctx, vp_id, vp_class);
-                let vp_info = read_child_viewport_info(&vp_ctx, vp_id, vp_class);
-                if vp_info.close_requested() {
-                    close_req = true;
-                }
-                if let Some(inner) = vp_info.inner_rect {
-                    let iw = inner.width().max(min_w);
-                    let ih = inner.height().max(min_h);
-                    synced_size = Some((iw, ih));
-                }
-                if let Some(pos_rect) = vp_info.outer_rect.or(vp_info.inner_rect) {
-                    synced_pos = Some(pos_rect.min);
-                }
-
-                let mut style = (*vp_ctx.global_style()).clone();
-                style.visuals = palette_to_visuals(&p);
-                CentralPanel::default()
-                    .frame(Frame::NONE.fill(p.bg_surface).inner_margin(Margin::same(10)))
-                    .show(vp_ui, |ui| {
-                        ui.set_style(style);
-                        render_panel_chrome_bar(ui, &panel_id, &st, &meta, &p, &mut actions);
-                        ui.separator();
-                        let _ = self.router.ui_plugin_panel(
-                            ui,
-                            &self.workspace,
-                            &self.media,
-                            &panel_id.plugin_id,
-                            &panel_id.panel_key,
-                            target_tab,
-                            &p,
-                            true,
-                            &mut out_msgs,
+            if ctx.embed_viewports() {
+                ctx.show_viewport_immediate(vp_id, builder, |vp_ui, vp_class| {
+                    self.render_detached_panel_viewport_contents(
+                        vp_ui, vp_class, &panel_id, vp_id, target_tab, &st, &meta, min_w, min_h,
+                        &p,
+                    );
+                });
+            } else if let Some(arc) = self.deferred_self.as_ref().and_then(std::sync::Weak::upgrade)
+            {
+                let pid_cl = panel_id.clone();
+                let st_cl = st.clone();
+                let meta_cl = meta.clone();
+                ctx.show_viewport_deferred(vp_id, builder, move |vp_ui, vp_class| {
+                    let _rt_guard = enter_shared_tokio_runtime();
+                    if let Ok(mut sh) = arc.lock() {
+                        sh.render_detached_panel_viewport_contents(
+                            vp_ui, vp_class, &pid_cl, vp_id, target_tab, &st_cl, &meta_cl, min_w,
+                            min_h, &p,
                         );
-                    });
-            });
-            if x11_before.is_some() {
-                ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Visible(true));
-                ctx.request_repaint();
+                    }
+                });
+            } else if is_viewport_occluded(ctx, vp_id) {
+                ctx.show_viewport_deferred(vp_id, builder, |_, _| {});
+            } else {
+                ctx.show_viewport_immediate(vp_id, builder, |vp_ui, vp_class| {
+                    self.render_detached_panel_viewport_contents(
+                        vp_ui, vp_class, &panel_id, vp_id, target_tab, &st, &meta, min_w, min_h,
+                        &p,
+                    );
+                });
             }
+        }
+    }
 
-            let mut geom_changed = false;
-            if let Some(slot) = self.dockable_panels.get_mut(&panel_id) {
-                if let Some((nw, nh)) = synced_size
-                    && ((slot.width - nw).abs() > 0.5 || (slot.height - nh).abs() > 0.5)
-                {
-                    slot.width = nw;
-                    slot.height = nh;
+    #[allow(clippy::too_many_arguments)]
+    fn render_detached_panel_viewport_contents(
+        &mut self,
+        vp_ui: &mut egui::Ui,
+        vp_class: egui::ViewportClass,
+        panel_id: &DockablePanelId,
+        vp_id: egui::ViewportId,
+        target_tab: Option<TabId>,
+        st: &DockablePanelState,
+        meta: &EguiPanelMeta,
+        min_w: f32,
+        min_h: f32,
+        p: &AppPalette,
+    ) {
+        let vp_ctx = vp_ui.ctx().clone();
+        if let Some((before, inst, cls)) = self.pending_x11_wm_snapshots.remove(&vp_id) {
+            self.x11_wm_class
+                .apply_to_new_child_viewport(&before, &inst, &cls);
+            vp_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            vp_ctx.request_repaint();
+        }
+        if vp_class == egui::ViewportClass::Immediate {
+            self.intercept_child_viewport_input(&vp_ctx, vp_id, vp_class);
+        } else {
+            self.apply_pending_focus_ops(&vp_ctx);
+        }
+        let vp_info = read_child_viewport_info(&vp_ctx, vp_id, vp_class);
+        let close_req = vp_info.close_requested();
+        let synced_size = vp_info
+            .inner_rect
+            .map(|inner| (inner.width().max(min_w), inner.height().max(min_h)));
+        let synced_pos = vp_info.outer_rect.or(vp_info.inner_rect).map(|r| r.min);
+
+        let mut out_msgs = Vec::new();
+        let mut actions = Vec::new();
+        let mut style = (*vp_ctx.global_style()).clone();
+        style.visuals = palette_to_visuals(p);
+        CentralPanel::default()
+            .frame(Frame::NONE.fill(p.bg_surface).inner_margin(Margin::same(10)))
+            .show(vp_ui, |ui| {
+                ui.set_style(style);
+                render_panel_chrome_bar(ui, panel_id, st, meta, p, &mut actions);
+                ui.separator();
+                let _ = self.router.ui_plugin_panel(
+                    ui,
+                    &self.workspace,
+                    &self.media,
+                    &panel_id.plugin_id,
+                    &panel_id.panel_key,
+                    target_tab,
+                    p,
+                    true,
+                    &mut out_msgs,
+                );
+            });
+
+        let mut geom_changed = false;
+        if let Some(slot) = self.dockable_panels.get_mut(panel_id) {
+            if let Some((nw, nh)) = synced_size
+                && ((slot.width - nw).abs() > 0.5 || (slot.height - nh).abs() > 0.5)
+            {
+                slot.width = nw;
+                slot.height = nh;
+                geom_changed = true;
+            }
+            if let Some(npos) = synced_pos {
+                let pos_diff = slot
+                    .detached_position
+                    .is_none_or(|prev| (prev.x - npos.x).abs() > 0.5 || (prev.y - npos.y).abs() > 0.5);
+                if pos_diff {
+                    slot.detached_position = Some(npos);
                     geom_changed = true;
                 }
-                if let Some(npos) = synced_pos {
-                    let pos_diff = slot.detached_position.is_none_or(|prev| {
-                        (prev.x - npos.x).abs() > 0.5 || (prev.y - npos.y).abs() > 0.5
-                    });
-                    if pos_diff {
-                        slot.detached_position = Some(npos);
-                        geom_changed = true;
-                    }
-                }
             }
-            if geom_changed {
-                self.persist_dockable_panel_prefs(&panel_id);
-            }
-
-            if close_req {
-                self.initialized_viewports.remove(&vp_id);
-                actions.push(DockablePanelUiAction::Close);
-            }
-            for rmsg in out_msgs {
-                let pid = rmsg.plugin_id.clone();
-                let uctx = self.make_detached_panel_update_ctx(&panel_id);
-                let out = self
-                    .router
-                    .update_plugin(&self.workspace, uctx, &mut self.media, rmsg);
-                self.apply_plugin_outcome(Some(&pid), out);
-            }
-            let owner_wid = self.make_detached_panel_update_ctx(&panel_id).current_window;
-            for act in actions {
-                self.handle_dockable_panel_ui_action(owner_wid, &panel_id, act);
-            }
+        }
+        if geom_changed {
+            self.persist_dockable_panel_prefs(panel_id);
+        }
+        if close_req {
+            self.initialized_viewports.remove(&vp_id);
+            self.pending_x11_wm_snapshots.remove(&vp_id);
+            actions.push(DockablePanelUiAction::Close);
+        }
+        for rmsg in out_msgs {
+            let pid = rmsg.plugin_id.clone();
+            let uctx = self.make_detached_panel_update_ctx(panel_id);
+            let out = self
+                .router
+                .update_plugin(&self.workspace, uctx, &mut self.media, rmsg);
+            self.apply_plugin_outcome(Some(&pid), out);
+        }
+        let owner_wid = self.make_detached_panel_update_ctx(panel_id).current_window;
+        for act in actions {
+            self.handle_dockable_panel_ui_action(owner_wid, panel_id, act);
         }
     }
 
@@ -4751,64 +5008,101 @@ impl BrowserShell {
         let w = self.settings.settings_window_width.max(560.0);
         let h = self.settings.settings_window_height.max(420.0);
         let app_id = self.settings.profile().app_id.clone();
-        let x11_before = self
-            .x11_wm_class
-            .snapshot_before_child_viewport(is_initial, ctx.embed_viewports());
+        if is_initial
+            && let Some(before) = self
+                .x11_wm_class
+                .snapshot_before_child_viewport(true, ctx.embed_viewports())
+        {
+            self.pending_x11_wm_snapshots
+                .insert(vp_id, (before, "settings".to_string(), app_id.clone()));
+        }
+        let has_pending_x11 = self.pending_x11_wm_snapshots.contains_key(&vp_id);
         let mut builder = egui::ViewportBuilder::default()
             .with_title(format!("{} — Settings", self.settings.profile().app_name))
             .with_app_id(&app_id)
             .with_min_inner_size([560.0, 420.0]);
         if is_initial {
             builder = builder.with_inner_size([w, h]);
-            if x11_before.is_some() {
+            if has_pending_x11 {
                 builder = builder.with_visible(false);
             }
-        } else if self.x11_wm_class.is_active_x11() && !ctx.embed_viewports() {
+        } else if self.x11_wm_class.is_active_x11()
+            && !ctx.embed_viewports()
+            && !has_pending_x11
+        {
             builder = builder.with_visible(true);
         }
-        let mut close_req = false;
-        let mut resized_to: Option<(f32, f32)> = None;
-        ctx.show_viewport_immediate(vp_id, builder, |vp_ui, vp_class| {
-            if let Some(ref before) = x11_before {
-                self.x11_wm_class
-                    .apply_to_new_child_viewport(before, "settings", &app_id);
-            }
-            let vp_ctx = vp_ui.ctx().clone();
-            self.intercept_child_viewport_input(&vp_ctx, vp_id, vp_class);
-            let vp_info = read_child_viewport_info(&vp_ctx, vp_id, vp_class);
-            if vp_info.close_requested() {
-                close_req = true;
-            }
-            if let Some(inner_rect) = vp_info.inner_rect {
-                let iw = inner_rect.width();
-                let ih = inner_rect.height();
-                if iw >= 560.0 && ih >= 420.0 && ((iw - w).abs() > 1.0 || (ih - h).abs() > 1.0) {
-                    resized_to = Some((iw, ih));
+
+        if ctx.embed_viewports() {
+            ctx.show_viewport_immediate(vp_id, builder, |vp_ui, vp_class| {
+                self.render_settings_viewport_contents(vp_ui, vp_class, vp_id, w, h, &global_p);
+            });
+        } else if let Some(arc) = self.deferred_self.as_ref().and_then(std::sync::Weak::upgrade) {
+            ctx.show_viewport_deferred(vp_id, builder, move |vp_ui, vp_class| {
+                let _rt_guard = enter_shared_tokio_runtime();
+                if let Ok(mut sh) = arc.lock() {
+                    sh.render_settings_viewport_contents(vp_ui, vp_class, vp_id, w, h, &global_p);
                 }
-            }
-            let mut style = (*vp_ctx.global_style()).clone();
-            crate::theme::apply_typography_with_size_to_style(
-                &mut style,
-                self.settings.shell_settings().ui_font_size,
-            );
-            style.visuals = palette_to_visuals(&global_p);
-            CentralPanel::default()
-                .frame(Frame::NONE.fill(global_p.bg_base).inner_margin(Margin::ZERO))
-                .show(vp_ui, |ui| {
-                    ui.set_style(style);
-                    let sec = self.settings.window_section().to_string();
-                    crate::settings_view::ui_settings_surface(self, ui, &sec, true, &global_p);
-                });
-        });
-        if x11_before.is_some() {
-            ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Visible(true));
-            ctx.request_repaint();
+            });
+        } else if is_viewport_occluded(ctx, vp_id) {
+            ctx.show_viewport_deferred(vp_id, builder, |_, _| {});
+        } else {
+            ctx.show_viewport_immediate(vp_id, builder, |vp_ui, vp_class| {
+                self.render_settings_viewport_contents(vp_ui, vp_class, vp_id, w, h, &global_p);
+            });
         }
+    }
+
+    fn render_settings_viewport_contents(
+        &mut self,
+        vp_ui: &mut egui::Ui,
+        vp_class: egui::ViewportClass,
+        vp_id: egui::ViewportId,
+        w: f32,
+        h: f32,
+        global_p: &AppPalette,
+    ) {
+        let vp_ctx = vp_ui.ctx().clone();
+        if let Some((before, inst, cls)) = self.pending_x11_wm_snapshots.remove(&vp_id) {
+            self.x11_wm_class
+                .apply_to_new_child_viewport(&before, &inst, &cls);
+            vp_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            vp_ctx.request_repaint();
+        }
+        if vp_class == egui::ViewportClass::Immediate {
+            self.intercept_child_viewport_input(&vp_ctx, vp_id, vp_class);
+        } else {
+            self.apply_pending_focus_ops(&vp_ctx);
+        }
+        let vp_info = read_child_viewport_info(&vp_ctx, vp_id, vp_class);
+        let close_req = vp_info.close_requested();
+        let resized_to = vp_info.inner_rect.and_then(|inner_rect| {
+            let iw = inner_rect.width();
+            let ih = inner_rect.height();
+            (iw >= 560.0 && ih >= 420.0 && ((iw - w).abs() > 1.0 || (ih - h).abs() > 1.0))
+                .then_some((iw, ih))
+        });
+
+        let mut style = (*vp_ctx.global_style()).clone();
+        crate::theme::apply_typography_with_size_to_style(
+            &mut style,
+            self.settings.shell_settings().ui_font_size,
+        );
+        style.visuals = palette_to_visuals(global_p);
+        CentralPanel::default()
+            .frame(Frame::NONE.fill(global_p.bg_base).inner_margin(Margin::ZERO))
+            .show(vp_ui, |ui| {
+                ui.set_style(style);
+                let sec = self.settings.window_section().to_string();
+                crate::settings_view::ui_settings_surface(self, ui, &sec, true, global_p);
+            });
+
         if let Some((nw, nh)) = resized_to {
             self.settings.on_settings_window_resized(nw, nh);
         }
         if close_req {
             self.initialized_viewports.remove(&vp_id);
+            self.pending_x11_wm_snapshots.remove(&vp_id);
             if self.recording_keybind.as_ref().is_some_and(|r| r.from_window) {
                 self.recording_keybind = None;
             }
@@ -4831,11 +5125,10 @@ impl BrowserShell {
 impl eframe::App for BrowserShell {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         let _rt_guard = enter_shared_tokio_runtime();
+        self.sync_visible_viewports_from_map(ctx, Some(&raw_input.viewports));
         self.drain_async_events();
         self.intercept_raw_input(ctx, raw_input);
-        if raw_input.viewport_id == egui::ViewportId::ROOT {
-            self.sync_zoom_factor_before_pass(ctx);
-        }
+        self.sync_zoom_factor_before_pass(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
