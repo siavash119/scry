@@ -98,9 +98,10 @@ pub fn render_chan_screenshot_job_with_private_bytes(
     }
 
     let mut normalized_job = job.clone();
-    normalized_job.session.view_mode = normalized_job.plan.view_mode;
-    normalized_job.session.viewport_width = normalized_job.render_width;
-    normalized_job.session.viewport_height = normalized_job.render_height;
+    normalized_job.session.set_view_mode_raw(normalized_job.plan.view_mode);
+    normalized_job
+        .session
+        .set_viewport_size(normalized_job.render_width, normalized_job.render_height);
     if let Some(ref archive) = normalized_job.archive {
         archive.invalidate_negative_caches();
     }

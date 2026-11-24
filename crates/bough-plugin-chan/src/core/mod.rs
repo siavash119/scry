@@ -12,7 +12,6 @@ pub mod update;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
 
 use bough_core::{CustomColors, KeyModifiers, PluginTabStore};
 use bough_runtime::{
@@ -24,7 +23,7 @@ use crate::model::api::ChanClient;
 use crate::model::archive_store::ArchiveStore;
 use crate::model::cookie_store::ChanCookieStore;
 use crate::model::filter::FilterRule;
-use crate::model::session::{NavTarget, NestedReplyPath, PendingFrameRequest};
+use crate::model::session::PendingFrameRequest;
 use crate::model::settings::AppSettings;
 use crate::model::tab::{ChanRoute, ChildThreadInfo, TabId, TabKind};
 
@@ -32,7 +31,10 @@ pub use message::{
     ArchiveMessage, BoardMessage, CatalogMessage, Message, PostStreamMessage, QuickReplyMessage,
     StreamViewport,
 };
-pub use crate::model::session::{TabSession, is_post_visible, is_thread_visible};
+pub use crate::model::session::{
+    DirtyPosts, ScrolledViewportInfo, SessionRevisions, SessionTransition, TabSession,
+    is_post_visible, is_thread_visible,
+};
 pub use crate::model::settings::{ChanSettingsState as GenericChanSettingsState, SettingsMessage};
 pub use screenshot::{ChanScreenshotJob, RenderedScreenshot, resolve_screenshot_output_path};
 pub use tasks::{
@@ -46,56 +48,6 @@ pub const CHAN_PLUGIN_ID: &str = "chan";
 pub type ChanSettingsState = crate::model::settings::ChanSettingsState<String>;
 pub type ChanTopology<'a> = PluginTopology<'a, ChanRoute>;
 pub type ChanOutcome = PluginOutcome<ChanRoute, Message>;
-
-/// Presentation-cache synchronization hints emitted by [`ChanCore`] during domain updates and
-/// drained by toolkit `PluginView` adapters (such as `ChanIcedView`).
-#[derive(Debug, Clone)]
-pub enum ViewSyncHint {
-    EnsureTab {
-        tab_id: TabId,
-        is_private: bool,
-    },
-    EnsurePostAt {
-        tab_id: TabId,
-        is_private: bool,
-        idx: usize,
-    },
-    EnsurePostNo {
-        tab_id: TabId,
-        is_private: bool,
-        post_no: u64,
-    },
-    EnsureNestedPath {
-        tab_id: TabId,
-        is_private: bool,
-        path: NestedReplyPath,
-        post_no: u64,
-    },
-    HydrateNavTarget {
-        tab_id: TabId,
-        is_private: bool,
-        tab_kind: TabKind,
-        nav: NavTarget,
-    },
-    SyncDraftEditor {
-        tab_id: TabId,
-        is_private: bool,
-    },
-    RebuildComments {
-        tab_id: TabId,
-        is_private: bool,
-    },
-    InvalidateAllExpandedMediaLayouts,
-    InvalidateTabAllLayouts(TabId),
-    InvalidateTabPostLayout {
-        tab_id: TabId,
-        post_no: u64,
-    },
-    WarmCaptchaChallenge {
-        tab_id: TabId,
-    },
-    SyncGif(bough_core::MediaKey),
-}
 
 /// Toolkit-independent imageboard and local SQLite archiver core plugin (`PluginCore`).
 pub struct ChanCore {
@@ -126,7 +78,6 @@ pub struct ChanCore {
     pub public_post_to_thread: HashMap<(String, u64), u64>,
     pub public_negative_cross_posts: std::collections::HashSet<(String, u64)>,
     pub public_board_you_posts: HashMap<String, HashMap<u64, String>>,
-    view_hints: Mutex<Vec<ViewSyncHint>>,
 }
 
 impl Default for ChanCore {
@@ -162,15 +113,11 @@ impl ChanCore {
                 .collect(),
         );
         let archive = ArchiveStore::new(&settings.storage_directory);
-        let default_state = TabSession {
-            show_archive_subposts: settings.show_archive_subposts,
-            stream: bough_core::VirtualStream {
-                viewport_width: (1280.0_f32 - 250.0).max(400.0),
-                viewport_height: (840.0_f32 - 80.0).max(300.0),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+        let default_state = TabSession::with_default_viewport(
+            settings.show_archive_subposts,
+            (1280.0_f32 - 250.0).max(400.0),
+            (840.0_f32 - 80.0).max(300.0),
+        );
         let shell_default_user_agent = bough_core::DEFAULT_SHELL_USER_AGENT.to_string();
         Self {
             default_state,
@@ -200,7 +147,6 @@ impl ChanCore {
             public_post_to_thread: HashMap::new(),
             public_negative_cross_posts: std::collections::HashSet::new(),
             public_board_you_posts: HashMap::new(),
-            view_hints: Mutex::new(Vec::new()),
         }
     }
 
@@ -213,26 +159,6 @@ impl ChanCore {
             .filter(|&(_, ep)| ep == cur_epoch)
             .map_or(0, |(s, _)| s);
         self.latest_clipboard_screenshot_seq.max(priv_seq)
-    }
-
-    pub(crate) fn push_view_hint(&self, hint: ViewSyncHint) {
-        if let Ok(mut guard) = self.view_hints.lock() {
-            guard.push(hint);
-        }
-    }
-
-    pub fn take_view_hints(&self) -> Vec<ViewSyncHint> {
-        if let Ok(mut guard) = self.view_hints.lock() {
-            std::mem::take(&mut *guard)
-        } else {
-            Vec::new()
-        }
-    }
-
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub(crate) fn view_hints_len(&self) -> usize {
-        self.view_hints.lock().map_or(0, |g| g.len())
     }
 
     pub fn is_sandboxed(&self) -> bool {
@@ -254,7 +180,7 @@ impl ChanCore {
         if let Some(ck) = cross_child_key {
             let target_opt = tabs
                 .get(tab_id)
-                .and_then(|s| s.cross_quote_states.get(&ck))
+                .and_then(|s| s.cross_quote_states().get(&ck))
                 .map(|cs| {
                     (
                         cs.board_code().to_string(),
@@ -270,7 +196,7 @@ impl ChanCore {
                 self.public_negative_cross_posts
                     .remove(&(clean_board.clone(), raw_no));
                 if let Some(st) = tabs.get_mut(tab_id) {
-                    st.negative_cross_posts.remove(&(clean_board, raw_no));
+                    st.remove_negative_cross_post(&clean_board, raw_no);
                 }
                 return self.request_cross_quote_resolution(
                     tabs,
@@ -600,7 +526,7 @@ impl ChanCore {
 
         let is_negatively_cached = if is_private {
             tabs.get(tab_id).is_some_and(|s| {
-                s.negative_cross_posts
+                s.negative_cross_posts()
                     .contains(&(clean_board.clone(), raw_no))
             })
         } else {
@@ -616,14 +542,13 @@ impl ChanCore {
                     post_key,
                 },
             );
-            self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
             return bough_runtime::PluginTask::none();
         }
 
         let resolved_thread_no = known_thread_no.filter(|&t| t > 0).or_else(|| {
             if is_private {
                 tabs.get(tab_id).and_then(|s| {
-                    s.cross_threads.iter().find_map(|((b, t), th)| {
+                    s.cross_threads().iter().find_map(|((b, t), th)| {
                         (b == &clean_board && th.find_post(post_key).is_some()).then_some(*t)
                     })
                 })
@@ -637,7 +562,7 @@ impl ChanCore {
         let cached_arc = resolved_thread_no.and_then(|t_no| {
             if let Some(arc) = tabs
                 .get(tab_id)
-                .and_then(|s| s.cross_threads.get(&(clean_board.clone(), t_no)).cloned())
+                .and_then(|s| s.cross_threads().get(&(clean_board.clone(), t_no)).cloned())
             {
                 return Some(arc);
             }
@@ -675,10 +600,7 @@ impl ChanCore {
                 if !is_private
                     && let Some(byou) = self.public_board_you_posts.get(&clean_board)
                 {
-                    let prev = st.cross_board_you_posts.insert(clean_board.clone(), byou.clone());
-                    if prev.as_ref() != Some(byou) {
-                        st.bump_body_pool_clear_epoch();
-                    }
+                    st.sync_cross_board_you_map(&clean_board, byou.clone());
                 }
                 st.insert_cross_thread(&clean_board, t_no, th_arc);
                 st.set_cross_quote_state(
@@ -689,8 +611,6 @@ impl ChanCore {
                         post_key,
                     },
                 );
-                self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
-                self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
                 return bough_runtime::PluginTask::none();
             }
 
@@ -701,8 +621,7 @@ impl ChanCore {
                 }
                 let st = tabs.entry_or_default(tab_id, is_private);
                 if is_private {
-                    st.negative_cross_posts
-                        .insert((clean_board.clone(), raw_no));
+                    st.insert_negative_cross_post(clean_board.clone(), raw_no);
                 }
                 st.set_cross_quote_state(
                     child_key,
@@ -711,7 +630,6 @@ impl ChanCore {
                         post_key,
                     },
                 );
-                self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
                 return bough_runtime::PluginTask::none();
             }
 
@@ -725,7 +643,6 @@ impl ChanCore {
                     post_key,
                 },
             );
-            self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
             return crate::core::tasks::resolve_and_fetch_cross_quote(
                 self.client.for_tab(is_private),
                 (!is_private).then(|| self.archive.clone()),
@@ -749,7 +666,6 @@ impl ChanCore {
                 post_key,
             },
         );
-        self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
         crate::core::tasks::resolve_and_fetch_cross_quote(
             self.client.for_tab(is_private),
             (!is_private).then(|| self.archive.clone()),
@@ -838,7 +754,7 @@ impl ChanCore {
                     |k| {
                         if is_cross_focus {
                             state
-                                .cross_threads
+                                .cross_threads()
                                 .get(&(clean_fb.clone(), fthread))
                                 .is_some_and(|t| t.find_post(k).is_some())
                         } else {
@@ -971,7 +887,7 @@ impl ChanCore {
                 }
                 TabKind::Container => {
                     if let Some(state) = tabs.get(active_id)
-                        && let Some(item) = state.merged_posts().get(state.focused_idx)
+                        && let Some(item) = state.merged_posts().get(state.focused_idx())
                     {
                         store.resolve_thread_dir(&item.board_code, item.post.time, item.thread_no)
                     } else {

@@ -9,7 +9,7 @@ use bough_runtime::{
 };
 
 use crate::core::message::{Message, QuickReplyMessage};
-use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession, ViewSyncHint};
+use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession};
 use crate::model::session::{
     PostDestination, PostDestinationOption, PostDraft, is_thread_visible,
 };
@@ -286,7 +286,8 @@ impl ChanCore {
                     && let Some(index) = state.board_data()
                 {
                     for t in &index.threads {
-                        if !is_thread_visible(t, &b, &state.search_filter, &self.compiled_filters) {
+                        if !is_thread_visible(t, &b, state.search_filter(), &self.compiled_filters)
+                        {
                             continue;
                         }
                         let Some(op) = t.op() else {
@@ -386,7 +387,7 @@ impl ChanCore {
         let mut options = self.available_post_destinations(tabs, topo, tab_id);
         let desired = tabs
             .get(tab_id)
-            .and_then(|s| s.draft.destination.clone())
+            .and_then(|s| s.draft().destination.clone())
             .or_else(|| self.default_post_destination(tabs, topo, tab_id));
         let Some(dest) = desired else {
             return (options, None);
@@ -429,13 +430,13 @@ impl ChanCore {
         tab_id: TabId,
         kind: &TabKind,
     ) -> PluginTask<Message> {
-        if tabs.get(tab_id).is_some_and(|s| s.you_posts_loaded) {
+        if tabs.get(tab_id).is_some_and(|s| s.you_posts_loaded()) {
             return PluginTask::none();
         }
         let is_private = self.is_tab_private(tabs, topo, tab_id);
         if is_private {
             let state = tabs.entry_or_default(tab_id, true);
-            state.you_posts_loaded = true;
+            state.set_you_posts_loaded(true);
             state.recalculate_unread_you_count();
             self.sync_tab_unread_badges(tabs, topo, out, tab_id);
             return PluginTask::none();
@@ -504,7 +505,7 @@ impl ChanCore {
             }
             _ => {
                 let state = tabs.entry_or_default(tab_id, false);
-                state.you_posts_loaded = true;
+                state.set_you_posts_loaded(true);
                 state.recalculate_unread_you_count();
                 self.sync_tab_unread_badges(tabs, topo, out, tab_id);
                 PluginTask::none()
@@ -524,14 +525,14 @@ impl ChanCore {
         let is_private = self.is_tab_private(tabs, topo, tab_id);
         if is_private {
             let state = tabs.entry_or_default(tab_id, true);
-            state.you_posts_loaded = true;
+            state.set_you_posts_loaded(true);
             state.recalculate_unread_you_count();
             self.sync_tab_unread_badges(tabs, topo, out, tab_id);
             return;
         }
         let Some(db_you) = board_you_posts else {
             let state = tabs.entry_or_default(tab_id, false);
-            state.you_posts_loaded = true;
+            state.set_you_posts_loaded(true);
             state.recalculate_unread_you_count();
             self.sync_tab_unread_badges(tabs, topo, out, tab_id);
             return;
@@ -555,14 +556,14 @@ impl ChanCore {
         let is_private = self.is_tab_private(tabs, topo, tab_id);
         if is_private {
             let state = tabs.entry_or_default(tab_id, true);
-            state.you_posts_loaded = true;
+            state.set_you_posts_loaded(true);
             state.recalculate_unread_you_count();
             self.sync_tab_unread_badges(tabs, topo, out, tab_id);
             return;
         }
         let Some(per_board) = per_board_you_posts else {
             let state = tabs.entry_or_default(tab_id, false);
-            state.you_posts_loaded = true;
+            state.set_you_posts_loaded(true);
             state.recalculate_unread_you_count();
             self.sync_tab_unread_badges(tabs, topo, out, tab_id);
             return;
@@ -572,22 +573,14 @@ impl ChanCore {
             .map(|b| crate::model::archive_store::ArchiveStore::clean_board(b))
             .filter(|b| !b.is_empty())
             .collect();
-        let changed = {
+        {
             let state = tabs.entry_or_default(tab_id, false);
-            let ch = state.merge_background_you_posts(per_board);
+            let _ = state.merge_background_you_posts(per_board);
             for cb in board_keys {
-                if let Some(effective) = state.cross_board_you_posts.get(&cb) {
+                if let Some(effective) = state.cross_board_you_posts().get(&cb) {
                     self.public_board_you_posts.insert(cb, effective.clone());
                 }
             }
-            ch
-        };
-        if changed {
-            self.push_view_hint(ViewSyncHint::RebuildComments {
-                tab_id,
-                is_private: false,
-            });
-            self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
         }
         self.sync_tab_unread_badges(tabs, topo, out, tab_id);
     }
@@ -604,7 +597,7 @@ impl ChanCore {
         }
         let desired = tabs
             .get(tab_id)
-            .and_then(|s| s.draft.destination.clone())
+            .and_then(|s| s.draft().destination.clone())
             .or_else(|| self.default_post_destination(tabs, topo, tab_id));
         let Some(dest) = desired else {
             return Err("Select a post destination.".to_string());
@@ -636,12 +629,12 @@ impl ChanCore {
         let default_dest = self.default_post_destination(tabs, topo, tab_id);
         let is_priv = self.is_tab_private(tabs, topo, tab_id);
         let state = tabs.entry_or_default(tab_id, is_priv);
-        let needs_default = match &state.draft.destination {
+        let needs_default = match &state.draft().destination {
             None => true,
             Some(cur) => {
-                if !was_open && state.draft.is_content_empty() {
+                if !was_open && state.draft().is_content_empty() {
                     true
-                } else if state.draft.is_content_empty() {
+                } else if state.draft().is_content_empty() {
                     !options.iter().any(|o| o.destination.same_target(cur))
                 } else {
                     false
@@ -649,7 +642,7 @@ impl ChanCore {
             }
         };
         if needs_default && let Some(dest) = default_dest {
-            state.draft.set_destination(dest);
+            state.update_draft(|d| d.set_destination(dest));
         }
         true
     }
@@ -661,19 +654,19 @@ impl ChanCore {
         tab_id: TabId,
     ) -> PluginTask<Message> {
         if self.available_post_destinations(tabs, topo, tab_id).is_empty()
-            && tabs.get(tab_id).is_none_or(|s| s.draft.destination.is_none())
+            && tabs
+                .get(tab_id)
+                .is_none_or(|s| s.draft().destination.is_none())
         {
             return PluginTask::none();
         }
         let default_name = self.settings.default_post_name.clone();
         let is_priv = self.is_tab_private(tabs, topo, tab_id);
         let state = tabs.entry_or_default(tab_id, is_priv);
-        if state.draft.name.is_empty() && !default_name.is_empty() {
-            state.draft.name = default_name;
-        }
-        self.push_view_hint(ViewSyncHint::SyncDraftEditor {
-            tab_id,
-            is_private: is_priv,
+        state.update_draft(|d| {
+            if d.name.is_empty() && !default_name.is_empty() {
+                d.name = default_name;
+            }
         });
         PluginTask::none()
     }
@@ -689,11 +682,9 @@ impl ChanCore {
         let is_priv = self.is_tab_private(tabs, topo, tab_id);
         if !focused {
             let state = tabs.entry_or_default(tab_id, is_priv);
-            state.draft.captcha_focused = false;
-            state.draft.preview_mode = false;
-            self.push_view_hint(ViewSyncHint::SyncDraftEditor {
-                tab_id,
-                is_private: is_priv,
+            state.update_draft(|d| {
+                d.captcha_focused = false;
+                d.preview_mode = false;
             });
             out.focus_target = Some(FocusTarget::PluginInput {
                 role: PluginInputRole::ComposerBody,
@@ -705,15 +696,15 @@ impl ChanCore {
         let (needs_load, is_legacy_text) = {
             let state = tabs.entry_or_default(tab_id, is_priv);
             let needs_load =
-                state.draft.captcha_challenge.is_none() && !state.draft.is_loading_captcha;
+                state.draft().captcha_challenge.is_none() && !state.draft().is_loading_captcha;
             let is_legacy_text = state
-                .draft
+                .draft()
                 .captcha_challenge
                 .as_ref()
                 .map(|c| c.tasks.is_empty() && !c.is_noop())
                 .unwrap_or(false);
             if !needs_load {
-                state.draft.captcha_focused = true;
+                state.update_draft(|d| d.captcha_focused = true);
             }
             (needs_load, is_legacy_text)
         };
@@ -825,15 +816,14 @@ impl ChanCore {
                             &default_pwd,
                         );
                         if !has_board_in_ram {
-                            state.you_posts_loaded = false;
+                            state.set_you_posts_loaded(false);
                         }
-                    } else if let Some(bm) = state.cross_board_you_posts.get_mut(&clean_b) {
-                        if is_now_you {
-                            bm.insert(post_no, default_pwd.clone());
-                        } else {
-                            bm.remove(&post_no);
-                        }
-                        state.bump_body_pool_clear_epoch();
+                    } else {
+                        state.update_cross_board_you_post(
+                            &clean_b,
+                            post_no,
+                            is_now_you.then(|| default_pwd.clone()),
+                        );
                     }
                 }
             }
@@ -867,15 +857,14 @@ impl ChanCore {
 
         match msg {
             QuickReplyMessage::Open => {
-                let was_open = tabs.get(target_id).is_some_and(|s| s.draft.is_open);
+                let was_open = tabs.get(target_id).is_some_and(|s| s.draft().is_open);
                 if !self.sync_draft_destination_on_open(tabs, topo, target_id, was_open) {
                     return PluginTask::none();
                 }
-                {
-                    let state = tabs.entry_or_default(target_id, is_priv);
-                    state.draft.is_open = true;
-                    state.draft.captcha_focused = false;
-                }
+                tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                    d.is_open = true;
+                    d.captcha_focused = false;
+                });
                 let prep_task = self.prepare_quick_reply_for_tab(tabs, topo, target_id);
                 Self::open_quick_reply_panel_and_focus(out, target_id);
                 prep_task
@@ -883,7 +872,7 @@ impl ChanCore {
             QuickReplyMessage::ToggleOpen => {
                 let was_open = tabs
                     .get(target_id)
-                    .is_some_and(|s| s.draft.is_open && !s.draft.is_collapsed);
+                    .is_some_and(|s| s.draft().is_open && !s.draft().is_collapsed);
                 if !was_open
                     && !self.sync_draft_destination_on_open(tabs, topo, target_id, false)
                 {
@@ -895,48 +884,41 @@ impl ChanCore {
                     .toggle_quick_reply(&default_name);
                 if is_now_open {
                     tabs.entry_or_default(target_id, is_priv)
-                        .draft
-                        .captcha_focused = false;
+                        .update_draft(|d| d.captcha_focused = false);
                     let prep_task = self.prepare_quick_reply_for_tab(tabs, topo, target_id);
                     Self::open_quick_reply_panel_and_focus(out, target_id);
                     prep_task
                 } else {
                     tabs.entry_or_default(target_id, is_priv)
-                        .draft
-                        .captcha_focused = false;
+                        .update_draft(|d| d.captcha_focused = false);
                     Self::close_quick_reply_panel_for_tab(out, target_id);
                     PluginTask::none()
                 }
             }
             QuickReplyMessage::Close => {
-                let state = tabs.entry_or_default(target_id, is_priv);
-                state.draft.is_open = false;
-                state.draft.captcha_focused = false;
+                tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                    d.is_open = false;
+                    d.captcha_focused = false;
+                });
                 Self::close_quick_reply_panel_for_tab(out, target_id);
                 PluginTask::none()
             }
             QuickReplyMessage::ToggleKeepOpen => {
-                let draft = &mut tabs.entry_or_default(target_id, is_priv).draft;
-                draft.keep_open = !draft.keep_open;
+                tabs.entry_or_default(target_id, is_priv)
+                    .update_draft(|d| d.keep_open = !d.keep_open);
                 PluginTask::none()
             }
             QuickReplyMessage::DestinationChanged(dest) => {
                 tabs.entry_or_default(target_id, is_priv)
-                    .draft
-                    .set_destination(dest);
+                    .update_draft(|d| d.set_destination(dest));
                 PluginTask::none()
             }
             QuickReplyMessage::TogglePreviewMode => {
-                let is_edit = {
-                    let state = tabs.entry_or_default(target_id, is_priv);
-                    state.draft.preview_mode = !state.draft.preview_mode;
-                    !state.draft.preview_mode
-                };
+                let is_edit = tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                    d.preview_mode = !d.preview_mode;
+                    !d.preview_mode
+                });
                 if is_edit {
-                    self.push_view_hint(ViewSyncHint::SyncDraftEditor {
-                        tab_id: target_id,
-                        is_private: is_priv,
-                    });
                     out.focus_target = Some(FocusTarget::PluginInput {
                         role: PluginInputRole::ComposerBody,
                         select_all: false,
@@ -945,16 +927,11 @@ impl ChanCore {
                 PluginTask::none()
             }
             QuickReplyMessage::SetPreviewMode(preview) => {
-                let is_edit = {
-                    let state = tabs.entry_or_default(target_id, is_priv);
-                    state.draft.preview_mode = preview;
-                    !state.draft.preview_mode
-                };
+                let is_edit = tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                    d.preview_mode = preview;
+                    !d.preview_mode
+                });
                 if is_edit {
-                    self.push_view_hint(ViewSyncHint::SyncDraftEditor {
-                        tab_id: target_id,
-                        is_private: is_priv,
-                    });
                     out.focus_target = Some(FocusTarget::PluginInput {
                         role: PluginInputRole::ComposerBody,
                         select_all: false,
@@ -963,37 +940,36 @@ impl ChanCore {
                 PluginTask::none()
             }
             QuickReplyMessage::NameChanged(val) => {
-                tabs.entry_or_default(target_id, is_priv).draft.name = val;
+                tabs.entry_or_default(target_id, is_priv)
+                    .update_draft(|d| d.name = val);
                 PluginTask::none()
             }
             QuickReplyMessage::OptionsChanged(val) => {
-                tabs.entry_or_default(target_id, is_priv).draft.options = val;
+                tabs.entry_or_default(target_id, is_priv)
+                    .update_draft(|d| d.options = val);
                 PluginTask::none()
             }
             QuickReplyMessage::ToggleSage => {
                 tabs.entry_or_default(target_id, is_priv)
-                    .draft
-                    .toggle_sage();
+                    .update_draft(|d| d.toggle_sage());
                 PluginTask::none()
             }
             QuickReplyMessage::SubjectChanged(val) => {
-                tabs.entry_or_default(target_id, is_priv).draft.subject = val;
+                tabs.entry_or_default(target_id, is_priv)
+                    .update_draft(|d| d.subject = val);
                 PluginTask::none()
             }
             QuickReplyMessage::ToggleShowSubject => {
-                let draft = &mut tabs.entry_or_default(target_id, is_priv).draft;
-                draft.show_subject = !draft.show_subject;
+                tabs.entry_or_default(target_id, is_priv)
+                    .update_draft(|d| d.show_subject = !d.show_subject);
                 PluginTask::none()
             }
             QuickReplyMessage::CommentChanged(val) => {
-                let state = tabs.entry_or_default(target_id, is_priv);
-                state.draft.comment = val;
-                if let Some((a, b)) = state.draft.comment_cursor {
-                    state.draft.set_comment_cursor_bytes(a, b);
-                }
-                self.push_view_hint(ViewSyncHint::SyncDraftEditor {
-                    tab_id: target_id,
-                    is_private: is_priv,
+                tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                    d.comment = val;
+                    if let Some((a, b)) = d.comment_cursor {
+                        d.set_comment_cursor_bytes(a, b);
+                    }
                 });
                 PluginTask::none()
             }
@@ -1002,17 +978,13 @@ impl ChanCore {
                 end_byte,
             } => {
                 tabs.entry_or_default(target_id, is_priv)
-                    .draft
-                    .set_comment_cursor_bytes(start_byte, end_byte);
+                    .sync_draft_from_editor(None, start_byte, end_byte);
                 PluginTask::none()
             }
             QuickReplyMessage::AppendCommentNewline => {
-                let state = tabs.entry_or_default(target_id, is_priv);
-                state.draft.insert_at_comment_cursor("\n");
-                state.draft.preview_mode = false;
-                self.push_view_hint(ViewSyncHint::SyncDraftEditor {
-                    tab_id: target_id,
-                    is_private: is_priv,
+                tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                    d.insert_at_comment_cursor("\n");
+                    d.preview_mode = false;
                 });
                 out.focus_target = Some(FocusTarget::PluginInput {
                     role: PluginInputRole::ComposerBody,
@@ -1072,12 +1044,12 @@ impl ChanCore {
                 };
                 {
                     let state = tabs.entry_or_default(target_id, is_priv);
-                    let auto_set = !state.draft.is_open || state.draft.is_content_empty();
-                    if (state.draft.destination.is_none()
+                    let auto_set = !state.draft().is_open || state.draft().is_content_empty();
+                    if (state.draft().destination.is_none()
                         || (auto_set && effective_thread_no == 0))
                         && let Some(dest) = default_dest
                     {
-                        state.draft.set_destination(dest);
+                        state.update_draft(|d| d.set_destination(dest));
                     }
                     state.quote_post_with_context_into_draft(
                         post_no,
@@ -1086,7 +1058,7 @@ impl ChanCore {
                         None,
                         &default_name,
                     );
-                    state.draft.captcha_focused = false;
+                    state.update_draft(|d| d.captcha_focused = false);
                 }
                 let prep_task = self.prepare_quick_reply_for_tab(tabs, topo, target_id);
                 Self::open_quick_reply_panel_and_focus(out, target_id);
@@ -1094,17 +1066,20 @@ impl ChanCore {
             }
             QuickReplyMessage::FilePathChanged(path_str) => {
                 let trimmed = path_str.trim();
-                let draft = &mut tabs.entry_or_default(target_id, is_priv).draft;
-                draft.clipboard_image_png = None;
-                if trimmed.is_empty() {
-                    draft.file_path = None;
-                } else {
-                    draft.file_path = Some(PathBuf::from(trimmed));
-                }
+                tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                    d.clipboard_image_png = None;
+                    if trimmed.is_empty() {
+                        d.file_path = None;
+                    } else {
+                        d.file_path = Some(PathBuf::from(trimmed));
+                    }
+                });
                 PluginTask::none()
             }
             QuickReplyMessage::BrowseFile => {
-                let start = tabs.get(target_id).and_then(|s| s.draft.file_path.clone());
+                let start = tabs
+                    .get(target_id)
+                    .and_then(|s| s.draft().file_path.clone());
                 out.file_dialogs.push(FileDialogRequest::open_file(
                     "Select Media Attachment",
                     start,
@@ -1121,34 +1096,37 @@ impl ChanCore {
             }
             QuickReplyMessage::FilePicked(path_opt) => {
                 if let Some(p) = path_opt {
-                    let draft = &mut tabs.entry_or_default(target_id, is_priv).draft;
-                    draft.clipboard_image_png = None;
-                    draft.file_path = Some(p);
+                    tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                        d.clipboard_image_png = None;
+                        d.file_path = Some(p);
+                    });
                 }
                 PluginTask::none()
             }
             QuickReplyMessage::ClearAttachment => {
-                let draft = &mut tabs.entry_or_default(target_id, is_priv).draft;
-                draft.file_path = None;
-                draft.clipboard_image_png = None;
+                tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                    d.file_path = None;
+                    d.clipboard_image_png = None;
+                });
                 PluginTask::none()
             }
             QuickReplyMessage::ToggleSpoiler(val) => {
-                tabs.entry_or_default(target_id, is_priv).draft.spoiler = val;
+                tabs.entry_or_default(target_id, is_priv)
+                    .update_draft(|d| d.spoiler = val);
                 PluginTask::none()
             }
             QuickReplyMessage::ToggleRandomizeFilename(val) => {
                 tabs.entry_or_default(target_id, is_priv)
-                    .draft
-                    .randomize_filename = val;
+                    .update_draft(|d| d.randomize_filename = val);
                 PluginTask::none()
             }
             QuickReplyMessage::ClipboardPngPicked(png_bytes) => {
                 if !png_bytes.is_empty() {
-                    let draft = &mut tabs.entry_or_default(target_id, is_priv).draft;
-                    draft.clipboard_image_png = Some(png_bytes);
-                    draft.file_path = Some(virtual_clipboard_filename());
-                    draft.status_info = Some("✓ Attached image from clipboard".to_string());
+                    tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                        d.clipboard_image_png = Some(png_bytes);
+                        d.file_path = Some(virtual_clipboard_filename());
+                        d.status_info = Some("✓ Attached image from clipboard".to_string());
+                    });
                 }
                 PluginTask::none()
             }
@@ -1161,10 +1139,11 @@ impl ChanCore {
                     }) = self.last_clipboard_payload
                     && let Ok(png_bytes) = encode_rgba_to_png(width, height, rgba)
                 {
-                    let draft = &mut tabs.entry_or_default(target_id, is_priv).draft;
-                    draft.clipboard_image_png = Some(png_bytes);
-                    draft.file_path = Some(virtual_clipboard_filename());
-                    draft.status_info = Some("✓ Attached image from clipboard".to_string());
+                    tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                        d.clipboard_image_png = Some(png_bytes);
+                        d.file_path = Some(virtual_clipboard_filename());
+                        d.status_info = Some("✓ Attached image from clipboard".to_string());
+                    });
                     return PluginTask::none();
                 }
                 out.clipboard_reads.push(ClipboardReadRequest::new(
@@ -1228,32 +1207,28 @@ impl ChanCore {
             QuickReplyMessage::ToggleCaptchaFocus => {
                 let is_currently_focused = tabs
                     .get(target_id)
-                    .map(|s| s.draft.captcha_focused)
+                    .map(|s| s.draft().captcha_focused)
                     .unwrap_or(false);
                 self.set_captcha_focus_for_tab(tabs, topo, out, target_id, !is_currently_focused)
             }
             QuickReplyMessage::CaptchaPrevTask => {
                 tabs.entry_or_default(target_id, is_priv)
-                    .draft
-                    .prev_captcha_task();
+                    .update_draft(|d| d.prev_captcha_task());
                 PluginTask::none()
             }
             QuickReplyMessage::CaptchaNextTask => {
                 tabs.entry_or_default(target_id, is_priv)
-                    .draft
-                    .next_captcha_task();
+                    .update_draft(|d| d.next_captcha_task());
                 PluginTask::none()
             }
             QuickReplyMessage::CaptchaMoveFocus { dx, dy } => {
                 tabs.entry_or_default(target_id, is_priv)
-                    .draft
-                    .move_captcha_focus(dx as isize, dy as isize);
+                    .update_draft(|d| d.move_captcha_focus(dx as isize, dy as isize));
                 PluginTask::none()
             }
             QuickReplyMessage::CaptchaActivateFocused => {
                 tabs.entry_or_default(target_id, is_priv)
-                    .draft
-                    .activate_focused_captcha_item();
+                    .update_draft(|d| d.activate_focused_captcha_item());
                 PluginTask::none()
             }
             QuickReplyMessage::LoadCaptcha => {
@@ -1261,16 +1236,15 @@ impl ChanCore {
                     match self.resolve_live_posting_target(tabs, topo, target_id) {
                         Ok(target) => target,
                         Err(err_msg) => {
-                            tabs.entry_or_default(target_id, is_priv).draft.status_error =
-                                Some(err_msg);
+                            tabs.entry_or_default(target_id, is_priv)
+                                .update_draft(|d| d.status_error = Some(err_msg));
                             return PluginTask::none();
                         }
                     };
                 let now = Instant::now();
                 if tabs
                     .entry_or_default(target_id, is_priv)
-                    .draft
-                    .begin_captcha_load(now)
+                    .update_draft(|d| d.begin_captcha_load(now))
                     .is_err()
                 {
                     return self.set_captcha_focus_for_tab(tabs, topo, out, target_id, true);
@@ -1328,9 +1302,6 @@ impl ChanCore {
                         self.cookie_store.save_nonblocking(self.is_sandboxed());
                     }
                     self.settings_state.sync_cookies(&self.cookie_store);
-                    if challenge.cooldown_msg.is_none() {
-                        self.push_view_hint(ViewSyncHint::WarmCaptchaChallenge { tab_id });
-                    }
                 }
                 let has_ticket = self
                     .cookie_store
@@ -1339,8 +1310,7 @@ impl ChanCore {
                 let now = Instant::now();
                 let outcome = tabs
                     .entry_or_default(tab_id, tab_priv)
-                    .draft
-                    .apply_captcha_loaded(result, has_ticket, now);
+                    .update_draft(|d| d.apply_captcha_loaded(result, has_ticket, now));
                 match outcome {
                     Ok(Some(wait_secs)) if wait_secs > 0 => PluginTask::perform(
                         async move {
@@ -1354,20 +1324,17 @@ impl ChanCore {
             }
             QuickReplyMessage::CaptchaTaskItemClicked { task_idx, item_idx } => {
                 tabs.entry_or_default(target_id, is_priv)
-                    .draft
-                    .select_captcha_task_item(task_idx, item_idx);
+                    .update_draft(|d| d.select_captcha_task_item(task_idx, item_idx));
                 PluginTask::none()
             }
             QuickReplyMessage::CaptchaResponseChanged(val) => {
                 tabs.entry_or_default(target_id, is_priv)
-                    .draft
-                    .captcha_response = val;
+                    .update_draft(|d| d.captcha_response = val);
                 PluginTask::none()
             }
             QuickReplyMessage::CaptchaSliderChanged(val) => {
                 tabs.entry_or_default(target_id, is_priv)
-                    .draft
-                    .captcha_slider_offset = val.max(0.0);
+                    .update_draft(|d| d.captcha_slider_offset = val.max(0.0));
                 PluginTask::none()
             }
             QuickReplyMessage::Submit => {
@@ -1375,8 +1342,8 @@ impl ChanCore {
                     match self.resolve_live_posting_target(tabs, topo, target_id) {
                         Ok(target) => target,
                         Err(err_msg) => {
-                            tabs.entry_or_default(target_id, is_priv).draft.status_error =
-                                Some(err_msg);
+                            tabs.entry_or_default(target_id, is_priv)
+                                .update_draft(|d| d.status_error = Some(err_msg));
                             return PluginTask::none();
                         }
                     };
@@ -1385,8 +1352,7 @@ impl ChanCore {
 
                 let Some((req, subject_copy, comment_copy)) = tabs
                     .entry_or_default(target_id, is_priv)
-                    .draft
-                    .prepare_submission(&board_code, thread_no_opt, &pwd)
+                    .update_draft(|d| d.prepare_submission(&board_code, thread_no_opt, &pwd))
                 else {
                     return PluginTask::none();
                 };
@@ -1511,20 +1477,20 @@ impl ChanCore {
                                             &password,
                                         );
                                         if !tab_priv && !has_board_in_ram {
-                                            state.you_posts_loaded = false;
+                                            state.set_you_posts_loaded(false);
                                         }
-                                    } else if !tab_priv
-                                        && let Some(bm) =
-                                            state.cross_board_you_posts.get_mut(&clean_b)
-                                    {
-                                        bm.insert(outcome.post_no, password.clone());
-                                        state.bump_body_pool_clear_epoch();
+                                    } else if !tab_priv {
+                                        state.update_cross_board_you_post(
+                                            &clean_b,
+                                            outcome.post_no,
+                                            Some(password.clone()),
+                                        );
                                     }
                                 }
                             }
                         }
 
-                        let keep_open = tabs.get(tab_id).is_some_and(|s| s.draft.keep_open);
+                        let keep_open = tabs.get(tab_id).is_some_and(|s| s.draft().keep_open);
                         tabs.entry_or_default(tab_id, tab_priv)
                             .apply_submission_outcome(Ok(&outcome), &password, keep_open);
 
@@ -1603,15 +1569,13 @@ impl ChanCore {
                 PluginTask::none()
             }
             QuickReplyMessage::CancelDelete => {
-                tabs.entry_or_default(target_id, is_priv).delete_confirm = None;
+                tabs.entry_or_default(target_id, is_priv)
+                    .cancel_delete_confirmation();
                 PluginTask::none()
             }
             QuickReplyMessage::DeletePasswordChanged(pwd) => {
-                if let Some(ref mut del) =
-                    tabs.entry_or_default(target_id, is_priv).delete_confirm
-                {
-                    del.password = pwd;
-                }
+                tabs.entry_or_default(target_id, is_priv)
+                    .set_delete_password(pwd);
                 PluginTask::none()
             }
             QuickReplyMessage::ConfirmDelete { image_only } => {
@@ -1687,11 +1651,12 @@ impl ChanCore {
                     url: signin_url.clone(),
                     mode: CrossUrlMode::ForceExternal,
                 });
-                let draft = &mut tabs.entry_or_default(target_id, is_priv).draft;
-                draft.status_info = Some(format!(
-                    "🌐 Opened {} — after verifying your email, copy the '4chan_pass' cookie (or Request Headers) and click '📋 Paste Cookie'.",
-                    signin_url
-                ));
+                tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                    d.status_info = Some(format!(
+                        "🌐 Opened {} — after verifying your email, copy the '4chan_pass' cookie (or Request Headers) and click '📋 Paste Cookie'.",
+                        signin_url
+                    ));
+                });
                 PluginTask::none()
             }
             QuickReplyMessage::OpenBlockedFaq => {
@@ -1723,11 +1688,12 @@ impl ChanCore {
                     .cookie_store
                     .import_email_verification_or_headers_for_tab(&raw_text, is_priv);
                 if count == 0 && extracted_ua.is_none() {
-                    let draft = &mut tabs.entry_or_default(target_id, is_priv).draft;
-                    draft.status_error = Some(
-                        "Clipboard did not contain a valid 4chan_pass cookie or Request Headers JSON."
-                            .to_string(),
-                    );
+                    tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                        d.status_error = Some(
+                            "Clipboard did not contain a valid 4chan_pass cookie or Request Headers JSON."
+                                .to_string(),
+                        );
+                    });
                     return PluginTask::none();
                 }
                 if !is_priv {
@@ -1741,11 +1707,10 @@ impl ChanCore {
                     self.settings_state.user_agent_input = ua;
                     out.save_settings = true;
                 }
-                {
-                    let draft = &mut tabs.entry_or_default(target_id, is_priv).draft;
-                    draft.status_error = None;
-                    let has_4chan_pass = self.cookie_store.has_posting_cookie();
-                    draft.status_info = Some(if has_4chan_pass {
+                let has_4chan_pass = self.cookie_store.has_posting_cookie();
+                tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                    d.status_error = None;
+                    d.status_info = Some(if has_4chan_pass {
                         "✓ Verified email cookie (4chan_pass) imported! Click Load CAPTCHA when ready."
                             .to_string()
                     } else {
@@ -1754,7 +1719,7 @@ impl ChanCore {
                             count
                         )
                     });
-                }
+                });
                 PluginTask::none()
             }
             QuickReplyMessage::OpenAuthSettings => {

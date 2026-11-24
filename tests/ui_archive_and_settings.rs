@@ -24,22 +24,22 @@ fn test_iced_app_search_filter_and_view_mode_toggle() {
     let _ = app.send(Message::Board(BoardMessage::FilterChanged(
         "linux".to_string(),
     )));
-    assert_eq!(app.tab(active_id).search_filter, "linux");
+    assert_eq!(app.tab(active_id).search_filter(), "linux");
 
     let _ = app.send(Message::PostStream(PostStreamMessage::FilterChanged(
         "rust".to_string(),
     )));
-    assert_eq!(app.tab(active_id).search_filter, "rust");
+    assert_eq!(app.tab(active_id).search_filter(), "rust");
 
     let _ = app.send(Message::PostStream(PostStreamMessage::ViewModeChanged(
         ThreadViewMode::Gallery,
     )));
-    assert_eq!(app.tab(active_id).view_mode, ThreadViewMode::Gallery);
+    assert_eq!(app.tab(active_id).view_mode(), ThreadViewMode::Gallery);
 
     let _ = app.send(Message::PostStream(PostStreamMessage::ViewModeChanged(
         ThreadViewMode::ImagesOnly,
     )));
-    assert_eq!(app.tab(active_id).view_mode, ThreadViewMode::ImagesOnly);
+    assert_eq!(app.tab(active_id).view_mode(), ThreadViewMode::ImagesOnly);
 }
 
 #[test]
@@ -136,13 +136,13 @@ fn test_keyboard_commands_dispatch_in_iced_app() {
 
     // 3. View toggling (i, v)
     let _ = app.cmd(AppCommand::ToggleImagesOnly);
-    assert_eq!(app.tab(board_tab_id).view_mode, ThreadViewMode::ImagesOnly);
+    assert_eq!(app.tab(board_tab_id).view_mode(), ThreadViewMode::ImagesOnly);
 
     let _ = app.cmd(AppCommand::ToggleGallery);
-    assert_eq!(app.tab(board_tab_id).view_mode, ThreadViewMode::Gallery);
+    assert_eq!(app.tab(board_tab_id).view_mode(), ThreadViewMode::Gallery);
 
     let _ = app.cmd(AppCommand::ToggleGallery);
-    assert_eq!(app.tab(board_tab_id).view_mode, ThreadViewMode::All);
+    assert_eq!(app.tab(board_tab_id).view_mode(), ThreadViewMode::All);
 
     // 4. Sidebar toggle (Ctrl+b)
     let initial_sidebar = app.is_sidebar_visible();
@@ -182,17 +182,17 @@ fn test_keyboard_commands_dispatch_in_iced_app() {
             ],
         }));
 
-    assert_eq!(app.tab(board_tab_id).focused_idx, 0);
+    assert_eq!(app.tab(board_tab_id).focused_idx(), 0);
     let _ = app.cmd(AppCommand::NavigateNext);
-    assert_eq!(app.tab(board_tab_id).focused_idx, 1);
+    assert_eq!(app.tab(board_tab_id).focused_idx(), 1);
     let _ = app.cmd(AppCommand::NavigateNext);
-    assert_eq!(app.tab(board_tab_id).focused_idx, 2);
+    assert_eq!(app.tab(board_tab_id).focused_idx(), 2);
     let _ = app.cmd(AppCommand::NavigatePrev);
-    assert_eq!(app.tab(board_tab_id).focused_idx, 1);
+    assert_eq!(app.tab(board_tab_id).focused_idx(), 1);
     let _ = app.cmd(AppCommand::NavigateBottom);
-    assert_eq!(app.tab(board_tab_id).focused_idx, 2);
+    assert_eq!(app.tab(board_tab_id).focused_idx(), 2);
     let _ = app.cmd(AppCommand::NavigateTop);
-    assert_eq!(app.tab(board_tab_id).focused_idx, 0);
+    assert_eq!(app.tab(board_tab_id).focused_idx(), 0);
 }
 
 #[test]
@@ -273,16 +273,16 @@ fn test_jk_navigation_skips_hidden_posts_when_filtering_images_only() {
     };
 
     app.tab_mut(t1).set_thread_data(Some(thread));
-    app.tab_mut(t1).focused_idx = 0;
+    app.tab_mut(t1).focus_item(0);
 
     // Toggle Images Only view mode
     let _ = app.cmd(AppCommand::ToggleImagesOnly);
-    assert_eq!(app.tab(t1).view_mode, ThreadViewMode::ImagesOnly);
+    assert_eq!(app.tab(t1).view_mode(), ThreadViewMode::ImagesOnly);
 
     // Press 'j' (NavigateNext): must skip post 1 and 2, jumping straight to visible post 3!
     let _ = app.cmd(AppCommand::NavigateNext);
     assert_eq!(
-        app.tab(t1).focused_idx,
+        app.tab(t1).focused_idx(),
         3,
         "j must skip text posts and land on next image post (idx 3)"
     );
@@ -290,7 +290,7 @@ fn test_jk_navigation_skips_hidden_posts_when_filtering_images_only() {
     // Press 'j' again: must skip post 4, jumping straight to visible post 5!
     let _ = app.cmd(AppCommand::NavigateNext);
     assert_eq!(
-        app.tab(t1).focused_idx,
+        app.tab(t1).focused_idx(),
         5,
         "j must skip text post and land on next image post (idx 5)"
     );
@@ -298,14 +298,14 @@ fn test_jk_navigation_skips_hidden_posts_when_filtering_images_only() {
     // Press 'k' (NavigatePrev): must skip post 4, jumping straight back to visible post 3!
     let _ = app.cmd(AppCommand::NavigatePrev);
     assert_eq!(
-        app.tab(t1).focused_idx,
+        app.tab(t1).focused_idx(),
         3,
         "k must skip text post and land on previous image post (idx 3)"
     );
 
     // Press 'k' again: jumps back to visible post 0!
     let _ = app.cmd(AppCommand::NavigatePrev);
-    assert_eq!(app.tab(t1).focused_idx, 0, "k must land on image post 0");
+    assert_eq!(app.tab(t1).focused_idx(), 0, "k must land on image post 0");
 }
 
 #[test]
@@ -354,7 +354,7 @@ fn test_in_page_bottom_search_bar_flow() {
     {
         let state = app.tab_mut(t1);
         state.set_thread_data(Some(thread));
-        state.focused_idx = 0;
+        state.focus_item(0);
     }
     app.ensure_comment_contents(t1);
 
@@ -367,7 +367,7 @@ fn test_in_page_bottom_search_bar_flow() {
 
     // 3. Typing in search bar does NOT filter posts; searches among visible posts (case-insensitive & regex supported)
     let _ = app.search_bar(SearchBarMessage::QueryChanged("rust".to_string()));
-    assert_eq!(app.tab(t1).in_page_search_query, "rust");
+    assert_eq!(app.tab(t1).in_page_search_query(), "rust");
 
     // All 3 posts remain visible in thread view
     let matches = app.tab(t1).matching_visible_post_indices("g", &[]);
@@ -383,9 +383,9 @@ fn test_in_page_bottom_search_bar_flow() {
 
     // 6. Hitting 'Enter' (SearchBarMessage::Submit) navigates to first match relative to currently selected post,
     // puts focus onto the view (exits search text input), and keeps search bottom bar visible!
-    app.tab_mut(t1).focused_idx = 0;
+    app.tab_mut(t1).focus_item(0);
     let _ = app.search_bar(SearchBarMessage::Submit);
-    assert_eq!(app.tab(t1).focused_idx, 2);
+    assert_eq!(app.tab(t1).focused_idx(), 2);
     assert!(
         app.is_search_open(),
         "Search bottom bar must remain visible after hitting Enter"
@@ -393,20 +393,20 @@ fn test_in_page_bottom_search_bar_flow() {
 
     // Next again wraps around to 0
     let _ = app.shell_cmd(rschan::bough_core::ShellCommand::FindNext);
-    assert_eq!(app.tab(t1).focused_idx, 0);
+    assert_eq!(app.tab(t1).focused_idx(), 0);
 
     // Pressing 'N' (FindPrev) goes backward to 2
     let _ = app.shell_cmd(rschan::bough_core::ShellCommand::FindPrev);
-    assert_eq!(app.tab(t1).focused_idx, 2);
+    assert_eq!(app.tab(t1).focused_idx(), 2);
 
     // 7. Enable "highlight matches"
-    assert!(!app.tab(t1).in_page_search_highlight);
+    assert!(!app.tab(t1).in_page_search_highlight());
     let _ = app.search_bar(SearchBarMessage::ToggleHighlight);
-    assert!(app.tab(t1).in_page_search_highlight);
+    assert!(app.tab(t1).in_page_search_highlight());
 
     // Set scroll position before closing
-    app.tab_mut(t1).scroll_y = 150.0;
-    let scroll_before = app.tab(t1).scroll_y;
+    app.tab_mut(t1).set_scroll_y(150.0);
+    let scroll_before = app.tab(t1).scroll_y();
 
     // Render view with search bar and match highlights
     let _ = app.view();
@@ -415,17 +415,18 @@ fn test_in_page_bottom_search_bar_flow() {
     let _ = app.shell_cmd(rschan::bough_core::ShellCommand::CloseOverlay);
     assert!(!app.is_search_open(), "Search bar must be hidden on Esc");
     assert!(
-        !app.tab(t1).in_page_search_highlight,
+        !app.tab(t1).in_page_search_highlight(),
         "Match highlighting must be removed on Esc"
     );
     assert_eq!(
-        app.tab(t1).scroll_y, scroll_before,
+        app.tab(t1).scroll_y(),
+        scroll_before,
         "Esc must not change scroll position"
     );
 
     // Render view confirms normal clean view without bottom bar and with scroll preserved
     let _ = app.view();
-    assert_eq!(app.tab(t1).scroll_y, scroll_before);
+    assert_eq!(app.tab(t1).scroll_y(), scroll_before);
 }
 
 #[test]
@@ -489,7 +490,7 @@ fn test_search_on_board_view() {
     {
         let state = app.tab_mut(b1);
         state.set_board_data(Some(index_page));
-        state.focused_idx = 0;
+        state.focus_item(0);
     }
 
     // 1. Press '/' to open in-page search on board view
@@ -507,20 +508,20 @@ fn test_search_on_board_view() {
 
     // 3. Press Enter (Submit) navigates to first match relative to focused_idx 0 -> 2
     let _ = app.search_bar(SearchBarMessage::Submit);
-    assert_eq!(app.tab(b1).focused_idx, 2);
+    assert_eq!(app.tab(b1).focused_idx(), 2);
     assert!(app.is_search_open());
 
     // 4. Press 'n' (FindNext) wraps back to 0
     let _ = app.shell_cmd(rschan::bough_core::ShellCommand::FindNext);
-    assert_eq!(app.tab(b1).focused_idx, 0);
+    assert_eq!(app.tab(b1).focused_idx(), 0);
 
     // 5. Press 'N' (FindPrev) navigates back to 2
     let _ = app.shell_cmd(rschan::bough_core::ShellCommand::FindPrev);
-    assert_eq!(app.tab(b1).focused_idx, 2);
+    assert_eq!(app.tab(b1).focused_idx(), 2);
 
     // 6. Toggle highlight matches on board view
     let _ = app.search_bar(SearchBarMessage::ToggleHighlight);
-    assert!(app.tab(b1).in_page_search_highlight);
+    assert!(app.tab(b1).in_page_search_highlight());
 
     // 7. Render view with search bar and match badges on board view
     let _ = app.view();
@@ -528,7 +529,7 @@ fn test_search_on_board_view() {
     // 8. Press 'esc' closes search bar and clears highlights
     let _ = app.shell_cmd(rschan::bough_core::ShellCommand::CloseOverlay);
     assert!(!app.is_search_open());
-    assert!(!app.tab(b1).in_page_search_highlight);
+    assert!(!app.tab(b1).in_page_search_highlight());
 
     let _ = app.view();
 }
@@ -560,22 +561,22 @@ fn test_arrows_and_page_up_down_scroll_view_not_change_tabs() {
     let _ = app.select_tab(t1);
 
     // Initial state: t1 is active, scroll_y is 100.0
-    app.tab_mut(t1).scroll_y = 100.0;
+    app.tab_mut(t1).set_scroll_y(100.0);
 
     // 1. Pressing Down Arrow (ScrollViewDown) scrolls view down and does NOT change tabs
     let _ = app.cmd(AppCommand::ScrollViewDown);
     assert_eq!(app.active_tab_id(), Some(t1), "Down Arrow must not change tab");
-    assert_eq!(app.tab(t1).scroll_y, 180.0, "Down Arrow must scroll view down");
+    assert_eq!(app.tab(t1).scroll_y(), 180.0, "Down Arrow must scroll view down");
 
     // 2. Pressing Up Arrow (ScrollViewUp) scrolls view up and does NOT change tabs
     let _ = app.cmd(AppCommand::ScrollViewUp);
     assert_eq!(app.active_tab_id(), Some(t1), "Up Arrow must not change tab");
-    assert_eq!(app.tab(t1).scroll_y, 100.0, "Up Arrow must scroll view up");
+    assert_eq!(app.tab(t1).scroll_y(), 100.0, "Up Arrow must scroll view up");
 
     // 3. Pressing Page Down (ScrollViewPageDown) scrolls by page and does NOT change tabs
     let _ = app.cmd(AppCommand::ScrollViewPageDown);
     assert_eq!(app.active_tab_id(), Some(t1), "Page Down must not change tab");
-    assert!(app.tab(t1).scroll_y > 100.0, "Page Down must scroll view down");
+    assert!(app.tab(t1).scroll_y() > 100.0, "Page Down must scroll view down");
 
     // 4. Pressing Page Up (ScrollViewPageUp) scrolls by page up and does NOT change tabs
     let _ = app.cmd(AppCommand::ScrollViewPageUp);
@@ -766,7 +767,7 @@ fn test_ui_settings_modal_keybind_updates_in_app() {
     {
         let state = app.tab_mut(t1);
         state.set_thread_data(Some(thread));
-        state.focused_idx = 0;
+        state.focus_item(0);
     }
 
     // 1. Open standalone SettingsWindow on the Keybindings section and render
@@ -808,7 +809,7 @@ fn test_ui_settings_modal_keybind_updates_in_app() {
     // 4. Default key 'j' must NOT work anymore because navigate_next was rebound to "Ctrl+j, Down"
     let _ = app.press_iced_key(&Key::Character("j".into()), &Code::KeyJ, &Modifiers::empty(), false);
     assert_eq!(
-        app.tab(t1).focused_idx,
+        app.tab(t1).focused_idx(),
         0,
         "Old default 'j' must NOT navigate next when rebound"
     );
@@ -816,7 +817,7 @@ fn test_ui_settings_modal_keybind_updates_in_app() {
     // 5. New keybind 'Ctrl+j' works and navigates to post 1
     let _ = app.press_iced_key(&Key::Character("j".into()), &Code::KeyJ, &Modifiers::CTRL, false);
     assert_eq!(
-        app.tab(t1).focused_idx,
+        app.tab(t1).focused_idx(),
         1,
         "'Ctrl+j' must trigger navigate_next"
     );
@@ -829,7 +830,7 @@ fn test_ui_settings_modal_keybind_updates_in_app() {
         false,
     );
     assert_eq!(
-        app.tab(t1).focused_idx,
+        app.tab(t1).focused_idx(),
         2,
         "Second keybind 'Down' must ALSO trigger navigate_next"
     );
@@ -857,17 +858,17 @@ fn test_ui_settings_modal_keybind_updates_in_app() {
     });
 
     // Pressing 'y' toggles images only mode
-    assert_eq!(app.tab(t1).view_mode, ThreadViewMode::All);
+    assert_eq!(app.tab(t1).view_mode(), ThreadViewMode::All);
     let _ = app.press_iced_key(&Key::Character("y".into()), &Code::KeyY, &Modifiers::empty(), false);
-    assert_eq!(app.tab(t1).view_mode, ThreadViewMode::ImagesOnly);
+    assert_eq!(app.tab(t1).view_mode(), ThreadViewMode::ImagesOnly);
 
     // Pressing 'Ctrl+g' toggles gallery mode
     let _ = app.press_iced_key(&Key::Character("g".into()), &Code::KeyG, &Modifiers::CTRL, false);
-    assert_eq!(app.tab(t1).view_mode, ThreadViewMode::Gallery);
+    assert_eq!(app.tab(t1).view_mode(), ThreadViewMode::Gallery);
 
     // Old default 'i' must NOT toggle images only when rebound
     let _ = app.press_iced_key(&Key::Character("i".into()), &Code::KeyI, &Modifiers::empty(), false);
-    assert_eq!(app.tab(t1).view_mode, ThreadViewMode::Gallery);
+    assert_eq!(app.tab(t1).view_mode(), ThreadViewMode::Gallery);
 }
 
 #[test]
@@ -1367,12 +1368,12 @@ fn test_jk_navigation_skips_posts_filtered_by_user_settings() {
     }));
 
     // Initial focused post is 0
-    assert_eq!(app.tab(t1).focused_idx, 0);
+    assert_eq!(app.tab(t1).focused_idx(), 0);
 
     // 3. Press 'j' (NavigateNext): skips post 1 and lands directly on post 2!
     let _ = app.cmd(AppCommand::NavigateNext);
     assert_eq!(
-        app.tab(t1).focused_idx,
+        app.tab(t1).focused_idx(),
         2,
         "Pressing 'j' must skip filtered post 1 and select post 2"
     );
@@ -1380,7 +1381,7 @@ fn test_jk_navigation_skips_posts_filtered_by_user_settings() {
     // 4. Press 'j' (NavigateNext): skips post 3 and lands directly on post 4!
     let _ = app.cmd(AppCommand::NavigateNext);
     assert_eq!(
-        app.tab(t1).focused_idx,
+        app.tab(t1).focused_idx(),
         4,
         "Pressing 'j' must skip filtered post 3 and select post 4"
     );
@@ -1388,7 +1389,7 @@ fn test_jk_navigation_skips_posts_filtered_by_user_settings() {
     // 5. Press 'k' (NavigatePrev): skips post 3 and lands back on post 2!
     let _ = app.cmd(AppCommand::NavigatePrev);
     assert_eq!(
-        app.tab(t1).focused_idx,
+        app.tab(t1).focused_idx(),
         2,
         "Pressing 'k' must skip filtered post 3 and select post 2"
     );
@@ -1396,7 +1397,7 @@ fn test_jk_navigation_skips_posts_filtered_by_user_settings() {
     // 6. Press 'k' (NavigatePrev): skips post 1 and lands back on post 0!
     let _ = app.cmd(AppCommand::NavigatePrev);
     assert_eq!(
-        app.tab(t1).focused_idx,
+        app.tab(t1).focused_idx(),
         0,
         "Pressing 'k' must skip filtered post 1 and select post 0"
     );
@@ -1469,7 +1470,7 @@ fn test_refresh_board_with_first_post_filtered_selects_first_visible_thread() {
 
     // Thread 0 is filtered out, so the first visible thread (index 1) must be selected!
     assert_eq!(
-        app.tab(board_tab).focused_idx,
+        app.tab(board_tab).focused_idx(),
         1,
         "Filtered thread 0 must not be selected; index 1 must be selected"
     );
@@ -1482,7 +1483,7 @@ fn test_refresh_board_with_first_post_filtered_selects_first_visible_thread() {
     });
 
     assert_eq!(
-        app.tab(board_tab).focused_idx,
+        app.tab(board_tab).focused_idx(),
         1,
         "Refreshing board index page must not select filtered thread 0; index 1 must be selected"
     );
@@ -1891,7 +1892,7 @@ fn test_archive_view_rendering_and_filtering() {
     let _ = app.send(Message::Archive(ArchiveMessage::FilterChanged(
         "Retro".to_string(),
     )));
-    assert_eq!(app.tab(tab_id).search_filter, "Retro");
+    assert_eq!(app.tab(tab_id).search_filter(), "Retro");
 
     // Verify toggle expand media
     let _ = app.send(Message::Archive(ArchiveMessage::ToggleExpandMedia(1111)));
@@ -1988,7 +1989,7 @@ fn test_archive_view_in_page_search_and_keyboard_expansion() {
     assert!(app.is_search_open());
 
     let _ = app.search_bar(SearchBarMessage::QueryChanged("frameworks".to_string()));
-    assert_eq!(app.tab(tab_id).in_page_search_query, "frameworks");
+    assert_eq!(app.tab(tab_id).in_page_search_query(), "frameworks");
 
     let matches = app
         .tab(tab_id)
@@ -2001,7 +2002,7 @@ fn test_archive_view_in_page_search_and_keyboard_expansion() {
 
     // Navigate to next search match ('n')
     let _ = app.shell_cmd(rschan::bough_core::ShellCommand::FindNext);
-    assert_eq!(app.tab(tab_id).focused_idx, 0);
+    assert_eq!(app.tab(tab_id).focused_idx(), 0);
 
     // 2. Keyboard toggle expand media ('e')
     let _ = app.cmd(AppCommand::ToggleInlineExpand);
@@ -2426,7 +2427,7 @@ fn test_background_thread_open_and_blink_in_archive_view() {
     ];
     app.tab_mut(archive_tab_id)
         .set_archive_threads(Some(records));
-    app.tab_mut(archive_tab_id).focused_idx = 0;
+    app.tab_mut(archive_tab_id).focus_item(0);
 
     // 1. Ctrl+g keybind in archive view: opens thread 3001 in background
     let _ = app.cmd(AppCommand::OpenThreadBackground);
@@ -2550,8 +2551,8 @@ fn test_archive_view_configurable_keybinds() {
     // Setup boards in state
     {
         let state = app.tab_mut(archive_id);
-        state.archive_session_mut().boards = vec!["g".to_string(), "v".to_string()];
-        state.archive_session_mut().full_media_only = false;
+        state.set_archive_loaded(Vec::new(), vec!["g".to_string(), "v".to_string()]);
+        state.set_archive_full_media_only(false);
     }
 
     // 2. ArchiveToggleFullMedia command toggles full media filter
@@ -2798,27 +2799,27 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
 
     // 4. Quick Reply Alt+s / Alt+p / Alt+f / Alt+i keyboard toggles
     let _ = app.cmd(AppCommand::ToggleQuickReply);
-    assert!(app.tab(thread_tab_id).draft.is_open);
+    assert!(app.tab(thread_tab_id).draft().is_open);
     assert!(app.is_quick_reply_panel_open());
-    assert!(!app.tab(thread_tab_id).draft.spoiler);
-    assert!(!app.tab(thread_tab_id).draft.randomize_filename);
-    assert!(!app.tab(thread_tab_id).draft.keep_open);
+    assert!(!app.tab(thread_tab_id).draft().spoiler);
+    assert!(!app.tab(thread_tab_id).draft().randomize_filename);
+    assert!(!app.tab(thread_tab_id).draft().keep_open);
 
     let _ = app.press_iced_key(&Key::Character("s".into()), &Code::KeyS, &Modifiers::ALT, true);
-    assert!(app.tab(thread_tab_id).draft.options.contains("sage"));
+    assert!(app.tab(thread_tab_id).draft().options.contains("sage"));
 
     let _ = app.press_iced_key(&Key::Character("p".into()), &Code::KeyP, &Modifiers::ALT, true);
-    assert!(app.tab(thread_tab_id).draft.spoiler);
+    assert!(app.tab(thread_tab_id).draft().spoiler);
 
     let _ = app.press_iced_key(&Key::Character("f".into()), &Code::KeyF, &Modifiers::ALT, true);
-    assert!(app.tab(thread_tab_id).draft.randomize_filename);
+    assert!(app.tab(thread_tab_id).draft().randomize_filename);
 
     let _ = app.press_iced_key(&Key::Character("i".into()), &Code::KeyI, &Modifiers::ALT, true);
-    assert!(app.tab(thread_tab_id).draft.keep_open);
+    assert!(app.tab(thread_tab_id).draft().keep_open);
 
     // Close Quick Reply
     let _ = app.cmd(AppCommand::ToggleQuickReply);
-    assert!(!app.tab(thread_tab_id).draft.is_open);
+    assert!(!app.tab(thread_tab_id).draft().is_open);
     assert!(!app.is_quick_reply_panel_open());
 
     // 5. DeleteSelectedPost ('D' / 'Delete') in ArchiveView deletes the focused archived thread
@@ -2880,7 +2881,7 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
             scanned_at: 1700000000,
         },
     ]));
-    app.tab_mut(archive_id).focused_idx = 0;
+    app.tab_mut(archive_id).focus_item(0);
 
     let _ = app.cmd(AppCommand::DeleteSelectedPost);
     let remaining = app.tab(archive_id).archive_threads().unwrap();
@@ -2955,7 +2956,7 @@ fn test_board_and_archive_op_comment_max_height_and_expansion() {
                 },
             ],
         }));
-        state.focused_idx = 1; // Focus the long OP post (#5002)
+        state.focus_item(1); // Focus the long OP post (#5002)
     }
     app.ensure_comment_contents(board_tab_id);
 
@@ -2984,7 +2985,7 @@ fn test_board_and_archive_op_comment_max_height_and_expansion() {
 
     // Pressing Escape (CloseOverlay) collapses expanded OP comments
     let _ = app.shell_cmd(rschan::bough_core::ShellCommand::CloseOverlay);
-    assert!(app.tab(board_tab_id).stream.expanded_bodies.is_empty());
+    assert!(app.tab(board_tab_id).stream().expanded_bodies.is_empty());
 
     // 3. Verify ArchiveView OP comment max height and expansion
     let _ = app.cmd(AppCommand::OpenArchive);
@@ -3018,7 +3019,7 @@ fn test_board_and_archive_op_comment_max_height_and_expansion() {
             is_fully_archived: false,
             scanned_at: 1700000000,
         }]));
-        arch_state.focused_idx = 0;
+        arch_state.focus_item(0);
     }
     app.ensure_comment_contents(archive_id);
 
@@ -3138,7 +3139,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
                 ..Default::default()
             }],
         }));
-        state.focused_idx = 0;
+        state.focus_item(0);
     }
 
     // Expanding sets pending_expand_check_path = Some(vec![7001]) to ensure expanded OP is in view
@@ -3158,14 +3159,14 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
         },
         viewport_screen_bounds: viewport,
     };
-    app.tab_mut(board_tab_id).scroll_y = 100.0;
+    app.tab_mut(board_tab_id).set_scroll_y(100.0);
     let _ = app.send(Message::ProcessPendingFrameLifecycle);
     let _ = app.send(Message::ExpandBoundsResolved {
         placement: Some(expanded_fits_below),
         scroller_id: Id::new(BOARD_SCROLLABLE_ID),
     });
     assert_eq!(
-        app.tab(board_tab_id).scroll_y,
+        app.tab(board_tab_id).scroll_y(),
         264.0,
         "Expanding OP comment that fits in one window must align bottom edge like 'b'"
     );
@@ -3178,7 +3179,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     );
 
     // Simulate user having scrolled down to y = 600.0 before collapsing
-    app.tab_mut(board_tab_id).scroll_y = 600.0;
+    app.tab_mut(board_tab_id).set_scroll_y(600.0);
     let _ = app.send(Message::ProcessPendingFrameLifecycle);
     assert_eq!(
         app.tab(board_tab_id).pending_collapse_check_path(),
@@ -3191,7 +3192,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
         scroller_id: Id::new(BOARD_SCROLLABLE_ID),
     });
     assert_eq!(
-        app.tab(board_tab_id).scroll_y,
+        app.tab(board_tab_id).scroll_y(),
         200.0,
         "CollapseBoundsResolved must adjust scroll_y by -400.0 so the collapsed OP card is back in view"
     );
@@ -3239,14 +3240,14 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
             ],
             ..Default::default()
         }));
-        state.focused_idx = 0;
+        state.focus_item(0);
     }
 
     // Press 'c' to nest replies under root #8001 -> sets pending_expand_check_path = Some(vec![8001])
     let _ = app.cmd(AppCommand::TogglePostNesting);
     assert_eq!(
-        app.tab(thread_tab_id).nested_quotes,
-        vec![(vec![8001], 8002)]
+        app.tab(thread_tab_id).nested_quotes(),
+        &[(vec![8001], 8002)]
     );
     assert_eq!(
         app.tab(thread_tab_id).pending_expand_check_path(),
@@ -3263,14 +3264,14 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
         },
         viewport_screen_bounds: viewport,
     };
-    app.tab_mut(thread_tab_id).scroll_y = 50.0;
+    app.tab_mut(thread_tab_id).set_scroll_y(50.0);
     let _ = app.send(Message::ProcessPendingFrameLifecycle);
     let _ = app.send(Message::ExpandBoundsResolved {
         placement: Some(expanded_tall_below),
         scroller_id: Id::new(THREAD_SCROLLABLE_ID),
     });
     assert_eq!(
-        app.tab(thread_tab_id).scroll_y,
+        app.tab(thread_tab_id).scroll_y(),
         290.0,
         "Expanding nested replies that make post taller than one window must align top edge like 't'"
     );
@@ -3282,7 +3283,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     let _ = app.cmd(AppCommand::ToggleSubNesting);
     assert!(
         app.tab(thread_tab_id)
-            .nested_quotes
+            .nested_quotes()
             .contains(&(vec![8001, 8002], 8003))
     );
     assert_eq!(
@@ -3311,20 +3312,20 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
 
     // Press 'c' to collapse root post #8001's nested replies
     let _ = app.cmd(AppCommand::TogglePostNesting);
-    assert!(app.tab(thread_tab_id).nested_quotes.is_empty());
+    assert!(app.tab(thread_tab_id).nested_quotes().is_empty());
     assert_eq!(
         app.tab(thread_tab_id).pending_collapse_check_path(),
         Some(vec![8001]),
         "Collapsing root nested replies must target the root post card [8001]"
     );
 
-    app.tab_mut(thread_tab_id).scroll_y = 750.0;
+    app.tab_mut(thread_tab_id).set_scroll_y(750.0);
     let _ = app.send(Message::CollapseBoundsResolved {
         placement: Some(clipped_above),
         scroller_id: Id::new(THREAD_SCROLLABLE_ID),
     });
     assert_eq!(
-        app.tab(thread_tab_id).scroll_y,
+        app.tab(thread_tab_id).scroll_y(),
         350.0,
         "Collapsing nested replies when root card is above viewport must scroll up to keep card in view"
     );
@@ -3361,8 +3362,8 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
             is_fully_archived: true,
             scanned_at: 1700000000,
         }]));
-        arch_state.focused_idx = 0;
-        arch_state.stream.set_body_expanded(9001, None, true);
+        arch_state.focus_item(0);
+        arch_state.set_body_expanded(9001, true);
     }
     let _ = app.send(Message::Archive(ArchiveMessage::ToggleExpandComment(9001)));
     assert_eq!(
@@ -3373,19 +3374,21 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     let arch_kind = app.active_chan_kind().unwrap();
     assert_eq!(
         app.tab(arch_id).selected_scroll_target(&arch_kind, &[], true),
-        rschan::model::session::NavTarget::AlignCard {
-            item_no: 9001,
-            nested_path: None,
-            align_top: true,
-        }
+        Some(rschan::bough_runtime::ScrollOp::AlignItem {
+            item_key: 9001,
+            sub_path: None,
+            slot: rschan::bough_runtime::ScrollSlot::Card,
+            mode: rschan::bough_runtime::ScrollAlignMode::AlignEdge { align_top: true },
+        })
     );
     assert_eq!(
         app.tab(arch_id).selected_scroll_target(&arch_kind, &[], false),
-        rschan::model::session::NavTarget::AlignCard {
-            item_no: 9001,
-            nested_path: None,
-            align_top: false,
-        }
+        Some(rschan::bough_runtime::ScrollOp::AlignItem {
+            item_key: 9001,
+            sub_path: None,
+            slot: rschan::bough_runtime::ScrollSlot::Card,
+            mode: rschan::bough_runtime::ScrollAlignMode::AlignEdge { align_top: false },
+        })
     );
 
     // 5. Verify Board Index J/K preview reply navigation, post actions, and t/b alignment
@@ -3428,31 +3431,33 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
                 },
             ],
         }));
-        state.focused_idx = 0;
+        state.focus_item(0);
         state.set_focused_nested_path(None);
     }
 
     let board_kind = app.active_chan_kind().unwrap();
     // When OP is focused on Board:
-    // - t/b (`selected_scroll_target`) targets the entire thread card (`nested_path: None` -> `thread_card_id(7001)`)
-    // - B (`selected_post_body_scroll_target`) targets just the OP post body (`AlignPostBody` -> `board_op_card_id(7001)`)
+    // - t/b (`selected_scroll_target`) targets the entire thread card (`sub_path: None`, `ScrollSlot::Card` -> `thread_card_id(7001)`)
+    // - B (`selected_post_body_scroll_target`) targets just the OP post body (`ScrollSlot::Body` -> `board_op_card_id(7001)`)
     assert_eq!(
         app.tab(board_tab_id)
             .selected_scroll_target(&board_kind, &[], false),
-        rschan::model::session::NavTarget::AlignCard {
-            item_no: 7001,
-            nested_path: None,
-            align_top: false,
-        }
+        Some(rschan::bough_runtime::ScrollOp::AlignItem {
+            item_key: 7001,
+            sub_path: None,
+            slot: rschan::bough_runtime::ScrollSlot::Card,
+            mode: rschan::bough_runtime::ScrollAlignMode::AlignEdge { align_top: false },
+        })
     );
     assert_eq!(
         app.tab(board_tab_id)
             .selected_post_body_scroll_target(&board_kind, &[], false),
-        rschan::model::session::NavTarget::AlignPostBody {
-            item_no: 7001,
-            nested_path: None,
-            align_top: false,
-        }
+        Some(rschan::bough_runtime::ScrollOp::AlignItem {
+            item_key: 7001,
+            sub_path: None,
+            slot: rschan::bough_runtime::ScrollSlot::Body,
+            mode: rschan::bough_runtime::ScrollAlignMode::AlignEdge { align_top: false },
+        })
     );
 
     // Press J -> focuses first preview reply [7001, 7002]
@@ -3471,11 +3476,12 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     assert_eq!(
         app.tab(board_tab_id)
             .selected_scroll_target(&board_kind, &[], true),
-        rschan::model::session::NavTarget::AlignCard {
-            item_no: 7001,
-            nested_path: Some(vec![7001, 7002]),
-            align_top: true,
-        }
+        Some(rschan::bough_runtime::ScrollOp::AlignItem {
+            item_key: 7001,
+            sub_path: Some(vec![7001, 7002]),
+            slot: rschan::bough_runtime::ScrollSlot::Card,
+            mode: rschan::bough_runtime::ScrollAlignMode::AlignEdge { align_top: true },
+        })
     );
 
     // Press J -> focuses second preview reply [7001, 7003]
@@ -3494,7 +3500,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
 
     // Press j -> steps to next thread #7010 and clears focused_nested_path
     let _ = app.cmd(AppCommand::NavigateNext);
-    assert_eq!(app.tab(board_tab_id).focused_idx, 1);
+    assert_eq!(app.tab(board_tab_id).focused_idx(), 1);
     assert_eq!(app.tab(board_tab_id).focused_nested_path(), None);
 
     // 6. Verify Archive board picker (`B`) preserves scroll/selection until a new board is selected
@@ -3502,49 +3508,51 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     app.chan_mut().is_refreshing = false;
     {
         let arch_state = app.tab_mut(arch_id);
-        arch_state.set_archive_threads(Some(vec![rschan::model::db::ArchivedThreadRecord {
-            thread_no: 9001,
-            board: "g".to_string(),
-            subject: Some("Archive Subject".to_string()),
-            comment: Some("Archive OP Comment".to_string()),
-            author: Some("Anonymous".to_string()),
-            tripcode: None,
-            op_time: 1700000000,
-            last_modified: 1700000100,
-            replies_count: 5,
-            images_count: 2,
-            is_closed: false,
-            is_sticky: false,
-            is_dead: false,
-            op_media_tim: None,
-            op_media_filename: None,
-            op_media_ext: None,
-            op_media_w: None,
-            op_media_h: None,
-            op_media_size: None,
-            op_media_md5: None,
-            folder_path: "/tmp/g/2023-11/9001".to_string(),
-            has_thumbnail: false,
-            has_original_media: false,
-            is_fully_archived: true,
-            scanned_at: 1700000000,
-        }]));
-        arch_state.archive_session_mut().boards = vec!["g".to_string(), "v".to_string()];
-        arch_state.focused_idx = 0;
-        arch_state.scroll_y = 420.0;
+        arch_state.set_archive_loaded(
+            vec![rschan::model::db::ArchivedThreadRecord {
+                thread_no: 9001,
+                board: "g".to_string(),
+                subject: Some("Archive Subject".to_string()),
+                comment: Some("Archive OP Comment".to_string()),
+                author: Some("Anonymous".to_string()),
+                tripcode: None,
+                op_time: 1700000000,
+                last_modified: 1700000100,
+                replies_count: 5,
+                images_count: 2,
+                is_closed: false,
+                is_sticky: false,
+                is_dead: false,
+                op_media_tim: None,
+                op_media_filename: None,
+                op_media_ext: None,
+                op_media_w: None,
+                op_media_h: None,
+                op_media_size: None,
+                op_media_md5: None,
+                folder_path: "/tmp/g/2023-11/9001".to_string(),
+                has_thumbnail: false,
+                has_original_media: false,
+                is_fully_archived: true,
+                scanned_at: 1700000000,
+            }],
+            vec!["g".to_string(), "v".to_string()],
+        );
+        arch_state.focus_item(0);
+        arch_state.set_scroll_y(420.0);
     }
 
     // Pressing `B` opens the board picker without changing threads, focused_idx, or scroll_y
     let _ = app.cmd(AppCommand::ArchiveCycleBoard);
     assert!(app.tab(arch_id).archive_board_picker_open());
     assert!(app.tab(arch_id).archive_threads().is_some());
-    assert_eq!(app.tab(arch_id).scroll_y, 420.0);
+    assert_eq!(app.tab(arch_id).scroll_y(), 420.0);
 
     // Selecting the already-active board ("g") closes the picker without refreshing or scrolling
     let _ = app.cmd(AppCommand::OpenSelected);
     assert!(!app.tab(arch_id).archive_board_picker_open());
     assert!(app.tab(arch_id).archive_threads().is_some());
-    assert_eq!(app.tab(arch_id).scroll_y, 420.0);
+    assert_eq!(app.tab(arch_id).scroll_y(), 420.0);
     assert!(!app.chan().is_refreshing);
 
     // Selecting a new board ("v") refreshes and resets scroll_y to 0.0
@@ -3553,7 +3561,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     let _ = app.cmd(AppCommand::OpenSelected);
     assert!(!app.tab(arch_id).archive_board_picker_open());
     assert!(app.tab(arch_id).archive_threads().is_none());
-    assert_eq!(app.tab(arch_id).scroll_y, 0.0);
+    assert_eq!(app.tab(arch_id).scroll_y(), 0.0);
     assert!(app.chan().is_refreshing);
 }
 
@@ -3727,7 +3735,7 @@ fn test_archive_view_large_thread_list_virtualization_and_fast_jk_navigation() {
 
     // Jumping to bottom (`G`) on virtualized ArchiveView must mount the final card for find_bounds
     let _ = app.cmd(AppCommand::NavigateBottom);
-    assert_eq!(app.tab(archive_tab).focused_idx, 299);
+    assert_eq!(app.tab(archive_tab).focused_idx(), 299);
     {
         let mut root = app.view();
         tree.diff(&mut root);
@@ -3933,7 +3941,7 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
     // 1. View cache owns Bough's shared MeasuredLayoutCache while TabSession embeds VirtualStream
     let shared_cache_ref: Arc<RwLock<MeasuredLayoutCache>> =
         Arc::clone(&app.view_cache(archive_tab).measured_layout_cache);
-    let vstream: &VirtualStream<_> = &app.tab(archive_tab).stream;
+    let vstream: &VirtualStream<_> = app.tab(archive_tab).stream();
     assert_eq!(vstream.focused_idx, 0);
 
     let win_size = Size::new(1280.0, 840.0);
@@ -4002,7 +4010,7 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
         avg_jk_ms < 10.0,
         "ArchiveView j/k step must run in single-digit milliseconds on 320 archived threads (got {avg_jk_ms:.2}ms/step)"
     );
-    assert_eq!(app.tab(archive_tab).focused_idx, 0);
+    assert_eq!(app.tab(archive_tab).focused_idx(), 0);
 
     // 3. CollapsibleContainer caps tall OP comment by default and expands/collapses cleanly
     let collapsed_com_h = {
@@ -4035,7 +4043,7 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
     let _ = app.cmd(AppCommand::ToggleInlineExpand);
     assert_eq!(
         app.tab(archive_tab)
-            .stream
+            .stream()
             .root_media_expansion_mode(610_000),
         MediaExpansionMode::Fit
     );
@@ -4113,7 +4121,7 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
     let _ = app.cmd(AppCommand::ToggleMediaZoom);
     assert_eq!(
         app.tab(archive_tab)
-            .stream
+            .stream()
             .root_media_expansion_mode(610_000),
         MediaExpansionMode::FullResolution
     );
@@ -4147,21 +4155,21 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
     let _ = app.send(Message::Archive(ArchiveMessage::ToggleZoomMedia(610_000)));
     assert_eq!(
         app.tab(archive_tab)
-            .stream
+            .stream()
             .root_media_expansion_mode(610_000),
         MediaExpansionMode::Fit
     );
     let _ = app.send(Message::Archive(ArchiveMessage::ToggleZoomMedia(610_000)));
     assert_eq!(
         app.tab(archive_tab)
-            .stream
+            .stream()
             .root_media_expansion_mode(610_000),
         MediaExpansionMode::FullResolution
     );
     let _ = app.send(Message::Archive(ArchiveMessage::ToggleExpandMedia(610_000)));
     assert_eq!(
         app.tab(archive_tab)
-            .stream
+            .stream()
             .root_media_expansion_mode(610_000),
         MediaExpansionMode::Thumbnail
     );

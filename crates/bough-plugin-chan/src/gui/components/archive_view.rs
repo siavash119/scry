@@ -34,15 +34,14 @@ pub fn archive_card_cache_key(board: &str, thread_no: u64) -> u64 {
 }
 
 fn archive_geometry_key(ctx: ViewContext<'_, '_>, selected_board: Option<&str>) -> u64 {
-    let vstream = &ctx.tab_state.stream;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     "archive_view".hash(&mut hasher);
     selected_board.hash(&mut hasher);
     ctx.tab_state.archive_full_media_only().hash(&mut hasher);
-    vstream.expansion_state_hash().hash(&mut hasher);
-    ctx.tab_state.in_page_search_highlight.hash(&mut hasher);
-    if ctx.tab_state.in_page_search_highlight {
-        ctx.tab_state.in_page_search_query.trim().hash(&mut hasher);
+    ctx.tab_state.revisions().layout_epoch.hash(&mut hasher);
+    ctx.tab_state.in_page_search_highlight().hash(&mut hasher);
+    if ctx.tab_state.in_page_search_highlight() {
+        ctx.tab_state.in_page_search_query().trim().hash(&mut hasher);
     }
     (ctx.op_comment_max_height.max(0.0).round() as u32).hash(&mut hasher);
     compute_stream_geometry_key(
@@ -52,7 +51,7 @@ fn archive_geometry_key(ctx: ViewContext<'_, '_>, selected_board: Option<&str>) 
         ctx.post_card_width_mode,
         ctx.post_card_max_width,
         hasher.finish(),
-        !vstream.expanded_media.is_empty(),
+        !ctx.tab_state.is_media_expansion_empty(),
     )
 }
 
@@ -217,7 +216,7 @@ impl ArchiveView {
         let s_body = (13.0 * scale).round();
         let thread_no = record.thread_no;
         let is_matched = ctx.highlight_matches.is_some_and(|m| m.contains(&orig_idx));
-        let vstream = &ctx.tab_state.stream;
+        let vstream = ctx.tab_state.stream();
         let expansion_mode = vstream.root_media_expansion_mode(thread_no);
         let is_body_expanded = vstream.is_root_body_expanded(thread_no);
         let available_stream_w = (ctx.viewport_width - 24.0).max(240.0);
@@ -450,13 +449,13 @@ impl ArchiveView {
         let p = *palette;
         let threads = ctx.tab_state.archive_threads();
         let all_boards = ctx.tab_state.archive_boards();
-        let search_filter = &ctx.tab_state.search_filter;
+        let search_filter = ctx.tab_state.search_filter();
         let full_media_only = ctx.tab_state.archive_full_media_only();
         let is_board_picker_open = ctx.tab_state.archive_board_picker_open();
         let board_picker_focused_idx = ctx.tab_state.archive_board_picker_idx();
         let is_scanning = ctx.tab_state.is_scanning();
         let scan_status_message = ctx.tab_state.scan_status_message();
-        let focused_idx = ctx.tab_state.focused_idx;
+        let focused_idx = ctx.tab_state.focused_idx();
 
         // 1. Build Toolbar
         let title_text = if let Some(b) = board_filter {
@@ -557,7 +556,7 @@ impl ArchiveView {
         let toolbar_container = toolbar.view();
 
         // 2. Thread List / Cards (virtualized + cached via Bough's VirtualStream & KeyedVirtualColumn)
-        let vstream = &ctx.tab_state.stream;
+        let vstream = ctx.tab_state.stream();
         let geometry_key = archive_geometry_key(ctx, board_filter);
         if let Ok(mut guard) = ctx.view_cache.measured_layout_cache.write() {
             guard.ensure_key(geometry_key);
@@ -759,8 +758,8 @@ impl ArchiveView {
         let font_scale = ctx.font_scale;
         let scale = font_scale.clamp(0.5, 3.0);
         let s_meta = (11.0 * scale).round();
-        let vstream = &ctx.tab_state.stream;
-        let is_focused = orig_idx == ctx.tab_state.focused_idx;
+        let vstream = ctx.tab_state.stream();
+        let is_focused = orig_idx == ctx.tab_state.focused_idx();
         let is_matched = ctx.highlight_matches.is_some_and(|m| m.contains(&orig_idx));
         let thread_no = record.thread_no;
         let board_code = record.board.clone();

@@ -11,7 +11,7 @@ use crate::core::tasks::{
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession};
 use crate::model::command::AppCommand;
 use crate::model::session::{
-    CatalogSort, ExternalAction, NavTarget, ScreenshotScope, SelectionAction, ThreadViewMode,
+    CatalogSort, ExternalAction, ScreenshotScope, SelectionAction, ThreadViewMode,
 };
 use crate::model::tab::{ChanRoute, TabKind};
 
@@ -31,75 +31,65 @@ impl ChanCore {
             AppCommand::NavigateNext => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let (nav, view_mode) = {
-                        let state = tabs.entry_or_default(id, is_priv);
-                        let nav = state.navigate_next(&tab_kind, &self.compiled_filters);
-                        (nav, state.view_mode)
-                    };
+                    let tr = tabs
+                        .entry_or_default(id, is_priv)
+                        .navigate_next(&tab_kind, &self.compiled_filters);
                     if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {
                         self.sync_tab_unread_badges(tabs, topo, out, id);
                     }
-                    return self.scroll_to_nav_target(tabs, topo, out, &tab_kind, view_mode, nav);
+                    return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
             AppCommand::NavigatePrev => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let (nav, view_mode) = {
-                        let state = tabs.entry_or_default(id, is_priv);
-                        let nav = state.navigate_prev(&tab_kind, &self.compiled_filters);
-                        (nav, state.view_mode)
-                    };
-                    return self.scroll_to_nav_target(tabs, topo, out, &tab_kind, view_mode, nav);
+                    let tr = tabs
+                        .entry_or_default(id, is_priv)
+                        .navigate_prev(&tab_kind, &self.compiled_filters);
+                    return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
             AppCommand::NavigateTop => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let (nav, view_mode) = {
-                        let state = tabs.entry_or_default(id, is_priv);
-                        let nav = state.navigate_top(&tab_kind, &self.compiled_filters);
-                        (nav, state.view_mode)
-                    };
-                    return self.scroll_to_nav_target(tabs, topo, out, &tab_kind, view_mode, nav);
+                    let tr = tabs
+                        .entry_or_default(id, is_priv)
+                        .navigate_top(&tab_kind, &self.compiled_filters);
+                    return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
             AppCommand::NavigateBottom => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let (nav, view_mode) = {
-                        let state = tabs.entry_or_default(id, is_priv);
-                        let nav = state.navigate_bottom(&tab_kind, &self.compiled_filters);
-                        (nav, state.view_mode)
-                    };
+                    let tr = tabs
+                        .entry_or_default(id, is_priv)
+                        .navigate_bottom(&tab_kind, &self.compiled_filters);
                     if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {
                         self.sync_tab_unread_badges(tabs, topo, out, id);
                     }
-                    return self.scroll_to_nav_target(tabs, topo, out, &tab_kind, view_mode, nav);
+                    return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
             AppCommand::ScrollSelectedToTop => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let (nav, view_mode) = {
-                        let state = tabs.entry_or_default(id, is_priv);
-                        let nav =
-                            state.selected_scroll_target(&tab_kind, &self.compiled_filters, true);
-                        (nav, state.view_mode)
-                    };
-                    return self.scroll_to_nav_target(tabs, topo, out, &tab_kind, view_mode, nav);
+                    let tr = tabs.entry_or_default(id, is_priv).align_selected_card(
+                        &tab_kind,
+                        &self.compiled_filters,
+                        true,
+                    );
+                    return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
             AppCommand::ScrollSelectedToBottom => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let (nav, view_mode) = {
-                        let state = tabs.entry_or_default(id, is_priv);
-                        let nav =
-                            state.selected_scroll_target(&tab_kind, &self.compiled_filters, false);
-                        (nav, state.view_mode)
-                    };
-                    return self.scroll_to_nav_target(tabs, topo, out, &tab_kind, view_mode, nav);
+                    let tr = tabs.entry_or_default(id, is_priv).align_selected_card(
+                        &tab_kind,
+                        &self.compiled_filters,
+                        false,
+                    );
+                    return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
             AppCommand::OpenSelected => {
@@ -107,7 +97,7 @@ impl ChanCore {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let (view_mode, gallery_post_no, action) = {
                         let state = tabs.entry_or_default(id, is_priv);
-                        let view_mode = state.view_mode;
+                        let view_mode = state.view_mode();
                         let gallery_post_no = if view_mode == ThreadViewMode::Gallery
                             && state.focused_nested_path().is_none()
                             && matches!(
@@ -185,32 +175,20 @@ impl ChanCore {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let nested_jump = {
                         let state = tabs.entry_or_default(id, is_priv);
-                        if let Some(ref path) = state.stream.sub_focus.clone() {
-                            if let Some(&target_no) = path.last()
-                                && state.jump_to_local_post(target_no).is_some()
-                            {
-                                Some(Some((target_no, state.view_mode)))
-                            } else {
-                                Some(None)
-                            }
-                        } else {
-                            None
-                        }
+                        state
+                            .focused_nested_path()
+                            .map(<[u64]>::to_vec)
+                            .map(|path| {
+                                path.last().copied().and_then(|target_no| {
+                                    state.jump_to_local_post_and_align_card(
+                                        &tab_kind, target_no, true,
+                                    )
+                                })
+                            })
                     };
                     if let Some(res) = nested_jump {
-                        if let Some((target_no, view_mode)) = res {
-                            return self.scroll_to_nav_target(
-                                tabs,
-                                topo,
-                                out,
-                                &tab_kind,
-                                view_mode,
-                                NavTarget::AlignCard {
-                                    item_no: target_no,
-                                    nested_path: None,
-                                    align_top: true,
-                                },
-                            );
+                        if let Some(tr) = res {
+                            return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                         }
                         return PluginTask::none();
                     }
@@ -220,7 +198,7 @@ impl ChanCore {
                             let state = tabs.entry_or_default(id, is_priv);
                             state
                                 .post_stream(&tab_kind)
-                                .and_then(|s| s.get(state.focused_idx))
+                                .and_then(|s| s.get(state.focused_idx()))
                                 .map(|item| {
                                     (item.board_code.to_string(), item.thread_no, item.post.no)
                                 })
@@ -233,10 +211,10 @@ impl ChanCore {
 
                     let gallery_switch_post = {
                         let state = tabs.entry_or_default(id, is_priv);
-                        if state.view_mode == ThreadViewMode::Gallery {
+                        if state.view_mode() == ThreadViewMode::Gallery {
                             state
                                 .post_stream(&tab_kind)
-                                .and_then(|s| s.get(state.focused_idx))
+                                .and_then(|s| s.get(state.focused_idx()))
                                 .map(|item| item.post.no)
                         } else {
                             None
@@ -340,7 +318,7 @@ impl ChanCore {
             AppCommand::ToggleImagesOnly => {
                 if let (Some(id), Some(_)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let new_mode = match tabs.entry_or_default(id, is_priv).view_mode {
+                    let new_mode = match tabs.entry_or_default(id, is_priv).view_mode() {
                         ThreadViewMode::ImagesOnly => ThreadViewMode::All,
                         _ => ThreadViewMode::ImagesOnly,
                     };
@@ -356,7 +334,7 @@ impl ChanCore {
             AppCommand::ToggleGallery => {
                 if let (Some(id), Some(_)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let new_mode = match tabs.entry_or_default(id, is_priv).view_mode {
+                    let new_mode = match tabs.entry_or_default(id, is_priv).view_mode() {
                         ThreadViewMode::Gallery => ThreadViewMode::All,
                         _ => ThreadViewMode::Gallery,
                     };
@@ -372,7 +350,7 @@ impl ChanCore {
             AppCommand::ToggleSelectedOnly => {
                 if let (Some(id), Some(_)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let new_mode = match tabs.entry_or_default(id, is_priv).view_mode {
+                    let new_mode = match tabs.entry_or_default(id, is_priv).view_mode() {
                         ThreadViewMode::SelectedOnly => ThreadViewMode::All,
                         _ => ThreadViewMode::SelectedOnly,
                     };
@@ -403,11 +381,14 @@ impl ChanCore {
                                 .focused_post_with_context(&tab_kind, &self.compiled_filters)
                                 .map(|(p, _, _)| vec![p.no])
                         } else {
-                            state.stream.sub_focus.clone().or_else(|| {
-                                state
-                                    .focused_post_with_context(&tab_kind, &self.compiled_filters)
-                                    .map(|(p, _, _)| vec![p.stream_key()])
-                            })
+                            state
+                                .focused_nested_path()
+                                .map(<[u64]>::to_vec)
+                                .or_else(|| {
+                                    state
+                                        .focused_post_with_context(&tab_kind, &self.compiled_filters)
+                                        .map(|(p, _, _)| vec![p.stream_key()])
+                                })
                         }
                     };
                     if let Some(path) = target_path {
@@ -427,11 +408,14 @@ impl ChanCore {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let target_path = {
                         let state = tabs.entry_or_default(id, is_priv);
-                        state.stream.sub_focus.clone().or_else(|| {
-                            state
-                                .focused_post_with_context(&tab_kind, &self.compiled_filters)
-                                .map(|(p, _, _)| vec![p.stream_key()])
-                        })
+                        state
+                            .focused_nested_path()
+                            .map(<[u64]>::to_vec)
+                            .or_else(|| {
+                                state
+                                    .focused_post_with_context(&tab_kind, &self.compiled_filters)
+                                    .map(|(p, _, _)| vec![p.stream_key()])
+                            })
                     };
                     if let Some(path) = target_path {
                         return self.toggle_media_zoom_at_path(
@@ -446,7 +430,6 @@ impl ChanCore {
                     let to_download = tabs
                         .entry_or_default(id, is_priv)
                         .toggle_all_inline_media(&tab_kind);
-                    self.push_view_hint(crate::core::ViewSyncHint::InvalidateTabAllLayouts(id));
                     if !to_download.is_empty() {
                         let store_template = self.archive_for_tab(tabs, topo, id).cloned();
                         let tasks: Vec<_> = to_download
@@ -565,18 +548,10 @@ impl ChanCore {
                         tabs.entry_or_default(id, is_priv)
                             .toggle_archive_board_picker(current.as_deref());
                     } else {
-                        let (nav, view_mode) = {
-                            let state = tabs.entry_or_default(id, is_priv);
-                            let nav = state.selected_post_body_scroll_target(
-                                &tab_kind,
-                                &self.compiled_filters,
-                                false,
-                            );
-                            (nav, state.view_mode)
-                        };
-                        return self.scroll_to_nav_target(
-                            tabs, topo, out, &tab_kind, view_mode, nav,
-                        );
+                        let tr = tabs
+                            .entry_or_default(id, is_priv)
+                            .align_selected_post_body(&tab_kind, &self.compiled_filters, false);
+                        return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                     }
                 }
             }
@@ -613,10 +588,6 @@ impl ChanCore {
                                 &tab_kind,
                                 &self.compiled_filters,
                             );
-                        self.push_view_hint(crate::core::ViewSyncHint::EnsureTab {
-                            tab_id: id,
-                            is_private: is_priv,
-                        });
                     } else {
                         return self.toggle_post_nesting_with_cross_quotes(
                             tabs, topo, id, &tab_kind, false,
@@ -627,23 +598,19 @@ impl ChanCore {
             AppCommand::NavigateNextNested => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let (nav, view_mode) = {
-                        let state = tabs.entry_or_default(id, is_priv);
-                        let nav = state.navigate_nested(&tab_kind, true);
-                        (nav, state.view_mode)
-                    };
-                    return self.scroll_to_nav_target(tabs, topo, out, &tab_kind, view_mode, nav);
+                    let tr = tabs
+                        .entry_or_default(id, is_priv)
+                        .navigate_nested(&tab_kind, true);
+                    return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
             AppCommand::NavigatePrevNested => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let (nav, view_mode) = {
-                        let state = tabs.entry_or_default(id, is_priv);
-                        let nav = state.navigate_nested(&tab_kind, false);
-                        (nav, state.view_mode)
-                    };
-                    return self.scroll_to_nav_target(tabs, topo, out, &tab_kind, view_mode, nav);
+                    let tr = tabs
+                        .entry_or_default(id, is_priv)
+                        .navigate_nested(&tab_kind, false);
+                    return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
             AppCommand::ToggleSubNesting => {
@@ -656,10 +623,6 @@ impl ChanCore {
                     ) {
                         tabs.entry_or_default(id, is_priv)
                             .toggle_all_op_comment_expansion(&tab_kind, &self.compiled_filters);
-                        self.push_view_hint(crate::core::ViewSyncHint::EnsureTab {
-                            tab_id: id,
-                            is_private: is_priv,
-                        });
                     } else {
                         return self.toggle_post_nesting_with_cross_quotes(
                             tabs, topo, id, &tab_kind, true,
@@ -670,20 +633,11 @@ impl ChanCore {
             AppCommand::CloseFocusedNestedPost => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let closed = {
-                        let state = tabs.entry_or_default(id, is_priv);
-                        state
-                            .close_focused_nested_post()
-                            .map(|nav| (nav, state.view_mode))
-                    };
-                    if let Some((nav, view_mode)) = closed {
-                        self.push_view_hint(crate::core::ViewSyncHint::EnsureTab {
-                            tab_id: id,
-                            is_private: is_priv,
-                        });
-                        self.push_view_hint(crate::core::ViewSyncHint::InvalidateTabAllLayouts(id));
-                        return self
-                            .scroll_to_nav_target(tabs, topo, out, &tab_kind, view_mode, nav);
+                    let closed = tabs
+                        .entry_or_default(id, is_priv)
+                        .close_focused_nested_post(&tab_kind);
+                    if let Some(tr) = closed {
+                        return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                     }
                 }
             }
@@ -697,7 +651,7 @@ impl ChanCore {
                 let page_delta = if let Some(id) = active_id {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let state = tabs.entry_or_default(id, is_priv);
-                    -(state.viewport_height * 0.85).max(200.0)
+                    -(state.viewport_height() * 0.85).max(200.0)
                 } else {
                     -500.0
                 };
@@ -707,7 +661,7 @@ impl ChanCore {
                 let page_delta = if let Some(id) = active_id {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let state = tabs.entry_or_default(id, is_priv);
-                    (state.viewport_height * 0.85).max(200.0)
+                    (state.viewport_height() * 0.85).max(200.0)
                 } else {
                     500.0
                 };
@@ -745,23 +699,19 @@ impl ChanCore {
             AppCommand::JumpBackward => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let (nav, view_mode) = {
-                        let state = tabs.entry_or_default(id, is_priv);
-                        let nav = state.jump_backward_in_tab(&tab_kind);
-                        (nav, state.view_mode)
-                    };
-                    return self.scroll_to_nav_target(tabs, topo, out, &tab_kind, view_mode, nav);
+                    let tr = tabs
+                        .entry_or_default(id, is_priv)
+                        .jump_backward_in_tab(&tab_kind);
+                    return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
             AppCommand::JumpForward => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let (nav, view_mode) = {
-                        let state = tabs.entry_or_default(id, is_priv);
-                        let nav = state.jump_forward_in_tab(&tab_kind);
-                        (nav, state.view_mode)
-                    };
-                    return self.scroll_to_nav_target(tabs, topo, out, &tab_kind, view_mode, nav);
+                    let tr = tabs
+                        .entry_or_default(id, is_priv)
+                        .jump_forward_in_tab(&tab_kind);
+                    return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
             AppCommand::CopyPostText => {
@@ -859,7 +809,7 @@ impl ChanCore {
                 if let Some(target_id) = Self::quick_reply_target_tab_id(topo) {
                     let is_currently_open = tabs
                         .get(target_id)
-                        .map(|s| s.draft.is_open)
+                        .map(|s| s.draft().is_open)
                         .unwrap_or(false);
                     if is_currently_open {
                         return self.handle_quick_reply_message(
@@ -882,7 +832,7 @@ impl ChanCore {
                 if let Some(target_id) = Self::quick_reply_target_tab_id(topo)
                     && tabs
                         .get(target_id)
-                        .map(|s| s.draft.is_open)
+                        .map(|s| s.draft().is_open)
                         .unwrap_or(false)
                 {
                     return self.handle_quick_reply_message(
@@ -897,7 +847,7 @@ impl ChanCore {
                 if let Some(target_id) = Self::quick_reply_target_tab_id(topo)
                     && tabs
                         .get(target_id)
-                        .map(|s| s.draft.is_open)
+                        .map(|s| s.draft().is_open)
                         .unwrap_or(false)
                 {
                     return self.handle_quick_reply_message(
@@ -916,7 +866,7 @@ impl ChanCore {
                             let state = tabs.entry_or_default(id, is_priv);
                             state
                                 .archive_threads()
-                                .and_then(|threads| threads.get(state.focused_idx))
+                                .and_then(|threads| threads.get(state.focused_idx()))
                                 .map(|r| (r.board.clone(), r.thread_no))
                         };
                         if let Some((board_code, thread_no)) = archive_target {
@@ -971,7 +921,7 @@ impl ChanCore {
                 if let Some(target_id) = Self::quick_reply_target_tab_id(topo)
                     && tabs
                         .get(target_id)
-                        .map(|s| s.draft.is_open)
+                        .map(|s| s.draft().is_open)
                         .unwrap_or(false)
                 {
                     return self.handle_quick_reply_message(
@@ -986,7 +936,7 @@ impl ChanCore {
                 if let Some(target_id) = Self::quick_reply_target_tab_id(topo)
                     && tabs
                         .get(target_id)
-                        .map(|s| s.draft.is_open)
+                        .map(|s| s.draft().is_open)
                         .unwrap_or(false)
                 {
                     return self.handle_quick_reply_message(
@@ -1000,39 +950,37 @@ impl ChanCore {
             AppCommand::NavigateNextYouReply => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let (nav, view_mode) = {
-                        let state = tabs.entry_or_default(id, is_priv);
-                        let nav = state.jump_to_you_reply(&tab_kind, &self.compiled_filters, true);
-                        (nav, state.view_mode)
-                    };
-                    return self.scroll_to_nav_target(tabs, topo, out, &tab_kind, view_mode, nav);
+                    let tr = tabs.entry_or_default(id, is_priv).jump_to_you_reply(
+                        &tab_kind,
+                        &self.compiled_filters,
+                        true,
+                    );
+                    return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
             AppCommand::NavigatePrevYouReply => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let (nav, view_mode) = {
-                        let state = tabs.entry_or_default(id, is_priv);
-                        let nav = state.jump_to_you_reply(&tab_kind, &self.compiled_filters, false);
-                        (nav, state.view_mode)
-                    };
-                    return self.scroll_to_nav_target(tabs, topo, out, &tab_kind, view_mode, nav);
+                    let tr = tabs.entry_or_default(id, is_priv).jump_to_you_reply(
+                        &tab_kind,
+                        &self.compiled_filters,
+                        false,
+                    );
+                    return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
             AppCommand::JumpToNewPosts => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let node_unread = Self::tab_unread_count(topo, id);
+                    let node_unread_you = Self::tab_unread_you_count(topo, id);
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let (nav, view_mode) = {
+                    let tr = {
                         let state = tabs.entry_or_default(id, is_priv);
-                        if state.unread_count == 0 && node_unread > 0 {
-                            state.unread_count = node_unread;
-                        }
-                        let nav = state.jump_to_new_posts(&tab_kind, &self.compiled_filters);
-                        (nav, state.view_mode)
+                        state.seed_unread_from_badge(node_unread, node_unread_you);
+                        state.jump_to_new_posts(&tab_kind, &self.compiled_filters)
                     };
                     self.sync_tab_unread_badges(tabs, topo, out, id);
-                    return self.scroll_to_nav_target(tabs, topo, out, &tab_kind, view_mode, nav);
+                    return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
                 }
             }
             AppCommand::TogglePostSelection => {
@@ -1071,304 +1019,12 @@ impl ChanCore {
         tab_kind: &TabKind,
         sub_only: bool,
     ) -> PluginTask<Message> {
-        use crate::core::ViewSyncHint;
         use crate::model::api::RequestPriority;
-        use crate::model::api::post::{
-            QuoteTarget, ResolvedQuote, encode_cross_thread_child_key, is_cross_thread_child_key,
-        };
-        use crate::model::archive_store::ArchiveStore;
-        use crate::model::session::PostStream;
 
         let is_priv = self.is_tab_private(tabs, topo, tab_id);
-        let root_single_thread = match tab_kind {
-            TabKind::View(ChanRoute::Thread {
-                board_code,
-                thread_no,
-                ..
-            }) => Some((ArchiveStore::clean_board(board_code), *thread_no)),
-            _ => None,
-        };
-
-        let cross_requests: Vec<(String, Option<u64>, u64)> = {
-            let state = tabs.entry_or_default(tab_id, is_priv);
-
-            if !sub_only {
-                let Some((root_key, mut local_targets, cross_items)) =
-                    state.post_stream(tab_kind).and_then(|stream| {
-                        let item = stream.get(state.focused_idx)?;
-                        let root_key = item.post.stream_key();
-                        let mut local_targets = Vec::new();
-                        match stream {
-                            PostStream::SingleThread { thread, .. } => {
-                                for reply_no in thread.replies_to(root_key) {
-                                    if reply_no != root_key
-                                        && thread.find_post(reply_no).is_some()
-                                        && !local_targets.contains(&reply_no)
-                                    {
-                                        local_targets.push(reply_no);
-                                    }
-                                }
-                            }
-                            PostStream::MergedContainer(items) => {
-                                for other in items {
-                                    let other_key = other.post.stream_key();
-                                    for quote in other.post.extract_quote_targets() {
-                                        if let QuoteTarget::Local(q_no) = quote
-                                            && q_no == root_key
-                                            && other_key != root_key
-                                            && !local_targets.contains(&other_key)
-                                        {
-                                            local_targets.push(other_key);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        let mut cross_items: Vec<(u64, String, Option<u64>, u64)> = Vec::new();
-                        for rq in item.post.extract_resolved_quotes(
-                            item.board_code,
-                            item.thread_no,
-                            |k| stream.find_by_no(k).is_some(),
-                        ) {
-                            match rq {
-                                ResolvedQuote::Local(q_no) => {
-                                    if q_no != root_key
-                                        && stream.find_by_no(q_no).is_some()
-                                        && !local_targets.contains(&q_no)
-                                    {
-                                        local_targets.push(q_no);
-                                    }
-                                }
-                                ResolvedQuote::CrossThread {
-                                    board_code,
-                                    thread_no,
-                                    post_key,
-                                } => {
-                                    let ck = encode_cross_thread_child_key(&board_code, post_key);
-                                    if !cross_items.iter().any(|(existing, ..)| *existing == ck) {
-                                        cross_items.push((ck, board_code, thread_no, post_key));
-                                    }
-                                }
-                                ResolvedQuote::CrossBoard(_) | ResolvedQuote::Url(_) => {}
-                            }
-                        }
-                        Some((root_key, local_targets, cross_items))
-                    })
-                else {
-                    return PluginTask::none();
-                };
-
-                let has_nested = state
-                    .nested_quotes
-                    .iter()
-                    .any(|(p, _)| p.first() == Some(&root_key));
-
-                if has_nested {
-                    state
-                        .nested_quotes
-                        .retain(|(p, _)| p.first() != Some(&root_key));
-                    state.retain_media_paths(|p| p == [root_key] || p.first() != Some(&root_key));
-                    state.set_focused_nested_path(None);
-                    state.set_pending_collapse_check(vec![root_key]);
-                    state.cross_quote_generation = state.cross_quote_generation.wrapping_add(1);
-                    self.push_view_hint(ViewSyncHint::EnsureTab {
-                        tab_id,
-                        is_private: is_priv,
-                    });
-                    self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
-                    return PluginTask::none();
-                }
-
-                local_targets.sort_unstable();
-                let added = !local_targets.is_empty() || !cross_items.is_empty();
-                for t_no in local_targets {
-                    state.nested_quotes.push((vec![root_key], t_no));
-                }
-                let mut reqs = Vec::with_capacity(cross_items.len());
-                for (ck, b, t_opt, pk) in cross_items {
-                    state.nested_quotes.push((vec![root_key], ck));
-                    reqs.push((b, t_opt, pk));
-                }
-                if added {
-                    state.set_pending_expand_check(vec![root_key]);
-                    state.cross_quote_generation = state.cross_quote_generation.wrapping_add(1);
-                }
-                reqs
-            } else {
-                let Some(root_key) = state
-                    .post_stream(tab_kind)
-                    .and_then(|s| s.get(state.focused_idx))
-                    .map(|item| item.post.stream_key())
-                else {
-                    return PluginTask::none();
-                };
-                let target_path = state
-                    .stream
-                    .sub_focus
-                    .clone()
-                    .unwrap_or_else(|| vec![root_key]);
-
-                let has_sub = state.nested_quotes.iter().any(|(p, _)| p == &target_path);
-                if has_sub {
-                    state
-                        .nested_quotes
-                        .retain(|(p, _)| !p.starts_with(&target_path));
-                    state.retain_media_paths(|p| {
-                        !p.starts_with(&target_path) || p == target_path.as_slice()
-                    });
-                    if state
-                        .focused_nested_path()
-                        .is_some_and(|fp| fp.starts_with(&target_path) && fp != target_path.as_slice())
-                    {
-                        state.set_focused_nested_path(
-                            (target_path.len() > 1).then(|| target_path.clone()),
-                        );
-                    }
-                    state.set_pending_collapse_check(target_path);
-                    state.cross_quote_generation = state.cross_quote_generation.wrapping_add(1);
-                    self.push_view_hint(ViewSyncHint::EnsureTab {
-                        tab_id,
-                        is_private: is_priv,
-                    });
-                    self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
-                    return PluginTask::none();
-                }
-
-                let expanded = state
-                    .post_and_thread_at_path(tab_kind, &target_path)
-                    .map(|(post, post_board, post_thread_no, opt_thread)| {
-                        let clean_pb = ArchiveStore::clean_board(&post_board);
-                        let is_cross_parent = target_path
-                            .last()
-                            .is_some_and(|&k| is_cross_thread_child_key(k))
-                            && root_single_thread.as_ref()
-                                != Some(&(clean_pb.clone(), post_thread_no));
-                        let p_key = post.stream_key();
-                        let mut local_targets = Vec::new();
-                        let mut cross_items: Vec<(u64, String, Option<u64>, u64)> = Vec::new();
-
-                        if let Some(t) = opt_thread {
-                            let replies: Vec<u64> = if is_cross_parent {
-                                state
-                                    .cross_threads_replies
-                                    .get(&(clean_pb.clone(), post_thread_no))
-                                    .and_then(|m| m.get(&p_key))
-                                    .cloned()
-                                    .unwrap_or_else(|| t.replies_to(p_key))
-                            } else {
-                                t.replies_to(p_key)
-                            };
-                            for reply_key in replies {
-                                if t.find_post(reply_key).is_none() {
-                                    continue;
-                                }
-                                if is_cross_parent {
-                                    let ck = encode_cross_thread_child_key(&clean_pb, reply_key);
-                                    if !target_path.contains(&ck)
-                                        && !cross_items.iter().any(|(e, ..)| *e == ck)
-                                    {
-                                        cross_items.push((
-                                            ck,
-                                            clean_pb.clone(),
-                                            Some(post_thread_no),
-                                            reply_key,
-                                        ));
-                                    }
-                                } else if !target_path.contains(&reply_key)
-                                    && !local_targets.contains(&reply_key)
-                                {
-                                    local_targets.push(reply_key);
-                                }
-                            }
-                        } else if let Some(PostStream::MergedContainer(items)) =
-                            state.post_stream(tab_kind)
-                        {
-                            for other in items {
-                                let other_key = other.post.stream_key();
-                                for quote in other.post.extract_quote_targets() {
-                                    if let QuoteTarget::Local(q_no) = quote
-                                        && q_no == p_key
-                                        && !target_path.contains(&other_key)
-                                        && !local_targets.contains(&other_key)
-                                    {
-                                        local_targets.push(other_key);
-                                    }
-                                }
-                            }
-                        }
-
-                        for rq in post.extract_resolved_quotes(
-                            &clean_pb,
-                            post_thread_no,
-                            |k| {
-                                if let Some(t) = opt_thread {
-                                    t.find_post(k).is_some()
-                                } else {
-                                    state
-                                        .post_stream(tab_kind)
-                                        .is_some_and(|s| s.find_by_no(k).is_some())
-                                }
-                            },
-                        ) {
-                            match rq {
-                                ResolvedQuote::Local(q_key) => {
-                                    if is_cross_parent {
-                                        let ck = encode_cross_thread_child_key(&clean_pb, q_key);
-                                        if !target_path.contains(&ck)
-                                            && !cross_items.iter().any(|(e, ..)| *e == ck)
-                                        {
-                                            cross_items.push((
-                                                ck,
-                                                clean_pb.clone(),
-                                                Some(post_thread_no),
-                                                q_key,
-                                            ));
-                                        }
-                                    } else if !target_path.contains(&q_key)
-                                        && !local_targets.contains(&q_key)
-                                    {
-                                        local_targets.push(q_key);
-                                    }
-                                }
-                                ResolvedQuote::CrossThread {
-                                    board_code,
-                                    thread_no,
-                                    post_key,
-                                } => {
-                                    let ck = encode_cross_thread_child_key(&board_code, post_key);
-                                    if !target_path.contains(&ck)
-                                        && !cross_items.iter().any(|(e, ..)| *e == ck)
-                                    {
-                                        cross_items.push((ck, board_code, thread_no, post_key));
-                                    }
-                                }
-                                ResolvedQuote::CrossBoard(_) | ResolvedQuote::Url(_) => {}
-                            }
-                        }
-
-                        (local_targets, cross_items)
-                    });
-
-                let Some((mut local_targets, cross_items)) = expanded else {
-                    return PluginTask::none();
-                };
-                local_targets.sort_unstable();
-                let added = !local_targets.is_empty() || !cross_items.is_empty();
-                for t_no in local_targets {
-                    state.nested_quotes.push((target_path.clone(), t_no));
-                }
-                let mut reqs = Vec::with_capacity(cross_items.len());
-                for (ck, b, t_opt, pk) in cross_items {
-                    state.nested_quotes.push((target_path.clone(), ck));
-                    reqs.push((b, t_opt, pk));
-                }
-                if added {
-                    state.set_pending_expand_check(target_path);
-                    state.cross_quote_generation = state.cross_quote_generation.wrapping_add(1);
-                }
-                reqs
-            }
-        };
+        let cross_requests = tabs
+            .entry_or_default(tab_id, is_priv)
+            .toggle_post_nesting_resolved(tab_kind, sub_only);
 
         let mut tasks = Vec::new();
         for (b, t_opt, pk) in cross_requests {
@@ -1385,11 +1041,6 @@ impl ChanCore {
                 tasks.push(t);
             }
         }
-        self.push_view_hint(ViewSyncHint::EnsureTab {
-            tab_id,
-            is_private: is_priv,
-        });
-        self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
         PluginTask::batch(tasks)
     }
 }

@@ -25,8 +25,8 @@ fn test_container_tab_jk_navigation_and_images() {
 
     {
         let state = app.tab_mut(c1);
-        state.merged_session_mut().thread_ids = vec![t1];
-        state.merged_session_mut().posts = vec![
+        state.set_merged_container_thread_ids(vec![t1]);
+        state.set_merged_posts(vec![
             rschan::gui::components::container_merged_view::MergedPostItem {
                 post: rschan::model::api::post::Post {
                     no: 100,
@@ -69,8 +69,8 @@ fn test_container_tab_jk_navigation_and_images() {
                 board_code: "v".to_string(),
                 thread_no: 200,
             },
-        ];
-        state.focused_idx = 0;
+        ]);
+        state.focus_item(0);
     }
 
     // 2. Render view: confirms container view with images renders cleanly without panic
@@ -78,29 +78,29 @@ fn test_container_tab_jk_navigation_and_images() {
 
     // 3. Test 'j' navigation (NavigateNext) moves from index 0 -> 1
     let _ = app.cmd(rschan::model::command::AppCommand::NavigateNext);
-    assert_eq!(app.tab(c1).focused_idx, 1);
+    assert_eq!(app.tab(c1).focused_idx(), 1);
 
     // 4. Test 'j' navigation moves from index 1 -> 2
     let _ = app.cmd(rschan::model::command::AppCommand::NavigateNext);
-    assert_eq!(app.tab(c1).focused_idx, 2);
+    assert_eq!(app.tab(c1).focused_idx(), 2);
 
     // 5. Test 'k' navigation (NavigatePrev) moves from index 2 -> 1
     let _ = app.cmd(rschan::model::command::AppCommand::NavigatePrev);
-    assert_eq!(app.tab(c1).focused_idx, 1);
+    assert_eq!(app.tab(c1).focused_idx(), 1);
 
     // 6. Test 'G' navigation (NavigateBottom) moves to last post (index 2)
     let _ = app.cmd(rschan::model::command::AppCommand::NavigateBottom);
-    assert_eq!(app.tab(c1).focused_idx, 2);
+    assert_eq!(app.tab(c1).focused_idx(), 2);
 
     // 7. Test 'g' navigation (NavigateTop) moves to first post (index 0)
     let _ = app.cmd(rschan::model::command::AppCommand::NavigateTop);
-    assert_eq!(app.tab(c1).focused_idx, 0);
+    assert_eq!(app.tab(c1).focused_idx(), 0);
 
     // 8. Test clicking a post card in container selects it
     let _ = app.send(Message::PostStream(
         rschan::gui::components::PostStreamMessage::PostFocused(2),
     ));
-    assert_eq!(app.tab(c1).focused_idx, 2);
+    assert_eq!(app.tab(c1).focused_idx(), 2);
 
     // 9. Test toggling media expansion in container via click
     let _ = app.send(Message::PostStream(
@@ -113,7 +113,7 @@ fn test_container_tab_jk_navigation_and_images() {
     assert!(!app.tab(c1).is_media_path_expanded(&[100]));
 
     // 10. Test 'e' keybind (ToggleInlineExpand) expands selected post media in container tab
-    app.tab_mut(c1).focused_idx = 0; // Post 100
+    app.tab_mut(c1).focus_item(0); // Post 100
     let _ = app.cmd(rschan::model::command::AppCommand::ToggleInlineExpand);
     assert!(
         app.tab(c1).is_media_path_expanded(&[100]),
@@ -149,7 +149,11 @@ fn test_container_tab_jk_navigation_and_images() {
         board_code: "wsg".to_string(),
         thread_no: 300,
     };
-    app.tab_mut(c1).merged_session_mut().posts.push(gif_post);
+    {
+        let mut posts = app.tab(c1).merged_posts().to_vec();
+        posts.push(gif_post);
+        app.tab_mut(c1).set_merged_posts(posts);
+    }
     app.tab_mut(c1).set_media_expanded_at_path(&[300], true);
 
     // Check that subscription detects expanded GIF in container tab and creates animation ticker
@@ -196,7 +200,7 @@ fn test_merged_container_invalidates_when_children_change() {
         ]),
     });
 
-    app.tab_mut(container_id).merged_session_mut().thread_ids = vec![t1];
+    app.tab_mut(container_id).set_merged_container_thread_ids(vec![t1]);
     assert_eq!(app.tab(container_id).merged_posts().len(), 1);
 
     // 3. Add second child thread under container
@@ -246,8 +250,8 @@ fn test_container_reply_nesting_and_actions() {
 
     {
         let state = app.tab_mut(c1);
-        state.merged_session_mut().thread_ids = vec![t1];
-        state.merged_session_mut().posts = vec![
+        state.set_merged_container_thread_ids(vec![t1]);
+        state.set_merged_posts(vec![
             rschan::gui::components::container_merged_view::MergedPostItem {
                 post: rschan::model::api::post::Post {
                     no: 500,
@@ -278,8 +282,7 @@ fn test_container_reply_nesting_and_actions() {
                 board_code: "v".to_string(),
                 thread_no: 600,
             },
-        ];
-        state.bump_body_pool_clear_epoch();
+        ]);
     }
     app.ensure_comment_contents(c1);
 
@@ -292,7 +295,7 @@ fn test_container_reply_nesting_and_actions() {
     ));
 
     assert!(
-        app.tab(c1).nested_quotes.contains(&(vec![500], 501)),
+        app.tab(c1).nested_quotes().contains(&(vec![500], 501)),
         "Container state must contain nested quote (vec![500], 501)"
     );
 
@@ -308,22 +311,22 @@ fn test_container_reply_nesting_and_actions() {
         },
     ));
     assert!(
-        !app.tab(c1).nested_quotes.contains(&(vec![500], 501)),
+        !app.tab(c1).nested_quotes().contains(&(vec![500], 501)),
         "Container state must remove unnested quote"
     );
 
     // 5. Test 'c' keybind (TogglePostNesting) on post 500 in container view
-    app.tab_mut(c1).focused_idx = 0; // Post 500
+    app.tab_mut(c1).focus_item(0); // Post 500
     let _ = app.cmd(rschan::model::command::AppCommand::TogglePostNesting);
     assert!(
-        app.tab(c1).nested_quotes.contains(&(vec![500], 501)),
+        app.tab(c1).nested_quotes().contains(&(vec![500], 501)),
         "'c' keybind must toggle nesting of replies for selected post in container"
     );
 
     // 6. Test 'c' keybind again collapses nested replies
     let _ = app.cmd(rschan::model::command::AppCommand::TogglePostNesting);
     assert!(
-        !app.tab(c1).nested_quotes.contains(&(vec![500], 501)),
+        !app.tab(c1).nested_quotes().contains(&(vec![500], 501)),
         "'c' keybind must collapse nested replies when toggled again"
     );
 
@@ -383,7 +386,7 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
             ],
             ..Default::default()
         }));
-        state_t1.unread_count = 2;
+        state_t1.seed_unread_from_badge(2, 0);
     }
     app.set_primary_badge(t1, 2);
 
@@ -410,7 +413,7 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
             ],
             ..Default::default()
         }));
-        state_t2.unread_count = 2;
+        state_t2.seed_unread_from_badge(2, 0);
     }
     app.set_primary_badge(t2, 2);
 
@@ -421,8 +424,8 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
     let _ = app.select_tab(c1);
     {
         let state_c1 = app.tab_mut(c1);
-        state_c1.merged_session_mut().thread_ids = vec![t1, t2];
-        state_c1.merged_session_mut().posts = vec![
+        state_c1.set_merged_container_thread_ids(vec![t1, t2]);
+        state_c1.set_merged_posts(vec![
             rschan::gui::components::container_merged_view::MergedPostItem {
                 post: rschan::model::api::post::Post {
                     no: 100,
@@ -477,7 +480,7 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
                 board_code: "v".to_string(),
                 thread_no: 200,
             },
-        ];
+        ]);
     }
 
     // 4. Focus on index 2 (post 101 of thread 100)
@@ -487,27 +490,28 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
 
     // Thread 100 was read up to post 101 (index 1 of 3 -> 1 unread remaining)
     assert_eq!(app.tree().nodes[&t1].badge.primary_count, 1);
-    assert_eq!(app.tab(t1).unread_count, 1);
+    assert_eq!(app.tab(t1).unread_count(), 1);
     // Thread 200 has only seen post 200 (index 0 of 3 -> 2 unread remaining)
     assert_eq!(app.tree().nodes[&t2].badge.primary_count, 2);
-    assert_eq!(app.tab(t2).unread_count, 2);
+    assert_eq!(app.tab(t2).unread_count(), 2);
     // Container cumulative unread is now 1 + 2 = 3
     assert_eq!(app.tree().total_primary_count(c1), 3);
 
     // 5. Scroll all the way to the bottom of the container (scroll_y = 1500.0 >= 2000 - 500 - 60)
     {
         let state_c1 = app.tab_mut(c1);
-        state_c1.content_height = 2000.0;
-        state_c1.viewport_height = 500.0;
-        state_c1.scroll_y = 1500.0;
+        let vw = state_c1.viewport_width();
+        state_c1.set_content_height(2000.0);
+        state_c1.set_viewport_size(vw, 500.0);
+        state_c1.set_scroll_y(1500.0);
     }
     app.recompute_container_unread_counts(c1);
 
     // Both threads must now have unread_count = 0
     assert_eq!(app.tree().nodes[&t1].badge.primary_count, 0);
-    assert_eq!(app.tab(t1).unread_count, 0);
+    assert_eq!(app.tab(t1).unread_count(), 0);
     assert_eq!(app.tree().nodes[&t2].badge.primary_count, 0);
-    assert_eq!(app.tab(t2).unread_count, 0);
+    assert_eq!(app.tab(t2).unread_count(), 0);
     // Container cumulative unread is now 0
     assert_eq!(app.tree().total_primary_count(c1), 0);
 }
@@ -564,8 +568,8 @@ fn test_open_selected_from_container_focuses_correct_post_on_unvisited_thread() 
     let _ = app.select_tab(c1);
     {
         let state_c1 = app.tab_mut(c1);
-        state_c1.merged_session_mut().thread_ids = vec![t1];
-        state_c1.merged_session_mut().posts = vec![
+        state_c1.set_merged_container_thread_ids(vec![t1]);
+        state_c1.set_merged_posts(vec![
             rschan::gui::components::container_merged_view::MergedPostItem {
                 post: rschan::model::api::post::Post {
                     no: 100,
@@ -593,10 +597,10 @@ fn test_open_selected_from_container_focuses_correct_post_on_unvisited_thread() 
                 board_code: "g".to_string(),
                 thread_no: 100,
             },
-        ];
+        ]);
 
         // Focus post 101 (index 1) in container view
-        state_c1.focused_idx = 1;
+        state_c1.focus_item(1);
     }
 
     // 4. Press 'Shift+o' (OpenImageExternal) from container view to visit original post/thread
@@ -607,9 +611,9 @@ fn test_open_selected_from_container_focuses_correct_post_on_unvisited_thread() 
 
     // 6. Target post 101 must be focused (focused_idx = 1), NOT post 100 (focused_idx = 0)!
     let state_t1 = app.tab(t1);
-    assert_eq!(state_t1.focused_idx, 1, "focused_idx must be 1 for post 101!");
+    assert_eq!(state_t1.focused_idx(), 1, "focused_idx must be 1 for post 101!");
     assert_eq!(
-        state_t1.thread_data().unwrap().posts[state_t1.focused_idx].no,
+        state_t1.thread_data().unwrap().posts[state_t1.focused_idx()].no,
         101
     );
 }
@@ -708,8 +712,8 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
     let _ = app.select_tab(c1);
     {
         let state_c1 = app.tab_mut(c1);
-        state_c1.merged_session_mut().thread_ids = vec![t1, t2];
-        state_c1.merged_session_mut().posts = vec![
+        state_c1.set_merged_container_thread_ids(vec![t1, t2]);
+        state_c1.set_merged_posts(vec![
             rschan::gui::components::container_merged_view::MergedPostItem {
                 post: rschan::model::api::post::Post {
                     no: 100,
@@ -764,7 +768,7 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
                 board_code: "v".to_string(),
                 thread_no: 200,
             },
-        ];
+        ]);
     }
 
     // 4. Focus post index 3 (post 201 of thread 200). We are way past all posts of t1 (posts 100, 101 are not in view)
@@ -815,8 +819,8 @@ fn test_container_merged_view_images_only_gallery_mode_and_keybinds() {
     let _ = app.select_tab(c1);
     {
         let state = app.tab_mut(c1);
-        state.merged_session_mut().thread_ids = vec![t1, t2];
-        state.merged_session_mut().posts = vec![
+        state.set_merged_container_thread_ids(vec![t1, t2]);
+        state.set_merged_posts(vec![
             rschan::gui::components::container_merged_view::MergedPostItem {
                 post: rschan::model::api::post::Post {
                     no: 100,
@@ -855,8 +859,8 @@ fn test_container_merged_view_images_only_gallery_mode_and_keybinds() {
                 board_code: "v".to_string(),
                 thread_no: 200,
             },
-        ];
-        state.focused_idx = 0;
+        ]);
+        state.focus_item(0);
     }
 
     // View renders cleanly with toolbar and search bar
@@ -894,15 +898,15 @@ fn test_container_merged_view_images_only_gallery_mode_and_keybinds() {
 
     // 4. Toggle Images Only ('i')
     let _ = app.cmd(rschan::model::command::AppCommand::ToggleImagesOnly);
-    assert_eq!(app.tab(c1).view_mode, ThreadViewMode::ImagesOnly);
+    assert_eq!(app.tab(c1).view_mode(), ThreadViewMode::ImagesOnly);
 
     // NavigateNext ('j') skips post 101 (text only) and steps directly to post 200 (index 2)
     let _ = app.cmd(rschan::model::command::AppCommand::NavigateNext);
-    assert_eq!(app.tab(c1).focused_idx, 2);
+    assert_eq!(app.tab(c1).focused_idx(), 2);
 
     // 5. Toggle Gallery Mode ('v')
     let _ = app.cmd(rschan::model::command::AppCommand::ToggleGallery);
-    assert_eq!(app.tab(c1).view_mode, ThreadViewMode::Gallery);
+    assert_eq!(app.tab(c1).view_mode(), ThreadViewMode::Gallery);
 
     // Gallery renders cleanly
     drop(app.view());
@@ -967,8 +971,8 @@ fn test_container_shift_o_jumps_in_same_merged_view() {
 
     {
         let state = app.tab_mut(c_id);
-        state.merged_session_mut().thread_ids = vec![t200, t300];
-        state.merged_session_mut().posts = vec![
+        state.set_merged_container_thread_ids(vec![t200, t300]);
+        state.set_merged_posts(vec![
             MergedPostItem {
                 board_code: "g".to_string(),
                 thread_no: 200,
@@ -984,9 +988,9 @@ fn test_container_shift_o_jumps_in_same_merged_view() {
                 thread_no: 300,
                 post: p300,
             },
-        ];
-        state.focused_idx = 0;
-        state.nested_quotes.push((vec![200], 205));
+        ]);
+        state.focus_item(0);
+        let _ = state.toggle_quote_at_path(vec![200], 205);
         state.set_focused_nested_path(Some(vec![200, 205]));
     }
 
@@ -1001,7 +1005,8 @@ fn test_container_shift_o_jumps_in_same_merged_view() {
     );
     let state = app.tab(c_id);
     assert_eq!(
-        state.focused_idx, 1,
+        state.focused_idx(),
+        1,
         "Must jump to post 205 (index 1) in same merged container view"
     );
     assert_eq!(
@@ -1012,7 +1017,7 @@ fn test_container_shift_o_jumps_in_same_merged_view() {
     // Jump list recorded the jump, so JumpBackward (Ctrl+o) returns to post 200 with nested path
     let _ = app.cmd(AppCommand::JumpBackward);
     let state = app.tab(c_id);
-    assert_eq!(state.focused_idx, 0, "Must jump back to post 200");
+    assert_eq!(state.focused_idx(), 0, "Must jump back to post 200");
     assert_eq!(
         state.focused_nested_path(),
         Some(&[200, 205][..]),
@@ -1022,5 +1027,5 @@ fn test_container_shift_o_jumps_in_same_merged_view() {
     // JumpForward (Ctrl+i) moves forward to post 205 again
     let _ = app.cmd(AppCommand::JumpForward);
     let state = app.tab(c_id);
-    assert_eq!(state.focused_idx, 1, "Must jump forward to post 205");
+    assert_eq!(state.focused_idx(), 1, "Must jump forward to post 205");
 }

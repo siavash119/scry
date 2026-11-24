@@ -478,7 +478,7 @@ fn test_egui_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_notfou
         .map(|s| {
             let exp = s.media_expansion_mode_at_path(&unavail_path).is_expanded();
             let flag = s
-                .cross_threads
+                .cross_threads()
                 .get(&("v".to_string(), 888))
                 .and_then(|th| th.find_post(1002))
                 .is_some_and(|p| p.archive_media_unavailable);
@@ -503,7 +503,7 @@ fn test_egui_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_notfou
     let draft_com = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(main_tab_id))
-        .map(|s| s.draft.comment.clone())
+        .map(|s| s.draft().comment.clone())
         .expect("draft comment");
     assert!(
         draft_com.contains(">>>/v/999"),
@@ -616,7 +616,7 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
     async fn resolve_pending_cross_quotes(app: &mut common::TestApp, tab_id: u64) {
         let pending: Vec<(u64, String, Option<u64>, u64)> = app
             .tab(tab_id)
-            .cross_quote_states
+            .cross_quote_states()
             .iter()
             .filter_map(|(&ck, st)| match st {
                 CrossQuoteState::Loading {
@@ -690,8 +690,7 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
     });
     {
         let st = app.tab_mut(tab_id);
-        st.viewport_width = 1280.0;
-        st.viewport_height = 960.0;
+        st.set_viewport_size(1280.0, 960.0);
     }
 
     let renderer = <iced::Renderer as Headless>::new(
@@ -734,7 +733,7 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
     ));
     assert!(
         matches!(
-            app.tab(tab_id).cross_quote_states.get(&key_v_999),
+            app.tab(tab_id).cross_quote_states().get(&key_v_999),
             Some(CrossQuoteState::Loading { .. })
         ),
         "CrossQuoteState must start in Loading"
@@ -746,7 +745,7 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
 
     resolve_pending_cross_quotes(&mut app, tab_id).await;
     assert_eq!(
-        app.tab(tab_id).cross_quote_states.get(&key_v_999),
+        app.tab(tab_id).cross_quote_states().get(&key_v_999),
         Some(&CrossQuoteState::Resolved {
             board_code: "v".to_string(),
             thread_no: 888,
@@ -843,7 +842,7 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
     ));
     let p_1002 = app
         .tab(tab_id)
-        .cross_threads
+        .cross_threads()
         .get(&("v".to_string(), 888))
         .and_then(|th| th.find_post(1002))
         .cloned()
@@ -871,7 +870,7 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
     );
     assert!(
         app.tab(tab_id)
-            .cross_threads
+            .cross_threads()
             .get(&("v".to_string(), 888))
             .and_then(|th| th.find_post(1002))
             .is_some_and(|p| p.archive_media_unavailable),
@@ -935,7 +934,7 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
         },
     ));
     assert!(
-        app.tab(tab_id).draft.comment.contains(">>>/v/999"),
+        app.tab(tab_id).draft().comment.contains(">>>/v/999"),
         "Quoting cross-board post #999 must insert >>>/v/999"
     );
 
@@ -975,11 +974,11 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
     );
     // Because /g/200 was already archived during bulk `c`, TabActivated loaded it from ArchiveStore
     // and immediately resolved target post #201 (index 1)!
-    assert_eq!(app.tab(active_id).focused_idx, 1);
+    assert_eq!(app.tab(active_id).focused_idx(), 1);
     assert_eq!(
         app.tab(active_id)
             .thread_data()
-            .and_then(|t| t.posts.get(app.tab(active_id).focused_idx))
+            .and_then(|t| t.posts.get(app.tab(active_id).focused_idx()))
             .map(|p| p.no),
         Some(201)
     );

@@ -213,123 +213,44 @@ pub enum MediaToggleOutcome {
     },
 }
 
-/// Pure domain scroll/focus target returned by `TabSession` navigation methods.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NavTarget {
-    None,
-    FocusCard {
-        item_no: u64,
-        nested_path: Option<NestedReplyPath>,
-        is_down: bool,
-    },
-    FocusPostBody {
-        item_no: u64,
-        nested_path: Option<NestedReplyPath>,
-        is_down: bool,
-    },
-    AlignCard {
-        item_no: u64,
-        nested_path: Option<NestedReplyPath>,
-        align_top: bool,
-    },
-    AlignPostBody {
-        item_no: u64,
-        nested_path: Option<NestedReplyPath>,
-        align_top: bool,
-    },
-    SnapStart,
-    SnapEnd,
+/// Capacity of the per-tab bounded dirty-post ring buffer backing [`TabSession::dirty_posts_since`].
+pub const DIRTY_POST_RING_CAPACITY: usize = 64;
+
+/// Six monotonic revision counters tracking independent mutation axes on [`TabSession`]
+/// so toolkit `PluginView`s reconcile presentation caches lazily via pull-based diffing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SessionRevisions {
+    pub route_epoch: u64,
+    pub stream_items_epoch: u64,
+    pub comments_epoch: u64,
+    pub layout_epoch: u64,
+    pub draft_epoch: u64,
+    pub focus_epoch: u64,
 }
 
-impl NavTarget {
-    pub fn to_scroll_target(&self) -> Option<bough_core::StreamScrollTarget<NestedReplyPath>> {
-        match self {
-            Self::None => None,
-            Self::FocusCard {
-                item_no,
-                nested_path,
-                is_down,
-            } => Some(bough_core::StreamScrollTarget::FocusStep {
-                index: *item_no as usize,
-                sub_key: nested_path.clone(),
-                is_down: *is_down,
-            }),
-            Self::FocusPostBody {
-                item_no,
-                nested_path,
-                is_down,
-            } => Some(bough_core::StreamScrollTarget::FocusBody {
-                index: *item_no as usize,
-                sub_key: nested_path.clone(),
-                is_down: *is_down,
-            }),
-            Self::AlignCard {
-                item_no,
-                nested_path,
-                align_top,
-            } => Some(bough_core::StreamScrollTarget::AlignEdge {
-                index: *item_no as usize,
-                sub_key: nested_path.clone(),
-                align_top: *align_top,
-            }),
-            Self::AlignPostBody {
-                item_no,
-                nested_path,
-                align_top,
-            } => Some(bough_core::StreamScrollTarget::AlignBody {
-                index: *item_no as usize,
-                sub_key: nested_path.clone(),
-                align_top: *align_top,
-            }),
-            Self::SnapStart => Some(bough_core::StreamScrollTarget::SnapStart),
-            Self::SnapEnd => Some(bough_core::StreamScrollTarget::SnapEnd),
-        }
-    }
+/// Bounded per-post invalidation delta since a caller's last observed `layout_epoch`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DirtyPosts<'a> {
+    None,
+    Posts(&'a [u64]),
+    All,
+}
 
-    pub fn from_scroll_target(
-        target: bough_core::StreamScrollTarget<NestedReplyPath>,
-    ) -> Self {
-        match target {
-            bough_core::StreamScrollTarget::FocusStep {
-                index,
-                sub_key,
-                is_down,
-            } => Self::FocusCard {
-                item_no: index as u64,
-                nested_path: sub_key,
-                is_down,
-            },
-            bough_core::StreamScrollTarget::FocusBody {
-                index,
-                sub_key,
-                is_down,
-            } => Self::FocusPostBody {
-                item_no: index as u64,
-                nested_path: sub_key,
-                is_down,
-            },
-            bough_core::StreamScrollTarget::AlignEdge {
-                index,
-                sub_key,
-                align_top,
-            } => Self::AlignCard {
-                item_no: index as u64,
-                nested_path: sub_key,
-                align_top,
-            },
-            bough_core::StreamScrollTarget::AlignBody {
-                index,
-                sub_key,
-                align_top,
-            } => Self::AlignPostBody {
-                item_no: index as u64,
-                nested_path: sub_key,
-                align_top,
-            },
-            bough_core::StreamScrollTarget::SnapStart => Self::SnapStart,
-            bough_core::StreamScrollTarget::SnapEnd => Self::SnapEnd,
-        }
-    }
+/// Domain effects produced by a [`TabSession`] state transition: optional toolkit-free
+/// [`bough_runtime::ScrollOp`], updated [`bough_core::TabBadge`], and auto-resolved tab title.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SessionTransition {
+    pub scroll: Option<bough_runtime::ScrollOp>,
+    pub badge: Option<bough_core::TabBadge>,
+    pub auto_title: Option<String>,
+}
+
+/// Summary returned by [`TabSession::record_scrolled_viewport`] after updating stream viewport metrics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrolledViewportInfo {
+    pub within_deadband: bool,
+    pub y_unchanged: bool,
+    pub suppress_clamp: bool,
 }
 
 /// Deferred post-render layout/bounds check request queued by `TabSession` state mutations.
@@ -652,62 +573,50 @@ pub enum RouteSession {
 }
 
 /// Toolkit-free per-tab domain session owning a route-typed [`RouteSession`], sibling [`PostDraft`],
-/// embedded [`bough_core::VirtualStream`] (`stream`), recursive quote nesting (`nested_quotes`),
-/// and [`JumpList`].
+/// embedded [`bough_core::VirtualStream`], recursive quote nesting, [`JumpList`], and monotonic
+/// [`SessionRevisions`] for pull-based view reconciliation.
 #[derive(Debug, Clone)]
 pub struct TabSession {
-    pub route: RouteSession,
-    pub stream: bough_core::VirtualStream<NestedReplyPath>,
-    pub draft: PostDraft,
-    pub delete_confirm: Option<DeleteConfirmationState>,
-    pub search_filter: String,
-    pub view_mode: ThreadViewMode,
-    pub nested_quotes: Vec<(NestedReplyPath, u64)>,
-    pub unread_count: usize,
-    pub in_page_search_query: String,
-    pub in_page_search_highlight: bool,
-    pub pending_scroll_target: Option<u64>,
-    pub pending_scroll_target_seq: u64,
-    pub jump_list: JumpList,
-    pub you_posts: HashMap<u64, String>,
-    pub cross_board_you_posts: HashMap<String, HashMap<u64, String>>,
-    pub db_synced_you_posts: std::collections::HashSet<u64>,
-    pub explicitly_marked_you: HashMap<u64, (Option<String>, String)>,
-    pub explicitly_unmarked_you: std::collections::HashSet<u64>,
-    pub you_posts_loaded: bool,
-    pub unread_you_count: usize,
-    pub selected_posts: std::collections::BTreeSet<u64>,
-    pub screenshot_status: Option<String>,
-    pub screenshot_status_set_at: Option<std::time::Instant>,
-    pub latest_screenshot_seq: u64,
-    pub cf_challenge: Option<CloudflareChallengeBanner>,
-    pub show_archive_subposts: bool,
-    pub cross_quote_states: HashMap<u64, CrossQuoteState>,
-    pub cross_threads: HashMap<(String, u64), std::sync::Arc<Thread>>,
-    pub cross_threads_replies: HashMap<(String, u64), std::sync::Arc<ThreadRepliesMap>>,
-    pub negative_cross_posts: std::collections::HashSet<(String, u64)>,
-    pub cross_quote_generation: u64,
-    pub body_pool_clear_epoch: u64,
-    pub stream_index_cache: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<StreamIndexData>>>>,
-    pub visibility_cache: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<StreamVisibilityCache>>>>,
+    route: RouteSession,
+    stream: bough_core::VirtualStream<NestedReplyPath>,
+    draft: PostDraft,
+    delete_confirm: Option<DeleteConfirmationState>,
+    search_filter: String,
+    view_mode: ThreadViewMode,
+    nested_quotes: Vec<(NestedReplyPath, u64)>,
+    unread_count: usize,
+    in_page_search_query: String,
+    in_page_search_highlight: bool,
+    pending_scroll_target: Option<u64>,
+    pending_scroll_target_seq: u64,
+    jump_list: JumpList,
+    you_posts: HashMap<u64, String>,
+    cross_board_you_posts: HashMap<String, HashMap<u64, String>>,
+    db_synced_you_posts: std::collections::HashSet<u64>,
+    explicitly_marked_you: HashMap<u64, (Option<String>, String)>,
+    explicitly_unmarked_you: std::collections::HashSet<u64>,
+    you_posts_loaded: bool,
+    unread_you_count: usize,
+    selected_posts: std::collections::BTreeSet<u64>,
+    screenshot_status: Option<String>,
+    screenshot_status_set_at: Option<std::time::Instant>,
+    latest_screenshot_seq: u64,
+    cf_challenge: Option<CloudflareChallengeBanner>,
+    show_archive_subposts: bool,
+    cross_quote_states: HashMap<u64, CrossQuoteState>,
+    cross_threads: HashMap<(String, u64), std::sync::Arc<Thread>>,
+    cross_threads_replies: HashMap<(String, u64), std::sync::Arc<ThreadRepliesMap>>,
+    negative_cross_posts: std::collections::HashSet<(String, u64)>,
+    revisions: SessionRevisions,
+    dirty_base_epoch: u64,
+    dirty_all_epoch: u64,
+    dirty_posts_buf: Vec<u64>,
+    stream_index_cache: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<StreamIndexData>>>>,
+    visibility_cache: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<StreamVisibilityCache>>>>,
 }
 
 /// Precomputed per-post backlink map (`post_key -> [reply_post_keys]`) for a cached thread.
 pub type ThreadRepliesMap = HashMap<u64, Vec<u64>>;
-
-impl std::ops::Deref for TabSession {
-    type Target = bough_core::VirtualStream<NestedReplyPath>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.stream
-    }
-}
-
-impl std::ops::DerefMut for TabSession {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.stream
-    }
-}
 
 impl Default for TabSession {
     fn default() -> Self {
@@ -742,8 +651,10 @@ impl Default for TabSession {
             cross_threads: HashMap::new(),
             cross_threads_replies: HashMap::new(),
             negative_cross_posts: std::collections::HashSet::new(),
-            cross_quote_generation: 0,
-            body_pool_clear_epoch: 0,
+            revisions: SessionRevisions::default(),
+            dirty_base_epoch: 0,
+            dirty_all_epoch: 0,
+            dirty_posts_buf: Vec::new(),
             stream_index_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
             visibility_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
         }
@@ -751,6 +662,877 @@ impl Default for TabSession {
 }
 
 impl TabSession {
+    /// Constructs a default `TabSession` seeded with initial viewport dimensions and archive-subpost visibility.
+    pub fn with_default_viewport(
+        show_archive_subposts: bool,
+        viewport_width: f32,
+        viewport_height: f32,
+    ) -> Self {
+        let mut s = Self {
+            show_archive_subposts,
+            ..Default::default()
+        };
+        s.stream.viewport_width = viewport_width;
+        s.stream.viewport_height = viewport_height;
+        s
+    }
+
+    /// Returns the monotonic [`SessionRevisions`] counters for pull-based view cache reconciliation.
+    pub fn revisions(&self) -> SessionRevisions {
+        self.revisions
+    }
+
+    /// Returns the last `layout_epoch` at which all card layouts were invalidated (`DirtyPosts::All`).
+    pub fn dirty_all_epoch(&self) -> u64 {
+        self.dirty_all_epoch
+    }
+
+    /// Read-only view of the underlying [`bough_core::VirtualStream`].
+    pub fn stream(&self) -> &bough_core::VirtualStream<NestedReplyPath> {
+        &self.stream
+    }
+
+    pub fn focused_idx(&self) -> usize {
+        self.stream.focused_idx
+    }
+
+    pub fn scroll_y(&self) -> f32 {
+        self.stream.scroll_y
+    }
+
+    pub fn viewport_y(&self) -> f32 {
+        self.stream.viewport_y
+    }
+
+    pub fn viewport_width(&self) -> f32 {
+        self.stream.viewport_width
+    }
+
+    pub fn viewport_height(&self) -> f32 {
+        self.stream.viewport_height
+    }
+
+    pub fn content_height(&self) -> f32 {
+        self.stream.content_height
+    }
+
+    pub fn suppress_next_scroll_focus_clamp(&self) -> bool {
+        self.stream.suppress_next_scroll_focus_clamp
+    }
+
+    pub fn draft(&self) -> &PostDraft {
+        &self.draft
+    }
+
+    pub fn delete_confirm(&self) -> Option<&DeleteConfirmationState> {
+        self.delete_confirm.as_ref()
+    }
+
+    pub fn search_filter(&self) -> &str {
+        &self.search_filter
+    }
+
+    pub fn view_mode(&self) -> ThreadViewMode {
+        self.view_mode
+    }
+
+    pub fn nested_quotes(&self) -> &[(NestedReplyPath, u64)] {
+        &self.nested_quotes
+    }
+
+    pub fn unread_count(&self) -> usize {
+        self.unread_count
+    }
+
+    pub fn unread_you_count(&self) -> usize {
+        self.unread_you_count
+    }
+
+    pub fn in_page_search_query(&self) -> &str {
+        &self.in_page_search_query
+    }
+
+    pub fn in_page_search_highlight(&self) -> bool {
+        self.in_page_search_highlight
+    }
+
+    pub fn pending_scroll_target(&self) -> Option<u64> {
+        self.pending_scroll_target
+    }
+
+    pub fn pending_scroll_target_seq(&self) -> u64 {
+        self.pending_scroll_target_seq
+    }
+
+    pub fn jump_list(&self) -> &JumpList {
+        &self.jump_list
+    }
+
+    pub fn you_posts(&self) -> &HashMap<u64, String> {
+        &self.you_posts
+    }
+
+    pub fn cross_board_you_posts(&self) -> &HashMap<String, HashMap<u64, String>> {
+        &self.cross_board_you_posts
+    }
+
+    pub fn you_posts_loaded(&self) -> bool {
+        self.you_posts_loaded
+    }
+
+    pub fn selected_posts(&self) -> &std::collections::BTreeSet<u64> {
+        &self.selected_posts
+    }
+
+    pub fn screenshot_status(&self) -> Option<&str> {
+        self.screenshot_status.as_deref()
+    }
+
+    pub fn screenshot_status_set_at(&self) -> Option<std::time::Instant> {
+        self.screenshot_status_set_at
+    }
+
+    pub fn latest_screenshot_seq(&self) -> u64 {
+        self.latest_screenshot_seq
+    }
+
+    pub fn cf_challenge(&self) -> Option<&CloudflareChallengeBanner> {
+        self.cf_challenge.as_ref()
+    }
+
+    pub fn show_archive_subposts(&self) -> bool {
+        self.show_archive_subposts
+    }
+
+    pub fn cross_quote_states(&self) -> &HashMap<u64, CrossQuoteState> {
+        &self.cross_quote_states
+    }
+
+    pub fn cross_threads(&self) -> &HashMap<(String, u64), std::sync::Arc<Thread>> {
+        &self.cross_threads
+    }
+
+    pub fn cross_threads_replies(&self) -> &HashMap<(String, u64), std::sync::Arc<ThreadRepliesMap>> {
+        &self.cross_threads_replies
+    }
+
+    pub fn negative_cross_posts(&self) -> &std::collections::HashSet<(String, u64)> {
+        &self.negative_cross_posts
+    }
+
+    /// Returns the dirty post numbers accumulated since `seen_epoch` (`revisions().layout_epoch`),
+    /// degrading to [`DirtyPosts::All`] when a full-tab invalidation occurred after `seen_epoch`
+    /// or when `seen_epoch` fell behind [`DIRTY_POST_RING_CAPACITY`].
+    pub fn dirty_posts_since(&self, seen_epoch: u64) -> DirtyPosts<'_> {
+        if seen_epoch >= self.revisions.layout_epoch {
+            return DirtyPosts::None;
+        }
+        if seen_epoch < self.dirty_all_epoch || seen_epoch < self.dirty_base_epoch {
+            return DirtyPosts::All;
+        }
+        let offset = (seen_epoch - self.dirty_base_epoch) as usize;
+        if offset >= self.dirty_posts_buf.len() {
+            DirtyPosts::None
+        } else {
+            DirtyPosts::Posts(&self.dirty_posts_buf[offset..])
+        }
+    }
+
+    /// Marks a single root post `post_no` layout-dirty in $O(1)$, advancing `layout_epoch`.
+    pub fn invalidate_post_layout(&mut self, post_no: u64) {
+        if self.dirty_posts_buf.last() == Some(&post_no)
+            && self.revisions.layout_epoch > self.dirty_all_epoch
+        {
+            self.revisions.layout_epoch = self.revisions.layout_epoch.saturating_add(1);
+            if self.dirty_posts_buf.len() >= DIRTY_POST_RING_CAPACITY {
+                self.dirty_posts_buf.remove(0);
+                self.dirty_base_epoch = self.dirty_base_epoch.saturating_add(1);
+            }
+            self.dirty_posts_buf.push(post_no);
+            return;
+        }
+        if self.dirty_posts_buf.len() >= DIRTY_POST_RING_CAPACITY {
+            self.dirty_posts_buf.remove(0);
+            self.dirty_base_epoch = self.dirty_base_epoch.saturating_add(1);
+        }
+        self.dirty_posts_buf.push(post_no);
+        self.revisions.layout_epoch = self.revisions.layout_epoch.saturating_add(1);
+    }
+
+    /// Marks a slice of root posts layout-dirty, automatically upgrading to [`Self::invalidate_all_layouts`]
+    /// if `post_nos.len()` exceeds [`DIRTY_POST_RING_CAPACITY`].
+    pub fn invalidate_posts_layout(&mut self, post_nos: &[u64]) {
+        if post_nos.is_empty() {
+            return;
+        }
+        if post_nos.len() > DIRTY_POST_RING_CAPACITY {
+            self.invalidate_all_layouts();
+            return;
+        }
+        for &no in post_nos {
+            self.invalidate_post_layout(no);
+        }
+    }
+
+    /// Invalidates all cached card layouts on this tab (`DirtyPosts::All`), advancing `layout_epoch`.
+    pub fn invalidate_all_layouts(&mut self) {
+        self.revisions.layout_epoch = self.revisions.layout_epoch.saturating_add(1);
+        self.dirty_all_epoch = self.revisions.layout_epoch;
+        self.dirty_base_epoch = self.revisions.layout_epoch;
+        self.dirty_posts_buf.clear();
+    }
+
+    /// Invalidates layouts of all root posts that currently have expanded media on this tab.
+    pub fn invalidate_expanded_media_layouts(&mut self) {
+        if self.stream.expanded_media.is_empty() {
+            return;
+        }
+        let mut roots: Vec<u64> = self
+            .stream
+            .expanded_media
+            .iter()
+            .map(|k| k.item_key)
+            .collect();
+        roots.sort_unstable();
+        roots.dedup();
+        self.invalidate_posts_layout(&roots);
+    }
+
+    pub(crate) fn bump_route_epoch(&mut self) {
+        self.revisions.route_epoch = self.revisions.route_epoch.saturating_add(1);
+        self.revisions.stream_items_epoch = self.revisions.stream_items_epoch.saturating_add(1);
+        self.revisions.comments_epoch = self.revisions.comments_epoch.saturating_add(1);
+        self.invalidate_all_layouts();
+    }
+
+    pub(crate) fn bump_stream_items_epoch(&mut self) {
+        self.revisions.stream_items_epoch = self.revisions.stream_items_epoch.saturating_add(1);
+    }
+
+    pub(crate) fn bump_comments_for_posts(&mut self, post_nos: &[u64]) {
+        self.revisions.comments_epoch = self.revisions.comments_epoch.saturating_add(1);
+        self.invalidate_posts_layout(post_nos);
+    }
+
+    pub(crate) fn bump_all_comments_and_layouts(&mut self) {
+        self.revisions.comments_epoch = self.revisions.comments_epoch.saturating_add(1);
+        self.invalidate_all_layouts();
+    }
+
+    pub(crate) fn bump_draft_epoch(&mut self) {
+        self.revisions.draft_epoch = self.revisions.draft_epoch.saturating_add(1);
+    }
+
+    pub(crate) fn bump_focus_epoch(&mut self) {
+        self.revisions.focus_epoch = self.revisions.focus_epoch.saturating_add(1);
+    }
+
+    /// Ensures default viewport dimensions are populated when restoring or activating a tab.
+    pub fn ensure_default_viewport(&mut self, default_width: f32, default_height: f32) {
+        if self.stream.viewport_width <= 0.0 {
+            self.stream.viewport_width = default_width;
+        }
+        if self.stream.viewport_height <= 0.0 {
+            self.stream.viewport_height = default_height;
+        }
+    }
+
+    /// Updates viewport dimensions, invalidating expanded media layouts when height changes.
+    pub fn set_viewport_size(&mut self, width: f32, height: f32) {
+        let h_changed = (self.stream.viewport_height - height).abs() >= 1.0;
+        self.stream.viewport_width = width;
+        self.stream.viewport_height = height;
+        if h_changed && !self.stream.expanded_media.is_empty() {
+            self.invalidate_expanded_media_layouts();
+        }
+    }
+
+    pub fn set_content_height(&mut self, content_height: f32) {
+        self.stream.content_height = content_height;
+    }
+
+    pub fn set_scroll_y(&mut self, scroll_y: f32) {
+        self.stream.scroll_y = scroll_y.max(0.0);
+    }
+
+    pub fn scroll_by_delta(&mut self, delta: f32) {
+        self.stream.scroll_y = (self.stream.scroll_y + delta).max(0.0);
+    }
+
+    pub fn reset_scroll_and_focus(&mut self) {
+        self.stream.scroll_y = 0.0;
+        self.stream.focused_idx = 0;
+        self.stream.sub_focus = None;
+        self.bump_focus_epoch();
+    }
+
+    pub fn focus_item(&mut self, idx: usize) {
+        if self.stream.focused_idx != idx || self.stream.sub_focus.is_some() {
+            self.stream.focused_idx = idx;
+            self.stream.sub_focus = None;
+            self.bump_focus_epoch();
+        }
+    }
+
+    pub fn focus_reply_item(&mut self, idx: usize, nested_path: NestedReplyPath) {
+        if self.stream.focused_idx != idx
+            || self.stream.sub_focus.as_deref() != Some(nested_path.as_slice())
+        {
+            self.stream.focused_idx = idx;
+            self.stream.sub_focus = Some(nested_path);
+            self.bump_focus_epoch();
+        }
+    }
+
+    pub fn set_suppress_next_scroll_focus_clamp(&mut self, suppress: bool) {
+        self.stream.suppress_next_scroll_focus_clamp = suppress;
+    }
+
+    pub fn take_suppress_next_scroll_focus_clamp(&mut self) -> bool {
+        std::mem::take(&mut self.stream.suppress_next_scroll_focus_clamp)
+    }
+
+    /// Updates stream viewport metrics from a scrolled event and returns deadband & clamp flags.
+    pub fn record_scrolled_viewport(
+        &mut self,
+        scroll_y: f32,
+        viewport_y: f32,
+        viewport_width: f32,
+        viewport_height: f32,
+        content_height: f32,
+        extra_suppress_clamp: bool,
+    ) -> ScrolledViewportInfo {
+        let effective_content_h = if content_height > 0.0 {
+            content_height
+        } else {
+            self.stream.content_height
+        };
+        let y_unchanged = (self.stream.scroll_y - scroll_y).abs() < 0.5;
+        let within_deadband = self.stream.is_within_scroll_deadband(
+            scroll_y,
+            viewport_width,
+            viewport_height,
+            effective_content_h,
+        );
+        let suppress_clamp =
+            std::mem::take(&mut self.stream.suppress_next_scroll_focus_clamp) || extra_suppress_clamp;
+        self.stream.scroll_y = scroll_y;
+        self.stream.viewport_y = viewport_y;
+        self.stream.viewport_height = viewport_height;
+        self.stream.viewport_width = viewport_width;
+        self.stream.content_height = effective_content_h;
+        ScrolledViewportInfo {
+            within_deadband,
+            y_unchanged,
+            suppress_clamp,
+        }
+    }
+
+    /// Applies a resolved two-phase widget placement scroll `delta` to `scroll_y`, updating
+    /// `content_height`/`viewport_height` and arming `suppress_next_scroll_focus_clamp`.
+    pub fn apply_resolved_scroll_delta(
+        &mut self,
+        delta: f32,
+        live_content_height: Option<f32>,
+        live_viewport_height: Option<f32>,
+        clear_realign: bool,
+    ) {
+        if let Some(h) = live_content_height.filter(|&h| h > 0.0) {
+            self.stream.content_height = h;
+        }
+        if let Some(vh) = live_viewport_height.filter(|&vh| vh > 0.0) {
+            self.stream.viewport_height = vh;
+        }
+        let max_scroll = (self.stream.content_height - self.stream.viewport_height).max(0.0);
+        let base_y = if self.stream.content_height > 0.0
+            && self.stream.scroll_y >= self.stream.content_height
+        {
+            max_scroll
+        } else {
+            self.stream.scroll_y
+        };
+        self.stream.scroll_y = if max_scroll > 0.0 && delta > 0.0 {
+            (base_y + delta).clamp(0.0, max_scroll)
+        } else {
+            (base_y + delta).max(0.0)
+        };
+        if clear_realign {
+            self.stream.pending_scroll_realign = None;
+        }
+        self.stream.suppress_next_scroll_focus_clamp = true;
+    }
+
+    /// Clamps `focused_idx` against precomputed `(orig_idx, top, bottom)` bounds, clearing
+    /// `sub_focus` and advancing `focus_epoch` if focus moved.
+    pub fn clamp_focus_to_bounds(
+        &mut self,
+        raw_bounds: &[(usize, f32, f32)],
+        raw_total_height: f32,
+    ) -> bool {
+        if self
+            .stream
+            .clamp_focus_to_viewport_bounds(raw_bounds, raw_total_height)
+        {
+            self.stream.sub_focus = None;
+            self.bump_focus_epoch();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Mutates the tab's [`PostDraft`] and atomically advances `draft_epoch` whenever editor-visible
+    /// or CAPTCHA-visible state changes.
+    pub fn update_draft<R>(&mut self, f: impl FnOnce(&mut PostDraft) -> R) -> R {
+        let prev_open = self.draft.is_open;
+        let prev_collapsed = self.draft.is_collapsed;
+        let prev_preview = self.draft.preview_mode;
+        let prev_captcha_focused = self.draft.captcha_focused;
+        let prev_comment = self.draft.comment.clone();
+        let prev_challenge_id = self
+            .draft
+            .captcha_challenge
+            .as_ref()
+            .map(|c| c.challenge.clone());
+        let out = f(&mut self.draft);
+        let next_challenge_id = self
+            .draft
+            .captcha_challenge
+            .as_ref()
+            .map(|c| c.challenge.as_str());
+        if self.draft.is_open != prev_open
+            || self.draft.is_collapsed != prev_collapsed
+            || self.draft.preview_mode != prev_preview
+            || self.draft.captcha_focused != prev_captcha_focused
+            || self.draft.comment != prev_comment
+            || prev_challenge_id.as_deref() != next_challenge_id
+        {
+            self.bump_draft_epoch();
+        }
+        out
+    }
+
+    /// Synchronizes `draft.comment` and `draft.comment_cursor` from an interactive toolkit editor
+    /// without forcing a synthetic editor recreation on the originating view.
+    pub fn sync_draft_from_editor(
+        &mut self,
+        new_comment: Option<String>,
+        start_byte: usize,
+        end_byte: usize,
+    ) {
+        if let Some(text) = new_comment
+            && self.draft.comment != text
+        {
+            self.draft.comment = text;
+            self.bump_draft_epoch();
+        }
+        self.draft.set_comment_cursor_bytes(start_byte, end_byte);
+    }
+
+    /// Seeds unread counts from a persisted/shell [`bough_core::TabBadge`] when `unread_count == 0`.
+    pub fn seed_unread_from_badge(&mut self, primary_count: usize, highlight_count: usize) {
+        if self.unread_count == 0 && primary_count > 0 {
+            self.unread_count = primary_count;
+            self.unread_you_count = highlight_count;
+        }
+    }
+
+    /// Restores unread counts and dead-tab flag from a persisted [`bough_core::TabBadge`].
+    pub fn restore_persisted_badge(&mut self, badge: &bough_core::TabBadge) {
+        let is_dead = badge.alert_label.is_some();
+        if badge.primary_count > 0 || badge.highlight_count > 0 || is_dead {
+            self.unread_count = badge.primary_count;
+            self.unread_you_count = badge.highlight_count;
+            if is_dead {
+                self.mark_dead();
+            }
+        }
+    }
+
+    pub fn set_view_mode_raw(&mut self, mode: ThreadViewMode) {
+        if self.view_mode != mode {
+            self.view_mode = mode;
+            self.bump_stream_items_epoch();
+            self.invalidate_all_layouts();
+        }
+    }
+
+    pub fn set_search_filter(&mut self, query: String) {
+        if self.search_filter != query {
+            self.search_filter = query;
+            self.bump_stream_items_epoch();
+            self.invalidate_all_layouts();
+        }
+    }
+
+    pub fn set_in_page_search_query(&mut self, query: String) {
+        if self.in_page_search_query != query {
+            self.in_page_search_query = query;
+            if self.in_page_search_highlight {
+                self.invalidate_all_layouts();
+            }
+        }
+    }
+
+    pub fn set_in_page_search_highlight(&mut self, enabled: bool) {
+        if self.in_page_search_highlight != enabled {
+            self.in_page_search_highlight = enabled;
+            self.invalidate_all_layouts();
+        }
+    }
+
+    pub fn set_show_archive_subposts(&mut self, show: bool) {
+        if self.show_archive_subposts != show {
+            self.show_archive_subposts = show;
+            self.bump_stream_items_epoch();
+            self.invalidate_all_layouts();
+        }
+    }
+
+    pub fn set_cf_challenge(&mut self, banner: Option<CloudflareChallengeBanner>) {
+        let changed = match (&self.cf_challenge, &banner) {
+            (None, None) => false,
+            (Some(a), Some(b)) => a.domain != b.domain || a.url != b.url || a.message != b.message,
+            _ => true,
+        };
+        self.cf_challenge = banner;
+        if changed {
+            self.invalidate_all_layouts();
+        }
+    }
+
+    pub fn set_latest_screenshot_seq(&mut self, seq: u64) {
+        self.latest_screenshot_seq = seq;
+    }
+
+    pub fn set_you_posts_loaded(&mut self, loaded: bool) {
+        self.you_posts_loaded = loaded;
+    }
+
+    pub fn sync_cross_board_you_map(&mut self, board_code: &str, map: HashMap<u64, String>) {
+        let clean_b = crate::model::archive_store::ArchiveStore::clean_board(board_code);
+        if clean_b.is_empty() {
+            return;
+        }
+        let prev = self.cross_board_you_posts.insert(clean_b, map.clone());
+        if prev.as_ref() != Some(&map) {
+            self.bump_all_comments_and_layouts();
+        }
+    }
+
+    pub fn update_cross_board_you_post(
+        &mut self,
+        board_code: &str,
+        post_no: u64,
+        password: Option<String>,
+    ) {
+        let clean_b = crate::model::archive_store::ArchiveStore::clean_board(board_code);
+        if let Some(bm) = self.cross_board_you_posts.get_mut(&clean_b) {
+            let changed = match password {
+                Some(pwd) => bm.insert(post_no, pwd).is_none(),
+                None => bm.remove(&post_no).is_some(),
+            };
+            if changed || self.cross_quote_states.values().any(|cs| cs.board_code() == clean_b) {
+                self.bump_all_comments_and_layouts();
+            }
+        }
+    }
+
+    pub fn insert_negative_cross_post(&mut self, board_code: String, raw_no: u64) {
+        self.negative_cross_posts.insert((board_code, raw_no));
+    }
+
+    pub fn remove_negative_cross_post(&mut self, board_code: &str, raw_no: u64) {
+        self.negative_cross_posts
+            .remove(&(board_code.to_string(), raw_no));
+    }
+
+    /// Marks an archive-backed post's original media unavailable on download failure and collapses
+    /// any expanded media paths pointing to it.
+    pub fn mark_archive_media_unavailable(&mut self, post_no: u64) -> bool {
+        let matches_key = |p: &Post| p.stream_key() == post_no || (p.subnum == 0 && p.no == post_no);
+        let is_archive_backed = |ext_src: Option<&String>, p: &Post| {
+            ext_src.is_some() || p.archive_media_url.is_some() || p.archive_thumb_url.is_some()
+        };
+
+        let mut changed_any = false;
+        if let Some(td) = self.thread_data_mut() {
+            let ext_src = td.external_archive_source.clone();
+            for p in &mut td.posts {
+                if matches_key(p) && is_archive_backed(ext_src.as_ref(), p) {
+                    p.archive_media_unavailable = true;
+                    changed_any = true;
+                }
+            }
+        }
+        for th_arc in self.cross_threads.values_mut() {
+            if th_arc.posts.iter().any(|p| {
+                matches_key(p) && is_archive_backed(th_arc.external_archive_source.as_ref(), p)
+            }) {
+                let th_mut = std::sync::Arc::make_mut(th_arc);
+                let ext_src = th_mut.external_archive_source.clone();
+                for p in &mut th_mut.posts {
+                    if matches_key(p) && is_archive_backed(ext_src.as_ref(), p) {
+                        p.archive_media_unavailable = true;
+                        changed_any = true;
+                    }
+                }
+            }
+        }
+        if changed_any {
+            let cross_keys: Vec<u64> = self
+                .cross_quote_states
+                .iter()
+                .filter_map(|(&ck, cs)| {
+                    let raw_ck_post =
+                        crate::model::api::post::decode_archive_subpost_key(cs.post_key())
+                            .map(|(n, _)| n)
+                            .unwrap_or(cs.post_key());
+                    (cs.post_key() == post_no || raw_ck_post == post_no).then_some(ck)
+                })
+                .collect();
+            self.retain_media_paths(|p| {
+                p.last()
+                    .is_none_or(|&tip| tip != post_no && !cross_keys.contains(&tip))
+            });
+            self.bump_all_comments_and_layouts();
+        }
+        changed_any
+    }
+
+    /// Invalidates the appropriate layout cache entries after an original media file finishes downloading.
+    pub fn on_original_media_downloaded(&mut self, post_no: u64) {
+        if self.archive_threads().is_some()
+            || self.stream.expanded_media.iter().any(|k| k.sub_key.is_some())
+        {
+            self.invalidate_all_layouts();
+        } else {
+            self.invalidate_post_layout(post_no);
+        }
+    }
+
+    pub fn clear_expanded_media(&mut self) {
+        self.invalidate_expanded_media_layouts();
+        self.stream.clear_expanded_media();
+    }
+
+    pub fn clear_pending_post_layout_check(&mut self) {
+        self.stream.pending_post_layout_check = None;
+    }
+
+    pub fn set_body_expanded(&mut self, post_no: u64, expanded: bool) -> bool {
+        let changed = self.stream.set_body_expanded(post_no, None, expanded);
+        if changed {
+            self.bump_comments_for_posts(&[post_no]);
+        }
+        changed
+    }
+
+    /// Computes the current [`bough_core::TabBadge`] for this tab (`unread_count`, `(You)` highlight, and `"404"` alert).
+    pub fn tab_badge(&self, external_dead: bool) -> bough_core::TabBadge {
+        let effective_dead = external_dead || self.is_dead();
+        let effective_you = if self.unread_count > 0 {
+            self.unread_you_count
+        } else {
+            0
+        };
+        bough_core::TabBadge {
+            primary_count: self.unread_count,
+            highlight_count: effective_you,
+            highlight_label: (effective_you > 0).then(|| "(You)".to_string()),
+            alert_label: effective_dead.then(|| "404".to_string()),
+        }
+    }
+
+    /// Sets `unread_count` and `unread_you_count` directly (e.g. when restoring persisted badge state).
+    pub fn set_unread_counts(&mut self, unread_count: usize, unread_you_count: usize) {
+        self.unread_count = unread_count;
+        self.unread_you_count = if unread_count > 0 {
+            unread_you_count
+        } else {
+            0
+        };
+    }
+
+    fn affected_posts_for_you_change(&self, post_no: u64) -> Option<Vec<u64>> {
+        if self.board_data().is_some() || !self.cross_threads.is_empty() {
+            return None;
+        }
+        let mut affected = vec![post_no];
+        if self.post_stream_with_board("").is_some() {
+            let idx = self.stream_index();
+            if let Some(replies) = idx.replies_map.get(&post_no) {
+                for &r in replies {
+                    if !affected.contains(&r) {
+                        affected.push(r);
+                    }
+                    if affected.len() > DIRTY_POST_RING_CAPACITY {
+                        return None;
+                    }
+                }
+            }
+            for (parent_path, q) in &self.nested_quotes {
+                if (affected.contains(q) || parent_path.iter().any(|p| affected.contains(p)))
+                    && let Some(&root) = parent_path.first()
+                    && !affected.contains(&root)
+                {
+                    affected.push(root);
+                    if affected.len() > DIRTY_POST_RING_CAPACITY {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(affected)
+    }
+
+    /// Converts a [`bough_core::StreamScrollTarget`] into a toolkit-free [`bough_runtime::ScrollOp`]
+    /// honoring this tab's active `view_mode` and `tab_kind`.
+    pub fn scroll_target_to_op(
+        &self,
+        tab_kind: &TabKind,
+        target: &bough_core::StreamScrollTarget<NestedReplyPath>,
+    ) -> bough_runtime::ScrollOp {
+        use bough_core::StreamScrollTarget;
+        use bough_runtime::{ScrollAlignMode, ScrollOp, ScrollSlot};
+        match target {
+            StreamScrollTarget::SnapStart => ScrollOp::SnapTop,
+            StreamScrollTarget::SnapEnd => ScrollOp::SnapBottom,
+            StreamScrollTarget::FocusStep {
+                index,
+                sub_key,
+                is_down,
+            } => {
+                let slot = if matches!(
+                    tab_kind,
+                    TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
+                ) && self.view_mode != ThreadViewMode::Gallery
+                {
+                    ScrollSlot::Body
+                } else {
+                    ScrollSlot::Card
+                };
+                ScrollOp::AlignItem {
+                    item_key: *index as u64,
+                    sub_path: sub_key.clone(),
+                    slot,
+                    mode: ScrollAlignMode::FocusStep { is_down: *is_down },
+                }
+            }
+            StreamScrollTarget::FocusBody {
+                index,
+                sub_key,
+                is_down,
+            } => ScrollOp::AlignItem {
+                item_key: *index as u64,
+                sub_path: sub_key.clone(),
+                slot: ScrollSlot::Body,
+                mode: ScrollAlignMode::FocusStep { is_down: *is_down },
+            },
+            StreamScrollTarget::AlignEdge {
+                index,
+                sub_key,
+                align_top,
+            } => ScrollOp::AlignItem {
+                item_key: *index as u64,
+                sub_path: sub_key.clone(),
+                slot: ScrollSlot::Card,
+                mode: ScrollAlignMode::AlignEdge {
+                    align_top: *align_top,
+                },
+            },
+            StreamScrollTarget::AlignBody {
+                index,
+                sub_key,
+                align_top,
+            } => ScrollOp::AlignItem {
+                item_key: *index as u64,
+                sub_path: sub_key.clone(),
+                slot: ScrollSlot::Body,
+                mode: ScrollAlignMode::AlignEdge {
+                    align_top: *align_top,
+                },
+            },
+        }
+    }
+
+    pub(crate) fn apply_scroll_target_transition(
+        &mut self,
+        tab_kind: &TabKind,
+        target: bough_core::StreamScrollTarget<NestedReplyPath>,
+    ) -> SessionTransition {
+        use bough_core::StreamScrollTarget;
+        let op = self.scroll_target_to_op(tab_kind, &target);
+        self.bump_focus_epoch();
+        let mut badge = None;
+        match target {
+            StreamScrollTarget::SnapStart => {
+                self.stream.scroll_y = 0.0;
+                self.stream.pending_scroll_realign = None;
+                self.stream.suppress_next_scroll_focus_clamp = true;
+            }
+            StreamScrollTarget::SnapEnd => {
+                self.stream.scroll_y = self.stream.content_height.max(1_000_000.0);
+                self.stream.pending_scroll_realign = None;
+                self.stream.suppress_next_scroll_focus_clamp = true;
+                if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {
+                    let _ = self.update_unread_count();
+                    badge = Some(self.tab_badge(false));
+                }
+            }
+            StreamScrollTarget::FocusStep { .. }
+            | StreamScrollTarget::FocusBody { .. }
+            | StreamScrollTarget::AlignEdge { .. }
+            | StreamScrollTarget::AlignBody { .. } => {
+                self.stream.pending_scroll_realign = Some(target);
+                self.stream.suppress_next_scroll_focus_clamp = true;
+                if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {
+                    let _ = self.update_unread_count();
+                    badge = Some(self.tab_badge(false));
+                }
+            }
+        }
+        SessionTransition {
+            scroll: Some(op),
+            badge,
+            auto_title: None,
+        }
+    }
+
+    /// Returns a reference to any active two-phase scroll realignment target.
+    pub fn pending_scroll_realign(
+        &self,
+    ) -> Option<&bough_core::StreamScrollTarget<NestedReplyPath>> {
+        self.stream.pending_scroll_realign.as_ref()
+    }
+
+    /// Clears any active two-phase scroll realignment target.
+    pub fn clear_pending_scroll_realign(&mut self) {
+        self.stream.pending_scroll_realign = None;
+    }
+
+    /// Sets an explicit [`bough_core::StreamScrollTarget`] for two-phase scroll realignment.
+    pub fn set_pending_scroll_realign_target(
+        &mut self,
+        target: Option<bough_core::StreamScrollTarget<NestedReplyPath>>,
+    ) {
+        self.stream.pending_scroll_realign = target;
+    }
+
+    /// Consumes a pending two-phase scroll realignment target during a scroll event; when
+    /// `should_reemit` is `true`, re-arms realignment and returns the follow-up [`SessionTransition`].
+    pub fn resolve_scroll_realign_after_hydration(
+        &mut self,
+        tab_kind: &TabKind,
+        should_reemit: bool,
+    ) -> Option<SessionTransition> {
+        let target = self.stream.pending_scroll_realign.take()?;
+        if should_reemit {
+            Some(self.apply_scroll_target_transition(tab_kind, target))
+        } else {
+            None
+        }
+    }
     fn path_to_stream_key(path: &[u64]) -> Option<bough_core::StreamItemKey<NestedReplyPath>> {
         let &root_no = path.first()?;
         if path.len() == 1 {
@@ -772,7 +1554,10 @@ impl TabSession {
     }
 
     pub fn set_focused_nested_path(&mut self, path: Option<NestedReplyPath>) {
-        self.stream.sub_focus = path;
+        if self.stream.sub_focus != path {
+            self.stream.sub_focus = path;
+            self.bump_focus_epoch();
+        }
     }
 
     pub fn is_media_expansion_empty(&self) -> bool {
@@ -784,7 +1569,11 @@ impl TabSession {
             return false;
         };
         let sub_key = (path.len() > 1).then(|| path.to_vec());
-        self.stream.set_media_expanded(root_no, sub_key, expanded)
+        let changed = self.stream.set_media_expanded(root_no, sub_key, expanded);
+        if changed {
+            self.invalidate_post_layout(root_no);
+        }
+        changed
     }
 
     pub fn expanded_media_paths(&self) -> Vec<NestedReplyPath> {
@@ -807,28 +1596,17 @@ impl TabSession {
             .retain(|k| pred(&Self::stream_key_to_path(k)));
     }
 
-    pub fn set_pending_scroll_realign_nav(&mut self, nav: Option<NavTarget>) {
-        self.stream.pending_scroll_realign = nav.and_then(|n| n.to_scroll_target());
-    }
-
-    pub fn take_pending_scroll_realign_nav(&mut self) -> Option<NavTarget> {
-        self.stream
-            .pending_scroll_realign
-            .take()
-            .map(NavTarget::from_scroll_target)
-    }
-
     pub fn set_pending_scroll_target(&mut self, post_no: u64) {
         self.pending_scroll_target = Some(post_no);
         self.pending_scroll_target_seq = self.pending_scroll_target_seq.wrapping_add(1);
-        self.suppress_next_scroll_focus_clamp = true;
+        self.stream.suppress_next_scroll_focus_clamp = true;
     }
 
     pub fn set_pending_media_check(&mut self, path: NestedReplyPath) {
         let item_key = path.first().copied().unwrap_or(0);
         let is_expanded = self.is_media_path_expanded(&path);
         let sub_key = (path.len() > 1).then_some(path);
-        self.suppress_next_scroll_focus_clamp = true;
+        self.stream.suppress_next_scroll_focus_clamp = true;
         self.stream
             .set_post_layout_check(bough_core::StreamPostLayoutCheck::ExpandedMedia {
                 index: self.stream.focused_idx,
@@ -841,7 +1619,7 @@ impl TabSession {
     pub fn set_pending_expand_check(&mut self, path: NestedReplyPath) {
         let item_key = path.first().copied().unwrap_or(0);
         let sub_key = (path.len() > 1).then_some(path);
-        self.suppress_next_scroll_focus_clamp = true;
+        self.stream.suppress_next_scroll_focus_clamp = true;
         self.stream
             .set_post_layout_check(bough_core::StreamPostLayoutCheck::ExpandedCard {
                 index: self.stream.focused_idx,
@@ -853,7 +1631,7 @@ impl TabSession {
     pub fn set_pending_collapse_check(&mut self, path: NestedReplyPath) {
         let item_key = path.first().copied().unwrap_or(0);
         let sub_key = (path.len() > 1).then_some(path);
-        self.suppress_next_scroll_focus_clamp = true;
+        self.stream.suppress_next_scroll_focus_clamp = true;
         self.stream
             .set_post_layout_check(bough_core::StreamPostLayoutCheck::CollapsedCard {
                 index: self.stream.focused_idx,
@@ -888,13 +1666,23 @@ impl TabSession {
             _ => None,
         }
     }
-    pub fn bump_body_pool_clear_epoch(&mut self) {
-        self.body_pool_clear_epoch = self.body_pool_clear_epoch.wrapping_add(1);
-    }
 
     pub fn set_cross_quote_state(&mut self, child_key: u64, state: CrossQuoteState) {
         self.cross_quote_states.insert(child_key, state);
-        self.cross_quote_generation = self.cross_quote_generation.wrapping_add(1);
+        let mut roots = Vec::new();
+        for (parent_path, q) in &self.nested_quotes {
+            if (*q == child_key || parent_path.contains(&child_key))
+                && let Some(&root) = parent_path.first()
+                && !roots.contains(&root)
+            {
+                roots.push(root);
+            }
+        }
+        if roots.is_empty() {
+            self.bump_all_comments_and_layouts();
+        } else {
+            self.bump_comments_for_posts(&roots);
+        }
     }
 
     pub fn insert_cross_thread(
@@ -908,7 +1696,7 @@ impl TabSession {
         self.cross_threads
             .insert((clean.clone(), thread_no), thread);
         self.cross_threads_replies.insert((clean, thread_no), rmap);
-        self.cross_quote_generation = self.cross_quote_generation.wrapping_add(1);
+        self.bump_all_comments_and_layouts();
     }
 
     /// Resolves a cross-thread child key (`CROSS_THREAD_KEY_TAG`) to `(&Post, thread_no, board_code)`
@@ -967,55 +1755,60 @@ impl TabSession {
     }
 
     pub fn with_thread(thread: Thread) -> Self {
-        Self {
+        let mut s = Self {
             route: RouteSession::Thread(ThreadSession {
                 thread: Some(thread),
                 ..Default::default()
             }),
-            body_pool_clear_epoch: 1,
             ..Default::default()
-        }
+        };
+        s.bump_route_epoch();
+        s
     }
 
     pub fn with_board(page: IndexPage) -> Self {
-        Self {
+        let mut s = Self {
             route: RouteSession::Board(BoardSession { page: Some(page) }),
-            body_pool_clear_epoch: 1,
             ..Default::default()
-        }
+        };
+        s.bump_route_epoch();
+        s
     }
 
     pub fn with_catalog(threads: Vec<CatalogThread>) -> Self {
-        Self {
+        let mut s = Self {
             route: RouteSession::Catalog(CatalogSession {
                 threads: Some(threads),
                 sort: CatalogSort::BumpOrder,
             }),
-            body_pool_clear_epoch: 1,
             ..Default::default()
-        }
+        };
+        s.bump_route_epoch();
+        s
     }
 
     pub fn with_archive(threads: Vec<ArchivedThreadRecord>) -> Self {
-        Self {
+        let mut s = Self {
             route: RouteSession::Archive(ArchiveSession {
                 threads: Some(threads),
                 ..Default::default()
             }),
-            body_pool_clear_epoch: 1,
             ..Default::default()
-        }
+        };
+        s.bump_route_epoch();
+        s
     }
 
     pub fn with_merged(posts: Vec<MergedPostItem>) -> Self {
-        Self {
+        let mut s = Self {
             route: RouteSession::ContainerMerged(ContainerMergedSession {
                 posts,
                 thread_ids: Vec::new(),
             }),
-            body_pool_clear_epoch: 1,
             ..Default::default()
-        }
+        };
+        s.bump_route_epoch();
+        s
     }
 
     pub fn thread_session(&self) -> Option<&ThreadSession> {
@@ -1025,7 +1818,7 @@ impl TabSession {
         }
     }
 
-    pub fn thread_session_mut(&mut self) -> &mut ThreadSession {
+    fn thread_session_mut(&mut self) -> &mut ThreadSession {
         if !matches!(self.route, RouteSession::Thread(_)) {
             self.route = RouteSession::Thread(ThreadSession::default());
         }
@@ -1039,7 +1832,7 @@ impl TabSession {
         self.thread_session().and_then(|s| s.thread.as_ref())
     }
 
-    pub fn thread_data_mut(&mut self) -> Option<&mut Thread> {
+    fn thread_data_mut(&mut self) -> Option<&mut Thread> {
         match &mut self.route {
             RouteSession::Thread(s) => s.thread.as_mut(),
             _ => None,
@@ -1051,7 +1844,7 @@ impl TabSession {
             self.cf_challenge = None;
         }
         self.thread_session_mut().thread = thread;
-        self.bump_body_pool_clear_epoch();
+        self.bump_route_epoch();
     }
 
     pub fn pending_target_post(&self) -> Option<u64> {
@@ -1094,6 +1887,10 @@ impl TabSession {
         self.thread_session_mut().is_auto_updating = val;
     }
 
+    pub fn set_last_refresh_at(&mut self, at: std::time::Instant) {
+        self.thread_session_mut().last_refresh_at = at;
+    }
+
     pub fn mark_dead(&mut self) {
         self.thread_session_mut().is_dead = true;
     }
@@ -1105,7 +1902,7 @@ impl TabSession {
         }
     }
 
-    pub fn board_session_mut(&mut self) -> &mut BoardSession {
+    fn board_session_mut(&mut self) -> &mut BoardSession {
         if !matches!(self.route, RouteSession::Board(_)) {
             self.route = RouteSession::Board(BoardSession::default());
         }
@@ -1121,7 +1918,7 @@ impl TabSession {
 
     pub fn set_board_data(&mut self, page: Option<IndexPage>) {
         self.board_session_mut().page = page;
-        self.bump_body_pool_clear_epoch();
+        self.bump_route_epoch();
     }
 
     pub fn catalog_session(&self) -> Option<&CatalogSession> {
@@ -1131,7 +1928,7 @@ impl TabSession {
         }
     }
 
-    pub fn catalog_session_mut(&mut self) -> &mut CatalogSession {
+    fn catalog_session_mut(&mut self) -> &mut CatalogSession {
         if !matches!(self.route, RouteSession::Catalog(_)) {
             self.route = RouteSession::Catalog(CatalogSession::default());
         }
@@ -1147,7 +1944,7 @@ impl TabSession {
 
     pub fn set_catalog_data(&mut self, threads: Option<Vec<CatalogThread>>) {
         self.catalog_session_mut().threads = threads;
-        self.bump_body_pool_clear_epoch();
+        self.bump_route_epoch();
     }
 
     pub fn catalog_sort(&self) -> CatalogSort {
@@ -1156,6 +1953,8 @@ impl TabSession {
 
     pub fn set_catalog_sort(&mut self, sort: CatalogSort) {
         self.catalog_session_mut().sort = sort;
+        self.bump_stream_items_epoch();
+        self.invalidate_all_layouts();
     }
 
     pub fn archive_session(&self) -> Option<&ArchiveSession> {
@@ -1165,7 +1964,7 @@ impl TabSession {
         }
     }
 
-    pub fn archive_session_mut(&mut self) -> &mut ArchiveSession {
+    fn archive_session_mut(&mut self) -> &mut ArchiveSession {
         if !matches!(self.route, RouteSession::Archive(_)) {
             self.route = RouteSession::Archive(ArchiveSession::default());
         }
@@ -1181,7 +1980,80 @@ impl TabSession {
 
     pub fn set_archive_threads(&mut self, threads: Option<Vec<ArchivedThreadRecord>>) {
         self.archive_session_mut().threads = threads;
-        self.bump_body_pool_clear_epoch();
+        self.bump_route_epoch();
+    }
+
+    pub fn set_archive_loaded(
+        &mut self,
+        threads: Vec<ArchivedThreadRecord>,
+        boards: Vec<String>,
+    ) {
+        let arch = self.archive_session_mut();
+        arch.threads = Some(threads);
+        arch.boards = boards;
+        self.bump_route_epoch();
+    }
+
+    pub fn begin_archive_scan(&mut self, status_message: String) {
+        let arch = self.archive_session_mut();
+        arch.is_scanning = true;
+        arch.scan_status_message = Some(status_message);
+    }
+
+    pub fn complete_archive_scan(
+        &mut self,
+        result: Result<(Vec<ArchivedThreadRecord>, Vec<String>, String), String>,
+    ) {
+        let arch = self.archive_session_mut();
+        arch.is_scanning = false;
+        match result {
+            Ok((threads, boards, status)) => {
+                arch.threads = Some(threads);
+                arch.boards = boards;
+                arch.scan_status_message = Some(status);
+                self.bump_route_epoch();
+            }
+            Err(err_status) => {
+                arch.scan_status_message = Some(err_status);
+            }
+        }
+    }
+
+    pub fn remove_archived_thread_record(
+        &mut self,
+        board_code: &str,
+        thread_no: u64,
+        status_message: String,
+    ) {
+        let arch = self.archive_session_mut();
+        if let Some(ref mut threads) = arch.threads {
+            threads.retain(|t| !(t.board == board_code && t.thread_no == thread_no));
+        }
+        arch.scan_status_message = Some(status_message);
+        self.bump_stream_items_epoch();
+        self.invalidate_all_layouts();
+    }
+
+    pub fn set_archive_full_media_only(&mut self, full_media_only: bool) {
+        if self.archive_full_media_only() != full_media_only {
+            self.archive_session_mut().full_media_only = full_media_only;
+            self.stream.focused_idx = 0;
+            self.bump_stream_items_epoch();
+            self.bump_focus_epoch();
+            self.invalidate_all_layouts();
+        }
+    }
+
+    pub fn toggle_archive_full_media_only(&mut self) -> bool {
+        let next = !self.archive_full_media_only();
+        self.set_archive_full_media_only(next);
+        next
+    }
+
+    pub fn close_archive_board_picker(&mut self) {
+        if let RouteSession::Archive(ref mut s) = self.route {
+            s.board_picker_open = false;
+        }
     }
 
     pub fn archive_boards(&self) -> &[String] {
@@ -1218,7 +2090,7 @@ impl TabSession {
         }
     }
 
-    pub fn merged_session_mut(&mut self) -> &mut ContainerMergedSession {
+    fn merged_session_mut(&mut self) -> &mut ContainerMergedSession {
         if !matches!(self.route, RouteSession::ContainerMerged(_)) {
             self.route = RouteSession::ContainerMerged(ContainerMergedSession::default());
         }
@@ -1236,7 +2108,11 @@ impl TabSession {
 
     pub fn set_merged_posts(&mut self, posts: Vec<MergedPostItem>) {
         self.merged_session_mut().posts = posts;
-        self.bump_body_pool_clear_epoch();
+        self.bump_route_epoch();
+    }
+
+    pub fn set_merged_container_thread_ids(&mut self, thread_ids: Vec<u64>) {
+        self.merged_session_mut().thread_ids = thread_ids;
     }
 
     pub fn merged_container_thread_ids(&self) -> &[u64] {
@@ -1388,9 +2264,9 @@ impl TabSession {
 
         let first_unread_idx = total_posts.saturating_sub(self.unread_count);
 
-        let is_at_bottom = self.content_height > self.viewport_height
-            && self.scroll_y > 0.0
-            && self.scroll_y >= self.content_height - self.viewport_height - 60.0;
+        let is_at_bottom = self.stream.content_height > self.stream.viewport_height
+            && self.stream.scroll_y > 0.0
+            && self.stream.scroll_y >= self.stream.content_height - self.stream.viewport_height - 60.0;
 
         if is_at_bottom {
             self.unread_count = 0;
@@ -1398,13 +2274,13 @@ impl TabSession {
             return 0;
         }
 
-        let mut max_reached = self.focused_idx;
-        if self.scroll_y > 0.0
-            && self.content_height > self.viewport_height
-            && self.viewport_height > 0.0
+        let mut max_reached = self.stream.focused_idx;
+        if self.stream.scroll_y > 0.0
+            && self.stream.content_height > self.stream.viewport_height
+            && self.stream.viewport_height > 0.0
         {
-            let scroll_bottom = self.scroll_y + self.viewport_height;
-            let progress = (scroll_bottom / self.content_height).clamp(0.0, 1.0);
+            let scroll_bottom = self.stream.scroll_y + self.stream.viewport_height;
+            let progress = (scroll_bottom / self.stream.content_height).clamp(0.0, 1.0);
             let passed_posts = ((total_posts as f32) * progress).floor() as usize;
             if passed_posts > 0 {
                 let reached_idx = passed_posts - 1;
@@ -1660,7 +2536,7 @@ impl TabSession {
             let vis = self.stream_visibility(default_board, filters);
             if self.view_mode == ThreadViewMode::Gallery {
                 let cols =
-                    (((self.viewport_width - 32.0).max(200.0) / 202.0).floor() as usize).max(1);
+                    (((self.stream.viewport_width - 32.0).max(200.0) / 202.0).floor() as usize).max(1);
                 for (vis_i, &orig_idx) in vis.visible_indices.iter().enumerate() {
                     let row_idx = vis_i / cols;
                     let top = 16.0 + (row_idx as f32) * 232.0;
@@ -1727,8 +2603,7 @@ impl TabSession {
             }
         }
 
-        self.stream
-            .clamp_focus_to_viewport_bounds(&raw_bounds, raw_total_h)
+        self.clamp_focus_to_bounds(&raw_bounds, raw_total_h)
     }
 
     /// Returns `true` if `post_no` is tracked as a `(You)` post in this tab session.
@@ -1938,12 +2813,14 @@ impl TabSession {
         self.draft.comment.replace_range(start_b..end_b, &insert_buf);
         let next_b = start_b + insert_buf.len();
         self.draft.comment_cursor = Some((next_b, next_b));
+        self.bump_draft_epoch();
     }
 
     /// Toggles the Quick Reply / New Thread composer open or closed, returning `true` if now open.
     pub fn toggle_quick_reply(&mut self, default_name: &str) -> bool {
         if self.draft.is_open && self.draft.is_collapsed {
             self.draft.is_collapsed = false;
+            self.bump_draft_epoch();
             return true;
         }
         self.draft.is_open = !self.draft.is_open;
@@ -1951,6 +2828,7 @@ impl TabSession {
         if self.draft.is_open && self.draft.name.is_empty() && !default_name.trim().is_empty() {
             self.draft.name = default_name.to_string();
         }
+        self.bump_draft_epoch();
         self.draft.is_open
     }
 
@@ -1964,6 +2842,11 @@ impl TabSession {
     ) {
         if !self.is_you_post(post_no) {
             return;
+        }
+        if let Some(prev) = self.delete_confirm.as_ref().map(|d| d.post_no)
+            && prev != post_no
+        {
+            self.invalidate_post_layout(prev);
         }
         let pwd = self
             .you_posts
@@ -1979,22 +2862,40 @@ impl TabSession {
             is_deleting: false,
             error: None,
         });
+        self.invalidate_post_layout(post_no);
+    }
+
+    pub fn cancel_delete_confirmation(&mut self) {
+        if let Some(prev) = self.delete_confirm.take() {
+            self.invalidate_post_layout(prev.post_no);
+        }
+    }
+
+    pub fn set_delete_password(&mut self, pwd: String) {
+        if let Some(ref mut del) = self.delete_confirm {
+            del.password = pwd;
+        }
     }
 
     /// Validates and transitions `self.delete_confirm` into `is_deleting = true`, returning the `DeletePostRequest`.
     pub fn prepare_delete_request(&mut self, image_only: bool) -> Option<DeletePostRequest> {
-        let del = self.delete_confirm.as_mut()?;
-        if del.is_deleting {
+        let post_no = self.delete_confirm.as_ref()?.post_no;
+        if self.delete_confirm.as_ref().is_some_and(|d| d.is_deleting) {
             return None;
         }
-        del.is_deleting = true;
-        del.error = None;
-        Some(DeletePostRequest {
-            board: del.board_code.clone(),
-            post_no: del.post_no,
-            password: del.password.clone(),
-            image_only: image_only && del.has_file,
-        })
+        let req = {
+            let del = self.delete_confirm.as_mut()?;
+            del.is_deleting = true;
+            del.error = None;
+            DeletePostRequest {
+                board: del.board_code.clone(),
+                post_no: del.post_no,
+                password: del.password.clone(),
+                image_only: image_only && del.has_file,
+            }
+        };
+        self.invalidate_post_layout(post_no);
+        Some(req)
     }
 
     /// Applies the result of a `mode=usrdel` post deletion to `delete_confirm`, `thread_data`, and `merged_posts`.
@@ -2031,6 +2932,8 @@ impl TabSession {
                     }
                     _ => {}
                 }
+                self.bump_stream_items_epoch();
+                self.bump_comments_for_posts(&[post_no]);
                 true
             }
             Err(err) => {
@@ -2038,6 +2941,7 @@ impl TabSession {
                     del.is_deleting = false;
                     del.error = Some(err);
                 }
+                self.invalidate_post_layout(post_no);
                 false
             }
         }
@@ -2062,6 +2966,11 @@ impl TabSession {
         {
             bm.insert(post_no, password.to_string());
         }
+        if let Some(affected) = self.affected_posts_for_you_change(post_no) {
+            self.bump_comments_for_posts(&affected);
+        } else {
+            self.bump_all_comments_and_layouts();
+        }
     }
 
     /// Applies the result of a post/thread submission to `you_posts` and `draft`.
@@ -2075,7 +2984,6 @@ impl TabSession {
             Ok(outcome) => {
                 if outcome.post_no > 0 {
                     self.record_live_you_post(Some(&outcome.board), outcome.post_no, password);
-                    self.bump_body_pool_clear_epoch();
                 }
                 let stay_open = is_pinned || self.draft.keep_open;
                 self.draft.clear_after_submit();
@@ -2085,10 +2993,12 @@ impl TabSession {
                 } else {
                     Some("✓ Post submitted!".to_string())
                 };
+                self.bump_draft_epoch();
             }
             Err(err) => {
                 self.draft.is_submitting = false;
                 self.draft.status_error = Some(err);
+                self.bump_draft_epoch();
             }
         }
     }
@@ -2132,9 +3042,13 @@ impl TabSession {
             {
                 self.delete_confirm = None;
             }
+            if let Some(affected) = self.affected_posts_for_you_change(post_no) {
+                self.bump_comments_for_posts(&affected);
+            } else {
+                self.bump_all_comments_and_layouts();
+            }
         }
         self.recalculate_unread_you_count();
-        self.bump_body_pool_clear_epoch();
     }
 
     /// Merges a single board's background SQLite `(You)` map with live `TabSession` `(You)` marks/unmarks and `GhostPost`s.
@@ -2248,7 +3162,7 @@ impl TabSession {
         self.you_posts_loaded = true;
         self.recalculate_unread_you_count();
         if you_changed || cross_changed {
-            self.bump_body_pool_clear_epoch();
+            self.bump_all_comments_and_layouts();
         }
         you_changed || cross_changed
     }
@@ -2493,7 +3407,7 @@ impl TabSession {
                 stream.find_by_no(target_no)?
             } else {
                 stream
-                    .get(self.focused_idx)
+                    .get(self.stream.focused_idx)
                     .filter(|i| self.is_post_visible_in_tab(i.post, i.board_code, filters))
                     .or_else(|| {
                         stream
@@ -2508,7 +3422,7 @@ impl TabSession {
                 let index = self.board_data()?;
                 let thread = index
                     .threads
-                    .get(self.focused_idx)
+                    .get(self.stream.focused_idx)
                     .filter(|t| is_thread_visible(t, board_code, &self.search_filter, filters))
                     .or_else(|| {
                         index
@@ -2528,7 +3442,9 @@ impl TabSession {
             }
             TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                 let visible = self.visible_catalog_threads(board_code, filters);
-                let ct = visible.get(self.focused_idx).or_else(|| visible.first())?;
+                let ct = visible
+                    .get(self.stream.focused_idx)
+                    .or_else(|| visible.first())?;
                 let post = Post {
                     no: ct.no,
                     tim: ct.tim,
@@ -2548,7 +3464,7 @@ impl TabSession {
                         && is_archive_record_visible(r, &self.search_filter)
                 };
                 let record = records
-                    .get(self.focused_idx)
+                    .get(self.stream.focused_idx)
                     .filter(|r| is_vis(r))
                     .or_else(|| records.iter().find(|r| is_vis(r)))?;
                 Some((record.to_op_post(), record.thread_no, record.board.clone()))
@@ -2600,7 +3516,9 @@ impl TabSession {
     ) -> Option<String> {
         if let TabKind::View(ChanRoute::Catalog { board_code, .. }) = tab_kind {
             let visible = self.visible_catalog_threads(board_code, filters);
-            let cat_thread = visible.get(self.focused_idx).or_else(|| visible.first())?;
+            let cat_thread = visible
+                .get(self.stream.focused_idx)
+                .or_else(|| visible.first())?;
             let com = cat_thread.clean_com();
             if !com.is_empty() {
                 return Some(com.to_string());
@@ -2692,7 +3610,7 @@ impl TabSession {
                 let index = self.board_data()?;
                 let thread = index
                     .threads
-                    .get(self.focused_idx)
+                    .get(self.stream.focused_idx)
                     .filter(|t| is_thread_visible(t, board_code, &self.search_filter, filters))
                     .or_else(|| {
                         index
@@ -2705,7 +3623,9 @@ impl TabSession {
             }
             TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                 let visible = self.visible_catalog_threads(board_code, filters);
-                let ct = visible.get(self.focused_idx).or_else(|| visible.first())?;
+                let ct = visible
+                    .get(self.stream.focused_idx)
+                    .or_else(|| visible.first())?;
                 Some((board_code.clone(), ct.no, ct.display_title().to_string()))
             }
             TabKind::View(ChanRoute::Archive { .. }) => {
@@ -2716,7 +3636,7 @@ impl TabSession {
                         && is_archive_record_visible(r, &self.search_filter)
                 };
                 let record = records
-                    .get(self.focused_idx)
+                    .get(self.stream.focused_idx)
                     .filter(|r| is_vis(r))
                     .or_else(|| records.iter().find(|r| is_vis(r)))?;
                 let subject = if let Some(sub) = record.subject.as_deref() {
@@ -2831,8 +3751,8 @@ impl TabSession {
     /// Dismisses high-priority per-tab modal/dropdown overlays (`delete_confirm`, `archive_board_picker_open`).
     /// Returns `true` if a modal/dropdown overlay was dismissed.
     pub fn dismiss_modal_overlay(&mut self) -> bool {
-        if self.delete_confirm.is_some() {
-            self.delete_confirm = None;
+        if let Some(prev) = self.delete_confirm.take() {
+            self.invalidate_post_layout(prev.post_no);
             return true;
         }
         if let RouteSession::Archive(s) = &mut self.route
@@ -2842,6 +3762,18 @@ impl TabSession {
             return true;
         }
         false
+    }
+
+    /// Returns `true` if any active per-tab overlay (`archive_board_picker_open`, `in_page_search_highlight`,
+    /// `screenshot_status`, `selected_posts`, `expanded_media`, `expanded_bodies`, or filtered `view_mode`) is open.
+    pub fn has_active_overlay(&self) -> bool {
+        self.archive_board_picker_open()
+            || self.in_page_search_highlight
+            || self.screenshot_status.is_some()
+            || !self.selected_posts.is_empty()
+            || !self.stream.expanded_media.is_empty()
+            || !self.stream.expanded_bodies.is_empty()
+            || self.view_mode != ThreadViewMode::All
     }
 
     /// Clears active per-tab view overlays (`in_page_search_highlight`, `screenshot_status`,
@@ -2855,9 +3787,13 @@ impl TabSession {
         if let RouteSession::Archive(s) = &mut self.route {
             s.board_picker_open = false;
         }
+        let had_highlight = self.in_page_search_highlight;
         self.in_page_search_highlight = false;
         self.screenshot_status = None;
         if was_search_open {
+            if had_highlight {
+                self.invalidate_all_layouts();
+            }
             return;
         }
         if !self.selected_posts.is_empty() {
@@ -2879,6 +3815,7 @@ impl TabSession {
                 })
         };
         let had_expanded_media = !self.stream.expanded_media.is_empty();
+        let had_expanded_bodies = !self.stream.expanded_bodies.is_empty();
         self.stream.clear_expanded_media();
         self.stream.clear_expanded_bodies();
         if let Some(no) = focus_expanded_comment {
@@ -2888,8 +3825,17 @@ impl TabSession {
         {
             self.set_pending_media_check(vec![post.stream_key()]);
         }
-        if self.view_mode != ThreadViewMode::All {
+        let mode_changed = self.view_mode != ThreadViewMode::All;
+        if mode_changed {
             self.view_mode = ThreadViewMode::All;
+            self.bump_stream_items_epoch();
+        }
+        if had_highlight || had_expanded_media || had_expanded_bodies || mode_changed {
+            if had_expanded_bodies {
+                self.bump_all_comments_and_layouts();
+            } else {
+                self.invalidate_all_layouts();
+            }
         }
     }
 
@@ -2900,20 +3846,27 @@ impl TabSession {
 
     /// Toggles `post_no` in `selected_posts` (`PostSelection`), returning `true` if now selected.
     pub fn toggle_post_selection(&mut self, post_no: u64) -> bool {
-        if self.selected_posts.contains(&post_no) {
+        let now_selected = if self.selected_posts.contains(&post_no) {
             self.selected_posts.remove(&post_no);
             false
         } else {
             self.selected_posts.insert(post_no);
             true
-        }
+        };
+        self.bump_stream_items_epoch();
+        self.invalidate_post_layout(post_no);
+        now_selected
     }
 
     /// Clears all marked posts in `selected_posts` (`PostSelection`).
     pub fn clear_post_selection(&mut self) {
-        self.selected_posts.clear();
-        if self.view_mode == ThreadViewMode::SelectedOnly {
-            self.view_mode = ThreadViewMode::All;
+        if !self.selected_posts.is_empty() || self.view_mode == ThreadViewMode::SelectedOnly {
+            self.selected_posts.clear();
+            if self.view_mode == ThreadViewMode::SelectedOnly {
+                self.view_mode = ThreadViewMode::All;
+            }
+            self.bump_stream_items_epoch();
+            self.invalidate_all_layouts();
         }
     }
 
@@ -3220,12 +4173,13 @@ impl TabSession {
         path: &NestedReplyPath,
         post_no: u64,
     ) {
+        let prev_idx = self.stream.focused_idx;
         if let Some(&top_no) = path.first() {
             if let Some(idx) = self
                 .post_stream_with_board("")
                 .and_then(|stream| stream.position_by_no(top_no))
             {
-                self.focused_idx = idx;
+                self.stream.focused_idx = idx;
             } else if let Some(index) = self.board_data() {
                 if let Some((idx, is_reply, op_no)) =
                     index.threads.iter().enumerate().find_map(|(i, t)| {
@@ -3239,7 +4193,7 @@ impl TabSession {
                         }
                     })
                 {
-                    self.focused_idx = idx;
+                    self.stream.focused_idx = idx;
                     if is_reply {
                         self.set_focused_nested_path(Some(vec![op_no, top_no]));
                     } else {
@@ -3251,7 +4205,7 @@ impl TabSession {
                     .iter()
                     .position(|t| t.thread_no == post_no || t.thread_no == top_no)
             {
-                self.focused_idx = idx;
+                self.stream.focused_idx = idx;
             }
         }
         if self.thread_data().is_some()
@@ -3267,6 +4221,9 @@ impl TabSession {
                 self.set_focused_nested_path(None);
             }
         }
+        if self.stream.focused_idx != prev_idx {
+            self.bump_focus_epoch();
+        }
     }
 
     /// Returns `true` if the OP post comment for `post_no` has been expanded beyond the default max height.
@@ -3276,13 +4233,15 @@ impl TabSession {
 
     /// Toggles full comment expansion for `post_no` in Board Index or Archive views, returning `true` if now expanded.
     pub fn toggle_comment_expansion(&mut self, post_no: u64) -> bool {
-        if self.stream.toggle_body_expanded(post_no, None) {
+        let now_expanded = if self.stream.toggle_body_expanded(post_no, None) {
             self.set_pending_expand_check(vec![post_no]);
             true
         } else {
             self.set_pending_collapse_check(vec![post_no]);
             false
-        }
+        };
+        self.bump_comments_for_posts(&[post_no]);
+        now_expanded
     }
 
     /// Toggles full comment expansion on the currently focused OP post in `Board` or `Archive` views.
@@ -3363,14 +4322,14 @@ impl TabSession {
             if let Some(no) = focus_no {
                 self.set_pending_collapse_check(vec![no]);
             }
-            self.bump_body_pool_clear_epoch();
+            self.bump_all_comments_and_layouts();
             false
         } else {
             self.stream.set_all_bodies_expanded(visible_ids, true);
             if let Some(no) = focus_no {
                 self.set_pending_expand_check(vec![no]);
             }
-            self.bump_body_pool_clear_epoch();
+            self.bump_all_comments_and_layouts();
             true
         }
     }
@@ -3379,9 +4338,9 @@ impl TabSession {
     /// When unnesting, prunes all descendant `nested_quotes` and `stream.expanded_media`
     /// rooted at `[path.., quoted_no]`. Returns `true` if newly nested, `false` if unnested.
     pub fn toggle_quote_at_path(&mut self, path: NestedReplyPath, quoted_no: u64) -> bool {
+        let root_no_opt = path.first().copied();
         let pair = (path.clone(), quoted_no);
-        self.cross_quote_generation = self.cross_quote_generation.wrapping_add(1);
-        if self.nested_quotes.contains(&pair) {
+        let added = if self.nested_quotes.contains(&pair) {
             let mut prefix = path.clone();
             prefix.push(quoted_no);
             self.nested_quotes
@@ -3399,14 +4358,20 @@ impl TabSession {
             self.nested_quotes.push(pair);
             self.set_pending_expand_check(path);
             true
+        };
+        if let Some(root_no) = root_no_opt {
+            self.bump_comments_for_posts(&[root_no]);
+        } else {
+            self.bump_all_comments_and_layouts();
         }
+        added
     }
 
     /// Closes (unnests) the currently `J`/`K`-focused inline nested post (`stream.sub_focus`)
     /// along with any deeper nested descendants underneath it, stepping `sub_focus` to the next
     /// sorted sibling nested post, else the previous sibling, else the parent nested post, else
     /// back to the root post (`None`). Returns `None` if no removable nested post is focused.
-    pub fn close_focused_nested_post(&mut self) -> Option<NavTarget> {
+    pub fn close_focused_nested_post(&mut self, tab_kind: &TabKind) -> Option<SessionTransition> {
         let focused_path = self.focused_nested_path()?.to_vec();
         if focused_path.len() < 2 {
             return None;
@@ -3451,11 +4416,14 @@ impl TabSession {
             .is_some_and(|&k| k > quoted_no);
         self.set_focused_nested_path(next_focus.clone());
 
-        Some(NavTarget::FocusPostBody {
-            item_no: root_no,
-            nested_path: next_focus,
-            is_down,
-        })
+        Some(self.apply_scroll_target_transition(
+            tab_kind,
+            bough_core::StreamScrollTarget::FocusBody {
+                index: root_no as usize,
+                sub_key: next_focus,
+                is_down,
+            },
+        ))
     }
 
     /// Toggles media expansion at `path` across `Thread`, `Container`, `Board`, and `Archive` views.
@@ -3481,6 +4449,7 @@ impl TabSession {
                 && self.merged_posts().is_empty()
             {
                 self.stream.toggle_media_expanded(root_no, sub_key);
+                self.invalidate_post_layout(root_no);
                 return MediaToggleOutcome::Collapsed;
             }
             return MediaToggleOutcome::None;
@@ -3506,15 +4475,16 @@ impl TabSession {
             };
         }
 
-        if self.stream.toggle_media_expanded(root_no, sub_key) {
-            self.set_pending_media_check(path);
+        let is_now_expanded = self.stream.toggle_media_expanded(root_no, sub_key);
+        self.invalidate_post_layout(root_no);
+        self.set_pending_media_check(path);
+        if is_now_expanded {
             MediaToggleOutcome::ExpandedImage {
                 post,
                 thread_no,
                 board_code,
             }
         } else {
-            self.set_pending_media_check(path);
             MediaToggleOutcome::Collapsed
         }
     }
@@ -3580,6 +4550,7 @@ impl TabSession {
 
         let sub_key = (path.len() > 1).then(|| path.clone());
         let mode = self.stream.toggle_media_zoom(root_no, sub_key);
+        self.invalidate_post_layout(root_no);
         self.set_pending_media_check(path);
         match mode {
             bough_core::MediaExpansionMode::FullResolution => MediaToggleOutcome::ExpandedImage {
@@ -3607,7 +4578,11 @@ impl TabSession {
             let focused_post_no = self
                 .focused_nested_path()
                 .and_then(|p| p.first().copied())
-                .or_else(|| stream.get(self.focused_idx).map(|item| item.post.stream_key()))
+                .or_else(|| {
+                    stream
+                        .get(self.stream.focused_idx)
+                        .map(|item| item.post.stream_key())
+                })
                 .or_else(|| stream.get(0).map(|item| item.post.stream_key()));
             let downloads: Vec<(Post, u64, String)> = if all_already_expanded {
                 Vec::new()
@@ -3632,6 +4607,7 @@ impl TabSession {
                     self.stream.set_media_expanded(no, None, true);
                 }
             }
+            self.invalidate_all_layouts();
 
             if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container)
                 && let Some(p_no) = focused_post_no
@@ -3648,7 +4624,7 @@ impl TabSession {
                     return Vec::new();
                 };
                 let focused_thread_no = threads
-                    .get(self.focused_idx)
+                    .get(self.stream.focused_idx)
                     .or_else(|| threads.first())
                     .map(|r| r.thread_no);
                 let candidates: Vec<(Post, u64, String)> = threads
@@ -3670,6 +4646,7 @@ impl TabSession {
                     }
                     candidates
                 };
+                self.invalidate_all_layouts();
                 if let Some(t_no) = focused_thread_no {
                     self.stream.pending_post_layout_check = None;
                     self.set_pending_scroll_target(t_no);
@@ -3703,7 +4680,7 @@ impl TabSession {
                         .find(|it| it.post.stream_key() == no || it.post.no == no)
                         .map(|it| it.index)
                 })
-                .unwrap_or(self.focused_idx)
+                .unwrap_or(self.stream.focused_idx)
                 .min(stream.len() - 1);
             if is_toggling_filtered_mode {
                 let cur_vis = stream.get(next_idx).is_some_and(|item| {
@@ -3733,9 +4710,12 @@ impl TabSession {
 
         self.set_focused_nested_path(None);
         if let Some((next_idx, post_no)) = resolved {
-            self.focused_idx = next_idx;
+            self.stream.focused_idx = next_idx;
             self.set_pending_scroll_target(post_no);
         }
+        self.bump_stream_items_epoch();
+        self.bump_focus_epoch();
+        self.invalidate_all_layouts();
     }
 
     /// Updates `search_filter` and advances `focused_idx` to the next visible post if the current post is hidden.
@@ -3747,14 +4727,14 @@ impl TabSession {
     ) {
         self.search_filter = query;
         let next_vis = self.post_stream_with_board(board_code).and_then(|stream| {
-            let cur_vis = stream.get(self.focused_idx).is_some_and(|item| {
+            let cur_vis = stream.get(self.stream.focused_idx).is_some_and(|item| {
                 self.is_post_visible_in_tab(item.post, item.board_code, filters)
             });
             if cur_vis {
                 None
             } else {
-                (self.focused_idx..stream.len())
-                    .chain(0..self.focused_idx)
+                (self.stream.focused_idx..stream.len())
+                    .chain(0..self.stream.focused_idx)
                     .find(|&i| {
                         stream.get(i).is_some_and(|item| {
                             self.is_post_visible_in_tab(item.post, item.board_code, filters)
@@ -3763,15 +4743,20 @@ impl TabSession {
             }
         });
         if let Some(first_vis) = next_vis {
-            self.focused_idx = first_vis;
+            self.stream.focused_idx = first_vis;
+            self.bump_focus_epoch();
         }
+        self.bump_stream_items_epoch();
+        self.invalidate_all_layouts();
     }
 
     /// Records the current cursor position into `jump_list` and focuses `target_post_no` if found in the active stream.
     pub fn jump_to_local_post(&mut self, target_post_no: u64) -> Option<usize> {
         let (idx, cur_no) = self.post_stream_with_board("").and_then(|stream| {
             let idx = stream.position_by_no(target_post_no)?;
-            let cur_no = stream.get(self.focused_idx).map(|item| item.post.stream_key());
+            let cur_no = stream
+                .get(self.stream.focused_idx)
+                .map(|item| item.post.stream_key());
             Some((idx, cur_no))
         })?;
         if let Some(post_no) = cur_no {
@@ -3780,9 +4765,64 @@ impl TabSession {
                 nested_path: self.stream.sub_focus.clone(),
             });
         }
-        self.focused_idx = idx;
+        self.stream.focused_idx = idx;
         self.set_focused_nested_path(None);
+        self.bump_focus_epoch();
         Some(idx)
+    }
+
+    /// Focuses and aligns the body of `item_no` (or `nested_path`), arming two-phase realignment.
+    pub fn focus_and_align_post_body(
+        &mut self,
+        tab_kind: &TabKind,
+        item_no: u64,
+        nested_path: Option<NestedReplyPath>,
+        is_down: bool,
+    ) -> SessionTransition {
+        self.apply_scroll_target_transition(
+            tab_kind,
+            bough_core::StreamScrollTarget::FocusBody {
+                index: item_no as usize,
+                sub_key: nested_path,
+                is_down,
+            },
+        )
+    }
+
+    /// Jumps to `target_post_no` in the local stream and returns a card-edge alignment transition.
+    pub fn jump_to_local_post_and_align_card(
+        &mut self,
+        tab_kind: &TabKind,
+        target_post_no: u64,
+        align_top: bool,
+    ) -> Option<SessionTransition> {
+        self.jump_to_local_post(target_post_no)?;
+        Some(self.apply_scroll_target_transition(
+            tab_kind,
+            bough_core::StreamScrollTarget::AlignEdge {
+                index: target_post_no as usize,
+                sub_key: None,
+                align_top,
+            },
+        ))
+    }
+
+    /// Jumps to `target_post_no` in the local stream and returns a card focus-step transition.
+    pub fn jump_to_local_post_and_focus_card(
+        &mut self,
+        tab_kind: &TabKind,
+        target_post_no: u64,
+        is_down: bool,
+    ) -> Option<SessionTransition> {
+        self.jump_to_local_post(target_post_no)?;
+        Some(self.apply_scroll_target_transition(
+            tab_kind,
+            bough_core::StreamScrollTarget::FocusStep {
+                index: target_post_no as usize,
+                sub_key: None,
+                is_down,
+            },
+        ))
     }
 
     /// Returns the filtered and sorted catalog threads matching the active `catalog_sort` and search/rules.
@@ -3916,12 +4956,12 @@ impl TabSession {
     }
 
     /// Advances focus to the next visible item in the active `PostStream` or `Catalog` (`j`).
-    pub fn navigate_next(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
+    pub fn navigate_next(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> SessionTransition {
         if self.archive_board_picker_open() {
             let total = 1 + self.archive_boards().len();
             let s = self.archive_session_mut();
             s.board_picker_idx = (s.board_picker_idx + 1) % total;
-            return NavTarget::None;
+            return SessionTransition::default();
         }
         let total_items = self.stream_item_len(tab_kind, filters);
         if total_items == 0 {
@@ -3929,13 +4969,15 @@ impl TabSession {
                 || (matches!(tab_kind, TabKind::View(ChanRoute::Archive { .. }))
                     && self.archive_threads().is_some())
             {
-                self.scroll_y = self.content_height.max(1_000_000.0);
-                NavTarget::SnapEnd
+                self.apply_scroll_target_transition(
+                    tab_kind,
+                    bough_core::StreamScrollTarget::SnapEnd,
+                )
             } else {
-                NavTarget::None
+                SessionTransition::default()
             };
         }
-        let cur_i = self.focused_idx.min(total_items - 1);
+        let cur_i = self.stream.focused_idx.min(total_items - 1);
         let next_idx = if matches!(
             tab_kind,
             TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
@@ -3947,22 +4989,22 @@ impl TabSession {
             let vis = self.stream_visibility(default_board, filters);
             let cur_vis = vis.visible_indices.binary_search(&cur_i).is_ok();
             let start_idx = if cur_vis {
-                self.focused_idx + 1
+                self.stream.focused_idx + 1
             } else {
-                self.focused_idx
+                self.stream.focused_idx
             };
             let pos = vis.visible_indices.partition_point(|&i| i < start_idx);
             vis.visible_indices.get(pos).copied()
         } else {
             let start_idx = if self.is_stream_item_visible(cur_i, tab_kind, filters) {
-                self.focused_idx + 1
+                self.stream.focused_idx + 1
             } else {
-                self.focused_idx
+                self.stream.focused_idx
             };
             (start_idx..total_items).find(|&i| self.is_stream_item_visible(i, tab_kind, filters))
         };
         if let Some(idx) = next_idx {
-            self.focused_idx = idx;
+            self.stream.focused_idx = idx;
             if !matches!(
                 tab_kind,
                 TabKind::View(ChanRoute::Catalog { .. }) | TabKind::View(ChanRoute::Archive { .. })
@@ -3978,24 +5020,32 @@ impl TabSession {
                 }
             }
             if let Some(item_no) = self.stream_item_id_at(idx, tab_kind, filters) {
-                return NavTarget::FocusCard {
-                    item_no,
-                    nested_path: None,
-                    is_down: true,
-                };
+                return self.apply_scroll_target_transition(
+                    tab_kind,
+                    bough_core::StreamScrollTarget::FocusStep {
+                        index: item_no as usize,
+                        sub_key: None,
+                        is_down: true,
+                    },
+                );
             }
-            return NavTarget::None;
+            self.bump_focus_epoch();
+            return SessionTransition {
+                scroll: None,
+                badge: matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. }))
+                    .then(|| self.tab_badge(false)),
+                auto_title: None,
+            };
         }
         if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {
             self.unread_count = 0;
             self.unread_you_count = 0;
         }
-        self.scroll_y = self.content_height.max(1_000_000.0);
-        NavTarget::SnapEnd
+        self.apply_scroll_target_transition(tab_kind, bough_core::StreamScrollTarget::SnapEnd)
     }
 
     /// Moves focus to the previous visible item in the active `PostStream` or `Catalog` (`k`).
-    pub fn navigate_prev(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
+    pub fn navigate_prev(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> SessionTransition {
         if self.archive_board_picker_open() {
             let total = 1 + self.archive_boards().len();
             let s = self.archive_session_mut();
@@ -4003,7 +5053,7 @@ impl TabSession {
                 .board_picker_idx
                 .checked_sub(1)
                 .unwrap_or(total.saturating_sub(1));
-            return NavTarget::None;
+            return SessionTransition::default();
         }
         if !matches!(
             tab_kind,
@@ -4015,11 +5065,11 @@ impl TabSession {
         ) || (matches!(tab_kind, TabKind::View(ChanRoute::Archive { .. }))
             && self.archive_threads().is_none())
         {
-            return NavTarget::None;
+            return SessionTransition::default();
         }
         let total_items = self.stream_item_len(tab_kind, filters);
-        let bound = self.focused_idx.min(total_items);
-        let prev_idx = if total_items > 0 && self.focused_idx > 0 {
+        let bound = self.stream.focused_idx.min(total_items);
+        let prev_idx = if total_items > 0 && self.stream.focused_idx > 0 {
             if matches!(
                 tab_kind,
                 TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
@@ -4039,7 +5089,7 @@ impl TabSession {
             None
         };
         if let Some(idx) = prev_idx {
-            self.focused_idx = idx;
+            self.stream.focused_idx = idx;
             if !matches!(
                 tab_kind,
                 TabKind::View(ChanRoute::Catalog { .. }) | TabKind::View(ChanRoute::Archive { .. })
@@ -4047,21 +5097,24 @@ impl TabSession {
                 self.set_focused_nested_path(None);
             }
             if let Some(item_no) = self.stream_item_id_at(idx, tab_kind, filters) {
-                return NavTarget::FocusCard {
-                    item_no,
-                    nested_path: None,
-                    is_down: false,
-                };
+                return self.apply_scroll_target_transition(
+                    tab_kind,
+                    bough_core::StreamScrollTarget::FocusStep {
+                        index: item_no as usize,
+                        sub_key: None,
+                        is_down: false,
+                    },
+                );
             }
-            return NavTarget::None;
+            self.bump_focus_epoch();
+            return SessionTransition::default();
         }
-        self.scroll_y = 0.0;
-        NavTarget::SnapStart
+        self.apply_scroll_target_transition(tab_kind, bough_core::StreamScrollTarget::SnapStart)
     }
 
     /// Jumps focus to the first visible item and snaps to the top of the view (`g`).
-    pub fn navigate_top(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
-        self.scroll_y = 0.0;
+    pub fn navigate_top(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> SessionTransition {
+        self.stream.scroll_y = 0.0;
         if !matches!(
             tab_kind,
             TabKind::View(ChanRoute::Thread { .. })
@@ -4070,65 +5123,77 @@ impl TabSession {
                 | TabKind::View(ChanRoute::Catalog { .. })
                 | TabKind::View(ChanRoute::Archive { .. })
         ) {
-            return NavTarget::None;
+            return SessionTransition::default();
         }
         if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. })) {
             self.set_focused_nested_path(None);
         }
         if let Some(first_idx) = self.first_visible_stream_idx(tab_kind, filters) {
-            self.focused_idx = first_idx;
+            self.stream.focused_idx = first_idx;
         } else if matches!(
             tab_kind,
             TabKind::Container
                 | TabKind::View(ChanRoute::Catalog { .. })
                 | TabKind::View(ChanRoute::Archive { .. })
         ) {
-            self.focused_idx = 0;
+            self.stream.focused_idx = 0;
         }
-        NavTarget::SnapStart
+        self.apply_scroll_target_transition(tab_kind, bough_core::StreamScrollTarget::SnapStart)
     }
 
     /// Jumps focus to the last visible item and snaps to the bottom of the view (`G`).
-    pub fn navigate_bottom(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
+    pub fn navigate_bottom(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+    ) -> SessionTransition {
         match tab_kind {
             TabKind::View(ChanRoute::Thread { .. }) => {
                 if self.post_stream(tab_kind).is_none() {
-                    return NavTarget::None;
+                    return SessionTransition::default();
                 }
                 if let Some(idx) = self.last_visible_stream_idx(tab_kind, filters) {
-                    self.focused_idx = idx;
+                    self.stream.focused_idx = idx;
                 }
                 self.unread_count = 0;
                 self.unread_you_count = 0;
-                self.scroll_y = self.content_height.max(1_000_000.0);
-                NavTarget::SnapEnd
+                self.apply_scroll_target_transition(
+                    tab_kind,
+                    bough_core::StreamScrollTarget::SnapEnd,
+                )
             }
             TabKind::Container => {
                 if let Some(idx) = self.last_visible_stream_idx(tab_kind, filters) {
-                    self.focused_idx = idx;
+                    self.stream.focused_idx = idx;
                 } else if !self.merged_posts().is_empty() {
-                    self.focused_idx = self.merged_posts().len() - 1;
+                    self.stream.focused_idx = self.merged_posts().len() - 1;
                 }
-                self.scroll_y = self.content_height.max(1_000_000.0);
-                NavTarget::SnapEnd
+                self.apply_scroll_target_transition(
+                    tab_kind,
+                    bough_core::StreamScrollTarget::SnapEnd,
+                )
             }
             TabKind::View(ChanRoute::Board { .. }) => {
                 self.set_focused_nested_path(None);
                 if self.board_data().is_none() {
-                    return NavTarget::None;
+                    return SessionTransition::default();
                 }
                 if let Some(idx) = self.last_visible_stream_idx(tab_kind, filters) {
-                    self.focused_idx = idx;
+                    self.stream.focused_idx = idx;
                 }
-                self.scroll_y = self.content_height.max(1_000_000.0);
-                NavTarget::SnapEnd
+                self.apply_scroll_target_transition(
+                    tab_kind,
+                    bough_core::StreamScrollTarget::SnapEnd,
+                )
             }
             TabKind::View(ChanRoute::Catalog { .. }) => {
                 if let Some(idx) = self.last_visible_stream_idx(tab_kind, filters) {
-                    self.focused_idx = idx;
+                    self.stream.focused_idx = idx;
                 }
-                self.scroll_y = self.content_height.max(1_000_000.0);
-                NavTarget::SnapEnd
+                self.apply_scroll_target_transition(
+                    tab_kind,
+                    bough_core::StreamScrollTarget::SnapEnd,
+                )
             }
             TabKind::View(ChanRoute::Archive { .. }) => {
                 if let Some(len) = self
@@ -4136,37 +5201,35 @@ impl TabSession {
                     .filter(|t| !t.is_empty())
                     .map(|t| t.len())
                 {
-                    self.focused_idx = self
+                    self.stream.focused_idx = self
                         .last_visible_stream_idx(tab_kind, filters)
                         .unwrap_or(len - 1);
                 }
-                self.scroll_y = self.content_height.max(1_000_000.0);
-                NavTarget::SnapEnd
+                self.apply_scroll_target_transition(
+                    tab_kind,
+                    bough_core::StreamScrollTarget::SnapEnd,
+                )
             }
-            _ => NavTarget::None,
+            _ => SessionTransition::default(),
         }
     }
 
-    /// Resolves the target card to align to the top (`t`) or bottom (`b`) of the viewport.
-    pub fn selected_scroll_target(
+    fn resolve_selected_align_stream_target(
         &self,
         tab_kind: &TabKind,
         filters: &[FilterRule],
         align_top: bool,
-    ) -> NavTarget {
-        let idx_opt = if self.is_stream_item_visible(self.focused_idx, tab_kind, filters) {
-            Some(self.focused_idx)
+        body_only: bool,
+    ) -> Option<bough_core::StreamScrollTarget<NestedReplyPath>> {
+        let idx_opt = if self.is_stream_item_visible(self.stream.focused_idx, tab_kind, filters) {
+            Some(self.stream.focused_idx)
         } else if align_top {
             self.first_visible_stream_idx(tab_kind, filters)
         } else {
             self.last_visible_stream_idx(tab_kind, filters)
         };
-        let Some(idx) = idx_opt else {
-            return NavTarget::None;
-        };
-        let Some(item_no) = self.stream_item_id_at(idx, tab_kind, filters) else {
-            return NavTarget::None;
-        };
+        let idx = idx_opt?;
+        let item_no = self.stream_item_id_at(idx, tab_kind, filters)?;
         let nested_path = if matches!(
             tab_kind,
             TabKind::View(ChanRoute::Thread { .. })
@@ -4177,11 +5240,31 @@ impl TabSession {
         } else {
             None
         };
-        NavTarget::AlignCard {
-            item_no,
-            nested_path,
-            align_top,
-        }
+        Some(if body_only {
+            bough_core::StreamScrollTarget::AlignBody {
+                index: item_no as usize,
+                sub_key: nested_path,
+                align_top,
+            }
+        } else {
+            bough_core::StreamScrollTarget::AlignEdge {
+                index: item_no as usize,
+                sub_key: nested_path,
+                align_top,
+            }
+        })
+    }
+
+    /// Resolves the target card to align to the top (`t`) or bottom (`b`) of the viewport.
+    pub fn selected_scroll_target(
+        &self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        align_top: bool,
+    ) -> Option<bough_runtime::ScrollOp> {
+        let target =
+            self.resolve_selected_align_stream_target(tab_kind, filters, align_top, false)?;
+        Some(self.scroll_target_to_op(tab_kind, &target))
     }
 
     /// Resolves the target post body (excluding preview replies on Board Index and child nested replies
@@ -4191,26 +5274,47 @@ impl TabSession {
         tab_kind: &TabKind,
         filters: &[FilterRule],
         align_top: bool,
-    ) -> NavTarget {
-        match self.selected_scroll_target(tab_kind, filters, align_top) {
-            NavTarget::AlignCard {
-                item_no,
-                nested_path,
-                align_top,
-            } => NavTarget::AlignPostBody {
-                item_no,
-                nested_path,
-                align_top,
-            },
-            other => other,
-        }
+    ) -> Option<bough_runtime::ScrollOp> {
+        let target =
+            self.resolve_selected_align_stream_target(tab_kind, filters, align_top, true)?;
+        Some(self.scroll_target_to_op(tab_kind, &target))
+    }
+
+    /// Aligns the currently selected card to the top (`t`) or bottom (`b`) of the viewport.
+    pub fn align_selected_card(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        align_top: bool,
+    ) -> SessionTransition {
+        let Some(target) =
+            self.resolve_selected_align_stream_target(tab_kind, filters, align_top, false)
+        else {
+            return SessionTransition::default();
+        };
+        self.apply_scroll_target_transition(tab_kind, target)
+    }
+
+    /// Aligns the currently selected post body to the top or bottom (`B`) of the viewport.
+    pub fn align_selected_post_body(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        align_top: bool,
+    ) -> SessionTransition {
+        let Some(target) =
+            self.resolve_selected_align_stream_target(tab_kind, filters, align_top, true)
+        else {
+            return SessionTransition::default();
+        };
+        self.apply_scroll_target_transition(tab_kind, target)
     }
 
     /// Toggles inline expansion of all direct replies and quoted posts under the currently focused root post (`c`).
     /// Returns `true` if newly nested replies were added, `false` if collapsed or no-op.
     pub fn toggle_root_post_nesting(&mut self, tab_kind: &TabKind) -> bool {
         let Some((post_no, targets)) = self.post_stream(tab_kind).and_then(|stream| {
-            let post_no = stream.get(self.focused_idx)?.post.stream_key();
+            let post_no = stream.get(self.stream.focused_idx)?.post.stream_key();
             let targets = stream.replies_and_quotes_for(post_no, &[post_no]);
             Some((post_no, targets))
         }) else {
@@ -4227,6 +5331,7 @@ impl TabSession {
             self.retain_media_paths(|p| p == [post_no] || p.first() != Some(&post_no));
             self.set_focused_nested_path(None);
             self.set_pending_collapse_check(vec![post_no]);
+            self.bump_comments_for_posts(&[post_no]);
             false
         } else {
             let added = !targets.is_empty();
@@ -4235,6 +5340,7 @@ impl TabSession {
             }
             if added {
                 self.set_pending_expand_check(vec![post_no]);
+                self.bump_comments_for_posts(&[post_no]);
             }
             added
         }
@@ -4244,7 +5350,7 @@ impl TabSession {
     /// Returns `true` if newly nested replies were added, `false` if collapsed or no-op.
     pub fn toggle_sub_post_nesting(&mut self, tab_kind: &TabKind) -> bool {
         let Some((target_path, targets)) = self.post_stream(tab_kind).and_then(|stream| {
-            let r_no = stream.get(self.focused_idx)?.post.stream_key();
+            let r_no = stream.get(self.stream.focused_idx)?.post.stream_key();
             let target_path = self
                 .stream
                 .sub_focus
@@ -4259,6 +5365,7 @@ impl TabSession {
             return false;
         };
 
+        let root_no_opt = target_path.first().copied();
         let has_sub = self.nested_quotes.iter().any(|(p, _)| p == &target_path);
 
         if has_sub {
@@ -4272,6 +5379,9 @@ impl TabSession {
                 self.set_focused_nested_path((target_path.len() > 1).then(|| target_path.clone()));
             }
             self.set_pending_collapse_check(target_path);
+            if let Some(root_no) = root_no_opt {
+                self.bump_comments_for_posts(&[root_no]);
+            }
             false
         } else if let Some(targets) = targets {
             let added = !targets.is_empty();
@@ -4280,6 +5390,9 @@ impl TabSession {
             }
             if added {
                 self.set_pending_expand_check(target_path);
+                if let Some(root_no) = root_no_opt {
+                    self.bump_comments_for_posts(&[root_no]);
+                }
             }
             added
         } else {
@@ -4287,15 +5400,297 @@ impl TabSession {
         }
     }
 
-    /// Steps focus forward (`J`) or backward (`K`) through the inline `NestedReplyPath` tree
-    /// (in `Thread` and `Container` views) or board preview replies (in `Board` view) under the current root post.
-    pub fn navigate_nested(&mut self, tab_kind: &TabKind, is_forward: bool) -> NavTarget {
-        let (root_post_no, nested_paths) = if let Some(stream) = self.post_stream(tab_kind) {
-            let Some(root_no) = stream
-                .get(self.focused_idx)
+    /// Toggles root (`sub_only == false`) or sub-path (`sub_only == true`) reply/quote nesting
+    /// including cross-thread/cross-board quotes, returning `(board_code, thread_no, post_key)`
+    /// tuples that require background cross-quote resolution.
+    pub fn toggle_post_nesting_resolved(
+        &mut self,
+        tab_kind: &TabKind,
+        sub_only: bool,
+    ) -> Vec<(String, Option<u64>, u64)> {
+        use crate::model::api::post::{
+            ResolvedQuote, encode_cross_thread_child_key, is_cross_thread_child_key,
+        };
+        use crate::model::archive_store::ArchiveStore;
+
+        let root_single_thread = match tab_kind {
+            TabKind::View(ChanRoute::Thread {
+                board_code,
+                thread_no,
+                ..
+            }) => Some((ArchiveStore::clean_board(board_code), *thread_no)),
+            _ => None,
+        };
+
+        if !sub_only {
+            let Some((root_key, mut local_targets, cross_items)) =
+                self.post_stream(tab_kind).and_then(|stream| {
+                    let item = stream.get(self.stream.focused_idx)?;
+                    let root_key = item.post.stream_key();
+                    let mut local_targets = Vec::new();
+                    match stream {
+                        PostStream::SingleThread { thread, .. } => {
+                            for reply_no in thread.replies_to(root_key) {
+                                if reply_no != root_key
+                                    && thread.find_post(reply_no).is_some()
+                                    && !local_targets.contains(&reply_no)
+                                {
+                                    local_targets.push(reply_no);
+                                }
+                            }
+                        }
+                        PostStream::MergedContainer(items) => {
+                            for other in items {
+                                let other_key = other.post.stream_key();
+                                for quote in other.post.extract_quote_targets() {
+                                    if let QuoteTarget::Local(q_no) = quote
+                                        && q_no == root_key
+                                        && other_key != root_key
+                                        && !local_targets.contains(&other_key)
+                                    {
+                                        local_targets.push(other_key);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let mut cross_items: Vec<(u64, String, Option<u64>, u64)> = Vec::new();
+                    for rq in item.post.extract_resolved_quotes(
+                        item.board_code,
+                        item.thread_no,
+                        |k| stream.find_by_no(k).is_some(),
+                    ) {
+                        match rq {
+                            ResolvedQuote::Local(q_no) => {
+                                if q_no != root_key
+                                    && stream.find_by_no(q_no).is_some()
+                                    && !local_targets.contains(&q_no)
+                                {
+                                    local_targets.push(q_no);
+                                }
+                            }
+                            ResolvedQuote::CrossThread {
+                                board_code,
+                                thread_no,
+                                post_key,
+                            } => {
+                                let ck = encode_cross_thread_child_key(&board_code, post_key);
+                                if !cross_items.iter().any(|(existing, ..)| *existing == ck) {
+                                    cross_items.push((ck, board_code, thread_no, post_key));
+                                }
+                            }
+                            ResolvedQuote::CrossBoard(_) | ResolvedQuote::Url(_) => {}
+                        }
+                    }
+                    Some((root_key, local_targets, cross_items))
+                })
+            else {
+                return Vec::new();
+            };
+
+            let has_nested = self
+                .nested_quotes
+                .iter()
+                .any(|(p, _)| p.first() == Some(&root_key));
+
+            if has_nested {
+                self.nested_quotes
+                    .retain(|(p, _)| p.first() != Some(&root_key));
+                self.retain_media_paths(|p| p == [root_key] || p.first() != Some(&root_key));
+                self.set_focused_nested_path(None);
+                self.set_pending_collapse_check(vec![root_key]);
+                self.bump_comments_for_posts(&[root_key]);
+                return Vec::new();
+            }
+
+            local_targets.sort_unstable();
+            let added = !local_targets.is_empty() || !cross_items.is_empty();
+            for t_no in local_targets {
+                self.nested_quotes.push((vec![root_key], t_no));
+            }
+            let mut reqs = Vec::with_capacity(cross_items.len());
+            for (ck, b, t_opt, pk) in cross_items {
+                self.nested_quotes.push((vec![root_key], ck));
+                reqs.push((b, t_opt, pk));
+            }
+            if added {
+                self.set_pending_expand_check(vec![root_key]);
+                self.bump_comments_for_posts(&[root_key]);
+            }
+            reqs
+        } else {
+            let Some(root_key) = self
+                .post_stream(tab_kind)
+                .and_then(|s| s.get(self.stream.focused_idx))
                 .map(|item| item.post.stream_key())
             else {
-                return NavTarget::None;
+                return Vec::new();
+            };
+            let target_path = self
+                .stream
+                .sub_focus
+                .clone()
+                .unwrap_or_else(|| vec![root_key]);
+
+            let has_sub = self.nested_quotes.iter().any(|(p, _)| p == &target_path);
+            if has_sub {
+                self.nested_quotes
+                    .retain(|(p, _)| !p.starts_with(&target_path));
+                self.retain_media_paths(|p| {
+                    !p.starts_with(&target_path) || p == target_path.as_slice()
+                });
+                if self
+                    .focused_nested_path()
+                    .is_some_and(|fp| fp.starts_with(&target_path) && fp != target_path.as_slice())
+                {
+                    self.set_focused_nested_path(
+                        (target_path.len() > 1).then(|| target_path.clone()),
+                    );
+                }
+                self.set_pending_collapse_check(target_path);
+                self.bump_comments_for_posts(&[root_key]);
+                return Vec::new();
+            }
+
+            let expanded = self
+                .post_and_thread_at_path(tab_kind, &target_path)
+                .map(|(post, post_board, post_thread_no, opt_thread)| {
+                    let clean_pb = ArchiveStore::clean_board(&post_board);
+                    let is_cross_parent = target_path
+                        .last()
+                        .is_some_and(|&k| is_cross_thread_child_key(k))
+                        && root_single_thread.as_ref()
+                            != Some(&(clean_pb.clone(), post_thread_no));
+                    let p_key = post.stream_key();
+                    let mut local_targets = Vec::new();
+                    let mut cross_items: Vec<(u64, String, Option<u64>, u64)> = Vec::new();
+
+                    if let Some(t) = opt_thread {
+                        let replies: Vec<u64> = if is_cross_parent {
+                            self.cross_threads_replies
+                                .get(&(clean_pb.clone(), post_thread_no))
+                                .and_then(|m| m.get(&p_key))
+                                .cloned()
+                                .unwrap_or_else(|| t.replies_to(p_key))
+                        } else {
+                            t.replies_to(p_key)
+                        };
+                        for reply_key in replies {
+                            if t.find_post(reply_key).is_none() {
+                                continue;
+                            }
+                            if is_cross_parent {
+                                let ck = encode_cross_thread_child_key(&clean_pb, reply_key);
+                                if !target_path.contains(&ck)
+                                    && !cross_items.iter().any(|(e, ..)| *e == ck)
+                                {
+                                    cross_items.push((
+                                        ck,
+                                        clean_pb.clone(),
+                                        Some(post_thread_no),
+                                        reply_key,
+                                    ));
+                                }
+                            } else if !target_path.contains(&reply_key)
+                                && !local_targets.contains(&reply_key)
+                            {
+                                local_targets.push(reply_key);
+                            }
+                        }
+                    } else if let Some(PostStream::MergedContainer(items)) =
+                        self.post_stream(tab_kind)
+                    {
+                        for other in items {
+                            let other_key = other.post.stream_key();
+                            for quote in other.post.extract_quote_targets() {
+                                if let QuoteTarget::Local(q_no) = quote
+                                    && q_no == p_key
+                                    && !target_path.contains(&other_key)
+                                    && !local_targets.contains(&other_key)
+                                {
+                                    local_targets.push(other_key);
+                                }
+                            }
+                        }
+                    }
+
+                    for rq in post.extract_resolved_quotes(&clean_pb, post_thread_no, |k| {
+                        if let Some(t) = opt_thread {
+                            t.find_post(k).is_some()
+                        } else {
+                            self.post_stream(tab_kind)
+                                .is_some_and(|s| s.find_by_no(k).is_some())
+                        }
+                    }) {
+                        match rq {
+                            ResolvedQuote::Local(q_key) => {
+                                if is_cross_parent {
+                                    let ck = encode_cross_thread_child_key(&clean_pb, q_key);
+                                    if !target_path.contains(&ck)
+                                        && !cross_items.iter().any(|(e, ..)| *e == ck)
+                                    {
+                                        cross_items.push((
+                                            ck,
+                                            clean_pb.clone(),
+                                            Some(post_thread_no),
+                                            q_key,
+                                        ));
+                                    }
+                                } else if !target_path.contains(&q_key)
+                                    && !local_targets.contains(&q_key)
+                                {
+                                    local_targets.push(q_key);
+                                }
+                            }
+                            ResolvedQuote::CrossThread {
+                                board_code,
+                                thread_no,
+                                post_key,
+                            } => {
+                                let ck = encode_cross_thread_child_key(&board_code, post_key);
+                                if !target_path.contains(&ck)
+                                    && !cross_items.iter().any(|(e, ..)| *e == ck)
+                                {
+                                    cross_items.push((ck, board_code, thread_no, post_key));
+                                }
+                            }
+                            ResolvedQuote::CrossBoard(_) | ResolvedQuote::Url(_) => {}
+                        }
+                    }
+
+                    (local_targets, cross_items)
+                });
+
+            let Some((mut local_targets, cross_items)) = expanded else {
+                return Vec::new();
+            };
+            local_targets.sort_unstable();
+            let added = !local_targets.is_empty() || !cross_items.is_empty();
+            for t_no in local_targets {
+                self.nested_quotes.push((target_path.clone(), t_no));
+            }
+            let mut reqs = Vec::with_capacity(cross_items.len());
+            for (ck, b, t_opt, pk) in cross_items {
+                self.nested_quotes.push((target_path.clone(), ck));
+                reqs.push((b, t_opt, pk));
+            }
+            if added {
+                self.set_pending_expand_check(target_path);
+                self.bump_comments_for_posts(&[root_key]);
+            }
+            reqs
+        }
+    }
+
+    /// Steps focus forward (`J`) or backward (`K`) through the inline `NestedReplyPath` tree
+    /// (in `Thread` and `Container` views) or board preview replies (in `Board` view) under the current root post.
+    pub fn navigate_nested(&mut self, tab_kind: &TabKind, is_forward: bool) -> SessionTransition {
+        let (root_post_no, nested_paths) = if let Some(stream) = self.post_stream(tab_kind) {
+            let Some(root_no) = stream
+                .get(self.stream.focused_idx)
+                .map(|item| item.post.stream_key())
+            else {
+                return SessionTransition::default();
             };
             (
                 root_no,
@@ -4304,12 +5699,12 @@ impl TabSession {
         } else if let TabKind::View(ChanRoute::Board { .. }) = tab_kind {
             let Some(thread) = self
                 .board_data()
-                .and_then(|b| b.threads.get(self.focused_idx))
+                .and_then(|b| b.threads.get(self.stream.focused_idx))
             else {
-                return NavTarget::None;
+                return SessionTransition::default();
             };
             let Some(root_no) = thread.op().map(|op| op.no) else {
-                return NavTarget::None;
+                return SessionTransition::default();
             };
             let paths = thread
                 .replies()
@@ -4318,7 +5713,7 @@ impl TabSession {
                 .collect();
             (root_no, paths)
         } else {
-            return NavTarget::None;
+            return SessionTransition::default();
         };
 
         if self
@@ -4326,14 +5721,17 @@ impl TabSession {
             .navigate_sub_focus(&nested_paths, is_forward)
             .is_none()
         {
-            return NavTarget::None;
+            return SessionTransition::default();
         }
         let target_path = self.stream.sub_focus.clone();
-        NavTarget::FocusPostBody {
-            item_no: root_post_no,
-            nested_path: target_path,
-            is_down: is_forward,
-        }
+        self.apply_scroll_target_transition(
+            tab_kind,
+            bough_core::StreamScrollTarget::FocusBody {
+                index: root_post_no as usize,
+                sub_key: target_path,
+                is_down: is_forward,
+            },
+        )
     }
 
     /// Steps focus to the next (`n`) or previous (`N`) in-page search match across all 5 `TabKind` views.
@@ -4342,7 +5740,7 @@ impl TabSession {
         tab_kind: &TabKind,
         filters: &[FilterRule],
         is_forward: bool,
-    ) -> NavTarget {
+    ) -> SessionTransition {
         let board_code = match tab_kind {
             TabKind::View(ChanRoute::Board { board_code, .. })
             | TabKind::View(ChanRoute::Thread { board_code, .. })
@@ -4351,10 +5749,10 @@ impl TabSession {
         };
         let matches = self.matching_visible_post_indices(board_code, filters);
         if matches.is_empty() {
-            return NavTarget::None;
+            return SessionTransition::default();
         }
 
-        let curr_focused = self.focused_idx;
+        let curr_focused = self.stream.focused_idx;
         let target_idx = if is_forward {
             matches
                 .iter()
@@ -4369,16 +5767,20 @@ impl TabSession {
                 .unwrap_or(matches[matches.len() - 1])
         };
 
-        self.focused_idx = target_idx;
+        self.stream.focused_idx = target_idx;
 
         if let Some(item_no) = self.stream_item_id_at(target_idx, tab_kind, filters) {
-            return NavTarget::FocusCard {
-                item_no,
-                nested_path: None,
-                is_down: is_forward,
-            };
+            return self.apply_scroll_target_transition(
+                tab_kind,
+                bough_core::StreamScrollTarget::FocusStep {
+                    index: item_no as usize,
+                    sub_key: None,
+                    is_down: is_forward,
+                },
+            );
         }
-        NavTarget::None
+        self.bump_focus_epoch();
+        SessionTransition::default()
     }
 
     /// Ensures `focused_idx` points to a visible item rather than one hidden by user filters or view mode.
@@ -4388,15 +5790,17 @@ impl TabSession {
             return;
         }
         if matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. })) {
-            if self.focused_idx >= len {
-                self.focused_idx = len - 1;
+            if self.stream.focused_idx >= len {
+                self.stream.focused_idx = len - 1;
+                self.bump_focus_epoch();
             }
             return;
         }
-        if !self.is_stream_item_visible(self.focused_idx, tab_kind, filters) {
-            self.focused_idx = self
+        if !self.is_stream_item_visible(self.stream.focused_idx, tab_kind, filters) {
+            self.stream.focused_idx = self
                 .first_visible_stream_idx(tab_kind, filters)
                 .unwrap_or(0);
+            self.bump_focus_epoch();
         }
     }
 
@@ -4421,42 +5825,44 @@ impl TabSession {
     }
 
     /// Jumps to the next (`forward == true`) or previous (`forward == false`) visible `(You)` post or reply quoting `(You)`,
-    /// recording the origin position in `self.jump_list` (`Ctrl+o` / `Ctrl+i`) and returning the `NavTarget`.
+    /// recording the origin position in `self.jump_list` (`Ctrl+o` / `Ctrl+i`) and returning the `SessionTransition`.
     pub fn jump_to_you_reply(
         &mut self,
         tab_kind: &TabKind,
         filters: &[FilterRule],
         forward: bool,
-    ) -> NavTarget {
+    ) -> SessionTransition {
         let indices = self.visible_you_reply_indices(tab_kind, filters);
         if indices.is_empty() {
-            return NavTarget::None;
+            return SessionTransition::default();
         }
         let target_idx = if forward {
             indices
                 .iter()
                 .copied()
-                .find(|&idx| idx > self.focused_idx)
+                .find(|&idx| idx > self.stream.focused_idx)
                 .unwrap_or(indices[0])
         } else {
             indices
                 .iter()
                 .rev()
                 .copied()
-                .find(|&idx| idx < self.focused_idx)
+                .find(|&idx| idx < self.stream.focused_idx)
                 .unwrap_or(indices[indices.len() - 1])
         };
 
         let (origin_no, target_no) = match self.post_stream(tab_kind) {
             Some(stream) => (
-                stream.get(self.focused_idx).map(|i| i.post.stream_key()),
+                stream
+                    .get(self.stream.focused_idx)
+                    .map(|i| i.post.stream_key()),
                 stream.get(target_idx).map(|i| i.post.stream_key()),
             ),
             None => (None, None),
         };
 
         let Some(item_no) = target_no else {
-            return NavTarget::None;
+            return SessionTransition::default();
         };
 
         if let Some(orig) = origin_no
@@ -4467,23 +5873,26 @@ impl TabSession {
                 nested_path: self.stream.sub_focus.clone(),
             });
         }
-        self.focused_idx = target_idx;
+        self.stream.focused_idx = target_idx;
         self.set_focused_nested_path(None);
-        NavTarget::AlignCard {
-            item_no,
-            nested_path: None,
-            align_top: true,
-        }
+        self.apply_scroll_target_transition(
+            tab_kind,
+            bough_core::StreamScrollTarget::AlignEdge {
+                index: item_no as usize,
+                sub_key: None,
+                align_top: true,
+            },
+        )
     }
 
     /// Jumps focus to the first unread post in the active thread (`total_posts - unread_count`),
     /// recording the origin position in `self.jump_list` (`Ctrl+o` / `Ctrl+i`), updating
-    /// `self.unread_count` for the newly reached position, and returning `NavTarget::AlignCard`.
+    /// `self.unread_count` for the newly reached position, and returning the `SessionTransition`.
     pub fn jump_to_new_posts(
         &mut self,
         tab_kind: &TabKind,
         filters: &[FilterRule],
-    ) -> NavTarget {
+    ) -> SessionTransition {
         if let TabKind::View(ChanRoute::Thread { board_code, .. }) = tab_kind {
             let resolved = self.thread_data().and_then(|thread| {
                 let total_posts = thread.posts.len();
@@ -4501,13 +5910,13 @@ impl TabSession {
                 let item_no = thread.posts[idx].stream_key();
                 let orig_no = thread
                     .posts
-                    .get(self.focused_idx)
+                    .get(self.stream.focused_idx)
                     .map(|p| p.stream_key())
                     .filter(|&no| no != item_no);
                 Some((idx, item_no, orig_no, total_posts, first_unread_idx))
             });
             let Some((idx, item_no, orig_no, total_posts, first_unread_idx)) = resolved else {
-                return NavTarget::None;
+                return SessionTransition::default();
             };
             if let Some(orig) = orig_no {
                 self.jump_list.record_jump(JumpPosition {
@@ -4515,27 +5924,30 @@ impl TabSession {
                     nested_path: self.stream.sub_focus.clone(),
                 });
             }
-            self.focused_idx = idx;
+            self.stream.focused_idx = idx;
             self.set_focused_nested_path(None);
             if idx >= first_unread_idx {
                 let remaining = total_posts.saturating_sub(idx + 1);
                 self.unread_count = self.unread_count.min(remaining);
                 self.recalculate_unread_you_count();
             }
-            return NavTarget::AlignCard {
-                item_no,
-                nested_path: None,
-                align_top: true,
-            };
+            return self.apply_scroll_target_transition(
+                tab_kind,
+                bough_core::StreamScrollTarget::AlignEdge {
+                    index: item_no as usize,
+                    sub_key: None,
+                    align_top: true,
+                },
+            );
         }
-        NavTarget::None
+        SessionTransition::default()
     }
 
     /// Steps backward in `jump_list` (`Ctrl+o`) and applies the target position to the active stream.
-    pub fn jump_backward_in_tab(&mut self, tab_kind: &TabKind) -> NavTarget {
+    pub fn jump_backward_in_tab(&mut self, tab_kind: &TabKind) -> SessionTransition {
         let cur_pos = self
             .post_stream(tab_kind)
-            .and_then(|stream| stream.get(self.focused_idx))
+            .and_then(|stream| stream.get(self.stream.focused_idx))
             .map(|item| JumpPosition {
                 post_no: item.post.stream_key(),
                 nested_path: self.stream.sub_focus.clone(),
@@ -4546,32 +5958,35 @@ impl TabSession {
         {
             return self.apply_jump_position(tab_kind, target);
         }
-        NavTarget::None
+        SessionTransition::default()
     }
 
     /// Steps forward in `jump_list` (`Ctrl+i`) and applies the target position to the active stream.
-    pub fn jump_forward_in_tab(&mut self, tab_kind: &TabKind) -> NavTarget {
+    pub fn jump_forward_in_tab(&mut self, tab_kind: &TabKind) -> SessionTransition {
         if let Some(target) = self.jump_list.jump_forward() {
             return self.apply_jump_position(tab_kind, target);
         }
-        NavTarget::None
+        SessionTransition::default()
     }
 
-    /// Applies a `JumpPosition` to `focused_idx` and `stream.sub_focus`, returning the `NavTarget` to align.
-    pub fn apply_jump_position(&mut self, tab_kind: &TabKind, pos: JumpPosition) -> NavTarget {
+    /// Applies a `JumpPosition` to `focused_idx` and `stream.sub_focus`, returning the `SessionTransition` to align.
+    pub fn apply_jump_position(&mut self, tab_kind: &TabKind, pos: JumpPosition) -> SessionTransition {
         if let Some(idx) = self
             .post_stream(tab_kind)
             .and_then(|stream| stream.position_by_no(pos.post_no))
         {
-            self.focused_idx = idx;
+            self.stream.focused_idx = idx;
             self.set_focused_nested_path(pos.nested_path.clone());
-            return NavTarget::AlignCard {
-                item_no: pos.post_no,
-                nested_path: pos.nested_path,
-                align_top: true,
-            };
+            return self.apply_scroll_target_transition(
+                tab_kind,
+                bough_core::StreamScrollTarget::AlignEdge {
+                    index: pos.post_no as usize,
+                    sub_key: pos.nested_path,
+                    align_top: true,
+                },
+            );
         }
-        NavTarget::None
+        SessionTransition::default()
     }
 
     /// Applies a fetched/updated `Thread` to `TabSession`, updating `is_dead`, `unread_count`,
@@ -4584,31 +5999,90 @@ impl TabSession {
         node_unread: usize,
     ) -> (bool, usize, Option<u64>, bool) {
         let is_dead = remote_thread.is_dead();
-        let (prev_opt, pending_target) = {
+        let (prev_opt, pending_target, incremental_dirty) = {
             let ts = self.thread_session_mut();
             ts.last_refresh_at = std::time::Instant::now();
             ts.is_auto_updating = false;
             if is_dead {
                 ts.is_dead = true;
             }
-            (
-                ts.thread.as_ref().map(|t| t.posts.len()),
-                ts.pending_target_post.take(),
-            )
+            let prev_len = ts.thread.as_ref().map(|t| t.posts.len());
+            let pending = ts.pending_target_post.take();
+            let dirty: Option<Option<Vec<u64>>> = ts.thread.as_ref().and_then(|prev_t| {
+                if prev_t.posts.is_empty() {
+                    return None;
+                }
+                if remote_thread.posts.len() < prev_t.posts.len() {
+                    return Some(None);
+                }
+                let mut d = Vec::new();
+                if let Some(op) = remote_thread.posts.first() {
+                    d.push(op.stream_key());
+                }
+                for (old_p, new_p) in prev_t.posts.iter().zip(remote_thread.posts.iter()) {
+                    if old_p.stream_key() != new_p.stream_key() {
+                        return Some(None);
+                    }
+                    if old_p.deleted != new_p.deleted
+                        || old_p.filedeleted != new_p.filedeleted
+                        || old_p.closed != new_p.closed
+                        || old_p.archived != new_p.archived
+                        || old_p.sticky != new_p.sticky
+                        || old_p.com != new_p.com
+                    {
+                        let k = new_p.stream_key();
+                        if !d.contains(&k) {
+                            d.push(k);
+                        }
+                    }
+                }
+                for new_p in &remote_thread.posts[prev_t.posts.len()..] {
+                    let k = new_p.stream_key();
+                    if !d.contains(&k) {
+                        d.push(k);
+                    }
+                    for q in new_p.extract_reply_quotes() {
+                        if !d.contains(&q) {
+                            d.push(q);
+                        }
+                    }
+                    if d.len() > DIRTY_POST_RING_CAPACITY {
+                        return Some(None);
+                    }
+                }
+                Some(Some(d))
+            });
+            (prev_len, pending, dirty)
         };
         let new_total = remote_thread.posts.len();
+
+        let record_thread_load_epochs =
+            |this: &mut Self, is_init: bool, prev_empty: bool, inc: Option<Option<Vec<u64>>>| {
+                if is_init || prev_empty {
+                    this.bump_route_epoch();
+                } else {
+                    this.bump_stream_items_epoch();
+                    match inc {
+                        Some(Some(dirty_nos)) => {
+                            if !dirty_nos.is_empty() {
+                                this.bump_comments_for_posts(&dirty_nos);
+                            }
+                        }
+                        _ => this.bump_all_comments_and_layouts(),
+                    }
+                }
+            };
 
         if let Some(target_post) = pending_target
             && let Some(idx) = remote_thread.posts.iter().position(|p| {
                 p.stream_key() == target_post || (p.subnum == 0 && p.no == target_post)
             })
         {
-            self.focused_idx = idx;
+            self.stream.focused_idx = idx;
+            self.bump_focus_epoch();
             let prev_empty = prev_opt.unwrap_or(0) == 0;
             self.thread_session_mut().thread = Some(remote_thread);
-            if prev_empty {
-                self.bump_body_pool_clear_epoch();
-            }
+            record_thread_load_epochs(self, prev_opt.is_none(), prev_empty, incremental_dirty);
             return (is_dead, self.unread_count, Some(target_post), false);
         }
 
@@ -4616,14 +6090,16 @@ impl TabSession {
             let new_posts = new_total.saturating_sub(prev);
             if new_posts > 0 {
                 let was_at_bottom = is_active_tab
-                    && (self.focused_idx + 1 >= prev
-                        || (self.content_height > self.viewport_height
-                            && self.scroll_y > 0.0
-                            && self.scroll_y >= self.content_height - self.viewport_height - 60.0));
+                    && (self.stream.focused_idx + 1 >= prev
+                        || (self.stream.content_height > self.stream.viewport_height
+                            && self.stream.scroll_y > 0.0
+                            && self.stream.scroll_y
+                                >= self.stream.content_height - self.stream.viewport_height - 60.0));
 
                 if was_at_bottom {
                     self.unread_count = 0;
-                    self.focused_idx = new_total.saturating_sub(1);
+                    self.stream.focused_idx = new_total.saturating_sub(1);
+                    self.bump_focus_epoch();
                 } else {
                     if self.unread_count == 0 && node_unread > 0 {
                         self.unread_count = node_unread;
@@ -4638,12 +6114,10 @@ impl TabSession {
         let is_initial_load = prev_opt.is_none();
         let prev_empty = prev_opt.unwrap_or(0) == 0;
         if is_initial_load {
-            self.scroll_y = 0.0;
+            self.stream.scroll_y = 0.0;
         }
         self.thread_session_mut().thread = Some(remote_thread);
-        if is_initial_load || prev_empty {
-            self.bump_body_pool_clear_epoch();
-        }
+        record_thread_load_epochs(self, is_initial_load, prev_empty, incremental_dirty);
         self.recalculate_unread_you_count();
 
         (is_dead, self.unread_count, None, is_initial_load)
@@ -4676,20 +6150,21 @@ impl TabSession {
             return None;
         }
 
-        let is_at_bottom = self.content_height > self.viewport_height
-            && self.scroll_y > 0.0
-            && self.scroll_y >= self.content_height - self.viewport_height - 60.0;
+        let is_at_bottom = self.stream.content_height > self.stream.viewport_height
+            && self.stream.scroll_y > 0.0
+            && self.stream.scroll_y
+                >= self.stream.content_height - self.stream.viewport_height - 60.0;
 
         let max_reached = if is_at_bottom {
             total_posts.saturating_sub(1)
         } else {
-            let mut reached = self.focused_idx;
-            if self.scroll_y > 0.0
-                && self.content_height > self.viewport_height
-                && self.viewport_height > 0.0
+            let mut reached = self.stream.focused_idx;
+            if self.stream.scroll_y > 0.0
+                && self.stream.content_height > self.stream.viewport_height
+                && self.stream.viewport_height > 0.0
             {
-                let scroll_bottom = self.scroll_y + self.viewport_height;
-                let progress = (scroll_bottom / self.content_height).clamp(0.0, 1.0);
+                let scroll_bottom = self.stream.scroll_y + self.stream.viewport_height;
+                let progress = (scroll_bottom / self.stream.content_height).clamp(0.0, 1.0);
                 let passed_posts = ((total_posts as f32) * progress).floor() as usize;
                 if passed_posts > 0 {
                     reached = reached.max(passed_posts - 1);
@@ -5064,7 +6539,7 @@ mod tests {
     #[test]
     fn test_tab_session_view_mode_jump_and_copy_resolution() {
         let mut session = TabSession::with_thread(sample_thread());
-        session.focused_idx = 1; // Text-only post 101
+        session.focus_item(1); // Text-only post 101
         let kind = TabKind::thread("g".to_string(), 100, "OP".to_string(), "4chan".to_string());
 
         assert_eq!(
@@ -5074,102 +6549,103 @@ mod tests {
 
         // Switching to ImagesOnly advances focus from text-only post 101 (idx 1) to image post 102 (idx 2)
         session.apply_view_mode(ThreadViewMode::ImagesOnly, "g", &[]);
-        assert_eq!(session.focused_idx, 2);
-        assert_eq!(session.pending_scroll_target, Some(102));
+        assert_eq!(session.focused_idx(), 2);
+        assert_eq!(session.pending_scroll_target(), Some(102));
 
         // Jump to OP post 100 records jump history from post 102
         assert_eq!(session.jump_to_local_post(100), Some(0));
-        assert_eq!(session.focused_idx, 0);
-        assert_eq!(session.jump_list.history.len(), 1);
-        assert_eq!(session.jump_list.history[0].post_no, 102);
+        assert_eq!(session.focused_idx(), 0);
+        assert_eq!(session.jump_list().history.len(), 1);
+        assert_eq!(session.jump_list().history[0].post_no, 102);
     }
 
     #[test]
     fn test_tab_session_navigation_nesting_and_search_stepping() {
-        let mut session = TabSession {
-            route: RouteSession::Thread(ThreadSession {
-                thread: Some(sample_thread()),
-                ..Default::default()
-            }),
-            unread_count: 3,
-            ..Default::default()
-        };
+        use bough_runtime::{ScrollAlignMode, ScrollOp, ScrollSlot};
+
+        let mut session = TabSession::with_thread(sample_thread());
+        session.set_unread_counts(3, 0);
         let kind = TabKind::thread("g".to_string(), 100, "OP".to_string(), "4chan".to_string());
 
         // NavigateNext advances focus and decrements unread_count
         let nav1 = session.navigate_next(&kind, &[]);
         assert_eq!(
-            nav1,
-            NavTarget::FocusCard {
-                item_no: 101,
-                nested_path: None,
-                is_down: true
-            }
+            nav1.scroll,
+            Some(ScrollOp::AlignItem {
+                item_key: 101,
+                sub_path: None,
+                slot: ScrollSlot::Body,
+                mode: ScrollAlignMode::FocusStep { is_down: true },
+            })
         );
-        assert_eq!(session.focused_idx, 1);
-        assert_eq!(session.unread_count, 2);
+        assert_eq!(session.focused_idx(), 1);
+        assert_eq!(session.unread_count(), 2);
 
         // NavigateBottom selects last visible post and clears unread_count
         let nav_bot = session.navigate_bottom(&kind, &[]);
-        assert_eq!(nav_bot, NavTarget::SnapEnd);
-        assert_eq!(session.focused_idx, 3);
-        assert_eq!(session.unread_count, 0);
+        assert_eq!(nav_bot.scroll, Some(ScrollOp::SnapBottom));
+        assert_eq!(session.focused_idx(), 3);
+        assert_eq!(session.unread_count(), 0);
 
         // NavigateTop selects first visible post (respecting ImagesOnly)
-        session.view_mode = ThreadViewMode::ImagesOnly;
-        session.search_filter = "102".to_string();
+        session.set_view_mode_raw(ThreadViewMode::ImagesOnly);
+        session.set_search_filter("102".to_string());
         let nav_top = session.navigate_top(&kind, &[]);
-        assert_eq!(nav_top, NavTarget::SnapStart);
-        assert_eq!(session.focused_idx, 2);
-        session.view_mode = ThreadViewMode::All;
-        session.search_filter.clear();
+        assert_eq!(nav_top.scroll, Some(ScrollOp::SnapTop));
+        assert_eq!(session.focused_idx(), 2);
+        session.set_view_mode_raw(ThreadViewMode::All);
+        session.set_search_filter(String::new());
 
         // Root post nesting ('c') on post 101 (quotes 100, replied to by 102)
-        session.focused_idx = 1;
+        session.focus_item(1);
         assert!(session.toggle_root_post_nesting(&kind));
         assert_eq!(
-            session.nested_quotes,
-            vec![(vec![101], 100), (vec![101], 102)]
+            session.nested_quotes(),
+            &[(vec![101], 100), (vec![101], 102)]
         );
 
         // NavigateNested ('J' / 'K') cycles through nested paths and back to root
         assert_eq!(
-            session.navigate_nested(&kind, true),
-            NavTarget::FocusPostBody {
-                item_no: 101,
-                nested_path: Some(vec![101, 100]),
-                is_down: true
-            }
+            session.navigate_nested(&kind, true).scroll,
+            Some(ScrollOp::AlignItem {
+                item_key: 101,
+                sub_path: Some(vec![101, 100]),
+                slot: ScrollSlot::Body,
+                mode: ScrollAlignMode::FocusStep { is_down: true },
+            })
         );
         assert_eq!(
-            session.navigate_nested(&kind, true),
-            NavTarget::FocusPostBody {
-                item_no: 101,
-                nested_path: Some(vec![101, 102]),
-                is_down: true
-            }
+            session.navigate_nested(&kind, true).scroll,
+            Some(ScrollOp::AlignItem {
+                item_key: 101,
+                sub_path: Some(vec![101, 102]),
+                slot: ScrollSlot::Body,
+                mode: ScrollAlignMode::FocusStep { is_down: true },
+            })
         );
         assert_eq!(
-            session.navigate_nested(&kind, true),
-            NavTarget::FocusPostBody {
-                item_no: 101,
-                nested_path: None,
-                is_down: true
-            }
+            session.navigate_nested(&kind, true).scroll,
+            Some(ScrollOp::AlignItem {
+                item_key: 101,
+                sub_path: None,
+                slot: ScrollSlot::Body,
+                mode: ScrollAlignMode::FocusStep { is_down: true },
+            })
         );
 
         // In-page search match stepping ('n' / 'N')
-        session.in_page_search_query = "reply".to_string();
+        session.set_in_page_search_query("reply".to_string());
         let step1 = session.step_search_match(&kind, &[], true);
         assert_eq!(
-            step1,
-            NavTarget::FocusCard {
-                item_no: 102,
-                nested_path: None,
-                is_down: true
-            }
+            step1.scroll,
+            Some(ScrollOp::AlignItem {
+                item_key: 102,
+                sub_path: None,
+                slot: ScrollSlot::Body,
+                mode: ScrollAlignMode::FocusStep { is_down: true },
+            })
         );
-        assert_eq!(session.focused_idx, 2);
+        assert_eq!(session.focused_idx(), 2);
     }
 
     #[test]
@@ -5182,7 +6658,7 @@ mod tests {
         assert_eq!(merged.len(), 4);
 
         let mut container_session = TabSession::with_merged(merged);
-        container_session.focused_idx = 1; // Reached up to post 101 (index 1), leaving 102 and 103 unread in container
+        container_session.focus_item(1); // Reached up to post 101 (index 1), leaving 102 and 103 unread in container
         let progress = container_session
             .compute_container_unread_progress()
             .expect("progress should exist");
@@ -5198,17 +6674,11 @@ mod tests {
             Some(&2)
         );
 
-        let mut child_session = TabSession {
-            route: RouteSession::Thread(ThreadSession {
-                thread: Some(sample_thread()),
-                ..Default::default()
-            }),
-            unread_count: 3,
-            ..Default::default()
-        };
+        let mut child_session = TabSession::with_thread(sample_thread());
+        child_session.set_unread_counts(3, 0);
         let new_unread = child_session.reconcile_child_unread(3, Some(101), 2, false);
         assert_eq!(new_unread, 2);
-        assert_eq!(child_session.unread_count, 2);
+        assert_eq!(child_session.unread_count(), 2);
     }
 
     #[test]
@@ -5217,8 +6687,7 @@ mod tests {
         // Make post 102 a .webm video
         thread.posts[2].ext = Some(".webm".to_string());
         let mut session = TabSession::with_thread(thread);
-        session.focused_idx = 1;
-        session.set_focused_nested_path(Some(vec![101, 102]));
+        session.focus_reply_item(1, vec![101, 102]);
         let kind = TabKind::thread("g".to_string(), 100, "OP".to_string(), "4chan".to_string());
 
         // Activating Enter/o on a nested video post returns OpenVideo without polluting expanded_media
@@ -5234,7 +6703,7 @@ mod tests {
     #[test]
     fn test_pending_frame_request_and_comment_hydration_windows() {
         let mut session = TabSession::with_thread(sample_thread());
-        session.pending_scroll_target = Some(100);
+        session.set_pending_scroll_target(100);
         session.set_pending_media_check(vec![102]);
         assert!(session.has_pending_frame_request());
         assert_eq!(
@@ -5256,7 +6725,7 @@ mod tests {
     #[test]
     fn test_post_selection_and_screenshot_request_resolution() {
         let mut session = TabSession::with_thread(sample_thread());
-        session.focused_idx = 1; // Post #101
+        session.focus_item(1); // Post #101
         let thread_kind =
             TabKind::thread("g".to_string(), 100, "OP".to_string(), "4chan".to_string());
 
@@ -5304,7 +6773,7 @@ mod tests {
             plan_selected.filename
         );
         // Selection remains intact after resolving screenshot
-        assert_eq!(session.selected_posts.len(), 2);
+        assert_eq!(session.selected_posts().len(), 2);
 
         // 3. Entire thread in All mode and ImagesOnly mode
         let plan_all_thread = session
@@ -5317,7 +6786,7 @@ mod tests {
             .expect("should resolve entire thread screenshot plan in All mode");
         assert!(plan_all_thread.filename.ends_with("-g-100-all.png"));
 
-        session.view_mode = ThreadViewMode::ImagesOnly;
+        session.set_view_mode_raw(ThreadViewMode::ImagesOnly);
         let plan_images_thread = session
             .resolve_screenshot_request(
                 &thread_kind,
@@ -5341,14 +6810,8 @@ mod tests {
             ("g".to_string(), 100, sample_thread()),
             ("v".to_string(), 1100, t2),
         ]);
-        let container_session = TabSession {
-            route: RouteSession::ContainerMerged(ContainerMergedSession {
-                posts: merged,
-                thread_ids: Vec::new(),
-            }),
-            view_mode: ThreadViewMode::Gallery,
-            ..Default::default()
-        };
+        let mut container_session = TabSession::with_merged(merged);
+        container_session.set_view_mode_raw(ThreadViewMode::Gallery);
         let container_plan = container_session
             .resolve_screenshot_request(
                 &TabKind::Container,
@@ -5388,7 +6851,7 @@ mod tests {
             "Got '{}'",
             custom_single_plan.filename
         );
-        session.view_mode = ThreadViewMode::All;
+        session.set_view_mode_raw(ThreadViewMode::All);
         let custom_sel_plan = session
             .resolve_screenshot_request_with_config(
                 &thread_kind,
@@ -5434,25 +6897,25 @@ mod tests {
         // 5. Escape (clear_active_overlays) clears selected_posts before expanded_media
         session.set_media_expanded_at_path(&[100], true);
         session.clear_active_overlays(&thread_kind, &[], false);
-        assert!(session.selected_posts.is_empty());
-        assert_eq!(session.stream.expanded_media.len(), 1);
+        assert!(session.selected_posts().is_empty());
+        assert_eq!(session.stream().expanded_media.len(), 1);
 
         // 6. Screenshot status pill auto-expires only after max_age
         session.set_screenshot_status(Some("📸 Saved screenshot_100_all.png".to_string()));
         let set_at = session
-            .screenshot_status_set_at
+            .screenshot_status_set_at()
             .expect("timestamp recorded");
         assert!(!session.expire_screenshot_status_if_older_than(
             set_at + std::time::Duration::from_secs(1),
             std::time::Duration::from_millis(2800),
         ));
-        assert!(session.screenshot_status.is_some());
+        assert!(session.screenshot_status().is_some());
         assert!(session.expire_screenshot_status_if_older_than(
             set_at + std::time::Duration::from_secs(3),
             std::time::Duration::from_millis(2800),
         ));
-        assert!(session.screenshot_status.is_none());
-        assert!(session.screenshot_status_set_at.is_none());
+        assert!(session.screenshot_status().is_none());
+        assert!(session.screenshot_status_set_at().is_none());
     }
 
     #[test]
@@ -5477,23 +6940,23 @@ mod tests {
             ],
             ..Default::default()
         });
-        session.focused_idx = 1; // #101 is not selected
+        session.focus_item(1); // #101 is not selected
         session.toggle_post_selection(100);
         session.toggle_post_selection(102);
 
         session.apply_view_mode(ThreadViewMode::SelectedOnly, "g", &[]);
-        assert_eq!(session.view_mode, ThreadViewMode::SelectedOnly);
-        assert_eq!(session.focused_idx, 2); // advanced from #101 to #102
+        assert_eq!(session.view_mode(), ThreadViewMode::SelectedOnly);
+        assert_eq!(session.focused_idx(), 2); // advanced from #101 to #102
 
         let tab_kind = TabKind::thread("g", 100, "", "4chan");
         session.navigate_prev(&tab_kind, &[]);
-        assert_eq!(session.focused_idx, 0); // skipped #101 to #100
+        assert_eq!(session.focused_idx(), 0); // skipped #101 to #100
         session.navigate_next(&tab_kind, &[]);
-        assert_eq!(session.focused_idx, 2); // skipped #101 to #102
+        assert_eq!(session.focused_idx(), 2); // skipped #101 to #102
 
         session.clear_post_selection();
         assert_eq!(
-            session.view_mode,
+            session.view_mode(),
             ThreadViewMode::All,
             "Clearing post selection while in SelectedOnly mode should return to All mode"
         );
@@ -5519,6 +6982,8 @@ mod tests {
 
     #[test]
     fn test_archive_full_media_only_cursor_and_search_visibility() {
+        use bough_runtime::{ScrollAlignMode, ScrollOp, ScrollSlot};
+
         let records = vec![
             ArchivedThreadRecord {
                 board: "g".to_string(),
@@ -5553,47 +7018,44 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let mut session = TabSession {
-            route: RouteSession::Archive(ArchiveSession {
-                threads: Some(records),
-                full_media_only: true,
-                ..Default::default()
-            }),
-            in_page_search_query: "match token".to_string(),
-            ..Default::default()
-        };
-        session.focused_idx = 0; // #500 is hidden when archive_full_media_only == true
+        let mut session = TabSession::with_archive(records);
+        session.set_archive_loaded(session.archive_threads().unwrap_or(&[]).to_vec(), vec!["g".to_string()]);
+        session.set_archive_full_media_only(true);
+        session.set_in_page_search_query("match token".to_string());
+        session.focus_item(0); // #500 is hidden when archive_full_media_only == true
         let kind = TabKind::View(ChanRoute::Archive { board_code: None });
 
         session.ensure_focused_visible(&kind, &[]);
-        assert_eq!(session.focused_idx, 1);
+        assert_eq!(session.focused_idx(), 1);
 
         assert_eq!(session.matching_visible_post_indices("", &[]), vec![1, 3]);
 
         assert_eq!(
-            session.navigate_next(&kind, &[]),
-            NavTarget::FocusCard {
-                item_no: 503,
-                nested_path: None,
-                is_down: true,
-            }
+            session.navigate_next(&kind, &[]).scroll,
+            Some(ScrollOp::AlignItem {
+                item_key: 503,
+                sub_path: None,
+                slot: ScrollSlot::Card,
+                mode: ScrollAlignMode::FocusStep { is_down: true },
+            })
         );
-        assert_eq!(session.focused_idx, 3);
+        assert_eq!(session.focused_idx(), 3);
 
         assert_eq!(
-            session.navigate_prev(&kind, &[]),
-            NavTarget::FocusCard {
-                item_no: 501,
-                nested_path: None,
-                is_down: false,
-            }
+            session.navigate_prev(&kind, &[]).scroll,
+            Some(ScrollOp::AlignItem {
+                item_key: 501,
+                sub_path: None,
+                slot: ScrollSlot::Card,
+                mode: ScrollAlignMode::FocusStep { is_down: false },
+            })
         );
-        assert_eq!(session.focused_idx, 1);
+        assert_eq!(session.focused_idx(), 1);
 
         session.navigate_bottom(&kind, &[]);
-        assert_eq!(session.focused_idx, 3);
+        assert_eq!(session.focused_idx(), 3);
         session.navigate_top(&kind, &[]);
-        assert_eq!(session.focused_idx, 1);
+        assert_eq!(session.focused_idx(), 1);
     }
 
     #[test]
@@ -5601,28 +7063,35 @@ mod tests {
         let mut session = TabSession::with_thread(sample_thread());
 
         // 1. Draft submission validation & preparation
-        assert!(session.draft.prepare_submission("g", None, "pwd123").is_none());
+        assert!(
+            session
+                .update_draft(|d| d.prepare_submission("g", None, "pwd123"))
+                .is_none()
+        );
         assert_eq!(
-            session.draft.status_error.as_deref(),
+            session.draft().status_error.as_deref(),
             Some("Please enter a comment or attach a file.")
         );
 
-        session.draft.comment = "Hello thread".to_string();
-        assert!(session.draft.prepare_submission("g", None, "pwd123").is_none());
+        session.update_draft(|d| d.comment = "Hello thread".to_string());
+        assert!(
+            session
+                .update_draft(|d| d.prepare_submission("g", None, "pwd123"))
+                .is_none()
+        );
         assert_eq!(
-            session.draft.status_error.as_deref(),
+            session.draft().status_error.as_deref(),
             Some("New threads require a file attachment.")
         );
 
         let (req, sub, com) = session
-            .draft
-            .prepare_submission("/g/", Some(100), "pwd123")
+            .update_draft(|d| d.prepare_submission("/g/", Some(100), "pwd123"))
             .expect("reply submission should prepare");
         assert_eq!(req.board, "g");
         assert_eq!(req.resto, 100);
         assert_eq!(sub, "");
         assert_eq!(com, "Hello thread");
-        assert!(session.draft.is_submitting);
+        assert!(session.draft().is_submitting);
 
         // 2. Submission outcome records (You) post and clears draft
         let outcome = PostSubmissionOutcome {
@@ -5633,8 +7102,11 @@ mod tests {
         };
         session.apply_submission_outcome(Ok(&outcome), "pwd123", false);
         assert!(session.is_you_post(100));
-        assert!(!session.draft.is_submitting);
-        assert_eq!(session.draft.status_info.as_deref(), Some("✓ Posted #100!"));
+        assert!(!session.draft().is_submitting);
+        assert_eq!(
+            session.draft().status_info.as_deref(),
+            Some("✓ Posted #100!")
+        );
 
         // 3. Delete request preparation & completion marks post deleted
         session.open_delete_confirmation(100, "g", true, "fallback");
@@ -5644,7 +7116,7 @@ mod tests {
         assert_eq!(del_req.post_no, 100);
         assert!(del_req.image_only);
         assert!(session.apply_delete_outcome(100, true, Ok(())));
-        assert!(session.delete_confirm.is_none());
+        assert!(session.delete_confirm().is_none());
         assert_eq!(
             session.thread_data().unwrap().posts[0].filedeleted,
             Some(1)
@@ -5665,42 +7137,40 @@ mod tests {
         }
         let kind = TabKind::thread("g", 1000, "Viewport Clamp", "4chan");
         let mut session = TabSession::with_thread(Thread::new(posts));
-        session.viewport_width = 900.0;
-        session.viewport_height = 600.0;
-        session.focused_idx = 0;
-        session.set_focused_nested_path(Some(vec![1000, 1001]));
+        session.set_viewport_size(900.0, 600.0);
+        session.focus_reply_item(0, vec![1000, 1001]);
         let fixed_estimator =
             |_s: &TabSession, _item: &StreamPostRef<'_>, _is_cont: bool, _idx: &StreamIndexData| {
                 200.0_f32
             };
 
-        session.scroll_y = 60.0;
+        session.set_scroll_y(60.0);
         assert!(
             !session.clamp_focus_to_viewport_with_estimator(&kind, &[], fixed_estimator),
             "focused_idx must remain unchanged while post 0 is still substantially visible"
         );
-        assert_eq!(session.focused_idx, 0);
+        assert_eq!(session.focused_idx(), 0);
         assert_eq!(session.focused_nested_path(), Some(&[1000, 1001][..]));
 
-        session.scroll_y = 540.0;
+        session.set_scroll_y(540.0);
         assert!(session.clamp_focus_to_viewport_with_estimator(&kind, &[], fixed_estimator));
         assert!(
-            (2..=4).contains(&session.focused_idx),
+            (2..=4).contains(&session.focused_idx()),
             "Expected topmost visible post around index 2..=4 at scroll_y=540, got {}",
-            session.focused_idx
+            session.focused_idx()
         );
         assert!(session.focused_nested_path().is_none());
 
-        session.scroll_y = 2200.0;
+        session.set_scroll_y(2200.0);
         session.clamp_focus_to_viewport_with_estimator(&kind, &[], fixed_estimator);
-        assert!(session.focused_idx >= 7);
+        assert!(session.focused_idx() >= 7);
 
-        session.scroll_y = 0.0;
+        session.set_scroll_y(0.0);
         assert!(session.clamp_focus_to_viewport_with_estimator(&kind, &[], fixed_estimator));
         assert!(
-            (1..=3).contains(&session.focused_idx),
+            (1..=3).contains(&session.focused_idx()),
             "Scrolling up to [0, 600] must clamp to the bottommost substantially visible post in [0, 600], got {}",
-            session.focused_idx
+            session.focused_idx()
         );
     }
 
@@ -5710,45 +7180,45 @@ mod tests {
 
         // 1. Closed draft -> auto-sets Reply destination and inserts >>post_no
         session.quote_post_with_context_into_draft(1005, "g", 1000, None, "Anon");
-        assert!(session.draft.is_open);
-        assert_eq!(session.draft.name, "Anon");
+        assert!(session.draft().is_open);
+        assert_eq!(session.draft().name, "Anon");
         assert_eq!(
-            session.draft.destination,
+            session.draft().destination,
             Some(PostDestination::Reply {
                 board_code: "g".to_string(),
                 thread_no: 1000,
             })
         );
-        assert_eq!(session.draft.comment, ">>1005\n");
+        assert_eq!(session.draft().comment, ">>1005\n");
 
         // 2. Open with empty content -> still auto-retargets Reply destination
-        session.draft.comment.clear();
+        session.update_draft(|d| d.comment.clear());
         session.quote_post_with_context_into_draft(2009, "a", 2000, None, "Anon");
         assert_eq!(
-            session.draft.destination,
+            session.draft().destination,
             Some(PostDestination::Reply {
                 board_code: "a".to_string(),
                 thread_no: 2000,
             })
         );
-        assert_eq!(session.draft.comment, ">>2009\n");
+        assert_eq!(session.draft().comment, ">>2009\n");
 
         // 3. Open with non-empty content -> locks PostDestination!
         // Same-board quote uses >>no; cross-board quote uses >>>/board/no
         session.quote_post_with_context_into_draft(2015, "A", 2099, None, "Anon");
         assert_eq!(
-            session.draft.destination,
+            session.draft().destination,
             Some(PostDestination::Reply {
                 board_code: "a".to_string(),
                 thread_no: 2000,
             }),
             "Non-empty draft must keep destination locked to #2000"
         );
-        assert_eq!(session.draft.comment, ">>2009\n>>2015\n");
+        assert_eq!(session.draft().comment, ">>2009\n>>2015\n");
 
         session.quote_post_with_context_into_draft(3050, "g", 3000, Some("cross quote"), "Anon");
         assert_eq!(
-            session.draft.destination,
+            session.draft().destination,
             Some(PostDestination::Reply {
                 board_code: "a".to_string(),
                 thread_no: 2000,
@@ -5756,19 +7226,19 @@ mod tests {
             "Non-empty draft must keep destination locked across boards"
         );
         assert_eq!(
-            session.draft.comment,
+            session.draft().comment,
             ">>2009\n>>2015\n>>>/g/3050\n> cross quote\n"
         );
 
         // 4. Cursor-positioned quoting: moving cursor to start (0) or middle inserts at cursor, not end!
-        session.draft.set_comment_cursor_bytes(0, 0);
+        session.update_draft(|d| d.set_comment_cursor_bytes(0, 0));
         session.quote_post_with_context_into_draft(2001, "a", 2000, None, "Anon");
         assert_eq!(
-            session.draft.comment,
+            session.draft().comment,
             ">>2001\n>>2009\n>>2015\n>>>/g/3050\n> cross quote\n"
         );
         assert_eq!(
-            session.draft.comment_cursor,
+            session.draft().comment_cursor,
             Some((7, 7)),
             "Cursor must advance immediately after inserted quote at index 7"
         );
@@ -5776,10 +7246,10 @@ mod tests {
         // Consecutive quote without moving cursor inserts right after `>>2001\n` (still before `>>2009`)!
         session.quote_post_with_context_into_draft(2002, "a", 2000, None, "Anon");
         assert_eq!(
-            session.draft.comment,
+            session.draft().comment,
             ">>2001\n>>2002\n>>2009\n>>2015\n>>>/g/3050\n> cross quote\n"
         );
-        assert_eq!(session.draft.comment_cursor, Some((14, 14)));
+        assert_eq!(session.draft().comment_cursor, Some((14, 14)));
     }
 
     #[test]
@@ -5799,7 +7269,7 @@ mod tests {
         initial_db.insert(100, "pw_db".to_string());
         initial_db.insert(101, "pw_db".to_string());
         assert!(session.merge_single_board_you_posts("g", initial_db.clone()));
-        assert!(session.you_posts_loaded);
+        assert!(session.you_posts_loaded());
         assert!(session.is_you_post(100));
         assert!(session.is_you_post(101));
 
@@ -5840,17 +7310,17 @@ mod tests {
             "Manually unmarked #101 must NOT be resurrected by stale background SQLite map"
         );
         assert_eq!(
-            session.you_posts.get(&102).map(String::as_str),
+            session.you_posts().get(&102).map(String::as_str),
             Some("pw_manual"),
             "Manually marked #102 must survive background SQLite merge"
         );
         assert_eq!(
-            session.you_posts.get(&105).map(String::as_str),
+            session.you_posts().get(&105).map(String::as_str),
             Some("pw_sub"),
             "In-flight submitted post #105 must survive background SQLite merge"
         );
         assert_eq!(
-            session.you_posts.get(&104).map(String::as_str),
+            session.you_posts().get(&104).map(String::as_str),
             Some("pw_ghost"),
             "In-memory GhostPost #104 (You) must survive background SQLite merge"
         );
@@ -5862,7 +7332,7 @@ mod tests {
             "In-memory GhostPost #104 must survive incoming thread update"
         );
         assert_eq!(
-            session.unread_you_count, 1,
+            session.unread_you_count(), 1,
             "New post #106 quoting manual (You) #102 must count toward unread_you_count"
         );
 
@@ -5870,8 +7340,97 @@ mod tests {
         session.apply_you_post_toggle(101, true, "pw_remark");
         session.merge_single_board_you_posts("g", HashMap::new());
         assert_eq!(
-            session.you_posts.get(&101).map(String::as_str),
+            session.you_posts().get(&101).map(String::as_str),
             Some("pw_remark")
+        );
+    }
+
+    #[test]
+    fn test_session_revisions_dirty_posts_ring_buffer_and_session_transitions() {
+        use bough_runtime::{ScrollAlignMode, ScrollOp, ScrollSlot};
+
+        let mut session = TabSession::default();
+        assert_eq!(session.revisions(), SessionRevisions::default());
+        assert_eq!(session.dirty_posts_since(0), DirtyPosts::None);
+
+        // 1. Loading a thread bumps route_epoch, stream_items_epoch, comments_epoch, layout_epoch -> DirtyPosts::All
+        session.set_thread_data(Some(sample_thread()));
+        let r1 = session.revisions();
+        assert!(r1.route_epoch >= 1);
+        assert!(r1.stream_items_epoch >= 1);
+        assert!(r1.comments_epoch >= 1);
+        assert!(r1.layout_epoch >= 1);
+        assert_eq!(session.dirty_posts_since(0), DirtyPosts::All);
+        assert_eq!(session.dirty_posts_since(r1.layout_epoch), DirtyPosts::None);
+
+        // 2. Toggling (You) on OP #100 (quoted by #101) bumps comments_epoch + layout_epoch
+        //    and records ONLY [100, 101] in DirtyPosts::Posts!
+        session.apply_you_post_toggle(100, true, "pw");
+        let r2 = session.revisions();
+        assert!(r2.comments_epoch > r1.comments_epoch);
+        assert!(r2.layout_epoch > r1.layout_epoch);
+        match session.dirty_posts_since(r1.layout_epoch) {
+            DirtyPosts::Posts(posts) => {
+                assert!(posts.contains(&100));
+                assert!(posts.contains(&101));
+                assert!(!posts.contains(&102));
+                assert!(!posts.contains(&103));
+            }
+            other => panic!("Expected DirtyPosts::Posts([100, 101]), got {:?}", other),
+        }
+        assert_eq!(session.dirty_posts_since(r2.layout_epoch), DirtyPosts::None);
+
+        // 3. Toggling media on #102 bumps layout_epoch (without bumping comments_epoch) and records [102]
+        let kind = TabKind::thread("g", 100, "OP", "4chan");
+        let _ = session.toggle_media_at_path(&kind, vec![102], &[], true);
+        let r3 = session.revisions();
+        assert_eq!(r3.comments_epoch, r2.comments_epoch);
+        assert!(r3.layout_epoch > r2.layout_epoch);
+        assert_eq!(
+            session.dirty_posts_since(r2.layout_epoch),
+            DirtyPosts::Posts(&[102])
+        );
+
+        // 4. Draft mutation bumps draft_epoch
+        session.quote_post_into_draft(101, None, "Anon");
+        let r4 = session.revisions();
+        assert!(r4.draft_epoch > r3.draft_epoch);
+
+        // 5. Navigation returns SessionTransition with direct ScrollOp + TabBadge and bumps focus_epoch
+        session.set_unread_counts(3, 1);
+        let tr = session.navigate_next(&kind, &[]);
+        let r5 = session.revisions();
+        assert!(r5.focus_epoch > r4.focus_epoch);
+        assert_eq!(
+            tr.scroll,
+            Some(ScrollOp::AlignItem {
+                item_key: 101,
+                sub_path: None,
+                slot: ScrollSlot::Body,
+                mode: ScrollAlignMode::FocusStep { is_down: true },
+            })
+        );
+        assert_eq!(tr.badge.as_ref().map(|b| b.primary_count), Some(2));
+
+        // 6. Ring buffer overflow (> DIRTY_POST_RING_CAPACITY = 64) degrades old seen_epoch to DirtyPosts::All
+        //    while recent seen_epoch still receives exact DirtyPosts::Posts slice!
+        let before_burst = session.revisions().layout_epoch;
+        let mut mid_epoch = 0;
+        for i in 0..70u64 {
+            session.invalidate_post_layout(5000 + i);
+            if i == 64 {
+                mid_epoch = session.revisions().layout_epoch;
+            }
+        }
+        assert_eq!(
+            session.dirty_posts_since(before_burst),
+            DirtyPosts::All,
+            "seen_epoch behind 64-entry ring capacity must degrade to DirtyPosts::All"
+        );
+        assert_eq!(
+            session.dirty_posts_since(mid_epoch),
+            DirtyPosts::Posts(&[5065, 5066, 5067, 5068, 5069]),
+            "recent seen_epoch within ring capacity must return exact dirty post slice"
         );
     }
 }

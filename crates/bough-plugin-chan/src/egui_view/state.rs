@@ -1,6 +1,6 @@
 //! Per-tab transient `egui` state (`ChanEguiTabCache`): `EguiVirtualStreamState` instances,
 //! cached `Galley` + span hit-test tables (`CachedRichComment`), cached height estimates, and
-//! `ScrollIntent` / `ViewSyncHint` invalidation hooks.
+//! `ScrollIntent` / pull-based `SessionRevisions` reconciliation.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -12,7 +12,7 @@ use bough_egui::{EguiVirtualStreamState, MiddleClickAutoScroll};
 use bough_runtime::{ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, StreamScrollerKind};
 
 use crate::model::api::post::QuoteTarget;
-use crate::model::session::NestedReplyPath;
+use crate::model::session::{DirtyPosts, NestedReplyPath, SessionRevisions};
 
 /// Cache key for a tokenized [`egui::text::LayoutJob`] + interactive span table of a post or
 /// nested-reply comment (`Galley` shaping & atlas UV lifecycle are owned by `epaint::GalleyCache`).
@@ -76,7 +76,7 @@ pub struct ChanEguiTabCache {
     pub archive_est_heights: Vec<f32>,
     pub archive_est_heights_key: u64,
     pub rich_comments: RefCell<HashMap<RichCommentCacheKey, CachedRichComment>>,
-    pub last_seen_clear_epoch: u64,
+    pub synced_revisions: SessionRevisions,
     pub last_seen_scroll_target_seq: u64,
     pub last_seen_layout_check_seq: u64,
     pub qr_last_bottom_height: f32,
@@ -146,6 +146,55 @@ impl ChanEguiTabCache {
         }
     }
 
+    /// Pull-based $O(1)$ reconciliation of `ChanEguiTabCache` from `session.revisions()` and
+    /// `session.dirty_posts_since(...)`.
+    pub fn reconcile(&mut self, session: &crate::core::TabSession) {
+        let rev = session.revisions();
+        if rev == self.synced_revisions {
+            return;
+        }
+        let prev = self.synced_revisions;
+        let dirty = session.dirty_posts_since(prev.layout_epoch);
+
+        if rev.route_epoch != prev.route_epoch {
+            self.clear_comments();
+            self.reset_all_layouts();
+        } else if prev.layout_epoch < session.dirty_all_epoch() {
+            if rev.comments_epoch != prev.comments_epoch {
+                self.clear_comments();
+            }
+            self.reset_all_layouts();
+        } else {
+            if matches!(dirty, DirtyPosts::All) {
+                if rev.comments_epoch != prev.comments_epoch {
+                    self.clear_comments();
+                }
+                self.post_stream.measured_heights.clear();
+                self.archive_stream.measured_heights.clear();
+            } else if let DirtyPosts::Posts(post_nos) = dirty
+                && !post_nos.is_empty()
+            {
+                for &no in post_nos {
+                    self.invalidate_post_layout(no);
+                }
+            }
+            if rev.comments_epoch != prev.comments_epoch {
+                self.post_stream.virtual_list.reset();
+                self.archive_stream.virtual_list.reset();
+                self.est_heights_key = 0;
+                self.archive_est_heights_key = 0;
+            }
+        }
+
+        if rev.draft_epoch != prev.draft_epoch
+            && session.draft().comment != self.qr_last_seen_comment
+        {
+            self.qr_sync_cursor_to_end = true;
+        }
+
+        self.synced_revisions = rev;
+    }
+
     /// Synchronizes one-shot layout/scroll checks stored on `TabSession` (`pending_scroll_target`
     /// and `pending_post_layout_check`) into immediate-mode `ScrollOp`s without mutating `TabSession`.
     pub fn sync_session_frame_checks(
@@ -154,15 +203,11 @@ impl ChanEguiTabCache {
         tab_kind: &crate::model::tab::TabKind,
         compiled_filters: &[crate::model::filter::FilterRule],
     ) {
-        if self.last_seen_clear_epoch != session.body_pool_clear_epoch {
-            self.last_seen_clear_epoch = session.body_pool_clear_epoch;
-            self.clear_comments();
-            self.reset_all_layouts();
-        }
+        self.reconcile(session);
 
-        if session.pending_scroll_target_seq != self.last_seen_scroll_target_seq {
-            self.last_seen_scroll_target_seq = session.pending_scroll_target_seq;
-            if let Some(post_no) = session.pending_scroll_target {
+        if session.pending_scroll_target_seq() != self.last_seen_scroll_target_seq {
+            self.last_seen_scroll_target_seq = session.pending_scroll_target_seq();
+            if let Some(post_no) = session.pending_scroll_target() {
                 let sub_path = session
                     .focused_nested_path()
                     .filter(|p| p.len() > 1 && p.first() == Some(&post_no))
@@ -194,9 +239,9 @@ impl ChanEguiTabCache {
             }
         }
 
-        if session.stream.pending_layout_check_seq != self.last_seen_layout_check_seq {
-            self.last_seen_layout_check_seq = session.stream.pending_layout_check_seq;
-            if let Some(ref check) = session.stream.pending_post_layout_check {
+        if session.stream().pending_layout_check_seq != self.last_seen_layout_check_seq {
+            self.last_seen_layout_check_seq = session.stream().pending_layout_check_seq;
+            if let Some(ref check) = session.stream().pending_post_layout_check {
                 let op = match check {
                     StreamPostLayoutCheck::ExpandedMedia {
                         item_key,
@@ -261,5 +306,52 @@ impl ChanEguiTabCache {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::api::Thread;
+    use crate::model::api::post::Post;
+    use crate::model::session::TabSession;
+
+    #[test]
+    fn test_chan_egui_tab_cache_reconcile_o1_dirty_post_eviction_and_ring_overflow() {
+        let mut session = TabSession::with_thread(Thread::new(vec![
+            Post {
+                no: 100,
+                com: Some("OP".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 101,
+                resto: 100,
+                com: Some("Reply".to_string()),
+                ..Default::default()
+            },
+        ]));
+        let mut cache = ChanEguiTabCache::new(false);
+        cache.reconcile(&session);
+
+        cache.post_stream.measured_heights.insert(100, 180.0);
+        cache.post_stream.measured_heights.insert(101, 95.0);
+
+        session.set_media_expanded_at_path(&[100], true);
+        cache.reconcile(&session);
+        assert!(!cache.post_stream.measured_heights.contains_key(&100));
+        assert_eq!(cache.post_stream.measured_heights.get(&101), Some(&95.0));
+
+        // External draft quote advances draft_epoch -> sets qr_sync_cursor_to_end
+        session.update_draft(|d| d.comment = ">>100\n".to_string());
+        cache.reconcile(&session);
+        assert!(cache.qr_sync_cursor_to_end);
+
+        // Ring overflow (>64 entries) resets all layouts
+        for i in 0..70u64 {
+            session.set_body_expanded(3000 + i, true);
+        }
+        cache.reconcile(&session);
+        assert!(cache.post_stream.measured_heights.is_empty());
     }
 }

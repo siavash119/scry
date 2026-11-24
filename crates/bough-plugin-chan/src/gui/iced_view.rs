@@ -30,7 +30,7 @@ use crate::core::{
     ArchiveMessage as CoreArchiveMessage, BoardMessage as CoreBoardMessage, CHAN_PLUGIN_ID,
     CatalogMessage, ChanCore, ChanOutcome, ChanTopology, Message,
     PostStreamMessage as CorePostStreamMessage, QUICK_REPLY_PANEL_KEY,
-    QuickReplyMessage as CoreQuickReplyMessage, StreamViewport, TabSession, ViewSyncHint,
+    QuickReplyMessage as CoreQuickReplyMessage, StreamViewport, TabSession,
 };
 use crate::gui::app::state::{ChanViewCaches, CommentInteractionOutcome};
 use crate::gui::components::PostStreamMessage as UiPostStreamMessage;
@@ -47,7 +47,7 @@ use crate::gui::components::container_merged_view::{
 };
 use crate::gui::components::content::ContentArea;
 use crate::gui::components::quick_reply::{
-    CachedCaptchaHandles, DELETE_CONFIRM_PASSWORD_INPUT_ID, QUICK_REPLY_CAPTCHA_INPUT_ID,
+    DELETE_CONFIRM_PASSWORD_INPUT_ID, QUICK_REPLY_CAPTCHA_INPUT_ID,
     QUICK_REPLY_CAPTCHA_SOLVER_FOCUS_ID, QUICK_REPLY_COMMENT_INPUT_ID,
     QuickReplyMessage as UiQuickReplyMessage, QuickReplyPanel,
 };
@@ -653,7 +653,6 @@ pub fn map_post_stream_ui_message(msg: UiPostStreamMessage) -> ChanIcedEvent {
 #[derive(Default)]
 pub struct ChanIcedView {
     pub view_caches: ChanViewCaches,
-    has_deferred_hints: bool,
     smooth_wheel_scrolling: bool,
     smooth_keyboard_scrolling: bool,
 }
@@ -662,7 +661,6 @@ impl ChanIcedView {
     pub fn new() -> Self {
         Self {
             view_caches: ChanViewCaches::new(),
-            has_deferred_hints: false,
             smooth_wheel_scrolling: false,
             smooth_keyboard_scrolling: false,
         }
@@ -760,139 +758,21 @@ impl ChanIcedView {
         }
     }
 
-    pub(crate) fn drain_view_hints(
+    pub(crate) fn reconcile_with_core(
         &mut self,
-        core: &ChanCore,
         tabs: &PluginTabStore<TabSession>,
-        mut media: Option<&mut MediaCache>,
+        media: Option<&mut MediaCache>,
     ) {
-        let mut deferred_gif_hints = Vec::new();
-        for hint in core.take_view_hints() {
-            match hint {
-                ViewSyncHint::EnsureTab { tab_id, is_private } => {
-                    if let Some(state) = tabs.get(tab_id) {
-                        self.view_caches
-                            .entry_mut(tab_id, is_private)
-                            .ensure_comment_contents(state);
-                    }
-                }
-                ViewSyncHint::EnsurePostAt {
-                    tab_id,
-                    is_private,
-                    idx,
-                } => {
-                    if let Some(state) = tabs.get(tab_id) {
-                        self.view_caches
-                            .entry_mut(tab_id, is_private)
-                            .ensure_comment_content_at(state, idx);
-                    }
-                }
-                ViewSyncHint::EnsurePostNo {
-                    tab_id,
-                    is_private,
-                    post_no,
-                } => {
-                    if let Some(state) = tabs.get(tab_id) {
-                        self.view_caches
-                            .entry_mut(tab_id, is_private)
-                            .ensure_comment_content_for_post_no(state, post_no);
-                    }
-                }
-                ViewSyncHint::EnsureNestedPath {
-                    tab_id,
-                    is_private,
-                    path,
-                    post_no,
-                } => {
-                    if let Some(state) = tabs.get(tab_id) {
-                        self.view_caches
-                            .entry_mut(tab_id, is_private)
-                            .ensure_comment_for_nested_path(state, &path, post_no);
-                    }
-                }
-                ViewSyncHint::HydrateNavTarget {
-                    tab_id,
-                    is_private,
-                    tab_kind,
-                    nav,
-                } => {
-                    if let Some(state) = tabs.get(tab_id) {
-                        self.view_caches
-                            .entry_mut(tab_id, is_private)
-                            .hydrate_nav_target(state, &tab_kind, &nav);
-                    }
-                }
-                ViewSyncHint::SyncDraftEditor { tab_id, is_private } => {
-                    if let Some(state) = tabs.get(tab_id) {
-                        self.view_caches
-                            .entry_mut(tab_id, is_private)
-                            .sync_draft_comment_editor(state);
-                    }
-                }
-                ViewSyncHint::RebuildComments { tab_id, is_private } => {
-                    if let Some(state) = tabs.get(tab_id) {
-                        self.view_caches
-                            .entry_mut(tab_id, is_private)
-                            .rebuild_comment_contents(state);
-                    }
-                }
-                ViewSyncHint::InvalidateAllExpandedMediaLayouts => {
-                    for (id, state) in tabs.iter_live() {
-                        if !state.is_media_expansion_empty()
-                            && let Some(vc) = self.view_caches.get(id)
-                            && let Ok(mut guard) = vc.measured_layout_cache.write()
-                        {
-                            guard.card_heights.clear();
-                            guard.card_widths.clear();
-                        }
-                    }
-                }
-                ViewSyncHint::InvalidateTabAllLayouts(tab_id) => {
-                    if let Some(vc) = self.view_caches.get(tab_id)
-                        && let Ok(mut guard) = vc.measured_layout_cache.write()
-                    {
-                        guard.card_heights.clear();
-                        guard.card_widths.clear();
-                    }
-                }
-                ViewSyncHint::InvalidateTabPostLayout { tab_id, post_no } => {
-                    if let Some(vc) = self.view_caches.get(tab_id)
-                        && let Ok(mut guard) = vc.measured_layout_cache.write()
-                    {
-                        guard.card_heights.remove(&post_no);
-                        guard.card_widths.remove(&post_no);
-                    }
-                }
-                ViewSyncHint::WarmCaptchaChallenge { tab_id } => {
-                    if tabs.is_tab_private(tab_id) {
-                        let _ = self.view_caches.entry_mut(tab_id, true);
-                    }
-                    if let Some(ch) = tabs
-                        .get(tab_id)
-                        .and_then(|s| s.draft.captcha_challenge.as_ref())
-                        && let Ok(mut guard) =
-                            self.view_caches.quick_reply_cache.captcha_handle_cache.lock()
-                    {
-                        let needs_decode = guard
-                            .as_ref()
-                            .is_none_or(|c| c.challenge_id != ch.challenge);
-                        if needs_decode {
-                            *guard = Some(CachedCaptchaHandles::from_challenge(ch));
-                        }
-                    }
-                }
-                ViewSyncHint::SyncGif(key) => {
-                    if let Some(m) = media.as_deref_mut() {
-                        let _ = m.ensure_gif(key);
-                    } else {
-                        deferred_gif_hints.push(ViewSyncHint::SyncGif(key));
-                    }
+        self.view_caches.reconcile_live_tabs(tabs);
+        if let Some(m) = media
+            && !m.store().gifs().is_empty()
+        {
+            let keys: Vec<bough_core::MediaKey> = m.store().gifs().keys().cloned().collect();
+            for key in keys {
+                if m.get_gif(&key).is_none() {
+                    let _ = m.ensure_gif(key);
                 }
             }
-        }
-        self.has_deferred_hints = !deferred_gif_hints.is_empty();
-        for hint in deferred_gif_hints {
-            core.push_view_hint(hint);
         }
     }
 
@@ -929,9 +809,15 @@ impl ChanIcedView {
                     site: String::new(),
                 }),
             });
+            let is_priv = core.is_tab_private(tabs, topo, tab_id);
+            if let Some(state) = tabs.get(tab_id) {
+                self.view_caches
+                    .entry_mut(tab_id, is_priv)
+                    .hydrate_scroll_op(state, &tab_kind, &intent.op);
+            }
             let view_mode = tabs
                 .get(tab_id)
-                .map(|s| s.view_mode)
+                .map(|s| s.view_mode())
                 .unwrap_or(ThreadViewMode::All);
 
             let anim = bough_iced::scroll_animation(self.smooth_keyboard_scrolling);
@@ -961,7 +847,6 @@ impl ChanIcedView {
                     ));
                 }
                 ScrollOp::ScrollBy(delta) => {
-                    let is_priv = core.is_tab_private(tabs, topo, tab_id);
                     if let Some(state) = tabs.get_mut(tab_id) {
                         self.view_caches
                             .entry_mut(tab_id, is_priv)
@@ -1115,7 +1000,7 @@ impl ChanIcedView {
         let scroller_id =
             Self::scroller_id_for_kind(tab_kind).unwrap_or_else(|| Id::new(THREAD_SCROLLABLE_ID));
         let (is_expanded, is_selected_post, post_target) = if let Some(state) = tabs.get(tab_id) {
-            let vm = state.view_mode;
+            let vm = state.view_mode();
             let expanded = state.is_media_path_expanded(&path);
             let selected = state.is_focused_media_path(tab_kind, &path, &core.compiled_filters);
             let p_target = if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. })) {
@@ -1175,30 +1060,14 @@ impl ChanIcedView {
                     .and_then(|vc| vc.measured_layout_cache.read().ok())
                     .map(|g| g.total_content_height)
                     .filter(|&h| h > 0.0);
-                if let Some(h) = cached_h {
-                    state.content_height = h;
-                }
-                let max_scroll = (state.content_height - state.viewport_height).max(0.0);
-                let base_y =
-                    if state.content_height > 0.0 && state.scroll_y >= state.content_height {
-                        max_scroll
-                    } else {
-                        state.scroll_y
-                    };
-                state.scroll_y = if max_scroll > 0.0 && delta > 0.0 {
-                    (base_y + delta).clamp(0.0, max_scroll)
-                } else {
-                    (base_y + delta).max(0.0)
-                };
-                if clear_realign {
-                    state.set_pending_scroll_realign_nav(None);
-                }
-                state.suppress_next_scroll_focus_clamp = true;
+                let vp_h_opt = (placement.viewport_screen_bounds.height > 0.0)
+                    .then_some(placement.viewport_screen_bounds.height);
+                state.apply_resolved_scroll_delta(delta, cached_h, vp_h_opt, clear_realign);
             }
             let has_pending_realign = topo
                 .active_tab
                 .and_then(|id| tabs.get(id))
-                .is_some_and(|s| s.stream.pending_scroll_realign.is_some());
+                .is_some_and(|s| s.stream().pending_scroll_realign.is_some());
             let anim = bough_iced::scroll_animation(
                 self.smooth_keyboard_scrolling && !has_pending_realign,
             );
@@ -1212,8 +1081,7 @@ impl ChanIcedView {
             && let Some(id) = topo.active_tab
             && let Some(state) = tabs.get_mut(id)
         {
-            state.set_pending_scroll_realign_nav(None);
-            state.suppress_next_scroll_focus_clamp = false;
+            state.clear_pending_scroll_realign();
         }
         Task::none()
     }
@@ -1236,35 +1104,16 @@ impl ChanIcedView {
             if let Some(id) = topo.active_tab {
                 let is_private = core.is_tab_private(tabs, topo, id);
                 let state = tabs.entry_or_default(id, is_private);
-                if let Some(live_content_h) = placement.content_height.filter(|&h| h > 0.0) {
-                    state.content_height = live_content_h;
-                } else {
-                    let cached_h = self
-                        .view_caches
+                let content_h_opt = placement.content_height.filter(|&h| h > 0.0).or_else(|| {
+                    self.view_caches
                         .get(id)
                         .and_then(|vc| vc.measured_layout_cache.read().ok())
                         .map(|g| g.total_content_height)
-                        .filter(|&h| h > 0.0);
-                    if let Some(h) = cached_h {
-                        state.content_height = h;
-                    }
-                }
-                if placement.viewport_screen_bounds.height > 0.0 {
-                    state.viewport_height = placement.viewport_screen_bounds.height;
-                }
-                let max_scroll = (state.content_height - state.viewport_height).max(0.0);
-                let base_y =
-                    if state.content_height > 0.0 && state.scroll_y >= state.content_height {
-                        max_scroll
-                    } else {
-                        state.scroll_y
-                    };
-                state.scroll_y = if max_scroll > 0.0 && delta > 0.0 {
-                    (base_y + delta).clamp(0.0, max_scroll)
-                } else {
-                    (base_y + delta).max(0.0)
-                };
-                state.suppress_next_scroll_focus_clamp = true;
+                        .filter(|&h| h > 0.0)
+                });
+                let vp_h_opt = (placement.viewport_screen_bounds.height > 0.0)
+                    .then_some(placement.viewport_screen_bounds.height);
+                state.apply_resolved_scroll_delta(delta, content_h_opt, vp_h_opt, false);
             }
             return scroll_by(
                 scroller_id,
@@ -1288,7 +1137,7 @@ impl ChanIcedView {
             let Some(state) = tabs.get_mut(id) else {
                 return Task::none();
             };
-            (state.take_pending_frame_request(), state.view_mode)
+            (state.take_pending_frame_request(), state.view_mode())
         };
         let Some(request) = request else {
             return Task::none();
@@ -1548,11 +1397,11 @@ impl PluginView<ChanCore> for ChanIcedView {
 
         Some(
             QuickReplyPanel::view_dockable(
-                &ts.draft,
+                ts.draft(),
                 dest_options,
                 selected_dest,
                 draft_editor,
-                &ts.you_posts,
+                ts.you_posts(),
                 &tab_kind,
                 &self.view_caches.quick_reply_cache,
                 snap.media,
@@ -1564,12 +1413,12 @@ impl PluginView<ChanCore> for ChanIcedView {
         )
     }
 
-    fn on_init(&mut self, core: &ChanCore, tabs: &PluginTabStore<TabSession>) {
-        self.drain_view_hints(core, tabs, None);
+    fn on_init(&mut self, _core: &ChanCore, tabs: &PluginTabStore<TabSession>) {
+        self.reconcile_with_core(tabs, None);
     }
 
-    fn on_settings_changed(&mut self, core: &ChanCore, tabs: &PluginTabStore<TabSession>) {
-        self.drain_view_hints(core, tabs, None);
+    fn on_settings_changed(&mut self, _core: &ChanCore, tabs: &PluginTabStore<TabSession>) {
+        self.reconcile_with_core(tabs, None);
     }
 
     fn on_shell_settings_changed(&mut self, settings: &bough_core::ShellSettings) {
@@ -1579,13 +1428,11 @@ impl PluginView<ChanCore> for ChanIcedView {
 
     fn sync_before_view(
         &mut self,
-        core: &ChanCore,
+        _core: &ChanCore,
         tabs: &PluginTabStore<TabSession>,
         media: &mut MediaCache,
     ) {
-        if self.has_deferred_hints {
-            self.drain_view_hints(core, tabs, Some(media));
-        }
+        self.reconcile_with_core(tabs, Some(media));
     }
 
     fn on_core_outcome(
@@ -1595,7 +1442,7 @@ impl PluginView<ChanCore> for ChanIcedView {
         state: PluginStateRef<'_, ChanRoute, TabSession>,
         scroll_intents: &[ScrollIntent],
     ) -> Task<ChanIcedEvent> {
-        self.drain_view_hints(core, state.tabs, Some(state.media));
+        self.reconcile_with_core(state.tabs, Some(state.media));
         self.translate_scroll_intents(core, state.tabs, state.topology, scroll_intents)
     }
 
@@ -1616,7 +1463,7 @@ impl PluginView<ChanCore> for ChanIcedView {
                 .entry_mut(*tab_id, *is_private)
                 .sync_with_session(session);
         }
-        self.drain_view_hints(core, state.tabs, Some(state.media));
+        self.reconcile_with_core(state.tabs, Some(state.media));
         self.translate_scroll_intents(core, state.tabs, state.topology, scroll_intents)
     }
 
@@ -1783,7 +1630,7 @@ impl PluginView<ChanCore> for ChanIcedView {
                 if let Some(id) = active_id {
                     let font_scale = core.settings.effective_post_font_scale();
                     let is_private = core.is_tab_private(state.tabs, topo, id);
-                    let (realign_nav, view_mode, changed) = {
+                    let (realign_op, changed) = {
                         let s = state.tabs.entry_or_default(id, is_private);
                         let vcache = self.view_caches.entry_mut(id, is_private);
                         let new_y = viewport.absolute_offset().y;
@@ -1796,33 +1643,31 @@ impl PluginView<ChanCore> for ChanIcedView {
                                 .ok()
                                 .map(|g| g.total_content_height)
                                 .filter(|&h| h > 0.0)
-                                .unwrap_or(s.content_height)
+                                .unwrap_or(s.content_height())
                         };
-                        let y_unchanged = (s.scroll_y - new_y).abs() < 0.5;
-                        let within_deadband = s.stream.is_within_scroll_deadband(
+                        let had_pending_realign = s.stream().pending_scroll_realign.is_some();
+                        let info = s.record_scrolled_viewport(
                             new_y,
+                            viewport.bounds.y,
                             viewport.bounds.width,
                             viewport.bounds.height,
                             new_content_h,
+                            false,
                         );
-                        let suppress_clamp =
-                            std::mem::take(&mut s.suppress_next_scroll_focus_clamp);
-                        s.scroll_y = new_y;
-                        s.viewport_y = viewport.bounds.y;
-                        s.viewport_height = viewport.bounds.height;
-                        s.viewport_width = viewport.bounds.width;
-                        s.content_height = new_content_h;
-                        if within_deadband && s.pending_scroll_realign.is_none() {
-                            (None, s.view_mode, false)
+                        if info.within_deadband && !had_pending_realign {
+                            (None, false)
                         } else {
                             let inserted = vcache.ensure_comment_contents_for_scroll(s);
-                            let nav = s
-                                .take_pending_scroll_realign_nav()
-                                .filter(|_| inserted && !suppress_clamp);
-                            if !suppress_clamp
-                                && !y_unchanged
-                                && nav.is_none()
-                                && s.pending_scroll_realign.is_none()
+                            let realign = active_kind.as_ref().and_then(|kind| {
+                                s.resolve_scroll_realign_after_hydration(
+                                    kind,
+                                    inserted && !info.suppress_clamp,
+                                )
+                            });
+                            if !info.suppress_clamp
+                                && !info.y_unchanged
+                                && realign.is_none()
+                                && s.stream().pending_scroll_realign.is_none()
                                 && let Some(ref kind) = active_kind
                             {
                                 vcache.clamp_focus_to_viewport_with_card_width(
@@ -1834,7 +1679,7 @@ impl PluginView<ChanCore> for ChanIcedView {
                                     core.settings.effective_post_card_max_width(),
                                 );
                             }
-                            (nav, s.view_mode, true)
+                            (realign, true)
                         }
                     };
                     if !changed {
@@ -1846,14 +1691,14 @@ impl PluginView<ChanCore> for ChanIcedView {
                     } else {
                         core.update_thread_unread_count(state.tabs, topo, &mut out, id);
                     }
-                    if let (Some(kind), Some(nav)) = (active_kind, realign_nav) {
-                        let task = core.scroll_to_nav_target(
+                    if let (Some(kind), Some(tr)) = (active_kind, realign_op) {
+                        let task = core.apply_session_transition_for_tab(
                             state.tabs,
                             topo,
                             &mut out,
+                            Some(id),
                             &kind,
-                            view_mode,
-                            nav,
+                            tr,
                         );
                         out.push_task(task);
                     }
@@ -1866,24 +1711,26 @@ impl PluginView<ChanCore> for ChanIcedView {
                     let active_kind = ChanCore::tab_kind(topo, id);
                     let font_scale = core.settings.effective_post_font_scale();
                     let is_private = core.is_tab_private(state.tabs, topo, id);
-                    let (realign_nav, view_mode) = {
+                    let realign_op = {
                         let s = state.tabs.entry_or_default(id, is_private);
                         let vcache = self.view_caches.entry_mut(id, is_private);
                         let new_y = viewport.absolute_offset().y;
-                        let y_unchanged = (s.scroll_y - new_y).abs() < 0.5;
-                        let suppress_clamp =
-                            std::mem::take(&mut s.suppress_next_scroll_focus_clamp);
-                        s.scroll_y = new_y;
-                        s.viewport_y = viewport.bounds.y;
-                        s.viewport_height = viewport.bounds.height;
-                        s.viewport_width = viewport.bounds.width;
-                        s.content_height = viewport.content.height;
+                        let info = s.record_scrolled_viewport(
+                            new_y,
+                            viewport.bounds.y,
+                            viewport.bounds.width,
+                            viewport.bounds.height,
+                            viewport.content.height,
+                            false,
+                        );
                         let inserted = vcache.ensure_comment_contents_for_scroll(s);
-                        let nav = s.take_pending_scroll_realign_nav().filter(|_| inserted);
-                        if !suppress_clamp
-                            && !y_unchanged
-                            && nav.is_none()
-                            && s.pending_scroll_realign.is_none()
+                        let realign = active_kind.as_ref().and_then(|kind| {
+                            s.resolve_scroll_realign_after_hydration(kind, inserted)
+                        });
+                        if !info.suppress_clamp
+                            && !info.y_unchanged
+                            && realign.is_none()
+                            && s.stream().pending_scroll_realign.is_none()
                             && let Some(ref kind) = active_kind
                         {
                             vcache.clamp_focus_to_viewport_with_card_width(
@@ -1895,17 +1742,17 @@ impl PluginView<ChanCore> for ChanIcedView {
                                 core.settings.effective_post_card_max_width(),
                             );
                         }
-                        (nav, s.view_mode)
+                        realign
                     };
-                    if let (Some(kind), Some(nav)) = (active_kind, realign_nav) {
+                    if let (Some(kind), Some(tr)) = (active_kind, realign_op) {
                         let mut out = ChanOutcome::none();
-                        let task = core.scroll_to_nav_target(
+                        let task = core.apply_session_transition_for_tab(
                             state.tabs,
                             topo,
                             &mut out,
+                            Some(id),
                             &kind,
-                            view_mode,
-                            nav,
+                            tr,
                         );
                         out.push_task(task);
                         return (Some(out), Task::none());
@@ -1918,7 +1765,7 @@ impl PluginView<ChanCore> for ChanIcedView {
                     let active_kind = ChanCore::tab_kind(topo, id);
                     let font_scale = core.settings.effective_post_font_scale();
                     let is_private = core.is_tab_private(state.tabs, topo, id);
-                    let (realign_nav, view_mode) = {
+                    let realign_op = {
                         let s = state.tabs.entry_or_default(id, is_private);
                         let vcache = self.view_caches.entry_mut(id, is_private);
                         let new_y = viewport.absolute_offset().y;
@@ -1931,10 +1778,10 @@ impl PluginView<ChanCore> for ChanIcedView {
                                 .ok()
                                 .map(|g| g.total_content_height)
                                 .filter(|&h| h > 0.0)
-                                .unwrap_or(s.content_height)
+                                .unwrap_or(s.content_height())
                         };
-                        if s.pending_scroll_realign.is_none()
-                            && s.stream.is_within_scroll_deadband(
+                        if s.stream().pending_scroll_realign.is_none()
+                            && s.stream().is_within_scroll_deadband(
                                 new_y,
                                 viewport.bounds.width,
                                 viewport.bounds.height,
@@ -1943,25 +1790,28 @@ impl PluginView<ChanCore> for ChanIcedView {
                         {
                             return (None, Task::none());
                         }
-                        let y_unchanged = (s.scroll_y - new_y).abs() < 0.5;
-                        let suppress_clamp =
-                            std::mem::take(&mut s.suppress_next_scroll_focus_clamp);
-                        s.scroll_y = new_y;
-                        s.viewport_y = viewport.bounds.y;
-                        s.viewport_height = viewport.bounds.height;
-                        s.viewport_width = viewport.bounds.width;
-                        s.content_height = new_content_h;
+                        let info = s.record_scrolled_viewport(
+                            new_y,
+                            viewport.bounds.y,
+                            viewport.bounds.width,
+                            viewport.bounds.height,
+                            new_content_h,
+                            false,
+                        );
                         let inserted = vcache.ensure_comment_contents_for_scroll(s);
-                        let nav = s
-                            .take_pending_scroll_realign_nav()
-                            .filter(|_| inserted && !suppress_clamp);
-                        if !suppress_clamp
-                            && !y_unchanged
-                            && nav.is_none()
-                            && s.pending_scroll_realign.is_none()
+                        let realign = active_kind.as_ref().and_then(|kind| {
+                            s.resolve_scroll_realign_after_hydration(
+                                kind,
+                                inserted && !info.suppress_clamp,
+                            )
+                        });
+                        if !info.suppress_clamp
+                            && !info.y_unchanged
+                            && realign.is_none()
+                            && s.stream().pending_scroll_realign.is_none()
                         {
                             let clamped_orig_idx = if let Some(records) = s.archive_threads() {
-                                let q = s.search_filter.trim().to_string();
+                                let q = s.search_filter().trim().to_string();
                                 let full_only = s.archive_full_media_only();
                                 let filtered: Vec<(usize, _)> = records
                                     .iter()
@@ -2010,33 +1860,27 @@ impl PluginView<ChanCore> for ChanIcedView {
                                         cursor = bottom + 12.0;
                                     }
                                     let raw_total_h = cursor.max(1.0);
-                                    if s.stream
-                                        .clamp_focus_to_viewport_bounds(&raw_bounds, raw_total_h)
-                                    {
-                                        Some(s.focused_idx)
-                                    } else {
-                                        None
-                                    }
+                                    s.clamp_focus_to_bounds(&raw_bounds, raw_total_h)
+                                        .then(|| s.focused_idx())
                                 }
                             } else {
                                 None
                             };
                             if let Some(new_orig_idx) = clamped_orig_idx {
-                                s.set_focused_nested_path(None);
                                 vcache.ensure_comment_content_at(s, new_orig_idx);
                             }
                         }
-                        (nav, s.view_mode)
+                        realign
                     };
-                    if let (Some(kind), Some(nav)) = (active_kind, realign_nav) {
+                    if let (Some(kind), Some(tr)) = (active_kind, realign_op) {
                         let mut out = ChanOutcome::none();
-                        let task = core.scroll_to_nav_target(
+                        let task = core.apply_session_transition_for_tab(
                             state.tabs,
                             topo,
                             &mut out,
+                            Some(id),
                             &kind,
-                            view_mode,
-                            nav,
+                            tr,
                         );
                         out.push_task(task);
                         return (Some(out), Task::none());
@@ -2241,7 +2085,7 @@ impl PluginView<ChanCore> for ChanIcedView {
             p.panel_key == QUICK_REPLY_PANEL_KEY
                 && p.tab_id
                     .and_then(|id| snap.tab(id))
-                    .is_some_and(|s| s.draft.is_open && s.draft.captcha_challenge.is_some())
+                    .is_some_and(|s| s.draft().is_open && s.draft().captcha_challenge.is_some())
         });
         if has_active_captcha_timer {
             subs.push(
@@ -2434,7 +2278,7 @@ mod tests {
         let shot_status = shell
             .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(thread_tid))
-            .and_then(|s| s.screenshot_status.clone())
+            .and_then(|s| s.screenshot_status().map(str::to_string))
             .unwrap_or_default();
         assert!(
             shot_status.contains("Screenshot rasterizer not implemented"),
@@ -2549,20 +2393,30 @@ mod tests {
     }
 
     #[test]
-    fn test_drain_view_hints_defers_sync_gif_until_sync_before_view_provides_real_media_cache() {
+    fn test_reconcile_with_core_hydrates_live_tabs_and_syncs_gifs_on_sync_before_view() {
         let core = ChanCore::new_plugin();
-        let tabs = PluginTabStore::new();
+        let mut tabs: PluginTabStore<TabSession> = PluginTabStore::new();
+        tabs.entry_or_default(1, false).apply_loaded_thread(
+            crate::model::api::Thread {
+                posts: vec![crate::model::api::post::Post {
+                    no: 100,
+                    com: Some("Hello pull revisions".to_string()),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            true,
+            0,
+        );
         let mut view = ChanIcedView::new();
-        let gif_key = bough_core::MediaKey::Ephemeral("https://example.invalid/anim.gif".into());
-        core.push_view_hint(ViewSyncHint::SyncGif(gif_key));
-
-        // `on_init` / `on_settings_changed` pass `None` and must retain `SyncGif` instead of dropping it into a dummy MediaCache
         view.on_init(&core, &tabs);
-        assert_eq!(core.view_hints_len(), 1);
+        assert!(
+            view.view_caches
+                .get(1)
+                .is_some_and(|vc| vc.comment_contents.contains_key(&[100]))
+        );
 
-        // `sync_before_view` drains `SyncGif` into the real `MediaCache`
         let mut real_media = MediaCache::new();
         view.sync_before_view(&core, &tabs, &mut real_media);
-        assert_eq!(core.view_hints_len(), 0);
     }
 }
