@@ -532,7 +532,7 @@ impl AppSettings {
     }
 
     /// Synchronizes rate limits, external archive registry, and `auto_archive` onto `client`.
-    pub fn apply_to_client(&self, client: &crate::model::api::ChanClient) {
+    pub(crate) fn apply_to_client(&self, client: &crate::model::api::ChanClient) {
         client.apply_rate_limits(self.rate_limit_config());
         client.set_external_archives(self.external_archives.clone());
         client.set_auto_archive(self.auto_archive);
@@ -3112,6 +3112,7 @@ fn build_external_archives_section_spec(
         });
     } else {
         registry_controls.push(SettingsControlSpec::InfoCallout {
+            id: None,
             tone: SettingsTone::Muted,
             text: "No ExternalArchive providers configured. Add a custom FoolFuuka archive or reset defaults."
                 .to_string(),
@@ -3667,6 +3668,7 @@ fn build_screenshots_section_spec(
         destination_controls.push(SettingsControlSpec::PathRow(path_data));
     } else {
         destination_controls.push(SettingsControlSpec::InfoCallout {
+            id: None,
             text: format!(
                 "Active (Relative): {}/{{board}}/{{YYYY-MM}}/{{thread_no}}/screenshots/ (or {}/screenshots/ for mixed containers)",
                 settings.storage_directory.display(),
@@ -3750,6 +3752,7 @@ fn build_screenshots_section_spec(
                 SettingsMessage::ScreenshotTargetFullChanged,
             ),
             SettingsControlSpec::InfoCallout {
+                id: None,
                 text: format!("Preview: {}  •  {}", preview_post, preview_container),
                 tone: SettingsTone::Muted,
                 trailing_button: Some(save_tmpl_btn),
@@ -3889,6 +3892,7 @@ fn build_auth_section_spec(
                 badges: vec![site_cookie_badge],
             },
             SettingsControlSpec::InfoCallout {
+                id: None,
                 text: cookie_list_str,
                 tone: SettingsTone::Muted,
                 trailing_button: None,

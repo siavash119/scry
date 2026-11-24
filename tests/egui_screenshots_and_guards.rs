@@ -476,8 +476,11 @@ fn test_egui_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_wi
     image::DynamicImage::ImageRgba8(RgbaImage::from_pixel(200, 150, Rgba([20, 220, 220, 255])))
         .write_to(&mut Cursor::new(&mut cyan_png), ImageFormat::Png)
         .expect("encode cyan png");
-    let thumb_ephem =
-        rschan::model::api::ChanClient::private_thread_thumbnail_key("g", 889_100, &priv_post);
+    let thumb_ephem = rschan::model::repository::ChanRepository::private_thread_thumbnail_key(
+        "g",
+        889_100,
+        &priv_post,
+    );
     shell
         .media_store_mut()
         .store_private_bytes(&thumb_ephem, cyan_png.clone());
@@ -1099,8 +1102,11 @@ fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_privat
         .expect("chan")
         .repo
         .clone();
-    let thumb_ephem =
-        rschan::model::api::ChanClient::private_thread_thumbnail_key("g", 888_999, &priv_post);
+    let thumb_ephem = rschan::model::repository::ChanRepository::private_thread_thumbnail_key(
+        "g",
+        888_999,
+        &priv_post,
+    );
     shell
         .media_store_mut()
         .store_private_bytes(&thumb_ephem, magenta_png.clone());

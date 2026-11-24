@@ -339,8 +339,16 @@ fn test_egui_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_notfou
         chan.rebuild_repo_transport();
         // Seed cross-board `(You)` collision: `/g/#999` is `(You)` (host board), `/v/#999` is NOT `(You)`,
         // while `/v/#1002` IS `(You)` on `/v/`!
-        chan.repo.scoped(false).record_user_post("g", 900, 999, "pw");
-        chan.repo.scoped(false).record_user_post("v", 888, 1002, "pw");
+        chan.repo
+            .maintenance()
+            .archive()
+            .record_user_post("g", 900, 999, "pw");
+        let _ = chan.repo.scoped(false).record_user_post_in_ram("g", 999, "pw");
+        chan.repo
+            .maintenance()
+            .archive()
+            .record_user_post("v", 888, 1002, "pw");
+        let _ = chan.repo.scoped(false).record_user_post_in_ram("v", 1002, "pw");
     }
 
     let ctx = egui::Context::default();
@@ -663,8 +671,16 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
         chan.settings.external_archives = vec![loopback_b4k_provider(&rig.archive_base)];
         chan.settings_state.sync_from_settings(&chan.settings);
         chan.rebuild_repo_transport();
-        chan.repo.scoped(false).record_user_post("g", 900, 999, "pw");
-        chan.repo.scoped(false).record_user_post("v", 888, 1002, "pw");
+        chan.repo
+            .maintenance()
+            .archive()
+            .record_user_post("g", 900, 999, "pw");
+        let _ = chan.repo.scoped(false).record_user_post_in_ram("g", 999, "pw");
+        chan.repo
+            .maintenance()
+            .archive()
+            .record_user_post("v", 888, 1002, "pw");
+        let _ = chan.repo.scoped(false).record_user_post_in_ram("v", 1002, "pw");
     }
 
     let tab_id = app.add_tab(
@@ -839,14 +855,12 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
         .and_then(|th| th.find_post(1002))
         .cloned()
         .expect("post 1002 in cross_threads");
-    let (dl_pno, dl_res) = rschan::core::tasks::download_thread_post_original(
-        app.chan().repo.scoped(false),
-        "v".to_string(),
-        888,
-        1_710_000_000,
-        p_1002,
-    )
-    .await;
+    let (dl_pno, dl_res) = app
+        .chan()
+        .repo
+        .scoped(false)
+        .download_thread_post_original("v".to_string(), 888, 1_710_000_000, p_1002)
+        .await;
     assert!(dl_res.is_err(), "expected 404 media_link download to fail");
     let _ = app.send(Message::OriginalMediaDownloaded {
         tab_id,

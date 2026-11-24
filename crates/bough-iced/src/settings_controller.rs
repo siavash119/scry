@@ -1,10 +1,9 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use bough_core::{
-    DomainKey, DomainKeyCode, DomainNamedKey, KeyPressInput, MIN_SETTINGS_WINDOW_HEIGHT,
-    MIN_SETTINGS_WINDOW_WIDTH,
-};
+use bough_core::{MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH};
+#[cfg(test)]
+use bough_core::{DomainKeyCode, KeyPressInput};
 use iced::{Element, Size, Task, Widget};
 
 pub use bough_runtime::{
@@ -22,11 +21,71 @@ use crate::profile::{
     pick_directory, pick_open_cookie_import_file, pick_open_settings_file, pick_save_file,
     pick_save_settings_file,
 };
-use crate::router::{RouterMessage, ViewRouter};
+use crate::router::{RouterMessage, ViewRouter, ViewRouterMut, ViewRouterRef};
 use crate::settings_form::render_stateless_settings_section_spec;
 use crate::settings_view::{SettingsViewContext, settings_detail_pane_size, view_settings_tab};
 use crate::theme::{AppPalette, CustomColorsExt};
 use crate::workspace::ShellWorkspace;
+
+/// Read-only router adapter accepted by [`SettingsControllerIcedExt::view`], implemented for both
+/// standalone [`ViewRouter`] and [`ViewRouterRef`].
+pub trait IcedSettingsViewRouter<'a>: Copy {
+    fn runtime_host(self) -> &'a bough_runtime::RuntimeRouter;
+    fn view_plugin_section(
+        self,
+        section: &str,
+        detail_size: Size,
+        palette: AppPalette,
+        shell_settings: &'a bough_core::ShellSettings,
+        is_standalone: bool,
+    ) -> Option<Element<'a, RouterMessage>>;
+}
+
+impl<'a> IcedSettingsViewRouter<'a> for &'a ViewRouter {
+    fn runtime_host(self) -> &'a bough_runtime::RuntimeRouter {
+        self.runtime()
+    }
+
+    fn view_plugin_section(
+        self,
+        section: &str,
+        detail_size: Size,
+        palette: AppPalette,
+        shell_settings: &'a bough_core::ShellSettings,
+        is_standalone: bool,
+    ) -> Option<Element<'a, RouterMessage>> {
+        self.view_plugin_settings_section(
+            section,
+            detail_size,
+            palette,
+            shell_settings,
+            is_standalone,
+        )
+    }
+}
+
+impl<'a> IcedSettingsViewRouter<'a> for ViewRouterRef<'a> {
+    fn runtime_host(self) -> &'a bough_runtime::RuntimeRouter {
+        self.runtime()
+    }
+
+    fn view_plugin_section(
+        self,
+        section: &str,
+        detail_size: Size,
+        palette: AppPalette,
+        shell_settings: &'a bough_core::ShellSettings,
+        is_standalone: bool,
+    ) -> Option<Element<'a, RouterMessage>> {
+        self.view_plugin_settings_section(
+            section,
+            detail_size,
+            palette,
+            shell_settings,
+            is_standalone,
+        )
+    }
+}
 
 /// Identifies which settings surface [`SettingsControllerIcedExt::view`] is rendering.
 #[derive(Debug, Clone, Copy)]
@@ -53,10 +112,10 @@ pub trait SettingsControllerIcedExt {
         media: &mut MediaCache,
         persist_settings: bool,
     ) -> Vec<(String, PluginOutcome<PluginRoute, RouterMessage>)>;
-    fn view<'a, M: Clone + 'static>(
+    fn view<'a, R: IcedSettingsViewRouter<'a>, M: Clone + 'static>(
         &'a self,
         surface: SettingsSurface<'a>,
-        router: &'a ViewRouter,
+        router: R,
         global_palette: AppPalette,
         map_event: fn(SettingsEvent) -> M,
         map_plugin: fn(RouterMessage) -> M,
@@ -95,10 +154,10 @@ impl SettingsControllerIcedExt for SettingsController {
         )
     }
 
-    fn view<'a, M: Clone + 'static>(
+    fn view<'a, R: IcedSettingsViewRouter<'a>, M: Clone + 'static>(
         &'a self,
         surface: SettingsSurface<'a>,
-        router: &'a ViewRouter,
+        router: R,
         global_palette: AppPalette,
         map_event: fn(SettingsEvent) -> M,
         map_plugin: fn(RouterMessage) -> M,
@@ -124,15 +183,16 @@ impl SettingsControllerIcedExt for SettingsController {
 
         let p = global_palette;
         let detail_size = settings_detail_pane_size(surface_size);
+        let runtime_host = router.runtime_host();
         let summaries =
-            router.settings_summaries(self.shell_settings(), self.profile().is_standalone);
-        let active_plugin = router.active_plugin_for_settings_section(
+            runtime_host.settings_summaries(self.shell_settings(), self.profile().is_standalone);
+        let active_plugin = runtime_host.active_plugin_for_settings_section(
             sec,
             self.shell_settings(),
             self.profile().is_standalone,
         );
         let section_body: Element<'a, M> = if let Some(plugin_el) = router
-            .view_plugin_settings_section(
+            .view_plugin_section(
                 sec,
                 detail_size,
                 p,
@@ -141,7 +201,7 @@ impl SettingsControllerIcedExt for SettingsController {
             ) {
             capture_focused_keyboard(plugin_el.map(map_plugin).boxed())
         } else {
-            let global_spec = self.global_section_spec(sec, router);
+            let global_spec = self.global_section_spec(sec, runtime_host);
             capture_focused_keyboard(
                 render_stateless_settings_section_spec(global_spec, detail_size, &p)
                     .map(move |smsg| map_event(SettingsEvent::ui(smsg, is_standalone_window)))
@@ -312,79 +372,6 @@ impl IcedSettingsChrome {
         ctrl.mark_window_closed();
         true
     }
-
-    pub fn on_window_key<M: Send + 'static>(
-        &mut self,
-        ctrl: &mut SettingsController,
-        window_id: iced::window::Id,
-        input: &KeyPressInput,
-        is_input_focused: bool,
-        router: &mut ViewRouter,
-    ) -> Option<Task<M>> {
-        if self.window_id != Some(window_id) {
-            return None;
-        }
-        if ctrl.is_recording_keybind() {
-            let _ = ctrl.handle_recording_key_input(input.clone(), router);
-            return Some(Task::none());
-        }
-        let is_w = matches!(&input.key, DomainKey::Character(s) if s.eq_ignore_ascii_case("w"))
-            || input.code == DomainKeyCode::KeyW;
-        if (input.ctrl || input.command) && !input.alt && !input.shift && is_w {
-            return Some(self.close_window(ctrl));
-        }
-        if input.ctrl && !input.alt && !input.command {
-            match input.key {
-                DomainKey::Named(DomainNamedKey::Tab) => {
-                    ctrl.cycle_window_section(!input.shift, router);
-                    return Some(Task::none());
-                }
-                DomainKey::Named(DomainNamedKey::PageDown) if !input.shift => {
-                    ctrl.cycle_window_section(true, router);
-                    return Some(Task::none());
-                }
-                DomainKey::Named(DomainNamedKey::PageUp) if !input.shift => {
-                    ctrl.cycle_window_section(false, router);
-                    return Some(Task::none());
-                }
-                _ => {}
-            }
-        }
-        let (_, shell_match) = ctrl.match_shell_input(input, is_input_focused);
-        ctrl.clear_key_sequence();
-        match shell_match {
-            bough_core::SequenceMatchOutcome::Matched(bough_core::ShellCommand::IncreaseUiScale) => {
-                ctrl.step_ui_scale(bough_core::UI_SCALE_STEP);
-                return Some(Task::none());
-            }
-            bough_core::SequenceMatchOutcome::Matched(bough_core::ShellCommand::DecreaseUiScale) => {
-                ctrl.step_ui_scale(-bough_core::UI_SCALE_STEP);
-                return Some(Task::none());
-            }
-            bough_core::SequenceMatchOutcome::Matched(bough_core::ShellCommand::ResetUiScale) => {
-                ctrl.reset_ui_scale();
-                return Some(Task::none());
-            }
-            _ => {}
-        }
-        if matches!(input.key, DomainKey::Named(DomainNamedKey::Escape))
-            && !input.ctrl
-            && !input.alt
-            && !input.shift
-            && !input.command
-        {
-            if ctrl.cancel_pending_reset() {
-                return Some(Task::none());
-            }
-            if is_input_focused {
-                return Some(iced::advanced::widget::operate(
-                    iced::advanced::widget::operation::focusable::unfocus(),
-                ));
-            }
-            return Some(self.close_window(ctrl));
-        }
-        Some(Task::none())
-    }
 }
 
 /// Converts a toolkit-free [`SettingsPickerKind`] into an asynchronous `rfd` [`Task<SettingsEvent>`].
@@ -424,6 +411,105 @@ pub(crate) fn run_settings_picker_task(req: SettingsPickerKind) -> Task<Settings
 }
 
 impl SettingsPluginHost for ViewRouter {
+    fn registered_ids(&self) -> Vec<&str> {
+        self.runtime().registered_ids()
+    }
+
+    fn settings_summaries(
+        &self,
+        settings: &bough_core::ShellSettings,
+        is_standalone: bool,
+    ) -> Vec<PluginSettingsSummary> {
+        self.runtime().settings_summaries(settings, is_standalone)
+    }
+
+    fn plugin_keybind_specs(&self, plugin_id: &str) -> Vec<bough_core::PluginKeybindSpec> {
+        self.runtime().plugin_keybind_specs(plugin_id)
+    }
+
+    fn recompile_plugin_keybinds(&mut self, settings: &bough_core::ShellSettings) {
+        self.runtime_mut().recompile_plugin_keybinds(settings);
+    }
+
+    fn export_all_plugin_settings(&self) -> HashMap<String, serde_json::Value> {
+        self.runtime().export_all_plugin_settings()
+    }
+
+    fn import_all_plugin_settings_with_writer(
+        &mut self,
+        plugins: &HashMap<String, serde_json::Value>,
+        profile: &crate::profile::ShellProfile,
+        settings: &bough_core::ShellSettings,
+        write_fn: &mut dyn FnMut(&Path, &str),
+    ) -> Result<usize, String> {
+        self.import_all_plugin_settings_with_writer(plugins, profile, settings, |p, j| {
+            write_fn(p, j);
+        })
+    }
+
+    fn save_plugin_settings_with_writer(
+        &self,
+        plugin_id: &str,
+        profile: &crate::profile::ShellProfile,
+        settings: &bough_core::ShellSettings,
+        write_fn: &mut dyn FnMut(&Path, &str),
+    ) {
+        self.runtime()
+            .save_plugin_settings_with_writer(plugin_id, profile, settings, |p, j| {
+                write_fn(p, j);
+            });
+    }
+
+    fn reset_plugin_settings_with_writer(
+        &mut self,
+        plugin_id: &str,
+        profile: &crate::profile::ShellProfile,
+        settings: &bough_core::ShellSettings,
+        write_fn: &mut dyn FnMut(&Path, &str),
+    ) -> bool {
+        self.reset_plugin_settings_with_writer(plugin_id, profile, settings, |p, j| {
+            write_fn(p, j);
+        })
+    }
+
+    fn reset_all_plugin_settings_with_writer(
+        &mut self,
+        profile: &crate::profile::ShellProfile,
+        settings: &bough_core::ShellSettings,
+        write_fn: &mut dyn FnMut(&Path, &str),
+    ) {
+        self.reset_all_plugin_settings_with_writer(profile, settings, |p, j| {
+            write_fn(p, j);
+        });
+    }
+
+    fn plugin_cookie_store(&self, plugin_id: &str) -> Option<bough_runtime::SharedCookieStore> {
+        self.runtime().plugin_cookie_store(plugin_id)
+    }
+
+    fn plugin_cookie_domains(&self, plugin_id: &str) -> Vec<bough_core::CookieDomainSpec> {
+        self.runtime().plugin_cookie_domains(plugin_id)
+    }
+
+    fn notify_plugin_cookies_updated(&mut self, plugin_id: &str) {
+        self.notify_plugin_cookies_updated(plugin_id);
+    }
+
+    fn sync_shell_settings(&mut self, settings: &bough_core::ShellSettings) {
+        self.sync_shell_settings(settings);
+    }
+
+    fn enabled_plugin_cookie_targets(
+        &self,
+        settings: &bough_core::ShellSettings,
+        is_standalone: bool,
+    ) -> Vec<bough_runtime::PluginCookieTarget> {
+        self.runtime()
+            .enabled_plugin_cookie_targets(settings, is_standalone)
+    }
+}
+
+impl SettingsPluginHost for ViewRouterMut<'_> {
     fn registered_ids(&self) -> Vec<&str> {
         self.runtime().registered_ids()
     }

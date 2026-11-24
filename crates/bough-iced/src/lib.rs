@@ -94,8 +94,9 @@ pub use profile::{
     pick_open_file, pick_open_settings_file, pick_save_file, pick_save_settings_file,
 };
 pub use router::{
-    DynPluginMessage, IntoRegisteredPlugin, PairedPlugin, RegisteredPluginBundle,
-    RouterHeaderAction, RouterMessage, ViewPlugin, ViewRouter, collect_view_descendants,
+    DynPluginMessage, IcedViewTable, IntoRegisteredPlugin, PairedPlugin, RegisteredPluginBundle,
+    RouterHeaderAction, RouterMessage, ViewPlugin, ViewRouter, ViewRouterMut, ViewRouterRef,
+    collect_view_descendants,
 };
 pub use scroll_ops::{
     DEFAULT_SCROLL_INSET, ExpandedMediaPlacement, ScrollAlignmentMode, WidgetPlacement,
@@ -6311,6 +6312,7 @@ mod tests {
                             badges: vec![SettingsBadgeSpec::new("Ready", SettingsTone::Success)],
                         },
                         SettingsControlSpec::InfoCallout {
+                            id: None,
                             text: "Preview filename.png".to_string(),
                             tone: SettingsTone::Info,
                             trailing_button: None,

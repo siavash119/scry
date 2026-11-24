@@ -9,9 +9,7 @@ use bough_runtime::{
 use crate::core::geometry::clamp_focus_to_viewport_headless;
 use crate::core::message::{IngestionPhase, Message, PostStreamMessage, QuickReplyMessage};
 use crate::core::screenshot::ChanScreenshotJob;
-use crate::core::tasks::{
-    download_thread_post_original, fetch_thread_with_existing, open_resolved_chan_media_in_player,
-};
+use crate::core::tasks::fetch_thread_with_existing;
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession};
 use crate::model::api::Thread;
 use crate::model::api::post::QuoteTarget;
@@ -766,29 +764,25 @@ impl ChanCore {
                         if let Some(target) =
                             scoped_repo.resolve_thread_media(&board_code, thread_no, &post)
                         {
-                            let _ = open_resolved_chan_media_in_player(
-                                &scoped_repo,
-                                &target,
-                                is_sandboxed,
-                            );
+                            let _ = scoped_repo.open_resolved_media_in_player(&target, is_sandboxed);
                         } else {
                             let open_repo = scoped_repo.clone();
                             let op_time = self.op_time_for_tab(tabs, id, post.time);
                             return PluginTask::perform(
-                                download_thread_post_original(
-                                    scoped_repo,
-                                    board_code,
-                                    thread_no,
-                                    op_time,
-                                    post,
-                                ),
+                                async move {
+                                    scoped_repo
+                                        .download_thread_post_original(
+                                            board_code,
+                                            thread_no,
+                                            op_time,
+                                            post,
+                                        )
+                                        .await
+                                },
                                 move |(p_no, result)| {
                                     if let Ok(key) = &result {
-                                        let _ = open_resolved_chan_media_in_player(
-                                            &open_repo,
-                                            key,
-                                            is_sandboxed,
-                                        );
+                                        let _ = open_repo
+                                            .open_resolved_media_in_player(key, is_sandboxed);
                                     }
                                     Message::OriginalMediaDownloaded {
                                         tab_id: id,
@@ -1023,7 +1017,7 @@ impl ChanCore {
             ),
             PostStreamMessage::TogglePostYou(post_no) => {
                 if let Some(id) = active_id {
-                    self.toggle_post_you_on_tab(tabs, topo, out, id, post_no);
+                    return self.toggle_post_you_on_tab(tabs, topo, out, id, post_no);
                 }
                 PluginTask::none()
             }

@@ -258,16 +258,15 @@ impl Drop for LoopbackMockServer {
 #[tokio::test]
 async fn test_chan_client_loopback_cf_challenge_multi_archive_fallback_private_isolation_and_cdn_referer() {
     use bough_plugin_chan::model::api::{
-        ApiError, ChanClient, ChanSite, ExternalArchiveKind, ExternalArchiveProvider,
-        RateLimitConfig,
+        ApiError, ChanSite, ExternalArchiveKind, ExternalArchiveProvider, RateLimitConfig,
     };
-    use bough_plugin_chan::model::archive_store::{ArchiveStore, VALID_1X1_PNG};
+    use bough_plugin_chan::model::archive_store::VALID_1X1_PNG;
     use bough_plugin_chan::model::cookie_store::ChanCookieStore;
+    use bough_plugin_chan::model::repository::ChanRepository;
 
     let sandbox = bough_core::TestSandbox::new("chan_client_cf_loopback");
     let cookie_file = sandbox.join("cookies.json");
     let storage_dir = sandbox.join("storage");
-    let archive_store = ArchiveStore::new(&storage_dir);
 
     let desu_bound_ua =
         "Mozilla/5.0 (X11; Linux x86_64; rv:135.0) Gecko/20100101 DesuBoundUA/135.0";
@@ -411,21 +410,23 @@ async fn test_chan_client_loopback_cf_challenge_multi_archive_fallback_private_i
     cookies.set("cf_clearance", "chan_access_ok");
     cookies.save().expect("save initial cookies");
 
-    let mut client = ChanClient::new_with_rate_limits(
+    let mut repo = ChanRepository::with_rate_limits(
         site.clone(),
         RateLimitConfig {
             enforce_rate_limits: false,
             ..RateLimitConfig::default()
         },
+        &storage_dir,
     );
-    client.set_is_sandboxed(true);
-    client.set_cookie_store(cookies.shared().clone());
-    client.set_external_archives(archives.clone());
+    repo.set_is_sandboxed(true);
+    repo.set_cookie_store(cookies.shared().clone());
+    repo.set_external_archives(archives.clone());
+    let pub_repo = repo.scoped(false);
 
     // A. Multi-archive fallback: Archive #1 (127.0.0.2) returns 403 CF challenge -> marks 127.0.0.2 challenged
     //    AND continues to Archive #2 (127.0.0.3), returning 200 OK for thread 777002!
-    let fallback_thread = client
-        .fetch_thread("g", 777002, Some(&archive_store))
+    let fallback_thread = pub_repo
+        .fetch_thread_raw("g", 777002)
         .await
         .expect("secondary archive 127.0.0.3 must succeed when 127.0.0.2 hits CF challenge");
     assert_eq!(
@@ -438,8 +439,8 @@ async fn test_chan_client_loopback_cf_challenge_multi_archive_fallback_private_i
     );
 
     // B. All archives fail & #1 hit CF challenge (thread 777001) -> returns ApiError::CloudflareChallenge (NEVER FIXTURE_THREAD!)
-    let blocked_err = client
-        .fetch_thread("g", 777001, Some(&archive_store))
+    let blocked_err = pub_repo
+        .fetch_thread_raw("g", 777001)
         .await
         .expect_err("must fail with CloudflareChallenge instead of synthesizing FIXTURE_THREAD");
     match blocked_err {
@@ -456,8 +457,8 @@ async fn test_chan_client_loopback_cf_challenge_multi_archive_fallback_private_i
         desu_server.base_url()
     );
     let _ = cookies.import_for_domain(&curl_cmd, Some("127.0.0.2"));
-    let wrong_ua_err = client
-        .fetch_thread("g", 777001, Some(&archive_store))
+    let wrong_ua_err = pub_repo
+        .fetch_thread_raw("g", 777001)
         .await
         .expect_err("wrong UA should hit 403 CF challenge");
     assert!(wrong_ua_err.is_cloudflare_challenge());
@@ -475,9 +476,9 @@ async fn test_chan_client_loopback_cf_challenge_multi_archive_fallback_private_i
     cookies.shared().write(|s| {
         s.set_domain_user_agent("127.0.0.2", Some(desu_bound_ua.to_string()));
     });
-    let priv_client = client.for_tab(true);
-    let priv_desu_thread = priv_client
-        .fetch_thread("g", 777001, None)
+    let priv_repo = repo.scoped(true);
+    let priv_desu_thread = priv_repo
+        .fetch_thread_raw("g", 777001)
         .await
         .expect("PrivateTab sends AccessCookie cf_clearance + bound User-Agent to load thread");
     assert_eq!(
@@ -491,17 +492,10 @@ async fn test_chan_client_loopback_cf_challenge_multi_archive_fallback_private_i
 
     // D. Download full media from separate CDN 127.0.0.4 -> receives 127.0.0.2's bound User-Agent + Referer, ZERO cookies!
     let op_post = priv_desu_thread.op().expect("op post").clone();
-    let media_key = priv_client
-        .download_thread_post_original_with_fallback(
-            "g",
-            777001,
-            op_post.time,
-            &op_post,
-            true,
-            None,
-        )
-        .await
-        .expect("download full media from separate CDN");
+    let (_, media_res) = priv_repo
+        .download_thread_post_original("g".to_string(), 777001, op_post.time, op_post)
+        .await;
+    let media_key = media_res.expect("download full media from separate CDN");
     assert!(media_key.is_ephemeral());
     let cdn_reqs = cdn_server.recorded();
     assert!(!cdn_reqs.is_empty(), "CDN server must receive media GET");
@@ -525,8 +519,8 @@ async fn test_chan_client_loopback_cf_challenge_multi_archive_fallback_private_i
 
     // E. Verify PrivateTab vs Normal tab AccountCookie policy & RAM-only Set-Cookie isolation on ChanSite (127.0.0.1)
     let disk_before_priv = std::fs::read_to_string(&cookie_file).expect("read cookies.json before priv");
-    let _ = priv_client
-        .fetch_thread("g", 888001, None)
+    let _ = priv_repo
+        .fetch_thread_raw("g", 888001)
         .await
         .expect("private live thread fetch");
     let chan_reqs_1 = chan_server.recorded();
@@ -578,9 +572,9 @@ async fn test_chan_client_loopback_cf_challenge_multi_archive_fallback_private_i
     );
 
     // Enable `use_account_cookies_in_private_tabs = true` -> PrivateTab now sends 4chan_pass too, still without writing to disk!
-    client.set_use_account_cookies_in_private_tabs(true);
-    let _ = priv_client
-        .fetch_thread("g", 888001, None)
+    repo.set_use_account_cookies_in_private_tabs(true);
+    let _ = priv_repo
+        .fetch_thread_raw("g", 888001)
         .await
         .expect("private live thread fetch with account cookies allowed");
     let chan_reqs_2 = chan_server.recorded();
@@ -605,9 +599,11 @@ async fn test_chan_client_loopback_cf_challenge_multi_archive_fallback_private_i
     );
 
     // Normal tab (`auto_archive == false`, `store == None`, `is_private == false`) sends AccountCookies AND persists 200 Set-Cookie!
-    client.set_use_account_cookies_in_private_tabs(false);
-    let _ = client
-        .fetch_thread("g", 888001, None)
+    repo.set_use_account_cookies_in_private_tabs(false);
+    repo.set_auto_archive(false);
+    let _ = repo
+        .scoped(false)
+        .fetch_thread_raw("g", 888001)
         .await
         .expect("normal tab with store=None");
     let chan_reqs_3 = chan_server.recorded();

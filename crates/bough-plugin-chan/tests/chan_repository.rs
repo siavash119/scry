@@ -308,7 +308,10 @@ async fn test_chan_repository_scoped_privacy_isolation_peek_media_and_cookie_pol
 
     // 2. Public scope (`repo.scoped(false)`): persists to ArchiveStore, warms zero-syscall peek_media, tracks (You)
     let pub_scope = repo.scoped(false);
-    pub_scope.record_user_post("g", 100, 100, "secret_pw");
+    let _ = pub_scope.record_user_post_in_ram("g", 100, "secret_pw");
+    pub_scope
+        .persist_user_post("g".to_string(), 100, 100, Some("secret_pw".to_string()))
+        .await;
     let pub_prep = pub_scope
         .fetch_thread_prepared("g", 100, None, RequestPriority::Interactive)
         .await

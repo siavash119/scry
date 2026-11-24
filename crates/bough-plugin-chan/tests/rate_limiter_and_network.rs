@@ -2,11 +2,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use bough_plugin_chan::model::api::client::{
-    ChanClient, RateLimitConfig, RateLimitOrigin, RequestPriority,
-};
 use bough_plugin_chan::model::api::endpoint::ChanSite;
-use bough_plugin_chan::model::archive_store::{ArchiveStore, VALID_1X1_JPEG};
+use bough_plugin_chan::model::api::{RateLimitConfig, RateLimitOrigin, RequestPriority};
+use bough_plugin_chan::model::archive_store::VALID_1X1_JPEG;
+use bough_plugin_chan::model::repository::ChanRepository;
 use bough_plugin_chan::model::settings::TestSandbox;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -95,9 +94,8 @@ async fn test_api_spacing_bucket_paces_json_while_media_downloads_run_concurrent
     });
 
     let sandbox = TestSandbox::new("rate_limit_api_vs_media");
-    let store = ArchiveStore::new(&sandbox);
     let site = ChanSite::custom("loopback", &base_url, &base_url, &base_url);
-    let client = ChanClient::new_with_rate_limits(
+    let repo = ChanRepository::with_rate_limits(
         site,
         RateLimitConfig {
             enforce_rate_limits: true,
@@ -107,14 +105,17 @@ async fn test_api_spacing_bucket_paces_json_while_media_downloads_run_concurrent
             archive_media_max_concurrent: 2,
             ..RateLimitConfig::default()
         },
+        &sandbox,
     );
+    let priv_repo = repo.scoped(true);
+    let pub_repo = repo.scoped(false);
 
     // 1. Three distinct API JSON thread fetches must be spaced by >= 160ms each (>= 300ms total for 3 requests)
     let api_start = tokio::time::Instant::now();
     let (r1, r2, r3) = tokio::join!(
-        client.fetch_thread("g", 500_001, None),
-        client.fetch_thread("g", 500_002, None),
-        client.fetch_thread("g", 500_003, None),
+        priv_repo.fetch_thread_raw("g", 500_001),
+        priv_repo.fetch_thread_raw("g", 500_002),
+        priv_repo.fetch_thread_raw("g", 500_003),
     );
     assert!(r1.is_ok() && r2.is_ok() && r3.is_ok());
     let api_elapsed = api_start.elapsed();
@@ -128,12 +129,11 @@ async fn test_api_spacing_bucket_paces_json_while_media_downloads_run_concurrent
     let media_start = tokio::time::Instant::now();
     let mut media_handles = Vec::new();
     for i in 0..6_u64 {
-        let c = client.clone();
-        let s = store.clone();
+        let c = pub_repo.clone();
         let fname = format!("{}s.jpg", 900_000 + i);
-        let url = c.site.thumbnail_url("g", 900_000 + i);
+        let url = c.site().thumbnail_url("g", 900_000 + i);
         media_handles.push(tokio::spawn(async move {
-            c.download_and_save_thumbnail("g", 500_001, 1_710_000_000, &url, &fname, Some(&s))
+            c.download_and_save_thumbnail("g", 500_001, 1_710_000_000, &url, &fname)
                 .await
         }));
     }
@@ -198,8 +198,9 @@ async fn test_interactive_lane_preempts_queued_background_requests_and_archive_b
         }
     });
 
+    let sandbox = TestSandbox::new("interactive_lane_preempts");
     let site = ChanSite::custom("loopback", &base_url, &base_url, &base_url);
-    let client = ChanClient::new_with_rate_limits(
+    let repo = ChanRepository::with_rate_limits(
         site,
         RateLimitConfig {
             enforce_rate_limits: true,
@@ -209,11 +210,13 @@ async fn test_interactive_lane_preempts_queued_background_requests_and_archive_b
             archive_media_max_concurrent: 3,
             ..RateLimitConfig::default()
         },
+        &sandbox,
     );
+    let client = repo.scoped(true);
 
     // 1. Consume initial ChanSite token
     client
-        .fetch_thread("g", 600_000, None)
+        .fetch_thread_raw("g", 600_000)
         .await
         .expect("initial thread");
 
@@ -221,19 +224,19 @@ async fn test_interactive_lane_preempts_queued_background_requests_and_archive_b
     let c_bg1 = client.clone();
     let bg1 = tokio::spawn(async move {
         c_bg1
-            .fetch_thread_with_priority("g", 600_001, None, RequestPriority::Background)
+            .fetch_thread_with_priority_raw("g", 600_001, RequestPriority::Background)
             .await
     });
     let c_bg2 = client.clone();
     let bg2 = tokio::spawn(async move {
         c_bg2
-            .fetch_thread_with_priority("g", 600_002, None, RequestPriority::Background)
+            .fetch_thread_with_priority_raw("g", 600_002, RequestPriority::Background)
             .await
     });
     tokio::time::sleep(Duration::from_millis(30)).await;
 
     let c_fg = client.clone();
-    let fg = tokio::spawn(async move { c_fg.fetch_thread("g", 600_009, None).await });
+    let fg = tokio::spawn(async move { c_fg.fetch_thread_raw("g", 600_009).await });
 
     fg.await.expect("join fg").expect("fg ok");
     bg1.await.expect("join bg1").expect("bg1 ok");
@@ -365,27 +368,27 @@ async fn test_concurrent_inflight_thread_requests_coalesce_into_single_http_call
     });
 
     let sandbox = TestSandbox::new("coalesce_inflight_threads");
-    let store = ArchiveStore::new(&sandbox);
     let site = ChanSite::custom("loopback", &base_url, &base_url, &base_url);
-    let client = ChanClient::new_with_rate_limits(
+    let repo = ChanRepository::with_rate_limits(
         site,
         RateLimitConfig {
             enforce_rate_limits: true,
-            chan_api_min_interval_ms: 160,
+            chan_api_min_interval_ms: 280,
             chan_media_max_concurrent: 6,
             archive_api_min_interval_ms: 200,
             archive_media_max_concurrent: 3,
             ..RateLimitConfig::default()
         },
+        &sandbox,
     );
+    let priv_repo = repo.scoped(true);
 
-    // 1. Five concurrent callers for ("g", 777001) across cloned ChanClients must hit server ONCE
+    // 1. Five concurrent callers for ("g", 777001) across cloned handles must hit server ONCE
     let mut handles = Vec::new();
     for _ in 0..5 {
-        let c = client.clone();
-        let s = store.clone();
+        let c = priv_repo.clone();
         handles.push(tokio::spawn(async move {
-            c.fetch_thread("g", 777_001, Some(&s)).await
+            c.fetch_thread_raw("g", 777_001).await
         }));
     }
     for h in handles {
@@ -400,23 +403,23 @@ async fn test_concurrent_inflight_thread_requests_coalesce_into_single_http_call
 
     // 2. An Interactive caller joining a queued Background fetch promotes it ahead of other Background fetches while still coalescing
     order.lock().expect("lock ord").clear();
-    let c_bg_other = client.clone();
+    let c_bg_other = priv_repo.clone();
     let bg_other = tokio::spawn(async move {
         c_bg_other
-            .fetch_thread_with_priority("g", 777_002, None, RequestPriority::Background)
+            .fetch_thread_with_priority_raw("g", 777_002, RequestPriority::Background)
             .await
     });
     tokio::time::sleep(Duration::from_millis(15)).await;
-    let c_bg_target = client.clone();
+    let c_bg_target = priv_repo.clone();
     let bg_target = tokio::spawn(async move {
         c_bg_target
-            .fetch_thread_with_priority("g", 777_003, None, RequestPriority::Background)
+            .fetch_thread_with_priority_raw("g", 777_003, RequestPriority::Background)
             .await
     });
     tokio::time::sleep(Duration::from_millis(15)).await;
 
-    let c_fg_join = client.clone();
-    let fg_join = tokio::spawn(async move { c_fg_join.fetch_thread("g", 777_003, None).await });
+    let c_fg_join = priv_repo.clone();
+    let fg_join = tokio::spawn(async move { c_fg_join.fetch_thread_raw("g", 777_003).await });
 
     fg_join.await.expect("join fg").expect("fg ok");
     bg_target.await.expect("join bg_target").expect("bg_target ok");
@@ -509,9 +512,8 @@ async fn test_http_429_and_503_honor_retry_after_and_exponential_backoff_with_si
     });
 
     let sandbox = TestSandbox::new("http_429_503_backoff");
-    let store = ArchiveStore::new(&sandbox);
     let site = ChanSite::custom("loopback", &base_url, &base_url, &base_url);
-    let client = ChanClient::new_with_rate_limits(
+    let repo = ChanRepository::with_rate_limits(
         site,
         RateLimitConfig {
             enforce_rate_limits: true,
@@ -521,12 +523,15 @@ async fn test_http_429_and_503_honor_retry_after_and_exponential_backoff_with_si
             archive_media_max_concurrent: 3,
             ..RateLimitConfig::default()
         },
+        &sandbox,
     );
+    let priv_repo = repo.scoped(true);
+    let pub_repo = repo.scoped(false);
 
     // 1. JSON 429 with Retry-After: 1 -> waits ~1s and succeeds on single retry
     let t0 = tokio::time::Instant::now();
-    let t_888001 = client
-        .fetch_thread("g", 888_001, None)
+    let t_888001 = priv_repo
+        .fetch_thread_raw("g", 888_001)
         .await
         .expect("429 single retry must recover");
     assert_eq!(t_888001.posts[0].no, 888_001);
@@ -542,8 +547,8 @@ async fn test_http_429_and_503_honor_retry_after_and_exponential_backoff_with_si
 
     // 2. JSON 503 without Retry-After -> bounded exponential backoff + single retry succeeds
     let t1 = tokio::time::Instant::now();
-    let t_888002 = client
-        .fetch_thread("g", 888_002, None)
+    let t_888002 = priv_repo
+        .fetch_thread_raw("g", 888_002)
         .await
         .expect("503 single retry must recover");
     assert_eq!(t_888002.posts[0].no, 888_002);
@@ -558,7 +563,7 @@ async fn test_http_429_and_503_honor_retry_after_and_exponential_backoff_with_si
     );
 
     // 3. Persistent 429 on both initial attempt and single retry surfaces an error after 2 total hits
-    let persistent_err = client.fetch_thread("g", 888_003, None).await;
+    let persistent_err = priv_repo.fetch_thread_raw("g", 888_003).await;
     assert!(
         persistent_err.is_err(),
         "Persistent 429 after 1 retry must surface Err instead of fabricating fixture thread"
@@ -571,19 +576,12 @@ async fn test_http_429_and_503_honor_retry_after_and_exponential_backoff_with_si
 
     // 4. Media CDN 429 with Retry-After: 1 -> waits ~1s, retries once, and saves valid thumbnail
     let m0 = tokio::time::Instant::now();
-    let thumb_url = client.site.thumbnail_url("g", 910_001);
-    let media_key = client
-        .download_and_save_thumbnail(
-            "g",
-            888_001,
-            1_710_000_000,
-            &thumb_url,
-            "910001s.jpg",
-            Some(&store),
-        )
+    let thumb_url = repo.site().thumbnail_url("g", 910_001);
+    let media_key = pub_repo
+        .download_and_save_thumbnail("g", 888_001, 1_710_000_000, &thumb_url, "910001s.jpg")
         .await
         .expect("thumbnail 429 single retry must recover");
-    assert!(client.is_valid_media(Some(&store), &media_key));
+    assert!(pub_repo.is_valid_media(&media_key));
     assert!(
         m0.elapsed() >= Duration::from_millis(900),
         "Media 429 Retry-After: 1 must pause >= 900ms, elapsed={:?}",
@@ -674,14 +672,16 @@ async fn test_same_thread_10s_poll_guard_bypass_toggle_and_app_settings_persiste
     //    while fetching a DIFFERENT thread only waits chan_api_min_interval_ms (1050ms)
     custom_settings.enforce_rate_limits = true;
     custom_settings.chan_api_min_interval_ms = 1050;
-    let client = ChanClient::new_with_rate_limits(
+    let repo = ChanRepository::with_rate_limits(
         custom_settings.site.clone(),
         custom_settings.rate_limit_config(),
+        &sandbox,
     );
+    let client = repo.scoped(true);
 
     let t_start = tokio::time::Instant::now();
     client
-        .fetch_thread("g", 999_001, None)
+        .fetch_thread_raw("g", 999_001)
         .await
         .expect("initial load of 999001");
 
@@ -689,7 +689,7 @@ async fn test_same_thread_10s_poll_guard_bypass_toggle_and_app_settings_persiste
     let c_same = client.clone();
     let same_poll = tokio::spawn(async move {
         let _ = c_same
-            .fetch_thread_with_priority("g", 999_001, None, RequestPriority::Background)
+            .fetch_thread_with_priority_raw("g", 999_001, RequestPriority::Background)
             .await
             .expect("second poll 999001");
         tokio::time::Instant::now()
@@ -698,7 +698,7 @@ async fn test_same_thread_10s_poll_guard_bypass_toggle_and_app_settings_persiste
     let c_other = client.clone();
     let other_poll = tokio::spawn(async move {
         let _ = c_other
-            .fetch_thread_with_priority("g", 999_002, None, RequestPriority::Background)
+            .fetch_thread_with_priority_raw("g", 999_002, RequestPriority::Background)
             .await
             .expect("poll 999002");
         tokio::time::Instant::now()
@@ -720,24 +720,24 @@ async fn test_same_thread_10s_poll_guard_bypass_toggle_and_app_settings_persiste
         same_elapsed
     );
 
-    // 3. Disabling enforce_rate_limits via ChanCore / ChanClient bypasses client-side 1050ms & 10s delays immediately,
+    // 3. Disabling enforce_rate_limits via ChanCore / ChanRepository bypasses client-side 1050ms & 10s delays immediately,
     //    while STILL honoring server 429 Retry-After: 2!
     let mut core = ChanCore::with_settings(custom_settings.clone());
     assert!(core.repo.rate_limit_config().enforce_rate_limits);
     core.settings.enforce_rate_limits = false;
-    client.apply_rate_limits(core.settings.rate_limit_config());
+    repo.apply_rate_limits(core.settings.rate_limit_config());
 
     let bypass_start = tokio::time::Instant::now();
     client
-        .fetch_thread("g", 999_003, None)
+        .fetch_thread_raw("g", 999_003)
         .await
         .expect("bypass 1");
     client
-        .fetch_thread_with_priority("g", 999_003, None, RequestPriority::Background)
+        .fetch_thread_with_priority_raw("g", 999_003, RequestPriority::Background)
         .await
         .expect("bypass same-thread poll");
     client
-        .fetch_thread("g", 999_004, None)
+        .fetch_thread_raw("g", 999_004)
         .await
         .expect("bypass 3");
     assert!(
@@ -748,7 +748,7 @@ async fn test_same_thread_10s_poll_guard_bypass_toggle_and_app_settings_persiste
 
     let retry_start = tokio::time::Instant::now();
     client
-        .fetch_thread("g", 999_009, None)
+        .fetch_thread_raw("g", 999_009)
         .await
         .expect("429 retry under bypass");
     assert!(

@@ -578,7 +578,8 @@ impl ChanCore {
             let _ = state.merge_background_you_posts(per_board);
             for cb in board_keys {
                 if let Some(effective) = state.cross_board_you_posts().get(&cb) {
-                    self.repo.set_public_board_you_posts(&cb, effective.clone());
+                    self.repo
+                        .set_public_board_you_posts_arc(&cb, std::sync::Arc::clone(effective));
                 }
             }
         }
@@ -738,9 +739,9 @@ impl ChanCore {
         out: &mut ChanOutcome,
         tab_id: TabId,
         post_no: u64,
-    ) {
+    ) -> PluginTask<Message> {
         let Some(kind) = Self::tab_kind(topo, tab_id) else {
-            return;
+            return PluginTask::none();
         };
         let resolved = tabs
             .get(tab_id)
@@ -759,75 +760,136 @@ impl ChanCore {
                 _ => None,
             });
         let Some((board_code, thread_no)) = resolved else {
-            return;
+            return PluginTask::none();
         };
         let default_pwd = self.settings.deletion_password.clone();
         let is_private = self.is_tab_private(tabs, topo, tab_id);
-        let known_current = {
+        let clean_b = crate::model::repository::ChanRepository::clean_board(&board_code);
+        let (known_current, optimistic_current) = {
             let st = tabs.entry_or_default(tab_id, is_private);
+            let cur_in_tab = st.is_you_post(post_no);
             if is_private || st.you_posts_loaded() {
-                Some(st.is_you_post(post_no))
+                (Some(cur_in_tab), cur_in_tab)
+            } else if let Some(ram_arc) = self.repo.get_public_board_you_posts_arc(&clean_b) {
+                let in_ram = ram_arc.contains_key(&post_no) || cur_in_tab;
+                (Some(in_ram), in_ram)
             } else {
-                None
+                (None, cur_in_tab)
             }
         };
-        let (is_now_you, has_board_in_ram) = self.repo.scoped(is_private).apply_user_post_toggle(
+        let scoped = self.repo.scoped(is_private);
+        let (is_now_you, has_board_in_ram, shared_arc) = scoped.apply_user_post_toggle_in_ram(
             &board_code,
-            thread_no,
             post_no,
-            known_current,
+            optimistic_current,
             &default_pwd,
         );
 
         tabs.entry_or_default(tab_id, is_private)
             .apply_you_post_toggle_on_board(Some(&board_code), post_no, is_now_you, &default_pwd);
-        let clean_b = crate::model::repository::ChanRepository::clean_board(&board_code);
         if !is_private {
-            let other_ids: Vec<TabId> = tabs
-                .iter_live_mut()
-                .filter_map(|(oid, _)| (oid != tab_id).then_some(oid))
-                .collect();
-            for other_id in other_ids {
-                if self.is_tab_private(tabs, topo, other_id) {
-                    continue;
-                }
-                let matches_board = match Self::tab_kind(topo, other_id) {
-                    Some(TabKind::View(ChanRoute::Thread {
-                        board_code: ref b, ..
-                    }))
-                    | Some(TabKind::View(ChanRoute::Board {
-                        board_code: ref b, ..
-                    }))
-                    | Some(TabKind::View(ChanRoute::Catalog {
-                        board_code: ref b, ..
-                    })) => b.eq_ignore_ascii_case(&clean_b),
-                    Some(TabKind::Container) => Self::collect_child_threads(topo, other_id)
-                        .iter()
-                        .any(|c| c.board_code.eq_ignore_ascii_case(&clean_b)),
-                    _ => false,
-                };
-                if let Some(state) = tabs.get_mut(other_id) {
-                    if matches_board {
-                        state.apply_you_post_toggle_on_board(
-                            Some(&clean_b),
+            self.propagate_public_you_post_change_in_ram(
+                tabs,
+                topo,
+                Some(tab_id),
+                &clean_b,
+                post_no,
+                is_now_you,
+                &default_pwd,
+                has_board_in_ram,
+                shared_arc,
+            );
+        }
+        self.sync_tab_unread_badges(tabs, topo, out, tab_id);
+
+        if is_private {
+            PluginTask::none()
+        } else {
+            PluginTask::perform(
+                async move {
+                    scoped
+                        .persist_or_reconcile_user_post_toggle(
+                            board_code,
+                            thread_no,
+                            post_no,
+                            known_current,
+                            is_now_you,
+                            default_pwd,
+                        )
+                        .await
+                },
+                |maybe_reconcile| match maybe_reconcile {
+                    Some((board_code, post_no, is_now_you, password)) => {
+                        Message::UserPostToggleReconciled {
+                            board_code,
                             post_no,
                             is_now_you,
-                            &default_pwd,
-                        );
-                        if !has_board_in_ram {
-                            state.set_you_posts_loaded(false);
+                            password,
                         }
-                    } else {
-                        state.update_cross_board_you_post(
-                            &clean_b,
-                            post_no,
-                            is_now_you.then(|| default_pwd.clone()),
-                        );
                     }
+                    None => Message::Noop,
+                },
+            )
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn propagate_public_you_post_change_in_ram(
+        &self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        skip_tab: Option<TabId>,
+        clean_board: &str,
+        post_no: u64,
+        is_now_you: bool,
+        password: &str,
+        has_board_in_ram: bool,
+        shared_arc: Option<std::sync::Arc<std::collections::HashMap<u64, String>>>,
+    ) {
+        let other_ids: Vec<TabId> = tabs
+            .iter_live_mut()
+            .filter_map(|(oid, _)| (Some(oid) != skip_tab).then_some(oid))
+            .collect();
+        for other_id in other_ids {
+            if self.is_tab_private(tabs, topo, other_id) {
+                continue;
+            }
+            let matches_board = match Self::tab_kind(topo, other_id) {
+                Some(TabKind::View(ChanRoute::Thread {
+                    board_code: ref b, ..
+                }))
+                | Some(TabKind::View(ChanRoute::Board {
+                    board_code: ref b, ..
+                }))
+                | Some(TabKind::View(ChanRoute::Catalog {
+                    board_code: ref b, ..
+                })) => b.eq_ignore_ascii_case(clean_board),
+                Some(TabKind::Container) => Self::collect_child_threads(topo, other_id)
+                    .iter()
+                    .any(|c| c.board_code.eq_ignore_ascii_case(clean_board)),
+                _ => false,
+            };
+            if let Some(state) = tabs.get_mut(other_id) {
+                if matches_board {
+                    state.apply_you_post_toggle_on_board(
+                        Some(clean_board),
+                        post_no,
+                        is_now_you,
+                        password,
+                    );
+                    if !has_board_in_ram {
+                        state.set_you_posts_loaded(false);
+                    }
+                } else {
+                    state.update_cross_board_you_post(
+                        clean_board,
+                        post_no,
+                        is_now_you.then(|| password.to_string()),
+                        shared_arc.clone(),
+                    );
                 }
             }
         }
-        self.sync_tab_unread_badges(tabs, topo, out, tab_id);
     }
 
     pub(crate) fn handle_quick_reply_message(
@@ -1416,6 +1478,7 @@ impl ChanCore {
                             self.settings_state.sync_cookies(&self.cookie_store);
                         }
 
+                        let mut post_tasks = Vec::new();
                         if outcome.post_no > 0 {
                             let t_no = if outcome.thread_no > 0 {
                                 outcome.thread_no
@@ -1426,14 +1489,31 @@ impl ChanCore {
                                 crate::model::repository::ChanRepository::clean_board(
                                     &outcome.board,
                                 );
-                            self.repo.scoped(tab_priv).record_user_post(
-                                &outcome.board,
-                                t_no,
-                                outcome.post_no,
-                                &password,
-                            );
-                            let has_board_in_ram = !tab_priv
-                                && self.repo.get_public_board_you_posts(&clean_b).is_some();
+                            let scoped_persist = self.repo.scoped(tab_priv);
+                            let (has_board_in_ram, shared_arc) =
+                                scoped_persist.record_user_post_in_ram(
+                                    &outcome.board,
+                                    outcome.post_no,
+                                    &password,
+                                );
+                            if !tab_priv {
+                                let board_for_db = outcome.board.clone();
+                                let post_no_for_db = outcome.post_no;
+                                let pwd_for_db = password.clone();
+                                post_tasks.push(PluginTask::perform(
+                                    async move {
+                                        scoped_persist
+                                            .persist_user_post(
+                                                board_for_db,
+                                                t_no,
+                                                post_no_for_db,
+                                                Some(pwd_for_db),
+                                            )
+                                            .await
+                                    },
+                                    |()| Message::Noop,
+                                ));
+                            }
                             let other_ids: Vec<TabId> = tabs
                                 .iter_live_mut()
                                 .filter_map(|(oid, _)| (oid != tab_id).then_some(oid))
@@ -1475,6 +1555,7 @@ impl ChanCore {
                                             &clean_b,
                                             outcome.post_no,
                                             Some(password.clone()),
+                                            shared_arc.clone(),
                                         );
                                     }
                                 }
@@ -1488,8 +1569,6 @@ impl ChanCore {
                         if !keep_open {
                             Self::close_quick_reply_panel_for_tab(out, tab_id);
                         }
-
-                        let mut post_tasks = Vec::new();
                         if is_new_thread && outcome.thread_no > 0 {
                             let title = PostDraft::format_submitted_thread_title(
                                 &outcome.board,
@@ -1632,8 +1711,7 @@ impl ChanCore {
                 PluginTask::none()
             }
             QuickReplyMessage::ToggleYouPost { post_no, .. } => {
-                self.toggle_post_you_on_tab(tabs, topo, out, target_id, post_no);
-                PluginTask::none()
+                self.toggle_post_you_on_tab(tabs, topo, out, target_id, post_no)
             }
             QuickReplyMessage::OpenEmailVerificationSignIn => {
                 let signin_url = self.settings.site.signin_url();

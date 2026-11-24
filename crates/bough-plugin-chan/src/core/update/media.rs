@@ -2,7 +2,6 @@ use bough_core::PluginTabStore;
 use bough_runtime::PluginTask;
 
 use crate::core::message::Message;
-use crate::core::tasks::{download_and_open_video, download_thread_post_original};
 use crate::core::{ChanCore, ChanTopology, TabSession};
 use crate::model::session::MediaToggleOutcome;
 use crate::model::tab::{TabId, TabKind};
@@ -121,13 +120,16 @@ impl ChanCore {
                     self.op_time_for_thread(tabs, topo, tab_id, &board_code, thread_no, post.time);
                 if self.is_sandboxed() {
                     PluginTask::perform(
-                        download_thread_post_original(
-                            scoped_repo,
-                            board_code,
-                            thread_no,
-                            op_time,
-                            post,
-                        ),
+                        async move {
+                            scoped_repo
+                                .download_thread_post_original(
+                                    board_code,
+                                    thread_no,
+                                    op_time,
+                                    post,
+                                )
+                                .await
+                        },
                         move |(p_no, result)| Message::OriginalMediaDownloaded {
                             tab_id,
                             post_no: p_no,
@@ -136,14 +138,17 @@ impl ChanCore {
                     )
                 } else {
                     PluginTask::perform(
-                        download_and_open_video(
-                            scoped_repo,
-                            board_code,
-                            thread_no,
-                            op_time,
-                            post,
-                            false,
-                        ),
+                        async move {
+                            scoped_repo
+                                .download_and_open_video(
+                                    board_code,
+                                    thread_no,
+                                    op_time,
+                                    post,
+                                    false,
+                                )
+                                .await
+                        },
                         move |(p_no, result)| Message::OriginalMediaDownloaded {
                             tab_id,
                             post_no: p_no,
@@ -171,13 +176,11 @@ impl ChanCore {
                 let op_time =
                     self.op_time_for_thread(tabs, topo, tab_id, &board_code, thread_no, post.time);
                 PluginTask::perform(
-                    download_thread_post_original(
-                        scoped_repo,
-                        board_code,
-                        thread_no,
-                        op_time,
-                        post,
-                    ),
+                    async move {
+                        scoped_repo
+                            .download_thread_post_original(board_code, thread_no, op_time, post)
+                            .await
+                    },
                     move |(p_no, result)| Message::OriginalMediaDownloaded {
                         tab_id,
                         post_no: p_no,

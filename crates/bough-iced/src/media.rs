@@ -1147,6 +1147,14 @@ impl MediaCache {
             .retain(|key, _| !key.is_ephemeral() && !purged_keys.contains(key));
     }
 
+    pub(crate) fn purge_private_keys(&mut self, purged_keys: &HashSet<MediaKey>) {
+        let mut all_keys = purged_keys.clone();
+        all_keys.extend(std::mem::take(&mut self.private_gif_keys));
+        self.gpu.purge_private(&all_keys);
+        self.gifs
+            .retain(|key, _| !key.is_ephemeral() && !all_keys.contains(key));
+    }
+
     pub fn clear_all(&mut self) {
         self.store.clear_all();
         self.gpu.clear_all();

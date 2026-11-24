@@ -1381,6 +1381,10 @@ impl SettingsController {
         }
     }
 
+    pub fn fallback_browser_draft(&self) -> &str {
+        &self.fallback_browser_draft
+    }
+
     // --- Live Keybind Chord & Sequence Recording ---
 
     pub fn is_recording_keybind(&self) -> bool {
@@ -4395,6 +4399,7 @@ impl SettingsController {
 
         if matches!(self.pending_reset, Some(PendingSettingsReset::AllKeybindings)) {
             header_controls.push(SettingsControlSpec::InfoCallout {
+                id: None,
                 text: "Reset all Browser Shell and plugin keyboard shortcuts back to factory defaults?"
                     .to_string(),
                 tone: SettingsTone::Danger,
@@ -4418,6 +4423,7 @@ impl SettingsController {
 
         if !collisions.is_empty() {
             header_controls.push(SettingsControlSpec::InfoCallout {
+                id: None,
                 text: format!(
                     "⚠ {} plugin keybinding(s) overlap with Browser Shell shortcuts (shell shortcuts take priority unless rebound).",
                     collisions.len()
@@ -4650,6 +4656,7 @@ impl SettingsController {
                 if !cat_rows.is_empty() {
                     if show_category_headers {
                         plug_controls.push(SettingsControlSpec::InfoCallout {
+                            id: None,
                             text: cat.clone(),
                             tone: SettingsTone::Muted,
                             trailing_button: None,
@@ -4842,6 +4849,7 @@ impl SettingsController {
         let mut insp_controls = Vec::new();
         if vm.targets.is_empty() {
             insp_controls.push(SettingsControlSpec::InfoCallout {
+                id: None,
                 text: "No enabled plugins use cookie storage.".to_string(),
                 tone: SettingsTone::Muted,
                 trailing_button: None,
@@ -4941,6 +4949,7 @@ impl SettingsController {
 
                 if vm.active_domain_has_unverified_clearance_ua {
                     insp_controls.push(SettingsControlSpec::InfoCallout {
+                        id: Some("bough_settings_privacy_unmatched_ua_warning".to_string()),
                         text: format!(
                             "⚠ cf_clearance is stored for {dom} without a matched browser User-Agent. Cloudflare binds cf_clearance to the exact User-Agent that solved the challenge — set this domain's User-Agent below or re-import via Copy as cURL or Import from Local Browser."
                         ),
@@ -4986,6 +4995,7 @@ impl SettingsController {
 
                 if vm.cookies.is_empty() {
                     insp_controls.push(SettingsControlSpec::InfoCallout {
+                        id: None,
                         text: format!("No cookies stored for {dom}."),
                         tone: SettingsTone::Muted,
                         trailing_button: None,
@@ -5113,6 +5123,7 @@ impl SettingsController {
             SettingsCardSpec::new(
                 "Installed Plugins & URL Routing Priority",
                 vec![SettingsControlSpec::InfoCallout {
+                    id: None,
                     text: "Enabled plugins are queried from top to bottom when routing URLs. Disabling a plugin preserves its open tabs non-destructively as dormant tabs.".to_string(),
                     tone: SettingsTone::Info,
                     trailing_button: None,
@@ -5347,6 +5358,7 @@ impl SettingsController {
         let reset_controls = if is_confirming_all {
             vec![
                 SettingsControlSpec::InfoCallout {
+                    id: None,
                     text: "Confirm resetting all Browser Shell and plugin settings to factory defaults?"
                         .to_string(),
                     tone: SettingsTone::Danger,
@@ -6078,8 +6090,12 @@ mod tests {
         assert!(priv_spec.iter_controls().any(|c| {
             matches!(
                 c,
-                SettingsControlSpec::InfoCallout { text, tone: SettingsTone::Warning, .. }
-                if text.contains("cf_clearance")
+                SettingsControlSpec::InfoCallout {
+                    id: Some(cid),
+                    text,
+                    tone: SettingsTone::Warning,
+                    ..
+                } if cid == "bough_settings_privacy_unmatched_ua_warning" && text.contains("cf_clearance")
             )
         }));
 

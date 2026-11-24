@@ -837,6 +837,12 @@ pub struct ScreenshotWorkerPool {
 
 impl ScreenshotWorkerPool {
     pub fn new(worker_count: usize) -> Self {
+        let pool = Self::new_lazy(worker_count);
+        pool.ensure_workers_spawned();
+        pool
+    }
+
+    pub fn new_lazy(worker_count: usize) -> Self {
         let limit = worker_count.clamp(1, 2);
         let state = Arc::new((
             std::sync::Mutex::new(ScreenshotPoolState {
@@ -845,26 +851,33 @@ impl ScreenshotWorkerPool {
             }),
             std::sync::Condvar::new(),
         ));
-        let mut handles = Vec::with_capacity(limit);
-        for idx in 0..limit {
-            let shared = Arc::clone(&state);
+        Self {
+            state,
+            worker_count: limit,
+            workers: std::sync::Mutex::new(Vec::with_capacity(limit)),
+        }
+    }
+
+    fn ensure_workers_spawned(&self) -> usize {
+        let mut workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
+        if !workers.is_empty() {
+            return workers.len();
+        }
+        for idx in 0..self.worker_count {
+            let shared = Arc::clone(&self.state);
             if let Ok(handle) = std::thread::Builder::new()
                 .name(format!("bough-screenshot-worker-{idx}"))
                 .spawn(move || Self::worker_loop(shared))
             {
-                handles.push(handle);
+                workers.push(handle);
             }
         }
-        let actual_count = handles.len();
-        if actual_count == 0 {
-            let mut guard = state.0.lock().unwrap_or_else(|e| e.into_inner());
+        let spawned = workers.len();
+        if spawned == 0 {
+            let mut guard = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
             guard.shutdown = true;
         }
-        Self {
-            state,
-            worker_count: actual_count,
-            workers: std::sync::Mutex::new(handles),
-        }
+        spawned
     }
 
     pub fn worker_count(&self) -> usize {
@@ -888,6 +901,14 @@ impl ScreenshotWorkerPool {
         cvar.notify_all();
     }
 
+    pub fn is_shutdown(&self) -> bool {
+        self.state
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shutdown
+    }
+
     /// Enqueues a screenshot job onto the bounded worker pool.
     ///
     /// Inside the worker slot, runs `render_fn()`, then `on_complete(res)` (including disk/clipboard
@@ -906,6 +927,24 @@ impl ScreenshotWorkerPool {
         DeliverFn: FnOnce(Option<M>) + Send + 'static,
     {
         let (lock, cvar) = &*self.state;
+        {
+            let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.shutdown {
+                drop(guard);
+                drop(render_fn);
+                drop(deliver_fn);
+                return Some(on_complete(Err(
+                    "Screenshot worker pool unavailable".to_string(),
+                )));
+            }
+        }
+        if self.ensure_workers_spawned() == 0 {
+            drop(render_fn);
+            drop(deliver_fn);
+            return Some(on_complete(Err(
+                "Screenshot worker pool unavailable".to_string(),
+            )));
+        }
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         if guard.shutdown {
             drop(guard);
@@ -961,12 +1000,6 @@ impl Drop for ScreenshotWorkerPool {
             }
         }
     }
-}
-
-/// Process-wide bounded persistent worker pool (`1..=2` threads) for offscreen screenshots.
-pub fn global_screenshot_pool() -> &'static ScreenshotWorkerPool {
-    static POOL: std::sync::OnceLock<ScreenshotWorkerPool> = std::sync::OnceLock::new();
-    POOL.get_or_init(|| ScreenshotWorkerPool::new(screenshot_worker_concurrency()))
 }
 
 /// Toolkit-free offscreen screenshot rasterization request emitted by [`PluginCore`].

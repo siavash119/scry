@@ -357,10 +357,11 @@ pub fn ui_settings_surface(
     palette: &AppPalette,
 ) {
     let p = *palette;
-    let is_standalone = shell.settings.profile().is_standalone;
+    let is_standalone = shell.core.settings().profile().is_standalone;
     let summaries = shell
-        .router
-        .settings_summaries(&shell.settings, is_standalone);
+        .core
+        .router()
+        .settings_summaries(shell.core.settings(), is_standalone);
 
     let resolved_section = resolve_effective_section(active_section, is_standalone, &summaries);
     let active_plugin: Option<(String, String)> = resolved_section
@@ -426,7 +427,7 @@ pub fn ui_settings_surface(
                 .inner_margin(Margin::symmetric(14, 4)),
         )
         .show(ui, |foot_ui| {
-            if let Some(st) = shell.settings.status() {
+            if let Some(st) = shell.core.settings().status() {
                 let (dot, col) = match st {
                     SettingsStatus::Success(_) => ("✓", p.accent_green),
                     SettingsStatus::Error(_) => ("⚠", p.danger),
@@ -455,7 +456,7 @@ pub fn ui_settings_surface(
         });
 
     // 3. Optional Inline Two-Step Reset Confirmation Banner (`AllSettings` / `PluginSettings` / `AllKeybindings`)
-    match shell.settings.pending_reset().cloned() {
+    match shell.core.settings().pending_reset().cloned() {
         Some(PendingSettingsReset::AllSettings) => {
             egui::Panel::top(egui::Id::unique(("bough_settings_reset_banner", from_window)))
                 .frame(
@@ -574,9 +575,9 @@ pub fn ui_settings_surface(
                         .inner_margin(Margin::same(20))
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            if let Some(spec) = shell.router.plugin_settings_section_spec(
+                            if let Some(spec) = shell.core.router().plugin_settings_section_spec(
                                 &resolved_section,
-                                &shell.settings,
+                                shell.core.settings(),
                                 is_standalone,
                             ) {
                                 render_settings_section_spec(
@@ -589,8 +590,9 @@ pub fn ui_settings_surface(
                                 );
                             } else {
                                 let global_spec = shell
-                                    .settings
-                                    .global_section_spec(&resolved_section, &shell.router);
+                                    .core
+                                    .settings()
+                                    .global_section_spec(&resolved_section, shell.core.router());
                                 render_settings_section_spec(
                                     ui,
                                     &global_spec,
@@ -604,20 +606,14 @@ pub fn ui_settings_surface(
                 });
         });
 
-    let _ = shell_dialogs;
     for msg in shell_msgs {
-        let out = shell
-            .settings
-            .handle(SettingsEvent::ui(msg, from_window), &mut shell.router);
-        shell.apply_settings_outcome(out);
+        shell.apply_settings_event(SettingsEvent::ui(msg, from_window));
+    }
+    for dlg in shell_dialogs {
+        shell.trigger_shell_settings_file_dialog(dlg, from_window);
     }
     for rmsg in plugin_msgs {
-        let pid = rmsg.plugin_id.clone();
-        let ctx = shell.make_plugin_update_ctx(None);
-        let out = shell
-            .router
-            .update_plugin(&shell.workspace, ctx, &mut shell.media, rmsg);
-        shell.apply_plugin_outcome(Some(&pid), out);
+        let _ = shell.dispatch_shell(bough_runtime::ShellAction::PluginMessage(rmsg));
     }
     for dlg in plugin_dialogs {
         shell.trigger_plugin_file_dialog(dlg);
@@ -1188,54 +1184,64 @@ pub fn render_settings_section_spec<M: Clone>(
                             });
                         }
                         SettingsControlSpec::InfoCallout {
+                            id,
                             text,
                             tone,
                             trailing_button,
                         } => {
-                            let txt_color = match tone {
-                                SettingsTone::Danger => p.danger,
-                                SettingsTone::Warning => p.accent_orange,
-                                SettingsTone::Success => p.accent_green,
-                                SettingsTone::Info => p.text_secondary,
-                                SettingsTone::Muted => p.text_muted,
-                            };
-                            if matches!(tone, SettingsTone::Warning | SettingsTone::Danger) {
-                                Frame::NONE
-                                    .fill(p.bg_input)
-                                    .stroke(Stroke::new(1.0, txt_color))
-                                    .corner_radius(CornerRadius::same(4))
-                                    .inner_margin(Margin::symmetric(10, 8))
-                                    .show(ui, |ui| {
-                                        ui.set_min_width(ui.available_width());
-                                        if let Some(btn) = trailing_button {
-                                            ui.horizontal_wrapped(|ui| {
+                            let render_callout = |ui: &mut egui::Ui, out_msgs: &mut Vec<M>| {
+                                let txt_color = match tone {
+                                    SettingsTone::Danger => p.danger,
+                                    SettingsTone::Warning => p.accent_orange,
+                                    SettingsTone::Success => p.accent_green,
+                                    SettingsTone::Info => p.text_secondary,
+                                    SettingsTone::Muted => p.text_muted,
+                                };
+                                if matches!(tone, SettingsTone::Warning | SettingsTone::Danger) {
+                                    Frame::NONE
+                                        .fill(p.bg_input)
+                                        .stroke(Stroke::new(1.0, txt_color))
+                                        .corner_radius(CornerRadius::same(4))
+                                        .inner_margin(Margin::symmetric(10, 8))
+                                        .show(ui, |ui| {
+                                            ui.set_min_width(ui.available_width());
+                                            if let Some(btn) = trailing_button {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.label(
+                                                        RichText::new(text)
+                                                            .size(11.0)
+                                                            .color(txt_color),
+                                                    );
+                                                    ui.with_layout(
+                                                        Layout::right_to_left(Align::Center),
+                                                        |ui| {
+                                                            ui_settings_button_spec(
+                                                                ui, btn, p, out_msgs,
+                                                            );
+                                                        },
+                                                    );
+                                                });
+                                            } else {
                                                 ui.label(
                                                     RichText::new(text).size(11.0).color(txt_color),
                                                 );
-                                                ui.with_layout(
-                                                    Layout::right_to_left(Align::Center),
-                                                    |ui| {
-                                                        ui_settings_button_spec(
-                                                            ui, btn, p, out_msgs,
-                                                        );
-                                                    },
-                                                );
-                                            });
-                                        } else {
-                                            ui.label(
-                                                RichText::new(text).size(11.0).color(txt_color),
-                                            );
-                                        }
+                                            }
+                                        });
+                                } else if let Some(btn) = trailing_button {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(RichText::new(text).size(11.0).color(txt_color));
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            ui_settings_button_spec(ui, btn, p, out_msgs);
+                                        });
                                     });
-                            } else if let Some(btn) = trailing_button {
-                                ui.horizontal_wrapped(|ui| {
+                                } else {
                                     ui.label(RichText::new(text).size(11.0).color(txt_color));
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui_settings_button_spec(ui, btn, p, out_msgs);
-                                    });
-                                });
+                                }
+                            };
+                            if let Some(callout_id) = id {
+                                ui.push_id(callout_id, |ui| render_callout(ui, out_msgs));
                             } else {
-                                ui.label(RichText::new(text).size(11.0).color(txt_color));
+                                render_callout(ui, out_msgs);
                             }
                         }
                         SettingsControlSpec::ButtonRow {

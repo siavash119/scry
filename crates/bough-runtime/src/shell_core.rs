@@ -26,7 +26,8 @@ use crate::plugin::{
     ClipboardPayload, ClipboardReadData, ClipboardReadKind, ClipboardReadRequest, CrossUrlMode,
     CrossUrlRequest, FocusTarget, OpenPanelInfo, PluginEvent, PluginInputEvent, PluginInputRole,
     PluginOutcome, PluginPanelAction, PluginScreenshotRequest, PluginTask, PluginUpdateContext,
-    ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, TabSearchState,
+    ScreenshotWorkerPool, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, TabSearchState,
+    screenshot_worker_concurrency,
 };
 use crate::profile::ShellProfile;
 use crate::route::{PluginHeaderAction, PluginRoute, SYSTEM_PLUGIN_ID, SettingsStatus};
@@ -235,9 +236,11 @@ pub enum LogicalPanelUiAction {
     ToggleDetach,
     Close,
     Resize { width: f32, height: f32 },
+    SetDockedPosition { x: f32, y: f32 },
+    SetDetachedPosition { x: f32, y: f32 },
 }
 
-/// Toolkit-free docking, pinning, collapse, and size state for a [`LogicalPanelId`].
+/// Toolkit-free docking, pinning, collapse, position, and size state for a [`LogicalPanelId`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct LogicalPanelState {
     pub is_open: bool,
@@ -246,6 +249,8 @@ pub struct LogicalPanelState {
     pub is_collapsed: bool,
     pub opened_in_private: bool,
     pub pinned_tab_id: Option<TabId>,
+    pub docked_pos: Option<(f32, f32)>,
+    pub detached_pos: Option<(f32, f32)>,
     pub width: f32,
     pub height: f32,
     pub min_width: f32,
@@ -261,6 +266,8 @@ impl Default for LogicalPanelState {
             is_collapsed: false,
             opened_in_private: false,
             pinned_tab_id: None,
+            docked_pos: None,
+            detached_pos: None,
             width: 420.0,
             height: 380.0,
             min_width: 300.0,
@@ -313,6 +320,7 @@ pub struct RuntimeWindowChrome {
     pub sidebar_url_input: String,
     pub is_search_open: bool,
     pub is_history_open: bool,
+    pub context_menu_tab: Option<TabId>,
     pub renaming_tab: Option<TabId>,
     pub renaming_title: String,
     pub pending_focus_url: bool,
@@ -336,6 +344,9 @@ impl RuntimeWindowChrome {
     }
 
     pub fn clear_tab_ephemeral(&mut self, tab_id: TabId) {
+        if self.context_menu_tab == Some(tab_id) {
+            self.context_menu_tab = None;
+        }
         if self.renaming_tab == Some(tab_id) {
             self.renaming_tab = None;
             self.renaming_title.clear();
@@ -362,6 +373,41 @@ pub enum ShellFocusRequest {
     Unfocus,
 }
 
+/// View-layer lifecycle notification emitted in [`HostEffects::view_events`] so GUI frontends
+/// keep disjoint `PluginView` state synchronized with [`ShellCore`] without borrowing conflicts.
+#[derive(Debug, Clone)]
+pub enum ViewLifecycleStep {
+    TabStashed {
+        plugin_id: Option<String>,
+        tab_id: TabId,
+        is_private: bool,
+    },
+    NotifyPrivateTabClosed {
+        except_plugin_id: String,
+        tab_id: TabId,
+    },
+    TabClosed {
+        except_plugin_id: Option<String>,
+        tab_id: TabId,
+    },
+    PruneClosed,
+    PurgeAllPrivate,
+    ShellSettingsChanged,
+    PluginSettingsSynced,
+    PluginUpdated {
+        plugin_id: String,
+        ctx: PluginUpdateContext,
+        scroll_intents: Vec<ScrollIntent>,
+    },
+    PluginEvent {
+        plugin_id: String,
+        ctx: PluginUpdateContext,
+        event: PluginEvent<PluginRoute>,
+        tab_reset: Option<TabId>,
+        scroll_intents: Vec<ScrollIntent>,
+    },
+}
+
 /// Declarative host side-effect bundle returned by [`ShellCore::boot`], [`ShellCore::dispatch`],
 /// and [`ShellCore::settle`].
 #[derive(Default)]
@@ -374,9 +420,11 @@ pub struct HostEffects {
     pub file_dialogs: Vec<FileDialogRequest<RouterMessage>>,
     pub settings_pickers: Vec<SettingsPickerKind>,
     pub screenshot_requests: Vec<(String, PluginScreenshotRequest<RouterMessage>)>,
+    pub view_events: Vec<ViewLifecycleStep>,
     pub opened_windows: Vec<(RuntimeWindowId, WindowGeometry)>,
     pub closed_windows: Vec<RuntimeWindowId>,
     pub focused_window: Option<RuntimeWindowId>,
+    pub matched_existing_tab: Option<TabId>,
     pub open_settings_window: Option<String>,
     pub close_settings_window: bool,
     pub opened_auxiliary_panels: Vec<LogicalPanelId>,
@@ -387,6 +435,7 @@ pub struct HostEffects {
     pub purged_private_media_keys: HashSet<MediaKey>,
     pub launched_external_urls: Vec<String>,
     pub session_saved: bool,
+    pub key_consumed: bool,
 }
 
 impl HostEffects {
@@ -404,10 +453,14 @@ impl HostEffects {
         self.file_dialogs.extend(other.file_dialogs);
         self.settings_pickers.extend(other.settings_pickers);
         self.screenshot_requests.extend(other.screenshot_requests);
+        self.view_events.extend(other.view_events);
         self.opened_windows.extend(other.opened_windows);
         self.closed_windows.extend(other.closed_windows);
         if other.focused_window.is_some() {
             self.focused_window = other.focused_window;
+        }
+        if other.matched_existing_tab.is_some() {
+            self.matched_existing_tab = other.matched_existing_tab;
         }
         if other.open_settings_window.is_some() {
             self.open_settings_window = other.open_settings_window;
@@ -429,6 +482,9 @@ impl HostEffects {
             .extend(other.launched_external_urls);
         if other.session_saved {
             self.session_saved = true;
+        }
+        if other.key_consumed {
+            self.key_consumed = true;
         }
     }
 }
@@ -525,6 +581,7 @@ pub struct ShellBoot<R = RuntimeRouter> {
     pub capabilities: HostCapabilities,
     pub initial_tree: Option<TabTree<PluginRoute>>,
     pub private_window: bool,
+    pub custom_container_plugins: Option<HashSet<String>>,
 }
 
 impl<R> ShellBoot<R> {
@@ -535,6 +592,7 @@ impl<R> ShellBoot<R> {
             capabilities: HostCapabilities::desktop(),
             initial_tree: None,
             private_window: false,
+            custom_container_plugins: None,
         }
     }
 
@@ -552,6 +610,11 @@ impl<R> ShellBoot<R> {
         self.private_window = private_window;
         self
     }
+
+    pub fn with_custom_container_plugins(mut self, plugins: HashSet<String>) -> Self {
+        self.custom_container_plugins = Some(plugins);
+        self
+    }
 }
 
 /// Toolkit-free user, window, settings, and plugin actions accepted by [`ShellCore::dispatch`].
@@ -559,6 +622,10 @@ pub enum ShellAction {
     Command {
         window_id: Option<RuntimeWindowId>,
         command: ShellCommand,
+    },
+    CloseOverlay {
+        window_id: Option<RuntimeWindowId>,
+        is_input_focused: bool,
     },
     KeyPressed {
         window_id: Option<RuntimeWindowId>,
@@ -569,7 +636,16 @@ pub enum ShellAction {
         input: KeyPressInput,
         is_input_focused: bool,
     },
+    DetachedPanelKeyPressed {
+        panel_id: LogicalPanelId,
+        input: KeyPressInput,
+        is_input_focused: bool,
+    },
     ModifiersChanged(KeyModifiers),
+    MouseNav {
+        window_id: Option<RuntimeWindowId>,
+        forward: bool,
+    },
     SubmitUrl {
         window_id: Option<RuntimeWindowId>,
         url: Option<String>,
@@ -630,6 +706,26 @@ pub enum ShellAction {
         op: HistoryPruneOp,
     },
     ToggleHistoryPopover(RuntimeWindowId),
+    CloseHistoryPopover(RuntimeWindowId),
+    StartTabRename {
+        window_id: RuntimeWindowId,
+        tab_id: TabId,
+    },
+    SetTabRenameTitle {
+        window_id: RuntimeWindowId,
+        title: String,
+    },
+    CommitTabRename {
+        window_id: RuntimeWindowId,
+    },
+    CancelTabRename {
+        window_id: RuntimeWindowId,
+    },
+    SetFolderOverviewScroll {
+        container_id: TabId,
+        is_private: bool,
+        offset_y: f32,
+    },
     FocusWindow(RuntimeWindowId),
     CloseWindow(RuntimeWindowId),
     ResizeWindow {
@@ -684,14 +780,16 @@ pub enum ShellAction {
 }
 
 /// Toolkit-independent browser shell state machine owning `ShellWorkspace`, `SettingsController`,
-/// `RuntimeRouter` (or a frontend `ViewRouter`), `MediaStore`, per-window chrome, logical
-/// `DockablePanel`s, per-tab `TabSearchState`, and `UnifiedFeed` virtual streams.
+/// `RuntimeRouter` (or a frontend `ViewRouter`), `MediaStore`, `ScreenshotWorkerPool`, per-window
+/// chrome, logical `DockablePanel`s, per-tab `TabSearchState`, and `UnifiedFeed` virtual streams.
 pub struct ShellCore<R = RuntimeRouter> {
     capabilities: HostCapabilities,
+    custom_container_plugins: Option<HashSet<String>>,
     settings: SettingsController,
     router: R,
     workspace: ShellWorkspace,
     media: MediaStore,
+    screenshot_pool: ScreenshotWorkerPool,
     chrome: HashMap<RuntimeWindowId, RuntimeWindowChrome>,
     sidebar_widths: HashMap<RuntimeWindowId, f32>,
     dockable_panels: HashMap<LogicalPanelId, LogicalPanelState>,
@@ -703,6 +801,7 @@ pub struct ShellCore<R = RuntimeRouter> {
     sandbox_clipboard: Option<ClipboardPayload>,
     recorded_external_urls: Vec<String>,
     empty_chrome: RuntimeWindowChrome,
+    settle_capture: bool,
     queued_effects: HostEffects,
 }
 
@@ -729,10 +828,34 @@ where
             let mut tree = TabTree::new_private_window();
             tree.add_private_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
             ShellWorkspace::from_single_tree(RuntimeWindowId::unique(), tree, default_geom)
-        } else if let Some(saved_ws) = settings
-            .read_session_json()
-            .and_then(|json| ShellWorkspace::from_session_json(&json, RuntimeWindowId::unique).ok())
-        {
+        } else if let Some(saved_ws) = settings.read_session_json().and_then(|json| {
+            if let Ok((mut ws, fx)) =
+                ShellWorkspace::from_session_json(&json, RuntimeWindowId::unique)
+            {
+                if ws.len() == 1
+                    && let Some(pid) = ws.primary_id()
+                {
+                    let _ = ws.set_window_geometry(
+                        pid,
+                        WindowGeometry {
+                            width: default_geom.width,
+                            height: default_geom.height,
+                            sidebar_visible: ws
+                                .window(pid)
+                                .map(|w| w.geometry.sidebar_visible)
+                                .unwrap_or(true),
+                        },
+                    );
+                }
+                return Some((ws, fx));
+            }
+            let tree: TabTree<PluginRoute> = serde_json::from_str(&json).ok()?;
+            Some(ShellWorkspace::from_single_tree(
+                RuntimeWindowId::unique(),
+                tree,
+                default_geom,
+            ))
+        }) {
             saved_ws
         } else {
             let tree = router.as_mut().default_tree(is_standalone);
@@ -751,10 +874,12 @@ where
         let init_tasks = router.as_mut().init_all(settings.profile(), &settings);
         let mut core = Self {
             capabilities: boot.capabilities,
+            custom_container_plugins: boot.custom_container_plugins,
             settings,
             router,
             workspace,
             media: MediaStore::new(),
+            screenshot_pool: ScreenshotWorkerPool::new_lazy(screenshot_worker_concurrency()),
             chrome,
             sidebar_widths,
             dockable_panels: HashMap::new(),
@@ -766,6 +891,7 @@ where
             sandbox_clipboard: None,
             recorded_external_urls: Vec::new(),
             empty_chrome: RuntimeWindowChrome::default(),
+            settle_capture: false,
             queued_effects: HostEffects::none(),
         };
 
@@ -775,8 +901,9 @@ where
         (core, effects)
     }
 
-    /// Creates an isolated sandboxed [`ShellCore`] backed by a fresh [`TestSandbox`], queuing
-    /// initial boot tasks so [`ShellCore::settle`] drains them cleanly in headless tests.
+    /// Creates an isolated sandboxed [`ShellCore`] backed by a fresh [`TestSandbox`], enabling
+    /// settle-capture mode and queuing initial boot tasks so [`ShellCore::settle`] drains them
+    /// cleanly in headless tests.
     pub fn sandboxed(test_name: &str, router: R) -> (TestSandbox, Self) {
         Self::sandboxed_with_capabilities(test_name, router, HostCapabilities::desktop())
     }
@@ -791,16 +918,57 @@ where
         let profile = ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
         let (mut core, boot_fx) =
             Self::boot(ShellBoot::new(profile, router).with_capabilities(capabilities));
+        core.settle_capture = true;
         core.queued_effects.merge(boot_fx);
         (sandbox, core)
+    }
+
+    pub fn settle_capture(&self) -> bool {
+        self.settle_capture
+    }
+
+    /// Enables or disables buffering of async/callback effects for [`ShellCore::settle`].
+    /// Live GUI hosts keep this `false` (the default on [`ShellCore::boot`]) so [`ShellCore::dispatch`]
+    /// returns full [`HostEffects`] directly with zero internal buffering.
+    pub fn set_settle_capture(&mut self, enabled: bool) {
+        self.settle_capture = enabled;
+        if !enabled {
+            self.queued_effects = HostEffects::none();
+        }
     }
 
     pub fn capabilities(&self) -> HostCapabilities {
         self.capabilities
     }
 
-    pub fn set_capabilities(&mut self, capabilities: HostCapabilities) {
+    pub fn set_capabilities(&mut self, capabilities: HostCapabilities) -> HostEffects {
         self.capabilities = capabilities;
+        let mut fx = HostEffects::none();
+        if !self.can_detach_panels() {
+            for (id, st) in &mut self.dockable_panels {
+                if st.is_detached {
+                    st.is_detached = false;
+                    if st.is_open {
+                        fx.closed_auxiliary_panels.push(id.clone());
+                    }
+                }
+            }
+            self.sync_plugins_open_panels();
+        }
+        if !self.can_open_settings_window() && self.settings.is_window_open() {
+            let sec = self.settings.window_section().to_string();
+            self.settings.mark_window_closed();
+            fx.close_settings_window = true;
+            fx.merge(self.open_settings_tab_internal(None, Some(&sec)));
+        }
+        if self.settle_capture {
+            self.buffer_settle_effects(&mut fx);
+        }
+        fx
+    }
+
+    pub fn screenshot_pool(&self) -> &ScreenshotWorkerPool {
+        &self.screenshot_pool
     }
 
     pub fn settings(&self) -> &SettingsController {
@@ -817,6 +985,10 @@ where
 
     pub fn router_mut(&mut self) -> &mut R {
         &mut self.router
+    }
+
+    pub fn router_mut_and_workspace(&mut self) -> (&mut R, &ShellWorkspace) {
+        (&mut self.router, &self.workspace)
     }
 
     pub fn workspace(&self) -> &ShellWorkspace {
@@ -843,6 +1015,25 @@ where
         self.sandbox_clipboard = payload;
     }
 
+    pub fn read_internal_clipboard(&self, kind: ClipboardReadKind) -> ClipboardReadData {
+        self.read_sandbox_clipboard(kind)
+    }
+
+    pub fn merge_fallback_clipboard_read(
+        &self,
+        kind: ClipboardReadKind,
+        os_data: ClipboardReadData,
+    ) -> ClipboardReadData {
+        if !self.capabilities.image_clipboard
+            && os_data.text.is_none()
+            && os_data.image_png.is_none()
+            && matches!(kind, ClipboardReadKind::Image | ClipboardReadKind::TextOrImage)
+        {
+            return self.read_sandbox_clipboard(ClipboardReadKind::Image);
+        }
+        os_data
+    }
+
     pub fn recorded_external_urls(&self) -> &[String] {
         &self.recorded_external_urls
     }
@@ -851,12 +1042,132 @@ where
         &self.dockable_panels
     }
 
+    pub fn dockable_panels_mut(&mut self) -> &mut HashMap<LogicalPanelId, LogicalPanelState> {
+        &mut self.dockable_panels
+    }
+
+    pub fn window_chrome(&self, wid: RuntimeWindowId) -> &RuntimeWindowChrome {
+        self.chrome.get(&wid).unwrap_or(&self.empty_chrome)
+    }
+
+    pub fn window_chrome_mut(&mut self, wid: RuntimeWindowId) -> &mut RuntimeWindowChrome {
+        self.chrome.entry(wid).or_default()
+    }
+
+    pub fn sidebar_width(&self, wid: RuntimeWindowId) -> f32 {
+        self.sidebar_widths
+            .get(&wid)
+            .copied()
+            .unwrap_or(self.settings.sidebar_width)
+    }
+
     pub fn search_state(&self, tab_id: TabId) -> Option<&TabSearchState> {
         self.search_states.get(&tab_id)
     }
 
+    pub fn search_states(&self) -> &HashMap<TabId, TabSearchState> {
+        &self.search_states
+    }
+
+    pub fn search_states_mut(&mut self) -> &mut HashMap<TabId, TabSearchState> {
+        &mut self.search_states
+    }
+
     pub fn unified_feed_stream(&self, container_id: TabId) -> Option<&VirtualStream<()>> {
         self.unified_feeds.get(container_id)
+    }
+
+    pub fn unified_feed_stream_mut(
+        &mut self,
+        container_id: TabId,
+        is_private: bool,
+    ) -> &mut VirtualStream<()> {
+        self.unified_feeds.entry_or_default(container_id, is_private)
+    }
+
+    pub fn unified_feeds(&self) -> &PluginTabStore<VirtualStream<()>> {
+        &self.unified_feeds
+    }
+
+    pub fn unified_feeds_mut(&mut self) -> &mut PluginTabStore<VirtualStream<()>> {
+        &mut self.unified_feeds
+    }
+
+    pub fn folder_overview_scroll(&self, container_id: TabId) -> f32 {
+        self.folder_overview_scrolls
+            .get(container_id)
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    pub fn current_modifiers(&self) -> KeyModifiers {
+        self.current_modifiers
+    }
+
+    pub fn set_modifiers(&mut self, modifiers: KeyModifiers) {
+        self.current_modifiers = modifiers;
+    }
+
+    pub fn apply_settings_with<T>(
+        &mut self,
+        f: impl FnOnce(&mut SettingsController, &mut R) -> T,
+    ) -> T {
+        f(&mut self.settings, &mut self.router)
+    }
+
+    pub fn has_pending_key_sequence(&self) -> bool {
+        self.settings.has_pending_key_sequence() || !self.key_seq_state.pending.is_empty()
+    }
+
+    pub fn clear_all_key_sequences(&mut self) {
+        self.settings.clear_key_sequence();
+        self.key_seq_state.clear();
+    }
+
+    pub fn homogeneous_container_plugin<'a>(
+        &self,
+        tab_tree: &'a TabTree<PluginRoute>,
+        container_id: TabId,
+    ) -> Option<(&'static str, Vec<(TabId, &'a PluginRoute)>)> {
+        let custom = &self.custom_container_plugins;
+        self.router.as_ref().homogeneous_container_plugin_with_filter(
+            tab_tree,
+            container_id,
+            &self.settings,
+            self.settings.profile().is_standalone,
+            |pid| custom.as_ref().is_none_or(|s| s.contains(pid)),
+        )
+    }
+
+    pub fn commit_workspace(
+        &mut self,
+        ws_fx: WorkspaceEffects<RuntimeWindowId, PluginRoute>,
+    ) -> HostEffects {
+        let mut fx = self.commit_workspace_effects(ws_fx);
+        if self.settle_capture {
+            self.buffer_settle_effects(&mut fx);
+        }
+        fx
+    }
+
+    pub fn apply_plugin_outcome(
+        &mut self,
+        source_plugin_id: Option<&str>,
+        outcome: PluginOutcome<PluginRoute, RouterMessage>,
+    ) -> HostEffects {
+        let mut fx = self.apply_plugin_outcome_internal(source_plugin_id, outcome);
+        if self.settle_capture {
+            self.buffer_settle_effects(&mut fx);
+        }
+        fx
+    }
+
+    pub fn apply_settings_outcome(&mut self, out: SettingsOutcome) -> HostEffects {
+        let mut fx = self.apply_settings_outcome_internal(out);
+        if self.settle_capture {
+            self.buffer_settle_effects(&mut fx);
+        }
+        fx
     }
 
     /// Projects the current per-frame read-only shell view model across all open browser windows,
@@ -926,12 +1237,7 @@ where
                         }
                     }
                     ShellTabKind::Container => {
-                        let hom = self.router.as_ref().homogeneous_container_plugin(
-                            tree,
-                            node.id,
-                            &self.settings,
-                            is_standalone,
-                        );
+                        let hom = self.homogeneous_container_plugin(tree, node.id);
                         let custom_plugin_id = hom.as_ref().map(|(pid, _)| *pid);
                         let descendants = hom
                             .map(|(_, desc)| desc)
@@ -1110,12 +1416,40 @@ where
     }
 
     /// Dispatches a single [`ShellAction`] against the shell state machine and returns the
-    /// resulting declarative [`HostEffects`]. Any returned async tasks are also buffered for
-    /// headless tests calling [`ShellCore::settle`].
+    /// resulting declarative [`HostEffects`]. When `settle_capture` is enabled
+    /// ([`ShellCore::sandboxed`] / [`ShellCore::set_settle_capture`]), async tasks and host
+    /// callbacks are buffered for [`ShellCore::settle`]; otherwise full [`HostEffects`] are
+    /// returned directly to the live GUI host without buffering.
     pub fn dispatch(&mut self, action: ShellAction) -> HostEffects {
-        let fx = self.dispatch_inner(action);
-        self.enqueue_settle_work_from(&fx);
+        let mut fx = self.dispatch_inner(action);
+        if self.settle_capture {
+            self.buffer_settle_effects(&mut fx);
+        }
         fx
+    }
+
+    fn buffer_settle_effects(&mut self, out: &mut HostEffects) {
+        self.queued_effects
+            .plugin_tasks
+            .extend(std::mem::take(&mut out.plugin_tasks));
+        self.queued_effects
+            .settings_async_tasks
+            .extend(std::mem::take(&mut out.settings_async_tasks));
+        self.queued_effects
+            .clipboard_reads
+            .extend(std::mem::take(&mut out.clipboard_reads));
+        self.queued_effects
+            .settings_clipboard_reads
+            .extend(std::mem::take(&mut out.settings_clipboard_reads));
+        self.queued_effects
+            .file_dialogs
+            .extend(std::mem::take(&mut out.file_dialogs));
+        self.queued_effects
+            .settings_pickers
+            .extend(std::mem::take(&mut out.settings_pickers));
+        self.queued_effects
+            .screenshot_requests
+            .extend(std::mem::take(&mut out.screenshot_requests));
     }
 
     /// Drains all queued `PluginTask`s (both immediate messages and async futures),
@@ -1134,10 +1468,14 @@ where
             let screenshots = pending.screenshot_requests;
 
             total.clipboard_writes.extend(pending.clipboard_writes);
+            total.view_events.extend(pending.view_events);
             total.opened_windows.extend(pending.opened_windows);
             total.closed_windows.extend(pending.closed_windows);
             if pending.focused_window.is_some() {
                 total.focused_window = pending.focused_window;
+            }
+            if pending.matched_existing_tab.is_some() {
+                total.matched_existing_tab = pending.matched_existing_tab;
             }
             if pending.open_settings_window.is_some() {
                 total.open_settings_window = pending.open_settings_window;
@@ -1164,6 +1502,9 @@ where
                 .extend(pending.launched_external_urls);
             if pending.session_saved {
                 total.session_saved = true;
+            }
+            if pending.key_consumed {
+                total.key_consumed = true;
             }
 
             let has_work = !ready_msgs.is_empty()
@@ -1200,17 +1541,7 @@ where
                 self.queued_effects.merge(step_fx);
             }
             for picker in settings_pickers {
-                let sev = match picker {
-                    SettingsPickerKind::BackupFile { .. } => SettingsEvent::backup_file_picked(None),
-                    SettingsPickerKind::ExportFile { .. } => SettingsEvent::export_file_picked(None),
-                    SettingsPickerKind::ImportFile { .. } => SettingsEvent::import_file_picked(None),
-                    SettingsPickerKind::CookieImportFile { .. } => {
-                        SettingsEvent::cookie_import_file_picked(None)
-                    }
-                    SettingsPickerKind::ProfilePath { kind, .. } => {
-                        SettingsEvent::profile_path_picked(kind, None)
-                    }
-                };
+                let sev = Self::cancelled_settings_picker_event(picker);
                 let step_fx = self.dispatch_inner(ShellAction::Settings(sev));
                 self.queued_effects.merge(step_fx);
             }
@@ -1237,6 +1568,20 @@ where
 
     // --- Internal Implementation ---
 
+    fn cancelled_settings_picker_event(picker: SettingsPickerKind) -> SettingsEvent {
+        match picker {
+            SettingsPickerKind::BackupFile { .. } => SettingsEvent::backup_file_picked(None),
+            SettingsPickerKind::ExportFile { .. } => SettingsEvent::export_file_picked(None),
+            SettingsPickerKind::ImportFile { .. } => SettingsEvent::import_file_picked(None),
+            SettingsPickerKind::CookieImportFile { .. } => {
+                SettingsEvent::cookie_import_file_picked(None)
+            }
+            SettingsPickerKind::ProfilePath { kind, .. } => {
+                SettingsEvent::profile_path_picked(kind, None)
+            }
+        }
+    }
+
     fn can_open_settings_window(&self) -> bool {
         self.capabilities.multi_window && self.capabilities.detached_auxiliary_windows
     }
@@ -1245,14 +1590,42 @@ where
         self.capabilities.multi_window && self.capabilities.detached_auxiliary_windows
     }
 
-    fn enqueue_settle_work_from(&mut self, fx: &HostEffects) {
-        let _ = fx;
+    fn dispatch_plugin_event_and_record(
+        &mut self,
+        plugin_id: &str,
+        ctx: PluginUpdateContext,
+        event: PluginEvent<PluginRoute>,
+    ) -> HostEffects {
+        let (pout, tab_reset) = self.router.as_mut().dispatch_event_with_meta(
+            &self.workspace,
+            plugin_id,
+            ctx,
+            &mut self.media,
+            event.clone(),
+        );
+        let mut fx = HostEffects::none();
+        fx.view_events.push(ViewLifecycleStep::PluginEvent {
+            plugin_id: plugin_id.to_string(),
+            ctx,
+            event,
+            tab_reset,
+            scroll_intents: pout.scroll_intents.clone(),
+        });
+        fx.merge(self.apply_plugin_outcome_internal(Some(plugin_id), pout));
+        fx
     }
 
     fn dispatch_inner(&mut self, action: ShellAction) -> HostEffects {
-        let mut out = match action {
+        match action {
             ShellAction::Command { window_id, command } => {
                 self.execute_shell_command_internal(window_id, command)
+            }
+            ShellAction::CloseOverlay {
+                window_id,
+                is_input_focused,
+            } => {
+                let eff_wid = resolve_target_window(&self.workspace, window_id);
+                self.execute_close_overlay_internal(eff_wid, is_input_focused)
             }
             ShellAction::KeyPressed {
                 window_id,
@@ -1263,9 +1636,64 @@ where
                 input,
                 is_input_focused,
             } => self.handle_settings_window_key_internal(input, is_input_focused),
+            ShellAction::DetachedPanelKeyPressed {
+                panel_id,
+                input,
+                is_input_focused,
+            } => self.handle_detached_panel_key_internal(panel_id, input, is_input_focused),
             ShellAction::ModifiersChanged(mods) => {
                 self.current_modifiers = mods;
                 HostEffects::none()
+            }
+            ShellAction::MouseNav { window_id, forward } => {
+                let mut fx = HostEffects::none();
+                if let Some(wid) = window_id
+                    && self.workspace.contains_window(wid)
+                    && self.workspace.focused_id() != Some(wid)
+                {
+                    let ws_fx = self.workspace.focus_window(wid);
+                    fx.merge(self.commit_workspace_effects(ws_fx));
+                }
+                let eff_wid = resolve_target_window(&self.workspace, window_id);
+                let ctx = self.make_plugin_update_ctx(eff_wid);
+                let active_pid = eff_wid
+                    .and_then(|w| self.workspace.window(w))
+                    .and_then(|w| self.active_plugin_for_tree(w.tab_tree()))
+                    .map(str::to_string);
+                if let Some(ref pid) = active_pid
+                    && let Some(pout) = self.router.as_mut().dispatch_input(
+                        &self.workspace,
+                        pid,
+                        ctx,
+                        &mut self.media,
+                        PluginInputEvent::MouseNav { forward },
+                    )
+                {
+                    fx.view_events.push(ViewLifecycleStep::PluginUpdated {
+                        plugin_id: pid.clone(),
+                        ctx,
+                        scroll_intents: pout.scroll_intents.clone(),
+                    });
+                    fx.merge(self.apply_plugin_outcome_internal(Some(pid), pout));
+                    return fx;
+                }
+                if let Some(wid) = eff_wid
+                    && let Some(active_id) = self.workspace.window(wid).and_then(|w| w.active_tab_id())
+                {
+                    let ws_fx = self.workspace.modify_tab(
+                        wid,
+                        TabModifyOp::StepHistory {
+                            tab_id: active_id,
+                            direction: if forward {
+                                HistoryDirection::Forward
+                            } else {
+                                HistoryDirection::Back
+                            },
+                        },
+                    );
+                    fx.merge(self.commit_workspace_effects(ws_fx));
+                }
+                fx
             }
             ShellAction::SubmitUrl { window_id, url } => {
                 let Some(wid) = resolve_target_window(&self.workspace, window_id) else {
@@ -1313,7 +1741,14 @@ where
                     &mut self.media,
                     rmsg,
                 );
-                self.apply_plugin_outcome_internal(Some(&pid), pout)
+                let mut fx = HostEffects::none();
+                fx.view_events.push(ViewLifecycleStep::PluginUpdated {
+                    plugin_id: pid.clone(),
+                    ctx,
+                    scroll_intents: pout.scroll_intents.clone(),
+                });
+                fx.merge(self.apply_plugin_outcome_internal(Some(&pid), pout));
+                fx
             }
             ShellAction::PluginEvent {
                 plugin_id,
@@ -1321,14 +1756,7 @@ where
                 event,
             } => {
                 let ctx = self.make_plugin_update_ctx(window_id);
-                let pout = self.router.as_mut().dispatch_event(
-                    &self.workspace,
-                    &plugin_id,
-                    ctx,
-                    &mut self.media,
-                    event,
-                );
-                self.apply_plugin_outcome_internal(Some(&plugin_id), pout)
+                self.dispatch_plugin_event_and_record(&plugin_id, ctx, event)
             }
             ShellAction::HeaderAction { window_id, action } => match action {
                 RouterHeaderAction::OpenSettings => self.open_settings_internal(None),
@@ -1337,14 +1765,11 @@ where
                     action_id,
                 } => {
                     let ctx = self.make_plugin_update_ctx(window_id);
-                    let pout = self.router.as_mut().dispatch_event(
-                        &self.workspace,
+                    self.dispatch_plugin_event_and_record(
                         &plugin_id,
                         ctx,
-                        &mut self.media,
                         PluginEvent::HeaderAction(action_id),
-                    );
-                    self.apply_plugin_outcome_internal(Some(&plugin_id), pout)
+                    )
                 }
             },
             ShellAction::SelectTab { window_id, tab_id } => {
@@ -1420,6 +1845,78 @@ where
                 }
                 HostEffects::none()
             }
+            ShellAction::CloseHistoryPopover(wid) => {
+                if let Some(ch) = self.chrome.get_mut(&wid) {
+                    ch.is_history_open = false;
+                }
+                HostEffects::none()
+            }
+            ShellAction::StartTabRename { window_id, tab_id } => {
+                let mut fx = HostEffects::none();
+                if let Some(title) = self
+                    .workspace
+                    .window(window_id)
+                    .and_then(|w| w.tab_tree().nodes.get(&tab_id))
+                    .map(|n| n.title.clone())
+                {
+                    let ch = self.chrome.entry(window_id).or_default();
+                    ch.renaming_tab = Some(tab_id);
+                    ch.renaming_title = title;
+                    ch.pending_focus_rename = true;
+                    fx.focus_requests
+                        .push(ShellFocusRequest::TabRenameInput(window_id));
+                }
+                fx
+            }
+            ShellAction::SetTabRenameTitle { window_id, title } => {
+                if self.workspace.contains_window(window_id) {
+                    self.chrome.entry(window_id).or_default().renaming_title = title;
+                }
+                HostEffects::none()
+            }
+            ShellAction::CommitTabRename { window_id } => {
+                let pending = self.chrome.get_mut(&window_id).and_then(|ch| {
+                    let tid = ch.renaming_tab.take()?;
+                    let title = std::mem::take(&mut ch.renaming_title);
+                    Some((tid, title))
+                });
+                if let Some((tid, raw_title)) = pending {
+                    let trimmed = raw_title.trim();
+                    if !trimmed.is_empty() {
+                        let ws_fx = self.workspace.modify_tab(
+                            window_id,
+                            TabModifyOp::Rename {
+                                tab_id: tid,
+                                title: trimmed.to_string(),
+                            },
+                        );
+                        let mut fx = self.commit_workspace_effects(ws_fx);
+                        fx.focus_requests.push(ShellFocusRequest::Unfocus);
+                        return fx;
+                    }
+                }
+                let mut fx = HostEffects::none();
+                fx.focus_requests.push(ShellFocusRequest::Unfocus);
+                fx
+            }
+            ShellAction::CancelTabRename { window_id } => {
+                if let Some(ch) = self.chrome.get_mut(&window_id) {
+                    ch.renaming_tab = None;
+                    ch.renaming_title.clear();
+                }
+                let mut fx = HostEffects::none();
+                fx.focus_requests.push(ShellFocusRequest::Unfocus);
+                fx
+            }
+            ShellAction::SetFolderOverviewScroll {
+                container_id,
+                is_private,
+                offset_y,
+            } => {
+                self.folder_overview_scrolls
+                    .insert(container_id, offset_y.max(0.0), is_private);
+                HostEffects::none()
+            }
             ShellAction::FocusWindow(wid) => {
                 let ws_fx = self.workspace.focus_window(wid);
                 self.commit_workspace_effects(ws_fx)
@@ -1463,6 +1960,15 @@ where
                     &mut self.media,
                 );
                 for step in steps {
+                    if let Some(ev) = step.event {
+                        fx.view_events.push(ViewLifecycleStep::PluginEvent {
+                            plugin_id: step.plugin_id.clone(),
+                            ctx: step.ctx,
+                            event: ev,
+                            tab_reset: step.tab_reset,
+                            scroll_intents: step.outcome.scroll_intents.clone(),
+                        });
+                    }
                     fx.merge(self.apply_plugin_outcome_internal(Some(&step.plugin_id), step.outcome));
                 }
                 fx
@@ -1501,18 +2007,15 @@ where
                     {
                         continue;
                     }
-                    let pout = self.router.as_mut().dispatch_event(
-                        &self.workspace,
+                    fx.merge(self.dispatch_plugin_event_and_record(
                         pid,
                         ctx,
-                        &mut self.media,
                         PluginEvent::FileDropped {
                             window_id: Some(window_id),
                             active_tab,
                             path: path.clone(),
                         },
-                    );
-                    fx.merge(self.apply_plugin_outcome_internal(Some(pid), pout));
+                    ));
                 }
                 fx
             }
@@ -1526,7 +2029,6 @@ where
                 };
                 let st = self.search_states.entry(active_id).or_default();
                 st.query = query.clone();
-                st.highlight_enabled = !query.trim().is_empty();
                 if let Some(pid) = self
                     .workspace
                     .window(window_id)
@@ -1534,17 +2036,14 @@ where
                     .map(str::to_string)
                 {
                     let ctx = self.make_plugin_update_ctx(Some(window_id));
-                    let pout = self.router.as_mut().dispatch_event(
-                        &self.workspace,
+                    return self.dispatch_plugin_event_and_record(
                         &pid,
                         ctx,
-                        &mut self.media,
                         PluginEvent::SearchQueryChanged {
                             tab_id: active_id,
                             query,
                         },
                     );
-                    return self.apply_plugin_outcome_internal(Some(&pid), pout);
                 }
                 HostEffects::none()
             }
@@ -1571,17 +2070,14 @@ where
                     .map(str::to_string)
                 {
                     let ctx = self.make_plugin_update_ctx(Some(window_id));
-                    let pout = self.router.as_mut().dispatch_event(
-                        &self.workspace,
+                    return self.dispatch_plugin_event_and_record(
                         &pid,
                         ctx,
-                        &mut self.media,
                         PluginEvent::SearchToggleHighlight {
                             tab_id: active_id,
                             enabled,
                         },
                     );
-                    return self.apply_plugin_outcome_internal(Some(&pid), pout);
                 }
                 HostEffects::none()
             }
@@ -1610,47 +2106,7 @@ where
                     HostEffects::none()
                 }
             }
-        };
-
-        // Buffer async/callback work so `settle()` can drain it headlessly!
-        let (ready_msgs, plugin_futs) = std::mem::take(&mut out.plugin_tasks).into_parts();
-        let mut caller_tasks = PluginTask::none();
-        for m in ready_msgs {
-            self.queued_effects
-                .plugin_tasks
-                .extend(PluginTask::done(m.clone()));
-            caller_tasks.extend(PluginTask::done(m));
         }
-        // Note: `PluginBoxFuture` is single-owner, so keep futures in `queued_effects` when
-        // running headless settle OR return them in `out.plugin_tasks`?
-        // Wait: if a caller inspects `out.plugin_tasks` vs calls `core.settle().await`,
-        // keeping `queued_effects.plugin_tasks` populated on `sandboxed` OR draining `queued_effects`
-        // directly when `plugin_futs` are stored in `queued_effects`!
-        for fut in plugin_futs {
-            self.queued_effects
-                .plugin_tasks
-                .extend(PluginTask::future(fut));
-        }
-        for sfut in std::mem::take(&mut out.settings_async_tasks) {
-            self.queued_effects.settings_async_tasks.push(sfut);
-        }
-        for cr in std::mem::take(&mut out.clipboard_reads) {
-            self.queued_effects.clipboard_reads.push(cr);
-        }
-        for scr in std::mem::take(&mut out.settings_clipboard_reads) {
-            self.queued_effects.settings_clipboard_reads.push(scr);
-        }
-        for fd in std::mem::take(&mut out.file_dialogs) {
-            self.queued_effects.file_dialogs.push(fd);
-        }
-        for sp in std::mem::take(&mut out.settings_pickers) {
-            self.queued_effects.settings_pickers.push(sp);
-        }
-        for sr in std::mem::take(&mut out.screenshot_requests) {
-            self.queued_effects.screenshot_requests.push(sr);
-        }
-        out.plugin_tasks = caller_tasks;
-        out
     }
 
     fn default_window_geometry(&self) -> WindowGeometry {
@@ -1674,16 +2130,21 @@ where
                     .is_plugin_enabled(&r.plugin_id, &self.settings, is_standalone)
                     .then_some(r.plugin_id.as_str())
             }
-            ShellTabKind::Container => self
-                .router
-                .as_ref()
-                .homogeneous_container_plugin(tree, act.id, &self.settings, is_standalone)
-                .map(|(pid, _)| pid),
+            ShellTabKind::Container => {
+                if !matches!(
+                    act.container_view_mode,
+                    ContainerViewMode::Auto | ContainerViewMode::PluginMerged
+                ) {
+                    return None;
+                }
+                self.homogeneous_container_plugin(tree, act.id)
+                    .map(|(pid, _)| pid)
+            }
             ShellTabKind::Blank => None,
         }
     }
 
-    fn make_plugin_update_ctx(
+    pub fn make_plugin_update_ctx(
         &self,
         window_override: Option<RuntimeWindowId>,
     ) -> PluginUpdateContext {
@@ -1823,9 +2284,7 @@ where
         }
         self.recorded_external_urls.push(trimmed.to_string());
         fx.launched_external_urls.push(trimmed.to_string());
-        if !self.settings.profile().is_sandboxed {
-            self.settings.launch_external_url(trimmed);
-        }
+        self.settings.launch_external_url(trimmed);
     }
 
     fn resolve_url_to_nav(
@@ -2152,7 +2611,14 @@ where
                 if !self.capabilities.multi_window {
                     return self.execute_shell_command_internal(eff_wid, ShellCommand::NewTab);
                 }
-                let geom = self.default_window_geometry();
+                let geom = eff_wid
+                    .and_then(|w| self.workspace.window(w))
+                    .map(|win| WindowGeometry {
+                        width: win.geometry.width.max(480.0),
+                        height: win.geometry.height.max(360.0),
+                        sidebar_visible: true,
+                    })
+                    .unwrap_or_else(|| self.default_window_geometry());
                 let mut tree = TabTree::new();
                 tree.bump_next_id(self.workspace.next_tab_id());
                 tree.add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
@@ -2168,7 +2634,14 @@ where
                     return self
                         .execute_shell_command_internal(eff_wid, ShellCommand::NewPrivateTab);
                 }
-                let geom = self.default_window_geometry();
+                let geom = eff_wid
+                    .and_then(|w| self.workspace.window(w))
+                    .map(|win| WindowGeometry {
+                        width: win.geometry.width.max(480.0),
+                        height: win.geometry.height.max(360.0),
+                        sidebar_visible: true,
+                    })
+                    .unwrap_or_else(|| self.default_window_geometry());
                 let mut tree = TabTree::new_private_window();
                 tree.bump_next_id(self.workspace.next_tab_id());
                 tree.add_private_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
@@ -2446,6 +2919,10 @@ where
                 ch.renaming_title.clear();
                 return HostEffects::none();
             }
+            if ch.context_menu_tab.is_some() {
+                ch.context_menu_tab = None;
+                return HostEffects::none();
+            }
             if ch.is_history_open {
                 ch.is_history_open = false;
                 return HostEffects::none();
@@ -2520,7 +2997,14 @@ where
                 PluginInputEvent::CloseOverlay { is_input_focused },
             )
         {
-            return self.apply_plugin_outcome_internal(Some(pid), pout);
+            let mut fx = HostEffects::none();
+            fx.view_events.push(ViewLifecycleStep::PluginUpdated {
+                plugin_id: pid.clone(),
+                ctx,
+                scroll_intents: pout.scroll_intents.clone(),
+            });
+            fx.merge(self.apply_plugin_outcome_internal(Some(pid), pout));
+            return fx;
         }
         let pids: Vec<&'static str> = self.router.as_ref().registered_ids();
         for reg_pid in pids {
@@ -2541,12 +3025,77 @@ where
                 &mut self.media,
                 PluginInputEvent::CloseOverlay { is_input_focused },
             ) {
-                return self.apply_plugin_outcome_internal(Some(reg_pid), pout);
+                let mut fx = HostEffects::none();
+                fx.view_events.push(ViewLifecycleStep::PluginUpdated {
+                    plugin_id: reg_pid.to_string(),
+                    ctx,
+                    scroll_intents: pout.scroll_intents.clone(),
+                });
+                fx.merge(self.apply_plugin_outcome_internal(Some(reg_pid), pout));
+                return fx;
             }
         }
         let mut fx = HostEffects::none();
         fx.focus_requests.push(ShellFocusRequest::Unfocus);
         fx
+    }
+
+    fn docked_panel_plugin_ids_in_window(
+        &self,
+        wid: Option<RuntimeWindowId>,
+        exclude_pid: Option<&str>,
+    ) -> Vec<String> {
+        let Some(target_wid) = wid else {
+            return Vec::new();
+        };
+        let Some(win) = self.workspace.window(target_wid) else {
+            return Vec::new();
+        };
+        let tree = win.tab_tree();
+        let active_tab = win.active_tab_id();
+        let is_focused_win = self.workspace.focused_id() == Some(target_wid);
+        let can_detach = self.can_detach_panels();
+        let is_standalone = self.settings.profile().is_standalone;
+
+        let mut pids: Vec<String> = Vec::new();
+        for (id, st) in &self.dockable_panels {
+            if !st.is_open || (st.is_detached && can_detach) {
+                continue;
+            }
+            if exclude_pid == Some(id.plugin_id.as_str()) || pids.iter().any(|p| p == &id.plugin_id)
+            {
+                continue;
+            }
+            if !self
+                .router
+                .as_ref()
+                .is_plugin_enabled(&id.plugin_id, &self.settings, is_standalone)
+            {
+                continue;
+            }
+            let visible_here = if let Some(tid) = id.tab_id {
+                active_tab == Some(tid)
+            } else if let Some(ptid) = st.pinned_tab_id {
+                tree.nodes.contains_key(&ptid)
+            } else {
+                is_focused_win
+            };
+            if visible_here
+                && self.router.as_ref().is_plugin_panel_active(
+                    &self.workspace,
+                    &id.plugin_id,
+                    &id.panel_key,
+                    id.tab_id.or(st.pinned_tab_id).or(active_tab),
+                    &self.media,
+                    &self.settings,
+                    is_standalone,
+                )
+            {
+                pids.push(id.plugin_id.clone());
+            }
+        }
+        pids.sort();
+        pids
     }
 
     fn handle_key_pressed_internal(
@@ -2571,6 +3120,7 @@ where
                 .settings
                 .handle_recording_key_input(input, &mut self.router);
             fx.merge(self.apply_settings_outcome_internal(sout));
+            fx.key_consumed = true;
             return fx;
         }
 
@@ -2595,45 +3145,78 @@ where
         {
             self.settings.clear_key_sequence();
             self.key_seq_state.clear();
+            fx.view_events.push(ViewLifecycleStep::PluginUpdated {
+                plugin_id: pid.clone(),
+                ctx,
+                scroll_intents: pout.scroll_intents.clone(),
+            });
             fx.merge(self.apply_plugin_outcome_internal(Some(pid), pout));
+            fx.key_consumed = true;
             return fx;
         }
 
-        let (_, shell_match) = self.settings.match_shell_input(&input, is_input_focused);
-        match shell_match {
-            SequenceMatchOutcome::Matched(cmd) => {
+        let open_panel_pids = self.docked_panel_plugin_ids_in_window(eff_wid, active_pid.as_deref());
+        for panel_pid in &open_panel_pids {
+            if let Some(pout) = self.router.as_mut().dispatch_input(
+                &self.workspace,
+                panel_pid,
+                ctx,
+                &mut self.media,
+                PluginInputEvent::RawKeyPress {
+                    input: input.clone(),
+                    is_input_focused,
+                },
+            ) {
                 self.settings.clear_key_sequence();
                 self.key_seq_state.clear();
-                if matches!(cmd, ShellCommand::CloseOverlay) {
-                    fx.merge(self.execute_close_overlay_internal(eff_wid, is_input_focused));
-                } else {
-                    fx.merge(self.execute_shell_command_internal(eff_wid, cmd));
-                }
+                fx.view_events.push(ViewLifecycleStep::PluginUpdated {
+                    plugin_id: panel_pid.clone(),
+                    ctx,
+                    scroll_intents: pout.scroll_intents.clone(),
+                });
+                fx.merge(self.apply_plugin_outcome_internal(Some(panel_pid), pout));
+                fx.key_consumed = true;
                 return fx;
             }
-            SequenceMatchOutcome::PendingPrefix => return fx,
+        }
+
+        let (had_shell_prefix, shell_match) =
+            self.settings.match_shell_input(&input, is_input_focused);
+        match shell_match {
+            SequenceMatchOutcome::Matched(cmd) => {
+                if matches!(cmd, ShellCommand::CloseOverlay) {
+                    if had_shell_prefix || !self.key_seq_state.pending.is_empty() {
+                        self.settings.clear_key_sequence();
+                        self.key_seq_state.clear();
+                        fx.key_consumed = true;
+                        return fx;
+                    }
+                    self.settings.clear_key_sequence();
+                    self.key_seq_state.clear();
+                    fx.merge(self.execute_close_overlay_internal(eff_wid, is_input_focused));
+                } else {
+                    self.settings.clear_key_sequence();
+                    self.key_seq_state.clear();
+                    fx.merge(self.execute_shell_command_internal(eff_wid, cmd));
+                }
+                fx.key_consumed = true;
+                return fx;
+            }
+            SequenceMatchOutcome::PendingPrefix => {
+                self.key_seq_state.clear();
+                fx.key_consumed = true;
+                return fx;
+            }
             _ => {}
         }
 
-        if let Some(ref pid) = active_pid
-            && let Some(compiled) = self.router.as_ref().compiled_keybinds_for(pid)
+        let has_modal = eff_wid.and_then(|w| self.chrome.get(&w)).is_some_and(|c| {
+            c.renaming_tab.is_some() || c.context_menu_tab.is_some() || c.is_history_open
+        });
+        if active_pid.is_none()
+            && !has_modal
+            && let Some(cid) = self.active_unified_feed_container(eff_wid)
         {
-            match compiled.match_input(pid, &input, is_input_focused, &mut self.key_seq_state) {
-                SequenceMatchOutcome::Matched(action_id) => {
-                    let pout = self.router.as_mut().dispatch_event(
-                        &self.workspace,
-                        pid,
-                        ctx,
-                        &mut self.media,
-                        PluginEvent::KeybindAction(action_id),
-                    );
-                    fx.merge(self.apply_plugin_outcome_internal(Some(pid), pout));
-                    return fx;
-                }
-                SequenceMatchOutcome::PendingPrefix => return fx,
-                _ => {}
-            }
-        } else if let Some(cid) = self.active_unified_feed_container(eff_wid) {
             match self.settings.compiled_stream_keybinds().match_input(
                 UNIFIED_FEED_KEYBIND_SCOPE,
                 &input,
@@ -2642,13 +3225,239 @@ where
             ) {
                 SequenceMatchOutcome::Matched(action_id) => {
                     fx.merge(self.handle_unified_feed_stream_action_internal(cid, &action_id));
+                    fx.key_consumed = true;
                     return fx;
                 }
-                SequenceMatchOutcome::PendingPrefix => return fx,
+                SequenceMatchOutcome::PendingPrefix => {
+                    fx.key_consumed = true;
+                    return fx;
+                }
                 _ => {}
             }
-        } else {
+        }
+
+        if let Some(ref pid) = active_pid
+            && let Some(compiled) = self.router.as_ref().compiled_keybinds_for(pid)
+        {
+            match compiled.match_input(pid, &input, is_input_focused, &mut self.key_seq_state) {
+                SequenceMatchOutcome::Matched(action_id) => {
+                    fx.merge(self.dispatch_plugin_event_and_record(
+                        pid,
+                        ctx,
+                        PluginEvent::KeybindAction(action_id),
+                    ));
+                    fx.key_consumed = true;
+                    return fx;
+                }
+                SequenceMatchOutcome::PendingPrefix => {
+                    fx.key_consumed = true;
+                    return fx;
+                }
+                _ => {}
+            }
+        }
+
+        for panel_pid in &open_panel_pids {
+            if let Some(compiled) = self.router.as_ref().compiled_keybinds_for(panel_pid) {
+                match compiled.match_input(
+                    panel_pid,
+                    &input,
+                    is_input_focused,
+                    &mut self.key_seq_state,
+                ) {
+                    SequenceMatchOutcome::Matched(action_id) => {
+                        fx.merge(self.dispatch_plugin_event_and_record(
+                            panel_pid,
+                            ctx,
+                            PluginEvent::KeybindAction(action_id),
+                        ));
+                        fx.key_consumed = true;
+                        return fx;
+                    }
+                    SequenceMatchOutcome::PendingPrefix => {
+                        fx.key_consumed = true;
+                        return fx;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if active_pid.is_none() && open_panel_pids.is_empty() {
             self.key_seq_state.clear();
+        }
+
+        fx
+    }
+
+    fn handle_detached_panel_key_internal(
+        &mut self,
+        panel_id: LogicalPanelId,
+        input: KeyPressInput,
+        is_input_focused: bool,
+    ) -> HostEffects {
+        let mut fx = HostEffects::none();
+        self.current_modifiers = input.modifiers();
+
+        if self.settings.is_recording_keybind() {
+            let sout = self
+                .settings
+                .handle_recording_key_input(input, &mut self.router);
+            fx.merge(self.apply_settings_outcome_internal(sout));
+            fx.key_consumed = true;
+            return fx;
+        }
+
+        let is_w = matches!(&input.key, DomainKey::Character(s) if s.eq_ignore_ascii_case("w"))
+            || input.code == DomainKeyCode::KeyW;
+        if (input.ctrl || input.command) && !input.alt && !input.shift && is_w {
+            let mut close_fx = self.close_dockable_panel_internal(&panel_id, true);
+            close_fx.key_consumed = true;
+            return close_fx;
+        }
+
+        if !self.router.as_ref().is_plugin_enabled(
+            &panel_id.plugin_id,
+            &self.settings,
+            self.settings.profile().is_standalone,
+        ) {
+            return fx;
+        }
+
+        let target_tab = panel_id
+            .tab_id
+            .or_else(|| {
+                self.dockable_panels
+                    .get(&panel_id)
+                    .and_then(|s| s.pinned_tab_id)
+            })
+            .or_else(|| {
+                self.workspace
+                    .focused_window()
+                    .and_then(|w| w.active_tab_id())
+            });
+        let owner_wid = target_tab.and_then(|tid| self.workspace.window_containing_tab(tid));
+        let mut ctx = self.make_plugin_update_ctx(owner_wid);
+        if let Some(tid) = target_tab {
+            ctx.active_tab = Some(tid);
+        }
+        ctx.is_private = self.is_panel_private(&panel_id);
+
+        if let Some(pout) = self.router.as_mut().dispatch_input(
+            &self.workspace,
+            &panel_id.plugin_id,
+            ctx,
+            &mut self.media,
+            PluginInputEvent::RawKeyPress {
+                input: input.clone(),
+                is_input_focused,
+            },
+        ) {
+            self.settings.clear_key_sequence();
+            self.key_seq_state.clear();
+            fx.view_events.push(ViewLifecycleStep::PluginUpdated {
+                plugin_id: panel_id.plugin_id.clone(),
+                ctx,
+                scroll_intents: pout.scroll_intents.clone(),
+            });
+            fx.merge(self.apply_plugin_outcome_internal(Some(&panel_id.plugin_id), pout));
+            fx.key_consumed = true;
+            return fx;
+        }
+
+        let is_plain_escape = !input.ctrl
+            && !input.alt
+            && !input.shift
+            && !input.command
+            && (input.code == DomainKeyCode::Escape
+                || matches!(input.key, DomainKey::Named(DomainNamedKey::Escape)));
+        let (_, shell_match) = self.settings.match_shell_input(&input, is_input_focused);
+        self.settings.clear_key_sequence();
+        match shell_match {
+            SequenceMatchOutcome::Matched(ShellCommand::IncreaseUiScale) => {
+                self.key_seq_state.clear();
+                self.settings.step_ui_scale(UI_SCALE_STEP);
+                fx.key_consumed = true;
+                return fx;
+            }
+            SequenceMatchOutcome::Matched(ShellCommand::DecreaseUiScale) => {
+                self.key_seq_state.clear();
+                self.settings.step_ui_scale(-UI_SCALE_STEP);
+                fx.key_consumed = true;
+                return fx;
+            }
+            SequenceMatchOutcome::Matched(ShellCommand::ResetUiScale) => {
+                self.key_seq_state.clear();
+                self.settings.reset_ui_scale();
+                fx.key_consumed = true;
+                return fx;
+            }
+            _ => {}
+        }
+
+        let is_close_overlay = is_plain_escape
+            || matches!(
+                shell_match,
+                SequenceMatchOutcome::Matched(ShellCommand::CloseOverlay)
+            );
+        if is_close_overlay {
+            if !self.key_seq_state.pending.is_empty() {
+                self.key_seq_state.clear();
+                fx.key_consumed = true;
+                return fx;
+            }
+            if let Some(pout) = self.router.as_mut().dispatch_input(
+                &self.workspace,
+                &panel_id.plugin_id,
+                ctx,
+                &mut self.media,
+                PluginInputEvent::CloseOverlay { is_input_focused },
+            ) {
+                fx.view_events.push(ViewLifecycleStep::PluginUpdated {
+                    plugin_id: panel_id.plugin_id.clone(),
+                    ctx,
+                    scroll_intents: pout.scroll_intents.clone(),
+                });
+                fx.merge(self.apply_plugin_outcome_internal(Some(&panel_id.plugin_id), pout));
+                fx.key_consumed = true;
+                return fx;
+            }
+            if is_input_focused {
+                fx.focus_requests.push(ShellFocusRequest::Unfocus);
+                fx.key_consumed = true;
+                return fx;
+            }
+            let mut close_fx = self.close_dockable_panel_internal(&panel_id, true);
+            close_fx.key_consumed = true;
+            return close_fx;
+        }
+
+        if let Some(compiled) = self
+            .router
+            .as_ref()
+            .compiled_keybinds_for(&panel_id.plugin_id)
+        {
+            match compiled.match_input(
+                &panel_id.plugin_id,
+                &input,
+                is_input_focused,
+                &mut self.key_seq_state,
+            ) {
+                SequenceMatchOutcome::Matched(action_id) => {
+                    fx.merge(self.dispatch_plugin_event_and_record(
+                        &panel_id.plugin_id,
+                        ctx,
+                        PluginEvent::KeybindAction(action_id),
+                    ));
+                    fx.key_consumed = true;
+                    return fx;
+                }
+                SequenceMatchOutcome::PendingPrefix => {
+                    fx.key_consumed = true;
+                    return fx;
+                }
+                _ => {}
+            }
         }
 
         fx
@@ -2660,62 +3469,84 @@ where
         is_input_focused: bool,
     ) -> HostEffects {
         let mut fx = HostEffects::none();
+        self.current_modifiers = input.modifiers();
         if self.settings.is_recording_keybind() {
             let sout = self
                 .settings
                 .handle_recording_key_input(input, &mut self.router);
             fx.merge(self.apply_settings_outcome_internal(sout));
+            fx.key_consumed = true;
             return fx;
         }
         let is_w = matches!(&input.key, DomainKey::Character(s) if s.eq_ignore_ascii_case("w"))
             || input.code == DomainKeyCode::KeyW;
         if (input.ctrl || input.command) && !input.alt && !input.shift && is_w {
+            self.settings.clear_key_sequence();
+            self.key_seq_state.clear();
             self.settings.mark_window_closed();
             fx.close_settings_window = true;
+            fx.key_consumed = true;
             return fx;
         }
-        if input.ctrl && !input.alt && !input.command {
-            match input.key {
-                DomainKey::Named(DomainNamedKey::Tab) => {
-                    self.settings
-                        .cycle_window_section(!input.shift, &self.router);
-                    return fx;
-                }
-                DomainKey::Named(DomainNamedKey::PageDown) if !input.shift => {
-                    self.settings.cycle_window_section(true, &self.router);
-                    return fx;
-                }
-                DomainKey::Named(DomainNamedKey::PageUp) if !input.shift => {
-                    self.settings.cycle_window_section(false, &self.router);
-                    return fx;
-                }
-                _ => {}
+        let is_tab = input.code == DomainKeyCode::Tab
+            || matches!(input.key, DomainKey::Named(DomainNamedKey::Tab));
+        let is_page_down = input.code == DomainKeyCode::PageDown
+            || matches!(input.key, DomainKey::Named(DomainNamedKey::PageDown));
+        let is_page_up = input.code == DomainKeyCode::PageUp
+            || matches!(input.key, DomainKey::Named(DomainNamedKey::PageUp));
+        if input.ctrl && !input.alt && !input.command && (is_tab || is_page_down || is_page_up) {
+            if (is_page_down || is_page_up) && input.shift {
+                // Shift+PageUp/PageDown is not a section-cycle chord.
+            } else {
+                self.settings.clear_key_sequence();
+                self.key_seq_state.clear();
+                let forward = if is_page_up {
+                    false
+                } else if is_page_down {
+                    true
+                } else {
+                    !input.shift
+                };
+                self.settings.cycle_window_section(forward, &self.router);
+                fx.key_consumed = true;
+                return fx;
             }
         }
+        let is_plain_escape = !input.ctrl
+            && !input.alt
+            && !input.shift
+            && !input.command
+            && (input.code == DomainKeyCode::Escape
+                || matches!(input.key, DomainKey::Named(DomainNamedKey::Escape)));
         let (_, shell_match) = self.settings.match_shell_input(&input, is_input_focused);
         self.settings.clear_key_sequence();
+        self.key_seq_state.clear();
         match shell_match {
             SequenceMatchOutcome::Matched(ShellCommand::IncreaseUiScale) => {
                 self.settings.step_ui_scale(UI_SCALE_STEP);
+                fx.key_consumed = true;
                 return fx;
             }
             SequenceMatchOutcome::Matched(ShellCommand::DecreaseUiScale) => {
                 self.settings.step_ui_scale(-UI_SCALE_STEP);
+                fx.key_consumed = true;
                 return fx;
             }
             SequenceMatchOutcome::Matched(ShellCommand::ResetUiScale) => {
                 self.settings.reset_ui_scale();
+                fx.key_consumed = true;
                 return fx;
             }
             _ => {}
         }
-        if matches!(input.key, DomainKey::Named(DomainNamedKey::Escape))
-            && !input.ctrl
-            && !input.alt
-            && !input.shift
-            && !input.command
+        if is_plain_escape
+            || matches!(
+                shell_match,
+                SequenceMatchOutcome::Matched(ShellCommand::CloseOverlay)
+            )
         {
             if self.settings.cancel_pending_reset() {
+                fx.key_consumed = true;
                 return fx;
             }
             if is_input_focused {
@@ -2724,6 +3555,7 @@ where
                 self.settings.mark_window_closed();
                 fx.close_settings_window = true;
             }
+            fx.key_consumed = true;
         }
         fx
     }
@@ -2750,15 +3582,56 @@ where
         if ws_fx.focused_window.is_some() {
             fx.focused_window = ws_fx.focused_window;
         }
-        for (tid, _, is_priv) in &ws_fx.stashed_tabs {
+        if ws_fx.matched_existing_tab.is_some() {
+            fx.matched_existing_tab = ws_fx.matched_existing_tab;
+        }
+        for (tid, maybe_route, is_priv) in &ws_fx.stashed_tabs {
             self.search_states.remove(tid);
-            self.unified_feeds.stash_tab(*tid, *is_priv);
-            self.folder_overview_scrolls.stash_tab(*tid, *is_priv);
+            if *is_priv {
+                let in_closed_private_window = self
+                    .workspace
+                    .private_closed_windows()
+                    .iter()
+                    .any(|entry| entry.window.nodes.contains_key(tid));
+                if in_closed_private_window {
+                    self.unified_feeds.stash_tab(*tid, true);
+                    self.folder_overview_scrolls.stash_tab(*tid, true);
+                } else {
+                    self.unified_feeds.remove(*tid);
+                    self.folder_overview_scrolls.remove(*tid);
+                }
+            } else {
+                self.unified_feeds.stash_tab(*tid, false);
+                self.folder_overview_scrolls.stash_tab(*tid, false);
+            }
             for ch in self.chrome.values_mut() {
                 ch.clear_tab_ephemeral(*tid);
             }
             if *is_priv {
                 self.sandbox_clipboard = None;
+            }
+            if let Some(r) = maybe_route {
+                let eff_priv =
+                    *is_priv || self.router.as_ref().is_tab_private_in(&r.plugin_id, *tid);
+                fx.view_events.push(ViewLifecycleStep::TabStashed {
+                    plugin_id: Some(r.plugin_id.clone()),
+                    tab_id: *tid,
+                    is_private: eff_priv,
+                });
+                if *is_priv {
+                    fx.view_events
+                        .push(ViewLifecycleStep::NotifyPrivateTabClosed {
+                            except_plugin_id: r.plugin_id.clone(),
+                            tab_id: *tid,
+                        });
+                }
+            } else {
+                let eff_priv = *is_priv || self.router.as_ref().is_tab_private_any(*tid);
+                fx.view_events.push(ViewLifecycleStep::TabStashed {
+                    plugin_id: None,
+                    tab_id: *tid,
+                    is_private: eff_priv,
+                });
             }
         }
         for tid in &ws_fx.discarded_tabs {
@@ -2768,6 +3641,10 @@ where
             for ch in self.chrome.values_mut() {
                 ch.clear_tab_ephemeral(*tid);
             }
+            fx.view_events.push(ViewLifecycleStep::TabClosed {
+                except_plugin_id: None,
+                tab_id: *tid,
+            });
         }
         for (wid, tid, _, is_priv) in &ws_fx.restored_tabs {
             if self
@@ -2780,13 +3657,76 @@ where
                 let _ = self.folder_overview_scrolls.restore_tab(*tid, *is_priv);
             }
         }
+        for wid in self.workspace.window_ids().to_vec() {
+            if let Some(win) = self.workspace.window(wid) {
+                let tree = win.tab_tree();
+                for (&tid, node) in &tree.nodes {
+                    if node.is_container() {
+                        let is_priv = tree.is_private_window || node.is_private;
+                        let _ = self.unified_feeds.activate_or_open(tid, is_priv, false);
+                        let _ = self.folder_overview_scrolls.restore_tab(tid, is_priv);
+                    }
+                }
+            }
+        }
+        for (_, tid, route, _) in &ws_fx.background_opened_tabs {
+            fx.view_events.push(ViewLifecycleStep::TabClosed {
+                except_plugin_id: Some(route.plugin_id.clone()),
+                tab_id: *tid,
+            });
+        }
+        for (wid, tid, kind, _) in &ws_fx.activated_tabs {
+            let keep_pid = match kind {
+                ShellTabKind::View(r) => Some(r.plugin_id.clone()),
+                ShellTabKind::Container => self
+                    .workspace
+                    .window(*wid)
+                    .and_then(|win| self.homogeneous_container_plugin(win.tab_tree(), *tid))
+                    .map(|(pid, _)| pid.to_string()),
+                ShellTabKind::Blank => None,
+            };
+            fx.view_events.push(ViewLifecycleStep::TabClosed {
+                except_plugin_id: keep_pid,
+                tab_id: *tid,
+            });
+        }
+        let live_tab_ids = self.workspace.all_live_tab_ids();
+        let retained = self.workspace.retained_closed_tab_ids();
+        for tid in self.unified_feeds.live_ids() {
+            if !live_tab_ids.contains(&tid) {
+                if retained.contains(&tid) {
+                    let in_priv_win = self
+                        .workspace
+                        .private_closed_windows()
+                        .iter()
+                        .any(|entry| entry.window.nodes.contains_key(&tid));
+                    self.unified_feeds.stash_tab(tid, in_priv_win);
+                } else {
+                    self.unified_feeds.remove(tid);
+                }
+            }
+        }
+        for tid in self.folder_overview_scrolls.live_ids() {
+            if !live_tab_ids.contains(&tid) {
+                if retained.contains(&tid) {
+                    let in_priv_win = self
+                        .workspace
+                        .private_closed_windows()
+                        .iter()
+                        .any(|entry| entry.window.nodes.contains_key(&tid));
+                    self.folder_overview_scrolls.stash_tab(tid, in_priv_win);
+                } else {
+                    self.folder_overview_scrolls.remove(tid);
+                }
+            }
+        }
         if ws_fx.closed_history_changed
             || !ws_fx.stashed_tabs.is_empty()
             || !ws_fx.discarded_tabs.is_empty()
         {
-            let retained = self.workspace.retained_closed_tab_ids();
             self.unified_feeds.prune_closed(&retained);
             self.folder_overview_scrolls.prune_closed(&retained);
+            fx.view_events.push(ViewLifecycleStep::PruneClosed);
         }
         if ws_fx.all_private_closed {
             self.sandbox_clipboard = None;
@@ -2794,6 +3734,7 @@ where
             self.folder_overview_scrolls.purge_all_private();
             let purged = self.media.clear_private();
             fx.purged_private_media_keys.extend(purged);
+            fx.view_events.push(ViewLifecycleStep::PurgeAllPrivate);
         }
         for (wid, _, _, _) in &ws_fx.activated_tabs {
             if let Some(win) = self.workspace.window(*wid) {
@@ -2818,16 +3759,30 @@ where
         fx.merge(self.sync_dockable_panel_pins(ws_fx.all_private_closed));
 
         let is_standalone = self.settings.profile().is_standalone;
-        let plugin_outcomes = self.router.as_mut().reconcile(
-            &self.workspace,
-            &ws_fx,
-            self.current_modifiers,
-            &mut self.media,
-            &self.settings,
-            is_standalone,
-        );
-        for (pid, pout) in plugin_outcomes {
-            fx.merge(self.apply_plugin_outcome_internal(Some(&pid), pout));
+        let custom = &self.custom_container_plugins;
+        let steps = self
+            .router
+            .as_mut()
+            .reconcile_detailed_with_container_filter(
+                &self.workspace,
+                &ws_fx,
+                self.current_modifiers,
+                &mut self.media,
+                &self.settings,
+                is_standalone,
+                |pid| custom.as_ref().is_none_or(|s| s.contains(pid)),
+            );
+        for step in steps {
+            if let Some(ev) = step.event {
+                fx.view_events.push(ViewLifecycleStep::PluginEvent {
+                    plugin_id: step.plugin_id.clone(),
+                    ctx: step.ctx,
+                    event: ev,
+                    tab_reset: step.tab_reset,
+                    scroll_intents: step.outcome.scroll_intents.clone(),
+                });
+            }
+            fx.merge(self.apply_plugin_outcome_internal(Some(&step.plugin_id), step.outcome));
         }
 
         fx.merge(self.close_inactive_tab_scoped_panels());
@@ -2849,6 +3804,9 @@ where
         let mut fx = HostEffects::none();
         fx.plugin_tasks.extend(outcome.tasks);
 
+        if outcome.save_settings || outcome.settings_status.is_some() {
+            fx.view_events.push(ViewLifecycleStep::PluginSettingsSynced);
+        }
         apply_plugin_outcome_core_mutations(
             source_plugin_id,
             &mut self.settings,
@@ -2892,13 +3850,50 @@ where
 
         if let Some(payload) = outcome.clipboard_write {
             self.sandbox_clipboard = Some(payload.clone());
-            fx.clipboard_writes.push(payload);
+            if self.capabilities.image_clipboard
+                || matches!(payload, ClipboardPayload::Text(_))
+            {
+                fx.clipboard_writes.push(payload);
+            }
         }
-        fx.clipboard_reads.extend(outcome.clipboard_reads);
-        fx.file_dialogs.extend(outcome.file_dialogs);
+        let mut immediate_followups: Vec<RouterMessage> = Vec::new();
+        for read_req in outcome.clipboard_reads {
+            if !self.capabilities.image_clipboard && read_req.kind == ClipboardReadKind::Image {
+                let data = self.read_sandbox_clipboard(ClipboardReadKind::Image);
+                immediate_followups.push((read_req.on_read)(data));
+            } else {
+                fx.clipboard_reads.push(read_req);
+            }
+        }
+        for dlg in outcome.file_dialogs {
+            if self.capabilities.native_file_dialogs {
+                fx.file_dialogs.push(dlg);
+            } else {
+                immediate_followups.push((dlg.on_picked)(None));
+            }
+        }
         if let Some(pid) = source_plugin_id {
             for sreq in outcome.screenshot_requests {
-                fx.screenshot_requests.push((pid.to_string(), sreq));
+                if self.capabilities.offscreen_capture {
+                    fx.screenshot_requests.push((pid.to_string(), sreq));
+                } else {
+                    immediate_followups.push((sreq.on_complete)(Err(
+                        "Offscreen screenshot capture disabled by host capabilities".to_string(),
+                    )));
+                }
+            }
+        }
+        if !immediate_followups.is_empty() {
+            let ctx = self.make_plugin_update_ctx(None);
+            for msg in immediate_followups {
+                let follow_pid = msg.plugin_id.clone();
+                let follow_out = self.router.as_mut().update_plugin(
+                    &self.workspace,
+                    ctx,
+                    &mut self.media,
+                    msg,
+                );
+                fx.merge(self.apply_plugin_outcome_internal(Some(&follow_pid), follow_out));
             }
         }
 
@@ -2978,22 +3973,41 @@ where
     fn apply_settings_outcome_internal(&mut self, out: SettingsOutcome) -> HostEffects {
         let mut fx = HostEffects::none();
         self.router.as_mut().sync_shell_settings(&self.settings);
+        fx.view_events.push(ViewLifecycleStep::ShellSettingsChanged);
+        fx.view_events.push(ViewLifecycleStep::PluginSettingsSynced);
 
         if out.unfocus_inputs {
             fx.focus_requests.push(ShellFocusRequest::Unfocus);
         }
         if let Some(payload) = out.clipboard_write {
             self.sandbox_clipboard = Some(payload.clone());
-            fx.clipboard_writes.push(payload);
+            if self.capabilities.image_clipboard
+                || matches!(payload, ClipboardPayload::Text(_))
+            {
+                fx.clipboard_writes.push(payload);
+            }
         }
         if let Some(read_req) = out.clipboard_read {
-            fx.settings_clipboard_reads.push(read_req);
+            if !self.capabilities.image_clipboard && read_req.kind == ClipboardReadKind::Image {
+                let data = self.read_sandbox_clipboard(ClipboardReadKind::Image);
+                let sev = (read_req.on_read)(data);
+                let follow = self.settings.handle(sev, &mut self.router);
+                fx.merge(self.apply_settings_outcome_internal(follow));
+            } else {
+                fx.settings_clipboard_reads.push(read_req);
+            }
         }
         if let Some(fut) = out.async_task {
             fx.settings_async_tasks.push(fut);
         }
         if let Some(picker) = out.picker_request {
-            fx.settings_pickers.push(picker);
+            if self.capabilities.native_file_dialogs {
+                fx.settings_pickers.push(picker);
+            } else {
+                let sev = Self::cancelled_settings_picker_event(picker);
+                let follow = self.settings.handle(sev, &mut self.router);
+                fx.merge(self.apply_settings_outcome_internal(follow));
+            }
         }
         if out.close_window {
             self.settings.mark_window_closed();
@@ -3021,14 +4035,11 @@ where
                     .settings
                     .profile()
                     .plugin_context_for(pid, &self.settings);
-                let pout = self.router.as_mut().dispatch_event(
-                    &self.workspace,
+                fx.merge(self.dispatch_plugin_event_and_record(
                     pid,
                     ctx,
-                    &mut self.media,
                     PluginEvent::ProfilePathsChanged(Box::new(pctx)),
-                );
-                fx.merge(self.apply_plugin_outcome_internal(Some(pid), pout));
+                ));
                 if also_save {
                     self.settings.save_plugin_settings(pid, &self.router);
                 }
@@ -3039,6 +4050,7 @@ where
         {
             let ctx = self.make_plugin_update_ctx(Some(wid));
             let is_standalone = self.settings.profile().is_standalone;
+            let custom = &self.custom_container_plugins;
             let steps = self
                 .router
                 .as_mut()
@@ -3049,9 +4061,18 @@ where
                     &mut self.media,
                     &self.settings,
                     is_standalone,
-                    |_| true,
+                    |pid| custom.as_ref().is_none_or(|s| s.contains(pid)),
                 );
             for step in steps {
+                if let Some(ev) = step.event {
+                    fx.view_events.push(ViewLifecycleStep::PluginEvent {
+                        plugin_id: step.plugin_id.clone(),
+                        ctx: step.ctx,
+                        event: ev,
+                        tab_reset: step.tab_reset,
+                        scroll_intents: step.outcome.scroll_intents.clone(),
+                    });
+                }
                 fx.merge(self.apply_plugin_outcome_internal(Some(&step.plugin_id), step.outcome));
             }
         }
@@ -3123,6 +4144,8 @@ where
             .or_insert_with(|| {
                 let mut st = LogicalPanelState::default();
                 if let Some(prefs) = saved {
+                    st.docked_pos = prefs.x.zip(prefs.y);
+                    st.detached_pos = prefs.detached_x.zip(prefs.detached_y);
                     st.width = prefs.width.max(st.min_width);
                     st.height = prefs.height.max(st.min_height);
                     st.is_detached = prefs.detached && can_detach;
@@ -3138,10 +4161,10 @@ where
         }
         if let Some(st) = self.dockable_panels.get(panel_id) {
             let prefs = bough_core::DockablePanelPrefs {
-                x: None,
-                y: None,
-                detached_x: None,
-                detached_y: None,
+                x: st.docked_pos.map(|(x, _)| x),
+                y: st.docked_pos.map(|(_, y)| y),
+                detached_x: st.detached_pos.map(|(x, _)| x),
+                detached_y: st.detached_pos.map(|(_, y)| y),
                 width: st.effective_width(),
                 height: st.effective_height(),
                 detached: st.is_detached,
@@ -3173,7 +4196,27 @@ where
                 .is_some_and(|w| w.tab_tree().is_private_context(w.active_tab_id()))
         };
         let can_detach = self.can_detach_panels();
+        let was_open = self
+            .dockable_panels
+            .get(&panel_id)
+            .is_some_and(|s| s.is_open);
+        let saved_prefs = (!was_open)
+            .then(|| {
+                self.settings
+                    .dockable_panels
+                    .get(&panel_id.prefs_key())
+                    .cloned()
+            })
+            .flatten();
         let st = self.ensure_panel_entry(&panel_id);
+        if let Some(prefs) = saved_prefs {
+            st.docked_pos = prefs.x.zip(prefs.y);
+            st.detached_pos = prefs.detached_x.zip(prefs.detached_y);
+            st.width = prefs.width.max(st.min_width);
+            st.height = prefs.height.max(st.min_height);
+            st.is_detached = prefs.detached && can_detach;
+            st.always_on_top = prefs.always_on_top;
+        }
         st.is_open = true;
         st.is_collapsed = false;
         st.opened_in_private = opened_priv;
@@ -3196,39 +4239,52 @@ where
         notify_plugin: bool,
     ) -> HostEffects {
         let mut fx = HostEffects::none();
-        let was_open_and_detached = if let Some(st) = self.dockable_panels.get_mut(panel_id) {
-            let was = (st.is_open, st.is_detached);
-            st.is_open = false;
-            was
-        } else {
-            (false, false)
-        };
-        if !was_open_and_detached.0 {
+        let active_tab = self
+            .workspace
+            .focused_window()
+            .and_then(|w| w.active_tab_id());
+        let (was_open, was_detached, target_tab, had_pin) =
+            if let Some(st) = self.dockable_panels.get_mut(panel_id) {
+                let target = panel_id.tab_id.or(st.pinned_tab_id).or(active_tab);
+                let was = (
+                    st.is_open,
+                    st.is_detached,
+                    target,
+                    st.pinned_tab_id.take().is_some(),
+                );
+                st.is_open = false;
+                st.opened_in_private = false;
+                was
+            } else {
+                (false, false, None, false)
+            };
+        if !was_open {
             return fx;
         }
-        if was_open_and_detached.1 {
+        if was_detached {
             fx.closed_auxiliary_panels.push(panel_id.clone());
         }
-        self.persist_panel_prefs(panel_id);
         self.sync_plugins_open_panels();
         if notify_plugin {
-            let target_tab = panel_id.tab_id.or_else(|| {
-                self.dockable_panels
-                    .get(panel_id)
-                    .and_then(|s| s.pinned_tab_id)
-            });
             let ctx = self.make_plugin_update_ctx(None);
-            let pout = self.router.as_mut().dispatch_event(
-                &self.workspace,
+            if had_pin {
+                fx.merge(self.dispatch_plugin_event_and_record(
+                    &panel_id.plugin_id,
+                    ctx,
+                    PluginEvent::PanelPinChanged {
+                        panel_key: panel_id.panel_key.clone(),
+                        pinned_tab_id: None,
+                    },
+                ));
+            }
+            fx.merge(self.dispatch_plugin_event_and_record(
                 &panel_id.plugin_id,
                 ctx,
-                &mut self.media,
                 PluginEvent::PanelClosed {
                     panel_key: panel_id.panel_key.clone(),
                     target_tab,
                 },
-            );
-            fx.merge(self.apply_plugin_outcome_internal(Some(&panel_id.plugin_id), pout));
+            ));
         }
         fx
     }
@@ -3379,17 +4435,14 @@ where
                 if let Some(pinned_tab_id) = new_pin {
                     self.sync_plugins_open_panels();
                     let ctx = self.make_plugin_update_ctx(None);
-                    let pout = self.router.as_mut().dispatch_event(
-                        &self.workspace,
+                    return self.dispatch_plugin_event_and_record(
                         &panel_id.plugin_id,
                         ctx,
-                        &mut self.media,
                         PluginEvent::PanelPinChanged {
                             panel_key: panel_id.panel_key.clone(),
                             pinned_tab_id,
                         },
                     );
-                    return self.apply_plugin_outcome_internal(Some(&panel_id.plugin_id), pout);
                 }
                 HostEffects::none()
             }
@@ -3397,6 +4450,20 @@ where
                 if let Some(st) = self.dockable_panels.get_mut(panel_id) {
                     st.width = width.max(st.min_width);
                     st.height = height.max(st.min_height);
+                }
+                self.persist_panel_prefs(panel_id);
+                HostEffects::none()
+            }
+            LogicalPanelUiAction::SetDockedPosition { x, y } => {
+                if let Some(st) = self.dockable_panels.get_mut(panel_id) {
+                    st.docked_pos = Some((x, y));
+                }
+                self.persist_panel_prefs(panel_id);
+                HostEffects::none()
+            }
+            LogicalPanelUiAction::SetDetachedPosition { x, y } => {
+                if let Some(st) = self.dockable_panels.get_mut(panel_id) {
+                    st.detached_pos = Some((x, y));
                 }
                 self.persist_panel_prefs(panel_id);
                 HostEffects::none()
@@ -3437,17 +4504,14 @@ where
             self.sync_plugins_open_panels();
             let ctx = self.make_plugin_update_ctx(None);
             for id in cleared {
-                let pout = self.router.as_mut().dispatch_event(
-                    &self.workspace,
+                fx.merge(self.dispatch_plugin_event_and_record(
                     &id.plugin_id,
                     ctx,
-                    &mut self.media,
                     PluginEvent::PanelPinChanged {
                         panel_key: id.panel_key,
                         pinned_tab_id: None,
                     },
-                );
-                fx.merge(self.apply_plugin_outcome_internal(Some(&id.plugin_id), pout));
+                ));
             }
         }
         fx
@@ -3499,9 +4563,7 @@ where
         }
         let is_standalone = self.settings.profile().is_standalone;
         let can_merge = self
-            .router
-            .as_ref()
-            .homogeneous_container_plugin(tree, active_id, &self.settings, is_standalone)
+            .homogeneous_container_plugin(tree, active_id)
             .is_some();
         let has_items = self.router.as_ref().has_any_feed_items(
             &self.workspace,
@@ -3667,18 +4729,15 @@ where
             .map(str::to_string)
         {
             let ctx = self.make_plugin_update_ctx(Some(wid));
-            let pout = self.router.as_mut().dispatch_event(
-                &self.workspace,
+            return self.dispatch_plugin_event_and_record(
                 &pid,
                 ctx,
-                &mut self.media,
                 PluginEvent::SearchStep {
                     tab_id: active_id,
                     forward,
                     query: q,
                 },
             );
-            return self.apply_plugin_outcome_internal(Some(&pid), pout);
         }
         if self.active_unified_feed_container(Some(wid)) == Some(active_id)
             && !q.trim().is_empty()
@@ -3734,14 +4793,11 @@ where
             .map(str::to_string)
         {
             let ctx = self.make_plugin_update_ctx(Some(wid));
-            let pout = self.router.as_mut().dispatch_event(
-                &self.workspace,
+            return self.dispatch_plugin_event_and_record(
                 &pid,
                 ctx,
-                &mut self.media,
                 PluginEvent::SearchClosed { tab_id: active_id },
             );
-            return self.apply_plugin_outcome_internal(Some(&pid), pout);
         }
         HostEffects::none()
     }

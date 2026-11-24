@@ -229,7 +229,7 @@ impl ChanCore {
             }
             BoardMessage::TogglePostYou(post_no) => {
                 if let Some(id) = topo.active_tab {
-                    self.toggle_post_you_on_tab(tabs, topo, out, id, post_no);
+                    return self.toggle_post_you_on_tab(tabs, topo, out, id, post_no);
                 }
                 PluginTask::none()
             }

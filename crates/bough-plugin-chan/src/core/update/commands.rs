@@ -4,10 +4,6 @@ use bough_runtime::{ClipboardPayload, FocusTarget, MediaStore, PluginTask, open_
 use crate::core::message::{
     ArchiveMessage, BoardMessage, CatalogMessage, Message, PostStreamMessage, QuickReplyMessage,
 };
-use crate::core::tasks::{
-    download_and_load_clipboard_media_payload, download_thread_post_original,
-    load_media_clipboard_payload, open_resolved_chan_media_in_player,
-};
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession};
 use crate::model::command::AppCommand;
 use crate::model::session::{
@@ -261,29 +257,26 @@ impl ChanCore {
                             if let Some(target) =
                                 scoped_repo.resolve_thread_media(&board_code, thread_no, &post)
                             {
-                                let _ = open_resolved_chan_media_in_player(
-                                    &scoped_repo,
-                                    &target,
-                                    is_sandboxed,
-                                );
+                                let _ =
+                                    scoped_repo.open_resolved_media_in_player(&target, is_sandboxed);
                             } else {
                                 let open_repo = scoped_repo.clone();
                                 let op_time = self.op_time_for_tab(tabs, id, post.time);
                                 return PluginTask::perform(
-                                    download_thread_post_original(
-                                        scoped_repo,
-                                        board_code,
-                                        thread_no,
-                                        op_time,
-                                        post,
-                                    ),
+                                    async move {
+                                        scoped_repo
+                                            .download_thread_post_original(
+                                                board_code,
+                                                thread_no,
+                                                op_time,
+                                                post,
+                                            )
+                                            .await
+                                    },
                                     move |(p_no, result)| {
                                         if let Ok(key) = &result {
-                                            let _ = open_resolved_chan_media_in_player(
-                                                &open_repo,
-                                                key,
-                                                is_sandboxed,
-                                            );
+                                            let _ = open_repo
+                                                .open_resolved_media_in_player(key, is_sandboxed);
                                         }
                                         Message::OriginalMediaDownloaded {
                                             tab_id: id,
@@ -429,13 +422,16 @@ impl ChanCore {
                                 let scoped_repo = scoped_template.clone();
                                 let op_time = self.op_time_for_tab(tabs, id, post.time);
                                 PluginTask::perform(
-                                    download_thread_post_original(
-                                        scoped_repo,
-                                        b_code,
-                                        t_no,
-                                        op_time,
-                                        post,
-                                    ),
+                                    async move {
+                                        scoped_repo
+                                            .download_thread_post_original(
+                                                b_code,
+                                                t_no,
+                                                op_time,
+                                                post,
+                                            )
+                                            .await
+                                    },
                                     move |(p_no, result)| Message::OriginalMediaDownloaded {
                                         tab_id: id,
                                         post_no: p_no,
@@ -741,7 +737,7 @@ impl ChanCore {
                             scoped_repo.resolve_thread_media(&board_code, thread_no, &post)
                         {
                             if let Ok(payload) =
-                                load_media_clipboard_payload(&scoped_repo, &target_path)
+                                scoped_repo.load_media_clipboard_payload(&target_path)
                             {
                                 self.last_clipboard_payload = Some(payload.clone());
                                 out.clipboard_write = Some(payload);
@@ -750,13 +746,16 @@ impl ChanCore {
                         } else {
                             let op_time = self.op_time_for_tab(tabs, id, post.time);
                             return PluginTask::perform(
-                                download_and_load_clipboard_media_payload(
-                                    scoped_repo,
-                                    board_code,
-                                    thread_no,
-                                    op_time,
-                                    post,
-                                ),
+                                async move {
+                                    scoped_repo
+                                        .download_and_load_clipboard_media_payload(
+                                            board_code,
+                                            thread_no,
+                                            op_time,
+                                            post,
+                                        )
+                                        .await
+                                },
                                 move |(post_no, result, clipboard_payload)| {
                                     Message::CopyMediaReady {
                                         tab_id: id,
@@ -903,7 +902,7 @@ impl ChanCore {
                             .map(|(p, _, _)| p.no)
                     };
                     if let Some(post_no) = target_post_no {
-                        self.toggle_post_you_on_tab(tabs, topo, out, id, post_no);
+                        return self.toggle_post_you_on_tab(tabs, topo, out, id, post_no);
                     }
                 }
             }

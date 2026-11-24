@@ -3,8 +3,6 @@ pub mod state;
 
 pub use crate::core::{
     CHAN_PLUGIN_ID, ChanCore, ChanOutcome, ChanTopology, QUICK_REPLY_PANEL_KEY,
-    download_and_load_clipboard_media_payload, download_and_open_video,
-    download_thread_post_original, load_media_clipboard_payload,
 };
 pub use crate::gui::components::chan_settings::{
     ChanSettingsState, ChanSettingsView, SettingsMessage,

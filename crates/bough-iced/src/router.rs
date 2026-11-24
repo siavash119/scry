@@ -224,6 +224,17 @@ fn build_plugin_wakeup_stream<M: Clone + std::fmt::Debug + Send + 'static>(
     )
 }
 
+#[allow(clippy::large_enum_variant)]
+pub(crate) enum IcedPreprocessedMessage {
+    Core(Box<dyn DynPluginMessage>),
+    ViewHandled {
+        core_outcome: Option<CorePluginOutcome<PluginRoute, RouterMessage>>,
+        view_task: Task<RouterMessage>,
+    },
+    BrowseDialog(bough_runtime::FileDialogRequest<RouterMessage>),
+    NoOp,
+}
+
 trait ErasedIcedPluginView: Send + 'static {
     fn view_any(&self) -> &dyn Any;
     fn view_any_mut(&mut self) -> &mut dyn Any;
@@ -242,6 +253,34 @@ trait ErasedIcedPluginView: Send + 'static {
     fn on_all_private_closed(&mut self);
 
     fn supports_custom_container_erased(&self, runtime: &RuntimeRouter) -> bool;
+
+    fn preprocess_erased(
+        &mut self,
+        runtime: &mut RuntimeRouter,
+        workspace: &ShellWorkspace,
+        ctx: CoreUpdateContext,
+        media: &mut MediaCache,
+        payload: Box<dyn DynPluginMessage>,
+    ) -> IcedPreprocessedMessage;
+
+    fn on_core_updated_erased(
+        &mut self,
+        runtime: &mut RuntimeRouter,
+        workspace: &ShellWorkspace,
+        ctx: CoreUpdateContext,
+        media: &mut MediaCache,
+        scroll_intents: &[bough_runtime::ScrollIntent],
+    ) -> Task<RouterMessage>;
+
+    fn on_core_event_erased(
+        &mut self,
+        runtime: &mut RuntimeRouter,
+        workspace: &ShellWorkspace,
+        ctx: CoreUpdateContext,
+        media: &mut MediaCache,
+        event: &PluginEvent<PluginRoute>,
+        scroll_intents: &[bough_runtime::ScrollIntent],
+    ) -> Task<RouterMessage>;
 
     fn update_erased(
         &mut self,
@@ -526,6 +565,171 @@ impl<C: PluginCore, V: PluginView<C>> ErasedIcedPluginView for IcedViewSlot<C, V
         runtime
             .plugin::<C>(self.plugin_id)
             .is_some_and(|core| self.view.supports_custom_container_view(core))
+    }
+
+    fn preprocess_erased(
+        &mut self,
+        runtime: &mut RuntimeRouter,
+        workspace: &ShellWorkspace,
+        ctx: CoreUpdateContext,
+        media: &mut MediaCache,
+        payload: Box<dyn DynPluginMessage>,
+    ) -> IcedPreprocessedMessage {
+        let any_box = payload.into_any();
+        let any_box = match any_box.downcast::<C::Message>() {
+            Ok(msg) => return IcedPreprocessedMessage::Core(Box::new(*msg)),
+            Err(rem) => rem,
+        };
+        let any_box = match any_box.downcast::<ViewEvent<C::Message, V::ViewMessage>>() {
+            Ok(ev) => {
+                return match *ev {
+                    ViewEvent::Core(m) => IcedPreprocessedMessage::Core(Box::new(m)),
+                    ViewEvent::View(vmsg) => {
+                        let pid = self.plugin_id;
+                        let Some((core, tabs, open_panels)) =
+                            runtime.plugin_with_tabs_and_panels_mut::<C>(pid)
+                        else {
+                            return IcedPreprocessedMessage::NoOp;
+                        };
+                        let (maybe_core_out, view_task) = {
+                            let topology =
+                                PluginTopology::new(workspace, pid, ctx.active_tab, open_panels);
+                            let iced_state = PluginStateRef {
+                                tabs,
+                                topology,
+                                media,
+                            };
+                            self.view.handle_view_message(core, ctx, iced_state, vmsg)
+                        };
+                        if let Some(core_out) = maybe_core_out {
+                            if core_out.save_settings || core_out.settings_status.is_some() {
+                                self.sync_settings_text_areas(core);
+                            }
+                            let extra_view_task = {
+                                let topology = PluginTopology::new(
+                                    workspace,
+                                    pid,
+                                    ctx.active_tab,
+                                    open_panels,
+                                );
+                                let iced_state = PluginStateRef {
+                                    tabs,
+                                    topology,
+                                    media,
+                                };
+                                self.view.on_core_outcome(
+                                    core,
+                                    ctx,
+                                    iced_state,
+                                    &core_out.scroll_intents,
+                                )
+                            };
+                            let mapped_core_out = runtime.map_plugin_outcome::<C>(pid, core_out);
+                            let combined_view = Task::batch(vec![view_task, extra_view_task])
+                                .map(move |e| RouterMessage::new(pid, e));
+                            IcedPreprocessedMessage::ViewHandled {
+                                core_outcome: Some(mapped_core_out),
+                                view_task: combined_view,
+                            }
+                        } else {
+                            IcedPreprocessedMessage::ViewHandled {
+                                core_outcome: None,
+                                view_task: view_task.map(move |e| RouterMessage::new(pid, e)),
+                            }
+                        }
+                    }
+                };
+            }
+            Err(rem) => rem,
+        };
+        if let Ok(settings_ev) = any_box.downcast::<DeclarativeSettingsEvent<C::Message>>() {
+            return match *settings_ev {
+                DeclarativeSettingsEvent::Plugin(m) => IcedPreprocessedMessage::Core(Box::new(m)),
+                DeclarativeSettingsEvent::TextAreaAction {
+                    id,
+                    action,
+                    on_change,
+                } => {
+                    let is_edit = action.is_edit();
+                    let entry = self.settings_text_areas.entry(id).or_insert_with(|| {
+                        (String::new(), iced::widget::text_editor::Content::new())
+                    });
+                    entry.1.perform(action);
+                    if is_edit {
+                        let new_text = entry.1.text();
+                        entry.0 = new_text.clone();
+                        IcedPreprocessedMessage::Core(Box::new(on_change(new_text)))
+                    } else {
+                        IcedPreprocessedMessage::NoOp
+                    }
+                }
+                DeclarativeSettingsEvent::BrowseDialog(dlg) => {
+                    let pid = self.plugin_id;
+                    IcedPreprocessedMessage::BrowseDialog(
+                        dlg.map(move |m| RouterMessage::new(pid, m)),
+                    )
+                }
+            };
+        }
+        IcedPreprocessedMessage::NoOp
+    }
+
+    fn on_core_updated_erased(
+        &mut self,
+        runtime: &mut RuntimeRouter,
+        workspace: &ShellWorkspace,
+        ctx: CoreUpdateContext,
+        media: &mut MediaCache,
+        scroll_intents: &[bough_runtime::ScrollIntent],
+    ) -> Task<RouterMessage> {
+        let pid = self.plugin_id;
+        if let Some(core) = runtime.plugin::<C>(pid) {
+            self.sync_settings_text_areas(core);
+        }
+        if let Some((core, tabs, open_panels)) = runtime.plugin_with_tabs_and_panels_mut::<C>(pid) {
+            let topology = PluginTopology::new(workspace, pid, ctx.active_tab, open_panels);
+            let iced_state = PluginStateRef {
+                tabs,
+                topology,
+                media,
+            };
+            self.view
+                .on_core_outcome(core, ctx, iced_state, scroll_intents)
+                .map(move |ev| RouterMessage::new(pid, ev))
+        } else {
+            Task::none()
+        }
+    }
+
+    fn on_core_event_erased(
+        &mut self,
+        runtime: &mut RuntimeRouter,
+        workspace: &ShellWorkspace,
+        ctx: CoreUpdateContext,
+        media: &mut MediaCache,
+        event: &PluginEvent<PluginRoute>,
+        scroll_intents: &[bough_runtime::ScrollIntent],
+    ) -> Task<RouterMessage> {
+        let pid = self.plugin_id;
+        if let Some(core) = runtime.plugin::<C>(pid) {
+            self.sync_settings_text_areas(core);
+        }
+        if let Some(typed_event) = bough_runtime::decode_plugin_event::<C>(event.clone())
+            && let Some((core, tabs, open_panels)) =
+                runtime.plugin_with_tabs_and_panels_mut::<C>(pid)
+        {
+            let topology = PluginTopology::new(workspace, pid, ctx.active_tab, open_panels);
+            let iced_state = PluginStateRef {
+                tabs,
+                topology,
+                media,
+            };
+            self.view
+                .on_core_event(core, ctx, iced_state, &typed_event, scroll_intents)
+                .map(move |ev| RouterMessage::new(pid, ev))
+        } else {
+            Task::none()
+        }
     }
 
     fn update_erased(
@@ -995,13 +1199,6 @@ impl ViewRouter {
             .is_some_and(|s| s.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|t| !t.is_empty()))
     }
 
-    pub(crate) fn take_captured_plugin_tasks(&self) -> Vec<PluginTask<RouterMessage>> {
-        self.headless_task_sink
-            .as_ref()
-            .map(|s| std::mem::take(&mut *s.lock().unwrap_or_else(|e| e.into_inner())))
-            .unwrap_or_default()
-    }
-
     pub fn runtime(&self) -> &RuntimeRouter {
         &self.runtime
     }
@@ -1093,62 +1290,11 @@ impl ViewRouter {
             .and_then(|v| v.settings_text_area_text(area_id))
     }
 
-    pub(crate) fn build_settings_text_area_event(
-        &self,
-        plugin_id: &str,
-        area_id: &str,
-        action: iced::widget::text_editor::Action,
-    ) -> Option<RouterMessage> {
-        let view = self.views.get(plugin_id)?;
-        for sec in self.runtime.plugin_settings_sections(plugin_id) {
-            if let Some(ev) =
-                view.build_settings_text_area_event(&self.runtime, &sec.id, area_id, action.clone())
-            {
-                return Some(ev);
-            }
-        }
-        None
-    }
-
-    pub(crate) fn build_settings_path_browse_event(
-        &self,
-        plugin_id: &str,
-        section_id: &str,
-        label: &str,
-    ) -> Option<RouterMessage> {
-        self.views
-            .get(plugin_id)?
-            .build_settings_path_browse_event(&self.runtime, section_id, label)
-    }
-
     pub fn sync_before_view(&mut self, media: &mut MediaCache) {
         let runtime = &self.runtime;
         for view in self.views.values_mut() {
             view.sync_before_view_erased(runtime, media);
         }
-    }
-
-    pub(crate) fn resolve_plugin_input_id(
-        &self,
-        plugin_id: &str,
-        role: &PluginInputRole,
-    ) -> Option<iced::widget::Id> {
-        self.views
-            .get(plugin_id)
-            .and_then(|v| v.resolve_input_widget_id(role))
-    }
-
-    pub(crate) fn plugin_screenshot_renderer(
-        &self,
-        plugin_id: &str,
-    ) -> Result<Option<OffscreenScreenshotRenderer>, String> {
-        if self.runtime.plugin_name(plugin_id).is_none() {
-            return Err(format!("No plugin registered for '{plugin_id}'"));
-        }
-        Ok(self
-            .views
-            .get(plugin_id)
-            .and_then(|v| v.render_screenshot()))
     }
 
     pub fn notify_plugin_cookies_updated(&mut self, plugin_id: &str) {
@@ -1768,6 +1914,7 @@ impl ViewRouter {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn view_custom_container<'a>(
         &'a self,
         workspace: &'a ShellWorkspace,
@@ -1995,5 +2142,831 @@ impl ViewRouter {
             }
         }
         Subscription::batch(subs)
+    }
+
+    pub(crate) fn into_parts(self) -> (RuntimeRouter, IcedViewTable, HashSet<String>) {
+        let custom_containers: HashSet<String> = self
+            .views
+            .iter()
+            .filter_map(|(pid, v)| {
+                v.supports_custom_container_erased(&self.runtime)
+                    .then_some(pid.clone())
+            })
+            .collect();
+        let table = IcedViewTable {
+            views: self.views,
+            headless_task_sink: self.headless_task_sink,
+        };
+        (self.runtime, table, custom_containers)
+    }
+}
+
+/// Disjoint per-plugin [`PluginView`] map stored alongside [`bough_runtime::ShellCore`] inside
+/// [`crate::BrowserShell`] so `&self.core` and `&self.views` / `&mut self.views` borrow without conflict.
+#[derive(Default)]
+pub struct IcedViewTable {
+    views: HashMap<String, Box<dyn ErasedIcedPluginView>>,
+    pub(crate) headless_task_sink: Option<HeadlessTaskSink>,
+}
+
+impl IcedViewTable {
+    pub fn enable_headless_task_capture(&mut self) {
+        if self.headless_task_sink.is_none() {
+            self.headless_task_sink = Some(Arc::new(std::sync::Mutex::new(Vec::new())));
+        }
+    }
+
+    pub fn has_captured_plugin_tasks(&self) -> bool {
+        self.headless_task_sink
+            .as_ref()
+            .is_some_and(|s| s.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|t| !t.is_empty()))
+    }
+
+    pub(crate) fn take_captured_plugin_tasks(&self) -> Vec<PluginTask<RouterMessage>> {
+        self.headless_task_sink
+            .as_ref()
+            .map(|s| std::mem::take(&mut *s.lock().unwrap_or_else(|e| e.into_inner())))
+            .unwrap_or_default()
+    }
+
+    pub fn plugin_view<V: 'static>(&self, plugin_id: &str) -> Option<&V> {
+        self.views
+            .get(plugin_id)
+            .and_then(|v| v.view_any().downcast_ref::<V>())
+    }
+
+    pub fn plugin_view_mut<V: 'static>(&mut self, plugin_id: &str) -> Option<&mut V> {
+        self.views
+            .get_mut(plugin_id)
+            .and_then(|v| v.view_any_mut().downcast_mut::<V>())
+    }
+
+    pub fn plugin_settings_text_area_text(
+        &self,
+        plugin_id: &str,
+        area_id: &str,
+    ) -> Option<String> {
+        self.views
+            .get(plugin_id)
+            .and_then(|v| v.settings_text_area_text(area_id))
+    }
+
+    pub(crate) fn build_settings_text_area_event(
+        &self,
+        runtime: &RuntimeRouter,
+        plugin_id: &str,
+        area_id: &str,
+        action: iced::widget::text_editor::Action,
+    ) -> Option<RouterMessage> {
+        let view = self.views.get(plugin_id)?;
+        for sec in runtime.plugin_settings_sections(plugin_id) {
+            if let Some(ev) =
+                view.build_settings_text_area_event(runtime, &sec.id, area_id, action.clone())
+            {
+                return Some(ev);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn build_settings_path_browse_event(
+        &self,
+        runtime: &RuntimeRouter,
+        plugin_id: &str,
+        section_id: &str,
+        label: &str,
+    ) -> Option<RouterMessage> {
+        self.views
+            .get(plugin_id)?
+            .build_settings_path_browse_event(runtime, section_id, label)
+    }
+
+    pub(crate) fn init_views(&mut self, runtime: &RuntimeRouter, shell_settings: &ShellSettings) {
+        for view in self.views.values_mut() {
+            view.on_init_erased(runtime);
+            view.on_shell_settings_changed(shell_settings);
+        }
+    }
+
+    pub(crate) fn sync_shell_settings(&mut self, shell_settings: &ShellSettings) {
+        for view in self.views.values_mut() {
+            view.on_shell_settings_changed(shell_settings);
+        }
+    }
+
+    pub(crate) fn on_plugin_settings_changed(&mut self, runtime: &RuntimeRouter, plugin_id: &str) {
+        if let Some(view) = self.views.get_mut(plugin_id) {
+            view.on_settings_changed_erased(runtime);
+        }
+    }
+
+    pub(crate) fn on_all_plugin_settings_changed(&mut self, runtime: &RuntimeRouter) {
+        for view in self.views.values_mut() {
+            view.on_settings_changed_erased(runtime);
+        }
+    }
+
+    pub(crate) fn sync_before_view(&mut self, runtime: &RuntimeRouter, media: &mut MediaCache) {
+        for view in self.views.values_mut() {
+            view.sync_before_view_erased(runtime, media);
+        }
+    }
+
+    pub(crate) fn resolve_plugin_input_id(
+        &self,
+        plugin_id: &str,
+        role: &PluginInputRole,
+    ) -> Option<iced::widget::Id> {
+        self.views
+            .get(plugin_id)
+            .and_then(|v| v.resolve_input_widget_id(role))
+    }
+
+    pub(crate) fn plugin_screenshot_renderer(
+        &self,
+        runtime: &RuntimeRouter,
+        plugin_id: &str,
+    ) -> Result<Option<OffscreenScreenshotRenderer>, String> {
+        if runtime.plugin_name(plugin_id).is_none() {
+            return Err(format!("No plugin registered for '{plugin_id}'"));
+        }
+        Ok(self
+            .views
+            .get(plugin_id)
+            .and_then(|v| v.render_screenshot()))
+    }
+
+    pub(crate) fn preprocess_plugin_message(
+        &mut self,
+        runtime: &mut RuntimeRouter,
+        workspace: &ShellWorkspace,
+        ctx: CoreUpdateContext,
+        media: &mut MediaCache,
+        msg: RouterMessage,
+    ) -> (String, IcedPreprocessedMessage) {
+        let pid = msg.plugin_id;
+        if let Some(view) = self.views.get_mut(&pid) {
+            let pre = view.preprocess_erased(runtime, workspace, ctx, media, msg.payload);
+            (pid, pre)
+        } else {
+            (pid, IcedPreprocessedMessage::Core(msg.payload))
+        }
+    }
+
+    pub(crate) fn apply_view_lifecycle(
+        &mut self,
+        step: &bough_runtime::ViewLifecycleStep,
+        runtime: &mut RuntimeRouter,
+        workspace: &ShellWorkspace,
+        media: &mut MediaCache,
+        shell_settings: &ShellSettings,
+    ) -> Task<RouterMessage> {
+        use bough_runtime::ViewLifecycleStep;
+
+        match step {
+            ViewLifecycleStep::TabStashed {
+                plugin_id,
+                tab_id,
+                is_private,
+            } => {
+                if let Some(pid) = plugin_id {
+                    if let Some(v) = self.views.get_mut(pid) {
+                        v.on_tab_stashed(*tab_id, *is_private);
+                    }
+                } else {
+                    for (pid, v) in &mut self.views {
+                        let eff_priv = *is_private || runtime.is_tab_private_in_plugin(pid, *tab_id);
+                        v.on_tab_stashed(*tab_id, eff_priv);
+                    }
+                }
+                Task::none()
+            }
+            ViewLifecycleStep::NotifyPrivateTabClosed {
+                except_plugin_id,
+                tab_id,
+            } => {
+                for (pid, v) in &mut self.views {
+                    if pid != except_plugin_id {
+                        v.on_tab_stashed(*tab_id, true);
+                    }
+                }
+                Task::none()
+            }
+            ViewLifecycleStep::TabClosed {
+                except_plugin_id,
+                tab_id,
+            } => {
+                for (pid, v) in &mut self.views {
+                    if except_plugin_id.as_deref() != Some(pid.as_str()) {
+                        v.on_tab_closed(*tab_id);
+                    }
+                }
+                Task::none()
+            }
+            ViewLifecycleStep::PruneClosed => {
+                let base_retained = workspace.retained_closed_tab_ids();
+                for (pid, view) in &mut self.views {
+                    let mut retained = base_retained.clone();
+                    for live_id in runtime.plugin_live_tab_ids(pid) {
+                        retained.insert(live_id);
+                    }
+                    view.on_prune_closed(&retained);
+                }
+                Task::none()
+            }
+            ViewLifecycleStep::PurgeAllPrivate => {
+                for v in self.views.values_mut() {
+                    v.on_all_private_closed();
+                }
+                Task::none()
+            }
+            ViewLifecycleStep::ShellSettingsChanged => {
+                self.sync_shell_settings(shell_settings);
+                Task::none()
+            }
+            ViewLifecycleStep::PluginSettingsSynced => {
+                for v in self.views.values_mut() {
+                    v.on_settings_changed_erased(runtime);
+                }
+                Task::none()
+            }
+            ViewLifecycleStep::PluginUpdated {
+                plugin_id,
+                ctx,
+                scroll_intents,
+            } => {
+                if let Some(view) = self.views.get_mut(plugin_id) {
+                    view.on_core_updated_erased(runtime, workspace, *ctx, media, scroll_intents)
+                } else {
+                    Task::none()
+                }
+            }
+            ViewLifecycleStep::PluginEvent {
+                plugin_id,
+                ctx,
+                event,
+                tab_reset,
+                scroll_intents,
+            } => {
+                if let Some(view) = self.views.get_mut(plugin_id) {
+                    if let Some(tid) = tab_reset {
+                        view.on_tab_reset(*tid);
+                    }
+                    view.on_core_event_erased(
+                        runtime,
+                        workspace,
+                        *ctx,
+                        media,
+                        event,
+                        scroll_intents,
+                    )
+                } else {
+                    Task::none()
+                }
+            }
+        }
+    }
+
+    pub fn view_route<'a>(
+        &'a self,
+        runtime: &'a RuntimeRouter,
+        workspace: &'a ShellWorkspace,
+        tab_id: TabId,
+        route: &'a PluginRoute,
+        media: &'a MediaCache,
+        ctx: PluginViewContext<'a>,
+    ) -> Element<'a, RouterMessage> {
+        if let Some(view) = self.views.get(&route.plugin_id) {
+            view.view_erased(runtime, workspace, tab_id, route, media, ctx)
+        } else if runtime.plugin_name(&route.plugin_id).is_some() {
+            render_unimplemented_route_card(route, ctx)
+        } else {
+            let p = ctx.palette;
+            container(
+                text(format!("No plugin registered for '{}'", route.plugin_id))
+                    .size(14)
+                    .color(p.danger),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .boxed()
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn view_custom_container<'a>(
+        &'a self,
+        runtime: &'a RuntimeRouter,
+        workspace: &'a ShellWorkspace,
+        plugin_id: &str,
+        container_id: TabId,
+        descendants: &[(TabId, &'a PluginRoute)],
+        media: &'a MediaCache,
+        ctx: PluginViewContext<'a>,
+    ) -> Option<Element<'a, RouterMessage>> {
+        self.views.get(plugin_id)?.view_container_erased(
+            runtime,
+            workspace,
+            container_id,
+            descendants,
+            media,
+            ctx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn view_plugin_panel<'a>(
+        &'a self,
+        runtime: &'a RuntimeRouter,
+        workspace: &'a ShellWorkspace,
+        plugin_id: &str,
+        panel_key: &str,
+        target_tab: Option<TabId>,
+        media: &'a MediaCache,
+        window_size: iced::Size,
+        is_detached: bool,
+        palette: AppPalette,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> Option<DockablePanelContent<'a, RouterMessage>> {
+        if !runtime.is_plugin_enabled(plugin_id, shell_settings, is_standalone) {
+            return None;
+        }
+        self.views.get(plugin_id)?.view_panel_erased(
+            runtime,
+            workspace,
+            panel_key,
+            target_tab,
+            media,
+            window_size,
+            is_detached,
+            palette,
+        )
+    }
+
+    pub fn view_plugin_settings_section<'a>(
+        &'a self,
+        runtime: &'a RuntimeRouter,
+        active_section: &str,
+        viewport_size: iced::Size,
+        palette: AppPalette,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> Option<Element<'a, RouterMessage>> {
+        let (pid, sec_id) = if let Some((pid, sec_id)) = active_section.split_once(':') {
+            if !runtime.is_plugin_enabled(pid, shell_settings, is_standalone) {
+                return None;
+            }
+            runtime.plugin_name(pid)?;
+            (pid, sec_id.to_string())
+        } else {
+            if !runtime.is_plugin_enabled(active_section, shell_settings, is_standalone) {
+                return None;
+            }
+            let first = runtime
+                .plugin_settings_sections(active_section)
+                .into_iter()
+                .next()?;
+            (active_section, first.id)
+        };
+
+        if let Some(view) = self.views.get(pid) {
+            Some(view.view_settings_section_erased(runtime, &sec_id, viewport_size, palette))
+        } else {
+            let spec =
+                runtime.plugin_settings_section_spec(active_section, shell_settings, is_standalone)?;
+            Some(render_stateless_settings_section_spec(
+                spec,
+                viewport_size,
+                &palette,
+            ))
+        }
+    }
+
+    pub fn subscription(
+        &self,
+        runtime: &RuntimeRouter,
+        workspace: &ShellWorkspace,
+        active_tab: Option<TabId>,
+        media: &MediaCache,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> Subscription<RouterMessage> {
+        let mut subs = Vec::new();
+        let core_subs = runtime.plugin_subscriptions(
+            workspace,
+            active_tab,
+            media.store(),
+            shell_settings,
+            is_standalone,
+        );
+        for timer in core_subs.timers {
+            subs.push(
+                iced::time::every(timer.every)
+                    .with(TimerTickMapper {
+                        id: timer.id,
+                        on_tick: timer.on_tick,
+                    })
+                    .map(map_timer_tick),
+            );
+        }
+        for wakeup in core_subs.wakeups {
+            subs.push(Subscription::run_with(
+                WakeupSubData {
+                    id: wakeup.id,
+                    notify: wakeup.notify,
+                    on_wake: wakeup.on_wake,
+                },
+                build_plugin_wakeup_stream,
+            ));
+        }
+        for pid in runtime.registered_ids() {
+            if !runtime.is_plugin_enabled(pid, shell_settings, is_standalone) {
+                continue;
+            }
+            if let Some(view) = self.views.get(pid) {
+                subs.push(view.visual_subscription_erased(runtime, workspace, active_tab, media));
+            }
+        }
+        Subscription::batch(subs)
+    }
+
+    pub fn supports_custom_container_view(&self, runtime: &RuntimeRouter, plugin_id: &str) -> bool {
+        self.views
+            .get(plugin_id)
+            .is_some_and(|v| v.supports_custom_container_erased(runtime))
+    }
+}
+
+/// Borrowed read-only handle combining [`RuntimeRouter`] and [`IcedViewTable`] returned by
+/// [`crate::BrowserShell::router`].
+#[derive(Clone, Copy)]
+pub struct ViewRouterRef<'a> {
+    pub(crate) runtime: &'a RuntimeRouter,
+    pub(crate) views: &'a IcedViewTable,
+}
+
+impl Deref for ViewRouterRef<'_> {
+    type Target = RuntimeRouter;
+
+    fn deref(&self) -> &Self::Target {
+        self.runtime
+    }
+}
+
+impl<'a> ViewRouterRef<'a> {
+    pub fn runtime(&self) -> &'a RuntimeRouter {
+        self.runtime
+    }
+
+    pub fn plugin_view<V: 'static>(&self, plugin_id: &str) -> Option<&'a V> {
+        self.views.plugin_view::<V>(plugin_id)
+    }
+
+    pub fn plugin_settings_text_area_text(
+        &self,
+        plugin_id: &str,
+        area_id: &str,
+    ) -> Option<String> {
+        self.views.plugin_settings_text_area_text(plugin_id, area_id)
+    }
+
+    pub fn header_buttons(
+        &self,
+        active_route: Option<&PluginRoute>,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+        is_settings_active: bool,
+    ) -> Vec<SidebarHeaderButton<RouterHeaderAction>> {
+        let mut buttons = Vec::new();
+        for (pid, act) in
+            self.runtime
+                .sidebar_header_actions(active_route, shell_settings, is_standalone)
+        {
+            buttons.push(SidebarHeaderButton::Host(SidebarActionSpec {
+                icon: act.icon,
+                label: act.label,
+                is_active: act.is_active,
+                action: RouterHeaderAction::PluginAction {
+                    plugin_id: pid,
+                    action_id: act.action_id,
+                },
+            }));
+        }
+        buttons.push(SidebarHeaderButton::HistoryToggle);
+        buttons.push(SidebarHeaderButton::Host(SidebarActionSpec {
+            icon: "⚙".to_string(),
+            label: "Settings".to_string(),
+            is_active: is_settings_active,
+            action: RouterHeaderAction::OpenSettings,
+        }));
+        buttons
+    }
+
+    pub fn homogeneous_container_plugin<'t>(
+        &self,
+        tab_tree: &'t TabTree<PluginRoute>,
+        container_id: TabId,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> Option<(&'static str, Vec<(TabId, &'t PluginRoute)>)> {
+        self.runtime.homogeneous_container_plugin_with_filter(
+            tab_tree,
+            container_id,
+            shell_settings,
+            is_standalone,
+            |pid| self.views.supports_custom_container_view(self.runtime, pid),
+        )
+    }
+
+    pub fn collect_feed_items(
+        &self,
+        workspace: &ShellWorkspace,
+        tab_tree: &TabTree<PluginRoute>,
+        container_id: TabId,
+        media: &MediaCache,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> (Vec<FeedItem>, usize) {
+        self.runtime.collect_feed_items(
+            workspace,
+            tab_tree,
+            container_id,
+            media.store(),
+            shell_settings,
+            is_standalone,
+        )
+    }
+
+    pub fn has_any_feed_items(
+        &self,
+        workspace: &ShellWorkspace,
+        tab_tree: &TabTree<PluginRoute>,
+        container_id: TabId,
+        media: &MediaCache,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> bool {
+        self.runtime.has_any_feed_items(
+            workspace,
+            tab_tree,
+            container_id,
+            media.store(),
+            shell_settings,
+            is_standalone,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn is_plugin_panel_active(
+        &self,
+        workspace: &ShellWorkspace,
+        plugin_id: &str,
+        panel_key: &str,
+        target_tab: Option<TabId>,
+        media: &MediaCache,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> bool {
+        self.runtime.is_plugin_panel_active(
+            workspace,
+            plugin_id,
+            panel_key,
+            target_tab,
+            media.store(),
+            shell_settings,
+            is_standalone,
+        )
+    }
+
+    pub fn search_status(
+        &self,
+        workspace: &ShellWorkspace,
+        plugin_id: &str,
+        tab_id: TabId,
+        query: &str,
+        media: &MediaCache,
+    ) -> SearchStatus {
+        self.runtime
+            .search_status(workspace, plugin_id, tab_id, query, media.store())
+    }
+
+    pub fn view_route<'r>(
+        &self,
+        workspace: &'r ShellWorkspace,
+        tab_id: TabId,
+        route: &'r PluginRoute,
+        media: &'r MediaCache,
+        ctx: PluginViewContext<'r>,
+    ) -> Element<'r, RouterMessage>
+    where
+        'a: 'r,
+    {
+        self.views
+            .view_route(self.runtime, workspace, tab_id, route, media, ctx)
+    }
+
+    pub fn view_custom_container<'r>(
+        &self,
+        workspace: &'r ShellWorkspace,
+        plugin_id: &str,
+        container_id: TabId,
+        descendants: &[(TabId, &'r PluginRoute)],
+        media: &'r MediaCache,
+        ctx: PluginViewContext<'r>,
+    ) -> Option<Element<'r, RouterMessage>>
+    where
+        'a: 'r,
+    {
+        self.views.view_custom_container(
+            self.runtime,
+            workspace,
+            plugin_id,
+            container_id,
+            descendants,
+            media,
+            ctx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn view_plugin_panel<'r>(
+        &self,
+        workspace: &'r ShellWorkspace,
+        plugin_id: &str,
+        panel_key: &str,
+        target_tab: Option<TabId>,
+        media: &'r MediaCache,
+        window_size: iced::Size,
+        is_detached: bool,
+        palette: AppPalette,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> Option<DockablePanelContent<'r, RouterMessage>>
+    where
+        'a: 'r,
+    {
+        self.views.view_plugin_panel(
+            self.runtime,
+            workspace,
+            plugin_id,
+            panel_key,
+            target_tab,
+            media,
+            window_size,
+            is_detached,
+            palette,
+            shell_settings,
+            is_standalone,
+        )
+    }
+
+    pub fn view_plugin_settings_section<'r>(
+        &self,
+        active_section: &str,
+        viewport_size: iced::Size,
+        palette: AppPalette,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> Option<Element<'r, RouterMessage>>
+    where
+        'a: 'r,
+    {
+        self.views.view_plugin_settings_section(
+            self.runtime,
+            active_section,
+            viewport_size,
+            palette,
+            shell_settings,
+            is_standalone,
+        )
+    }
+
+    pub fn subscription(
+        &self,
+        workspace: &ShellWorkspace,
+        active_tab: Option<TabId>,
+        media: &MediaCache,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> Subscription<RouterMessage> {
+        self.views.subscription(
+            self.runtime,
+            workspace,
+            active_tab,
+            media,
+            shell_settings,
+            is_standalone,
+        )
+    }
+}
+
+/// Borrowed mutable handle combining `&mut RuntimeRouter` and `&mut IcedViewTable` returned by
+/// [`crate::BrowserShell::router_mut`].
+pub struct ViewRouterMut<'a> {
+    pub(crate) runtime: &'a mut RuntimeRouter,
+    pub(crate) views: &'a mut IcedViewTable,
+}
+
+impl Deref for ViewRouterMut<'_> {
+    type Target = RuntimeRouter;
+
+    fn deref(&self) -> &Self::Target {
+        self.runtime
+    }
+}
+
+impl DerefMut for ViewRouterMut<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.runtime
+    }
+}
+
+impl ViewRouterMut<'_> {
+    pub fn runtime(&self) -> &RuntimeRouter {
+        self.runtime
+    }
+
+    pub fn runtime_mut(&mut self) -> &mut RuntimeRouter {
+        self.runtime
+    }
+
+    pub fn plugin_view<V: 'static>(&self, plugin_id: &str) -> Option<&V> {
+        self.views.plugin_view::<V>(plugin_id)
+    }
+
+    pub fn plugin_view_mut<V: 'static>(&mut self, plugin_id: &str) -> Option<&mut V> {
+        self.views.plugin_view_mut::<V>(plugin_id)
+    }
+
+    pub fn split_runtime_and_view_mut<V: 'static>(
+        &mut self,
+        plugin_id: &str,
+    ) -> (&RuntimeRouter, Option<&mut V>) {
+        let view = self.views.plugin_view_mut::<V>(plugin_id);
+        (&*self.runtime, view)
+    }
+
+    pub fn notify_plugin_cookies_updated(&mut self, plugin_id: &str) {
+        self.runtime.notify_plugin_cookies_updated(plugin_id);
+        self.views.on_plugin_settings_changed(self.runtime, plugin_id);
+    }
+
+    pub fn sync_shell_settings(&mut self, shell_settings: &ShellSettings) {
+        self.runtime.sync_shell_settings(shell_settings);
+        self.views.sync_shell_settings(shell_settings);
+    }
+
+    pub(crate) fn import_all_plugin_settings_with_writer(
+        &mut self,
+        plugins: &HashMap<String, serde_json::Value>,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        write_file: impl FnMut(&Path, &str),
+    ) -> Result<usize, String> {
+        let applied = self.runtime.import_all_plugin_settings_with_writer(
+            plugins,
+            profile,
+            shell_settings,
+            write_file,
+        )?;
+        for (pid, view) in &mut self.views.views {
+            if plugins.contains_key(pid) {
+                view.on_settings_changed_erased(self.runtime);
+            }
+        }
+        Ok(applied)
+    }
+
+    pub(crate) fn reset_all_plugin_settings_with_writer(
+        &mut self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        write_file: impl FnMut(&Path, &str),
+    ) {
+        self.runtime
+            .reset_all_plugin_settings_with_writer(profile, shell_settings, write_file);
+        self.views.on_all_plugin_settings_changed(self.runtime);
+    }
+
+    pub(crate) fn reset_plugin_settings_with_writer(
+        &mut self,
+        plugin_id: &str,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        write_file: impl FnMut(&Path, &str),
+    ) -> bool {
+        let ok = self.runtime.reset_plugin_settings_with_writer(
+            plugin_id,
+            profile,
+            shell_settings,
+            write_file,
+        );
+        if ok {
+            self.views.on_plugin_settings_changed(self.runtime, plugin_id);
+        }
+        ok
     }
 }

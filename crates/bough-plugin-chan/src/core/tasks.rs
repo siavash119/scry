@@ -2,63 +2,13 @@
 
 use std::collections::HashMap;
 
-use bough_core::MediaKey;
-use bough_runtime::{ClipboardPayload, PluginTask};
+use bough_runtime::PluginTask;
 
 use crate::core::message::{IngestionPhase, Message};
 use crate::model::api::RequestPriority;
-use crate::model::api::post::{Post, Thread};
+use crate::model::api::post::Thread;
 use crate::model::repository::{ChanRepository, MaintenanceRepo, ScopedChanRepo};
 use crate::model::tab::{ChildThreadInfo, TabId, TabKind};
-
-pub async fn download_thread_post_original(
-    repo: ScopedChanRepo,
-    board_code: String,
-    thread_no: u64,
-    op_time: u64,
-    post: Post,
-) -> (u64, Result<MediaKey, String>) {
-    repo.download_thread_post_original(board_code, thread_no, op_time, post)
-        .await
-}
-
-pub fn load_media_clipboard_payload(
-    repo: &ScopedChanRepo,
-    key: &MediaKey,
-) -> Result<ClipboardPayload, String> {
-    repo.load_media_clipboard_payload(key)
-}
-
-pub async fn download_and_load_clipboard_media_payload(
-    repo: ScopedChanRepo,
-    board_code: String,
-    thread_no: u64,
-    op_time: u64,
-    post: Post,
-) -> (u64, Result<MediaKey, String>, Option<ClipboardPayload>) {
-    repo.download_and_load_clipboard_media_payload(board_code, thread_no, op_time, post)
-        .await
-}
-
-pub fn open_resolved_chan_media_in_player(
-    repo: &ScopedChanRepo,
-    key: &MediaKey,
-    is_sandboxed: bool,
-) -> Result<(), String> {
-    repo.open_resolved_media_in_player(key, is_sandboxed)
-}
-
-pub async fn download_and_open_video(
-    repo: ScopedChanRepo,
-    board_code: String,
-    thread_no: u64,
-    op_time: u64,
-    post: Post,
-    is_sandboxed: bool,
-) -> (u64, Result<MediaKey, String>) {
-    repo.download_and_open_video(board_code, thread_no, op_time, post, is_sandboxed)
-        .await
-}
 
 pub fn load_board_initial(
     repo: ScopedChanRepo,
@@ -393,5 +343,32 @@ pub fn rescan_archive_task(
             .map_err(|e| e.to_string())?
         },
         move |result| Message::ArchiveRescanComplete { tab_id, result },
+    )
+}
+
+pub fn delete_archived_thread_task(
+    maint: MaintenanceRepo,
+    active_archive_tab: Option<(TabId, Option<String>)>,
+    board_code: String,
+    thread_no: u64,
+) -> PluginTask<Message> {
+    PluginTask::perform(
+        async move {
+            tokio::task::spawn_blocking(move || {
+                maint.delete_thread(&board_code, thread_no);
+                active_archive_tab.map(|(tab_id, board_filter)| {
+                    let result =
+                        maint.list_indexed_threads(board_filter.as_deref(), Some(1000), None);
+                    (tab_id, result)
+                })
+            })
+            .await
+            .ok()
+            .flatten()
+        },
+        |maybe_loaded| match maybe_loaded {
+            Some((tab_id, result)) => Message::ArchiveThreadsLoaded { tab_id, result },
+            None => Message::Noop,
+        },
     )
 }

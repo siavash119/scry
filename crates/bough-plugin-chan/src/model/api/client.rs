@@ -6,8 +6,8 @@ use super::post::Post;
 use super::rate_limiter::{CoalesceThreadKey, InflightThreadHandle};
 pub use super::rate_limiter::{RateLimitConfig, RateLimitOrigin, RateLimiter, RequestPriority};
 use super::{
-    parse_archive, parse_boards, parse_catalog, parse_index_page, parse_thread, ApiError, Archive,
-    BoardsResponse, CatalogPage, CatalogResponse, ChanSite, IndexPage, Thread,
+    parse_catalog, parse_index_page, parse_thread, ApiError, CatalogPage, CatalogResponse,
+    ChanSite, IndexPage, Thread,
 };
 use crate::model::archive_store::{ArchiveStore, VALID_1X1_JPEG, VALID_1X1_PNG};
 use bough_core::MediaKey;
@@ -47,8 +47,6 @@ pub const FIXTURE_THREAD: &str = include_str!("../../../../../tests/fixtures/thr
 pub const FIXTURE_THREAD_110111460: &str =
     include_str!("../../../../../tests/fixtures/thread_110111460.json");
 pub const FIXTURE_CATALOG: &str = include_str!("../../../../../tests/fixtures/catalog.json");
-pub const FIXTURE_BOARDS: &str = include_str!("../../../../../tests/fixtures/boards.json");
-pub const FIXTURE_ARCHIVE: &str = include_str!("../../../../../tests/fixtures/archive.json");
 
 #[derive(Debug, Clone)]
 pub enum TransportOutcome {
@@ -83,7 +81,7 @@ enum ThreadFetchGoal {
 /// (`Reqwest` vs offline `Fixture`), origin-scoped [`bough_runtime::SharedCookieStore`],
 /// in-flight download tracking, and ephemeral private-tab media bytes.
 #[derive(Debug, Clone)]
-pub struct ChanClient {
+pub(crate) struct ChanClient {
     transport: HttpTransport,
     pub site: ChanSite,
     tracker: Arc<DownloadTracker>,
@@ -461,14 +459,6 @@ impl ChanClient {
         self.rate_limiter.config()
     }
 
-    pub fn rate_limiter(&self) -> &Arc<RateLimiter> {
-        &self.rate_limiter
-    }
-
-    pub fn share_rate_limiter_from(&mut self, other: &ChanClient) {
-        self.rate_limiter = Arc::clone(&other.rate_limiter);
-    }
-
     pub fn origin_for_url(&self, url: &str) -> RateLimitOrigin {
         let trimmed = url.trim();
         for base in [
@@ -784,25 +774,6 @@ impl ChanClient {
         None
     }
 
-    /// Zero-syscall in-memory lookup for a thread post's cached thumbnail key.
-    pub fn peek_thread_thumbnail(
-        &self,
-        store: Option<&ArchiveStore>,
-        board: &str,
-        thread_no: u64,
-        post: &Post,
-    ) -> Option<MediaKey> {
-        if !post.has_file() {
-            return None;
-        }
-        match store {
-            Some(s) => s
-                .peek_cached_thread_thumbnail(board, thread_no, post)
-                .map(MediaKey::Disk),
-            None => self.resolve_thread_thumbnail(None, board, thread_no, post),
-        }
-    }
-
     /// Pure lookup for an already-downloaded original media resource for a thread post.
     pub fn resolve_thread_media(
         &self,
@@ -847,24 +818,6 @@ impl ChanClient {
                 let candidate = self.scoped_board_thumbnail_key(board, op_or_post);
                 self.has_valid_private_media(&candidate).then_some(candidate)
             }
-        }
-    }
-
-    /// Zero-syscall in-memory lookup for a board-index OP or reply thumbnail.
-    pub fn peek_board_thumbnail(
-        &self,
-        store: Option<&ArchiveStore>,
-        board: &str,
-        op_or_post: &Post,
-    ) -> Option<MediaKey> {
-        if !op_or_post.has_file() {
-            return None;
-        }
-        match store {
-            Some(s) => s
-                .peek_cached_board_thumbnail(board, op_or_post)
-                .map(MediaKey::Disk),
-            None => self.resolve_board_thumbnail(None, board, op_or_post),
         }
     }
 
@@ -1826,44 +1779,6 @@ impl ChanClient {
         Ok(catalog)
     }
 
-    /// Fetches boards list from remote API endpoint, stores it locally when `store` is `Some`,
-    /// and returns the boards.
-    pub async fn fetch_boards(
-        &self,
-        store: Option<&ArchiveStore>,
-    ) -> Result<BoardsResponse, ApiError> {
-        let url = self.site.boards_url();
-        self.fetch_cached_json(
-            &url,
-            store,
-            "global",
-            "boards.json",
-            FIXTURE_BOARDS,
-            parse_boards,
-        )
-        .await
-    }
-
-    /// Fetches archive of closed threads from remote API endpoint, stores it locally when `store`
-    /// is `Some`, and returns the archive.
-    pub async fn fetch_archive(
-        &self,
-        board: &str,
-        store: Option<&ArchiveStore>,
-    ) -> Result<Archive, ApiError> {
-        let clean_board = ArchiveStore::clean_board(board);
-        let url = self.site.archive_url(&clean_board);
-        self.fetch_cached_json(
-            &url,
-            store,
-            &clean_board,
-            "archive.json",
-            FIXTURE_ARCHIVE,
-            parse_archive,
-        )
-        .await
-    }
-
     fn spawn_background_download(&self, fut: impl Future<Output = ()> + Send + 'static) {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             self.tracker.active_count.fetch_add(1, Ordering::SeqCst);
@@ -2241,25 +2156,6 @@ impl ChanClient {
             return Ok(dest);
         }
         self.download_bytes(media_url, &dest, store, 1).await
-    }
-
-    /// Downloads original media for board view into `store` (when `Some`) or `private_bytes` (when `None`).
-    pub async fn download_and_save_board_original(
-        &self,
-        board: &str,
-        year_month: &str,
-        media_url: &str,
-        filename: &str,
-        store: Option<&ArchiveStore>,
-    ) -> Result<MediaKey, ApiError> {
-        let dest = match store {
-            Some(s) => MediaKey::Disk(s.board_index_media_dir(board, year_month).join(filename)),
-            None => self.scoped_board_original_filename_key(board, year_month, filename),
-        };
-        if self.is_valid_media(store, &dest) {
-            return Ok(dest);
-        }
-        self.download_bytes(media_url, &dest, store, 3).await
     }
 
     /// Downloads a thumbnail into the thread's dedicated `thumbnails/` folder (or `private_bytes`).
@@ -2650,29 +2546,6 @@ impl ChanClient {
         res
     }
 
-    /// Downloads media (delegating to thumbnail or original based on filename).
-    pub async fn download_and_save_media(
-        &self,
-        board: &str,
-        thread_no: u64,
-        op_time: u64,
-        media_url: &str,
-        filename: &str,
-        store: Option<&ArchiveStore>,
-    ) -> Result<MediaKey, ApiError> {
-        if filename.ends_with("s.jpg") || filename.ends_with("s.png") {
-            self.download_and_save_thumbnail(
-                board, thread_no, op_time, media_url, filename, store,
-            )
-            .await
-        } else {
-            self.download_and_save_original(
-                board, thread_no, op_time, media_url, filename, store,
-            )
-            .await
-        }
-    }
-
     /// Downloads and saves a country flag icon into `{storage_dir}/flags/{code}.gif`
     /// (or `private_bytes` when `store` is `None`).
     pub async fn download_and_save_flag(
@@ -2695,18 +2568,6 @@ impl ChanClient {
                 self.download_bytes(&url2, &flag_key, store, 1).await
             }
         }
-    }
-
-    /// Fetches a 4chan T-Captcha challenge for `(board, thread_no)` through the active `HttpTransport`.
-    pub async fn fetch_captcha(
-        &self,
-        board: &str,
-        thread_no: u64,
-        user_agent: &str,
-        cookie_header: Option<&str>,
-    ) -> Result<super::posting::CaptchaChallenge, String> {
-        self.fetch_captcha_with_ticket(board, thread_no, None, user_agent, cookie_header)
-            .await
     }
 
     /// Fetches a 4chan T-Captcha challenge with an optional persisted `ticket` token.

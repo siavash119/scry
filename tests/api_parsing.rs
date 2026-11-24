@@ -324,22 +324,23 @@ async fn test_if_modified_since_header_formatting_and_304_cache_handling() {
 
 #[tokio::test]
 async fn test_download_and_save_original_media_pipeline() {
-    use rschan::model::api::client::ChanClient;
     use rschan::model::api::endpoint::ChanSite;
     use rschan::model::archive_store::ArchiveStore;
+    use rschan::model::repository::ChanRepository;
     use rschan::model::settings::TestSandbox;
 
     let temp_dir = TestSandbox::new("orig_download");
     let store = ArchiveStore::new(&temp_dir);
-    let client = ChanClient::new(ChanSite::four_chan());
+    let repo = ChanRepository::from_site(ChanSite::four_chan(), &temp_dir);
+    let scoped = repo.scoped(false);
     let board = "g";
     let thread_no = 110120075;
     let url = "https://i.4cdn.org/g/1792502739356166.jpg";
     let fname = "1792502739356166.jpg";
 
     // 1. Download original media from remote CDN into local thread archive
-    let result = client
-        .download_and_save_original(board, thread_no, 1729324800, url, fname, Some(&store))
+    let result = scoped
+        .download_and_save_original(board, thread_no, 1729324800, url, fname)
         .await;
     if let Ok(dest) = result {
         let dest_path = dest.as_disk_path().expect("disk MediaKey");
@@ -356,8 +357,8 @@ async fn test_download_and_save_original_media_pipeline() {
         );
 
         // 2. Secondary call must recognize the existing real media and return immediately without re-downloading
-        let cached_dest = client
-            .download_and_save_original(board, thread_no, 1729324800, url, fname, Some(&store))
+        let cached_dest = scoped
+            .download_and_save_original(board, thread_no, 1729324800, url, fname)
             .await
             .unwrap();
         assert_eq!(cached_dest, dest);
@@ -638,17 +639,18 @@ async fn test_thread_archive_json_preserves_deleted_posts_across_updates() {
 
 #[tokio::test]
 async fn test_original_images_only_downloaded_on_demand_when_expanded() {
-    use rschan::model::api::client::ChanClient;
     use rschan::model::api::endpoint::ChanSite;
     use rschan::model::api::parse_thread;
     use rschan::model::archive_store::ArchiveStore;
+    use rschan::model::repository::ChanRepository;
     use rschan::model::settings::TestSandbox;
 
     let temp_dir = TestSandbox::new("on_demand_orig");
     let store = ArchiveStore::new(&temp_dir);
     let board = "g";
     let thread_no = 110120075;
-    let client = ChanClient::new(ChanSite::four_chan());
+    let repo = ChanRepository::from_site(ChanSite::four_chan(), &temp_dir);
+    let scoped = repo.scoped(false);
 
     let thread_json = r#"{
         "posts": [
@@ -670,7 +672,7 @@ async fn test_original_images_only_downloaded_on_demand_when_expanded() {
     let thread = parse_thread(thread_json).unwrap();
 
     // 1. Calling download_thread_media only downloads thumbnails and flags, NOT the original full-size image
-    client.download_thread_media(Some(&store), board, &thread);
+    scoped.download_thread_media(board, &thread);
 
     // Wait a brief moment for background task
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -681,18 +683,18 @@ async fn test_original_images_only_downloaded_on_demand_when_expanded() {
 
     // 2. Only when expanded (user clicks to expand or opens lightbox) is download_and_save_original invoked
     let op = thread.op().unwrap();
-    let full_url = op.image_url(&client.site, board).unwrap();
+    let full_url = op.image_url(repo.site(), board).unwrap();
     let orig_fname = format!("{}{}", op.tim.unwrap(), op.ext.as_deref().unwrap());
 
     // Simulating user clicking to expand the image
-    let _ = client
-        .download_and_save_original(board, thread_no, op_time, &full_url, &orig_fname, Some(&store))
+    let _ = scoped
+        .download_and_save_original(board, thread_no, op_time, &full_url, &orig_fname)
         .await;
 }
 
 #[tokio::test]
 async fn test_web_res_error_diagnostic_logging() {
-    use rschan::model::api::client::{log_web_error, log_web_request, log_web_response};
+    use rschan::model::api::{log_web_error, log_web_request, log_web_response};
 
     // 1. Verify log_web_request runs cleanly
     log_web_request("GET", "https://a.4cdn.org/g/1.json");

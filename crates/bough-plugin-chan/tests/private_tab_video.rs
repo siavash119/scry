@@ -307,7 +307,14 @@ async fn test_open_video_in_private_tab_stages_ephemeral_media_and_purges_on_clo
             file_name.ends_with(".webm"),
             "staged file {file_name} must preserve .webm extension for OS MIME dispatch"
         );
-        for leaked_token in ["wsg", "700", "clip", "1792502739356701"] {
+        assert!(
+            file_name
+                .strip_prefix("media_")
+                .and_then(|s| s.strip_suffix(".webm"))
+                .is_some_and(|hex| hex.len() == 16 && hex.chars().all(|c| c.is_ascii_hexdigit())),
+            "staged filename {file_name} must be opaque media_<16-hex>.webm without post metadata"
+        );
+        for leaked_token in ["wsg", "clip", "1792502739356701"] {
             assert!(
                 !file_name.contains(leaked_token),
                 "staged filename {file_name} leaked private post metadata '{leaked_token}'"

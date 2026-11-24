@@ -54,7 +54,9 @@ pub use plugin::{
     ViewPlugin, unimplemented_route_placeholder,
 };
 pub use x11_wm_class::format_wm_class_bytes;
-pub use router::{IntoRegisteredPlugin, RegisteredPluginBundle, ViewRouter};
+pub use router::{
+    IntoRegisteredPlugin, RegisteredPluginBundle, ViewRouter, ViewRouterMut, ViewRouterRef,
+};
 pub use screenshot::{
     NO_WGPU_SCREENSHOT_ERROR, OffscreenRenderOptions, is_offscreen_wgpu_available,
     render_egui_offscreen_to_png, render_egui_offscreen_with_options,
@@ -438,7 +440,7 @@ mod tests {
         shell.execute_shell_command(Some(wid), ShellCommand::SelectPrevTab);
         // Collapse alpha_tid so beta_tid's badge rolls up onto alpha_tid!
         let fx = shell
-            .workspace
+            .workspace_mut()
             .modify_tab(wid, bough_core::TabModifyOp::ToggleCollapse(alpha_tid));
         shell.commit(fx);
         shell.run_headless_frame(&ctx, base_input());
@@ -535,7 +537,7 @@ mod tests {
         assert!(session_raw.contains("torn-off"));
 
         // Close the PrivateWindow -> triggers `all_private_closed` -> clears MediaStore AND `ctx.forget_image`!
-        let close_fx = shell.workspace.close_window(priv_wid);
+        let close_fx = shell.workspace_mut().close_window(priv_wid);
         assert!(close_fx.all_private_closed);
         shell.commit(close_fx);
         shell.run_headless_frame(&ctx, egui::RawInput::default());
@@ -1298,7 +1300,7 @@ mod tests {
         let wid = shell.workspace().focused_id().expect("wid");
 
         // Create a Container tab and open two cross-plugin child tabs inside it (170 + 170 = 340 FeedItems!)
-        let add_fx = shell.workspace.modify_tab(
+        let add_fx = shell.workspace_mut().modify_tab(
             wid,
             TabModifyOp::AddContainer {
                 parent_id: None,
@@ -1310,14 +1312,14 @@ mod tests {
         shell.commit(add_fx);
 
         for child_url in ["alpha://stream", "beta://stream"] {
-            let sel_fx = shell.workspace.modify_tab(wid, TabModifyOp::Select(cid));
+            let sel_fx = shell.workspace_mut().modify_tab(wid, TabModifyOp::Select(cid));
             shell.commit(sel_fx);
             shell.submit_url(child_url);
         }
 
         // Select the Container tab in UnifiedFeed mode
-        let mut mode_fx = shell.workspace.modify_tab(wid, TabModifyOp::Select(cid));
-        mode_fx.merge(shell.workspace.modify_tab(
+        let mut mode_fx = shell.workspace_mut().modify_tab(wid, TabModifyOp::Select(cid));
+        mode_fx.merge(shell.workspace_mut().modify_tab(
             wid,
             TabModifyOp::SetContainerViewMode {
                 tab_id: cid,
@@ -1387,7 +1389,7 @@ mod tests {
         assert_eq!(shell.active_url_input(), "alpha://item-0");
 
         // Switch back to Container `cid` and middle-click item #1 card -> opens in BACKGROUND without auto-scroll!
-        let back_fx = shell.workspace.modify_tab(wid, TabModifyOp::Select(cid));
+        let back_fx = shell.workspace_mut().modify_tab(wid, TabModifyOp::Select(cid));
         shell.commit(back_fx);
         shell.run_headless_frame(&ctx, base_input());
 
@@ -1538,7 +1540,7 @@ mod tests {
         // 6. Private Container tab UnifiedFeed state is purged immediately on close!
         shell.execute_shell_command(Some(wid), ShellCommand::NewPrivateWindow);
         let priv_wid = shell.workspace().focused_id().expect("priv wid");
-        let priv_add = shell.workspace.modify_tab(
+        let priv_add = shell.workspace_mut().modify_tab(
             priv_wid,
             TabModifyOp::AddContainer {
                 parent_id: None,
@@ -1550,10 +1552,10 @@ mod tests {
         shell.commit(priv_add);
         shell.submit_url("alpha://priv-stream");
         let priv_sel = shell
-            .workspace
+            .workspace_mut()
             .modify_tab(priv_wid, TabModifyOp::Select(priv_cid));
         shell.commit(priv_sel);
-        let priv_mode = shell.workspace.modify_tab(
+        let priv_mode = shell.workspace_mut().modify_tab(
             priv_wid,
             TabModifyOp::SetContainerViewMode {
                 tab_id: priv_cid,
@@ -1564,7 +1566,7 @@ mod tests {
         shell.run_headless_frame(&ctx, base_input());
         assert!(shell.has_unified_feed_state(priv_cid));
 
-        let close_priv = shell.workspace.close_window(priv_wid);
+        let close_priv = shell.workspace_mut().close_window(priv_wid);
         shell.commit(close_priv);
         shell.run_headless_frame(&ctx, base_input());
         assert!(
@@ -2133,6 +2135,7 @@ mod tests {
                         ],
                     },
                     SettingsControlSpec::InfoCallout {
+                        id: None,
                         text: "Preview: g_110203754.png".to_string(),
                         tone: SettingsTone::Info,
                         trailing_button: Some(SettingsButtonSpec::secondary(
@@ -3830,7 +3833,7 @@ mod tests {
             )
         };
 
-        let fx1 = shell.workspace.modify_tab(
+        let fx1 = shell.workspace_mut().modify_tab(
             wid,
             bough_core::TabModifyOp::AddTab {
                 parent_id: Some(root_board),
@@ -3843,7 +3846,7 @@ mod tests {
         let dead_child = fx1.affected_tab.unwrap();
         shell.commit(fx1);
 
-        let fx2 = shell.workspace.modify_tab(
+        let fx2 = shell.workspace_mut().modify_tab(
             wid,
             bough_core::TabModifyOp::AddTab {
                 parent_id: Some(dead_child),
@@ -3856,7 +3859,7 @@ mod tests {
         let live_grandchild = fx2.affected_tab.unwrap();
         shell.commit(fx2);
 
-        let fx3 = shell.workspace.modify_tab(
+        let fx3 = shell.workspace_mut().modify_tab(
             wid,
             bough_core::TabModifyOp::AddTab {
                 parent_id: None,
@@ -3874,7 +3877,7 @@ mod tests {
             ..Default::default()
         };
         for tid in [dead_child, other_dead_root] {
-            let fx = shell.workspace.modify_tab(
+            let fx = shell.workspace_mut().modify_tab(
                 wid,
                 bough_core::TabModifyOp::SetBadge {
                     tab_id: tid,
@@ -4091,7 +4094,7 @@ mod tests {
         assert_eq!(extract_root_title_cmd(&out_idle), None);
 
         // 2. Opening & selecting a second tab updates `shell.title()` and emits `ViewportCommand::Title`
-        let fx_add = shell.workspace.modify_tab(
+        let fx_add = shell.workspace_mut().modify_tab(
             wid,
             bough_core::TabModifyOp::AddTab {
                 parent_id: None,
@@ -4111,7 +4114,7 @@ mod tests {
         );
 
         // 3. Renaming the active tab updates the window title
-        let fx_rename = shell.workspace.modify_tab(
+        let fx_rename = shell.workspace_mut().modify_tab(
             wid,
             bough_core::TabModifyOp::Rename {
                 tab_id: tech_tid,
@@ -4126,7 +4129,7 @@ mod tests {
         );
 
         // 4. Opening & selecting a PrivateTab inside the normal window prefixes `🕶️`
-        let fx_priv = shell.workspace.modify_tab(
+        let fx_priv = shell.workspace_mut().modify_tab(
             wid,
             bough_core::TabModifyOp::AddTab {
                 parent_id: None,
@@ -4198,7 +4201,7 @@ mod tests {
             );
 
             // Navigating/adding a tab in the secondary PrivateWindow updates its title
-            let fx_priv_win_tab = shell.workspace.modify_tab(
+            let fx_priv_win_tab = shell.workspace_mut().modify_tab(
                 priv_wid,
                 bough_core::TabModifyOp::AddTab {
                     parent_id: None,

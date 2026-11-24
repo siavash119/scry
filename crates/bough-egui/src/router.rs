@@ -14,7 +14,7 @@ use bough_runtime::{
     CliDispatchHost, FocusTarget, MediaStore, PluginCore, PluginEvent, PluginOutcome, PluginRoute,
     PluginRouteMeta, PluginSettingsSummary, PluginSnapshot, PluginTopology, PluginUpdateContext,
     RouterMessage, RuntimeRouter, RuntimeWindowId, SYSTEM_PLUGIN_ID, ScrollIntent,
-    SettingsPluginHost, ShellProfile, ShellWorkspace, collect_view_descendants,
+    SettingsPluginHost, ShellProfile, ShellWorkspace, ViewLifecycleStep, collect_view_descendants,
 };
 
 use crate::plugin::{
@@ -330,11 +330,458 @@ impl<C: PluginCore, V: PluginView<C>> IntoRegisteredPlugin for ViewPlugin<C, V> 
     }
 }
 
+/// Disjoint immediate-mode `PluginView` table owned alongside [`bough_runtime::ShellCore`] inside
+/// [`crate::BrowserShell`] so `&ShellCore` and `&mut EguiViewTable` borrow simultaneously with zero
+/// borrow conflict.
+#[derive(Default)]
+pub(crate) struct EguiViewTable {
+    views: HashMap<String, Box<dyn ErasedEguiPluginView>>,
+}
+
+impl EguiViewTable {
+    pub(crate) fn insert<C: PluginCore, V: PluginView<C>>(&mut self, plugin_id: &'static str, view: V) {
+        self.views.insert(
+            plugin_id.to_string(),
+            Box::new(ViewSlotWrapper::new(plugin_id, view)),
+        );
+    }
+
+    pub(crate) fn plugin_view<V: 'static>(&self, plugin_id: &str) -> Option<&V> {
+        self.views
+            .get(plugin_id)
+            .and_then(|v| v.view_any().downcast_ref::<V>())
+    }
+
+    pub(crate) fn plugin_view_mut<V: 'static>(&mut self, plugin_id: &str) -> Option<&mut V> {
+        self.views
+            .get_mut(plugin_id)
+            .and_then(|v| v.view_any_mut().downcast_mut::<V>())
+    }
+
+    pub(crate) fn supports_custom_container_view(
+        &self,
+        runtime: &RuntimeRouter,
+        plugin_id: &str,
+    ) -> bool {
+        self.views
+            .get(plugin_id)
+            .is_some_and(|v| v.supports_custom_container_view(runtime))
+    }
+
+    pub(crate) fn custom_container_plugin_set(&self, runtime: &RuntimeRouter) -> HashSet<String> {
+        self.views
+            .iter()
+            .filter(|(_, v)| v.supports_custom_container_view(runtime))
+            .map(|(pid, _)| pid.clone())
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn ui_plugin_tab(
+        &mut self,
+        ui: &mut egui::Ui,
+        runtime: &RuntimeRouter,
+        workspace: &ShellWorkspace,
+        media: &MediaStore,
+        tab_id: TabId,
+        route: &PluginRoute,
+        ctx: &EguiViewContext<'_>,
+        out_messages: &mut Vec<RouterMessage>,
+    ) {
+        if let Some(view) = self.views.get_mut(&route.plugin_id) {
+            view.ui_erased(
+                ui,
+                runtime,
+                workspace,
+                media,
+                tab_id,
+                route,
+                ctx,
+                out_messages,
+            );
+        } else {
+            unimplemented_route_placeholder(ui, &route_to_meta(route), &ctx.palette);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn ui_plugin_container(
+        &mut self,
+        ui: &mut egui::Ui,
+        runtime: &RuntimeRouter,
+        workspace: &ShellWorkspace,
+        media: &MediaStore,
+        plugin_id: &str,
+        container_id: TabId,
+        descendants: &[(TabId, &PluginRoute)],
+        ctx: &EguiViewContext<'_>,
+        out_messages: &mut Vec<RouterMessage>,
+    ) -> bool {
+        let Some(view) = self.views.get_mut(plugin_id) else {
+            return false;
+        };
+        view.ui_container_erased(
+            ui,
+            runtime,
+            workspace,
+            media,
+            container_id,
+            descendants,
+            ctx,
+            out_messages,
+        )
+    }
+
+    pub(crate) fn panel_meta(
+        &self,
+        runtime: &RuntimeRouter,
+        workspace: &ShellWorkspace,
+        media: &MediaStore,
+        plugin_id: &str,
+        panel_key: &str,
+        target_tab: Option<TabId>,
+    ) -> Option<EguiPanelMeta> {
+        let view = self.views.get(plugin_id)?;
+        view.panel_meta_erased(runtime, workspace, media, panel_key, target_tab)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn ui_plugin_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        runtime: &RuntimeRouter,
+        workspace: &ShellWorkspace,
+        media: &MediaStore,
+        plugin_id: &str,
+        panel_key: &str,
+        target_tab: Option<TabId>,
+        palette: &AppPalette,
+        is_detached: bool,
+        out_messages: &mut Vec<RouterMessage>,
+    ) -> Option<EguiPanelMeta> {
+        let view = self.views.get_mut(plugin_id)?;
+        view.ui_panel_erased(
+            ui,
+            runtime,
+            workspace,
+            media,
+            panel_key,
+            target_tab,
+            palette,
+            is_detached,
+            out_messages,
+        )
+    }
+
+    pub(crate) fn plugin_screenshot_renderer(
+        &self,
+        plugin_id: &str,
+    ) -> Result<Option<OffscreenScreenshotRenderer>, String> {
+        let Some(view) = self.views.get(plugin_id) else {
+            return Err(format!("Unknown plugin '{plugin_id}' for screenshot"));
+        };
+        Ok(view.render_screenshot())
+    }
+
+    pub(crate) fn notify_scroll_intents(&mut self, plugin_id: &str, intents: &[ScrollIntent]) {
+        if let Some(view) = self.views.get_mut(plugin_id) {
+            for intent in intents {
+                view.on_scroll_intent(intent);
+            }
+        }
+    }
+
+    pub(crate) fn notify_focus_target(
+        &mut self,
+        plugin_id: &str,
+        target: &FocusTarget,
+        ctx: &egui::Context,
+    ) {
+        if let Some(view) = self.views.get_mut(plugin_id) {
+            view.on_focus_target(target, ctx);
+        }
+    }
+
+    pub(crate) fn apply_view_lifecycle(
+        &mut self,
+        step: &ViewLifecycleStep,
+        workspace: &ShellWorkspace,
+    ) {
+        match step {
+            ViewLifecycleStep::TabStashed {
+                plugin_id,
+                tab_id,
+                is_private,
+            } => {
+                if let Some(pid) = plugin_id {
+                    if let Some(v) = self.views.get_mut(pid) {
+                        v.on_tab_stashed(*tab_id, *is_private);
+                    }
+                } else {
+                    for v in self.views.values_mut() {
+                        v.on_tab_stashed(*tab_id, *is_private);
+                    }
+                }
+            }
+            ViewLifecycleStep::NotifyPrivateTabClosed {
+                except_plugin_id,
+                tab_id,
+            } => {
+                for (pid, v) in &mut self.views {
+                    if pid != except_plugin_id {
+                        v.on_tab_closed(*tab_id);
+                    }
+                }
+            }
+            ViewLifecycleStep::TabClosed {
+                except_plugin_id,
+                tab_id,
+            } => {
+                for (pid, v) in &mut self.views {
+                    if except_plugin_id.as_deref() != Some(pid.as_str()) {
+                        v.on_tab_closed(*tab_id);
+                    }
+                }
+            }
+            ViewLifecycleStep::PruneClosed => {
+                let mut retained = workspace.all_live_tab_ids();
+                retained.extend(workspace.retained_closed_tab_ids());
+                for v in self.views.values_mut() {
+                    v.on_prune_closed(&retained);
+                }
+            }
+            ViewLifecycleStep::PurgeAllPrivate => {
+                for v in self.views.values_mut() {
+                    v.on_all_private_closed();
+                }
+            }
+            ViewLifecycleStep::PluginEvent {
+                plugin_id,
+                tab_reset: Some(tid),
+                ..
+            } => {
+                if let Some(v) = self.views.get_mut(plugin_id) {
+                    v.on_tab_reset(*tid);
+                }
+            }
+            ViewLifecycleStep::PluginEvent { .. }
+            | ViewLifecycleStep::ShellSettingsChanged
+            | ViewLifecycleStep::PluginSettingsSynced
+            | ViewLifecycleStep::PluginUpdated { .. } => {}
+        }
+    }
+}
+
+/// Borrowed read-only handle combining [`RuntimeRouter`] and [`EguiViewTable`] returned by
+/// [`crate::BrowserShell::router`].
+pub struct ViewRouterRef<'a> {
+    pub(crate) runtime: &'a RuntimeRouter,
+    pub(crate) views: &'a EguiViewTable,
+}
+
+impl Deref for ViewRouterRef<'_> {
+    type Target = RuntimeRouter;
+
+    fn deref(&self) -> &Self::Target {
+        self.runtime
+    }
+}
+
+impl ViewRouterRef<'_> {
+    pub fn runtime(&self) -> &RuntimeRouter {
+        self.runtime
+    }
+
+    pub fn plugin_view<V: 'static>(&self, plugin_id: &str) -> Option<&V> {
+        self.views.plugin_view::<V>(plugin_id)
+    }
+
+    pub fn supports_custom_container_view(&self, plugin_id: &str) -> bool {
+        self.views
+            .supports_custom_container_view(self.runtime, plugin_id)
+    }
+
+    pub fn panel_meta(
+        &self,
+        workspace: &ShellWorkspace,
+        media: &MediaStore,
+        plugin_id: &str,
+        panel_key: &str,
+        target_tab: Option<TabId>,
+    ) -> Option<EguiPanelMeta> {
+        self.views
+            .panel_meta(self.runtime, workspace, media, plugin_id, panel_key, target_tab)
+    }
+
+    pub fn plugin_screenshot_renderer(
+        &self,
+        plugin_id: &str,
+    ) -> Result<Option<OffscreenScreenshotRenderer>, String> {
+        self.views.plugin_screenshot_renderer(plugin_id)
+    }
+}
+
+impl CliDispatchHost for ViewRouterRef<'_> {
+    fn cli_subcommand_specs(&self) -> Vec<(&'static str, &'static [PluginCliSubcommand])> {
+        self.runtime.cli_subcommand_specs()
+    }
+
+    fn execute_plugin_cli(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        plugin_id: &str,
+        subcommand: &str,
+        args: &[String],
+    ) -> Result<(), i32> {
+        self.runtime
+            .execute_plugin_cli(profile, shell_settings, plugin_id, subcommand, args)
+    }
+}
+
+/// Borrowed mutable handle combining [`RuntimeRouter`] and [`EguiViewTable`] returned by
+/// [`crate::BrowserShell::router_mut`].
+pub struct ViewRouterMut<'a> {
+    pub(crate) runtime: &'a mut RuntimeRouter,
+    pub(crate) views: &'a mut EguiViewTable,
+}
+
+impl Deref for ViewRouterMut<'_> {
+    type Target = RuntimeRouter;
+
+    fn deref(&self) -> &Self::Target {
+        self.runtime
+    }
+}
+
+impl DerefMut for ViewRouterMut<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.runtime
+    }
+}
+
+impl ViewRouterMut<'_> {
+    pub fn runtime(&self) -> &RuntimeRouter {
+        self.runtime
+    }
+
+    pub fn runtime_mut(&mut self) -> &mut RuntimeRouter {
+        self.runtime
+    }
+
+    pub fn plugin_view<V: 'static>(&self, plugin_id: &str) -> Option<&V> {
+        self.views.plugin_view::<V>(plugin_id)
+    }
+
+    pub fn plugin_view_mut<V: 'static>(&mut self, plugin_id: &str) -> Option<&mut V> {
+        self.views.plugin_view_mut::<V>(plugin_id)
+    }
+
+    pub fn supports_custom_container_view(&self, plugin_id: &str) -> bool {
+        self.views
+            .supports_custom_container_view(self.runtime, plugin_id)
+    }
+}
+
+impl SettingsPluginHost for ViewRouterMut<'_> {
+    fn registered_ids(&self) -> Vec<&str> {
+        self.runtime.registered_ids()
+    }
+
+    fn settings_summaries(
+        &self,
+        settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> Vec<PluginSettingsSummary> {
+        self.runtime.settings_summaries(settings, is_standalone)
+    }
+
+    fn plugin_keybind_specs(&self, plugin_id: &str) -> Vec<PluginKeybindSpec> {
+        self.runtime.plugin_keybind_specs(plugin_id)
+    }
+
+    fn recompile_plugin_keybinds(&mut self, settings: &ShellSettings) {
+        self.runtime.recompile_plugin_keybinds(settings);
+    }
+
+    fn export_all_plugin_settings(&self) -> HashMap<String, serde_json::Value> {
+        self.runtime.export_all_plugin_settings()
+    }
+
+    fn import_all_plugin_settings_with_writer(
+        &mut self,
+        plugins: &HashMap<String, serde_json::Value>,
+        profile: &ShellProfile,
+        settings: &ShellSettings,
+        write_fn: &mut dyn FnMut(&Path, &str),
+    ) -> Result<usize, String> {
+        self.runtime
+            .import_all_plugin_settings_with_writer(plugins, profile, settings, write_fn)
+    }
+
+    fn save_plugin_settings_with_writer(
+        &self,
+        plugin_id: &str,
+        profile: &ShellProfile,
+        settings: &ShellSettings,
+        write_fn: &mut dyn FnMut(&Path, &str),
+    ) {
+        self.runtime
+            .save_plugin_settings_with_writer(plugin_id, profile, settings, write_fn);
+    }
+
+    fn reset_plugin_settings_with_writer(
+        &mut self,
+        plugin_id: &str,
+        profile: &ShellProfile,
+        settings: &ShellSettings,
+        write_fn: &mut dyn FnMut(&Path, &str),
+    ) -> bool {
+        self.runtime
+            .reset_plugin_settings_with_writer(plugin_id, profile, settings, write_fn)
+    }
+
+    fn reset_all_plugin_settings_with_writer(
+        &mut self,
+        profile: &ShellProfile,
+        settings: &ShellSettings,
+        write_fn: &mut dyn FnMut(&Path, &str),
+    ) {
+        self.runtime
+            .reset_all_plugin_settings_with_writer(profile, settings, write_fn);
+    }
+
+    fn plugin_cookie_store(&self, plugin_id: &str) -> Option<bough_runtime::SharedCookieStore> {
+        self.runtime.plugin_cookie_store(plugin_id)
+    }
+
+    fn plugin_cookie_domains(&self, plugin_id: &str) -> Vec<bough_core::CookieDomainSpec> {
+        self.runtime.plugin_cookie_domains(plugin_id)
+    }
+
+    fn notify_plugin_cookies_updated(&mut self, plugin_id: &str) {
+        self.runtime.notify_plugin_cookies_updated(plugin_id);
+    }
+
+    fn sync_shell_settings(&mut self, settings: &ShellSettings) {
+        self.runtime.sync_shell_settings(settings);
+    }
+
+    fn enabled_plugin_cookie_targets(
+        &self,
+        settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> Vec<bough_runtime::PluginCookieTarget> {
+        self.runtime
+            .enabled_plugin_cookie_targets(settings, is_standalone)
+    }
+}
+
 /// Multi-plugin `egui` routing coordinator composing [`RuntimeRouter`] with per-plugin [`PluginView`]s.
 #[derive(Default)]
 pub struct ViewRouter {
     runtime: RuntimeRouter,
-    views: HashMap<String, Box<dyn ErasedEguiPluginView>>,
+    views: EguiViewTable,
     last_routes_by_plugin: HashMap<String, HashMap<TabId, PluginRoute>>,
 }
 
@@ -357,6 +804,11 @@ impl ViewRouter {
         Self::default()
     }
 
+    pub(crate) fn into_parts(self) -> (RuntimeRouter, EguiViewTable, HashSet<String>) {
+        let custom = self.views.custom_container_plugin_set(&self.runtime);
+        (self.runtime, self.views, custom)
+    }
+
     pub fn runtime(&self) -> &RuntimeRouter {
         &self.runtime
     }
@@ -368,8 +820,7 @@ impl ViewRouter {
     pub fn register_core_and_view<C: PluginCore, V: PluginView<C>>(&mut self, core: C, view: V) {
         let pid = core.id();
         self.runtime.register_plugin(core);
-        self.views
-            .insert(pid.to_string(), Box::new(ViewSlotWrapper::new(pid, view)));
+        self.views.insert(pid, view);
     }
 
     pub fn with_core_and_view<C: PluginCore, V: PluginView<C>>(mut self, core: C, view: V) -> Self {
@@ -413,21 +864,16 @@ impl ViewRouter {
     }
 
     pub fn plugin_view<V: 'static>(&self, plugin_id: &str) -> Option<&V> {
-        self.views
-            .get(plugin_id)
-            .and_then(|v| v.view_any().downcast_ref::<V>())
+        self.views.plugin_view::<V>(plugin_id)
     }
 
     pub fn plugin_view_mut<V: 'static>(&mut self, plugin_id: &str) -> Option<&mut V> {
-        self.views
-            .get_mut(plugin_id)
-            .and_then(|v| v.view_any_mut().downcast_mut::<V>())
+        self.views.plugin_view_mut::<V>(plugin_id)
     }
 
     pub fn supports_custom_container_view(&self, plugin_id: &str) -> bool {
         self.views
-            .get(plugin_id)
-            .is_some_and(|v| v.supports_custom_container_view(&self.runtime))
+            .supports_custom_container_view(&self.runtime, plugin_id)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -441,20 +887,16 @@ impl ViewRouter {
         ctx: &EguiViewContext<'_>,
         out_messages: &mut Vec<RouterMessage>,
     ) {
-        if let Some(view) = self.views.get_mut(&route.plugin_id) {
-            view.ui_erased(
-                ui,
-                &self.runtime,
-                workspace,
-                media,
-                tab_id,
-                route,
-                ctx,
-                out_messages,
-            );
-        } else {
-            unimplemented_route_placeholder(ui, &route_to_meta(route), &ctx.palette);
-        }
+        self.views.ui_plugin_tab(
+            ui,
+            &self.runtime,
+            workspace,
+            media,
+            tab_id,
+            route,
+            ctx,
+            out_messages,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -469,14 +911,12 @@ impl ViewRouter {
         ctx: &EguiViewContext<'_>,
         out_messages: &mut Vec<RouterMessage>,
     ) -> bool {
-        let Some(view) = self.views.get_mut(plugin_id) else {
-            return false;
-        };
-        view.ui_container_erased(
+        self.views.ui_plugin_container(
             ui,
             &self.runtime,
             workspace,
             media,
+            plugin_id,
             container_id,
             descendants,
             ctx,
@@ -492,8 +932,8 @@ impl ViewRouter {
         panel_key: &str,
         target_tab: Option<TabId>,
     ) -> Option<EguiPanelMeta> {
-        let view = self.views.get(plugin_id)?;
-        view.panel_meta_erased(&self.runtime, workspace, media, panel_key, target_tab)
+        self.views
+            .panel_meta(&self.runtime, workspace, media, plugin_id, panel_key, target_tab)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -509,12 +949,12 @@ impl ViewRouter {
         is_detached: bool,
         out_messages: &mut Vec<RouterMessage>,
     ) -> Option<EguiPanelMeta> {
-        let view = self.views.get_mut(plugin_id)?;
-        view.ui_panel_erased(
+        self.views.ui_plugin_panel(
             ui,
             &self.runtime,
             workspace,
             media,
+            plugin_id,
             panel_key,
             target_tab,
             palette,
@@ -527,18 +967,11 @@ impl ViewRouter {
         &self,
         plugin_id: &str,
     ) -> Result<Option<OffscreenScreenshotRenderer>, String> {
-        let Some(view) = self.views.get(plugin_id) else {
-            return Err(format!("Unknown plugin '{plugin_id}' for screenshot"));
-        };
-        Ok(view.render_screenshot())
+        self.views.plugin_screenshot_renderer(plugin_id)
     }
 
     pub fn notify_scroll_intents(&mut self, plugin_id: &str, intents: &[ScrollIntent]) {
-        if let Some(view) = self.views.get_mut(plugin_id) {
-            for intent in intents {
-                view.on_scroll_intent(intent);
-            }
-        }
+        self.views.notify_scroll_intents(plugin_id, intents);
     }
 
     pub fn notify_focus_target(
@@ -547,9 +980,7 @@ impl ViewRouter {
         target: &FocusTarget,
         ctx: &egui::Context,
     ) {
-        if let Some(view) = self.views.get_mut(plugin_id) {
-            view.on_focus_target(target, ctx);
-        }
+        self.views.notify_focus_target(plugin_id, target, ctx);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -562,28 +993,27 @@ impl ViewRouter {
         shell_settings: &ShellSettings,
         is_standalone: bool,
     ) -> Vec<(String, PluginOutcome<PluginRoute, RouterMessage>)> {
-        // Notify PluginViews of stashed, closed, reset, pruned, and private-purged tabs
         for (tid, maybe_route, is_priv) in &fx.stashed_tabs {
             if let Some(r) = maybe_route {
-                if let Some(v) = self.views.get_mut(&r.plugin_id) {
+                if let Some(v) = self.views.views.get_mut(&r.plugin_id) {
                     v.on_tab_stashed(*tid, *is_priv);
                 }
                 if *is_priv {
-                    for (pid, v) in &mut self.views {
+                    for (pid, v) in &mut self.views.views {
                         if pid != &r.plugin_id {
                             v.on_tab_closed(*tid);
                         }
                     }
                 }
             } else {
-                for v in self.views.values_mut() {
+                for v in self.views.views.values_mut() {
                     v.on_tab_stashed(*tid, *is_priv);
                 }
             }
         }
 
         for &tid in &fx.discarded_tabs {
-            for v in self.views.values_mut() {
+            for v in self.views.views.values_mut() {
                 v.on_tab_closed(tid);
             }
             for map in self.last_routes_by_plugin.values_mut() {
@@ -594,7 +1024,7 @@ impl ViewRouter {
         for (_, tid, kind, _) in &fx.activated_tabs {
             match kind {
                 ShellTabKind::View(route) => {
-                    for (pid, v) in &mut self.views {
+                    for (pid, v) in &mut self.views.views {
                         if pid != &route.plugin_id {
                             v.on_tab_closed(*tid);
                         }
@@ -606,13 +1036,13 @@ impl ViewRouter {
                     let was_reset = prev_map
                         .get(tid)
                         .is_some_and(|prev| !self.runtime.routes_match(prev, route));
-                    if was_reset && let Some(v) = self.views.get_mut(&route.plugin_id) {
+                    if was_reset && let Some(v) = self.views.views.get_mut(&route.plugin_id) {
                         v.on_tab_reset(*tid);
                     }
                     prev_map.insert(*tid, route.clone());
                 }
                 ShellTabKind::Blank | ShellTabKind::Container => {
-                    for v in self.views.values_mut() {
+                    for v in self.views.views.values_mut() {
                         v.on_tab_closed(*tid);
                     }
                 }
@@ -623,13 +1053,13 @@ impl ViewRouter {
         {
             let mut retained = workspace.all_live_tab_ids();
             retained.extend(workspace.retained_closed_tab_ids());
-            for v in self.views.values_mut() {
+            for v in self.views.views.values_mut() {
                 v.on_prune_closed(&retained);
             }
         }
 
         if fx.all_private_closed {
-            for v in self.views.values_mut() {
+            for v in self.views.views.values_mut() {
                 v.on_all_private_closed();
             }
         }

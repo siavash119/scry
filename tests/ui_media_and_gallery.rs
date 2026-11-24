@@ -17,8 +17,11 @@ fn test_original_media_only_retrieved_when_expanding() {
     };
 
     let store = rschan::model::archive_store::ArchiveStore::new(&temp_dir);
-    let client =
-        rschan::model::api::ChanClient::with_fixtures(rschan::model::api::ChanSite::four_chan());
+    let repo = rschan::model::repository::ChanRepository::with_fixtures(
+        rschan::model::api::ChanSite::four_chan(),
+        &temp_dir,
+    );
+    let scoped = repo.scoped(false);
     let thread_dir = store.thread_dir("wsg", post.time, 777);
     let _ = std::fs::create_dir_all(&thread_dir);
     let original_video_file = thread_dir.join("1700000000.webm");
@@ -27,7 +30,7 @@ fn test_original_media_only_retrieved_when_expanding() {
     assert!(!original_video_file.exists());
 
     // 2. Rendering or resolving thumbnail does NOT create or download the original video
-    let thumb_opt = client.resolve_thread_thumbnail(Some(&store), "wsg", 777, &post);
+    let thumb_opt = scoped.resolve_thread_thumbnail("wsg", 777, &post);
     assert_eq!(thumb_opt, None); // Thumbnail not downloaded yet
     assert!(
         !original_video_file.exists(),
@@ -35,8 +38,8 @@ fn test_original_media_only_retrieved_when_expanding() {
     );
 
     // 3. Only when expanding is resolve_thread_media / remote_url invoked
-    let media_path = client.resolve_thread_media(Some(&store), "wsg", 777, &post);
-    let remote_url = post.image_url(&client.site, "wsg").unwrap_or_default();
+    let media_path = scoped.resolve_thread_media("wsg", 777, &post);
+    let remote_url = post.image_url(repo.site(), "wsg").unwrap_or_default();
     assert!(remote_url.contains("1700000000.webm"));
     assert_eq!(media_path, None); // Triggers on-demand background download only now
 }
@@ -454,8 +457,7 @@ fn test_new_images_load_automatically_without_scrolling_or_manual_refresh() {
     app.chan()
         .repo
         .maintenance()
-        .client()
-        .mark_media_updated(Some(app.chan().repo.maintenance().archive()));
+        .mark_media_updated();
 
     assert!(
         app.chan().repo.has_active_media_downloads(),
@@ -932,15 +934,10 @@ async fn test_download_and_open_video_opens_local_file() {
         .write_media_file(&target, &[0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x00, 0x00, 0x00])
         .unwrap();
 
-    let (post_no, res) = rschan::gui::app::download_and_open_video(
-        repo.scoped(false),
-        "wsg".to_string(),
-        700,
-        op_time,
-        post,
-        true,
-    )
-    .await;
+    let (post_no, res) = repo
+        .scoped(false)
+        .download_and_open_video("wsg".to_string(), 700, op_time, post, true)
+        .await;
     assert_eq!(post_no, 701);
     assert!(res.is_ok());
     assert_eq!(res.unwrap(), rschan::bough_core::MediaKey::Disk(target));

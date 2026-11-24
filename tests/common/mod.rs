@@ -669,6 +669,17 @@ impl TestApp {
                         )
                 )
             );
+        let is_post_submitted = matches!(
+            &ev,
+            ViewEvent::Core(
+                rschan::core::Message::QuickReply(
+                    rschan::core::QuickReplyMessage::PostSubmitted { .. }
+                ) | rschan::core::Message::QuickReplyForTab(
+                    _,
+                    rschan::core::QuickReplyMessage::PostSubmitted { .. }
+                )
+            )
+        );
         let task = self
             .shell
             .update(ShellMessage::Plugin(RouterMessage::new(CHAN_PLUGIN_ID, ev)));
@@ -678,6 +689,29 @@ impl TestApp {
             }
         } else if should_settle_fixture_io {
             self.shell.settle_plugin_tasks();
+        } else if is_post_submitted && self.chan().repo.is_fixture() {
+            if let Some(active_id) = self.active_tab_id()
+                && is_tab_disk_seeded_in(&self.shell, &self.temp_dir, active_id)
+            {
+                self.shell.settle_plugin_tasks();
+            } else {
+                let pending = self.shell.take_pending_plugin_tasks();
+                if !pending.is_empty() {
+                    let _ = std::thread::spawn(move || {
+                        if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                        {
+                            rt.block_on(async move {
+                                for pt in pending {
+                                    let _ = pt.collect_all().await;
+                                }
+                            });
+                        }
+                    })
+                    .join();
+                }
+            }
         } else {
             self.settle_active_if_disk_seeded();
         }

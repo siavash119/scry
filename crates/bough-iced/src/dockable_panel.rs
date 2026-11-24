@@ -73,6 +73,22 @@ impl DockablePanelId {
             tab_id: None,
         })
     }
+
+    pub fn to_logical(&self) -> bough_runtime::LogicalPanelId {
+        bough_runtime::LogicalPanelId {
+            plugin_id: self.plugin_id.clone(),
+            panel_key: self.panel_key.clone(),
+            tab_id: self.tab_id,
+        }
+    }
+
+    pub fn from_logical(id: &bough_runtime::LogicalPanelId) -> Self {
+        Self {
+            plugin_id: id.plugin_id.clone(),
+            panel_key: id.panel_key.clone(),
+            tab_id: id.tab_id,
+        }
+    }
 }
 
 /// Result of feeding a cursor-move event into [`DockablePanelState::on_cursor_moved`].
@@ -155,6 +171,47 @@ impl DockablePanelState {
             resizing_origin: None,
             last_cursor: Point::ORIGIN,
         }
+    }
+
+    pub fn from_logical(logical: &bough_runtime::LogicalPanelState) -> Self {
+        let mut st = Self::new(
+            logical.width,
+            logical.height,
+            logical.min_width,
+            logical.min_height,
+        );
+        st.sync_from_logical(logical);
+        st
+    }
+
+    pub fn sync_from_logical(&mut self, logical: &bough_runtime::LogicalPanelState) {
+        self.is_open = logical.is_open;
+        self.is_detached = logical.is_detached;
+        self.always_on_top = logical.always_on_top;
+        self.is_collapsed = logical.is_collapsed;
+        self.opened_in_private = logical.opened_in_private;
+        self.pinned_tab_id = logical.pinned_tab_id;
+        self.position = logical.docked_pos.map(|(x, y)| Point::new(x, y));
+        self.detached_position = logical.detached_pos.map(|(x, y)| Point::new(x, y));
+        self.min_width = logical.min_width.max(160.0);
+        self.min_height = logical.min_height.max(80.0);
+        self.width = logical.width.max(self.min_width);
+        self.height = logical.height.max(self.min_height);
+    }
+
+    pub fn sync_to_logical(&self, logical: &mut bough_runtime::LogicalPanelState) {
+        logical.is_open = self.is_open;
+        logical.is_detached = self.is_detached;
+        logical.always_on_top = self.always_on_top;
+        logical.is_collapsed = self.is_collapsed;
+        logical.opened_in_private = self.opened_in_private;
+        logical.pinned_tab_id = self.pinned_tab_id;
+        logical.docked_pos = self.position.map(|p| (p.x, p.y));
+        logical.detached_pos = self.detached_position.map(|p| (p.x, p.y));
+        logical.min_width = self.min_width.max(160.0);
+        logical.min_height = self.min_height.max(80.0);
+        logical.width = self.width.max(logical.min_width);
+        logical.height = self.height.max(logical.min_height);
     }
 
     pub fn effective_width(&self) -> f32 {
