@@ -7,16 +7,15 @@ use bough_runtime::MediaStore;
 use egui::{CornerRadius, Image, RichText, Sense, Ui, Vec2};
 
 pub use crate::core::geometry::{country_code_to_emoji, format_filesize, format_post_file_info};
-use crate::model::api::ChanClient;
 use crate::model::api::post::Post;
-use crate::model::archive_store::ArchiveStore;
+use crate::model::repository::{ChanRepository, MediaQuery};
 
 /// Parameters configuring a [`CardMedia`] instance for a post or nested reply.
 #[derive(Clone, Copy)]
 pub struct EguiPostMediaConfig<'a> {
     pub tab_id: Option<TabId>,
-    pub client: &'a ChanClient,
-    pub archive: Option<&'a ArchiveStore>,
+    pub repo: &'a ChanRepository,
+    pub is_private: bool,
     pub board_code: &'a str,
     pub thread_no: u64,
     pub post: &'a Post,
@@ -62,16 +61,23 @@ pub fn configure_egui_post_media(cfg: EguiPostMediaConfig<'_>) -> Option<CardMed
         CardMediaKind::StaticImage
     };
 
-    let thumb_key = cfg
-        .client
-        .resolve_thread_thumbnail(cfg.archive, cfg.board_code, cfg.thread_no, post)
-        .or_else(|| {
-            cfg.client
-                .resolve_board_thumbnail(cfg.archive, cfg.board_code, post)
-        });
+    let thumb_key = cfg.repo.peek_media(
+        cfg.is_private,
+        MediaQuery::ThreadThumbnail {
+            board: cfg.board_code,
+            thread_no: cfg.thread_no,
+            post,
+        },
+    );
     let full_key = if cfg.expansion_mode.is_expanded() && !is_video {
-        cfg.client
-            .resolve_thread_media(cfg.archive, cfg.board_code, cfg.thread_no, post)
+        cfg.repo.peek_media(
+            cfg.is_private,
+            MediaQuery::ThreadOriginal {
+                board: cfg.board_code,
+                thread_no: cfg.thread_no,
+                post,
+            },
+        )
     } else {
         None
     };
@@ -117,8 +123,8 @@ pub fn show_egui_post_media(
 pub fn render_country_flag_badge(
     ui: &mut Ui,
     tab_id: Option<TabId>,
-    client: &ChanClient,
-    archive: Option<&ArchiveStore>,
+    repo: &ChanRepository,
+    is_private: bool,
     media_store: &MediaStore,
     code: &str,
     country_name: Option<&str>,
@@ -126,7 +132,7 @@ pub fn render_country_flag_badge(
     palette: &AppPalette,
 ) {
     let scale = font_scale.clamp(0.5, 3.0);
-    let flag_key = client.resolve_flag(archive, code);
+    let flag_key = repo.peek_media(is_private, MediaQuery::CountryFlag { code });
     let resp = if let Some(ref key) = flag_key
         && media_store.is_media_available(key.clone())
     {

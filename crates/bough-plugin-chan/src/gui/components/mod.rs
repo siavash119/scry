@@ -21,9 +21,8 @@ use iced::Widget;
 use iced::widget::{container, image, text, tooltip};
 use iced::{Element, Length};
 use crate::gui::app::TabSession;
-use crate::model::api::ChanClient;
-use crate::model::archive_store::ArchiveStore;
 use crate::model::filter::FilterRule;
+use crate::model::repository::{ChanRepository, MediaQuery};
 use crate::model::settings::PostCardWidthMode;
 use crate::model::tab::TabId;
 
@@ -34,8 +33,8 @@ pub struct ViewContext<'a, 'h> {
     pub tab_id: TabId,
     pub tab_state: &'a TabSession,
     pub view_cache: &'a crate::gui::app::state::ChanTabViewCache,
-    pub client: &'a ChanClient,
-    pub archive: Option<&'a ArchiveStore>,
+    pub repo: &'a ChanRepository,
+    pub is_private: bool,
     pub media: &'a bough_iced::MediaCache,
     pub viewport_width: f32,
     pub viewport_height: f32,
@@ -73,8 +72,8 @@ impl<'a, 'h> ViewContext<'a, 'h> {
 
     /// Resolves a pre-fetched country flag image handle without side-effecting downloads.
     pub fn resolve_flag_handle(&self, country_code: &str) -> Option<iced::widget::image::Handle> {
-        self.client
-            .resolve_flag(self.archive, country_code)
+        self.repo
+            .peek_media(self.is_private, MediaQuery::CountryFlag { code: country_code })
             .map(|p| self.media.resolve_handle(&p))
     }
 

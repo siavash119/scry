@@ -6,47 +6,20 @@ use bough_core::MediaKey;
 use bough_runtime::{ClipboardPayload, GifAnimation};
 
 use crate::core::screenshot::{ChanScreenshotJob, RenderedScreenshot};
-use crate::model::api::catalog::{CatalogResponse, CatalogThread};
+use crate::model::api::catalog::CatalogResponse;
 use crate::model::api::index::IndexPage;
 use crate::model::api::post::QuoteTarget;
 use crate::model::api::{CaptchaChallenge, ChanTaskError, PostSubmissionOutcome, Thread};
 use crate::model::command::AppCommand;
 use crate::model::db::{ArchivedThreadRecord, ScanReport};
+use crate::model::repository::ChanRepository;
+pub use crate::model::repository::{
+    CrossQuoteFetchOutcome, IngestionPhase, PreparedBoardData, PreparedCatalogData,
+    PreparedMergedData, PreparedThreadData, PreparedThreadError,
+};
 use crate::model::session::{CatalogSort, MergedPostItem, PostDestination, ThreadViewMode};
 use crate::model::settings::SettingsMessage;
-use crate::model::tab::{TabId, TabKind};
-
-#[derive(Debug, Clone)]
-pub struct PreparedThreadData {
-    pub thread: Thread,
-    pub board_you_posts: Option<std::collections::HashMap<u64, String>>,
-}
-
-#[derive(Debug, Clone)]
-pub struct PreparedThreadError {
-    pub error: ChanTaskError,
-    pub fallback_cached: Option<Box<PreparedThreadData>>,
-}
-
-#[derive(Debug, Clone)]
-pub struct PreparedBoardData {
-    pub page: IndexPage,
-    pub board_you_posts: Option<std::collections::HashMap<u64, String>>,
-}
-
-#[derive(Debug, Clone)]
-pub struct PreparedCatalogData {
-    pub threads: Vec<CatalogThread>,
-    pub board_you_posts: Option<std::collections::HashMap<u64, String>>,
-}
-
-#[derive(Debug, Clone)]
-pub struct PreparedMergedData {
-    pub posts: Vec<MergedPostItem>,
-    pub public_threads: Vec<(String, u64, std::sync::Arc<Thread>)>,
-    pub per_board_you_posts:
-        Option<std::collections::HashMap<String, std::collections::HashMap<u64, String>>>,
-}
+use crate::model::tab::{ChildThreadInfo, TabId, TabKind};
 
 #[derive(Debug, Clone)]
 pub struct ScreenshotCompletion {
@@ -60,20 +33,6 @@ pub struct ScreenshotCompletion {
     pub result: Result<RenderedScreenshot, String>,
 }
 
-#[derive(Debug, Clone)]
-pub enum CrossQuoteFetchOutcome {
-    Resolved {
-        thread_no: u64,
-        thread: Thread,
-        board_you_posts: std::collections::HashMap<u64, String>,
-    },
-    CloudflareChallenge {
-        thread_no: Option<u64>,
-        domain: String,
-        url: String,
-    },
-    NotFound,
-}
 /// Toolkit-free scroll viewport snapshot reported by a scrollable stream view.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StreamViewport {
@@ -348,12 +307,6 @@ pub enum Message {
         key: MediaKey,
         animation: Result<GifAnimation, String>,
     },
-    ThreadAutoUpdated {
-        tab_id: TabId,
-        board_code: String,
-        thread_no: u64,
-        result: Result<Thread, ChanTaskError>,
-    },
     ExecuteScreenshotCapture(Box<ChanScreenshotJob>),
     ScreenshotCompleted {
         tab_id: TabId,
@@ -370,33 +323,20 @@ pub enum Message {
     PostStream(PostStreamMessage),
     QuickReply(QuickReplyMessage),
     QuickReplyForTab(TabId, QuickReplyMessage),
-    BoardLoaded {
-        tab_id: TabId,
-        result: Result<IndexPage, String>,
-    },
     PreparedBoardLoaded {
         tab_id: TabId,
         board_code: String,
         page: u32,
+        phase: IngestionPhase,
         result: Result<PreparedBoardData, String>,
-    },
-    ThreadLoaded {
-        tab_id: TabId,
-        result: Result<Thread, ChanTaskError>,
     },
     PreparedThreadLoaded {
         tab_id: TabId,
         board_code: String,
         thread_no: u64,
         is_auto_update: bool,
+        phase: IngestionPhase,
         result: Result<PreparedThreadData, PreparedThreadError>,
-    },
-    ArchivePostThreadResolved {
-        tab_id: TabId,
-        board_code: String,
-        post_no: u64,
-        resolved_thread_no: u64,
-        result: Result<Thread, ChanTaskError>,
     },
     PreparedArchivePostThreadResolved {
         tab_id: TabId,
@@ -418,22 +358,16 @@ pub enum Message {
         post_key: u64,
         resolved_thread_no: Option<u64>,
     },
-    MergedLoaded {
-        tab_id: TabId,
-        result: Result<Vec<MergedPostItem>, String>,
-    },
     PreparedMergedLoaded {
         tab_id: TabId,
         expected_child_ids: Vec<TabId>,
+        phase: IngestionPhase,
         result: Result<PreparedMergedData, String>,
-    },
-    CatalogLoaded {
-        tab_id: TabId,
-        result: Result<CatalogResponse, String>,
     },
     PreparedCatalogLoaded {
         tab_id: TabId,
         board_code: String,
+        phase: IngestionPhase,
         result: Result<PreparedCatalogData, String>,
     },
     PreparedYouPostsLoaded {
@@ -488,4 +422,89 @@ pub enum Message {
         domain: String,
         report: bough_runtime::BrowserCookieImportReport,
     },
+}
+
+impl Message {
+    pub fn prepared_thread(
+        repo: &ChanRepository,
+        is_private: bool,
+        tab_id: TabId,
+        board_code: impl Into<String>,
+        thread_no: u64,
+        is_auto_update: bool,
+        result: Result<Thread, ChanTaskError>,
+    ) -> Self {
+        let board_code = ChanRepository::clean_board(&board_code.into());
+        let prepared = repo
+            .scoped(is_private)
+            .prepare_thread_result_blocking(&board_code, thread_no, result);
+        Self::PreparedThreadLoaded {
+            tab_id,
+            board_code,
+            thread_no,
+            is_auto_update,
+            phase: if is_auto_update {
+                IngestionPhase::RemoteSynced
+            } else {
+                IngestionPhase::DirectSeed
+            },
+            result: prepared,
+        }
+    }
+
+    pub fn prepared_board(
+        repo: &ChanRepository,
+        is_private: bool,
+        tab_id: TabId,
+        board_code: impl Into<String>,
+        page: u32,
+        result: Result<IndexPage, String>,
+    ) -> Self {
+        let board_code = ChanRepository::clean_board(&board_code.into());
+        let scoped = repo.scoped(is_private);
+        let prepared = result.map(|index| scoped.prepare_board_data_blocking(&board_code, index));
+        Self::PreparedBoardLoaded {
+            tab_id,
+            board_code,
+            page,
+            phase: IngestionPhase::RemoteSynced,
+            result: prepared,
+        }
+    }
+
+    pub fn prepared_catalog(
+        repo: &ChanRepository,
+        is_private: bool,
+        tab_id: TabId,
+        board_code: impl Into<String>,
+        result: Result<CatalogResponse, String>,
+    ) -> Self {
+        let board_code = ChanRepository::clean_board(&board_code.into());
+        let scoped = repo.scoped(is_private);
+        let prepared = result.map(|cat| scoped.prepare_catalog_data_blocking(&board_code, cat));
+        Self::PreparedCatalogLoaded {
+            tab_id,
+            board_code,
+            phase: IngestionPhase::RemoteSynced,
+            result: prepared,
+        }
+    }
+
+    pub fn prepared_merged(
+        repo: &ChanRepository,
+        is_private: bool,
+        tab_id: TabId,
+        children: &[ChildThreadInfo],
+        result: Result<Vec<MergedPostItem>, String>,
+    ) -> Self {
+        let expected_child_ids = children.iter().map(|c| c.tab_id).collect();
+        let scoped = repo.scoped(is_private);
+        let prepared = result.map(|posts| scoped.prepare_merged_posts_blocking(posts, children));
+        Self::PreparedMergedLoaded {
+            tab_id,
+            expected_child_ids,
+            phase: IngestionPhase::RemoteSynced,
+            result: prepared,
+        }
+    }
 }

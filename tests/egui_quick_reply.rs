@@ -178,6 +178,25 @@ fn open_url_and_settle(
         .expect("active tab after submit_url")
 }
 
+fn send_thread_loaded(
+    shell: &mut BrowserShell,
+    is_private: bool,
+    tab_id: bough_core::TabId,
+    board: &str,
+    thread_no: u64,
+    thread: Thread,
+) {
+    let repo = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::prepared_thread(&repo, is_private, tab_id, board, thread_no, false, Ok(thread)),
+    );
+}
+
 #[test]
 fn test_quick_reply_docked_and_detached_composer_quoting_destinations_and_preview() {
     let (_sandbox, mut shell, ctx) =
@@ -205,13 +224,7 @@ fn test_quick_reply_docked_and_detached_composer_quoting_destinations_and_previe
             ..Default::default()
         },
     ];
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(Thread::new(posts)),
-        },
-    );
+    send_thread_loaded(&mut shell, false, tab_id, "g", 700, Thread::new(posts));
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
         Message::PostStream(PostStreamMessage::TogglePostYou(701)),
@@ -428,13 +441,7 @@ fn test_quick_reply_ctrl_v_clipboard_text_and_png_paste() {
         .expect("write test png");
 
     let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/750");
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(seeded_thread),
-        },
-    );
+    send_thread_loaded(&mut shell, false, tab_id, "g", 750, seeded_thread);
     shell.run_headless_frame(&ctx, frame_input());
 
     // 1. Copy post text -> open Quick Reply -> press Ctrl+v while comment TextEdit is focused
@@ -554,20 +561,21 @@ fn test_interactive_two_layer_captcha_slider_mouse_drag_arrow_nudging_and_submis
     };
 
     let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/810");
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(Thread {
-                posts: vec![Post {
-                    no: 810,
-                    resto: 0,
-                    time: 1_710_810_000,
-                    com: Some("OP 810".to_string()),
-                    ..Default::default()
-                }],
+    send_thread_loaded(
+        &mut shell,
+        false,
+        tab_id,
+        "g",
+        810,
+        Thread {
+            posts: vec![Post {
+                no: 810,
+                resto: 0,
+                time: 1_710_810_000,
+                com: Some("OP 810".to_string()),
                 ..Default::default()
-            }),
+            }],
+            ..Default::default()
         },
     );
     shell.send_plugin_message::<ChanPlugin>(
@@ -827,20 +835,21 @@ fn test_multi_task_captcha_wizard_and_private_tab_texture_eviction() {
         "Active tab must be a PrivateTab"
     );
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: priv_tab_id,
-            result: Ok(Thread {
-                posts: vec![Post {
-                    no: 920,
-                    resto: 0,
-                    time: 1_710_920_000,
-                    com: Some("Private OP".to_string()),
-                    ..Default::default()
-                }],
+    send_thread_loaded(
+        &mut shell,
+        true,
+        priv_tab_id,
+        "g",
+        920,
+        Thread {
+            posts: vec![Post {
+                no: 920,
+                resto: 0,
+                time: 1_710_920_000,
+                com: Some("Private OP".to_string()),
                 ..Default::default()
-            }),
+            }],
+            ..Default::default()
         },
     );
     shell.send_plugin_message::<ChanPlugin>(
@@ -1003,13 +1012,7 @@ fn test_post_card_inline_delete_confirmation_bar_buttons_toggle_and_shortcuts() 
             ..Default::default()
         },
     ];
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(Thread::new(posts)),
-        },
-    );
+    send_thread_loaded(&mut shell, false, tab_id, "g", 980, Thread::new(posts));
     shell.run_headless_frame(&ctx, frame_input());
 
     // Focus post #981 (j); pressing Shift+D before marking (You) must NOT open delete_confirm
@@ -1258,29 +1261,30 @@ fn test_post_card_inline_delete_confirmation_bar_buttons_toggle_and_shortcuts() 
     // Re-open delete bar on #996 via PostCard '🗑' header button and press Enter shortcut -> full post deletion
     std::thread::sleep(std::time::Duration::from_millis(15));
     shell.run_headless_frame(&ctx, frame_input());
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(Thread {
-                posts: vec![
-                    Post {
-                        no: 980,
-                        resto: 0,
-                        time: 1_710_980_000,
-                        com: Some("OP 980".to_string()),
-                        ..Default::default()
-                    },
-                    Post {
-                        no: 996,
-                        resto: 980,
-                        time: 1_710_980_006,
-                        com: Some("Second reply for full delete".to_string()),
-                        ..Default::default()
-                    },
-                ],
-                ..Default::default()
-            }),
+    send_thread_loaded(
+        &mut shell,
+        false,
+        tab_id,
+        "g",
+        980,
+        Thread {
+            posts: vec![
+                Post {
+                    no: 980,
+                    resto: 0,
+                    time: 1_710_980_000,
+                    com: Some("OP 980".to_string()),
+                    ..Default::default()
+                },
+                Post {
+                    no: 996,
+                    resto: 980,
+                    time: 1_710_980_006,
+                    com: Some("Second reply for full delete".to_string()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
         },
     );
     shell.send_plugin_message::<ChanPlugin>(
@@ -1332,29 +1336,30 @@ fn test_post_card_inline_delete_confirmation_bar_buttons_toggle_and_shortcuts() 
     // Settle any fixture refresh, then apply full-post DeleteCompleted and verify ghost post + Deleted badge
     std::thread::sleep(std::time::Duration::from_millis(15));
     shell.run_headless_frame(&ctx, frame_input());
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(Thread {
-                posts: vec![
-                    Post {
-                        no: 980,
-                        resto: 0,
-                        time: 1_710_980_000,
-                        com: Some("OP 980".to_string()),
-                        ..Default::default()
-                    },
-                    Post {
-                        no: 996,
-                        resto: 980,
-                        time: 1_710_980_006,
-                        com: Some("Second reply for full delete".to_string()),
-                        ..Default::default()
-                    },
-                ],
-                ..Default::default()
-            }),
+    send_thread_loaded(
+        &mut shell,
+        false,
+        tab_id,
+        "g",
+        980,
+        Thread {
+            posts: vec![
+                Post {
+                    no: 980,
+                    resto: 0,
+                    time: 1_710_980_000,
+                    com: Some("OP 980".to_string()),
+                    ..Default::default()
+                },
+                Post {
+                    no: 996,
+                    resto: 980,
+                    time: 1_710_980_006,
+                    com: Some("Second reply for full delete".to_string()),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
         },
     );
     shell.send_plugin_message::<ChanPlugin>(
@@ -1408,19 +1413,20 @@ fn test_quick_reply_trilinear_mipmap_textures_and_custom_site_signin_label() {
     }
 
     let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/750");
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(Thread {
-                posts: vec![Post {
-                    no: 750,
-                    resto: 0,
-                    com: Some("OP 750".to_string()),
-                    ..Default::default()
-                }],
+    send_thread_loaded(
+        &mut shell,
+        false,
+        tab_id,
+        "g",
+        750,
+        Thread {
+            posts: vec![Post {
+                no: 750,
+                resto: 0,
+                com: Some("OP 750".to_string()),
                 ..Default::default()
-            }),
+            }],
+            ..Default::default()
         },
     );
     shell.run_headless_frame(&ctx, frame_input());
@@ -1528,7 +1534,9 @@ fn test_multi_viewport_keyboard_routing_secondary_window_settings_and_detached_q
     let store = shell
         .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
         .expect("chan")
-        .archive
+        .repo
+        .maintenance()
+        .archive()
         .clone();
     let op_time = 1_710_770_000_u64;
     let thread_dir = store.thread_dir("g", op_time, 770);
@@ -1558,13 +1566,7 @@ fn test_multi_viewport_keyboard_routing_secondary_window_settings_and_detached_q
     };
     store.save_thread("g", 770, &thread).expect("save thread");
     let g_tid = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/770");
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: g_tid,
-            result: Ok(thread),
-        },
-    );
+    send_thread_loaded(&mut shell, false, g_tid, "g", 770, thread);
     shell.run_headless_frame(&ctx, frame_input());
 
     // Copy post media to populate clipboard with an RGBA image, then open & detach QuickReply for g_tid
@@ -1958,20 +1960,21 @@ fn test_quick_reply_detached_panel_declares_post_window_instance_and_rschan_clas
     shell.run_headless_frame(&ctx, frame_input());
 
     let tid = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/901");
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: tid,
-            result: Ok(Thread {
-                posts: vec![Post {
-                    no: 901,
-                    resto: 0,
-                    sub: Some("WM Class Thread".to_string()),
-                    com: Some("Testing detached WM_CLASS instance".to_string()),
-                    ..Default::default()
-                }],
+    send_thread_loaded(
+        &mut shell,
+        false,
+        tid,
+        "g",
+        901,
+        Thread {
+            posts: vec![Post {
+                no: 901,
+                resto: 0,
+                sub: Some("WM Class Thread".to_string()),
+                com: Some("Testing detached WM_CLASS instance".to_string()),
                 ..Default::default()
-            }),
+            }],
+            ..Default::default()
         },
     );
     shell.run_headless_frame(&ctx, frame_input());
@@ -2040,13 +2043,7 @@ fn test_egui_quoting_posts_inserts_at_cursor_position_not_at_end() {
             ..Default::default()
         },
     ];
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(Thread::new(posts)),
-        },
-    );
+    send_thread_loaded(&mut shell, false, tab_id, "g", 7500, Thread::new(posts));
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
         Message::QuickReply(QuickReplyMessage::Open),

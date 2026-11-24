@@ -226,12 +226,22 @@ fn test_egui_all_5_chan_settings_sections_notes_settings_and_321_item_cross_plug
             }
         })
         .collect();
+    let repo = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::ThreadLoaded {
-            tab_id: chan_tab_id,
-            result: Ok(Thread::new(posts)),
-        },
+        rschan::Message::prepared_thread(
+            &repo,
+            false,
+            chan_tab_id,
+            "g",
+            110_203_754,
+            false,
+            Ok(Thread::new(posts)),
+        ),
     );
 
     // Select `container_id` — heterogeneous (`chan` + `notes`) auto-resolves to `UnifiedFeed`!
@@ -471,11 +481,21 @@ fn test_egui_ui_scale_general_setting_and_shortcuts_never_mismatch_pixels_per_po
         .focused_tree()
         .and_then(|t| t.active_tab_id)
         .expect("thread_tid");
+    let repo = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::ThreadLoaded {
-            tab_id: thread_tid,
-            result: Ok(Thread {
+        rschan::Message::prepared_thread(
+            &repo,
+            false,
+            thread_tid,
+            "g",
+            950_000,
+            false,
+            Ok(Thread {
                 posts: vec![
                     Post {
                         no: 950_000,
@@ -496,7 +516,7 @@ fn test_egui_ui_scale_general_setting_and_shortcuts_never_mismatch_pixels_per_po
                 ],
                 ..Default::default()
             }),
-        },
+        ),
     );
     let out_1x = shell.run_headless_frame(&ctx, base_raw());
     assert_output_tessellates_without_ppp_mismatch(&ctx, &out_1x, "thread 1.0x");
@@ -704,7 +724,7 @@ fn test_egui_external_archives_and_network_settings_section_mutates_rate_limiter
     assert_eq!(chan.settings.archive_api_min_interval_ms, 1400);
     assert_eq!(chan.settings.archive_media_max_concurrent, 4);
 
-    let live_cfg = chan.client.rate_limit_config();
+    let live_cfg = chan.repo.rate_limit_config();
     assert!(!live_cfg.enforce_rate_limits);
     assert_eq!(live_cfg.chan_api_min_interval_ms, 1100);
     assert_eq!(live_cfg.chan_media_max_concurrent, 7);
@@ -723,7 +743,7 @@ fn test_egui_external_archives_and_network_settings_section_mutates_rate_limiter
     assert_eq!(chan.settings.archive_api_min_interval_ms, 1500);
     assert_eq!(chan.settings.archive_media_max_concurrent, 3);
     assert_eq!(
-        chan.client.rate_limit_config(),
+        chan.repo.rate_limit_config(),
         chan.settings.rate_limit_config()
     );
 }

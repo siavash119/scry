@@ -49,7 +49,7 @@ pub fn ui_archive_view(
 ) {
     let p = ctx.palette;
     let session = snap.tab(tab_id).unwrap_or(&core.default_state);
-    let archive = core.archive_for_tab(snap.tabs, snap.topology(), tab_id);
+    let is_private = ctx.is_private || core.is_tab_private(snap.tabs, snap.topology(), tab_id);
     let tab_kind = TabKind::View(route.clone());
     let font_scale = core.settings.effective_post_font_scale();
     let width_mode = core.settings.post_card_width_mode;
@@ -281,7 +281,7 @@ pub fn ui_archive_view(
                             vp_h,
                             core,
                             session,
-                            archive,
+                            is_private,
                             snap.media,
                             rich_comments,
                             ctx,
@@ -436,7 +436,7 @@ fn render_archive_record_card(
     vp_h: f32,
     core: &ChanCore,
     session: &TabSession,
-    archive: Option<&crate::model::archive_store::ArchiveStore>,
+    is_private: bool,
     media_store: &MediaStore,
     comment_cache: &RefCell<
         std::collections::HashMap<
@@ -491,8 +491,8 @@ fn render_archive_record_card(
     let op_post = record.to_op_post();
     let configured_media = configure_egui_post_media(EguiPostMediaConfig {
         tab_id: Some(tab_id),
-        client: &core.client,
-        archive,
+        repo: &core.repo,
+        is_private,
         board_code: &record.board,
         thread_no,
         post: &op_post,

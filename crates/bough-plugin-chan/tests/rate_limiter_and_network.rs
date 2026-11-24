@@ -723,7 +723,7 @@ async fn test_same_thread_10s_poll_guard_bypass_toggle_and_app_settings_persiste
     // 3. Disabling enforce_rate_limits via ChanCore / ChanClient bypasses client-side 1050ms & 10s delays immediately,
     //    while STILL honoring server 429 Retry-After: 2!
     let mut core = ChanCore::with_settings(custom_settings.clone());
-    assert!(core.client.rate_limit_config().enforce_rate_limits);
+    assert!(core.repo.rate_limit_config().enforce_rate_limits);
     core.settings.enforce_rate_limits = false;
     client.apply_rate_limits(core.settings.rate_limit_config());
 

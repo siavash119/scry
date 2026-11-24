@@ -30,7 +30,7 @@ impl ChanCore {
         thread_no: u64,
         fallback_time: u64,
     ) -> u64 {
-        let clean = crate::model::archive_store::ArchiveStore::clean_board(board_code);
+        let clean = crate::model::repository::ChanRepository::clean_board(board_code);
         if let Some(t) = tabs
             .get(tab_id)
             .and_then(|s| s.cross_threads().get(&(clean.clone(), thread_no)))
@@ -41,8 +41,8 @@ impl ChanCore {
         }
         if !self.is_tab_private(tabs, topo, tab_id)
             && let Some(t) = self
-                .public_cross_threads
-                .get(&(clean.clone(), thread_no))
+                .repo
+                .get_public_cross_thread(&clean, thread_no)
                 .and_then(|t| t.op().map(|op| op.time))
                 .filter(|&t| t > 0)
         {
@@ -109,6 +109,7 @@ impl ChanCore {
         outcome: MediaToggleOutcome,
     ) -> PluginTask<Message> {
         let is_private = self.is_tab_private(tabs, topo, tab_id);
+        let scoped_repo = self.repo.scoped(is_private);
         match outcome {
             MediaToggleOutcome::None | MediaToggleOutcome::Collapsed => PluginTask::none(),
             MediaToggleOutcome::OpenVideo {
@@ -116,20 +117,16 @@ impl ChanCore {
                 thread_no,
                 board_code,
             } => {
-                let client = self.client.for_tab(is_private);
-                let store = self
-                    .archive_for_tab(tabs, topo, tab_id)
-                    .filter(|s| {
-                        self.settings.auto_archive
-                            || s.find_thread_dir(&board_code, thread_no).is_some()
-                    })
-                    .cloned();
                 let op_time =
                     self.op_time_for_thread(tabs, topo, tab_id, &board_code, thread_no, post.time);
                 if self.is_sandboxed() {
                     PluginTask::perform(
                         download_thread_post_original(
-                            client, store, board_code, thread_no, op_time, post,
+                            scoped_repo,
+                            board_code,
+                            thread_no,
+                            op_time,
+                            post,
                         ),
                         move |(p_no, result)| Message::OriginalMediaDownloaded {
                             tab_id,
@@ -140,7 +137,12 @@ impl ChanCore {
                 } else {
                     PluginTask::perform(
                         download_and_open_video(
-                            client, store, board_code, thread_no, op_time, post, false,
+                            scoped_repo,
+                            board_code,
+                            thread_no,
+                            op_time,
+                            post,
+                            false,
                         ),
                         move |(p_no, result)| Message::OriginalMediaDownloaded {
                             tab_id,
@@ -155,29 +157,26 @@ impl ChanCore {
                 thread_no,
                 board_code,
             } => {
-                let store_ref = self.archive_for_tab(tabs, topo, tab_id).filter(|s| {
-                    self.settings.auto_archive
-                        || s.find_thread_dir(&board_code, thread_no).is_some()
-                });
                 let is_gif = post
                     .ext
                     .as_deref()
                     .is_some_and(|e| e.eq_ignore_ascii_case(".gif"));
                 if !is_gif
-                    && self
-                        .client
-                        .resolve_thread_media(store_ref, &board_code, thread_no, &post)
+                    && scoped_repo
+                        .resolve_thread_media(&board_code, thread_no, &post)
                         .is_some()
                 {
                     return PluginTask::none();
                 }
-                let client = self.client.for_tab(is_private);
-                let store = store_ref.cloned();
                 let op_time =
                     self.op_time_for_thread(tabs, topo, tab_id, &board_code, thread_no, post.time);
                 PluginTask::perform(
                     download_thread_post_original(
-                        client, store, board_code, thread_no, op_time, post,
+                        scoped_repo,
+                        board_code,
+                        thread_no,
+                        op_time,
+                        post,
                     ),
                     move |(p_no, result)| Message::OriginalMediaDownloaded {
                         tab_id,

@@ -107,6 +107,104 @@ fn open_url_and_settle(
     active_id
 }
 
+fn send_egui_thread_loaded(
+    shell: &mut BrowserShell,
+    tab_id: bough_core::TabId,
+    result: Result<Thread, rschan::model::api::ChanTaskError>,
+) {
+    let (board, thread_no, is_priv) = shell
+        .workspace()
+        .get_tab(tab_id)
+        .map(|n| {
+            let is_priv = n.is_private;
+            match &n.kind {
+                ShellTabKind::View(r) => match r.decode_payload::<rschan::model::tab::ChanRoute>() {
+                    Some(rschan::model::tab::ChanRoute::Thread {
+                        board_code,
+                        thread_no,
+                        ..
+                    }) => (board_code, thread_no, is_priv),
+                    _ => ("g".to_string(), 1, is_priv),
+                },
+                _ => ("g".to_string(), 1, is_priv),
+            }
+        })
+        .unwrap_or(("g".to_string(), 1, false));
+    let repo = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::prepared_thread(&repo, is_priv, tab_id, board, thread_no, false, result),
+    );
+}
+
+fn send_egui_board_loaded(
+    shell: &mut BrowserShell,
+    tab_id: bough_core::TabId,
+    result: Result<rschan::model::api::IndexPage, String>,
+) {
+    let (board, page, is_priv) = shell
+        .workspace()
+        .get_tab(tab_id)
+        .map(|n| {
+            let is_priv = n.is_private;
+            match &n.kind {
+                ShellTabKind::View(r) => match r.decode_payload::<rschan::model::tab::ChanRoute>() {
+                    Some(rschan::model::tab::ChanRoute::Board {
+                        board_code, page, ..
+                    }) => (board_code, page, is_priv),
+                    _ => ("g".to_string(), 1, is_priv),
+                },
+                _ => ("g".to_string(), 1, is_priv),
+            }
+        })
+        .unwrap_or(("g".to_string(), 1, false));
+    let repo = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::prepared_board(&repo, is_priv, tab_id, board, page, result),
+    );
+}
+
+fn send_egui_catalog_loaded(
+    shell: &mut BrowserShell,
+    tab_id: bough_core::TabId,
+    result: Result<rschan::model::api::catalog::CatalogResponse, String>,
+) {
+    let (board, is_priv) = shell
+        .workspace()
+        .get_tab(tab_id)
+        .map(|n| {
+            let is_priv = n.is_private;
+            match &n.kind {
+                ShellTabKind::View(r) => match r.decode_payload::<rschan::model::tab::ChanRoute>() {
+                    Some(rschan::model::tab::ChanRoute::Catalog { board_code, .. }) => {
+                        (board_code, is_priv)
+                    }
+                    _ => ("g".to_string(), is_priv),
+                },
+                _ => ("g".to_string(), is_priv),
+            }
+        })
+        .unwrap_or(("g".to_string(), false));
+    let repo = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::prepared_catalog(&repo, is_priv, tab_id, board, result),
+    );
+}
+
 #[test]
 fn test_thread_post_stream_renders_post_cards_width_modes_and_vim_navigation() {
     let (_sandbox, mut shell, ctx) =
@@ -153,13 +251,7 @@ fn test_thread_post_stream_renders_post_cards_width_modes_and_vim_navigation() {
         })
         .collect();
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(Thread::new(posts)),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(Thread::new(posts)));
     // Mark #500101 as `(You)` so #500101 renders `(You)` and #500102 renders `↩ (You)`
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
@@ -369,13 +461,7 @@ fn test_board_index_renders_op_omitted_summary_preview_replies_collapsible_comme
         }],
     };
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::BoardLoaded {
-            tab_id: board_tab,
-            result: Ok(index_page),
-        },
-    );
+    send_egui_board_loaded(&mut shell, board_tab, Ok(index_page));
 
     let out = shell.run_headless_frame(&ctx, frame_input());
     assert!(
@@ -459,13 +545,7 @@ fn test_catalog_grid_renders_2d_wrapping_cards_sort_filter_and_child_background_
         })
         .collect();
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::CatalogLoaded {
-            tab_id: cat_tab,
-            result: Ok(vec![CatalogPage { page: 1, threads }]),
-        },
-    );
+    send_egui_catalog_loaded(&mut shell, cat_tab, Ok(vec![CatalogPage { page: 1, threads }]));
 
     let out_wide = shell.run_headless_frame(
         &ctx,
@@ -787,13 +867,7 @@ fn test_selectable_layout_job_quotes_greentext_urls_nested_replies_jumplist_and_
         });
     }
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(Thread::new(posts)),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(Thread::new(posts)));
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
         Message::PostStream(rschan::core::PostStreamMessage::TogglePostYou(510_001)),
@@ -1223,7 +1297,7 @@ fn test_post_stream_modes_media_zoom_search_and_plugin_merged_container() {
     ];
     let t1 = Thread::new(t1_posts.clone());
     {
-        let store = &shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan").archive;
+        let store = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan").repo.maintenance().archive().clone();
         store
             .save_thread("g", 610_000, &t1)
             .expect("save t1 to archive");
@@ -1243,13 +1317,7 @@ fn test_post_stream_modes_media_zoom_search_and_plugin_merged_container() {
         store.invalidate_negative_caches();
     }
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: thread1_tab,
-            result: Ok(t1),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, thread1_tab, Ok(t1));
     let out_t1 = shell.run_headless_frame(&ctx, frame_input());
     assert!(contains_rendered_substr(&out_t1, "▶ WEBM"));
 
@@ -1352,11 +1420,7 @@ fn test_post_stream_modes_media_zoom_search_and_plugin_merged_container() {
     // Open a second child thread under `container_id`, then switch to `container_id` to verify `PluginMerged`!
     shell.execute_shell_command(Some(wid), ShellCommand::SwitchParentTab);
     let thread2_tab = open_url_and_settle(&mut shell, &ctx, screen, "/a/thread/720000");
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: thread2_tab,
-            result: Ok(Thread {
+    send_egui_thread_loaded(&mut shell, thread2_tab, Ok(Thread {
                 posts: vec![Post {
                     no: 720_000,
                     resto: 0,
@@ -1367,9 +1431,7 @@ fn test_post_stream_modes_media_zoom_search_and_plugin_merged_container() {
                     ..Default::default()
                 }],
                 ..Default::default()
-            }),
-        },
-    );
+            }));
 
     shell.execute_shell_command(Some(wid), ShellCommand::SwitchParentTab);
     assert_eq!(
@@ -1489,7 +1551,8 @@ fn test_egui_autoscroll_1200_post_400_image_100_scroll_benchmark() {
     let thread = Thread::new(posts);
     {
         let chan = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan plugin");
-        let store = &chan.archive;
+        let maint = chan.repo.maintenance();
+        let store = maint.archive();
         store
             .save_thread("g", thread_no, &thread)
             .expect("save 1200-post thread");
@@ -1503,26 +1566,27 @@ fn test_egui_autoscroll_1200_post_400_image_100_scroll_benchmark() {
             std::fs::write(&thumb_path, &jpeg_variants[k % jpeg_variants.len()])
                 .expect("write thumbnail JPEG");
         }
-        store.invalidate_negative_caches();
+        maint.warm_thread_media("g", thread_no, &thread);
         let resolved_thumbs = thread
             .posts
             .iter()
             .filter(|p| {
-                chan.client
-                    .resolve_thread_thumbnail(Some(store), "g", thread_no, p)
+                chan.repo
+                    .peek_media(
+                        false,
+                        rschan::model::repository::MediaQuery::ThreadThumbnail {
+                            board: "g",
+                            thread_no,
+                            post: p,
+                        },
+                    )
                     .is_some()
             })
             .count();
         assert_eq!(resolved_thumbs, 400);
     }
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: thread_tab,
-            result: Ok(thread),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, thread_tab, Ok(thread));
 
     let mut sim_time = 10.0_f64;
     for _ in 0..3 {
@@ -1708,13 +1772,7 @@ fn test_egui_reply_backlink_pills_wrap_cleanly_within_card_width() {
         });
     }
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(Thread::new(posts)),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(Thread::new(posts)));
     shell.run_headless_frame(&ctx, frame_input());
     shell.run_headless_frame(&ctx, frame_input());
 
@@ -1796,13 +1854,7 @@ fn test_egui_j_at_bottom_of_thread_stays_at_bottom_without_jumping_or_reselectin
         })
         .collect();
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(Thread::new(posts)),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(Thread::new(posts)));
     shell.run_headless_frame(&ctx, frame_input());
 
     // Sweep down through the thread so VirtualList measures real card heights down to the tail,
@@ -1964,10 +2016,7 @@ fn test_egui_image_expansion_preserves_scroll_and_succeeds_across_repeated_and_a
 
     let thread = Thread::new(posts.clone());
     let async_full_path = {
-        let store = &shell
-            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
-            .expect("chan")
-            .archive;
+        let store = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan").repo.maintenance().archive().clone();
         store
             .save_thread("g", 830_000, &thread)
             .expect("save thread");
@@ -1996,13 +2045,7 @@ fn test_egui_image_expansion_preserves_scroll_and_succeeds_across_repeated_and_a
         img_dir.join(format!("{}.png", 1_715_830_000_042_u64))
     };
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(thread),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(thread));
     shell.run_headless_frame(&ctx, frame_input());
 
     // Scroll smoothly down in wheel increments so posts 0..45 are genuinely laid out in VirtualList
@@ -2296,13 +2339,7 @@ fn test_egui_catalog_post_header_wraps_and_never_overflows_card_bounds() {
         },
     ];
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::CatalogLoaded {
-            tab_id: cat_tab,
-            result: Ok(vec![CatalogPage { page: 1, threads }]),
-        },
-    );
+    send_egui_catalog_loaded(&mut shell, cat_tab, Ok(vec![CatalogPage { page: 1, threads }]));
 
     let out = shell.run_headless_frame(
         &ctx,
@@ -2486,10 +2523,7 @@ fn test_egui_expanding_image_never_loses_selected_post_to_posts_above() {
 
     let thread = Thread::new(posts.clone());
     {
-        let store = &shell
-            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
-            .expect("chan")
-            .archive;
+        let store = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan").repo.maintenance().archive().clone();
         store
             .save_thread("g", 850_000, &thread)
             .expect("save thread");
@@ -2506,13 +2540,7 @@ fn test_egui_expanding_image_never_loses_selected_post_to_posts_above() {
         store.invalidate_negative_caches();
     }
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(thread),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(thread));
     shell.run_headless_frame(&ctx, frame_input());
 
     // Step down to post #850050 (`focused_idx == 50`) using `j` so #850050 sits at the bottom of
@@ -2735,10 +2763,7 @@ fn test_egui_gallery_cards_layout_vertically_wrap_rows_and_fit_within_190px() {
 
     let thread = Thread::new(posts.clone());
     {
-        let store = &shell
-            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
-            .expect("chan")
-            .archive;
+        let store = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan").repo.maintenance().archive().clone();
         store
             .save_thread("g", 860_000, &thread)
             .expect("save thread");
@@ -2757,13 +2782,7 @@ fn test_egui_gallery_cards_layout_vertically_wrap_rows_and_fit_within_190px() {
         store.invalidate_negative_caches();
     }
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(thread),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(thread));
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
         Message::PostStream(rschan::core::PostStreamMessage::ViewModeChanged(
@@ -2862,13 +2881,7 @@ fn test_egui_view_mode_switching_all_images_gallery_preserves_and_scrolls_to_sel
         })
         .collect();
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(Thread::new(posts)),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(Thread::new(posts)));
     shell.run_headless_frame(&ctx, frame_input());
 
     let switch_mode_and_settle =
@@ -3057,10 +3070,7 @@ fn test_egui_toggle_all_inline_expand_and_contract_keeps_selected_post_in_view()
 
     let thread = Thread::new(posts.clone());
     {
-        let store = &shell
-            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
-            .expect("chan")
-            .archive;
+        let store = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan").repo.maintenance().archive().clone();
         store
             .save_thread("g", 880_000, &thread)
             .expect("save thread");
@@ -3077,13 +3087,7 @@ fn test_egui_toggle_all_inline_expand_and_contract_keeps_selected_post_in_view()
         store.invalidate_negative_caches();
     }
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(thread),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(thread));
     shell.run_headless_frame(&ctx, frame_input());
 
     let press_shift_e_and_settle = |shell: &mut BrowserShell, ctx: &egui::Context| {
@@ -3363,10 +3367,7 @@ fn test_egui_expanding_all_media_never_pushes_zoomed_in_selected_post_out_of_vie
 
     let thread = Thread::new(posts.clone());
     {
-        let store = &shell
-            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
-            .expect("chan")
-            .archive;
+        let store = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan").repo.maintenance().archive().clone();
         store
             .save_thread("g", 885_000, &thread)
             .expect("save thread");
@@ -3385,13 +3386,7 @@ fn test_egui_expanding_all_media_never_pushes_zoomed_in_selected_post_out_of_vie
 
     // Case 0: Full 95-post thread, select near-bottom image post #885092 (`idx = 92`), zoom it (`z`),
     // then press `Shift+E` (Expand All) while async `OriginalMediaDownloaded` arrives between Frame 1 and Frame 2!
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(thread.clone()),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(thread.clone()));
     shell.run_headless_frame(&ctx, frame_input());
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
@@ -3496,10 +3491,7 @@ fn test_egui_expanding_all_media_never_pushes_zoomed_in_selected_post_out_of_vie
         .collect();
     let thread_b = Thread::new(posts_b.clone());
     {
-        let store = &shell
-            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
-            .expect("chan")
-            .archive;
+        let store = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan").repo.maintenance().archive().clone();
         store
             .save_thread("g", 886_000, &thread_b)
             .expect("save thread_b");
@@ -3515,13 +3507,7 @@ fn test_egui_expanding_all_media_never_pushes_zoomed_in_selected_post_out_of_vie
         }
         store.invalidate_negative_caches();
     }
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: tab_b,
-            result: Ok(thread_b),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, tab_b, Ok(thread_b));
     shell.run_headless_frame(&ctx, frame_input());
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
@@ -3584,9 +3570,7 @@ fn test_egui_expanding_all_media_never_pushes_zoomed_in_selected_post_out_of_vie
     // Now `OriginalMediaDownloaded` for #886080 arrives right after Frame 0 (realistic ~16ms async completion)!
     let full_disk_key = bough_core::MediaKey::Disk(
         shell
-            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
-            .expect("chan")
-            .archive
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan").repo.maintenance().archive()
             .resolve_thread_dir("g", op_time, 886_000)
             .join("images")
             .join(format!("{}.png", posts_b[80].tim.expect("tim"))),
@@ -3691,10 +3675,7 @@ fn test_egui_scrollbar_drag_hold_still_never_flashes_between_scroll_positions() 
 
     let thread = Thread::new(posts.clone());
     {
-        let store = &shell
-            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
-            .expect("chan")
-            .archive;
+        let store = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan").repo.maintenance().archive().clone();
         store
             .save_thread("g", 890_000, &thread)
             .expect("save thread");
@@ -3711,13 +3692,7 @@ fn test_egui_scrollbar_drag_hold_still_never_flashes_between_scroll_positions() 
         store.invalidate_negative_caches();
     }
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(thread),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(thread));
     shell.run_headless_frame(&ctx, frame_input());
 
     // Expand all media (`Shift+E`) so cards are tall (~400px average) and settle at top
@@ -3873,9 +3848,7 @@ fn test_egui_expanded_original_never_flashes_back_to_thumbnail_after_loading() {
 
     {
         let store = shell
-            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
-            .expect("chan")
-            .archive
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan").repo.maintenance().archive()
             .clone();
         store
             .save_thread("g", 910_000, &thread)
@@ -3901,13 +3874,7 @@ fn test_egui_expanded_original_never_flashes_back_to_thumbnail_after_loading() {
         store.invalidate_negative_caches();
     }
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(thread),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(thread));
 
     // 1. Warm thumbnail texture in collapsed state
     let mut thumb_tex_id = None;
@@ -4100,13 +4067,7 @@ fn test_egui_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits
     ];
     let thread = Thread::new(posts.clone());
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: thread_tab,
-            result: Ok(thread),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, thread_tab, Ok(thread));
     // Mark #920001 as (You), nest #920001 inside #920002, and enable in-page search highlight (`/` -> "needle" -> Enter -> Esc)
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
@@ -4329,18 +4290,12 @@ fn test_egui_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits
 
     // 4. Board view sticky OP + preview reply with short comments in Tight mode
     let board_tab = open_url_and_settle(&mut shell, &ctx, wide_screen, "/g/");
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::BoardLoaded {
-            tab_id: board_tab,
-            result: Ok(IndexPage {
+    send_egui_board_loaded(&mut shell, board_tab, Ok(IndexPage {
                 threads: vec![PageThread {
                     posts: vec![posts[0].clone(), posts[1].clone()],
                     ..Default::default()
                 }],
-            }),
-        },
-    );
+            }));
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
         Message::Board(BoardMessage::TogglePostYou(920_000)),
@@ -4450,13 +4405,7 @@ fn test_egui_post_selection_includes_post_number_skips_replies_label_and_post_fo
         });
     }
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(Thread::new(posts)),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(Thread::new(posts)));
     settle_frames(&mut shell, &ctx);
 
     let op_card_rect = bough_egui::card_rect_by_id(
@@ -4638,13 +4587,7 @@ fn test_egui_post_header_and_filename_compact_spacing_on_you_and_search_match_po
         make_file_post(960_003, 960_000, "Short needle text."),
     ];
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(Thread::new(posts)),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(Thread::new(posts)));
     // Mark #960001 and #960003 as `(You)` (adds `(You)` pill + right-side `🗑` delete button + 2px border)
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
@@ -4771,13 +4714,7 @@ fn test_egui_comment_galleys_never_corrupt_atlas_uvs_across_scaling_and_style_up
         },
     ];
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(Thread::new(posts)),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(Thread::new(posts)));
     let _ = shell.run_headless_frame(&ctx, raw());
     let _ = shell.run_headless_frame(&ctx, raw());
 
@@ -4948,11 +4885,7 @@ fn test_egui_gallery_and_catalog_j_at_last_item_never_flashes_blank_frame() {
     //    sole item immediately emits `ScrollOp::SnapBottom` and must NEVER shift the sole card
     //    off-screen (`-999,000px`) or produce a negative scroll offset!
     let single_gal_tab = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/969000");
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: single_gal_tab,
-            result: Ok(Thread {
+    send_egui_thread_loaded(&mut shell, single_gal_tab, Ok(Thread {
                 posts: vec![Post {
                     no: 969_000,
                     resto: 0,
@@ -4969,9 +4902,7 @@ fn test_egui_gallery_and_catalog_j_at_last_item_never_flashes_blank_frame() {
                     ..Default::default()
                 }],
                 ..Default::default()
-            }),
-        },
-    );
+            }));
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
         Message::PostStream(PostStreamMessage::ViewModeChanged(ThreadViewMode::Gallery)),
@@ -5017,13 +4948,7 @@ fn test_egui_gallery_and_catalog_j_at_last_item_never_flashes_blank_frame() {
             ..Default::default()
         })
         .collect();
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: gal_tab,
-            result: Ok(Thread::new(posts)),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, gal_tab, Ok(Thread::new(posts)));
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
         Message::PostStream(PostStreamMessage::ViewModeChanged(ThreadViewMode::Gallery)),
@@ -5072,13 +4997,7 @@ fn test_egui_gallery_and_catalog_j_at_last_item_never_flashes_blank_frame() {
             ..Default::default()
         })
         .collect();
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::CatalogLoaded {
-            tab_id: cat_tab,
-            result: Ok(vec![CatalogPage { page: 1, threads }]),
-        },
-    );
+    send_egui_catalog_loaded(&mut shell, cat_tab, Ok(vec![CatalogPage { page: 1, threads }]));
     let _ = shell.run_headless_frame(&ctx, raw());
     let _ = shell.run_headless_frame(&ctx, raw());
 
@@ -5276,7 +5195,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
         )
         .expect("encode full png");
 
-        let store = &shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan").archive;
+        let store = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan").repo.maintenance().archive().clone();
         store
             .save_thread("g", 990_000, &thread_data)
             .expect("save thread");
@@ -5287,13 +5206,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
         std::fs::write(tdir.join("1716000000049.png"), &full_buf).expect("write full 49");
         store.invalidate_negative_caches();
     }
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(thread_data),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(thread_data));
     let init_out = shell.run_headless_frame(&ctx, raw());
     let _ = run_reactive_until_idle(&mut shell, &ctx, init_out);
 
@@ -5496,11 +5409,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
 
     // Scenario D: Short 2-post thread (initially fits in 1 screen, `scroll_y == 0`) -> click bottom image!
     let short_tab = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/991000");
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: short_tab,
-            result: Ok(Thread {
+    send_egui_thread_loaded(&mut shell, short_tab, Ok(Thread {
                 posts: vec![
                     Post {
                         no: 991_000,
@@ -5528,9 +5437,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
                     },
                 ],
                 ..Default::default()
-            }),
-        },
-    );
+            }));
     let out_short_init = shell.run_headless_frame(&ctx, raw());
     let _ = run_reactive_until_idle(&mut shell, &ctx, out_short_init);
     let short_before = bough_egui::card_rect_by_id(
@@ -5649,13 +5556,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
             }
         })
         .collect();
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: wheel_tab,
-            result: Ok(Thread::new(wheel_posts)),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, wheel_tab, Ok(Thread::new(wheel_posts)));
     let out_wheel_init = shell.run_headless_frame(&ctx, raw());
     let _ = run_reactive_until_idle(&mut shell, &ctx, out_wheel_init);
 
@@ -5938,13 +5839,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
             }
         })
         .collect();
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: img_only_tab,
-            result: Ok(Thread::new(img_only_posts)),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, img_only_tab, Ok(Thread::new(img_only_posts)));
     let out_j_init = run_timed(&mut shell, Vec::new());
     let _ = run_timed_until_idle(&mut shell, out_j_init);
     shell.apply_settings_event(bough_runtime::SettingsEvent::ui(
@@ -6141,15 +6036,9 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
             }
         })
         .collect();
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::BoardLoaded {
-            tab_id: board_tab,
-            result: Ok(rschan::model::api::IndexPage {
+    send_egui_board_loaded(&mut shell, board_tab, Ok(rschan::model::api::IndexPage {
                 threads: board_threads,
-            }),
-        },
-    );
+            }));
     let out_k_init = run_timed(&mut shell, Vec::new());
     let _ = run_timed_until_idle(&mut shell, out_k_init);
     // Jump to bottom of board index (`G`)
@@ -6403,13 +6292,7 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
             ..Default::default()
         },
     ];
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: thread_tab,
-            result: Ok(Thread::new(posts)),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, thread_tab, Ok(Thread::new(posts)));
 
     // 1. Thread View (`Tight` and `Expand` modes): focusing (`j`/`k`), multi-selecting (`☐` -> `✓`), and inline nested reply focusing (`c` + `J`/`K`)!
     for mode in [PostCardWidthMode::Tight, PostCardWidthMode::Expand] {
@@ -6681,15 +6564,9 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
             }
         })
         .collect();
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::BoardLoaded {
-            tab_id: board_tab,
-            result: Ok(rschan::model::api::IndexPage {
+    send_egui_board_loaded(&mut shell, board_tab, Ok(rschan::model::api::IndexPage {
                 threads: board_threads,
-            }),
-        },
-    );
+            }));
     let out_brd_0 = press_key(&mut shell, &ctx, egui::Key::G, false);
     let bop0_focused = bough_egui::card_rect_by_id(
         &ctx,
@@ -6765,16 +6642,10 @@ fn test_egui_selecting_or_highlighting_post_never_shifts_inner_contents_across_v
             ..Default::default()
         })
         .collect();
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::CatalogLoaded {
-            tab_id: cat_tab,
-            result: Ok(vec![CatalogPage {
+    send_egui_catalog_loaded(&mut shell, cat_tab, Ok(vec![CatalogPage {
                 page: 1,
                 threads: cat_threads,
-            }]),
-        },
-    );
+            }]));
     let out_cat_0 = press_key(&mut shell, &ctx, egui::Key::G, false);
     let cat0_focused = bough_egui::card_rect_by_id(
         &ctx,
@@ -7023,13 +6894,7 @@ fn test_egui_middle_mouse_click_toggles_autoscroll_and_hold_drag_exits_on_releas
             ..Default::default()
         })
         .collect();
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(Thread::new(posts)),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(Thread::new(posts)));
     let _ = run_events(&mut shell, Vec::new());
     let _ = run_events(&mut shell, Vec::new());
 
@@ -7205,16 +7070,10 @@ fn test_egui_middle_mouse_click_toggles_autoscroll_and_hold_drag_exits_on_releas
             ..Default::default()
         })
         .collect();
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::CatalogLoaded {
-            tab_id: cat_tab,
-            result: Ok(vec![CatalogPage {
+    send_egui_catalog_loaded(&mut shell, cat_tab, Ok(vec![CatalogPage {
                 page: 1,
                 threads: cat_threads,
-            }]),
-        },
-    );
+            }]));
     let _ = run_events(&mut shell, Vec::new());
     let tabs_before = shell.focused_tree().map_or(0, |t| t.nodes.len());
     let cat_card_rect = bough_egui::card_rect_by_id(
@@ -7299,13 +7158,7 @@ fn test_egui_url_visited_thread_auto_default_title_matches_catalog_and_board_ind
         com: Some("Welcome to /scg/".to_string()),
         ..Default::default()
     };
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(Thread::new(vec![op.clone()])),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(Thread::new(vec![op.clone()])));
     shell.run_headless_frame(&ctx, frame_input());
 
     let title_now = shell
@@ -7399,13 +7252,7 @@ fn test_egui_returning_to_main_post_from_many_nested_posts_scrolls_main_content_
         ..Default::default()
     });
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(Thread::new(posts)),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(Thread::new(posts)));
     shell.run_headless_frame(&ctx, frame_input());
 
     let press_key = |shell: &mut BrowserShell, key: egui::Key, shift: bool| {
@@ -7652,10 +7499,7 @@ fn test_egui_one_to_one_expanded_image_2d_middle_click_autoscroll() {
     ];
     let thread = Thread::new(posts);
     {
-        let store = &shell
-            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
-            .expect("chan")
-            .archive;
+        let store = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan").repo.maintenance().archive().clone();
         store
             .save_thread("g", 950_000, &thread)
             .expect("save thread");
@@ -7667,13 +7511,7 @@ fn test_egui_one_to_one_expanded_image_2d_middle_click_autoscroll() {
         store.invalidate_negative_caches();
     }
 
-    shell.send_plugin_message::<ChanPlugin>(
-        CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(thread),
-        },
-    );
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(thread));
     let _ = run_events(&mut shell, Vec::new());
 
     // Press `z` (`ToggleMediaZoom`) to expand #950000 directly into 1:1 `FullResolution` mode

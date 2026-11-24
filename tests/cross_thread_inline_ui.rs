@@ -336,11 +336,11 @@ fn test_egui_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_notfou
         );
         chan.settings.external_archives = vec![loopback_b4k_provider(&rig.archive_base)];
         chan.settings_state.sync_from_settings(&chan.settings);
-        chan.rebuild_client();
+        chan.rebuild_repo_transport();
         // Seed cross-board `(You)` collision: `/g/#999` is `(You)` (host board), `/v/#999` is NOT `(You)`,
         // while `/v/#1002` IS `(You)` on `/v/`!
-        chan.archive.record_user_post("g", 900, 999, "pw");
-        chan.archive.record_user_post("v", 888, 1002, "pw");
+        chan.repo.scoped(false).record_user_post("g", 900, 999, "pw");
+        chan.repo.scoped(false).record_user_post("v", 888, 1002, "pw");
     }
 
     let ctx = egui::Context::default();
@@ -626,12 +626,10 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
                 _ => None,
             })
             .collect();
-        let client = app.chan().client.clone();
-        let store = (!app.is_tab_private(tab_id)).then(|| app.chan().archive.clone());
+        let scoped = app.chan().repo.scoped(app.is_tab_private(tab_id));
         for (ck, b, t_opt, pk) in pending {
             let msgs = resolve_and_fetch_cross_quote(
-                client.clone(),
-                store.clone(),
+                scoped.clone(),
                 tab_id,
                 ck,
                 b,
@@ -664,9 +662,9 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
         );
         chan.settings.external_archives = vec![loopback_b4k_provider(&rig.archive_base)];
         chan.settings_state.sync_from_settings(&chan.settings);
-        chan.rebuild_client();
-        chan.archive.record_user_post("g", 900, 999, "pw");
-        chan.archive.record_user_post("v", 888, 1002, "pw");
+        chan.rebuild_repo_transport();
+        chan.repo.scoped(false).record_user_post("g", 900, 999, "pw");
+        chan.repo.scoped(false).record_user_post("v", 888, 1002, "pw");
     }
 
     let tab_id = app.add_tab(
@@ -683,10 +681,7 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
         ]}"##,
     )
     .expect("parse t100");
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id,
-        result: Ok(t100),
-    });
+    let _ = app.send_thread_loaded(tab_id, Ok(t100));
     {
         let st = app.tab_mut(tab_id);
         st.set_viewport_size(1280.0, 960.0);
@@ -845,8 +840,7 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
         .cloned()
         .expect("post 1002 in cross_threads");
     let (dl_pno, dl_res) = rschan::core::tasks::download_thread_post_original(
-        app.chan().client.clone(),
-        Some(app.chan().archive.clone()),
+        app.chan().repo.scoped(false),
         "v".to_string(),
         888,
         1_710_000_000,
@@ -959,6 +953,7 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
             target: QuoteTarget::Local(201),
         },
     ));
+    app.settle_tasks_async().await;
 
     let active_id = app.tree().get_active_tab().expect("active tab").id;
     assert_ne!(active_id, tab_id);

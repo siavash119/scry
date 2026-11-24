@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use bough_core::{MediaKey, TabId};
+use bough_core::TabId;
 use bough_egui::{
     EguiViewContext, PluginSnapshot, compute_thumbnail_pixel_dims, contrast_text_on_highlight,
     mark_card_pointer_consumed, mark_middle_press_consumed, media_key_to_uri,
@@ -24,9 +24,8 @@ use crate::egui_view::{
     egui_catalog_card_id, ui_chan_toolbar, ui_toolbar_button, ui_toolbar_filter_input,
     ui_toolbar_pill, ui_toolbar_refresh_button, ui_toolbar_toggle_button,
 };
-use crate::model::api::ChanClient;
 use crate::model::api::catalog::CatalogThread;
-use crate::model::archive_store::ArchiveStore;
+use crate::model::repository::{ChanRepository, MediaQuery};
 use crate::model::session::CatalogSort;
 use crate::model::tab::ChanRoute;
 
@@ -44,7 +43,7 @@ pub fn ui_catalog_view(
 ) {
     let p = ctx.palette;
     let session = snap.tab(tab_id).unwrap_or(&core.default_state);
-    let archive = core.archive_for_tab(snap.tabs, snap.topology(), tab_id);
+    let is_private = ctx.is_private || core.is_tab_private(snap.tabs, snap.topology(), tab_id);
     let scale = core.settings.effective_post_font_scale();
     let active_sort = session.catalog_sort();
     let threads = session.visible_catalog_threads(board_code, &core.compiled_filters);
@@ -125,8 +124,6 @@ pub fn ui_catalog_view(
         sa = sa.vertical_scroll_offset(y);
     }
 
-    let clean_board = ArchiveStore::clean_board(board_code);
-
     let sa_out = sa.show(ui, |ui| {
         scroll_plan.begin_content(ui);
         Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
@@ -158,14 +155,13 @@ pub fn ui_catalog_view(
                         let rect = render_catalog_card(
                             ui,
                             tab_id,
-                            &clean_board,
                             board_code,
                             thread,
                             is_focused,
                             is_matched,
                             scale,
-                            &core.client,
-                            archive,
+                            &core.repo,
+                            is_private,
                             snap.media,
                             &p,
                             out_messages,
@@ -193,49 +189,17 @@ pub fn ui_catalog_view(
         .post_scroll_area(ui, sa_out.inner_rect, &p);
 }
 
-fn resolve_catalog_thumbnail_key(
-    clean_board: &str,
-    thread: &CatalogThread,
-    client: &ChanClient,
-    archive: Option<&ArchiveStore>,
-) -> Option<MediaKey> {
-    let tim = thread.tim?;
-    let fname = format!("{tim}s.jpg");
-    let ym = ArchiveStore::year_month_from_timestamp(thread.time);
-    if let Some(store) = archive {
-        let p1 = store.board_index_thumbnails_dir(clean_board, &ym).join(&fname);
-        if store.is_valid_media(&p1) {
-            Some(MediaKey::Disk(p1))
-        } else {
-            let p2 = store
-                .thread_thumbnails_dir(clean_board, thread.time, thread.no)
-                .join(&fname);
-            store.is_valid_media(&p2).then_some(MediaKey::Disk(p2))
-        }
-    } else {
-        let k1 = ChanClient::private_board_thumbnail_filename_key(clean_board, &ym, &fname);
-        if client.has_valid_private_media(&k1) {
-            Some(k1)
-        } else {
-            let k2 =
-                ChanClient::private_thread_thumbnail_filename_key(clean_board, thread.no, &fname);
-            client.has_valid_private_media(&k2).then_some(k2)
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn render_catalog_card(
     ui: &mut Ui,
     tab_id: TabId,
-    clean_board: &str,
     board_code: &str,
     thread: &CatalogThread,
     is_focused: bool,
     is_matched: bool,
     scale: f32,
-    client: &ChanClient,
-    archive: Option<&ArchiveStore>,
+    repo: &ChanRepository,
+    is_private: bool,
     media_store: &MediaStore,
     palette: &bough_egui::AppPalette,
     out_messages: &mut Vec<Message>,
@@ -287,7 +251,13 @@ fn render_catalog_card(
             cui.spacing_mut().item_spacing.y = 4.0;
 
             // 1. 150x150 Centered Thumbnail Box
-            let thumb_key = resolve_catalog_thumbnail_key(clean_board, thread, client, archive);
+            let thumb_key = repo.peek_media(
+                is_private,
+                MediaQuery::CatalogThumbnail {
+                    board: board_code,
+                    thread,
+                },
+            );
             cui.vertical_centered(|ui| {
                 let (box_rect, _) = ui.allocate_exact_size(Vec2::new(150.0, 150.0), Sense::hover());
                 if let Some(ref key) = thumb_key

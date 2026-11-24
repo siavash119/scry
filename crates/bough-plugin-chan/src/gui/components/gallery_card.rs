@@ -7,16 +7,15 @@ use bough_iced::AppPalette;
 use crate::gui::components::thread_view::format_filesize;
 use crate::gui::components::ViewContext;
 use crate::gui::media::calculate_thumbnail_size;
-use crate::model::api::ChanClient;
 use crate::model::api::post::Post;
-use crate::model::archive_store::ArchiveStore;
+use crate::model::repository::{ChanRepository, MediaQuery};
 
 pub struct GalleryCard<'a, Message> {
     post: &'a Post,
     board_code: &'a str,
     thread_no: u64,
-    client: &'a ChanClient,
-    archive: Option<&'a ArchiveStore>,
+    repo: &'a ChanRepository,
+    is_private: bool,
     media: &'a bough_iced::MediaCache,
     palette: AppPalette,
     font_scale: f32,
@@ -42,8 +41,8 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
             post,
             board_code,
             thread_no,
-            client: ctx.client,
-            archive: ctx.archive,
+            repo: ctx.repo,
+            is_private: ctx.is_private,
             media: ctx.media,
             palette: *ctx.palette,
             font_scale: 1.0,
@@ -178,10 +177,14 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
 
         // 2. Thumbnail
         let (t_w, t_h) = calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, 150.0);
-        let thumb_element: Element<'a, Message> = if let Some(thumb_path) =
-            self.client
-                .resolve_thread_thumbnail(self.archive, self.board_code, self.thread_no, post)
-        {
+        let thumb_element: Element<'a, Message> = if let Some(thumb_path) = self.repo.peek_media(
+            self.is_private,
+            MediaQuery::ThreadThumbnail {
+                board: self.board_code,
+                thread_no: self.thread_no,
+                post,
+            },
+        ) {
             let img = image(self.media.resolve_handle(&thumb_path))
                 .width(t_w)
                 .height(t_h)
@@ -268,8 +271,15 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
         }
 
         let has_local_orig = self
-            .client
-            .resolve_thread_media(self.archive, self.board_code, self.thread_no, post)
+            .repo
+            .peek_media(
+                self.is_private,
+                MediaQuery::ThreadOriginal {
+                    board: self.board_code,
+                    thread_no: self.thread_no,
+                    post,
+                },
+            )
             .is_some();
         if has_local_orig {
             has_badges = true;

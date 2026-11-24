@@ -114,6 +114,9 @@ fn render_unimplemented_route_card<'a>(
     unimplemented_route_placeholder(&meta, &ctx.palette)
 }
 
+pub(crate) type HeadlessTaskSink =
+    Arc<std::sync::Mutex<Vec<PluginTask<RouterMessage>>>>;
+
 pub(crate) fn plugin_task_to_iced<M: Send + 'static>(task: PluginTask<M>) -> Task<M> {
     let (ready, futures) = task.into_parts();
     let mut tasks = Vec::with_capacity(ready.len() + futures.len());
@@ -126,11 +129,28 @@ pub(crate) fn plugin_task_to_iced<M: Send + 'static>(task: PluginTask<M>) -> Tas
     Task::batch(tasks)
 }
 
+pub(crate) fn convert_or_capture_plugin_task(
+    sink: &Option<HeadlessTaskSink>,
+    task: PluginTask<RouterMessage>,
+) -> Task<RouterMessage> {
+    if let Some(sink) = sink {
+        if !task.is_empty() {
+            sink.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(task);
+        }
+        Task::none()
+    } else {
+        plugin_task_to_iced(task)
+    }
+}
+
 pub(crate) fn map_runtime_outcome_to_iced(
     outcome: CorePluginOutcome<PluginRoute, RouterMessage>,
     extra_task: Task<RouterMessage>,
+    task_sink: &Option<HeadlessTaskSink>,
 ) -> PluginOutcome<PluginRoute, RouterMessage> {
-    let core_task = plugin_task_to_iced(outcome.tasks);
+    let core_task = convert_or_capture_plugin_task(task_sink, outcome.tasks);
     PluginOutcome {
         task: Task::batch(vec![core_task, extra_task]),
         focus_cycle: outcome.focus_cycle,
@@ -230,8 +250,10 @@ trait ErasedIcedPluginView: Send + 'static {
         ctx: CoreUpdateContext,
         media: &mut MediaCache,
         payload: Box<dyn DynPluginMessage>,
+        task_sink: &Option<HeadlessTaskSink>,
     ) -> PluginOutcome<PluginRoute, RouterMessage>;
 
+    #[allow(clippy::too_many_arguments)]
     fn after_core_event_erased(
         &mut self,
         runtime: &mut RuntimeRouter,
@@ -240,6 +262,7 @@ trait ErasedIcedPluginView: Send + 'static {
         media: &mut MediaCache,
         event: &PluginEvent<PluginRoute>,
         outcome: CorePluginOutcome<PluginRoute, RouterMessage>,
+        task_sink: &Option<HeadlessTaskSink>,
     ) -> PluginOutcome<PluginRoute, RouterMessage>;
 
     fn after_core_outcome_erased(
@@ -249,6 +272,7 @@ trait ErasedIcedPluginView: Send + 'static {
         ctx: CoreUpdateContext,
         media: &mut MediaCache,
         outcome: CorePluginOutcome<PluginRoute, RouterMessage>,
+        task_sink: &Option<HeadlessTaskSink>,
     ) -> PluginOutcome<PluginRoute, RouterMessage>;
 
     fn view_erased<'a>(
@@ -412,6 +436,7 @@ impl<C: PluginCore, V: PluginView<C>> IcedViewSlot<C, V> {
         ctx: CoreUpdateContext,
         media: &mut MediaCache,
         msg: C::Message,
+        task_sink: &Option<HeadlessTaskSink>,
     ) -> PluginOutcome<PluginRoute, RouterMessage> {
         let out =
             runtime.send_plugin_message::<C>(workspace, ctx, media.store_mut(), self.plugin_id, msg);
@@ -434,7 +459,7 @@ impl<C: PluginCore, V: PluginView<C>> IcedViewSlot<C, V> {
         } else {
             Task::none()
         };
-        map_runtime_outcome_to_iced(out, view_task)
+        map_runtime_outcome_to_iced(out, view_task, task_sink)
     }
 }
 
@@ -510,16 +535,21 @@ impl<C: PluginCore, V: PluginView<C>> ErasedIcedPluginView for IcedViewSlot<C, V
         ctx: CoreUpdateContext,
         media: &mut MediaCache,
         payload: Box<dyn DynPluginMessage>,
+        task_sink: &Option<HeadlessTaskSink>,
     ) -> PluginOutcome<PluginRoute, RouterMessage> {
         let any_box = payload.into_any();
         let any_box = match any_box.downcast::<C::Message>() {
-            Ok(msg) => return self.run_core_message(runtime, workspace, ctx, media, *msg),
+            Ok(msg) => {
+                return self.run_core_message(runtime, workspace, ctx, media, *msg, task_sink);
+            }
             Err(rem) => rem,
         };
         let any_box = match any_box.downcast::<ViewEvent<C::Message, V::ViewMessage>>() {
             Ok(ev) => {
                 return match *ev {
-                    ViewEvent::Core(m) => self.run_core_message(runtime, workspace, ctx, media, m),
+                    ViewEvent::Core(m) => {
+                        self.run_core_message(runtime, workspace, ctx, media, m, task_sink)
+                    }
                     ViewEvent::View(vmsg) => {
                         let pid = self.plugin_id;
                         let Some((core, tabs, open_panels)) =
@@ -563,7 +593,7 @@ impl<C: PluginCore, V: PluginView<C>> ErasedIcedPluginView for IcedViewSlot<C, V
                             let mapped_core_out = runtime.map_plugin_outcome::<C>(pid, core_out);
                             let combined_view = Task::batch(vec![view_task, extra_view_task])
                                 .map(move |e| RouterMessage::new(pid, e));
-                            map_runtime_outcome_to_iced(mapped_core_out, combined_view)
+                            map_runtime_outcome_to_iced(mapped_core_out, combined_view, task_sink)
                         } else {
                             PluginOutcome::from_task(
                                 view_task.map(move |e| RouterMessage::new(pid, e)),
@@ -577,7 +607,7 @@ impl<C: PluginCore, V: PluginView<C>> ErasedIcedPluginView for IcedViewSlot<C, V
         if let Ok(settings_ev) = any_box.downcast::<DeclarativeSettingsEvent<C::Message>>() {
             return match *settings_ev {
                 DeclarativeSettingsEvent::Plugin(m) => {
-                    self.run_core_message(runtime, workspace, ctx, media, m)
+                    self.run_core_message(runtime, workspace, ctx, media, m, task_sink)
                 }
                 DeclarativeSettingsEvent::TextAreaAction {
                     id,
@@ -593,7 +623,7 @@ impl<C: PluginCore, V: PluginView<C>> ErasedIcedPluginView for IcedViewSlot<C, V
                         let new_text = entry.1.text();
                         entry.0 = new_text.clone();
                         let msg = on_change(new_text);
-                        self.run_core_message(runtime, workspace, ctx, media, msg)
+                        self.run_core_message(runtime, workspace, ctx, media, msg, task_sink)
                     } else {
                         PluginOutcome::none()
                     }
@@ -618,6 +648,7 @@ impl<C: PluginCore, V: PluginView<C>> ErasedIcedPluginView for IcedViewSlot<C, V
         media: &mut MediaCache,
         event: &PluginEvent<PluginRoute>,
         outcome: CorePluginOutcome<PluginRoute, RouterMessage>,
+        task_sink: &Option<HeadlessTaskSink>,
     ) -> PluginOutcome<PluginRoute, RouterMessage> {
         let pid = self.plugin_id;
         if (outcome.save_settings || outcome.settings_status.is_some())
@@ -642,7 +673,7 @@ impl<C: PluginCore, V: PluginView<C>> ErasedIcedPluginView for IcedViewSlot<C, V
         } else {
             Task::none()
         };
-        map_runtime_outcome_to_iced(outcome, view_task)
+        map_runtime_outcome_to_iced(outcome, view_task, task_sink)
     }
 
     fn after_core_outcome_erased(
@@ -652,6 +683,7 @@ impl<C: PluginCore, V: PluginView<C>> ErasedIcedPluginView for IcedViewSlot<C, V
         ctx: CoreUpdateContext,
         media: &mut MediaCache,
         outcome: CorePluginOutcome<PluginRoute, RouterMessage>,
+        task_sink: &Option<HeadlessTaskSink>,
     ) -> PluginOutcome<PluginRoute, RouterMessage> {
         let pid = self.plugin_id;
         if (outcome.save_settings || outcome.settings_status.is_some())
@@ -674,7 +706,7 @@ impl<C: PluginCore, V: PluginView<C>> ErasedIcedPluginView for IcedViewSlot<C, V
         } else {
             Task::none()
         };
-        map_runtime_outcome_to_iced(outcome, view_task)
+        map_runtime_outcome_to_iced(outcome, view_task, task_sink)
     }
 
     fn view_erased<'a>(
@@ -891,6 +923,7 @@ impl<C: PluginCore, V: PluginView<C>> ErasedIcedPluginView for IcedViewSlot<C, V
 pub struct ViewRouter {
     runtime: RuntimeRouter,
     views: HashMap<String, Box<dyn ErasedIcedPluginView>>,
+    headless_task_sink: Option<HeadlessTaskSink>,
 }
 
 impl Deref for ViewRouter {
@@ -946,7 +979,27 @@ impl ViewRouter {
         Self {
             runtime,
             views: HashMap::new(),
+            headless_task_sink: None,
         }
+    }
+
+    pub fn enable_headless_task_capture(&mut self) {
+        if self.headless_task_sink.is_none() {
+            self.headless_task_sink = Some(Arc::new(std::sync::Mutex::new(Vec::new())));
+        }
+    }
+
+    pub fn has_captured_plugin_tasks(&self) -> bool {
+        self.headless_task_sink
+            .as_ref()
+            .is_some_and(|s| s.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|t| !t.is_empty()))
+    }
+
+    pub(crate) fn take_captured_plugin_tasks(&self) -> Vec<PluginTask<RouterMessage>> {
+        self.headless_task_sink
+            .as_ref()
+            .map(|s| std::mem::take(&mut *s.lock().unwrap_or_else(|e| e.into_inner())))
+            .unwrap_or_default()
     }
 
     pub fn runtime(&self) -> &RuntimeRouter {
@@ -1116,7 +1169,7 @@ impl ViewRouter {
             view.on_init_erased(runtime);
             view.on_shell_settings_changed(shell_settings);
         }
-        plugin_task_to_iced(task)
+        convert_or_capture_plugin_task(&self.headless_task_sink, task)
     }
 
     pub fn sync_shell_settings(&mut self, shell_settings: &ShellSettings) {
@@ -1310,7 +1363,7 @@ impl ViewRouter {
             shell_settings,
             is_standalone,
         )?;
-        Some((nav, plugin_task_to_iced(task)))
+        Some((nav, convert_or_capture_plugin_task(&self.headless_task_sink, task)))
     }
 
     pub fn header_buttons(
@@ -1377,9 +1430,10 @@ impl ViewRouter {
                 media,
                 &event,
                 core_out,
+                &self.headless_task_sink,
             )
         } else {
-            map_runtime_outcome_to_iced(core_out, Task::none())
+            map_runtime_outcome_to_iced(core_out, Task::none(), &self.headless_task_sink)
         }
     }
 
@@ -1402,9 +1456,14 @@ impl ViewRouter {
                 core_ctx,
                 media,
                 core_out,
+                &self.headless_task_sink,
             ))
         } else {
-            Some(map_runtime_outcome_to_iced(core_out, Task::none()))
+            Some(map_runtime_outcome_to_iced(
+                core_out,
+                Task::none(),
+                &self.headless_task_sink,
+            ))
         }
     }
 
@@ -1579,15 +1638,20 @@ impl ViewRouter {
                         media,
                         ev,
                         step.outcome,
+                        &self.headless_task_sink,
                     )
                 } else {
                     if step.outcome.save_settings || step.outcome.settings_status.is_some() {
                         view.sync_settings_text_areas_erased(&self.runtime);
                     }
-                    map_runtime_outcome_to_iced(step.outcome, Task::none())
+                    map_runtime_outcome_to_iced(
+                        step.outcome,
+                        Task::none(),
+                        &self.headless_task_sink,
+                    )
                 }
             } else {
-                map_runtime_outcome_to_iced(step.outcome, Task::none())
+                map_runtime_outcome_to_iced(step.outcome, Task::none(), &self.headless_task_sink)
             };
             outcomes.push((step.plugin_id, out));
         }
@@ -1661,12 +1725,19 @@ impl ViewRouter {
     ) -> PluginOutcome<PluginRoute, RouterMessage> {
         let core_ctx = ctx.to_core_context();
         if let Some(view) = self.views.get_mut(&msg.plugin_id) {
-            view.update_erased(&mut self.runtime, workspace, core_ctx, media, msg.payload)
+            view.update_erased(
+                &mut self.runtime,
+                workspace,
+                core_ctx,
+                media,
+                msg.payload,
+                &self.headless_task_sink,
+            )
         } else {
             let core_out = self
                 .runtime
                 .update_plugin(workspace, core_ctx, media.store_mut(), msg);
-            map_runtime_outcome_to_iced(core_out, Task::none())
+            map_runtime_outcome_to_iced(core_out, Task::none(), &self.headless_task_sink)
         }
     }
 

@@ -83,6 +83,14 @@ impl HeadlessChanHarness {
         }
     }
 
+    fn repo(&self) -> bough_plugin_chan::model::repository::ChanRepository {
+        self.router
+            .plugin::<ChanCore>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .repo
+            .clone()
+    }
+
     async fn pump_outcome(
         &mut self,
         outcome: bough_runtime::PluginOutcome<
@@ -388,17 +396,13 @@ async fn test_headless_chan_core_url_routing_async_loads_badges_container_and_fe
         ..Default::default()
     });
     let ctx = h.ctx();
+    let repo = h.repo();
     let auto_out = h.router.send_plugin_message::<ChanCore>(
         &h.workspace,
         ctx,
         &mut h.media,
         CHAN_PLUGIN_ID,
-        Message::ThreadAutoUpdated {
-            tab_id: thread_tid,
-            board_code: "g".to_string(),
-            thread_no: 110203754,
-            result: Ok(updated_thread),
-        },
+        Message::prepared_thread(&repo, false, thread_tid, "g", 110203754, true, Ok(updated_thread)),
     );
     h.pump_outcome(auto_out).await;
     let badge = h
@@ -417,12 +421,15 @@ async fn test_headless_chan_core_url_routing_async_loads_badges_container_and_fe
         ctx,
         &mut h.media,
         CHAN_PLUGIN_ID,
-        Message::ThreadAutoUpdated {
-            tab_id: thread_tid,
-            board_code: "g".to_string(),
-            thread_no: 110203754,
-            result: Err("HTTP 404 Not Found".into()),
-        },
+        Message::prepared_thread(
+            &repo,
+            false,
+            thread_tid,
+            "g",
+            110203754,
+            true,
+            Err("HTTP 404 Not Found".into()),
+        ),
     );
     h.pump_outcome(dead_out).await;
     assert_eq!(
@@ -537,15 +544,13 @@ async fn test_headless_chan_core_scroll_intents_focus_cycle_and_pending_frame_sc
     }
 
     let ctx = h.ctx();
+    let repo = h.repo();
     let loaded_out = h.router.send_plugin_message::<ChanCore>(
         &h.workspace,
         ctx,
         &mut h.media,
         CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: tid,
-            result: Ok(thread),
-        },
+        Message::prepared_thread(&repo, false, tid, "g", 110203754, false, Ok(thread)),
     );
     h.pump_outcome(loaded_out).await;
 
@@ -1047,14 +1052,20 @@ async fn test_headless_chan_core_private_tab_isolation_and_purge() {
         window_size: Size2D::new(1280.0, 840.0),
         modifiers: KeyModifiers::EMPTY,
     };
+    let repo = h.repo();
     let load_out = h.router.send_plugin_message::<ChanCore>(
         &h.workspace,
         priv_ctx,
         &mut h.media,
         CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: priv_tid,
-            result: Ok(Thread {
+        Message::prepared_thread(
+            &repo,
+            true,
+            priv_tid,
+            "g",
+            110203754,
+            false,
+            Ok(Thread {
                 posts: vec![Post {
                     no: 110203754,
                     resto: 0,
@@ -1065,15 +1076,15 @@ async fn test_headless_chan_core_private_tab_isolation_and_purge() {
                 }],
                 ..Default::default()
             }),
-        },
+        ),
     );
     h.pump_outcome(load_out).await;
 
-    // Seed private bytes into ChanClient to verify AllPrivateClosed purges them
+    // Seed private bytes into ChanRepository to verify AllPrivateClosed purges them
     h.router
         .plugin::<ChanCore>(CHAN_PLUGIN_ID)
         .expect("chan")
-        .client
+        .repo
         .private_bytes()
         .write()
         .expect("lock")
@@ -1171,9 +1182,14 @@ async fn test_headless_chan_core_private_tab_isolation_and_purge() {
         priv_ctx2,
         &mut h.media,
         CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: priv_tid2,
-            result: Ok(Thread {
+        Message::prepared_thread(
+            &repo,
+            true,
+            priv_tid2,
+            "g",
+            110203755,
+            false,
+            Ok(Thread {
                 posts: vec![Post {
                     no: 110203755,
                     resto: 0,
@@ -1184,7 +1200,7 @@ async fn test_headless_chan_core_private_tab_isolation_and_purge() {
                 }],
                 ..Default::default()
             }),
-        },
+        ),
     );
     h.pump_outcome(load_out2).await;
     let copy_priv2_out = h.router.send_plugin_message::<ChanCore>(
@@ -1242,7 +1258,7 @@ async fn test_headless_chan_core_private_tab_isolation_and_purge() {
         !h.router
             .plugin::<ChanCore>(CHAN_PLUGIN_ID)
             .expect("chan")
-            .client
+            .repo
             .private_bytes()
             .read()
             .expect("lock")
@@ -1367,14 +1383,20 @@ async fn test_headless_chan_core_declarative_settings_and_screenshot_pipeline() 
     }
 
     let ctx = h.ctx();
+    let repo = h.repo();
     let load_out = h.router.send_plugin_message::<ChanCore>(
         &h.workspace,
         ctx,
         &mut h.media,
         CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: tid,
-            result: Ok(Thread {
+        Message::prepared_thread(
+            &repo,
+            false,
+            tid,
+            "g",
+            110203754,
+            false,
+            Ok(Thread {
                 posts: vec![Post {
                     no: 110203754,
                     resto: 0,
@@ -1386,7 +1408,7 @@ async fn test_headless_chan_core_declarative_settings_and_screenshot_pipeline() 
                 }],
                 ..Default::default()
             }),
-        },
+        ),
     );
     h.pump_outcome(load_out).await;
 
@@ -2057,14 +2079,25 @@ async fn test_zero_gui_non_iced_plugin_view_harness_with_chan_and_notes_cores() 
     }
 
     let ctx = shell.ctx();
+    let repo = shell
+        .router
+        .plugin::<ChanCore>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
     let load_out = shell.router.send_plugin_message::<ChanCore>(
         &shell.workspace,
         ctx,
         &mut shell.media,
         CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: th_tid,
-            result: Ok(Thread {
+        Message::prepared_thread(
+            &repo,
+            false,
+            th_tid,
+            "g",
+            110203754,
+            false,
+            Ok(Thread {
                 posts: vec![
                     Post {
                         no: 110203754,
@@ -2086,7 +2119,7 @@ async fn test_zero_gui_non_iced_plugin_view_harness_with_chan_and_notes_cores() 
                 ],
                 ..Default::default()
             }),
-        },
+        ),
     );
     shell.pump(CHAN_PLUGIN_ID, load_out).await;
 
@@ -2364,14 +2397,20 @@ async fn test_out_of_order_screenshot_completions_save_both_files_while_newer_wi
     }
 
     let ctx = h.ctx();
+    let repo = h.repo();
     let load_out = h.router.send_plugin_message::<ChanCore>(
         &h.workspace,
         ctx,
         &mut h.media,
         CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: tid,
-            result: Ok(Thread::new(vec![
+        Message::prepared_thread(
+            &repo,
+            false,
+            tid,
+            "g",
+            777_000,
+            false,
+            Ok(Thread::new(vec![
                 Post {
                     no: 777_000,
                     resto: 0,
@@ -2398,7 +2437,7 @@ async fn test_out_of_order_screenshot_completions_save_both_files_while_newer_wi
                     ..Default::default()
                 },
             ])),
-        },
+        ),
     );
     h.pump_outcome(load_out).await;
 
@@ -2573,14 +2612,20 @@ async fn test_private_tab_in_flight_screenshot_discarded_after_all_private_close
     }
 
     let ctx = h.ctx();
+    let repo = h.repo();
     let load_out = h.router.send_plugin_message::<ChanCore>(
         &h.workspace,
         ctx,
         &mut h.media,
         CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: priv_tid,
-            result: Ok(Thread::new(vec![Post {
+        Message::prepared_thread(
+            &repo,
+            true,
+            priv_tid,
+            "g",
+            888_111,
+            false,
+            Ok(Thread::new(vec![Post {
                 no: 888_111,
                 resto: 0,
                 time: 1_710_888_111,
@@ -2588,7 +2633,7 @@ async fn test_private_tab_in_flight_screenshot_discarded_after_all_private_close
                 com: Some("Confidential private post".to_string()),
                 ..Default::default()
             }])),
-        },
+        ),
     );
     h.pump_outcome(load_out).await;
 
@@ -2728,14 +2773,20 @@ async fn test_open_private_tab_screenshot_seq_blocks_older_public_screenshot_fro
         h.pump_outcome(out).await;
     }
     let ctx = h.ctx();
+    let repo = h.repo();
     let pub_load = h.router.send_plugin_message::<ChanCore>(
         &h.workspace,
         ctx,
         &mut h.media,
         CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: pub_tid,
-            result: Ok(Thread::new(vec![Post {
+        Message::prepared_thread(
+            &repo,
+            false,
+            pub_tid,
+            "g",
+            910_000,
+            false,
+            Ok(Thread::new(vec![Post {
                 no: 910_000,
                 resto: 0,
                 time: 1_710_910_000,
@@ -2743,7 +2794,7 @@ async fn test_open_private_tab_screenshot_seq_blocks_older_public_screenshot_fro
                 com: Some("Public OP".to_string()),
                 ..Default::default()
             }])),
-        },
+        ),
     );
     h.pump_outcome(pub_load).await;
 
@@ -2790,9 +2841,14 @@ async fn test_open_private_tab_screenshot_seq_blocks_older_public_screenshot_fro
         ctx,
         &mut h.media,
         CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: priv_tid,
-            result: Ok(Thread::new(vec![Post {
+        Message::prepared_thread(
+            &repo,
+            true,
+            priv_tid,
+            "g",
+            920_000,
+            false,
+            Ok(Thread::new(vec![Post {
                 no: 920_000,
                 resto: 0,
                 time: 1_710_920_000,
@@ -2800,7 +2856,7 @@ async fn test_open_private_tab_screenshot_seq_blocks_older_public_screenshot_fro
                 com: Some("Private OP".to_string()),
                 ..Default::default()
             }])),
-        },
+        ),
     );
     h.pump_outcome(priv_load).await;
 

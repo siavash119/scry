@@ -36,10 +36,9 @@ use crate::egui_view::{
     egui_nested_post_card_id, egui_post_backlink_id, egui_post_card_id, egui_post_comment_id,
     egui_post_number_id,
 };
-use crate::model::api::ChanClient;
 use crate::model::api::post::{Post, QuoteTarget, format_post_key_display};
-use crate::model::archive_store::ArchiveStore;
 use crate::model::draft::DeleteConfirmationState;
+use crate::model::repository::ChanRepository;
 use crate::model::session::{PostStream, StreamIndexData, TabSession};
 
 pub type NestedSlotEntry = (u64, Option<Vec<u64>>, CardSlotRects);
@@ -166,8 +165,8 @@ pub fn render_reply_backlink_pills(
 pub struct StreamCardEnv<'a> {
     pub tab_id: Option<TabId>,
     pub is_container: bool,
-    pub client: &'a ChanClient,
-    pub archive: Option<&'a ArchiveStore>,
+    pub repo: &'a ChanRepository,
+    pub is_private: bool,
     pub media_store: &'a MediaStore,
     pub session: &'a TabSession,
     pub stream: &'a PostStream<'a>,
@@ -246,8 +245,8 @@ pub fn render_stream_post_card(
     let file_info_str = format_post_file_info(post);
     let configured_media = configure_egui_post_media(EguiPostMediaConfig {
         tab_id: env.tab_id,
-        client: env.client,
-        archive: env.archive,
+        repo: env.repo,
+        is_private: env.is_private,
         board_code,
         thread_no,
         post,
@@ -618,8 +617,8 @@ fn compute_projected_nested_min_inner_width(
             ProjectedNestedKind::Post(info) => {
                 let configured_media = configure_egui_post_media(EguiPostMediaConfig {
                     tab_id: env.tab_id,
-                    client: env.client,
-                    archive: env.archive,
+                    repo: env.repo,
+                    is_private: env.is_private,
                     board_code: info.board_code,
                     thread_no: info.thread_no,
                     post: info.post,
@@ -702,12 +701,9 @@ fn render_projected_nested_replies(
                 ..
             } => {
                 let has_unverified_ua = env
-                    .client
+                    .repo
                     .cookie_store()
-                    .has_unverified_clearance_ua_in_context(
-                        domain,
-                        env.client.is_private_scope(),
-                    );
+                    .has_unverified_clearance_ua_in_context(domain, env.is_private);
                 ui.horizontal_top(|ui| {
                     ui.add_space(20.0);
                     let card_rect = ui
@@ -900,8 +896,8 @@ fn render_projected_nested_replies(
 
                     let configured_media = configure_egui_post_media(EguiPostMediaConfig {
                         tab_id: env.tab_id,
-                        client: env.client,
-                        archive: env.archive,
+                        repo: env.repo,
+                        is_private: env.is_private,
                         board_code: child_board,
                         thread_no: child_thread_no,
                         post: quoted_post,
@@ -1368,8 +1364,8 @@ fn render_post_header_left(
         render_country_flag_badge(
             ui,
             env.tab_id,
-            env.client,
-            env.archive,
+            env.repo,
+            env.is_private,
             env.media_store,
             code,
             post.country_name.as_deref(),

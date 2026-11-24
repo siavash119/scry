@@ -1547,13 +1547,13 @@ impl PluginView<ChanCore> for ChanIcedView {
             };
             let mut render_job = ScreenshotRenderJob::from_core_job(core_job);
             let job_empty = render_job
-                .client
+                .repo
                 .private_bytes()
                 .read()
                 .map_or(true, |g| g.is_empty());
             let fb_nonempty = private_bytes.read().is_ok_and(|g| !g.is_empty());
             if job_empty && fb_nonempty {
-                render_job.client.bind_private_bytes(private_bytes.clone());
+                render_job.repo.bind_private_bytes(private_bytes.clone());
             }
             render_job.palette = palette;
             render_job.save_dest = None;
@@ -1731,11 +1731,21 @@ mod tests {
             .and_then(|t| t.active_tab_id)
             .expect("initial thread tab");
 
+        let repo = shell
+            .plugin::<ChanCore>(CHAN_PLUGIN_ID)
+            .expect("chan core")
+            .repo
+            .clone();
         let _ = shell.send_plugin_message::<ChanCore>(
             CHAN_PLUGIN_ID,
-            Message::ThreadLoaded {
-                tab_id: thread_tid,
-                result: Ok(Thread {
+            Message::prepared_thread(
+                &repo,
+                false,
+                thread_tid,
+                "g",
+                110203754,
+                false,
+                Ok(Thread {
                     posts: vec![
                         Post {
                             no: 110203754,
@@ -1757,7 +1767,7 @@ mod tests {
                     ],
                     ..Default::default()
                 }),
-            },
+            ),
         );
 
         let renderer = <iced::Renderer as Headless>::new(
@@ -1887,9 +1897,14 @@ mod tests {
         };
         let _ = shell.send_plugin_message::<ChanCore>(
             CHAN_PLUGIN_ID,
-            Message::ThreadLoaded {
-                tab_id: child_tid,
-                result: Ok(Thread {
+            Message::prepared_thread(
+                &repo,
+                false,
+                child_tid,
+                "g",
+                110203754,
+                false,
+                Ok(Thread {
                     posts: vec![Post {
                         no: 110203754,
                         resto: 0,
@@ -1901,7 +1916,7 @@ mod tests {
                     }],
                     ..Default::default()
                 }),
-            },
+            ),
         );
         let _ = shell.modify_focused_tab(TabModifyOp::Select(cont_tid));
 

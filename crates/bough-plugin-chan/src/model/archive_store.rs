@@ -99,6 +99,17 @@ impl ArchiveStore {
         }
     }
 
+    /// Marks an already-verified on-disk media path as valid in the in-memory positive cache
+    /// without performing any filesystem syscalls on the calling thread.
+    pub fn record_validated_media_path(&self, path: &Path) {
+        if let Ok(mut valid) = self.caches.valid_media.write() {
+            valid.insert(path.to_path_buf());
+        }
+        if let Ok(mut neg) = self.caches.negative_media.write() {
+            neg.remove(path);
+        }
+    }
+
     /// Returns true if a local media file exists on disk, is non-empty, is not a mock placeholder,
     /// and begins with valid magic bytes (JPEG, PNG, GIF, WEBP, WebM, MP4).
     pub fn is_real_media_file(path: &Path) -> bool {
@@ -593,6 +604,165 @@ impl ArchiveStore {
         }
     }
 
+    /// Non-blocking in-memory lookup for a thread post's cached original media path.
+    /// Performs zero filesystem syscalls.
+    pub fn peek_cached_thread_original(
+        &self,
+        board: &str,
+        thread_no: u64,
+        post: &Post,
+    ) -> Option<PathBuf> {
+        if !post.has_file() {
+            return None;
+        }
+        let clean_board = Self::clean_board(board);
+        let key = (clean_board.clone(), thread_no);
+        let thread_dir = self
+            .caches
+            .thread_dirs
+            .read()
+            .ok()
+            .and_then(|cache| cache.get(&key).cloned())
+            .unwrap_or_else(|| self.thread_dir(&clean_board, post.time, thread_no));
+        let candidate = thread_dir.join(Self::post_original_filename(post));
+        self.is_cached_media_file(&candidate).then_some(candidate)
+    }
+
+    /// Non-blocking in-memory lookup for a board-index post's cached original media path.
+    /// Performs zero filesystem syscalls.
+    pub fn peek_cached_board_original(
+        &self,
+        board: &str,
+        op_time: u64,
+        post: &Post,
+    ) -> Option<PathBuf> {
+        if !post.has_file() {
+            return None;
+        }
+        let clean_board = Self::clean_board(board);
+        let ym = Self::year_month_from_timestamp(op_time);
+        let candidate = self
+            .board_index_media_dir(&clean_board, &ym)
+            .join(Self::post_original_filename(post));
+        self.is_cached_media_file(&candidate).then_some(candidate)
+    }
+
+    /// Non-blocking in-memory lookup for a catalog thread's cached OP thumbnail path.
+    /// Performs zero filesystem syscalls.
+    pub fn peek_cached_catalog_thumbnail(
+        &self,
+        board: &str,
+        ct: &crate::model::api::catalog::CatalogThread,
+    ) -> Option<PathBuf> {
+        let tim = ct.tim?;
+        let clean_board = Self::clean_board(board);
+        let ym = Self::year_month_from_timestamp(ct.time);
+        let fname = format!("{}s.jpg", tim);
+        let p1 = self.board_index_thumbnails_dir(&clean_board, &ym).join(&fname);
+        if self.is_cached_media_file(&p1) {
+            return Some(p1);
+        }
+        let key = (clean_board.clone(), ct.no);
+        let thread_dir = self
+            .caches
+            .thread_dirs
+            .read()
+            .ok()
+            .and_then(|cache| cache.get(&key).cloned())
+            .unwrap_or_else(|| self.thread_dir(&clean_board, ct.time, ct.no));
+        let p2 = thread_dir.join("thumbnails").join(&fname);
+        self.is_cached_media_file(&p2).then_some(p2)
+    }
+
+    /// Non-blocking in-memory lookup for a cached country flag path.
+    /// Performs zero filesystem syscalls.
+    pub fn peek_cached_country_flag(&self, code: &str) -> Option<PathBuf> {
+        let trimmed = code.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let candidate = self.country_flag_path(trimmed);
+        self.is_cached_media_file(&candidate).then_some(candidate)
+    }
+
+    /// Off-thread helper that probes and warms in-memory directory and validated media caches
+    /// (thumbnails, existing originals, and country flags) for all posts in `thread`.
+    pub fn warm_thread_media_cache(&self, board: &str, thread_no: u64, thread: &Thread) {
+        let clean_b = Self::clean_board(board);
+        if clean_b.is_empty() || thread_no == 0 {
+            return;
+        }
+        self.invalidate_negative_caches();
+        let _ = self.find_thread_dir(&clean_b, thread_no);
+        for p in &thread.posts {
+            if p.has_file() {
+                let _ = self.resolve_thread_thumbnail(&clean_b, thread_no, p);
+                let _ = self.get_existing_thread_media(&clean_b, thread_no, p);
+            }
+            if let Some(ref code) = p.country {
+                let trimmed = code.trim();
+                if !trimmed.is_empty() {
+                    let _ = self.is_valid_media(&self.country_flag_path(trimmed));
+                }
+            }
+        }
+    }
+
+    /// Off-thread helper that probes and warms in-memory validated media caches for an `IndexPage`.
+    pub fn warm_board_media_cache(&self, board: &str, index: &IndexPage) {
+        let clean_b = Self::clean_board(board);
+        if clean_b.is_empty() {
+            return;
+        }
+        for thread in &index.threads {
+            let op_time = thread.op().map(|op| op.time).unwrap_or(0);
+            let ym = Self::year_month_from_timestamp(op_time);
+            let media_dir = self.board_index_media_dir(&clean_b, &ym);
+            for post in &thread.posts {
+                if post.has_file() {
+                    let _ = self.resolve_board_thumbnail(&clean_b, post);
+                    let orig = media_dir.join(Self::post_original_filename(post));
+                    let _ = self.is_valid_media(&orig);
+                }
+                if let Some(ref code) = post.country {
+                    let trimmed = code.trim();
+                    if !trimmed.is_empty() {
+                        let _ = self.is_valid_media(&self.country_flag_path(trimmed));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Off-thread helper that probes and warms in-memory validated media caches for catalog threads.
+    pub fn warm_catalog_media_cache(
+        &self,
+        board: &str,
+        threads: &[crate::model::api::catalog::CatalogThread],
+    ) {
+        let clean_b = Self::clean_board(board);
+        if clean_b.is_empty() {
+            return;
+        }
+        for ct in threads {
+            self.probe_catalog_thumbnail(&clean_b, ct);
+        }
+    }
+
+    /// Off-thread helper that probes and warms OP thumbnails and originals for indexed archive records.
+    pub fn warm_archive_records_media_cache(
+        &self,
+        records: &[crate::model::db::ArchivedThreadRecord],
+    ) {
+        for rec in records {
+            if rec.op_media_tim.is_some() {
+                let op = rec.to_op_post();
+                let _ = self.resolve_thread_thumbnail(&rec.board, rec.thread_no, &op);
+                let _ = self.get_existing_thread_media(&rec.board, rec.thread_no, &op);
+            }
+        }
+    }
+
     /// Resolves a board-index OP or preview post's thumbnail from `{board}/{YYYY-MM}/index/thumbnails/{tim}s.jpg`.
     pub fn resolve_board_thumbnail(&self, board: &str, op_or_post: &Post) -> Option<PathBuf> {
         if !op_or_post.has_file() {
@@ -952,6 +1122,20 @@ impl ArchiveStore {
     pub fn remove_user_post(&self, board: &str, post_no: u64) {
         if let Ok(db) = ArchiveDatabase::open_or_create(&self.storage_dir) {
             let _ = db.remove_user_post(board, post_no);
+        }
+    }
+
+    /// Sets or removes a `(You)` post in `archive.db` without issuing a preliminary `SELECT`.
+    pub fn set_user_post(
+        &self,
+        board: &str,
+        thread_no: u64,
+        post_no: u64,
+        password: Option<&str>,
+    ) {
+        match password {
+            Some(pw) => self.record_user_post(board, thread_no, post_no, pw),
+            None => self.remove_user_post(board, post_no),
         }
     }
 

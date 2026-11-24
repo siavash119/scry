@@ -1010,6 +1010,97 @@ impl BrowserShell {
         self.update(ShellMessage::Plugin(RouterMessage::new(plugin_id, msg)))
     }
 
+    /// Enables in-memory capture of [`bough_runtime::PluginTask`]s emitted by registered plugins
+    /// so headless tests can deterministically execute and settle off-thread tasks without an active
+    /// `iced::daemon` event loop.
+    pub fn enable_headless_task_capture(&mut self) {
+        self.router.enable_headless_task_capture();
+    }
+
+    /// Returns `true` if any captured [`bough_runtime::PluginTask`]s are awaiting settlement.
+    pub fn has_pending_plugin_tasks(&self) -> bool {
+        self.router.has_captured_plugin_tasks()
+    }
+
+    /// Discards any queued [`bough_runtime::PluginTask`]s without executing them.
+    pub fn clear_pending_plugin_tasks(&mut self) {
+        let _ = self.router.take_captured_plugin_tasks();
+    }
+
+    /// Awaits all captured [`bough_runtime::PluginTask`]s on the caller's async runtime and feeds
+    /// resulting [`RouterMessage`]s back through [`Self::update`] until quiescent.
+    pub async fn settle_plugin_tasks_async(&mut self) {
+        for _ in 0..64 {
+            let batch = self.router.take_captured_plugin_tasks();
+            if batch.is_empty() {
+                break;
+            }
+            for task in batch {
+                let (ready, futures) = task.into_parts();
+                for msg in ready {
+                    let _ = self.update(ShellMessage::Plugin(msg));
+                }
+                for fut in futures {
+                    let msg = fut.await;
+                    let _ = self.update(ShellMessage::Plugin(msg));
+                }
+            }
+        }
+    }
+
+    /// Synchronously executes all captured [`bough_runtime::PluginTask`]s on a background Tokio
+    /// worker pool (safe to call from both plain `#[test]` and current-thread `#[tokio::test]`)
+    /// and feeds resulting [`RouterMessage`]s back through [`Self::update`] until quiescent.
+    pub fn settle_plugin_tasks(&mut self) {
+        static HEADLESS_RT: std::sync::OnceLock<Option<tokio::runtime::Runtime>> =
+            std::sync::OnceLock::new();
+        let rt_opt = HEADLESS_RT
+            .get_or_init(|| {
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .thread_name("bough-iced-headless-task")
+                    .build()
+                    .ok()
+            })
+            .as_ref();
+
+        for _ in 0..64 {
+            let batch = self.router.take_captured_plugin_tasks();
+            if batch.is_empty() {
+                break;
+            }
+            for task in batch {
+                let (ready, futures) = task.into_parts();
+                for msg in ready {
+                    let _ = self.update(ShellMessage::Plugin(msg));
+                }
+                if !futures.is_empty()
+                    && let Some(rt) = rt_opt
+                {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let count = futures.len();
+                    for (idx, fut) in futures.into_iter().enumerate() {
+                        let tx_i = tx.clone();
+                        rt.spawn(async move {
+                            let msg = fut.await;
+                            let _ = tx_i.send((idx, msg));
+                        });
+                    }
+                    drop(tx);
+                    let mut collected: Vec<(usize, RouterMessage)> = Vec::with_capacity(count);
+                    while let Ok(item) = rx.recv() {
+                        collected.push(item);
+                    }
+                    collected.sort_by_key(|(idx, _)| *idx);
+                    for (_, msg) in collected {
+                        let _ = self.update(ShellMessage::Plugin(msg));
+                    }
+                }
+            }
+        }
+    }
+
     /// Returns the number of background offscreen screenshot jobs currently in flight or awaiting
     /// completion delivery for this shell.
     pub fn pending_screenshot_count(&self) -> usize {

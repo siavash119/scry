@@ -189,7 +189,7 @@ impl LoopbackChanHarness {
                 min_interval_ms_override: Some(0),
             }];
             chan.settings_state.sync_from_settings(&chan.settings);
-            chan.rebuild_client();
+            chan.rebuild_repo_transport();
         }
 
         let win_id = RuntimeWindowId::unique();
@@ -790,8 +790,15 @@ async fn test_offthread_ingestion_warms_indices_thumbnails_and_merges_you_and_gh
             "Thread arriving from background fetch must already have its O(1) index warmed"
         );
         assert!(
-            chan.archive
-                .peek_cached_thread_thumbnail("g", 100, &op_100)
+            chan.repo
+                .peek_media(
+                    false,
+                    bough_plugin_chan::model::repository::MediaQuery::ThreadThumbnail {
+                        board: "g",
+                        thread_no: 100,
+                        post: &op_100,
+                    },
+                )
                 .is_some(),
             "Background thread ingestion must resolve/promote thumbnails into ArchiveStore cache off-thread"
         );
@@ -848,12 +855,24 @@ async fn test_offthread_ingestion_warms_indices_thumbnails_and_merges_you_and_gh
     {
         let chan = h.router.plugin::<ChanCore>(CHAN_PLUGIN_ID).expect("chan");
         assert!(
-            chan.archive
-                .peek_cached_board_thumbnail("g", &b_op_1100)
+            chan.repo
+                .peek_media(
+                    false,
+                    bough_plugin_chan::model::repository::MediaQuery::BoardThumbnail {
+                        board: "g",
+                        post: &b_op_1100,
+                    },
+                )
                 .is_some()
                 && chan
-                    .archive
-                    .peek_cached_board_thumbnail("g", &b_rep_1101)
+                    .repo
+                    .peek_media(
+                        false,
+                        bough_plugin_chan::model::repository::MediaQuery::BoardThumbnail {
+                            board: "g",
+                            post: &b_rep_1101,
+                        },
+                    )
                     .is_some(),
             "Background Board fetch must warm both OP and preview reply thumbnails off-thread"
         );
@@ -965,7 +984,7 @@ async fn test_offthread_ingestion_warms_indices_thumbnails_and_merges_you_and_gh
         chan.settings.site = ChanSite::custom("loopback", &h.base_url, &h.base_url, &h.base_url);
         chan.settings.enforce_rate_limits = false;
         chan.settings.chan_api_min_interval_ms = 0;
-        chan.rebuild_client();
+        chan.rebuild_repo_transport();
         chan.settings.storage_directory.clone()
     };
     let priv_win = RuntimeWindowId::unique();
@@ -1132,7 +1151,9 @@ async fn test_warm_and_cached_tab_switches_defer_sqlite_you_queries_off_thread_a
     let store = router
         .plugin::<ChanCore>(CHAN_PLUGIN_ID)
         .expect("chan")
-        .archive
+        .repo
+        .maintenance()
+        .archive()
         .clone();
     let k_thread = Thread::new(vec![
         Post {
@@ -1230,10 +1251,9 @@ async fn test_warm_and_cached_tab_switches_defer_sqlite_you_queries_off_thread_a
             .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(k_tid))
             .expect("k_st");
-        let td = k_st.thread_data().expect("cached /k/500 loaded");
         assert!(
-            !td.is_index_warmed(),
-            "switch_to_tab_kind must NOT eagerly run O(N) HTML warm_index() on the UI thread"
+            k_st.thread_data().is_none(),
+            "switch_to_tab_kind must NOT synchronously read thread.json from disk on the UI thread"
         );
         assert!(
             !k_st.you_posts_loaded(),
@@ -1241,7 +1261,7 @@ async fn test_warm_and_cached_tab_switches_defer_sqlite_you_queries_off_thread_a
         );
         assert!(
             !k_out.tasks.is_empty(),
-            "switch_to_tab_kind must spawn a background PluginTask for cold board (You) resolution"
+            "switch_to_tab_kind must spawn an off-thread CachedDisk PluginTask"
         );
     }
 

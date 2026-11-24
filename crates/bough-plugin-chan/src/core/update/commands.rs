@@ -257,30 +257,21 @@ impl ChanCore {
                             board_code,
                         } => {
                             let is_sandboxed = self.is_sandboxed();
-                            let store = self.archive_for_tab(tabs, topo, id);
+                            let scoped_repo = self.repo.scoped(is_priv);
                             if let Some(target) =
-                                self.client
-                                    .resolve_thread_media(store, &board_code, thread_no, &post)
+                                scoped_repo.resolve_thread_media(&board_code, thread_no, &post)
                             {
                                 let _ = open_resolved_chan_media_in_player(
-                                    &self.client,
+                                    &scoped_repo,
                                     &target,
                                     is_sandboxed,
                                 );
                             } else {
-                                let client = self.client.for_tab(is_priv);
-                                let open_client = client.clone();
-                                let store_cloned = store
-                                    .filter(|s| {
-                                        self.settings.auto_archive
-                                            || s.find_thread_dir(&board_code, thread_no).is_some()
-                                    })
-                                    .cloned();
+                                let open_repo = scoped_repo.clone();
                                 let op_time = self.op_time_for_tab(tabs, id, post.time);
                                 return PluginTask::perform(
                                     download_thread_post_original(
-                                        client,
-                                        store_cloned,
+                                        scoped_repo,
                                         board_code,
                                         thread_no,
                                         op_time,
@@ -289,7 +280,7 @@ impl ChanCore {
                                     move |(p_no, result)| {
                                         if let Ok(key) = &result {
                                             let _ = open_resolved_chan_media_in_player(
-                                                &open_client,
+                                                &open_repo,
                                                 key,
                                                 is_sandboxed,
                                             );
@@ -431,16 +422,19 @@ impl ChanCore {
                         .entry_or_default(id, is_priv)
                         .toggle_all_inline_media(&tab_kind);
                     if !to_download.is_empty() {
-                        let store_template = self.archive_for_tab(tabs, topo, id).cloned();
+                        let scoped_template = self.repo.scoped(is_priv);
                         let tasks: Vec<_> = to_download
                             .into_iter()
                             .map(|(post, t_no, b_code)| {
-                                let client = self.client.for_tab(is_priv);
-                                let store = store_template.clone();
+                                let scoped_repo = scoped_template.clone();
                                 let op_time = self.op_time_for_tab(tabs, id, post.time);
                                 PluginTask::perform(
                                     download_thread_post_original(
-                                        client, store, b_code, t_no, op_time, post,
+                                        scoped_repo,
+                                        b_code,
+                                        t_no,
+                                        op_time,
+                                        post,
                                     ),
                                     move |(p_no, result)| Message::OriginalMediaDownloaded {
                                         tab_id: id,
@@ -741,27 +735,23 @@ impl ChanCore {
                     };
 
                     if let Some((post, thread_no, board_code)) = target {
-                        let store = self.archive_for_tab(tabs, topo, id);
+                        let scoped_repo = self.repo.scoped(is_priv);
 
                         if let Some(target_path) =
-                            self.client
-                                .resolve_thread_media(store, &board_code, thread_no, &post)
+                            scoped_repo.resolve_thread_media(&board_code, thread_no, &post)
                         {
                             if let Ok(payload) =
-                                load_media_clipboard_payload(&self.client, store, &target_path)
+                                load_media_clipboard_payload(&scoped_repo, &target_path)
                             {
                                 self.last_clipboard_payload = Some(payload.clone());
                                 out.clipboard_write = Some(payload);
                                 return PluginTask::none();
                             }
                         } else {
-                            let client = self.client.for_tab(is_priv);
-                            let store_cloned = store.cloned();
                             let op_time = self.op_time_for_tab(tabs, id, post.time);
                             return PluginTask::perform(
                                 download_and_load_clipboard_media_payload(
-                                    client,
-                                    store_cloned,
+                                    scoped_repo,
                                     board_code,
                                     thread_no,
                                     op_time,

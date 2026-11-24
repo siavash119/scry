@@ -424,24 +424,41 @@ fn test_new_images_load_automatically_without_scrolling_or_manual_refresh() {
 
     // 1. Initial render: thumbnail does not exist on disk yet
     assert_eq!(
-        app.chan()
-            .client
-            .resolve_thread_thumbnail(Some(&app.chan().archive), "g", 500, &post),
+        app.chan().repo.peek_media(
+            false,
+            rschan::model::repository::MediaQuery::ThreadThumbnail {
+                board: "g",
+                thread_no: 500,
+                post: &post,
+            },
+        ),
         None
     );
     let _ = app.view();
 
     // 2. Mark media download update as completed (simulating background download finishing)
-    let thumb_dir = app.chan().archive.thread_thumbnails_dir("g", post.time, 500);
+    let thumb_dir = app
+        .chan()
+        .repo
+        .maintenance()
+        .archive()
+        .thread_thumbnails_dir("g", post.time, 500);
     let _ = std::fs::create_dir_all(&thumb_dir);
     let thumb_file = thumb_dir.join("1700000001s.jpg");
-    std::fs::write(&thumb_file, VALID_1X1_JPEG).expect("Must write valid test jpeg");
     app.chan()
-        .client
-        .mark_media_updated(Some(&app.chan().archive));
+        .repo
+        .maintenance()
+        .archive()
+        .write_media_file(&thumb_file, VALID_1X1_JPEG)
+        .expect("Must write valid test jpeg");
+    app.chan()
+        .repo
+        .maintenance()
+        .client()
+        .mark_media_updated(Some(app.chan().repo.maintenance().archive()));
 
     assert!(
-        app.chan().client.has_active_media_downloads(),
+        app.chan().repo.has_active_media_downloads(),
         "Media download notification must be active"
     );
 
@@ -450,9 +467,14 @@ fn test_new_images_load_automatically_without_scrolling_or_manual_refresh() {
 
     // 4. On view re-render, thumbnail resolves immediately from local disk!
     assert_eq!(
-        app.chan()
-            .client
-            .resolve_thread_thumbnail(Some(&app.chan().archive), "g", 500, &post),
+        app.chan().repo.peek_media(
+            false,
+            rschan::model::repository::MediaQuery::ThreadThumbnail {
+                board: "g",
+                thread_no: 500,
+                post: &post,
+            },
+        ),
         Some(rschan::bough_core::MediaKey::Disk(thumb_file))
     );
     let _ = app.view();
@@ -605,7 +627,12 @@ fn test_expanded_image_pushes_text_under_image() {
     let media_dir = ArchiveStore::new(&temp_dir).thread_dir("g", post.time, 800);
     let _ = std::fs::create_dir_all(&media_dir);
     let orig_file = media_dir.join("1700000001.jpg");
-    std::fs::write(&orig_file, VALID_1X1_JPEG).expect("Must write test image");
+    app.chan()
+        .repo
+        .maintenance()
+        .archive()
+        .write_media_file(&orig_file, VALID_1X1_JPEG)
+        .expect("Must write test image");
 
     let thread = Thread::new(vec![post]);
 
@@ -633,7 +660,12 @@ fn test_expanded_image_pushes_text_under_image() {
         ..Default::default()
     };
     let compact_file = media_dir.join("1700000002.jpg");
-    std::fs::write(&compact_file, VALID_1X1_JPEG).expect("Must write compact image");
+    app.chan()
+        .repo
+        .maintenance()
+        .archive()
+        .write_media_file(&compact_file, VALID_1X1_JPEG)
+        .expect("Must write compact image");
     {
         let mut posts = app.tab(t1).thread_data().unwrap().posts.clone();
         posts.push(compact_post);
@@ -701,10 +733,7 @@ fn test_thread_view_media_right_click_opens_external() {
 
     let thread = rschan::model::api::Thread::new(vec![p1]);
 
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: thread_id,
-        result: Ok(thread),
-    });
+    let _ = app.send_thread_loaded(thread_id, Ok(thread));
 
     // In linear thread view, rendering builds media with right-click handler attached
     let _view = app.view();
@@ -773,10 +802,7 @@ fn test_gallery_mode_selection_external_open_and_keybinds() {
 
     let thread = rschan::model::api::Thread::new(vec![p1, p2, p3]);
 
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: thread_id,
-        result: Ok(thread),
-    });
+    let _ = app.send_thread_loaded(thread_id, Ok(thread));
 
     // Switch to Gallery mode
     let _ = app.send(Message::PostStream(PostStreamMessage::ViewModeChanged(
@@ -891,19 +917,23 @@ async fn test_download_and_open_video_opens_local_file() {
     };
 
     // Pre-create local video file to verify it opens existing local file
-    let store = rschan::model::archive_store::ArchiveStore::new(&temp_dir);
-    let client =
-        rschan::model::api::ChanClient::with_fixtures(rschan::model::api::ChanSite::four_chan());
+    let repo = rschan::model::repository::ChanRepository::with_fixtures(
+        rschan::model::api::ChanSite::four_chan(),
+        &temp_dir,
+    );
     let op_time = post.time;
-    let target = store
+    let target = repo
+        .maintenance()
+        .archive()
         .thread_dir("wsg", op_time, 700)
         .join("1792502739356701.webm");
-    let _ = std::fs::create_dir_all(target.parent().unwrap());
-    std::fs::write(&target, vec![0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x00, 0x00, 0x00]).unwrap();
+    repo.maintenance()
+        .archive()
+        .write_media_file(&target, &[0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x00, 0x00, 0x00])
+        .unwrap();
 
     let (post_no, res) = rschan::gui::app::download_and_open_video(
-        client,
-        Some(store),
+        repo.scoped(false),
         "wsg".to_string(),
         700,
         op_time,
@@ -1011,10 +1041,7 @@ fn test_selected_post_image_expansion_aligns_post_bottom_only_when_image_stays_i
         "/g/ - #500",
         TabKind::thread("g", 500, "Expand Scroll Test", "4chan"),
     );
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id,
-        result: Ok(thread),
-    });
+    let _ = app.send_thread_loaded(tab_id, Ok(thread));
 
     let renderer = iced::futures::executor::block_on(
         <iced::Renderer as iced::advanced::renderer::Headless>::new(
@@ -1235,17 +1262,14 @@ fn test_expanded_media_pushes_down_text_only_below_min_text_width() {
     image::RgbaImage::from_pixel(675, 229, image::Rgba([165, 95, 45, 255]))
         .save(thread_dir.join("1700000601001.png"))
         .unwrap();
-    app.chan().archive.invalidate_negative_caches();
+    app.chan().repo.maintenance().invalidate_negative_caches();
 
     let tab_id = app.add_tab(
         None,
         "/g/ - #600",
         TabKind::thread("g", 600, "Min Text Width Pushdown", "4chan"),
     );
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id,
-        result: Ok(thread),
-    });
+    let _ = app.send_thread_loaded(tab_id, Ok(thread));
     {
         let state = app.tab_mut(tab_id);
         state.set_viewport_size(1600.0, 1000.0);

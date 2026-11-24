@@ -198,7 +198,7 @@ pub fn ui_post_stream(
 ) {
     let p = ctx.palette;
     let session = snap.tab(tab_id).unwrap_or(&core.default_state);
-    let archive = core.archive_for_tab(snap.tabs, snap.topology(), tab_id);
+    let is_private = ctx.is_private || core.is_tab_private(snap.tabs, snap.topology(), tab_id);
     let tab_kind = variant.tab_kind();
     let font_scale = core.settings.effective_post_font_scale();
     let width_mode = core.settings.post_card_width_mode;
@@ -447,7 +447,7 @@ pub fn ui_post_stream(
             tab_id,
             variant,
             session,
-            archive,
+            is_private,
             snap.media,
             &p,
             font_scale,
@@ -644,8 +644,8 @@ pub fn ui_post_stream(
     let env = StreamCardEnv {
         tab_id: Some(tab_id),
         is_container: variant.is_container(),
-        client: &core.client,
-        archive,
+        repo: &core.repo,
+        is_private,
         media_store: snap.media,
         session,
         stream,
@@ -786,7 +786,7 @@ fn render_gallery_mode_body(
     tab_id: TabId,
     variant: EguiPostStreamVariant<'_>,
     session: &TabSession,
-    archive: Option<&crate::model::archive_store::ArchiveStore>,
+    is_private: bool,
     media_store: &MediaStore,
     palette: &AppPalette,
     font_scale: f32,
@@ -883,8 +883,8 @@ fn render_gallery_mode_body(
                             ui,
                             Some(tab_id),
                             variant.is_container(),
-                            &core.client,
-                            archive,
+                            &core.repo,
+                            is_private,
                             media_store,
                             session,
                             item,
@@ -958,8 +958,8 @@ pub(crate) fn render_single_gallery_card(
     ui: &mut Ui,
     tab_id: Option<TabId>,
     is_container: bool,
-    client: &crate::model::api::ChanClient,
-    archive: Option<&crate::model::archive_store::ArchiveStore>,
+    repo: &crate::model::repository::ChanRepository,
+    is_private: bool,
     media_store: &MediaStore,
     session: &TabSession,
     item: StreamPostRef<'_>,
@@ -1104,9 +1104,14 @@ pub(crate) fn render_single_gallery_card(
             // 2. Centered Thumbnail (fixed 150x150 slot so rows align cleanly & pending decodes never shrink)
             let (t_w, t_h) =
                 compute_thumbnail_pixel_dims(post.tn_w, post.tn_h, post.w, post.h, 150.0);
-            let thumb_key = client
-                .resolve_thread_thumbnail(archive, item.board_code, item.thread_no, post)
-                .or_else(|| client.resolve_board_thumbnail(archive, item.board_code, post));
+            let thumb_key = repo.peek_media(
+                is_private,
+                crate::model::repository::MediaQuery::ThreadThumbnail {
+                    board: item.board_code,
+                    thread_no: item.thread_no,
+                    post,
+                },
+            );
 
             cui.vertical_centered(|ui| {
                 let (box_rect, _) =
@@ -1178,8 +1183,15 @@ pub(crate) fn render_single_gallery_card(
                 .as_deref()
                 .is_some_and(|e| e.eq_ignore_ascii_case(".gif"));
             let is_spoiler = post.is_spoiler();
-            let has_local_orig = client
-                .resolve_thread_media(archive, item.board_code, item.thread_no, post)
+            let has_local_orig = repo
+                .peek_media(
+                    is_private,
+                    crate::model::repository::MediaQuery::ThreadOriginal {
+                        board: item.board_code,
+                        thread_no: item.thread_no,
+                        post,
+                    },
+                )
                 .is_some();
 
             if is_video || is_gif || is_spoiler || has_local_orig {
@@ -1352,7 +1364,6 @@ pub(crate) fn render_posts_unvirtualized(
         return job.render_width;
     };
     let stream_index = job.session.stream_index();
-    let archive = job.archive.as_ref();
 
     if job.plan.view_mode == ThreadViewMode::Gallery {
         let mut max_right = 0.0_f32;
@@ -1384,8 +1395,8 @@ pub(crate) fn render_posts_unvirtualized(
                                 ui,
                                 None,
                                 is_container,
-                                &job.client,
-                                archive,
+                                &job.repo,
+                                job.is_private,
                                 media_store,
                                 &job.session,
                                 item,
@@ -1405,8 +1416,8 @@ pub(crate) fn render_posts_unvirtualized(
     let env = StreamCardEnv {
         tab_id: None,
         is_container,
-        client: &job.client,
-        archive,
+        repo: &job.repo,
+        is_private: job.is_private,
         media_store,
         session: &job.session,
         stream: &stream,

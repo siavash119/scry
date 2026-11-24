@@ -351,6 +351,7 @@ pub struct BrowserShell {
     async_rx: tokio::sync::mpsc::UnboundedReceiver<AsyncShellEvent>,
     repaint_ctx: Arc<Mutex<RepaintBroadcast>>,
     screenshot_tracker: Arc<EguiScreenshotTracker>,
+    plugin_task_tracker: Arc<EguiScreenshotTracker>,
     task_aborts: Vec<tokio::task::AbortHandle>,
     timer_aborts: HashMap<String, tokio::task::AbortHandle>,
     wakeup_aborts: HashMap<String, tokio::task::AbortHandle>,
@@ -625,6 +626,7 @@ impl BrowserShell {
             async_rx,
             repaint_ctx: Arc::new(Mutex::new(RepaintBroadcast::default())),
             screenshot_tracker: Arc::new(EguiScreenshotTracker::default()),
+            plugin_task_tracker: Arc::new(EguiScreenshotTracker::default()),
             task_aborts: Vec::new(),
             timer_aborts: HashMap::new(),
             wakeup_aborts: HashMap::new(),
@@ -1373,6 +1375,32 @@ impl BrowserShell {
         }
     }
 
+    /// Returns the number of background `PluginTask` futures currently in flight for this shell.
+    pub fn pending_plugin_task_count(&self) -> usize {
+        self.plugin_task_tracker.in_flight()
+    }
+
+    /// Blocks up to `timeout` until all in-flight `PluginTask` futures (and any follow-up tasks
+    /// spawned while draining their completions) finish, draining them onto the shell state.
+    pub fn wait_for_pending_plugin_tasks(&mut self, timeout: Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let now = std::time::Instant::now();
+            let remaining = deadline.saturating_duration_since(now);
+            if !self.plugin_task_tracker.wait_idle(remaining) {
+                self.drain_async_events();
+                return false;
+            }
+            self.drain_async_events();
+            if self.plugin_task_tracker.in_flight() == 0 {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+        }
+    }
+
     fn spawn_plugin_task(&mut self, task: PluginTask<RouterMessage>) {
         let (ready, futures) = task.into_parts();
         for msg in ready {
@@ -1392,7 +1420,9 @@ impl BrowserShell {
         for fut in futures {
             let tx = self.async_tx.clone();
             let repaint = Arc::clone(&self.repaint_ctx);
+            let in_flight_guard = EguiScreenshotInFlightGuard::acquire(&self.plugin_task_tracker);
             let handle = rt.spawn(async move {
+                let _guard = in_flight_guard;
                 let msg = fut.await;
                 let _ = tx.send(AsyncShellEvent::Plugin(msg));
                 if let Ok(guard) = repaint.lock() {

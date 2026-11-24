@@ -72,49 +72,19 @@ impl CatalogView {
             .view();
 
         // 3. Build Card Grid
-        let clean_board = crate::model::archive_store::ArchiveStore::clean_board(board_code);
         let mut cards: Vec<Element<'a, CatalogMessage>> = Vec::with_capacity(threads.len());
 
         for (idx, thread) in threads.iter().enumerate() {
             let is_focused = idx == focused_idx;
             let is_matched = highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
 
-            // Thumbnail resolution: {storage}/{board}/{year-month}/index/thumbnails/{tim}s.jpg (primary)
-            // with fallback to {storage}/{board}/{year-month}/{thread_no}/thumbnails/{tim}s.jpg
-            let ym = crate::model::archive_store::ArchiveStore::year_month_from_timestamp(thread.time);
-            let thumb_key = thread.tim.and_then(|tim| {
-                let fname = format!("{}s.jpg", tim);
-                if let Some(store) = ctx.archive {
-                    let p1 = store.board_index_thumbnails_dir(&clean_board, &ym).join(&fname);
-                    if store.is_valid_media(&p1) {
-                        Some(bough_core::MediaKey::Disk(p1))
-                    } else {
-                        let p2 = store
-                            .thread_thumbnails_dir(&clean_board, thread.time, thread.no)
-                            .join(&fname);
-                        store
-                            .is_valid_media(&p2)
-                            .then_some(bough_core::MediaKey::Disk(p2))
-                    }
-                } else {
-                    let k1 = crate::model::api::ChanClient::private_board_thumbnail_filename_key(
-                        &clean_board,
-                        &ym,
-                        &fname,
-                    );
-                    if ctx.client.has_valid_private_media(&k1) {
-                        Some(k1)
-                    } else {
-                        let k2 =
-                            crate::model::api::ChanClient::private_thread_thumbnail_filename_key(
-                                &clean_board,
-                                thread.no,
-                                &fname,
-                            );
-                        ctx.client.has_valid_private_media(&k2).then_some(k2)
-                    }
-                }
-            });
+            let thumb_key = ctx.repo.peek_media(
+                ctx.is_private,
+                crate::model::repository::MediaQuery::CatalogThumbnail {
+                    board: board_code,
+                    thread,
+                },
+            );
 
             let media_element: Element<'a, CatalogMessage> = if let Some(ref key) = thumb_key {
                     let (tw, th) = crate::gui::media::calculate_thumbnail_size(
