@@ -600,10 +600,9 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
     use iced::advanced::{Layout, Widget};
     use iced::{Rectangle, Size};
     use rschan::bough_iced::scroll_ops::find_bounds;
+    use rschan::core::PostStreamMessage;
     use rschan::core::tasks::resolve_and_fetch_cross_quote;
-    use rschan::gui::components::PostStreamMessage as UiPostStreamMessage;
     use rschan::gui::components::thread_view::post_path_card_id;
-    use rschan::gui::iced_view::map_post_stream_ui_message;
     use rschan::model::api::{RequestPriority, Thread};
     use rschan::model::api::post::{
         QuoteTarget, encode_cross_thread_child_key, parse_quote_target,
@@ -725,12 +724,10 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
     // 1. Left-click deadlink `>>>/v/999`: immediately mounts Loading card at `[101, key_v_999]`,
     //    then when async task completes, transitions to Resolved inline PostCard!
     let key_v_999 = encode_cross_thread_child_key("v", 999);
-    let _ = app.send(map_post_stream_ui_message(
-        UiPostStreamMessage::QuoteLeftClicked {
-            path: vec![101],
-            target: parse_quote_target(">>>/v/999").expect("parse >>>/v/999"),
-        },
-    ));
+    let _ = app.send(Message::PostStream(PostStreamMessage::QuoteLeftClicked {
+        path: vec![101],
+        target: parse_quote_target(">>>/v/999").expect("parse >>>/v/999"),
+    }));
     assert!(
         matches!(
             app.tab(tab_id).cross_quote_states().get(&key_v_999),
@@ -812,7 +809,7 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
 
     // 2. Focus #101 (idx 1), step `J` onto `[101, key_v_999]`, and press `C` (`ToggleSubNesting`):
     //    mounts deeper recursive cross-board cards `[101, key_v_999, key_v_888]` and `[101, key_v_999, key_v_1002]`!
-    let _ = app.send(map_post_stream_ui_message(UiPostStreamMessage::PostFocused(1)));
+    let _ = app.send(Message::PostStream(PostStreamMessage::PostFocused(1)));
     let _ = app.cmd(AppCommand::NavigateNextNested);
     assert_eq!(
         app.tab(tab_id).focused_nested_path(),
@@ -837,9 +834,9 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
     //     404s marks `archive_media_unavailable = true`, collapses nested media path, and renders
     //     `"[File unavailable on archive]"` in ChanIcedView!
     let iced_unavail_path = vec![101, key_v_999, key_v_1002];
-    let _ = app.send(map_post_stream_ui_message(
-        UiPostStreamMessage::ToggleExpandMedia(iced_unavail_path.clone()),
-    ));
+    let _ = app.send(Message::PostStream(PostStreamMessage::ToggleExpandMedia(
+        iced_unavail_path.clone(),
+    )));
     let p_1002 = app
         .tab(tab_id)
         .cross_threads()
@@ -926,13 +923,11 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
     );
 
     // 3. Quoting `#999` from inline `/v/#888` card inserts `>>>/v/999` into `/g/100` Quick Reply!
-    let _ = app.send(map_post_stream_ui_message(
-        UiPostStreamMessage::QuotePostInThread {
-            board_code: "v".to_string(),
-            thread_no: 888,
-            post_no: 999,
-        },
-    ));
+    let _ = app.send(Message::PostStream(PostStreamMessage::QuotePostInThread {
+        board_code: "v".to_string(),
+        thread_no: 888,
+        post_no: 999,
+    }));
     assert!(
         app.tab(tab_id).draft().comment.contains(">>>/v/999"),
         "Quoting cross-board post #999 must insert >>>/v/999"
@@ -948,20 +943,18 @@ async fn test_iced_cross_thread_inline_cards_loading_resolved_pill_recursive_qr_
         nested_card_mounted(&app, &[101, key_v_404999]),
         "ChanIcedView must mount Not-Found card at &[101, key_v_404999]"
     );
-    let _ = app.send(map_post_stream_ui_message(
-        UiPostStreamMessage::QuoteLeftClicked {
-            path: vec![101],
-            target: QuoteTarget::Local(key_v_404999),
-        },
-    ));
+    let _ = app.send(Message::PostStream(PostStreamMessage::QuoteLeftClicked {
+        path: vec![101],
+        target: QuoteTarget::Local(key_v_404999),
+    }));
     assert!(
         !nested_card_mounted(&app, &[101, key_v_404999]),
         "Clicking ✕ on Not-Found card must unmount it in ChanIcedView"
     );
 
     // 5. Right-click same-board cross-thread `>>201` on #101 (`QuoteRightClickedAt`) opens `/g/200` tab scrolled to #201!
-    let _ = app.send(map_post_stream_ui_message(
-        UiPostStreamMessage::QuoteRightClickedAt {
+    let _ = app.send(Message::PostStream(
+        PostStreamMessage::QuoteRightClickedAt {
             path: vec![101],
             target: QuoteTarget::Local(201),
         },

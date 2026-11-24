@@ -27,6 +27,18 @@ use crate::model::session::PendingFrameRequest;
 use crate::model::settings::AppSettings;
 use crate::model::tab::{ChanRoute, ChildThreadInfo, TabId, TabKind};
 
+pub use geometry::{
+    LocalNestedPost, NestedStatusKind, POST_BADGE_BASE_FONT_PT, POST_BADGE_BASE_H_PADDING_PX,
+    PostBadgeKind, PostCardSpecParams, PostHeaderBadge, PostHeaderSpecParams, ProjectedNestedKind,
+    ProjectedNestedPost, ProjectedNestedReply, StreamPostGeometryParams, archive_card_cache_key,
+    build_post_header_specs, build_post_universal_card_spec, build_projected_nested_post_spec,
+    build_stream_post_universal_card_spec, clamp_focus_to_viewport_headless,
+    compute_stream_post_card_geometry_with_measurer, country_code_to_emoji,
+    estimate_nested_replies_height_headless, estimate_stream_post_height_headless,
+    fast_archive_card_height_estimate, format_filesize, format_post_file_info, post_badge_metrics,
+    post_media_spec_from_metadata, project_nested_replies, project_post_status_badges,
+    project_stream_nested_replies, source_thread_badge, stream_item_cache_key,
+};
 pub use message::{
     ArchiveMessage, BoardMessage, CatalogMessage, Message, PostStreamMessage, QuickReplyMessage,
     StreamViewport,

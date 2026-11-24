@@ -10,9 +10,9 @@ use iced::{Element, Rectangle, Size};
 
 use crate::gui::app::state::{ScreenshotPlan, ScreenshotScope, TabSession};
 use crate::gui::app::{ChanPlugin, ChanTopology};
+use crate::gui::components::ViewContext;
 use crate::gui::components::container_merged_view::ContainerMergedView;
 use crate::gui::components::thread_view::ThreadView;
-use crate::gui::components::{PostStreamMessage, ViewContext};
 use crate::model::api::ChanClient;
 use crate::model::archive_store::ArchiveStore;
 use crate::model::tab::{ChanRoute, TabId, TabKind};
@@ -25,20 +25,20 @@ impl RenderedScreenshot {
     }
 }
 
-/// Renders an arbitrary `Element<'_, PostStreamMessage>` offscreen at `width` using Iced's
+/// Renders an arbitrary `Element<'_, M>` offscreen at `width` using Iced's
 /// CPU `tiny-skia` [`Headless`] renderer and encodes the resulting RGBA buffer as a PNG image.
-pub fn render_element_to_png(
-    root: Element<'_, PostStreamMessage>,
+pub fn render_element_to_png<M>(
+    root: Element<'_, M>,
     width: f32,
     palette: &AppPalette,
 ) -> Result<(u32, u32, Vec<u8>, Vec<u8>), String> {
     render_element_to_png_with_mode(root, width, false, palette)
 }
 
-/// Renders an `Element<'_, PostStreamMessage>` offscreen, optionally cropping the output width
+/// Renders an `Element<'_, M>` offscreen, optionally cropping the output width
 /// to the natural layout width when `crop_to_content_width` is `true`.
-pub fn render_element_to_png_with_mode(
-    mut root: Element<'_, PostStreamMessage>,
+pub fn render_element_to_png_with_mode<M>(
+    mut root: Element<'_, M>,
     width: f32,
     crop_to_content_width: bool,
     palette: &AppPalette,
@@ -624,7 +624,7 @@ mod tests {
         let limits = layout::Limits::new(Size::ZERO, Size::new(960.0, 2400.0));
         let vp = Rectangle::with_size(Size::new(960.0, 2400.0));
 
-        let has_widget_id = |mut el: iced::Element<'_, crate::gui::components::PostStreamMessage>,
+        let has_widget_id = |mut el: iced::Element<'_, crate::gui::iced_view::ChanIcedEvent>,
                              target: iced::widget::Id|
          -> bool {
             struct ContainsIdOp {

@@ -10,59 +10,13 @@ use crate::gui::components::rich_comment::{
     render_collapsible_op_comment, render_selectable_comment_static,
 };
 use bough_iced::{
-    PageLayout, Toolbar, toolbar_button, toolbar_disabled_button_style, toolbar_toggle_button,
+    PageLayout, Toolbar, ViewEvent, toolbar_button, toolbar_disabled_button_style,
+    toolbar_toggle_button,
 };
 use crate::gui::components::ViewContext;
+use crate::gui::iced_view::{ChanIcedEvent, ChanViewMessage, board_event};
+pub use crate::core::BoardMessage;
 use crate::model::api::post::Post;
-
-#[derive(Debug, Clone)]
-pub enum BoardMessage {
-    OpenThread {
-        board_code: String,
-        thread_no: u64,
-        title: String,
-    },
-    OpenThreadBackground {
-        board_code: String,
-        thread_no: u64,
-        title: String,
-    },
-    OpenCatalog(String),
-    OpenArchive(String),
-    FilterChanged(String),
-    NextPage,
-    PrevPage,
-    Refresh,
-    ThreadFocused(usize),
-    ReplyFocused {
-        thread_idx: usize,
-        path: Vec<u64>,
-    },
-    ToggleExpandMedia(u64),
-    ToggleExpandComment(u64),
-    CommentAction {
-        path: Vec<u64>,
-        post_no: u64,
-        action: iced::widget::text_editor::Action,
-    },
-    CommentBodyEvent {
-        path: Vec<u64>,
-        post_no: u64,
-        event: bough_iced::SelectableBodyEvent,
-    },
-    Scrolled(iced::widget::scrollable::Viewport),
-    ToggleQuickReply,
-    QuotePost {
-        thread_no: u64,
-        post_no: u64,
-    },
-    TogglePostYou(u64),
-    OpenDeletePost {
-        thread_no: u64,
-        post_no: u64,
-    },
-    QuickReply(crate::gui::components::quick_reply::QuickReplyMessage),
-}
 
 pub const BOARD_SCROLLABLE_ID: &str = "board_scrollable";
 
@@ -81,15 +35,15 @@ impl BoardView {
         board_code: &'a str,
         page: usize,
         ctx: ViewContext<'a, '_>,
-    ) -> Element<'a, BoardMessage> {
+    ) -> Element<'a, ChanIcedEvent> {
         let palette = ctx.palette;
         let p = *palette;
         let index_page = ctx.tab_state.board_data();
         let search_filter = ctx.tab_state.search_filter();
         let focused_idx = ctx.tab_state.focused_idx();
 
-        let prev_btn: Element<'_, BoardMessage> = if page > 1 {
-            toolbar_button("◀ Prev", palette, BoardMessage::PrevPage)
+        let prev_btn: Element<'_, ChanIcedEvent> = if page > 1 {
+            toolbar_button("◀ Prev", palette, board_event(BoardMessage::PrevPage))
         } else {
             button(
                 text("◀ Prev")
@@ -100,23 +54,23 @@ impl BoardView {
             .style(move |_theme, _status| toolbar_disabled_button_style(&p))
             .boxed()
         };
-        let next_btn = toolbar_button("Next ▶", palette, BoardMessage::NextPage);
+        let next_btn = toolbar_button("Next ▶", palette, board_event(BoardMessage::NextPage));
         let catalog_btn = toolbar_button(
             "📋 Catalog",
             palette,
-            BoardMessage::OpenCatalog(board_code.to_string()),
+            board_event(BoardMessage::OpenCatalog(board_code.to_string())),
         );
         let archive_btn = toolbar_button(
             "💾 Archive",
             palette,
-            BoardMessage::OpenArchive(board_code.to_string()),
+            board_event(BoardMessage::OpenArchive(board_code.to_string())),
         );
 
         let new_thread_btn = toolbar_toggle_button(
             "✏ New Thread",
             ctx.tab_state.draft().is_open,
             palette,
-            BoardMessage::ToggleQuickReply,
+            board_event(BoardMessage::ToggleQuickReply),
         );
 
         let toolbar_container = Toolbar::new(palette)
@@ -125,10 +79,12 @@ impl BoardView {
             .push_left(catalog_btn)
             .push_left(archive_btn)
             .push_left(new_thread_btn)
-            .search_for_tab(ctx.tab_id, "Filter", search_filter, BoardMessage::FilterChanged)
+            .search_for_tab(ctx.tab_id, "Filter", search_filter, |q| {
+                board_event(BoardMessage::FilterChanged(q))
+            })
             .push_right(prev_btn)
             .push_right(next_btn)
-            .refresh(ctx.is_refreshing, BoardMessage::Refresh)
+            .refresh(ctx.is_refreshing, board_event(BoardMessage::Refresh))
             .view();
 
         let mut thread_list = column![].spacing(12).padding(12);
@@ -158,11 +114,11 @@ impl BoardView {
                                 .wrapping(iced::widget::text::Wrapping::None),
                         )
                         .padding([4, 8])
-                        .on_press(BoardMessage::OpenThread {
+                        .on_press(board_event(BoardMessage::OpenThread {
                             board_code: b_code.clone(),
                             thread_no,
                             title: tab_title.clone(),
-                        })
+                        }))
                         .style(move |_theme, status| {
                             let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
                             iced::widget::button::Style {
@@ -179,11 +135,11 @@ impl BoardView {
                             }
                         }),
                     )
-                    .on_middle_press(BoardMessage::OpenThreadBackground {
+                    .on_middle_press(board_event(BoardMessage::OpenThreadBackground {
                         board_code: b_code.clone(),
                         thread_no,
                         title: tab_title.clone(),
-                    });
+                    }));
 
                     let replies_count = op.replies.unwrap_or(thread.replies().len() as u32);
                     let images_count = op.images.unwrap_or(0);
@@ -210,7 +166,9 @@ impl BoardView {
                                 } else {
                                     bough_core::MediaExpansionMode::Thumbnail
                                 },
-                                on_toggle_media: Some(BoardMessage::ToggleExpandMedia(op.no)),
+                                on_toggle_media: Some(board_event(
+                                    BoardMessage::ToggleExpandMedia(op.no),
+                                )),
                                 on_toggle_zoom: None,
                                 on_open_external: None,
                                 layout: PostMediaLayoutConfig {
@@ -300,7 +258,7 @@ impl BoardView {
                             body_footer_min_width: 0.0,
                         },
                     );
-                    let comment_element: Option<Element<'a, BoardMessage>> =
+                    let comment_element: Option<Element<'a, ChanIcedEvent>> =
                         op.com.as_ref().map(|com| {
                             render_collapsible_op_comment(
                                 ctx,
@@ -308,11 +266,13 @@ impl BoardView {
                                 &op_path,
                                 op.no,
                                 is_comment_expanded,
-                                BoardMessage::ToggleExpandComment(op.no),
-                                |path, post_no, event| BoardMessage::CommentBodyEvent {
-                                    path,
-                                    post_no,
-                                    event,
+                                board_event(BoardMessage::ToggleExpandComment(op.no)),
+                                |path, post_no, event| {
+                                    ViewEvent::View(ChanViewMessage::BoardCommentBodyEvent {
+                                        path,
+                                        post_no,
+                                        event,
+                                    })
                                 },
                             )
                         });
@@ -325,8 +285,6 @@ impl BoardView {
                             crate::gui::components::quick_reply::QuickReplyPanel::view_delete_confirmation(
                                 d, palette,
                             )
-                            .map(BoardMessage::QuickReply)
-                            .boxed()
                         });
 
                     let mut op_card = PostCard::new(op, idx, palette)
@@ -348,21 +306,21 @@ impl BoardView {
                         .media(media, should_push_down)
                         .comment(comment_element)
                         .delete_bar(delete_bar)
-                        .on_number_click(BoardMessage::QuotePost {
+                        .on_number_click(board_event(BoardMessage::QuotePost {
                             thread_no: op.no,
                             post_no: op.no,
-                        })
-                        .on_toggle_you(BoardMessage::TogglePostYou(op.no))
-                        .on_delete_request(BoardMessage::OpenDeletePost {
+                        }))
+                        .on_toggle_you(board_event(BoardMessage::TogglePostYou(op.no)))
+                        .on_delete_request(board_event(BoardMessage::OpenDeletePost {
                             thread_no: op.no,
                             post_no: op.no,
-                        })
-                        .on_press(BoardMessage::ThreadFocused(idx))
-                        .on_middle_press(BoardMessage::OpenThreadBackground {
+                        }))
+                        .on_press(board_event(BoardMessage::ThreadFocused(idx)))
+                        .on_middle_press(board_event(BoardMessage::OpenThreadBackground {
                             board_code: b_code,
                             thread_no,
                             title: tab_title,
-                        });
+                        }));
 
                     for child in extra_children {
                         op_card = op_card.push_extra_child(child);
@@ -387,7 +345,9 @@ impl BoardView {
             .on_scroll(|scroll| {
                 let in_flight_op = matches!(scroll.source, iced::widget::scrollable::Source::Operation)
                     && scroll.target.is_some();
-                (!in_flight_op).then_some(BoardMessage::Scrolled(scroll.viewport))
+                (!in_flight_op).then_some(ViewEvent::View(ChanViewMessage::BoardScrolled(
+                    scroll.viewport,
+                )))
             })
             .height(Length::Fill);
 
@@ -405,7 +365,7 @@ impl BoardView {
         thread_no: u64,
         thread_idx: usize,
         ctx: ViewContext<'a, '_>,
-    ) -> (Element<'a, BoardMessage>, f32) {
+    ) -> (Element<'a, ChanIcedEvent>, f32) {
         let palette = ctx.palette;
         let p = *palette;
         let reply_card_path = vec![thread_no, reply.no];
@@ -469,7 +429,7 @@ impl BoardView {
                     } else {
                         bough_core::MediaExpansionMode::Thumbnail
                     },
-                    on_toggle_media: Some(BoardMessage::ToggleExpandMedia(reply.no)),
+                    on_toggle_media: Some(board_event(BoardMessage::ToggleExpandMedia(reply.no))),
                     on_toggle_zoom: None,
                     on_open_external: None,
                     layout: PostMediaLayoutConfig {
@@ -488,10 +448,12 @@ impl BoardView {
                 &reply_path,
                 reply.no,
                 11.0,
-                |path, post_no, event| BoardMessage::CommentBodyEvent {
-                    path,
-                    post_no,
-                    event,
+                |path, post_no, event| {
+                    ViewEvent::View(ChanViewMessage::BoardCommentBodyEvent {
+                        path,
+                        post_no,
+                        event,
+                    })
                 },
             )
         });
@@ -510,14 +472,14 @@ impl BoardView {
             .file_info(reply_file_info)
             .media(reply_media, should_push_down)
             .comment(reply_comment)
-            .on_number_click(BoardMessage::QuotePost {
+            .on_number_click(board_event(BoardMessage::QuotePost {
                 thread_no,
                 post_no: reply.no,
-            })
-            .on_press(BoardMessage::ReplyFocused {
+            }))
+            .on_press(board_event(BoardMessage::ReplyFocused {
                 thread_idx,
                 path: reply_card_path,
-            })
+            }))
             .view();
 
         let row_width = if matches!(reply_card_len, Length::Fixed(_)) {

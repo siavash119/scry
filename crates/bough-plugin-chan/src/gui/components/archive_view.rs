@@ -2,10 +2,9 @@ use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use bough_core::clamp_stream_item_key;
 use bough_iced::{
     CardMediaSpec, HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, KeyedVirtualColumn, PLACEHOLDER_KEY,
-    PageLayout, StreamScrollFilter, Toolbar, UniversalCardSpec, VirtualSliceMountSpec,
+    PageLayout, StreamScrollFilter, Toolbar, UniversalCardSpec, ViewEvent, VirtualSliceMountSpec,
     compute_stream_geometry_key, compute_universal_card_geometry, measure_exact_text_size,
     mount_virtual_stream_slice, should_emit_stream_scroll, toolbar_button, toolbar_button_style,
     toolbar_toggle_button_style,
@@ -13,25 +12,18 @@ use bough_iced::{
 use iced::widget::{Row, Space, button, column, container, mouse_area, row, scrollable, text};
 use iced::{Alignment, Element, Length, Widget};
 
+pub use crate::core::ArchiveMessage;
+pub use crate::core::geometry::archive_card_cache_key;
 use crate::gui::components::ViewContext;
 use crate::gui::components::post_card::{
     PostCard, PostMediaLayoutConfig, PostMediaRequest, build_thread_post_media_with_zoom,
     configure_post_card_media,
 };
 use crate::gui::components::rich_comment::render_collapsible_op_comment;
+use crate::gui::iced_view::{ChanIcedEvent, ChanViewMessage, archive_event};
 use crate::model::db::{ArchivedThreadRecord, format_unix_timestamp};
 use crate::model::session::is_archive_record_visible_with_options;
 use crate::model::settings::PostCardWidthMode;
-
-/// Deterministic collision-free item cache key (`< VIRTUAL_STREAM_SENTINEL_START`) for an archived
-/// thread card inside [`KeyedVirtualColumn`] and [`bough_iced::MeasuredLayoutCache`].
-pub fn archive_card_cache_key(board: &str, thread_no: u64) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    "archive".hash(&mut hasher);
-    board.hash(&mut hasher);
-    thread_no.hash(&mut hasher);
-    clamp_stream_item_key(hasher.finish())
-}
 
 fn archive_geometry_key(ctx: ViewContext<'_, '_>, selected_board: Option<&str>) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -59,46 +51,6 @@ pub const ARCHIVE_SCROLLABLE_ID: &str = "archive_scrollable";
 
 pub fn archive_thread_card_id(thread_no: u64) -> iced::widget::Id {
     iced::widget::Id::from(format!("archive_thread_{}", thread_no))
-}
-
-#[derive(Debug, Clone)]
-pub enum ArchiveMessage {
-    OpenThread {
-        board_code: String,
-        thread_no: u64,
-        title: String,
-    },
-    OpenThreadBackground {
-        board_code: String,
-        thread_no: u64,
-        title: String,
-    },
-    DeleteThread {
-        board_code: String,
-        thread_no: u64,
-    },
-    FilterChanged(String),
-    BoardSelected(String),
-    ToggleBoardPicker,
-    CloseBoardPicker,
-    ToggleFullMediaOnly,
-    RescanArchive,
-    RebuildDatabase,
-    ThreadFocused(usize),
-    ToggleExpandMedia(u64),
-    ToggleZoomMedia(u64),
-    ToggleExpandComment(u64),
-    CommentAction {
-        path: Vec<u64>,
-        thread_no: u64,
-        action: iced::widget::text_editor::Action,
-    },
-    CommentBodyEvent {
-        path: Vec<u64>,
-        thread_no: u64,
-        event: bough_iced::SelectableBodyEvent,
-    },
-    Scrolled(iced::widget::scrollable::Viewport),
 }
 
 pub struct ArchiveView;
@@ -316,7 +268,7 @@ impl ArchiveView {
             CardMediaSpec::None
         } else if exact_shaping {
             let post = record.to_op_post();
-            configure_post_card_media::<ArchiveMessage>(
+            configure_post_card_media::<ChanIcedEvent>(
                 ctx.with_thumbnail_size(150.0),
                 PostMediaRequest {
                     board_code: &record.board,
@@ -444,7 +396,7 @@ impl ArchiveView {
     pub fn view<'a>(
         board_filter: Option<&'a str>,
         ctx: ViewContext<'a, '_>,
-    ) -> Element<'a, ArchiveMessage> {
+    ) -> Element<'a, ChanIcedEvent> {
         let palette = ctx.palette;
         let p = *palette;
         let threads = ctx.tab_state.archive_threads();
@@ -493,7 +445,7 @@ impl ArchiveView {
         )
         .padding([4, 8])
         .style(move |_theme, status| toolbar_toggle_button_style(&p, is_board_picker_open, status))
-        .on_press(ArchiveMessage::ToggleBoardPicker);
+        .on_press(archive_event(ArchiveMessage::ToggleBoardPicker));
 
         let full_media_btn = button(
             text(if full_media_only {
@@ -506,7 +458,7 @@ impl ArchiveView {
         )
         .padding([4, 8])
         .style(move |_theme, status| toolbar_toggle_button_style(&p, full_media_only, status))
-        .on_press(ArchiveMessage::ToggleFullMediaOnly);
+        .on_press(archive_event(ArchiveMessage::ToggleFullMediaOnly));
 
         let rescan_btn = button(
             text(if is_scanning {
@@ -525,9 +477,13 @@ impl ArchiveView {
                 toolbar_button_style(&p, status)
             }
         })
-        .on_press(ArchiveMessage::RescanArchive);
+        .on_press(archive_event(ArchiveMessage::RescanArchive));
 
-        let rebuild_btn = toolbar_button("↺ Rebuild DB", palette, ArchiveMessage::RebuildDatabase);
+        let rebuild_btn = toolbar_button(
+            "↺ Rebuild DB",
+            palette,
+            archive_event(ArchiveMessage::RebuildDatabase),
+        );
 
         let visible_count = threads
             .map(|records| {
@@ -545,7 +501,9 @@ impl ArchiveView {
             .push_pill(format!("{} Threads", visible_count))
             .push_left(board_btn)
             .push_left(full_media_btn)
-            .search_for_tab(ctx.tab_id, "Filter", search_filter, ArchiveMessage::FilterChanged)
+            .search_for_tab(ctx.tab_id, "Filter", search_filter, |q| {
+                archive_event(ArchiveMessage::FilterChanged(q))
+            })
             .push_right(rescan_btn)
             .push_right(rebuild_btn);
 
@@ -601,7 +559,7 @@ impl ArchiveView {
                             text(empty_msg).size(14).color(p.text_muted),
                             button(text("🔄 Rescan Archive Now"))
                                 .padding([6, 12])
-                                .on_press(ArchiveMessage::RescanArchive)
+                                .on_press(archive_event(ArchiveMessage::RescanArchive))
                         ]
                         .spacing(12)
                         .align_x(Alignment::Center),
@@ -656,12 +614,14 @@ impl ArchiveView {
             .height(Length::Fill)
             .on_scroll(move |scroll| {
                 should_emit_stream_scroll(scroll_filter, scroll)
-                    .then_some(ArchiveMessage::Scrolled(scroll.viewport))
+                    .then_some(ViewEvent::View(ChanViewMessage::ArchiveScrolled(
+                        scroll.viewport,
+                    )))
             });
 
         let page = PageLayout::view(toolbar_container, scroller.boxed(), palette);
 
-        let mut layers: Vec<Element<'a, ArchiveMessage>> = vec![page];
+        let mut layers: Vec<Element<'a, ChanIcedEvent>> = vec![page];
 
         if is_board_picker_open {
             let mut options_col = column![].spacing(2);
@@ -700,7 +660,7 @@ impl ArchiveView {
                     },
                     ..Default::default()
                 })
-                .on_press(ArchiveMessage::BoardSelected(opt.clone()));
+                .on_press(archive_event(ArchiveMessage::BoardSelected(opt.clone())));
 
                 options_col = options_col.push(opt_btn.boxed());
             }
@@ -730,7 +690,7 @@ impl ArchiveView {
                 container(Space::new().width(Length::Fill).height(Length::Fill))
                     .style(|_theme| iced::widget::container::Style::default()),
             )
-            .on_press(ArchiveMessage::CloseBoardPicker);
+            .on_press(archive_event(ArchiveMessage::CloseBoardPicker));
 
             let floating_dropdown = container(column![
                 Space::new().height(Length::Fixed(44.0)),
@@ -752,7 +712,7 @@ impl ArchiveView {
         record: &'a ArchivedThreadRecord,
         geometry_key: u64,
         ctx: ViewContext<'a, '_>,
-    ) -> Element<'a, ArchiveMessage> {
+    ) -> Element<'a, ChanIcedEvent> {
         let palette = ctx.palette;
         let p = *palette;
         let font_scale = ctx.font_scale;
@@ -817,17 +777,17 @@ impl ArchiveView {
                     ..Default::default()
                 }
             })
-            .on_press(ArchiveMessage::OpenThread {
+            .on_press(archive_event(ArchiveMessage::OpenThread {
                 board_code: board_code.clone(),
                 thread_no,
                 title: open_title.clone(),
-            }),
+            })),
         )
-        .on_middle_press(ArchiveMessage::OpenThreadBackground {
+        .on_middle_press(archive_event(ArchiveMessage::OpenThreadBackground {
             board_code: board_code.clone(),
             thread_no,
             title: open_title.clone(),
-        });
+        }));
 
         let b_code_del = board_code.clone();
         let delete_btn = button(
@@ -846,10 +806,10 @@ impl ArchiveView {
             },
             ..Default::default()
         })
-        .on_press(ArchiveMessage::DeleteThread {
+        .on_press(archive_event(ArchiveMessage::DeleteThread {
             board_code: b_code_del,
             thread_no,
-        });
+        }));
 
         let replies_str = format!("💬 {} replies", record.replies_count);
         let images_str = format!("🖼 {} images", record.images_count);
@@ -890,8 +850,12 @@ impl ArchiveView {
                     post: &post,
                     current_path: &[thread_no],
                     expansion_mode,
-                    on_toggle_media: Some(ArchiveMessage::ToggleExpandMedia(thread_no)),
-                    on_toggle_zoom: Some(ArchiveMessage::ToggleZoomMedia(thread_no)),
+                    on_toggle_media: Some(archive_event(ArchiveMessage::ToggleExpandMedia(
+                        thread_no,
+                    ))),
+                    on_toggle_zoom: Some(archive_event(ArchiveMessage::ToggleZoomMedia(
+                        thread_no,
+                    ))),
                     on_open_external: None,
                     layout: PostMediaLayoutConfig {
                         max_inner_width: (max_archive_outer_w - 20.0).max(160.0),
@@ -940,11 +904,13 @@ impl ArchiveView {
                 &op_path,
                 thread_no,
                 is_comment_expanded,
-                ArchiveMessage::ToggleExpandComment(thread_no),
-                |path, t_no, event| ArchiveMessage::CommentBodyEvent {
-                    path,
-                    thread_no: t_no,
-                    event,
+                archive_event(ArchiveMessage::ToggleExpandComment(thread_no)),
+                |path, t_no, event| {
+                    ViewEvent::View(ChanViewMessage::ArchiveCommentBodyEvent {
+                        path,
+                        thread_no: t_no,
+                        event,
+                    })
                 },
             )
         });
@@ -954,7 +920,7 @@ impl ArchiveView {
         let folder_stat = text(folder_str).size(s_meta).color(p.text_muted);
         let bumped_stat = text(bumped_str).size(s_meta).color(p.text_muted);
 
-        let meta_row: Row<Element<'a, ArchiveMessage>> = row![
+        let meta_row: Row<Element<'a, ChanIcedEvent>> = row![
             replies_stat.boxed(),
             images_stat.boxed(),
             folder_stat.boxed(),
@@ -980,12 +946,12 @@ impl ArchiveView {
             .media(media_widget, should_push_down)
             .comment(comment_element)
             .body_footer(meta_row)
-            .on_press(ArchiveMessage::ThreadFocused(orig_idx))
-            .on_middle_press(ArchiveMessage::OpenThreadBackground {
+            .on_press(archive_event(ArchiveMessage::ThreadFocused(orig_idx)))
+            .on_middle_press(archive_event(ArchiveMessage::OpenThreadBackground {
                 board_code,
                 thread_no,
                 title: open_title,
-            });
+            }));
 
         if record.is_sticky {
             card = card.push_trailing_header(

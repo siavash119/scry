@@ -512,11 +512,11 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
     assert_eq!(content_10.text(), "Original post text that must never disappear");
 
     // Select text on Post 10: selection is active and copyable
-    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::CommentAction {
+    let _ = app.send(rschan::ChanViewMessage::PostStreamCommentAction {
         path: vec![10],
         post_no: 10,
         action: iced::widget::text_editor::Action::SelectAll,
-    }));
+    });
     let content_10_selected = app.view_cache(t1).comment_contents.get(&[10]).unwrap();
     assert_eq!(content_10_selected.selection(), Some("Original post text that must never disappear".to_string()));
 
@@ -688,11 +688,14 @@ fn test_clicking_post_card_selects_it() {
     assert_eq!(app.tab(t1).focused_idx(), 1);
 
     // 2. Clicking inside Post 10's comment area also selects it (focused_idx = 0)
-    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::CommentAction {
+    let _ = app.send(rschan::ChanViewMessage::PostStreamCommentAction {
         path: vec![10],
         post_no: 10,
-        action: iced::widget::text_editor::Action::Click(iced::Point::ORIGIN, iced::advanced::mouse::click::Kind::Single),
-    }));
+        action: iced::widget::text_editor::Action::Click(
+            iced::Point::ORIGIN,
+            iced::advanced::mouse::click::Kind::Single,
+        ),
+    });
     assert_eq!(app.tab(t1).focused_idx(), 0);
 
     // 3. Render view confirms selection highlight and card rendering
@@ -1575,10 +1578,7 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
 #[test]
 fn test_selectable_comment_text_and_vim_keybind_preservation() {
     use iced::widget::text_editor::{Action, Binding, KeyPress, Motion};
-    use rschan::gui::components::archive_view::ArchiveMessage;
-    use rschan::gui::components::board_view::BoardMessage;
     use rschan::gui::components::rich_comment::read_only_comment_key_binding;
-    use rschan::gui::components::PostStreamMessage;
     use rschan::model::api::post::Post;
 
     // 1. Verify read_only_comment_key_binding allows Copy, SelectAll, Select(Motion), and Unfocus
@@ -1667,11 +1667,11 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
     assert!(app.view_cache(t_id).comment_contents.contains_key(&[105]));
 
     // Perform SelectAll on OP comment [100] and verify selection text matches
-    let _ = app.send(Message::PostStream(PostStreamMessage::CommentAction {
+    let _ = app.send(rschan::ChanViewMessage::PostStreamCommentAction {
         path: vec![100],
         post_no: 100,
         action: Action::SelectAll,
-    }));
+    });
     let selected = app
         .view_cache(t_id)
         .comment_contents
@@ -1685,11 +1685,11 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
 
     // Right-clicking >>100 in post 105 via CommentRightClicked jumps to post 100 and records in JumpList
     app.tab_mut(t_id).focus_item(1); // Focus post 105
-    let _ = app.send(Message::PostStream(PostStreamMessage::CommentRightClicked {
+    let _ = app.send(rschan::ChanViewMessage::PostStreamCommentRightClicked {
         path: vec![105],
         post_no: 105,
         point: iced::Point::new(1.0, 0.5),
-    }));
+    });
     assert_eq!(
         app.tab(t_id).focused_idx(), 0,
         "CommentRightClicked on >>100 must jump focus to post 100 (index 0)"
@@ -1702,14 +1702,14 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
 
     // Double-click word selection on >>100 in post 105 selects the word without triggering QuoteLeftClicked
     assert!(app.tab(t_id).nested_quotes().is_empty());
-    let _ = app.send(Message::PostStream(PostStreamMessage::CommentAction {
+    let _ = app.send(rschan::ChanViewMessage::PostStreamCommentAction {
         path: vec![105],
         post_no: 105,
         action: Action::Click(
             iced::Point::new(1.0, 0.5),
             iced::advanced::mouse::click::Kind::Double,
         ),
-    }));
+    });
     assert!(
         app.tab(t_id).nested_quotes().is_empty(),
         "Double-clicking to select a word must not toggle quote nesting"
@@ -1724,18 +1724,18 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
             post: p100.clone(),
         }]),
     });
-    let _ = app.send(Message::PostStream(PostStreamMessage::CommentAction {
+    let _ = app.send(rschan::ChanViewMessage::PostStreamCommentAction {
         path: vec![100],
         post_no: 100,
         action: Action::SelectWord,
-    }));
+    });
     assert!(app.view_cache(t_id).comment_contents.contains_key(&[100]));
 
-    let _ = app.send(Message::Board(BoardMessage::CommentAction {
+    let _ = app.send(rschan::ChanViewMessage::BoardCommentAction {
         path: vec![100],
         post_no: 100,
         action: Action::SelectAll,
-    }));
+    });
     assert!(
         app.view_cache(t_id)
             .comment_contents
@@ -1745,11 +1745,11 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
             .is_some()
     );
 
-    let _ = app.send(Message::Archive(ArchiveMessage::CommentAction {
+    let _ = app.send(rschan::ChanViewMessage::ArchiveCommentAction {
         path: vec![100],
         thread_no: 100,
         action: Action::SelectAll,
-    }));
+    });
     assert!(
         app.view_cache(t_id)
             .comment_contents
@@ -2416,30 +2416,36 @@ fn test_quick_reply_edit_preview_mutual_exclusivity_and_editor_key_isolation() {
     );
 
     // 2. Typing, pressing Enter, and moving cursor with arrow keys inside the multi-line comment editor
-    let _ = app.send(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
-        Action::Edit(Edit::Paste(Arc::new(">greentext line".to_string()))),
-    )));
-    let _ = app.send(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
-        Action::Edit(Edit::Enter),
-    )));
-    let _ = app.send(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
-        Action::Edit(Edit::Paste(Arc::new("normal reply line".to_string()))),
-    )));
+    let _ = app.send(rschan::ChanViewMessage::QuickReplyCommentEditorAction {
+        tab_id: None,
+        action: Action::Edit(Edit::Paste(Arc::new(">greentext line".to_string()))),
+    });
+    let _ = app.send(rschan::ChanViewMessage::QuickReplyCommentEditorAction {
+        tab_id: None,
+        action: Action::Edit(Edit::Enter),
+    });
+    let _ = app.send(rschan::ChanViewMessage::QuickReplyCommentEditorAction {
+        tab_id: None,
+        action: Action::Edit(Edit::Paste(Arc::new("normal reply line".to_string()))),
+    });
     assert_eq!(
         app.tab(t_id).draft().comment,
         ">>110203754\n>greentext line\nnormal reply line"
     );
 
     // Move cursor up one line and insert character in the middle without losing lines
-    let _ = app.send(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
-        Action::Move(Motion::Up),
-    )));
-    let _ = app.send(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
-        Action::Move(Motion::End),
-    )));
-    let _ = app.send(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
-        Action::Edit(Edit::Insert('!')),
-    )));
+    let _ = app.send(rschan::ChanViewMessage::QuickReplyCommentEditorAction {
+        tab_id: None,
+        action: Action::Move(Motion::Up),
+    });
+    let _ = app.send(rschan::ChanViewMessage::QuickReplyCommentEditorAction {
+        tab_id: None,
+        action: Action::Move(Motion::End),
+    });
+    let _ = app.send(rschan::ChanViewMessage::QuickReplyCommentEditorAction {
+        tab_id: None,
+        action: Action::Edit(Edit::Insert('!')),
+    });
     assert_eq!(
         app.tab(t_id).draft().comment,
         ">>110203754\n>greentext line!\nnormal reply line"
@@ -2463,17 +2469,19 @@ fn test_quick_reply_edit_preview_mutual_exclusivity_and_editor_key_isolation() {
     let _ = app.view();
 
     // 5. Move cursor to DocumentStart and quote #110203799 -> inserts at cursor (top) and keeps cursor right after quote!
-    let _ = app.send(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
-        Action::Move(Motion::DocumentStart),
-    )));
+    let _ = app.send(rschan::ChanViewMessage::QuickReplyCommentEditorAction {
+        tab_id: None,
+        action: Action::Move(Motion::DocumentStart),
+    });
     let _ = app.send(Message::QuickReply(QuickReplyMessage::QuotePost(110203799)));
     assert_eq!(
         app.tab(t_id).draft().comment,
         ">>110203799\n>>110203754\n>greentext line!\nnormal reply line"
     );
-    let _ = app.send(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
-        Action::Edit(Edit::Paste(Arc::new("top reply\n".to_string()))),
-    )));
+    let _ = app.send(rschan::ChanViewMessage::QuickReplyCommentEditorAction {
+        tab_id: None,
+        action: Action::Edit(Edit::Paste(Arc::new("top reply\n".to_string()))),
+    });
     assert_eq!(
         app.tab(t_id).draft().comment,
         ">>110203799\ntop reply\n>>110203754\n>greentext line!\nnormal reply line"
@@ -3945,7 +3953,6 @@ fn test_pagedown_pageup_and_mouse_scroll_clamp_focused_post_in_viewport() {
 
 #[test]
 fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass() {
-    use rschan::gui::components::PostStreamMessage;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
     use rschan::model::command::AppCommand;
@@ -4027,7 +4034,7 @@ fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass()
     let _ = app.view();
 
     // 2. Simulate RedrawRequested Pass 1: Scrollable snaps to RelativeOffset::END and emits Scrolled(viewport)
-    let _ = app.send(Message::PostStream(PostStreamMessage::Scrolled(
+    let _ = app.send(rschan::ChanViewMessage::PostStreamScrolled(
         iced::widget::scrollable::Viewport {
             x: iced::widget::scrollable::Offset::Absolute(0.0),
             y: iced::widget::scrollable::Offset::Relative(1.0),
@@ -4039,7 +4046,7 @@ fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass()
             },
             content: iced::Size::new(900.0, 23850.0),
         },
-    )));
+    ));
 
     let (comment_count_after_scroll, vplan_after_scroll) = {
         let state = app.tab(thread_tab);
@@ -4089,7 +4096,6 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
     use iced::advanced::widget::tree::Tree;
     use iced::advanced::Widget;
     use iced::Size;
-    use rschan::gui::components::PostStreamMessage;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
     use rschan::model::command::AppCommand;
@@ -4204,7 +4210,7 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
 
     // 3. Simulate RedrawRequested Pass 1 where Scrollable reports that exact scroll offset:
     // It must be a complete no-op (`Task::none()`, no focus clamp, no realign task).
-    let _ = app.send(Message::PostStream(PostStreamMessage::Scrolled(
+    let _ = app.send(rschan::ChanViewMessage::PostStreamScrolled(
         iced::widget::scrollable::Viewport {
             x: iced::widget::scrollable::Offset::Absolute(0.0),
             y: iced::widget::scrollable::Offset::Absolute(expected_scroll_y),
@@ -4216,7 +4222,7 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
             },
             content: iced::Size::new(960.0, expected_content_height),
         },
-    )));
+    ));
 
     {
         let state = app.tab(thread_tab);
@@ -7738,7 +7744,6 @@ async fn test_iced_comment_text_never_disappears_after_virtual_stream_recycle() 
     use iced::advanced::{Layout, Widget};
     use iced::{Rectangle, Size};
     use rschan::bough_iced::scroll_ops::find_bounds;
-    use rschan::gui::components::PostStreamMessage;
     use rschan::gui::components::thread_view::post_card_id;
     use rschan::model::api::Thread;
     use rschan::model::api::post::Post;
@@ -7801,9 +7806,7 @@ async fn test_iced_comment_text_never_disappears_after_virtual_stream_recycle() 
         tab_id: thread_tab,
         result: Ok(Thread::new(posts)),
     });
-    let _ = app.send(Message::PostStream(PostStreamMessage::Scrolled(
-        mk_iced_vp(0.0),
-    )));
+    let _ = app.send(rschan::ChanViewMessage::PostStreamScrolled(mk_iced_vp(0.0)));
     app.ensure_comment_contents(thread_tab);
 
     let mut tree = iced::advanced::widget::Tree::empty();
@@ -7888,8 +7891,8 @@ async fn test_iced_comment_text_never_disappears_after_virtual_stream_recycle() 
     // 2. Scroll to bottom of 120-post thread -> post #700001 is evicted from HydratedBodyPool
     // while KeyedVirtualColumn caches its laid-out Widget::Tree.
     let _ = app.cmd(AppCommand::NavigateBottom);
-    let _ = app.send(Message::PostStream(PostStreamMessage::Scrolled(
-        mk_iced_vp(16_000.0),
+    let _ = app.send(rschan::ChanViewMessage::PostStreamScrolled(mk_iced_vp(
+        16_000.0,
     )));
     app.ensure_comment_contents(thread_tab);
     {
@@ -7908,9 +7911,7 @@ async fn test_iced_comment_text_never_disappears_after_virtual_stream_recycle() 
     // 3. Scroll back to top -> post #700001 gets a brand-new text_editor::Content while
     // KeyedVirtualColumn recycles its cached Widget::Tree at the SAME geometry_key!
     let _ = app.cmd(AppCommand::NavigateTop);
-    let _ = app.send(Message::PostStream(PostStreamMessage::Scrolled(
-        mk_iced_vp(0.0),
-    )));
+    let _ = app.send(rschan::ChanViewMessage::PostStreamScrolled(mk_iced_vp(0.0)));
     app.ensure_comment_contents(thread_tab);
 
     let (returned_glyphs, returned_bounds) = count_body_glyph_pixels(&app, &mut tree, &mut renderer);

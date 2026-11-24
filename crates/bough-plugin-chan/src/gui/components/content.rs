@@ -6,10 +6,7 @@ use crate::gui::components::ViewContext;
 use crate::gui::components::board_view::BoardView;
 use crate::gui::components::container_merged_view::ContainerMergedView;
 use crate::gui::components::thread_view::ThreadView;
-use crate::gui::iced_view::{
-    ChanIcedEvent, ChanIcedView, map_archive_ui_message, map_board_ui_message,
-    map_catalog_ui_message, map_post_stream_ui_message,
-};
+use crate::gui::iced_view::{ChanIcedEvent, ChanIcedView};
 use crate::model::tab::{ChanRoute, TabId};
 
 pub struct ContentArea;
@@ -113,8 +110,6 @@ impl ContentArea {
             match &route_cloned {
                 ChanRoute::Board { page, .. } => {
                     BoardView::view(node_board_code, *page as usize, ctx)
-                        .map(map_board_ui_message)
-                        .boxed()
                 }
                 ChanRoute::Thread { thread_no, .. } => {
                     let effective_unread = tab_state.unread_count().max(node_unread);
@@ -138,8 +133,6 @@ impl ContentArea {
                         is_dead,
                         ctx,
                     )
-                    .map(map_post_stream_ui_message)
-                    .boxed()
                 }
                 ChanRoute::Catalog { .. } => {
                     let visible_threads =
@@ -149,13 +142,11 @@ impl ContentArea {
                         visible_threads,
                         ctx,
                     )
-                    .map(map_catalog_ui_message)
+                    .map(|m| bough_iced::ViewEvent::Core(crate::core::Message::Catalog(m)))
                     .boxed()
                 }
                 ChanRoute::Archive { .. } => {
                     crate::gui::components::archive_view::ArchiveView::view(archive_board, ctx)
-                        .map(map_archive_ui_message)
-                        .boxed()
                 }
                 ChanRoute::Custom { url, title } => {
                     text(format!("Custom View: {} ({})", title, url))
@@ -242,8 +233,6 @@ impl ContentArea {
             };
 
             ContainerMergedView::view(container_title, child_thread_count, ctx)
-                .map(map_post_stream_ui_message)
-                .boxed()
         });
 
         bough_iced::PageLayout::view(

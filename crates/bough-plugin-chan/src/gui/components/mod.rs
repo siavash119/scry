@@ -22,10 +22,8 @@ use iced::widget::{container, image, text, tooltip};
 use iced::{Element, Length};
 use crate::gui::app::TabSession;
 use crate::model::api::ChanClient;
-use crate::model::api::post::QuoteTarget;
 use crate::model::archive_store::ArchiveStore;
 use crate::model::filter::FilterRule;
-use crate::model::session::ThreadViewMode;
 use crate::model::settings::PostCardWidthMode;
 use crate::model::tab::TabId;
 
@@ -96,105 +94,9 @@ impl<'a, 'h> ViewContext<'a, 'h> {
     }
 }
 
-/// Unified interaction messages for post stream views (`ThreadView` and `ContainerMergedView`).
-#[derive(Debug, Clone)]
-pub enum PostStreamMessage {
-    ViewModeChanged(ThreadViewMode),
-    FilterChanged(String),
-    Refresh,
-    ToggleAutoUpdate,
-    BackToBoard,
-    ToggleExpandMedia(Vec<u64>),
-    ToggleZoomMedia(Vec<u64>),
-    PlayVideo(String),
-    StopVideo,
-    CloseOverlay,
-    BacklinkClicked(u64),
-    PostFocused(usize),
-    NestedPostFocused(Vec<u64>),
-    Scrolled(iced::widget::scrollable::Viewport),
-    JumpToNewPosts,
-    JumpToNextYouReply,
-    RequestLoadGif(bough_core::MediaKey),
-    QuoteLeftClicked {
-        path: Vec<u64>,
-        target: QuoteTarget,
-    },
-    QuoteRightClicked {
-        target: QuoteTarget,
-    },
-    QuoteRightClickedAt {
-        path: Vec<u64>,
-        target: QuoteTarget,
-    },
-    CommentAction {
-        path: Vec<u64>,
-        post_no: u64,
-        action: iced::widget::text_editor::Action,
-    },
-    CommentBodyEvent {
-        path: Vec<u64>,
-        post_no: u64,
-        event: bough_iced::SelectableBodyEvent,
-    },
-    CommentRightClicked {
-        path: Vec<u64>,
-        post_no: u64,
-        point: iced::Point,
-    },
-    OpenMediaExternal(u64),
-    SelectPostAndSwitchView {
-        post_no: u64,
-        mode: ThreadViewMode,
-    },
-    OpenThread {
-        board_code: String,
-        thread_no: u64,
-        post_no: u64,
-    },
-    ToggleQuickReply,
-    QuotePost(u64),
-    QuotePostInThread {
-        board_code: String,
-        thread_no: u64,
-        post_no: u64,
-    },
-    TogglePostYou(u64),
-    OpenDeletePost(u64),
-    ToggleSelectPost(u64),
-    ClearSelectedPosts,
-    ScreenshotSelectedPosts,
-    ScreenshotThread,
-    CfOpenInBrowser {
-        url: String,
-    },
-    CfImportFromBrowser {
-        cross_child_key: Option<u64>,
-    },
-    CfPasteFromClipboard {
-        cross_child_key: Option<u64>,
-    },
-    CfRetry {
-        cross_child_key: Option<u64>,
-    },
-    QuickReply(crate::gui::components::quick_reply::QuickReplyMessage),
-}
+pub use crate::core::PostStreamMessage;
 
-/// Converts a 2-letter ISO country code into its Unicode flag emoji representation (e.g. "US" -> "🇺🇸").
-pub fn country_code_to_emoji(code: &str) -> String {
-    let clean = code.trim().to_uppercase();
-    if clean.len() == 2 {
-        let chars: Vec<char> = clean.chars().collect();
-        if chars[0].is_ascii_alphabetic() && chars[1].is_ascii_alphabetic() {
-            let b0 = chars[0] as u32 - 'A' as u32 + 0x1F1E6;
-            let b1 = chars[1] as u32 - 'A' as u32 + 0x1F1E6;
-            if let (Some(c0), Some(c1)) = (char::from_u32(b0), char::from_u32(b1)) {
-                return format!("{}{}", c0, c1);
-            }
-        }
-    }
-    format!("[{}]", code)
-}
+pub use crate::core::geometry::country_code_to_emoji;
 
 /// Renders a country flag badge showing only the flag icon, displaying the country name on mouse hover via tooltip.
 pub fn render_flag_badge<'a, Message: 'a>(

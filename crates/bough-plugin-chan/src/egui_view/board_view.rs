@@ -1,10 +1,11 @@
 //! `Board` Index view (`/{board}/` pages): OP `PostCard`s, collapsible tall OP comments,
 //! omitted-post summaries, indented preview replies, pagination, and `MiddleClickAutoScroll`.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
-use bough_core::{CardMediaSpec, CardPadding, CardWidthMode, MediaExpansionMode, TabId};
+use bough_core::{CardMediaSpec, CardPadding, CardWidthMode, HeaderItemSpec, MediaExpansionMode, TabId};
 use bough_egui::{
     CardSlotRects, EguiViewContext, PluginSnapshot, UniversalCard, compute_egui_card_width,
     contrast_text_on_color, mark_card_pointer_consumed, mark_middle_press_consumed,
@@ -13,14 +14,15 @@ use bough_egui::{
 use bough_runtime::{MediaStore, ScrollOp};
 use egui::{CornerRadius, CursorIcon, Frame, Id, Margin, RichText, ScrollArea, Stroke, Ui};
 
+use crate::core::geometry::{
+    PostCardSpecParams, build_post_universal_card_spec, post_badge_metrics,
+};
 use crate::core::{BoardMessage, ChanCore, Message, StreamViewport, TabSession, is_thread_visible};
 use crate::egui_view::media::{
     EguiPostMediaConfig, configure_egui_post_media, format_post_file_info,
     render_country_flag_badge, show_egui_post_media,
 };
-use crate::egui_view::post_card::{
-    build_post_card_tight_spec, push_comment_interaction_message, render_status_pill,
-};
+use crate::egui_view::post_card::{push_comment_interaction_message, render_scaled_status_pill};
 use crate::egui_view::rich_comment::render_selectable_rich_comment;
 use crate::egui_view::state::ChanEguiTabCache;
 use crate::egui_view::{
@@ -274,8 +276,16 @@ pub fn ui_board_view(
                     CardWidthMode::Fixed => Some(max_op_outer_w),
                     CardWidthMode::Tight => {
                         let clean_com = op.clean_com();
-                        let trailing = vec![stats_label.clone()];
-                        let right = vec!["Open Thread →".to_string()];
+                        let trailing = [HeaderItemSpec {
+                            label: Cow::Borrowed(stats_label.as_str()),
+                            font_size: (11.0 * scale).round(),
+                            horizontal_padding: 0.0,
+                        }];
+                        let right = [HeaderItemSpec {
+                            label: Cow::Borrowed("Open Thread →"),
+                            font_size: 12.0,
+                            horizontal_padding: 16.0,
+                        }];
                         let reply_avail_w = (avail_stream_w - 60.0).max(160.0);
                         let reply_padding = CardPadding {
                             top: 8.0,
@@ -314,32 +324,38 @@ pub fn ui_board_view(
                             })
                             .map_or(CardMediaSpec::None, |m| m.resolve_spec(snap.media));
                             let r_com = reply.clean_com();
-                            let r_spec = build_post_card_tight_spec(
-                                reply,
-                                scale,
-                                true,
-                                reply_padding,
-                                "↳ #",
-                                false,
-                                false,
-                                r_you,
-                                r_quotes_you,
-                                false,
-                                false,
-                                false,
-                                false,
-                                &[],
-                                &[],
-                                &[],
-                                r_finfo.as_deref(),
-                                false,
-                                r_media,
-                                0,
-                                r_com.as_deref(),
-                                None,
-                                false,
-                                0.0,
-                            );
+                            let r_spec = build_post_universal_card_spec(PostCardSpecParams {
+                                post: reply,
+                                font_scale: scale,
+                                is_compact: true,
+                                padding: reply_padding,
+                                number_prefix: "↳ #",
+                                has_number_button: true,
+                                has_select_button: false,
+                                has_delete_button: false,
+                                is_you: r_you,
+                                quotes_you: r_quotes_you,
+                                is_matched: false,
+                                show_op_badge: false,
+                                show_sticky_badge: false,
+                                show_deleted_badge: false,
+                                leading_header_items: &[],
+                                trailing_header_items: &[],
+                                right_header_items: &[],
+                                show_file_info: true,
+                                file_info_override: Some(r_finfo.as_deref().map(Cow::Borrowed)),
+                                has_delete_bar: false,
+                                media: r_media,
+                                show_subject_when_compact: false,
+                                replies_count: 0,
+                                sample_reply_label: None,
+                                clean_comment: r_com.as_deref(),
+                                body_max_collapsed_height: None,
+                                is_body_expanded: false,
+                                footer_min_width: 0.0,
+                                extra_children_height: 0.0,
+                                min_inner_width: 0.0,
+                            });
                             let r_outer = compute_egui_card_width(
                                 ui.ctx(),
                                 &r_spec,
@@ -349,32 +365,38 @@ pub fn ui_board_view(
                             .min(reply_avail_w);
                             min_inner = min_inner.max(r_outer + 28.0);
                         }
-                        let spec = build_post_card_tight_spec(
-                            op,
-                            scale,
-                            false,
+                        let spec = build_post_universal_card_spec(PostCardSpecParams {
+                            post: op,
+                            font_scale: scale,
+                            is_compact: false,
                             padding,
-                            "#",
-                            false,
-                            true,
+                            number_prefix: "#",
+                            has_number_button: true,
+                            has_select_button: false,
+                            has_delete_button: true,
                             is_you,
                             quotes_you,
                             is_matched,
-                            false,
-                            true,
-                            false,
-                            &[],
-                            &trailing,
-                            &right,
-                            file_info_str.as_deref(),
-                            delete_confirm_opt.is_some(),
-                            media_spec,
-                            0,
-                            clean_com.as_deref(),
-                            body_cap,
-                            is_comment_expanded,
-                            min_inner,
-                        );
+                            show_op_badge: false,
+                            show_sticky_badge: true,
+                            show_deleted_badge: false,
+                            leading_header_items: &[],
+                            trailing_header_items: &trailing,
+                            right_header_items: &right,
+                            show_file_info: true,
+                            file_info_override: Some(file_info_str.as_deref().map(Cow::Borrowed)),
+                            has_delete_bar: delete_confirm_opt.is_some(),
+                            media: media_spec,
+                            show_subject_when_compact: false,
+                            replies_count: 0,
+                            sample_reply_label: None,
+                            clean_comment: clean_com.as_deref(),
+                            body_max_collapsed_height: body_cap,
+                            is_body_expanded: is_comment_expanded,
+                            footer_min_width: 0.0,
+                            extra_children_height: 0.0,
+                            min_inner_width: min_inner,
+                        });
                         Some(
                             compute_egui_card_width(ui.ctx(), &spec, avail_stream_w, max_card_width)
                                 .min(avail_stream_w),
@@ -446,9 +468,10 @@ pub fn ui_board_view(
                         }
 
                         if is_you {
-                            ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
+                            let (bf, bh) = post_badge_metrics(scale);
+                            ui.spacing_mut().button_padding = egui::vec2(bh * 0.5, 1.0);
                             let btn = egui::Button::new(
-                                RichText::new("(You)").size(10.0).color(p.text_primary),
+                                RichText::new("(You)").size(bf).color(p.text_primary),
                             )
                             .small()
                             .fill(p.accent_green)
@@ -461,16 +484,23 @@ pub fn ui_board_view(
                                 }
                             }
                         } else if quotes_you {
-                            render_status_pill(
+                            render_scaled_status_pill(
                                 ui,
                                 "↩ (You)",
+                                scale,
                                 p.accent_orange,
                                 contrast_text_on_color(&p, p.accent_orange),
                             );
                         }
 
                         if op.is_sticky() {
-                            render_status_pill(ui, "📌 Sticky", p.accent_green, p.text_primary);
+                            render_scaled_status_pill(
+                                ui,
+                                "📌 Sticky",
+                                scale,
+                                p.accent_green,
+                                p.text_primary,
+                            );
                         }
 
                         if let Some(ref code) = op.country {
@@ -883,32 +913,38 @@ fn render_board_preview_reply(
             CardWidthMode::Fixed => Some(max_outer_w),
             CardWidthMode::Tight => {
                 let clean_com = reply.clean_com();
-                let spec = build_post_card_tight_spec(
-                    reply,
-                    scale,
-                    true,
+                let spec = build_post_universal_card_spec(PostCardSpecParams {
+                    post: reply,
+                    font_scale: scale,
+                    is_compact: true,
                     padding,
-                    "↳ #",
-                    false,
-                    false,
+                    number_prefix: "↳ #",
+                    has_number_button: true,
+                    has_select_button: false,
+                    has_delete_button: false,
                     is_you,
                     quotes_you,
-                    false,
-                    false,
-                    false,
-                    false,
-                    &[],
-                    &[],
-                    &[],
-                    file_info_str.as_deref(),
-                    false,
-                    media_spec,
-                    0,
-                    clean_com.as_deref(),
-                    None,
-                    false,
-                    0.0,
-                );
+                    is_matched: false,
+                    show_op_badge: false,
+                    show_sticky_badge: false,
+                    show_deleted_badge: false,
+                    leading_header_items: &[],
+                    trailing_header_items: &[],
+                    right_header_items: &[],
+                    show_file_info: true,
+                    file_info_override: Some(file_info_str.as_deref().map(Cow::Borrowed)),
+                    has_delete_bar: false,
+                    media: media_spec,
+                    show_subject_when_compact: false,
+                    replies_count: 0,
+                    sample_reply_label: None,
+                    clean_comment: clean_com.as_deref(),
+                    body_max_collapsed_height: None,
+                    is_body_expanded: false,
+                    footer_min_width: 0.0,
+                    extra_children_height: 0.0,
+                    min_inner_width: 0.0,
+                });
                 Some(compute_egui_card_width(ui.ctx(), &spec, avail_w, max_card_width).min(avail_w))
             }
         };
@@ -949,11 +985,12 @@ fn render_board_preview_reply(
                     }
                 }
                 if is_you {
-                    render_status_pill(ui, "(You)", p.accent_green, p.text_primary);
+                    render_scaled_status_pill(ui, "(You)", scale, p.accent_green, p.text_primary);
                 } else if quotes_you {
-                    render_status_pill(
+                    render_scaled_status_pill(
                         ui,
                         "↩ (You)",
+                        scale,
                         p.accent_orange,
                         contrast_text_on_color(&p, p.accent_orange),
                     );

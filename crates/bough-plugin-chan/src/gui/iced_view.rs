@@ -28,18 +28,12 @@ use iced::{Element, Subscription, Task};
 use crate::core::screenshot::ChanScreenshotJob;
 use crate::core::{
     ArchiveMessage as CoreArchiveMessage, BoardMessage as CoreBoardMessage, CHAN_PLUGIN_ID,
-    CatalogMessage, ChanCore, ChanOutcome, ChanTopology, Message,
-    PostStreamMessage as CorePostStreamMessage, QUICK_REPLY_PANEL_KEY,
-    QuickReplyMessage as CoreQuickReplyMessage, StreamViewport, TabSession,
+    ChanCore, ChanOutcome, ChanTopology, Message, PostStreamMessage as CorePostStreamMessage,
+    QUICK_REPLY_PANEL_KEY, QuickReplyMessage as CoreQuickReplyMessage, StreamViewport, TabSession,
 };
 use crate::gui::app::state::{ChanViewCaches, CommentInteractionOutcome};
-use crate::gui::components::PostStreamMessage as UiPostStreamMessage;
-use crate::gui::components::archive_view::{
-    ARCHIVE_SCROLLABLE_ID, ArchiveMessage as UiArchiveMessage, archive_thread_card_id,
-};
-use crate::gui::components::board_view::{
-    BOARD_SCROLLABLE_ID, BoardMessage as UiBoardMessage, board_op_card_id, thread_card_id,
-};
+use crate::gui::components::archive_view::{ARCHIVE_SCROLLABLE_ID, archive_thread_card_id};
+use crate::gui::components::board_view::{BOARD_SCROLLABLE_ID, board_op_card_id, thread_card_id};
 use crate::gui::components::catalog_view::{CATALOG_SCROLLABLE_ID, catalog_thread_card_id};
 use crate::gui::components::container_merged_view::{
     CONTAINER_SCROLLABLE_ID, container_gallery_post_card_id, container_post_body_card_id,
@@ -48,8 +42,7 @@ use crate::gui::components::container_merged_view::{
 use crate::gui::components::content::ContentArea;
 use crate::gui::components::quick_reply::{
     DELETE_CONFIRM_PASSWORD_INPUT_ID, QUICK_REPLY_CAPTCHA_INPUT_ID,
-    QUICK_REPLY_CAPTCHA_SOLVER_FOCUS_ID, QUICK_REPLY_COMMENT_INPUT_ID,
-    QuickReplyMessage as UiQuickReplyMessage, QuickReplyPanel,
+    QUICK_REPLY_CAPTCHA_SOLVER_FOCUS_ID, QUICK_REPLY_COMMENT_INPUT_ID, QuickReplyPanel,
 };
 use crate::gui::components::thread_view::{
     THREAD_SCROLLABLE_ID, ThreadViewMode, gallery_post_card_id, post_body_card_id,
@@ -172,479 +165,26 @@ pub enum ChanViewMessage {
 
 pub type ChanIcedEvent = ViewEvent<Message, ChanViewMessage>;
 
-/// Maps a [`UiQuickReplyMessage`] into a [`ChanIcedEvent`].
-pub fn map_quick_reply_ui_message(
-    tab_id: Option<TabId>,
-    msg: UiQuickReplyMessage,
-) -> ChanIcedEvent {
-    let wrap = |core_qr: CoreQuickReplyMessage| match tab_id {
-        Some(tid) => ViewEvent::Core(Message::QuickReplyForTab(tid, core_qr)),
-        None => ViewEvent::Core(Message::QuickReply(core_qr)),
-    };
-    match msg {
-        UiQuickReplyMessage::Open => wrap(CoreQuickReplyMessage::Open),
-        UiQuickReplyMessage::ToggleOpen => wrap(CoreQuickReplyMessage::ToggleOpen),
-        UiQuickReplyMessage::Close => wrap(CoreQuickReplyMessage::Close),
-        UiQuickReplyMessage::ToggleKeepOpen => wrap(CoreQuickReplyMessage::ToggleKeepOpen),
-        UiQuickReplyMessage::DestinationChanged(d) => {
-            wrap(CoreQuickReplyMessage::DestinationChanged(d))
-        }
-        UiQuickReplyMessage::TogglePreviewMode => wrap(CoreQuickReplyMessage::TogglePreviewMode),
-        UiQuickReplyMessage::SetPreviewMode(v) => wrap(CoreQuickReplyMessage::SetPreviewMode(v)),
-        UiQuickReplyMessage::ToggleShowSubject => wrap(CoreQuickReplyMessage::ToggleShowSubject),
-        UiQuickReplyMessage::PointerMoved(_) | UiQuickReplyMessage::PointerReleased => {
-            ViewEvent::View(ChanViewMessage::Noop)
-        }
-        UiQuickReplyMessage::NameChanged(s) => wrap(CoreQuickReplyMessage::NameChanged(s)),
-        UiQuickReplyMessage::OptionsChanged(s) => wrap(CoreQuickReplyMessage::OptionsChanged(s)),
-        UiQuickReplyMessage::ToggleSage => wrap(CoreQuickReplyMessage::ToggleSage),
-        UiQuickReplyMessage::SubjectChanged(s) => wrap(CoreQuickReplyMessage::SubjectChanged(s)),
-        UiQuickReplyMessage::CommentChanged(s) => wrap(CoreQuickReplyMessage::CommentChanged(s)),
-        UiQuickReplyMessage::CommentEditorAction(action) => {
-            ViewEvent::View(ChanViewMessage::QuickReplyCommentEditorAction { tab_id, action })
-        }
-        UiQuickReplyMessage::AppendCommentNewline => {
-            wrap(CoreQuickReplyMessage::AppendCommentNewline)
-        }
-        UiQuickReplyMessage::QuotePost(no) => wrap(CoreQuickReplyMessage::QuotePost(no)),
-        UiQuickReplyMessage::QuotePostWithContext {
-            board_code,
-            thread_no,
-            post_no,
-        } => wrap(CoreQuickReplyMessage::QuotePostWithContext {
-            board_code,
-            thread_no,
-            post_no,
-        }),
-        UiQuickReplyMessage::FilePathChanged(s) => wrap(CoreQuickReplyMessage::FilePathChanged(s)),
-        UiQuickReplyMessage::BrowseFile => wrap(CoreQuickReplyMessage::BrowseFile),
-        UiQuickReplyMessage::FilePicked(p) => wrap(CoreQuickReplyMessage::FilePicked(p)),
-        UiQuickReplyMessage::PasteClipboardImage => {
-            wrap(CoreQuickReplyMessage::PasteClipboardImage)
-        }
-        UiQuickReplyMessage::PasteOrAttachClipboard => {
-            wrap(CoreQuickReplyMessage::PasteOrAttachClipboard)
-        }
-        UiQuickReplyMessage::ClipboardTextCheckedForPaste(opt) => {
-            wrap(CoreQuickReplyMessage::ClipboardTextCheckedForPaste(opt))
-        }
-        UiQuickReplyMessage::ClearAttachment => wrap(CoreQuickReplyMessage::ClearAttachment),
-        UiQuickReplyMessage::ToggleSpoiler(v) => wrap(CoreQuickReplyMessage::ToggleSpoiler(v)),
-        UiQuickReplyMessage::ToggleRandomizeFilename(v) => {
-            wrap(CoreQuickReplyMessage::ToggleRandomizeFilename(v))
-        }
-        UiQuickReplyMessage::LoadCaptcha => wrap(CoreQuickReplyMessage::LoadCaptcha),
-        UiQuickReplyMessage::SetCaptchaFocus(v) => wrap(CoreQuickReplyMessage::SetCaptchaFocus(v)),
-        UiQuickReplyMessage::ToggleCaptchaFocus => wrap(CoreQuickReplyMessage::ToggleCaptchaFocus),
-        UiQuickReplyMessage::CaptchaPrevTask => wrap(CoreQuickReplyMessage::CaptchaPrevTask),
-        UiQuickReplyMessage::CaptchaNextTask => wrap(CoreQuickReplyMessage::CaptchaNextTask),
-        UiQuickReplyMessage::CaptchaMoveFocus { dx, dy } => {
-            wrap(CoreQuickReplyMessage::CaptchaMoveFocus { dx, dy })
-        }
-        UiQuickReplyMessage::CaptchaActivateFocused => {
-            wrap(CoreQuickReplyMessage::CaptchaActivateFocused)
-        }
-        UiQuickReplyMessage::CaptchaLoaded { tab_id, result } => {
-            wrap(CoreQuickReplyMessage::CaptchaLoaded { tab_id, result })
-        }
-        UiQuickReplyMessage::CaptchaSliderChanged(v) => {
-            wrap(CoreQuickReplyMessage::CaptchaSliderChanged(v))
-        }
-        UiQuickReplyMessage::CaptchaResponseChanged(s) => {
-            wrap(CoreQuickReplyMessage::CaptchaResponseChanged(s))
-        }
-        UiQuickReplyMessage::CaptchaTaskItemClicked { task_idx, item_idx } => {
-            wrap(CoreQuickReplyMessage::CaptchaTaskItemClicked { task_idx, item_idx })
-        }
-        UiQuickReplyMessage::Submit => wrap(CoreQuickReplyMessage::Submit),
-        UiQuickReplyMessage::PostSubmitted {
-            tab_id,
-            is_new_thread,
-            password,
-            subject,
-            comment,
-            result,
-        } => wrap(CoreQuickReplyMessage::PostSubmitted {
-            tab_id,
-            is_new_thread,
-            password,
-            subject,
-            comment,
-            result,
-        }),
-        UiQuickReplyMessage::OpenDeleteConfirm {
-            post_no,
-            board_code,
-            has_file,
-        } => wrap(CoreQuickReplyMessage::OpenDeleteConfirm {
-            post_no,
-            board_code,
-            has_file,
-        }),
-        UiQuickReplyMessage::DeletePasswordChanged(s) => {
-            wrap(CoreQuickReplyMessage::DeletePasswordChanged(s))
-        }
-        UiQuickReplyMessage::ConfirmDelete { image_only } => {
-            wrap(CoreQuickReplyMessage::ConfirmDelete { image_only })
-        }
-        UiQuickReplyMessage::CancelDelete => wrap(CoreQuickReplyMessage::CancelDelete),
-        UiQuickReplyMessage::DeleteCompleted {
-            tab_id,
-            board_code,
-            post_no,
-            image_only,
-            result,
-        } => wrap(CoreQuickReplyMessage::DeleteCompleted {
-            tab_id,
-            board_code,
-            post_no,
-            image_only,
-            result,
-        }),
-        UiQuickReplyMessage::ToggleYouPost {
-            post_no,
-            board_code,
-            thread_no,
-        } => wrap(CoreQuickReplyMessage::ToggleYouPost {
-            post_no,
-            board_code,
-            thread_no,
-        }),
-        UiQuickReplyMessage::OpenEmailVerificationSignIn => {
-            wrap(CoreQuickReplyMessage::OpenEmailVerificationSignIn)
-        }
-        UiQuickReplyMessage::OpenBlockedFaq => wrap(CoreQuickReplyMessage::OpenBlockedFaq),
-        UiQuickReplyMessage::PasteEmailVerificationFromClipboard => {
-            wrap(CoreQuickReplyMessage::PasteEmailVerificationFromClipboard)
-        }
-        UiQuickReplyMessage::ImportEmailVerificationText(s) => {
-            wrap(CoreQuickReplyMessage::ImportEmailVerificationText(s))
-        }
-        UiQuickReplyMessage::OpenAuthSettings => wrap(CoreQuickReplyMessage::OpenAuthSettings),
-    }
+#[inline]
+pub fn post_stream_event(msg: CorePostStreamMessage) -> ChanIcedEvent {
+    ViewEvent::Core(Message::PostStream(msg))
 }
 
-/// Maps a [`UiBoardMessage`] into a [`ChanIcedEvent`].
-pub fn map_board_ui_message(msg: UiBoardMessage) -> ChanIcedEvent {
-    match msg {
-        UiBoardMessage::OpenThread {
-            board_code,
-            thread_no,
-            title,
-        } => ViewEvent::Core(Message::Board(CoreBoardMessage::OpenThread {
-            board_code,
-            thread_no,
-            title,
-        })),
-        UiBoardMessage::OpenThreadBackground {
-            board_code,
-            thread_no,
-            title,
-        } => ViewEvent::Core(Message::Board(CoreBoardMessage::OpenThreadBackground {
-            board_code,
-            thread_no,
-            title,
-        })),
-        UiBoardMessage::OpenCatalog(b) => {
-            ViewEvent::Core(Message::Board(CoreBoardMessage::OpenCatalog(b)))
-        }
-        UiBoardMessage::OpenArchive(b) => {
-            ViewEvent::Core(Message::Board(CoreBoardMessage::OpenArchive(b)))
-        }
-        UiBoardMessage::FilterChanged(q) => {
-            ViewEvent::Core(Message::Board(CoreBoardMessage::FilterChanged(q)))
-        }
-        UiBoardMessage::NextPage => ViewEvent::Core(Message::Board(CoreBoardMessage::NextPage)),
-        UiBoardMessage::PrevPage => ViewEvent::Core(Message::Board(CoreBoardMessage::PrevPage)),
-        UiBoardMessage::Refresh => ViewEvent::Core(Message::Board(CoreBoardMessage::Refresh)),
-        UiBoardMessage::ThreadFocused(idx) => {
-            ViewEvent::Core(Message::Board(CoreBoardMessage::ThreadFocused(idx)))
-        }
-        UiBoardMessage::ReplyFocused { thread_idx, path } => ViewEvent::Core(Message::Board(
-            CoreBoardMessage::ReplyFocused { thread_idx, path },
-        )),
-        UiBoardMessage::ToggleExpandMedia(no) => {
-            ViewEvent::Core(Message::Board(CoreBoardMessage::ToggleExpandMedia(no)))
-        }
-        UiBoardMessage::ToggleExpandComment(no) => {
-            ViewEvent::Core(Message::Board(CoreBoardMessage::ToggleExpandComment(no)))
-        }
-        UiBoardMessage::CommentAction {
-            path,
-            post_no,
-            action,
-        } => ViewEvent::View(ChanViewMessage::BoardCommentAction {
-            path,
-            post_no,
-            action,
-        }),
-        UiBoardMessage::CommentBodyEvent {
-            path,
-            post_no,
-            event,
-        } => ViewEvent::View(ChanViewMessage::BoardCommentBodyEvent {
-            path,
-            post_no,
-            event,
-        }),
-        UiBoardMessage::Scrolled(vp) => ViewEvent::View(ChanViewMessage::BoardScrolled(vp)),
-        UiBoardMessage::ToggleQuickReply => {
-            ViewEvent::Core(Message::Board(CoreBoardMessage::ToggleQuickReply))
-        }
-        UiBoardMessage::QuotePost { thread_no, post_no } => ViewEvent::Core(Message::Board(
-            CoreBoardMessage::QuotePost { thread_no, post_no },
-        )),
-        UiBoardMessage::TogglePostYou(no) => {
-            ViewEvent::Core(Message::Board(CoreBoardMessage::TogglePostYou(no)))
-        }
-        UiBoardMessage::OpenDeletePost { thread_no, post_no } => ViewEvent::Core(Message::Board(
-            CoreBoardMessage::OpenDeletePost { thread_no, post_no },
-        )),
-        UiBoardMessage::QuickReply(qr) => map_quick_reply_ui_message(None, qr),
-    }
+#[inline]
+pub fn board_event(msg: CoreBoardMessage) -> ChanIcedEvent {
+    ViewEvent::Core(Message::Board(msg))
 }
 
-/// Maps a [`CatalogMessage`] into a [`ChanIcedEvent`].
-pub fn map_catalog_ui_message(msg: CatalogMessage) -> ChanIcedEvent {
-    ViewEvent::Core(Message::Catalog(msg))
+#[inline]
+pub fn archive_event(msg: CoreArchiveMessage) -> ChanIcedEvent {
+    ViewEvent::Core(Message::Archive(msg))
 }
 
-/// Maps a [`UiArchiveMessage`] into a [`ChanIcedEvent`].
-pub fn map_archive_ui_message(msg: UiArchiveMessage) -> ChanIcedEvent {
-    match msg {
-        UiArchiveMessage::OpenThread {
-            board_code,
-            thread_no,
-            title,
-        } => ViewEvent::Core(Message::Archive(CoreArchiveMessage::OpenThread {
-            board_code,
-            thread_no,
-            title,
-        })),
-        UiArchiveMessage::OpenThreadBackground {
-            board_code,
-            thread_no,
-            title,
-        } => ViewEvent::Core(Message::Archive(CoreArchiveMessage::OpenThreadBackground {
-            board_code,
-            thread_no,
-            title,
-        })),
-        UiArchiveMessage::DeleteThread {
-            board_code,
-            thread_no,
-        } => ViewEvent::Core(Message::Archive(CoreArchiveMessage::DeleteThread {
-            board_code,
-            thread_no,
-        })),
-        UiArchiveMessage::FilterChanged(q) => {
-            ViewEvent::Core(Message::Archive(CoreArchiveMessage::FilterChanged(q)))
-        }
-        UiArchiveMessage::BoardSelected(b) => {
-            ViewEvent::Core(Message::Archive(CoreArchiveMessage::BoardSelected(b)))
-        }
-        UiArchiveMessage::ToggleBoardPicker => {
-            ViewEvent::Core(Message::Archive(CoreArchiveMessage::ToggleBoardPicker))
-        }
-        UiArchiveMessage::CloseBoardPicker => {
-            ViewEvent::Core(Message::Archive(CoreArchiveMessage::CloseBoardPicker))
-        }
-        UiArchiveMessage::ToggleFullMediaOnly => {
-            ViewEvent::Core(Message::Archive(CoreArchiveMessage::ToggleFullMediaOnly))
-        }
-        UiArchiveMessage::RescanArchive => {
-            ViewEvent::Core(Message::Archive(CoreArchiveMessage::RescanArchive))
-        }
-        UiArchiveMessage::RebuildDatabase => {
-            ViewEvent::Core(Message::Archive(CoreArchiveMessage::RebuildDatabase))
-        }
-        UiArchiveMessage::ThreadFocused(i) => {
-            ViewEvent::Core(Message::Archive(CoreArchiveMessage::ThreadFocused(i)))
-        }
-        UiArchiveMessage::ToggleExpandMedia(no) => {
-            ViewEvent::Core(Message::Archive(CoreArchiveMessage::ToggleExpandMedia(no)))
-        }
-        UiArchiveMessage::ToggleZoomMedia(no) => {
-            ViewEvent::Core(Message::Archive(CoreArchiveMessage::ToggleZoomMedia(no)))
-        }
-        UiArchiveMessage::ToggleExpandComment(no) => ViewEvent::Core(Message::Archive(
-            CoreArchiveMessage::ToggleExpandComment(no),
-        )),
-        UiArchiveMessage::CommentAction {
-            path,
-            thread_no,
-            action,
-        } => ViewEvent::View(ChanViewMessage::ArchiveCommentAction {
-            path,
-            thread_no,
-            action,
-        }),
-        UiArchiveMessage::CommentBodyEvent {
-            path,
-            thread_no,
-            event,
-        } => ViewEvent::View(ChanViewMessage::ArchiveCommentBodyEvent {
-            path,
-            thread_no,
-            event,
-        }),
-        UiArchiveMessage::Scrolled(vp) => ViewEvent::View(ChanViewMessage::ArchiveScrolled(vp)),
-    }
-}
-
-/// Maps a [`UiPostStreamMessage`] into a [`ChanIcedEvent`].
-pub fn map_post_stream_ui_message(msg: UiPostStreamMessage) -> ChanIcedEvent {
-    match msg {
-        UiPostStreamMessage::ViewModeChanged(m) => {
-            ViewEvent::Core(Message::PostStream(CorePostStreamMessage::ViewModeChanged(m)))
-        }
-        UiPostStreamMessage::FilterChanged(q) => {
-            ViewEvent::Core(Message::PostStream(CorePostStreamMessage::FilterChanged(q)))
-        }
-        UiPostStreamMessage::Refresh => {
-            ViewEvent::Core(Message::PostStream(CorePostStreamMessage::Refresh))
-        }
-        UiPostStreamMessage::ToggleAutoUpdate => {
-            ViewEvent::Core(Message::PostStream(CorePostStreamMessage::ToggleAutoUpdate))
-        }
-        UiPostStreamMessage::BackToBoard => {
-            ViewEvent::Core(Message::PostStream(CorePostStreamMessage::BackToBoard))
-        }
-        UiPostStreamMessage::ToggleExpandMedia(p) => ViewEvent::Core(Message::PostStream(
-            CorePostStreamMessage::ToggleExpandMedia(p),
-        )),
-        UiPostStreamMessage::ToggleZoomMedia(p) => ViewEvent::Core(Message::PostStream(
-            CorePostStreamMessage::ToggleZoomMedia(p),
-        )),
-        UiPostStreamMessage::PlayVideo(u) => {
-            ViewEvent::Core(Message::PostStream(CorePostStreamMessage::PlayVideo(u)))
-        }
-        UiPostStreamMessage::StopVideo => {
-            ViewEvent::Core(Message::PostStream(CorePostStreamMessage::StopVideo))
-        }
-        UiPostStreamMessage::CloseOverlay => {
-            ViewEvent::Core(Message::PostStream(CorePostStreamMessage::CloseOverlay))
-        }
-        UiPostStreamMessage::BacklinkClicked(no) => ViewEvent::Core(Message::PostStream(
-            CorePostStreamMessage::BacklinkClicked(no),
-        )),
-        UiPostStreamMessage::PostFocused(i) => {
-            ViewEvent::Core(Message::PostStream(CorePostStreamMessage::PostFocused(i)))
-        }
-        UiPostStreamMessage::NestedPostFocused(p) => ViewEvent::Core(Message::PostStream(
-            CorePostStreamMessage::NestedPostFocused(p),
-        )),
-        UiPostStreamMessage::Scrolled(vp) => {
-            ViewEvent::View(ChanViewMessage::PostStreamScrolled(vp))
-        }
-        UiPostStreamMessage::JumpToNewPosts => {
-            ViewEvent::Core(Message::PostStream(CorePostStreamMessage::JumpToNewPosts))
-        }
-        UiPostStreamMessage::JumpToNextYouReply => ViewEvent::Core(Message::PostStream(
-            CorePostStreamMessage::JumpToNextYouReply,
-        )),
-        UiPostStreamMessage::RequestLoadGif(k) => {
-            ViewEvent::Core(Message::PostStream(CorePostStreamMessage::RequestLoadGif(k)))
-        }
-        UiPostStreamMessage::QuoteLeftClicked { path, target } => ViewEvent::Core(
-            Message::PostStream(CorePostStreamMessage::QuoteLeftClicked { path, target }),
-        ),
-        UiPostStreamMessage::QuoteRightClicked { target } => ViewEvent::Core(Message::PostStream(
-            CorePostStreamMessage::QuoteRightClicked { target },
-        )),
-        UiPostStreamMessage::QuoteRightClickedAt { path, target } => ViewEvent::Core(
-            Message::PostStream(CorePostStreamMessage::QuoteRightClickedAt { path, target }),
-        ),
-        UiPostStreamMessage::CommentAction {
-            path,
-            post_no,
-            action,
-        } => ViewEvent::View(ChanViewMessage::PostStreamCommentAction {
-            path,
-            post_no,
-            action,
-        }),
-        UiPostStreamMessage::CommentBodyEvent {
-            path,
-            post_no,
-            event,
-        } => ViewEvent::View(ChanViewMessage::PostStreamCommentBodyEvent {
-            path,
-            post_no,
-            event,
-        }),
-        UiPostStreamMessage::CommentRightClicked {
-            path,
-            post_no,
-            point,
-        } => ViewEvent::View(ChanViewMessage::PostStreamCommentRightClicked {
-            path,
-            post_no,
-            point,
-        }),
-        UiPostStreamMessage::OpenMediaExternal(no) => ViewEvent::Core(Message::PostStream(
-            CorePostStreamMessage::OpenMediaExternal(no),
-        )),
-        UiPostStreamMessage::SelectPostAndSwitchView { post_no, mode } => ViewEvent::Core(
-            Message::PostStream(CorePostStreamMessage::SelectPostAndSwitchView { post_no, mode }),
-        ),
-        UiPostStreamMessage::OpenThread {
-            board_code,
-            thread_no,
-            post_no,
-        } => ViewEvent::Core(Message::PostStream(CorePostStreamMessage::OpenThread {
-            board_code,
-            thread_no,
-            post_no,
-        })),
-        UiPostStreamMessage::ToggleQuickReply => {
-            ViewEvent::Core(Message::PostStream(CorePostStreamMessage::ToggleQuickReply))
-        }
-        UiPostStreamMessage::QuotePost(no) => {
-            ViewEvent::Core(Message::PostStream(CorePostStreamMessage::QuotePost(no)))
-        }
-        UiPostStreamMessage::QuotePostInThread {
-            board_code,
-            thread_no,
-            post_no,
-        } => ViewEvent::Core(Message::PostStream(
-            CorePostStreamMessage::QuotePostInThread {
-                board_code,
-                thread_no,
-                post_no,
-            },
-        )),
-        UiPostStreamMessage::TogglePostYou(no) => ViewEvent::Core(Message::PostStream(
-            CorePostStreamMessage::TogglePostYou(no),
-        )),
-        UiPostStreamMessage::OpenDeletePost(no) => ViewEvent::Core(Message::PostStream(
-            CorePostStreamMessage::OpenDeletePost(no),
-        )),
-        UiPostStreamMessage::ToggleSelectPost(no) => ViewEvent::Core(Message::PostStream(
-            CorePostStreamMessage::ToggleSelectPost(no),
-        )),
-        UiPostStreamMessage::ClearSelectedPosts => ViewEvent::Core(Message::PostStream(
-            CorePostStreamMessage::ClearSelectedPosts,
-        )),
-        UiPostStreamMessage::ScreenshotSelectedPosts => ViewEvent::Core(Message::PostStream(
-            CorePostStreamMessage::ScreenshotSelectedPosts,
-        )),
-        UiPostStreamMessage::ScreenshotThread => {
-            ViewEvent::Core(Message::PostStream(CorePostStreamMessage::ScreenshotThread))
-        }
-        UiPostStreamMessage::CfOpenInBrowser { url } => ViewEvent::Core(Message::PostStream(
-            CorePostStreamMessage::CfOpenInBrowser { url },
-        )),
-        UiPostStreamMessage::CfImportFromBrowser { cross_child_key } => ViewEvent::Core(
-            Message::PostStream(CorePostStreamMessage::CfImportFromBrowser { cross_child_key }),
-        ),
-        UiPostStreamMessage::CfPasteFromClipboard { cross_child_key } => ViewEvent::Core(
-            Message::PostStream(CorePostStreamMessage::CfPasteFromClipboard { cross_child_key }),
-        ),
-        UiPostStreamMessage::CfRetry { cross_child_key } => ViewEvent::Core(Message::PostStream(
-            CorePostStreamMessage::CfRetry { cross_child_key },
-        )),
-        UiPostStreamMessage::QuickReply(qr) => map_quick_reply_ui_message(None, qr),
+#[inline]
+pub fn quick_reply_event(tab_id: Option<TabId>, msg: CoreQuickReplyMessage) -> ChanIcedEvent {
+    match tab_id {
+        Some(tid) => ViewEvent::Core(Message::QuickReplyForTab(tid, msg)),
+        None => ViewEvent::Core(Message::QuickReply(msg)),
     }
 }
 
@@ -1395,22 +935,20 @@ impl PluginView<ChanCore> for ChanIcedView {
             .get(tid)
             .and_then(|c| c.draft_comment_content.as_ref());
 
-        Some(
-            QuickReplyPanel::view_dockable(
-                ts.draft(),
-                dest_options,
-                selected_dest,
-                draft_editor,
-                ts.you_posts(),
-                &tab_kind,
-                &self.view_caches.quick_reply_cache,
-                snap.media,
-                core.cookie_store.has_active_pass(),
-                self.smooth_wheel_scrolling,
-                &palette,
-            )
-            .map(move |m| map_quick_reply_ui_message(Some(tid), m)),
-        )
+        Some(QuickReplyPanel::view_dockable(
+            Some(tid),
+            ts.draft(),
+            dest_options,
+            selected_dest,
+            draft_editor,
+            ts.you_posts(),
+            &tab_kind,
+            &self.view_caches.quick_reply_cache,
+            snap.media,
+            core.cookie_store.has_active_pass(),
+            self.smooth_wheel_scrolling,
+            &palette,
+        ))
     }
 
     fn on_init(&mut self, _core: &ChanCore, tabs: &PluginTabStore<TabSession>) {

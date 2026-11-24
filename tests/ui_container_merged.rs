@@ -331,16 +331,14 @@ fn test_container_reply_nesting_and_actions() {
     );
 
     // 7. Test CommentAction::Click on quote link >>500 inside post 501
-    let _ = app.send(Message::PostStream(
-        rschan::gui::components::PostStreamMessage::CommentAction {
-            path: vec![501],
-            post_no: 501,
-            action: iced::widget::text_editor::Action::Click(
-                iced::Point::new(10.0, 0.0),
-                iced::advanced::mouse::click::Kind::Single,
-            ),
-        },
-    ));
+    let _ = app.send(rschan::ChanViewMessage::PostStreamCommentAction {
+        path: vec![501],
+        post_no: 501,
+        action: iced::widget::text_editor::Action::Click(
+            iced::Point::new(10.0, 0.0),
+            iced::advanced::mouse::click::Kind::Single,
+        ),
+    });
     let _view = app.view();
 }
 

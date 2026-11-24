@@ -6,44 +6,10 @@ use bough_egui::{AppPalette, CardMedia, CardMediaKind, CardMediaResponse, media_
 use bough_runtime::MediaStore;
 use egui::{CornerRadius, Image, RichText, Sense, Ui, Vec2};
 
-use crate::core::geometry::country_code_to_emoji;
+pub use crate::core::geometry::{country_code_to_emoji, format_filesize, format_post_file_info};
 use crate::model::api::ChanClient;
 use crate::model::api::post::Post;
 use crate::model::archive_store::ArchiveStore;
-
-/// Formats a byte count into human-readable `B` / `KB` / `MB` units matching `ChanPlugin` cards.
-pub fn format_filesize(bytes: u64) -> String {
-    if bytes >= 1_048_576 {
-        format!("{:.2} MB", (bytes as f64) / 1_048_576.0)
-    } else if bytes >= 1024 {
-        format!("{} KB", bytes / 1024)
-    } else {
-        format!("{} B", bytes)
-    }
-}
-
-/// Formats the `📁 filename.ext (WxH)` sub-header line for a post with an attachment.
-pub fn format_post_file_info(post: &Post) -> Option<String> {
-    if !post.has_file() {
-        return None;
-    }
-    let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
-    let ext = post.ext.as_deref().unwrap_or("");
-    let dim = format!("{}x{}", post.w.unwrap_or(0), post.h.unwrap_or(0));
-    let unavail = if post.archive_media_unavailable {
-        " [File unavailable on archive]"
-    } else {
-        ""
-    };
-    if let Some(fsize) = post.fsize {
-        Some(format!(
-            "📁 {fname}{ext} ({dim}, {}){unavail}",
-            format_filesize(fsize)
-        ))
-    } else {
-        Some(format!("📁 {fname}{ext} ({dim}){unavail}"))
-    }
-}
 
 /// Parameters configuring a [`CardMedia`] instance for a post or nested reply.
 #[derive(Clone, Copy)]

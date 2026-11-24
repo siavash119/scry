@@ -10,14 +10,21 @@ pub use bough_iced::media::{
 };
 use bough_iced::theme::{AppPalette, contrast_text_on_color};
 use bough_iced::{
-    CardMediaSpec, UniversalCard, UniversalCardSpec, WrappedPillsSpec,
-    compute_universal_card_geometry, compute_universal_card_width, measure_exact_text_size,
+    IcedTextMeasurer, UniversalCard, UniversalCardSpec, compute_universal_card_geometry,
+    compute_universal_card_width, measure_exact_text_size,
 };
 use iced::Widget;
 use iced::widget::text::Wrapping;
 use iced::widget::{Id, button, container, text};
 use iced::{Element, Length, Padding};
 
+pub use crate::core::geometry::{
+    POST_BADGE_BASE_FONT_PT, POST_BADGE_BASE_H_PADDING_PX, PostBadgeKind, PostCardSpecParams,
+    PostHeaderBadge, PostHeaderSpecParams, StreamPostGeometryParams, build_post_header_specs,
+    build_post_universal_card_spec, compute_stream_post_card_geometry_with_measurer,
+    format_filesize, format_post_file_info, post_badge_metrics, post_media_spec_from_metadata,
+    project_post_status_badges, source_thread_badge, stream_item_cache_key,
+};
 use crate::gui::components::ViewContext;
 use crate::model::api::post::Post;
 use crate::model::session::{StreamIndexData, StreamPostRef, TabSession as ModelTabSession};
@@ -146,20 +153,21 @@ pub fn build_thread_post_media_with_zoom<'a, Message: 'a + Clone>(
     ctx: ViewContext<'a, '_>,
     req: PostMediaRequest<'_, Message>,
 ) -> PostMediaConfiguredOutput<'a, Message> {
-    if !req.post.has_file() {
-        return (None, None, false, None);
-    }
-
     let scale = ctx.font_scale.clamp(0.5, 3.0);
-    let file_info = text(post_file_info_text(req.post))
-        .size((11.0 * scale).round())
-        .color(ctx.palette.text_muted)
-        .boxed();
+    let file_info = format_post_file_info(req.post).map(|info_str| {
+        text(info_str)
+            .size((11.0 * scale).round())
+            .color(ctx.palette.text_muted)
+            .boxed()
+    });
+    if !req.post.has_file() {
+        return (file_info, None, false, None);
+    }
 
     let card_media = configure_post_card_media(ctx, req);
     let built = card_media.build(ctx.media, ctx.palette);
     (
-        Some(file_info),
+        file_info,
         Some(built.element),
         built.should_push_down,
         built.resolved_dims,
@@ -565,11 +573,11 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             let is_sel = self.is_selected;
             let sel_btn = button(
                 text(if is_sel { "✓" } else { "☐" })
-                    .size(11)
+                    .size((11.0 * scale).round())
                     .wrapping(Wrapping::None)
                     .color(if is_sel { p.text_primary } else { p.text_muted }),
             )
-            .padding([1, 4])
+            .padding([1.0, (4.0 * scale).round()])
             .style(move |_t, _s| button::Style {
                 background: if is_sel {
                     Some(p.accent.into())
@@ -630,137 +638,64 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
         };
         card = card.push_header_item(post_num_widget);
 
-        if self.is_you {
-            let you_pill = container(
-                text("(You)")
-                    .size(10)
+        let mut on_toggle_you = self.on_toggle_you;
+        for badge in project_post_status_badges(
+            self.post,
+            scale,
+            self.is_you,
+            self.quotes_you,
+            self.show_op_badge,
+            self.show_sticky_badge,
+            self.show_deleted_badge,
+        ) {
+            let side_pad = badge.horizontal_padding * 0.5;
+            let (fg, bg, border_col, border_w) = match badge.kind {
+                PostBadgeKind::You => (p.text_primary, p.accent_green, iced::Color::TRANSPARENT, 0.0),
+                PostBadgeKind::QuotesYou => (
+                    contrast_text_on_color(&p, p.accent_orange),
+                    p.accent_orange,
+                    iced::Color::TRANSPARENT,
+                    0.0,
+                ),
+                PostBadgeKind::Op | PostBadgeKind::SourceThread => {
+                    (p.text_primary, p.accent, iced::Color::TRANSPARENT, 0.0)
+                }
+                PostBadgeKind::Sticky => {
+                    (p.text_primary, p.accent_green, iced::Color::TRANSPARENT, 0.0)
+                }
+                PostBadgeKind::Archive => (p.accent, p.bg_card_hover, p.accent, 1.0),
+                PostBadgeKind::Deleted => (p.text_primary, p.danger, iced::Color::TRANSPARENT, 0.0),
+            };
+            let pill = container(
+                text(badge.label.into_owned())
+                    .size(badge.font_size)
                     .wrapping(Wrapping::None)
-                    .color(p.text_primary),
+                    .color(fg),
             )
-            .padding([2, 5])
+            .padding([2.0, side_pad])
             .style(move |_theme| iced::widget::container::Style {
-                background: Some(p.accent_green.into()),
+                background: Some(bg.into()),
                 border: iced::Border {
+                    color: border_col,
+                    width: border_w,
                     radius: 3.0.into(),
-                    ..Default::default()
                 },
                 ..Default::default()
             });
-            if let Some(toggle_msg) = self.on_toggle_you {
+            if badge.kind == PostBadgeKind::You
+                && !self.for_screenshot
+                && let Some(toggle_msg) = on_toggle_you.take()
+            {
                 card = card.push_header_item(
-                    button(you_pill)
+                    button(pill)
                         .padding(0)
                         .style(|_t, _s| button::Style::default())
                         .on_press(toggle_msg)
                         .boxed(),
                 );
             } else {
-                card = card.push_header_item(you_pill.boxed());
+                card = card.push_header_item(pill.boxed());
             }
-        } else if self.quotes_you {
-            card = card.push_header_item(
-                container(
-                    text("↩ (You)")
-                        .size(10)
-                        .wrapping(Wrapping::None)
-                        .color(contrast_text_on_color(&p, p.accent_orange)),
-                )
-                .padding([2, 5])
-                .style(move |_theme| iced::widget::container::Style {
-                    background: Some(p.accent_orange.into()),
-                    border: iced::Border {
-                        radius: 3.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                })
-                .boxed(),
-            );
-        }
-
-        if self.show_op_badge && self.post.is_op() {
-            card = card.push_header_item(
-                container(
-                    text("OP")
-                        .size(11)
-                        .wrapping(Wrapping::None)
-                        .color(p.text_primary),
-                )
-                .padding([2, 6])
-                .style(move |_theme| iced::widget::container::Style {
-                    background: Some(p.accent.into()),
-                    border: iced::Border {
-                        radius: 3.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                })
-                .boxed(),
-            );
-        }
-
-        if self.show_sticky_badge && self.post.is_sticky() {
-            card = card.push_header_item(
-                container(
-                    text("📌 Sticky")
-                        .size(11)
-                        .wrapping(Wrapping::None)
-                        .color(p.text_primary),
-                )
-                .padding([2, 6])
-                .style(move |_theme| iced::widget::container::Style {
-                    background: Some(p.accent_green.into()),
-                    border: iced::Border {
-                        radius: 3.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                })
-                .boxed(),
-            );
-        }
-
-        if self.post.is_archive_subpost() {
-            card = card.push_header_item(
-                container(
-                    text("Archive")
-                        .size(11)
-                        .wrapping(Wrapping::None)
-                        .color(p.accent),
-                )
-                .padding([2, 6])
-                .style(move |_theme| iced::widget::container::Style {
-                    background: Some(p.bg_card_hover.into()),
-                    border: iced::Border {
-                        color: p.accent,
-                        width: 1.0,
-                        radius: 3.0.into(),
-                    },
-                    ..Default::default()
-                })
-                .boxed(),
-            );
-        }
-
-        if self.show_deleted_badge && self.post.is_deleted() {
-            card = card.push_header_item(
-                container(
-                    text("🗑 Deleted")
-                        .size(11)
-                        .wrapping(Wrapping::None)
-                        .color(p.text_primary),
-                )
-                .padding([2, 6])
-                .style(move |_theme| iced::widget::container::Style {
-                    background: Some(p.danger.into()),
-                    border: iced::Border {
-                        radius: 3.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                })
-                .boxed(),
-            );
         }
 
         if let Some(code) = &self.post.country {
@@ -934,283 +869,32 @@ pub struct PostCardWidthSpec<'a> {
     pub body_footer_min_width: f32,
 }
 
-struct PostHeaderSpecsParams<'a> {
-    post: &'a Post,
-    font_scale: f32,
-    is_compact: bool,
-    number_prefix: &'a str,
-    has_number_button: bool,
-    has_select_button: bool,
-    has_delete_button: bool,
-    is_you: bool,
-    quotes_you: bool,
-    show_op_badge: bool,
-    show_sticky_badge: bool,
-    show_deleted_badge: bool,
-    leading_items: &'a [HeaderItemSpec<'a>],
-    trailing_items: &'a [HeaderItemSpec<'a>],
-    right_items: &'a [HeaderItemSpec<'a>],
-}
-
-fn build_post_header_specs<'a>(
-    params: PostHeaderSpecsParams<'a>,
-) -> (
-    Vec<bough_iced::HeaderItemSpec<'a>>,
-    Vec<bough_iced::HeaderItemSpec<'a>>,
-) {
-    let PostHeaderSpecsParams {
-        post,
-        font_scale,
-        is_compact,
-        number_prefix,
-        has_number_button,
-        has_select_button,
-        has_delete_button,
-        is_you,
-        quotes_you,
-        show_op_badge,
-        show_sticky_badge,
-        show_deleted_badge,
-        leading_items,
-        trailing_items,
-        right_items,
-    } = params;
-    let scale = font_scale.clamp(0.5, 3.0);
-    let s_body = ((if is_compact { 11.0 } else { 13.0 }) * scale).round();
-    let s_meta = ((if is_compact { 10.0 } else { 12.0 }) * scale).round();
-    let s_you_badge = 10.0_f32.max((9.0 * scale).round());
-
-    let mut header = Vec::with_capacity(leading_items.len() + trailing_items.len() + 10);
-
-    if has_select_button {
-        header.push(bough_iced::HeaderItemSpec {
-            label: Cow::Borrowed("✓"),
-            font_size: 11.0,
-            horizontal_padding: 8.0,
-        });
-    }
-
-    for item in leading_items {
-        header.push(item.to_universal());
-    }
-
-    let num_label = if post.subnum > 0 {
-        format!("{}{},{}", number_prefix, post.no, post.subnum)
-    } else {
-        format!("{}{}", number_prefix, post.no)
-    };
-    header.push(bough_iced::HeaderItemSpec {
-        label: Cow::Owned(num_label),
-        font_size: s_body,
-        horizontal_padding: if has_number_button { 4.0 } else { 0.0 },
-    });
-
-    if is_you {
-        header.push(bough_iced::HeaderItemSpec {
-            label: Cow::Borrowed("(You)"),
-            font_size: s_you_badge,
-            horizontal_padding: 10.0,
-        });
-    } else if quotes_you {
-        header.push(bough_iced::HeaderItemSpec {
-            label: Cow::Borrowed("↩ (You)"),
-            font_size: s_you_badge,
-            horizontal_padding: 10.0,
-        });
-    }
-
-    if show_op_badge && post.is_op() {
-        header.push(bough_iced::HeaderItemSpec {
-            label: Cow::Borrowed("OP"),
-            font_size: 11.0,
-            horizontal_padding: 12.0,
-        });
-    }
-
-    if show_sticky_badge && post.is_sticky() {
-        header.push(bough_iced::HeaderItemSpec {
-            label: Cow::Borrowed("📌 Sticky"),
-            font_size: 11.0,
-            horizontal_padding: 12.0,
-        });
-    }
-
-    if post.is_archive_subpost() {
-        header.push(bough_iced::HeaderItemSpec {
-            label: Cow::Borrowed("Archive"),
-            font_size: 11.0,
-            horizontal_padding: 12.0,
-        });
-    }
-
-    if show_deleted_badge && post.is_deleted() {
-        header.push(bough_iced::HeaderItemSpec {
-            label: Cow::Borrowed("🗑 Deleted"),
-            font_size: 11.0,
-            horizontal_padding: 12.0,
-        });
-    }
-
-    if let Some(code) = &post.country {
-        let emoji = crate::gui::components::country_code_to_emoji(code);
-        header.push(bough_iced::HeaderItemSpec {
-            label: Cow::Owned(emoji),
-            font_size: 13.0,
-            horizontal_padding: 2.0,
-        });
-    }
-
-    header.push(bough_iced::HeaderItemSpec {
-        label: Cow::Owned(post.clean_name()),
-        font_size: s_body,
-        horizontal_padding: 0.0,
-    });
-
-    if let Some(trip) = &post.trip {
-        header.push(bough_iced::HeaderItemSpec {
-            label: Cow::Borrowed(trip.as_str()),
-            font_size: s_body,
-            horizontal_padding: 0.0,
-        });
-    }
-
-    if let Some(now) = &post.now {
-        header.push(bough_iced::HeaderItemSpec {
-            label: Cow::Borrowed(now.as_str()),
-            font_size: s_meta,
-            horizontal_padding: 0.0,
-        });
-    }
-
-    for item in trailing_items {
-        header.push(item.to_universal());
-    }
-
-    let mut right = Vec::with_capacity(right_items.len() + 1);
-    for item in right_items {
-        right.push(item.to_universal());
-    }
-    if has_delete_button && !post.is_deleted() && is_you {
-        right.push(bough_iced::HeaderItemSpec {
-            label: Cow::Borrowed("🗑"),
-            font_size: 11.0,
-            horizontal_padding: 8.0,
-        });
-    }
-
-    (header, right)
-}
-
-fn post_media_spec_from_metadata(
-    post: &Post,
-    max_thumb_box: f32,
-    max_expanded_height: f32,
-    expansion_mode: MediaExpansionMode,
-) -> CardMediaSpec {
-    if !post.has_file() {
-        return CardMediaSpec::None;
-    }
-    let resolve_orig = || match (post.w, post.h, post.tn_w, post.tn_h) {
-        (Some(w), Some(h), _, _) if w > 0 && h > 0 => (w, h),
-        (_, _, Some(tw), Some(th)) if tw > 0 && th > 0 => (tw, th),
-        _ => (
-            max_thumb_box.round().max(1.0) as u32,
-            (max_thumb_box * 0.75).round().max(1.0) as u32,
-        ),
-    };
-    let is_gif = post
-        .ext
-        .as_deref()
-        .is_some_and(|e| e.eq_ignore_ascii_case(".gif"));
-    if post.is_video() {
-        CardMediaSpec::Thumbnail {
-            tn_w: post.tn_w,
-            tn_h: post.tn_h,
-            orig_w: post.w,
-            orig_h: post.h,
-            max_box: max_thumb_box,
-            extra_height: 24.0,
-        }
-    } else if expansion_mode.is_full_resolution() && !is_gif {
-        let (ow, oh) = resolve_orig();
-        CardMediaSpec::FullResImage {
-            orig_w: ow,
-            orig_h: oh,
-            scrollbar_allowance: bough_iced::HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE,
-        }
-    } else if expansion_mode.is_expanded() {
-        let (ow, oh) = resolve_orig();
-        let max_exp_h = if max_expanded_height > 0.0 {
-            max_expanded_height.max(200.0)
-        } else {
-            800.0
-        };
-        CardMediaSpec::ExpandedImage {
-            orig_w: ow,
-            orig_h: oh,
-            max_expanded_height: max_exp_h,
-        }
-    } else {
-        CardMediaSpec::Thumbnail {
-            tn_w: post.tn_w,
-            tn_h: post.tn_h,
-            orig_w: post.w,
-            orig_h: post.h,
-            max_box: max_thumb_box,
-            extra_height: 0.0,
-        }
-    }
-}
-
-fn post_file_info_text(post: &Post) -> String {
-    let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
-    let ext = post.ext.as_deref().unwrap_or("");
-    let unavail = if post.archive_media_unavailable {
-        " [File unavailable on archive]"
-    } else {
-        ""
-    };
-    format!(
-        "📁 {}{} ({}x{}){}",
-        fname,
-        ext,
-        post.w.unwrap_or(0),
-        post.h.unwrap_or(0),
-        unavail
-    )
-}
-
 impl<'a> PostCardWidthSpec<'a> {
-    /// Converts this imageboard [`PostCardWidthSpec`] into Bough's declarative [`UniversalCardSpec`].
+    /// Converts this imageboard [`PostCardWidthSpec`] into Bough's declarative [`UniversalCardSpec`]
+    /// via the shared `ChanCore` [`build_post_universal_card_spec`] projector.
     pub fn to_universal_card_spec(&self) -> UniversalCardSpec<'a> {
-        let post = self.post;
         let half_h_pad = (self.horizontal_padding * 0.5).max(0.0);
         let v_pad = if self.is_compact { 6.0 } else { 8.0 };
-        let (header_items, right_header_items) = build_post_header_specs(PostHeaderSpecsParams {
-            post,
-            font_scale: self.font_scale,
-            is_compact: self.is_compact,
-            number_prefix: self.number_prefix,
-            has_number_button: self.has_number_button,
-            has_select_button: self.has_select_button,
-            has_delete_button: self.has_delete_button,
-            is_you: self.is_you,
-            quotes_you: self.quotes_you,
-            show_op_badge: self.show_op_badge,
-            show_sticky_badge: self.show_sticky_badge,
-            show_deleted_badge: self.show_deleted_badge,
-            leading_items: self.leading_header_items,
-            trailing_items: self.trailing_header_items,
-            right_items: self.right_header_items,
-        });
-
-        let mut sub_header_texts = Vec::new();
-        if self.show_file_info && post.has_file() {
-            sub_header_texts.push(Cow::Owned(post_file_info_text(post)));
-        }
-
+        let leading_items: Vec<bough_iced::HeaderItemSpec<'a>> = self
+            .leading_header_items
+            .iter()
+            .copied()
+            .map(HeaderItemSpec::to_universal)
+            .collect();
+        let trailing_items: Vec<bough_iced::HeaderItemSpec<'a>> = self
+            .trailing_header_items
+            .iter()
+            .copied()
+            .map(HeaderItemSpec::to_universal)
+            .collect();
+        let right_items: Vec<bough_iced::HeaderItemSpec<'a>> = self
+            .right_header_items
+            .iter()
+            .copied()
+            .map(HeaderItemSpec::to_universal)
+            .collect();
         let media = post_media_spec_from_metadata(
-            post,
+            self.post,
             self.max_thumb_box,
             self.max_expanded_height,
             if self.is_expanded_media {
@@ -1219,37 +903,8 @@ impl<'a> PostCardWidthSpec<'a> {
                 MediaExpansionMode::Thumbnail
             },
         );
-
-        let heading_text = if !self.is_compact {
-            post.clean_sub()
-                .filter(|s| !s.is_empty())
-                .map(Cow::Owned)
-        } else {
-            None
-        };
-
-        let wrapped_pills = (self.replies_count > 0).then(|| WrappedPillsSpec {
-            prefix_label: Some(Cow::Borrowed("Replies:")),
-            sample_label: Cow::Owned(format!(">>{}", post.no)),
-            pill_count: self.replies_count,
-            font_size: if self.is_compact { 10.0 } else { 11.0 },
-            pill_horizontal_padding: 8.0,
-        });
-
-        let body_text = if post.com.is_some() {
-            match self.clean_comment {
-                Some(c) if !c.is_empty() => Some(Cow::Borrowed(c)),
-                Some(_) => None,
-                None => post
-                    .clean_com()
-                    .filter(|c| !c.is_empty())
-                    .map(Cow::Owned),
-            }
-        } else {
-            None
-        };
-
-        UniversalCardSpec {
+        build_post_universal_card_spec(PostCardSpecParams {
+            post: self.post,
             font_scale: self.font_scale,
             is_compact: self.is_compact,
             padding: bough_iced::CardPadding {
@@ -1258,22 +913,33 @@ impl<'a> PostCardWidthSpec<'a> {
                 bottom: v_pad,
                 left: half_h_pad,
             },
-            header_items,
-            right_header_items,
+            number_prefix: self.number_prefix,
+            has_number_button: self.has_number_button,
+            has_select_button: self.has_select_button,
+            has_delete_button: self.has_delete_button,
+            is_you: self.is_you,
+            quotes_you: self.quotes_you,
             is_matched: self.is_matched,
-            sub_header_texts,
-            extra_header_height: 0.0,
+            show_op_badge: self.show_op_badge,
+            show_sticky_badge: self.show_sticky_badge,
+            show_deleted_badge: self.show_deleted_badge,
+            leading_header_items: &leading_items,
+            trailing_header_items: &trailing_items,
+            right_header_items: &right_items,
+            show_file_info: self.show_file_info && self.post.has_file(),
+            file_info_override: None,
+            has_delete_bar: false,
             media,
-            heading_text,
-            wrapped_pills,
-            body_text,
+            show_subject_when_compact: false,
+            replies_count: self.replies_count,
+            sample_reply_label: None,
+            clean_comment: self.clean_comment,
             body_max_collapsed_height: None,
             is_body_expanded: false,
             footer_min_width: self.body_footer_min_width,
-            footer_height: 0.0,
             extra_children_height: 0.0,
             min_inner_width: self.min_inner_width,
-        }
+        })
     }
 }
 
@@ -1356,10 +1022,35 @@ pub fn resolve_post_card_width_with_mode(
     spec: &PostCardWidthSpec<'_>,
     media_mode: MediaExpansionMode,
 ) -> (Length, f32) {
+    resolve_universal_post_card_width(ctx, available_stream_width, &{
+        let max_exp_h = if spec.max_expanded_height > 0.0 {
+            spec.max_expanded_height
+        } else {
+            (ctx.viewport_height - 140.0).max(200.0)
+        };
+        let mut u_spec = PostCardWidthSpec {
+            max_expanded_height: max_exp_h,
+            ..*spec
+        }
+        .to_universal_card_spec();
+        u_spec.media =
+            post_media_spec_from_metadata(spec.post, spec.max_thumb_box, max_exp_h, media_mode);
+        u_spec
+    }, spec.max_outer_width, spec.max_stream_width)
+}
+
+/// Resolves `(Length, outer_width)` for an arbitrary pre-built [`UniversalCardSpec`] under `ctx`.
+pub fn resolve_universal_post_card_width(
+    ctx: ViewContext<'_, '_>,
+    available_stream_width: f32,
+    u_spec: &UniversalCardSpec<'_>,
+    max_outer_width_hint: f32,
+    max_stream_width_hint: f32,
+) -> (Length, f32) {
     let avail = available_stream_width.max(200.0);
-    let max_outer = if spec.max_outer_width > 0.0 {
+    let max_outer = if max_outer_width_hint > 0.0 {
         ctx.effective_max_card_width(avail)
-            .min(spec.max_outer_width.max(200.0))
+            .min(max_outer_width_hint.max(200.0))
     } else {
         ctx.effective_max_card_width(avail)
     };
@@ -1374,31 +1065,13 @@ pub fn resolve_post_card_width_with_mode(
         }
         PostCardWidthMode::Tight => max_outer,
     };
-    let max_exp_h = if spec.max_expanded_height > 0.0 {
-        spec.max_expanded_height
-    } else {
-        (ctx.viewport_height - 140.0).max(200.0)
-    };
-    let max_stream_w = if spec.max_stream_width > 0.0 {
-        spec.max_stream_width.min(avail).max(200.0)
+    let max_stream_w = if max_stream_width_hint > 0.0 {
+        max_stream_width_hint.min(avail).max(200.0)
     } else {
         avail
     };
-    let normalized = PostCardWidthSpec {
-        max_outer_width: max_outer,
-        max_stream_width: max_stream_w,
-        max_expanded_height: max_exp_h,
-        ..*spec
-    };
-    let mut u_spec = normalized.to_universal_card_spec();
-    u_spec.media = post_media_spec_from_metadata(
-        normalized.post,
-        normalized.max_thumb_box,
-        max_exp_h,
-        media_mode,
-    );
     let (width_len, outer_w, _) = compute_universal_card_geometry(
-        &u_spec,
+        u_spec,
         ctx.post_card_width_mode,
         effective_max_cap,
         max_stream_w,
@@ -1409,18 +1082,8 @@ pub fn resolve_post_card_width_with_mode(
     (width_len, outer_w)
 }
 
-/// Scalar viewport and width-mode parameters for stream `PostCard` geometry estimation.
-#[derive(Debug, Clone, Copy)]
-pub struct StreamPostGeometryParams {
-    pub is_container: bool,
-    pub font_scale: f32,
-    pub viewport_width: f32,
-    pub viewport_height: f32,
-    pub width_mode: PostCardWidthMode,
-    pub max_card_width: f32,
-}
-
-/// Builds a declarative [`UniversalCardSpec`] for a stream `PostCard` (`ThreadView` or `ContainerMergedView`).
+/// Builds a declarative [`UniversalCardSpec`] for a stream `PostCard` (`ThreadView` or `ContainerMergedView`)
+/// by delegating to `ChanCore`'s canonical [`crate::core::geometry::build_stream_post_universal_card_spec`].
 pub fn build_stream_post_universal_card_spec<'a>(
     session: &'a ModelTabSession,
     item: &'a StreamPostRef<'a>,
@@ -1428,178 +1091,14 @@ pub fn build_stream_post_universal_card_spec<'a>(
     params: StreamPostGeometryParams,
     is_matched: bool,
 ) -> UniversalCardSpec<'a> {
-    build_stream_post_universal_card_spec_inner(
+    crate::core::geometry::build_stream_post_universal_card_spec(
         session,
+        None,
         item,
         stream_index,
         params,
         is_matched,
-        true,
     )
-}
-
-fn build_stream_post_universal_card_spec_inner<'a>(
-    session: &'a ModelTabSession,
-    item: &'a StreamPostRef<'a>,
-    stream_index: &'a StreamIndexData,
-    params: StreamPostGeometryParams,
-    is_matched: bool,
-    exact_shaping: bool,
-) -> UniversalCardSpec<'a> {
-    let is_container = params.is_container;
-    let font_scale = params.font_scale;
-    let viewport_height = params.viewport_height;
-    let post = item.post;
-    let post_key = post.stream_key();
-    let media_mode = if post.has_file() && !session.is_media_expansion_empty() {
-        session.media_expansion_mode_at_path(&[post_key])
-    } else {
-        MediaExpansionMode::Thumbnail
-    };
-    let max_thumb_box = if is_container { 175.0 } else { 200.0 };
-    let max_exp_h = (viewport_height - 140.0).max(200.0);
-
-    let (header_items, right_header_items, sub_header_texts) = if exact_shaping {
-        let is_you = session.is_you_post(post.no);
-        let quotes_you = session.quotes_you_post(post);
-        let (mut hdr, right_hdr) = build_post_header_specs(PostHeaderSpecsParams {
-            post,
-            font_scale,
-            is_compact: false,
-            number_prefix: "#",
-            has_number_button: true,
-            has_select_button: true,
-            has_delete_button: true,
-            is_you,
-            quotes_you,
-            show_op_badge: true,
-            show_sticky_badge: true,
-            show_deleted_badge: true,
-            leading_items: &[],
-            trailing_items: &[],
-            right_items: &[],
-        });
-        if is_container {
-            let insert_pos = usize::from(!hdr.is_empty());
-            hdr.insert(
-                insert_pos,
-                bough_iced::HeaderItemSpec {
-                    label: Cow::Owned(format!("/{}/#{}", item.board_code, item.thread_no)),
-                    font_size: 11.0,
-                    horizontal_padding: 8.0,
-                },
-            );
-        }
-        let mut subs = Vec::new();
-        if post.has_file() {
-            subs.push(Cow::Owned(post_file_info_text(post)));
-        }
-        (hdr, right_hdr, subs)
-    } else {
-        let hdr = vec![bough_iced::HeaderItemSpec {
-            label: Cow::Borrowed("☐"),
-            font_size: 11.0,
-            horizontal_padding: 4.0,
-        }];
-        let subs = if post.has_file() {
-            vec![Cow::Borrowed("file")]
-        } else {
-            Vec::new()
-        };
-        (hdr, Vec::new(), subs)
-    };
-
-    let extra_header_height = if session
-        .delete_confirm()
-        .is_some_and(|dc| dc.post_no == post.no)
-    {
-        44.0
-    } else {
-        0.0
-    };
-
-    let media = post_media_spec_from_metadata(post, max_thumb_box, max_exp_h, media_mode);
-
-    let heading_text = if exact_shaping {
-        post.clean_sub().filter(|s| !s.is_empty()).map(Cow::Owned)
-    } else {
-        post.sub.as_deref().filter(|s| !s.is_empty()).map(Cow::Borrowed)
-    };
-
-    let wrapped_pills = stream_index
-        .replies_map
-        .get(&post_key)
-        .filter(|r| !r.is_empty())
-        .map(|replies| {
-            let sample = if exact_shaping {
-                let has_you_reply =
-                    replies.iter().any(|r_no| session.you_posts().contains_key(r_no));
-                let disp = crate::model::api::post::format_post_key_display(replies[0]);
-                if has_you_reply {
-                    Cow::Owned(format!(">>{} (You)", disp))
-                } else {
-                    Cow::Owned(format!(">>{}", disp))
-                }
-            } else {
-                Cow::Borrowed(">>100000")
-            };
-            WrappedPillsSpec {
-                prefix_label: Some(Cow::Borrowed("Replies:")),
-                sample_label: sample,
-                pill_count: replies.len(),
-                font_size: 11.0,
-                pill_horizontal_padding: 8.0,
-            }
-        });
-
-    let body_text = if post.com.is_some() {
-        match stream_index.clean_comments.get(&post_key) {
-            Some(c) if !c.is_empty() => Some(Cow::Borrowed(c.as_str())),
-            Some(_) => Some(Cow::Borrowed(" ")),
-            None => post
-                .clean_com()
-                .filter(|c| !c.is_empty())
-                .map(Cow::Owned),
-        }
-    } else {
-        None
-    };
-
-    let nested_children_count = if session.nested_quotes().is_empty() {
-        0
-    } else {
-        session
-            .nested_quotes()
-            .iter()
-            .filter(|(path, _)| path.first().copied() == Some(post_key))
-            .count()
-    };
-    let extra_children_height = if nested_children_count > 0 {
-        (nested_children_count as f32) * 165.0
-    } else {
-        0.0
-    };
-
-    UniversalCardSpec {
-        font_scale,
-        is_compact: false,
-        padding: 8.0.into(),
-        header_items,
-        right_header_items,
-        is_matched,
-        sub_header_texts,
-        extra_header_height,
-        media,
-        heading_text,
-        wrapped_pills,
-        body_text,
-        body_max_collapsed_height: None,
-        is_body_expanded: false,
-        footer_min_width: 0.0,
-        footer_height: 0.0,
-        extra_children_height,
-        min_inner_width: 0.0,
-    }
 }
 
 /// Computes the `u64` geometry cache key via [`bough_iced::compute_stream_geometry_key`]
@@ -1633,20 +1132,8 @@ pub fn layout_geometry_key_with_card_width(
     )
 }
 
-/// Computes a collision-free cache/tree key (`< u64::MAX - 16`, reserving sentinel spacer keys)
-/// for a post card in a Thread (`post_no`) or Merged Container (`(board_code, post_no)`).
-pub fn stream_item_cache_key(is_container: bool, board_code: &str, post_no: u64) -> u64 {
-    if !is_container {
-        return bough_core::clamp_stream_item_key(post_no);
-    }
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    board_code.hash(&mut hasher);
-    post_no.hash(&mut hasher);
-    bough_core::clamp_stream_item_key(hasher.finish())
-}
-
-/// Computes `(outer_width, outer_height)` for a stream `PostCard` by delegating directly to
-/// [`bough_iced::compute_universal_card_geometry`].
+/// Computes `(outer_width, outer_height)` for a stream `PostCard` by delegating to
+/// [`compute_stream_post_card_geometry_with_measurer`] with [`IcedTextMeasurer`].
 pub fn compute_stream_post_card_geometry(
     session: &ModelTabSession,
     item: &StreamPostRef<'_>,
@@ -1655,24 +1142,16 @@ pub fn compute_stream_post_card_geometry(
     is_matched: bool,
     exact_shaping: bool,
 ) -> (f32, f32) {
-    let spec = build_stream_post_universal_card_spec_inner(
+    compute_stream_post_card_geometry_with_measurer(
         session,
+        None,
         item,
         stream_index,
         params,
         is_matched,
         exact_shaping,
-    );
-    let (_, outer_w, outer_h) = compute_universal_card_geometry(
-        &spec,
-        params.width_mode,
-        params.max_card_width,
-        params.viewport_width,
-        params.viewport_height,
-        24.0,
-        exact_shaping,
-    );
-    (outer_w, outer_h)
+        Some(&IcedTextMeasurer),
+    )
 }
 
 /// Estimates (or reads from `cache` when `guard.geometry_key == expected_key`) the outer height

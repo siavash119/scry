@@ -1,21 +1,151 @@
-//! Pure toolkit-free `PostCard` and `ArchiveView` geometry helpers built on `bough_core::UniversalCardSpec`.
+//! Canonical toolkit-free `PostCard`, `NestedReplyPath`, and `ArchiveView` spec projector
+//! built on `bough_core::UniversalCardSpec`.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use bough_core::{
-    CardMediaSpec, HeaderItemSpec, HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, MediaExpansionMode,
-    UniversalCardSpec, WrappedPillsSpec, clamp_stream_item_key, compute_universal_card_geometry,
+    CardMediaSpec, CardPadding, HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, HeaderItemSpec,
+    MediaExpansionMode, TextMeasurer, UniversalCardSpec, WrappedPillsSpec, clamp_stream_item_key,
+    compute_universal_card_geometry,
 };
 
-use crate::model::api::post::Post;
+use crate::model::api::post::{Post, format_post_key_display, is_cross_thread_child_key};
 use crate::model::db::ArchivedThreadRecord;
 use crate::model::filter::FilterRule;
-use crate::model::session::{StreamIndexData, StreamPostRef, TabSession};
+use crate::model::session::{
+    CrossQuoteState, NestedReplyPath, PostStream, StreamIndexData, StreamPostRef, TabSession,
+};
 use crate::model::settings::PostCardWidthMode;
 use crate::model::tab::TabKind;
 
-/// Converts a 2-letter ISO country code into its Unicode flag emoji representation (e.g. "US" -> "🇺🇸").
+/// Canonical compact single-row badge font size (`10.0`pt at `1.0x` `font_scale`).
+pub const POST_BADGE_BASE_FONT_PT: f32 = 10.0;
+/// Canonical compact single-row badge horizontal padding (`8.0`px total = `4.0`px per side at `1.0x` `font_scale`).
+pub const POST_BADGE_BASE_H_PADDING_PX: f32 = 8.0;
+
+/// Returns `(font_size, total_horizontal_padding)` for a compact single-row `PostCard` header badge
+/// scaled by `font_scale`.
+pub fn post_badge_metrics(font_scale: f32) -> (f32, f32) {
+    let scale = font_scale.clamp(0.5, 3.0);
+    (
+        (POST_BADGE_BASE_FONT_PT * scale).round(),
+        (POST_BADGE_BASE_H_PADDING_PX * scale).round(),
+    )
+}
+
+/// Semantic category for a `PostCard` header status or source-thread pill badge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostBadgeKind {
+    SourceThread,
+    You,
+    QuotesYou,
+    Op,
+    Sticky,
+    Archive,
+    Deleted,
+}
+
+/// Canonical toolkit-free header badge descriptor shared by `ChanCore`, `ChanIcedView`, `ChanEguiView`,
+/// and both `PostScreenshot` renderers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PostHeaderBadge<'a> {
+    pub kind: PostBadgeKind,
+    pub label: Cow<'a, str>,
+    pub font_size: f32,
+    pub horizontal_padding: f32,
+}
+
+impl<'a> PostHeaderBadge<'a> {
+    pub fn to_header_item_spec(&self) -> HeaderItemSpec<'a> {
+        HeaderItemSpec {
+            label: self.label.clone(),
+            font_size: self.font_size,
+            horizontal_padding: self.horizontal_padding,
+        }
+    }
+}
+
+/// Builds a `/{board}/#{thread}` source-thread header badge using compact single-row badge metrics.
+pub fn source_thread_badge(
+    board_code: &str,
+    thread_no: u64,
+    font_scale: f32,
+) -> PostHeaderBadge<'static> {
+    let (font_size, horizontal_padding) = post_badge_metrics(font_scale);
+    PostHeaderBadge {
+        kind: PostBadgeKind::SourceThread,
+        label: Cow::Owned(format!("/{board_code}/#{thread_no}")),
+        font_size,
+        horizontal_padding,
+    }
+}
+
+/// Projects the ordered list of status badges (`(You)`, `↩ (You)`, `OP`, `📌 Sticky`, `Archive`,
+/// `🗑 Deleted`) for `post` using canonical single-row badge metrics.
+pub fn project_post_status_badges(
+    post: &Post,
+    font_scale: f32,
+    is_you: bool,
+    quotes_you: bool,
+    show_op_badge: bool,
+    show_sticky_badge: bool,
+    show_deleted_badge: bool,
+) -> Vec<PostHeaderBadge<'static>> {
+    let (font_size, horizontal_padding) = post_badge_metrics(font_scale);
+    let mut badges = Vec::with_capacity(5);
+    if is_you {
+        badges.push(PostHeaderBadge {
+            kind: PostBadgeKind::You,
+            label: Cow::Borrowed("(You)"),
+            font_size,
+            horizontal_padding,
+        });
+    } else if quotes_you {
+        badges.push(PostHeaderBadge {
+            kind: PostBadgeKind::QuotesYou,
+            label: Cow::Borrowed("↩ (You)"),
+            font_size,
+            horizontal_padding,
+        });
+    }
+    if show_op_badge && post.is_op() {
+        badges.push(PostHeaderBadge {
+            kind: PostBadgeKind::Op,
+            label: Cow::Borrowed("OP"),
+            font_size,
+            horizontal_padding,
+        });
+    }
+    if show_sticky_badge && post.is_sticky() {
+        badges.push(PostHeaderBadge {
+            kind: PostBadgeKind::Sticky,
+            label: Cow::Borrowed("📌 Sticky"),
+            font_size,
+            horizontal_padding,
+        });
+    }
+    if post.is_archive_subpost() {
+        badges.push(PostHeaderBadge {
+            kind: PostBadgeKind::Archive,
+            label: Cow::Borrowed("Archive"),
+            font_size,
+            horizontal_padding,
+        });
+    }
+    if show_deleted_badge && post.is_deleted() {
+        badges.push(PostHeaderBadge {
+            kind: PostBadgeKind::Deleted,
+            label: Cow::Borrowed("🗑 Deleted"),
+            font_size,
+            horizontal_padding,
+        });
+    }
+    badges
+}
+
+/// Converts a 2-letter ISO country code into its Unicode flag emoji representation (e.g. `"US"` -> `"🇺🇸"`).
 pub fn country_code_to_emoji(code: &str) -> String {
     let clean = code.trim().to_uppercase();
     if clean.len() == 2 {
@@ -29,6 +159,55 @@ pub fn country_code_to_emoji(code: &str) -> String {
         }
     }
     format!("[{code}]")
+}
+
+/// Formats a byte count into human-readable `B` / `KB` / `MB` units across all `ChanPlugin` views.
+pub fn format_filesize(bytes: u64) -> String {
+    if bytes >= 1_048_576 {
+        format!("{:.2} MB", (bytes as f64) / 1_048_576.0)
+    } else if bytes >= 1024 {
+        format!("{} KB", bytes / 1024)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Formats the canonical `📁 filename.ext (WxH, size, Spoiler) [File unavailable on archive]`
+/// sub-header metadata line for `post`.
+pub fn format_post_file_info(post: &Post) -> Option<String> {
+    if !post.has_file() {
+        return post
+            .archive_media_unavailable
+            .then(|| "[File unavailable on archive]".to_string());
+    }
+    let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
+    let ext = post.ext.as_deref().unwrap_or("");
+    let mut meta = format!("{}x{}", post.w.unwrap_or(0), post.h.unwrap_or(0));
+    if let Some(fsize) = post.fsize {
+        meta.push_str(", ");
+        meta.push_str(&format_filesize(fsize));
+    }
+    if post.is_spoiler() {
+        meta.push_str(", Spoiler");
+    }
+    let unavail = if post.archive_media_unavailable {
+        " [File unavailable on archive]"
+    } else {
+        ""
+    };
+    Some(format!("📁 {fname}{ext} ({meta}){unavail}"))
+}
+
+/// Deterministic collision-free item cache key (`< VIRTUAL_STREAM_SENTINEL_START`) for a post card
+/// in a Thread (`post_no`) or Merged Container (`(board_code, post_no)`).
+pub fn stream_item_cache_key(is_container: bool, board_code: &str, post_no: u64) -> u64 {
+    if !is_container {
+        return clamp_stream_item_key(post_no);
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    board_code.hash(&mut hasher);
+    post_no.hash(&mut hasher);
+    clamp_stream_item_key(hasher.finish())
 }
 
 /// Deterministic collision-free item cache key for an archived thread card.
@@ -51,6 +230,7 @@ pub fn fast_archive_card_height_estimate(record: &ArchivedThreadRecord, font_sca
     (64.0 * scale + body_h).round()
 }
 
+/// Resolves a [`CardMediaSpec`] purely from `post` metadata and `expansion_mode`.
 pub fn post_media_spec_from_metadata(
     post: &Post,
     max_thumb_box: f32,
@@ -112,70 +292,208 @@ pub fn post_media_spec_from_metadata(
     }
 }
 
-/// Estimates `PostCard` height using `bough_core::compute_universal_card_geometry` with deterministic
-/// character-width math (`None` measurer) for toolkit-free `ChanCore` focus clamping.
-pub fn estimate_stream_post_height_headless(
-    session: &TabSession,
-    item: &StreamPostRef<'_>,
-    is_container: bool,
-    stream_index: &StreamIndexData,
-    font_scale: f32,
-    width_mode: PostCardWidthMode,
-    max_card_width: f32,
-) -> f32 {
-    let vw = if session.viewport_width() > 120.0 {
-        session.viewport_width()
-    } else {
-        900.0
-    };
-    let vh = if session.viewport_height() > 120.0 {
-        session.viewport_height()
-    } else {
-        700.0
-    };
-    let post = item.post;
-    let post_key = post.stream_key();
-    let media_mode = if post.has_file() && !session.is_media_expansion_empty() {
-        session.media_expansion_mode_at_path(&[post_key])
-    } else {
-        MediaExpansionMode::Thumbnail
-    };
-    let max_thumb_box = if is_container { 175.0 } else { 200.0 };
-    let max_exp_h = (vh - 140.0).max(200.0);
-    let hdr = vec![HeaderItemSpec {
-        label: Cow::Borrowed("☐"),
-        font_size: 11.0,
-        horizontal_padding: 4.0,
-    }];
-    let subs = if post.has_file() {
-        vec![Cow::Borrowed("file")]
-    } else {
-        Vec::new()
-    };
-    let extra_header_height = if session
-        .delete_confirm()
-        .is_some_and(|dc| dc.post_no == post.no)
-    {
-        44.0
-    } else {
-        0.0
-    };
-    let media = post_media_spec_from_metadata(post, max_thumb_box, max_exp_h, media_mode);
-    let heading_text = post.sub.as_deref().filter(|s| !s.is_empty()).map(Cow::Borrowed);
-    let wrapped_pills = stream_index
-        .replies_map
-        .get(&post_key)
-        .filter(|r| !r.is_empty())
-        .map(|replies| WrappedPillsSpec {
-            prefix_label: Some(Cow::Borrowed("Replies:")),
-            sample_label: Cow::Borrowed(">>100000"),
-            pill_count: replies.len(),
-            font_size: 11.0,
-            pill_horizontal_padding: 8.0,
+/// Parameters for [`build_post_header_specs`].
+#[derive(Debug, Clone)]
+pub struct PostHeaderSpecParams<'a, 's> {
+    pub post: &'a Post,
+    pub font_scale: f32,
+    pub is_compact: bool,
+    pub number_prefix: &'s str,
+    pub has_number_button: bool,
+    pub has_select_button: bool,
+    pub has_delete_button: bool,
+    pub is_you: bool,
+    pub quotes_you: bool,
+    pub show_op_badge: bool,
+    pub show_sticky_badge: bool,
+    pub show_deleted_badge: bool,
+    pub leading_items: &'s [HeaderItemSpec<'a>],
+    pub trailing_items: &'s [HeaderItemSpec<'a>],
+    pub right_items: &'s [HeaderItemSpec<'a>],
+}
+
+/// Builds `(left_header_items, right_header_items)` for a `PostCard`, standardized on compact
+/// single-row badge metrics (`10.0pt` / `8.0px` horizontal padding scaled by `font_scale`).
+pub fn build_post_header_specs<'a>(
+    params: PostHeaderSpecParams<'a, '_>,
+) -> (Vec<HeaderItemSpec<'a>>, Vec<HeaderItemSpec<'a>>) {
+    let scale = params.font_scale.clamp(0.5, 3.0);
+    let s_body = ((if params.is_compact { 11.0 } else { 13.0 }) * scale).round();
+    let s_meta = ((if params.is_compact { 10.0 } else { 12.0 }) * scale).round();
+
+    let mut header =
+        Vec::with_capacity(params.leading_items.len() + params.trailing_items.len() + 10);
+
+    if params.has_select_button {
+        header.push(HeaderItemSpec {
+            label: Cow::Borrowed("☐"),
+            font_size: (11.0 * scale).round(),
+            horizontal_padding: (8.0 * scale).round(),
         });
+    }
+
+    for item in params.leading_items {
+        header.push(item.clone());
+    }
+
+    header.push(HeaderItemSpec {
+        label: Cow::Owned(format!("{}{}", params.number_prefix, params.post.display_no())),
+        font_size: s_body,
+        horizontal_padding: if params.has_number_button { 4.0 } else { 0.0 },
+    });
+
+    for badge in project_post_status_badges(
+        params.post,
+        scale,
+        params.is_you,
+        params.quotes_you,
+        params.show_op_badge,
+        params.show_sticky_badge,
+        params.show_deleted_badge,
+    ) {
+        header.push(badge.to_header_item_spec());
+    }
+
+    if let Some(ref code) = params.post.country {
+        header.push(HeaderItemSpec {
+            label: Cow::Owned(country_code_to_emoji(code)),
+            font_size: (13.0 * scale).round(),
+            horizontal_padding: (4.0 * scale).round(),
+        });
+    }
+
+    header.push(HeaderItemSpec {
+        label: Cow::Owned(params.post.clean_name()),
+        font_size: s_body,
+        horizontal_padding: 0.0,
+    });
+
+    if let Some(ref trip) = params.post.trip {
+        header.push(HeaderItemSpec {
+            label: Cow::Borrowed(trip.as_str()),
+            font_size: s_body,
+            horizontal_padding: 0.0,
+        });
+    }
+
+    if let Some(ref now) = params.post.now {
+        header.push(HeaderItemSpec {
+            label: Cow::Borrowed(now.as_str()),
+            font_size: s_meta,
+            horizontal_padding: 0.0,
+        });
+    }
+
+    for item in params.trailing_items {
+        header.push(item.clone());
+    }
+
+    let mut right = Vec::with_capacity(params.right_items.len() + 1);
+    for item in params.right_items {
+        right.push(item.clone());
+    }
+    if params.has_delete_button && params.is_you && !params.post.is_deleted() {
+        right.push(HeaderItemSpec {
+            label: Cow::Borrowed("🗑"),
+            font_size: (11.0 * scale).round(),
+            horizontal_padding: (8.0 * scale).round(),
+        });
+    }
+
+    (header, right)
+}
+
+/// Declarative input parameters for [`build_post_universal_card_spec`].
+#[derive(Debug, Clone)]
+pub struct PostCardSpecParams<'a, 's> {
+    pub post: &'a Post,
+    pub font_scale: f32,
+    pub is_compact: bool,
+    pub padding: CardPadding,
+    pub number_prefix: &'s str,
+    pub has_number_button: bool,
+    pub has_select_button: bool,
+    pub has_delete_button: bool,
+    pub is_you: bool,
+    pub quotes_you: bool,
+    pub is_matched: bool,
+    pub show_op_badge: bool,
+    pub show_sticky_badge: bool,
+    pub show_deleted_badge: bool,
+    pub leading_header_items: &'s [HeaderItemSpec<'a>],
+    pub trailing_header_items: &'s [HeaderItemSpec<'a>],
+    pub right_header_items: &'s [HeaderItemSpec<'a>],
+    pub show_file_info: bool,
+    pub file_info_override: Option<Option<Cow<'a, str>>>,
+    pub has_delete_bar: bool,
+    pub media: CardMediaSpec,
+    pub show_subject_when_compact: bool,
+    pub replies_count: usize,
+    pub sample_reply_label: Option<Cow<'a, str>>,
+    pub clean_comment: Option<&'a str>,
+    pub body_max_collapsed_height: Option<f32>,
+    pub is_body_expanded: bool,
+    pub footer_min_width: f32,
+    pub extra_children_height: f32,
+    pub min_inner_width: f32,
+}
+
+/// Builds a canonical [`UniversalCardSpec`] for any root, board-index, or inline-nested `PostCard`.
+pub fn build_post_universal_card_spec<'a>(params: PostCardSpecParams<'a, '_>) -> UniversalCardSpec<'a> {
+    let post = params.post;
+    let scale = params.font_scale.clamp(0.5, 3.0);
+    let (header_items, right_header_items) = build_post_header_specs(PostHeaderSpecParams {
+        post,
+        font_scale: scale,
+        is_compact: params.is_compact,
+        number_prefix: params.number_prefix,
+        has_number_button: params.has_number_button,
+        has_select_button: params.has_select_button,
+        has_delete_button: params.has_delete_button,
+        is_you: params.is_you,
+        quotes_you: params.quotes_you,
+        show_op_badge: params.show_op_badge,
+        show_sticky_badge: params.show_sticky_badge,
+        show_deleted_badge: params.show_deleted_badge,
+        leading_items: params.leading_header_items,
+        trailing_items: params.trailing_header_items,
+        right_items: params.right_header_items,
+    });
+
+    let mut sub_header_texts = Vec::new();
+    match params.file_info_override {
+        Some(Some(fi)) if !fi.is_empty() => sub_header_texts.push(fi),
+        Some(_) => {}
+        None => {
+            if params.show_file_info
+                && let Some(fi) = format_post_file_info(post)
+            {
+                sub_header_texts.push(Cow::Owned(fi));
+            }
+        }
+    }
+
+    let heading_text = if !params.is_compact || params.show_subject_when_compact {
+        post.clean_sub()
+            .filter(|s| !s.is_empty())
+            .map(Cow::Owned)
+    } else {
+        None
+    };
+
+    let wrapped_pills = (params.replies_count > 0).then(|| WrappedPillsSpec {
+        prefix_label: Some(Cow::Borrowed("Replies:")),
+        sample_label: params
+            .sample_reply_label
+            .unwrap_or_else(|| Cow::Owned(format!(">>{}", post.display_no()))),
+        pill_count: params.replies_count,
+        font_size: ((if params.is_compact { 10.0 } else { 11.0 }) * scale).round(),
+        pill_horizontal_padding: (8.0 * scale).round(),
+    });
+
     let body_text = if post.com.is_some() {
-        match stream_index.clean_comments.get(&post_key) {
-            Some(c) if !c.is_empty() => Some(Cow::Borrowed(c.as_str())),
+        match params.clean_comment {
+            Some(c) if !c.is_empty() => Some(Cow::Borrowed(c)),
             Some(_) => Some(Cow::Borrowed(" ")),
             None => post
                 .clean_com()
@@ -185,53 +503,753 @@ pub fn estimate_stream_post_height_headless(
     } else {
         None
     };
-    let nested_children_count = if session.nested_quotes().is_empty() {
-        0
-    } else {
-        session
-            .nested_quotes()
-            .iter()
-            .filter(|(path, _)| path.first().copied() == Some(post_key))
-            .count()
-    };
-    let extra_children_height = if nested_children_count > 0 {
-        (nested_children_count as f32) * 165.0
-    } else {
-        0.0
-    };
 
-    let spec = UniversalCardSpec {
-        font_scale,
-        is_compact: false,
-        padding: 8.0.into(),
-        header_items: hdr,
-        right_header_items: Vec::new(),
-        is_matched: false,
-        sub_header_texts: subs,
-        extra_header_height,
-        media,
+    UniversalCardSpec {
+        font_scale: scale,
+        is_compact: params.is_compact,
+        padding: params.padding,
+        header_items,
+        right_header_items,
+        is_matched: params.is_matched,
+        sub_header_texts,
+        extra_header_height: if params.has_delete_bar { 44.0 } else { 0.0 },
+        media: params.media,
         heading_text,
         wrapped_pills,
         body_text,
+        body_max_collapsed_height: params.body_max_collapsed_height,
+        is_body_expanded: params.is_body_expanded,
+        footer_min_width: params.footer_min_width,
+        footer_height: 0.0,
+        extra_children_height: params.extra_children_height,
+        min_inner_width: params.min_inner_width,
+    }
+}
+
+/// Resolved local post descriptor returned by `find_local_post` during recursive `NestedReplyPath` projection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalNestedPost<'a> {
+    pub post: &'a Post,
+    pub board_code: &'a str,
+    pub thread_no: u64,
+    pub show_board_code: bool,
+}
+
+/// Non-challenge cross-thread status card kind (`Loading` vs. `NotFound`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NestedStatusKind {
+    Loading,
+    NotFound,
+}
+
+/// Canonical resolved inline reply card model projected at a `NestedReplyPath` node.
+#[derive(Debug, Clone)]
+pub struct ProjectedNestedPost<'a> {
+    pub post: &'a Post,
+    pub board_code: &'a str,
+    pub thread_no: u64,
+    pub is_cross: bool,
+    pub quoted_no: u64,
+    pub post_key: u64,
+    pub comment_cache_key: u64,
+    pub external_media_no: u64,
+    pub number_prefix: String,
+    pub source_pill_label: Option<String>,
+    pub you_posts: Option<&'a HashMap<u64, String>>,
+    pub is_you: bool,
+    pub quotes_you: bool,
+    pub replies: Vec<u64>,
+    pub clean_comment: Option<&'a str>,
+    pub media_mode: MediaExpansionMode,
+    pub unavailable_file_info: Option<String>,
+    pub children: Vec<ProjectedNestedReply<'a>>,
+}
+
+/// Variant payload for a [`ProjectedNestedReply`] node.
+#[derive(Debug, Clone)]
+pub enum ProjectedNestedKind<'a> {
+    Post(Box<ProjectedNestedPost<'a>>),
+    Status {
+        kind: NestedStatusKind,
+        board_code: &'a str,
+        post_key: u64,
+        quote_header: String,
+        status_label: String,
+    },
+    CloudflareChallenge {
+        board_code: &'a str,
+        post_key: u64,
+        domain: &'a str,
+        url: &'a str,
+        quote_header: String,
+    },
+}
+
+/// Canonical toolkit-free node in a recursive `NestedReplyPath` expansion tree (`depth <= 12`).
+#[derive(Debug, Clone)]
+pub struct ProjectedNestedReply<'a> {
+    pub child_idx: usize,
+    pub quoted_no: u64,
+    pub path: NestedReplyPath,
+    pub is_cross: bool,
+    pub is_focused: bool,
+    pub kind: ProjectedNestedKind<'a>,
+}
+
+/// Recursively projects the inline `NestedReplyPath` tree beneath `parent_path`, enforcing
+/// `depth <= 12` (`parent_path.len() <= 12`), immediate self-cycle guards, deterministic sorting,
+/// cross-board `(You)` isolation, and `CrossQuoteState` (`Resolved`, `Loading`, `NotFound`,
+/// `CloudflareChallenge`) card descriptors.
+pub fn project_nested_replies<'a>(
+    session: &'a TabSession,
+    host_board: &str,
+    parent_path: &[u64],
+    replies_map: &HashMap<u64, Vec<u64>>,
+    clean_comments: Option<&'a HashMap<u64, String>>,
+    for_screenshot: bool,
+    find_local_post: &impl Fn(u64) -> Option<LocalNestedPost<'a>>,
+) -> Vec<ProjectedNestedReply<'a>> {
+    let nested_quotes = session.nested_quotes();
+    if nested_quotes.is_empty() || parent_path.len() > 12 {
+        return Vec::new();
+    }
+
+    let mut child_posts: Vec<u64> = Vec::new();
+    for (p_path, quoted_no) in nested_quotes {
+        if p_path.as_slice() == parent_path
+            && parent_path.last() != Some(quoted_no)
+            && !child_posts.contains(quoted_no)
+        {
+            child_posts.push(*quoted_no);
+        }
+    }
+    if child_posts.is_empty() {
+        return Vec::new();
+    }
+    child_posts.sort_unstable();
+
+    let mut out = Vec::with_capacity(child_posts.len());
+    for (child_idx, quoted_no) in child_posts.into_iter().enumerate() {
+        let is_cross = is_cross_thread_child_key(quoted_no);
+        let mut child_path = Vec::with_capacity(parent_path.len() + 1);
+        child_path.extend_from_slice(parent_path);
+        child_path.push(quoted_no);
+        let is_focused =
+            !for_screenshot && session.focused_nested_path() == Some(child_path.as_slice());
+
+        if is_cross {
+            match session.cross_quote_states().get(&quoted_no) {
+                Some(CrossQuoteState::CloudflareChallenge {
+                    board_code,
+                    post_key,
+                    domain,
+                    url,
+                    ..
+                }) => {
+                    let disp = format_post_key_display(*post_key);
+                    out.push(ProjectedNestedReply {
+                        child_idx,
+                        quoted_no,
+                        path: child_path,
+                        is_cross: true,
+                        is_focused,
+                        kind: ProjectedNestedKind::CloudflareChallenge {
+                            board_code,
+                            post_key: *post_key,
+                            domain,
+                            url,
+                            quote_header: format!("↳ /{board_code}/#{disp}"),
+                        },
+                    });
+                    continue;
+                }
+                Some(CrossQuoteState::Loading {
+                    board_code,
+                    post_key,
+                    ..
+                }) => {
+                    let disp = format_post_key_display(*post_key);
+                    let quote_header = format!("↳ /{board_code}/#{disp}");
+                    let status_label = format!("{quote_header} — Fetching thread…");
+                    out.push(ProjectedNestedReply {
+                        child_idx,
+                        quoted_no,
+                        path: child_path,
+                        is_cross: true,
+                        is_focused,
+                        kind: ProjectedNestedKind::Status {
+                            kind: NestedStatusKind::Loading,
+                            board_code,
+                            post_key: *post_key,
+                            quote_header,
+                            status_label,
+                        },
+                    });
+                    continue;
+                }
+                Some(CrossQuoteState::NotFound {
+                    board_code,
+                    post_key,
+                }) => {
+                    let disp = format_post_key_display(*post_key);
+                    let quote_header = format!("↳ /{board_code}/#{disp}");
+                    let status_label =
+                        format!("{quote_header} — Not found on 4chan or external archives");
+                    out.push(ProjectedNestedReply {
+                        child_idx,
+                        quoted_no,
+                        path: child_path,
+                        is_cross: true,
+                        is_focused,
+                        kind: ProjectedNestedKind::Status {
+                            kind: NestedStatusKind::NotFound,
+                            board_code,
+                            post_key: *post_key,
+                            quote_header,
+                            status_label,
+                        },
+                    });
+                    continue;
+                }
+                Some(CrossQuoteState::Resolved { .. }) => {}
+                None => continue,
+            }
+        }
+
+        let resolved = if is_cross {
+            session
+                .cross_post_by_child_key(quoted_no)
+                .map(|(post, thread_no, board_code)| LocalNestedPost {
+                    post,
+                    board_code,
+                    thread_no,
+                    show_board_code: true,
+                })
+        } else {
+            find_local_post(quoted_no)
+        };
+        let Some(info) = resolved else {
+            continue;
+        };
+
+        let quoted_post = info.post;
+        let post_key = quoted_post.stream_key();
+        let comment_cache_key = if is_cross { quoted_no } else { post_key };
+        let external_media_no = if is_cross { quoted_no } else { quoted_post.no };
+        let number_prefix = if info.show_board_code {
+            format!("↳ /{}/#", info.board_code)
+        } else {
+            "↳ #".to_string()
+        };
+        let source_pill_label =
+            is_cross.then(|| format!("/{}/#{}", info.board_code, info.thread_no));
+        let you_posts = session.you_posts_for_board(host_board, info.board_code);
+        let is_you = you_posts.is_some_and(|m| m.contains_key(&quoted_post.no));
+        let quotes_you =
+            session.quotes_you_post_on_board(host_board, info.board_code, quoted_post);
+
+        let replies: Vec<u64> = if is_cross {
+            session
+                .cross_threads_replies()
+                .get(&(info.board_code.to_string(), info.thread_no))
+                .and_then(|m| m.get(&post_key))
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            replies_map.get(&post_key).cloned().unwrap_or_default()
+        };
+
+        let clean_comment = if is_cross {
+            None
+        } else {
+            clean_comments
+                .and_then(|m| m.get(&post_key))
+                .map(String::as_str)
+        };
+        let media_mode = session.media_expansion_mode_at_path(&child_path);
+        let unavailable_file_info = quoted_post.archive_media_unavailable.then(|| {
+            format_post_file_info(quoted_post)
+                .unwrap_or_else(|| "[File unavailable on archive]".to_string())
+        });
+
+        let children = project_nested_replies(
+            session,
+            host_board,
+            &child_path,
+            replies_map,
+            clean_comments,
+            for_screenshot,
+            find_local_post,
+        );
+
+        out.push(ProjectedNestedReply {
+            child_idx,
+            quoted_no,
+            path: child_path,
+            is_cross,
+            is_focused,
+            kind: ProjectedNestedKind::Post(Box::new(ProjectedNestedPost {
+                post: quoted_post,
+                board_code: info.board_code,
+                thread_no: info.thread_no,
+                is_cross,
+                quoted_no,
+                post_key,
+                comment_cache_key,
+                external_media_no,
+                number_prefix,
+                source_pill_label,
+                you_posts,
+                is_you,
+                quotes_you,
+                replies,
+                clean_comment,
+                media_mode,
+                unavailable_file_info,
+                children,
+            })),
+        });
+    }
+
+    out
+}
+
+/// Convenience wrapper projecting the recursive `NestedReplyPath` tree over a [`PostStream`] and
+/// [`StreamIndexData`].
+pub fn project_stream_nested_replies<'a>(
+    session: &'a TabSession,
+    stream: &'a PostStream<'a>,
+    stream_index: &'a StreamIndexData,
+    is_container: bool,
+    parent_path: &[u64],
+    for_screenshot: bool,
+) -> Vec<ProjectedNestedReply<'a>> {
+    let host_board = if is_container {
+        ""
+    } else {
+        stream.get(0).map(|i| i.board_code).unwrap_or("")
+    };
+    project_nested_replies(
+        session,
+        host_board,
+        parent_path,
+        &stream_index.replies_map,
+        Some(&stream_index.clean_comments),
+        for_screenshot,
+        &|no| {
+            stream_index
+                .post_index_by_no
+                .get(&no)
+                .and_then(|&idx| stream.get(idx))
+                .or_else(|| stream.find_by_no(no))
+                .map(|found| LocalNestedPost {
+                    post: found.post,
+                    board_code: found.board_code,
+                    thread_no: found.thread_no,
+                    show_board_code: is_container,
+                })
+        },
+    )
+}
+
+/// Builds the canonical [`UniversalCardSpec`] for a resolved [`ProjectedNestedPost`].
+#[allow(clippy::too_many_arguments)]
+pub fn build_projected_nested_post_spec<'a>(
+    node: &'a ProjectedNestedPost<'a>,
+    font_scale: f32,
+    padding: CardPadding,
+    for_screenshot: bool,
+    media_override: Option<CardMediaSpec>,
+    max_expanded_height: f32,
+    deeper_min_inner_width: f32,
+    extra_children_height: f32,
+) -> UniversalCardSpec<'a> {
+    let scale = font_scale.clamp(0.5, 3.0);
+    let (badge_font, badge_h_pad) = post_badge_metrics(scale);
+
+    let mut leading_items = Vec::new();
+    if let Some(ref lbl) = node.source_pill_label {
+        leading_items.push(HeaderItemSpec {
+            label: Cow::Borrowed(lbl.as_str()),
+            font_size: badge_font,
+            horizontal_padding: badge_h_pad,
+        });
+    }
+
+    let mut right_items = Vec::new();
+    if !for_screenshot {
+        right_items.push(HeaderItemSpec {
+            label: Cow::Borrowed("✕"),
+            font_size: badge_font,
+            horizontal_padding: badge_h_pad,
+        });
+    }
+
+    let media = media_override.unwrap_or_else(|| {
+        post_media_spec_from_metadata(node.post, 110.0, max_expanded_height, node.media_mode)
+    });
+
+    let sample_reply_label = node.replies.first().map(|&first_no| {
+        let has_you = node
+            .you_posts
+            .is_some_and(|ym| node.replies.iter().any(|r| ym.contains_key(r)));
+        let disp = format_post_key_display(first_no);
+        if has_you {
+            Cow::Owned(format!(">>{disp} (You)"))
+        } else {
+            Cow::Owned(format!(">>{disp}"))
+        }
+    });
+
+    build_post_universal_card_spec(PostCardSpecParams {
+        post: node.post,
+        font_scale: scale,
+        is_compact: true,
+        padding,
+        number_prefix: &node.number_prefix,
+        has_number_button: !for_screenshot,
+        has_select_button: false,
+        has_delete_button: false,
+        is_you: node.is_you,
+        quotes_you: node.quotes_you,
+        is_matched: false,
+        show_op_badge: false,
+        show_sticky_badge: false,
+        show_deleted_badge: false,
+        leading_header_items: &leading_items,
+        trailing_header_items: &[],
+        right_header_items: &right_items,
+        show_file_info: node.post.archive_media_unavailable,
+        file_info_override: Some(
+            node.unavailable_file_info
+                .as_deref()
+                .map(Cow::Borrowed),
+        ),
+        has_delete_bar: false,
+        media,
+        show_subject_when_compact: true,
+        replies_count: node.replies.len(),
+        sample_reply_label,
+        clean_comment: node.clean_comment,
         body_max_collapsed_height: None,
         is_body_expanded: false,
         footer_min_width: 0.0,
-        footer_height: 0.0,
         extra_children_height,
-        min_inner_width: 0.0,
+        min_inner_width: deeper_min_inner_width,
+    })
+}
+
+/// Recursively computes the combined vertical height (including `8.0`px inter-card spacing) of
+/// projected inline `NestedReplyPath` cards using toolkit-free `UniversalCardSpec` math.
+pub fn estimate_nested_replies_height_headless(
+    nodes: &[ProjectedNestedReply<'_>],
+    font_scale: f32,
+    width_mode: PostCardWidthMode,
+    max_card_width: f32,
+    viewport_width: f32,
+    viewport_height: f32,
+) -> f32 {
+    if nodes.is_empty() {
+        return 0.0;
+    }
+    let scale = font_scale.clamp(0.5, 3.0);
+    let nested_vp_w = (viewport_width - 28.0).max(200.0);
+    let nested_max_exp_h = (viewport_height - 110.0).max(200.0);
+    let mut total_h = 0.0_f32;
+
+    for (idx, node) in nodes.iter().enumerate() {
+        if idx > 0 {
+            total_h += 8.0;
+        }
+        let card_h = match &node.kind {
+            ProjectedNestedKind::Status { .. } => (36.0 * scale).max(32.0),
+            ProjectedNestedKind::CloudflareChallenge { .. } => (132.0 * scale).max(110.0),
+            ProjectedNestedKind::Post(p) => {
+                let deeper_h = estimate_nested_replies_height_headless(
+                    &p.children,
+                    scale,
+                    width_mode,
+                    max_card_width,
+                    nested_vp_w,
+                    viewport_height,
+                );
+                let spec = build_projected_nested_post_spec(
+                    p,
+                    scale,
+                    8.0.into(),
+                    false,
+                    None,
+                    nested_max_exp_h,
+                    0.0,
+                    deeper_h,
+                );
+                let (_, _, h) = compute_universal_card_geometry(
+                    &spec,
+                    width_mode,
+                    max_card_width,
+                    nested_vp_w,
+                    viewport_height,
+                    24.0,
+                    false,
+                    None,
+                );
+                h
+            }
+        };
+        total_h += card_h;
+    }
+    total_h
+}
+
+/// Scalar viewport and width-mode parameters for stream `PostCard` geometry estimation.
+#[derive(Debug, Clone, Copy)]
+pub struct StreamPostGeometryParams {
+    pub is_container: bool,
+    pub font_scale: f32,
+    pub viewport_width: f32,
+    pub viewport_height: f32,
+    pub width_mode: PostCardWidthMode,
+    pub max_card_width: f32,
+}
+
+/// Builds the canonical [`UniversalCardSpec`] for a root stream `PostCard` (`Thread` or
+/// `PluginMerged` `Container`), including real compact header badges, formatted file info,
+/// `CardMediaSpec`, and recursive `NestedReplyPath` children height.
+pub fn build_stream_post_universal_card_spec<'a>(
+    session: &'a TabSession,
+    stream: Option<&'a PostStream<'a>>,
+    item: &'a StreamPostRef<'a>,
+    stream_index: &'a StreamIndexData,
+    params: StreamPostGeometryParams,
+    is_matched: bool,
+) -> UniversalCardSpec<'a> {
+    let scale = params.font_scale.clamp(0.5, 3.0);
+    let vw = if params.viewport_width > 120.0 {
+        params.viewport_width
+    } else if session.viewport_width() > 120.0 {
+        session.viewport_width()
+    } else {
+        900.0
+    };
+    let vh = if params.viewport_height > 120.0 {
+        params.viewport_height
+    } else if session.viewport_height() > 120.0 {
+        session.viewport_height()
+    } else {
+        700.0
     };
 
-    let (_, _, outer_h) = compute_universal_card_geometry(
+    let post = item.post;
+    let post_key = post.stream_key();
+    let media_mode = if post.has_file() && !session.is_media_expansion_empty() {
+        session.media_expansion_mode_at_path(&[post_key])
+    } else {
+        MediaExpansionMode::Thumbnail
+    };
+    let max_thumb_box = if params.is_container { 175.0 } else { 200.0 };
+    let max_exp_h = (vh - 140.0).max(200.0);
+
+    let is_you = session.is_you_post(post.no);
+    let quotes_you = session.quotes_you_post(post);
+    let mut leading_items = Vec::new();
+    if params.is_container {
+        leading_items.push(
+            source_thread_badge(item.board_code, item.thread_no, scale).to_header_item_spec(),
+        );
+    }
+
+    let media = post_media_spec_from_metadata(post, max_thumb_box, max_exp_h, media_mode);
+    let replies = stream_index
+        .replies_map
+        .get(&post_key)
+        .map_or(&[][..], Vec::as_slice);
+    let sample_reply_label = replies.first().map(|&first_no| {
+        let has_you = replies.iter().any(|r_no| session.you_posts().contains_key(r_no));
+        let disp = format_post_key_display(first_no);
+        if has_you {
+            Cow::Owned(format!(">>{disp} (You)"))
+        } else {
+            Cow::Owned(format!(">>{disp}"))
+        }
+    });
+
+    let clean_comment = stream_index
+        .clean_comments
+        .get(&post_key)
+        .map(String::as_str);
+
+    let extra_children_height = if session.nested_quotes().is_empty()
+        || !session
+            .nested_quotes()
+            .iter()
+            .any(|(p, _)| p.first().copied() == Some(post_key))
+    {
+        0.0
+    } else if let Some(s_ref) = stream {
+        let projected = project_stream_nested_replies(
+            session,
+            s_ref,
+            stream_index,
+            params.is_container,
+            &[post_key],
+            false,
+        );
+        estimate_nested_replies_height_headless(
+            &projected,
+            scale,
+            params.width_mode,
+            params.max_card_width,
+            vw,
+            vh,
+        )
+    } else {
+        let fallback_stream = session.post_stream_with_board(if params.is_container {
+            ""
+        } else {
+            item.board_code
+        });
+        if let Some(ref fb_stream) = fallback_stream {
+            let projected = project_stream_nested_replies(
+                session,
+                fb_stream,
+                stream_index,
+                params.is_container,
+                &[post_key],
+                false,
+            );
+            estimate_nested_replies_height_headless(
+                &projected,
+                scale,
+                params.width_mode,
+                params.max_card_width,
+                vw,
+                vh,
+            )
+        } else {
+            0.0
+        }
+    };
+
+    let has_delete_bar = session
+        .delete_confirm()
+        .is_some_and(|dc| dc.post_no == post.no);
+
+    build_post_universal_card_spec(PostCardSpecParams {
+        post,
+        font_scale: scale,
+        is_compact: false,
+        padding: 8.0.into(),
+        number_prefix: "#",
+        has_number_button: true,
+        has_select_button: true,
+        has_delete_button: true,
+        is_you,
+        quotes_you,
+        is_matched,
+        show_op_badge: true,
+        show_sticky_badge: true,
+        show_deleted_badge: true,
+        leading_header_items: &leading_items,
+        trailing_header_items: &[],
+        right_header_items: &[],
+        show_file_info: true,
+        file_info_override: None,
+        has_delete_bar,
+        media,
+        show_subject_when_compact: false,
+        replies_count: replies.len(),
+        sample_reply_label,
+        clean_comment,
+        body_max_collapsed_height: None,
+        is_body_expanded: false,
+        footer_min_width: 0.0,
+        extra_children_height,
+        min_inner_width: 0.0,
+    })
+}
+
+/// Computes `(outer_width, outer_height)` for a stream `PostCard` with an optional toolkit
+/// [`TextMeasurer`] (`None` for deterministic headless estimation).
+#[allow(clippy::too_many_arguments)]
+pub fn compute_stream_post_card_geometry_with_measurer(
+    session: &TabSession,
+    stream: Option<&PostStream<'_>>,
+    item: &StreamPostRef<'_>,
+    stream_index: &StreamIndexData,
+    params: StreamPostGeometryParams,
+    is_matched: bool,
+    exact_shaping: bool,
+    measurer: Option<&dyn TextMeasurer>,
+) -> (f32, f32) {
+    let vw = if params.viewport_width > 120.0 {
+        params.viewport_width
+    } else if session.viewport_width() > 120.0 {
+        session.viewport_width()
+    } else {
+        900.0
+    };
+    let vh = if params.viewport_height > 120.0 {
+        params.viewport_height
+    } else if session.viewport_height() > 120.0 {
+        session.viewport_height()
+    } else {
+        700.0
+    };
+    let normalized = StreamPostGeometryParams {
+        viewport_width: vw,
+        viewport_height: vh,
+        ..params
+    };
+    let spec = build_stream_post_universal_card_spec(
+        session,
+        stream,
+        item,
+        stream_index,
+        normalized,
+        is_matched,
+    );
+    let (_, outer_w, outer_h) = compute_universal_card_geometry(
         &spec,
-        width_mode,
-        max_card_width,
+        normalized.width_mode,
+        normalized.max_card_width,
         vw,
         vh,
         24.0,
+        exact_shaping,
+        measurer,
+    );
+    (outer_w, outer_h)
+}
+
+/// Estimates `PostCard` height using canonical `UniversalCardSpec` header/media/nested specs and
+/// deterministic character-width math (`None` measurer) for toolkit-free `ChanCore` focus clamping.
+pub fn estimate_stream_post_height_headless(
+    session: &TabSession,
+    item: &StreamPostRef<'_>,
+    is_container: bool,
+    stream_index: &StreamIndexData,
+    font_scale: f32,
+    width_mode: PostCardWidthMode,
+    max_card_width: f32,
+) -> f32 {
+    compute_stream_post_card_geometry_with_measurer(
+        session,
+        None,
+        item,
+        stream_index,
+        StreamPostGeometryParams {
+            is_container,
+            font_scale,
+            viewport_width: session.viewport_width(),
+            viewport_height: session.viewport_height(),
+            width_mode,
+            max_card_width,
+        },
+        false,
         false,
         None,
-    );
-    outer_h
+    )
+    .1
 }
 
 /// Clamps `session.focused_idx` into the visible scroll viewport using toolkit-free `UniversalCardSpec` math.
@@ -258,4 +1276,333 @@ pub fn clamp_focus_to_viewport_headless(
             )
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    use crate::model::api::Thread;
+    use crate::model::api::post::{encode_archive_subpost_key, encode_cross_thread_child_key};
+    use crate::model::tab::ChanTabKindExt;
+
+    #[test]
+    fn test_canonical_post_card_badges_file_info_and_recursive_nested_projection() {
+        // 1. Compact single-row badge metrics (10pt / 8px horizontal padding scaled by font_scale)
+        assert_eq!(post_badge_metrics(1.0), (10.0, 8.0));
+        assert_eq!(post_badge_metrics(1.5), (15.0, 12.0));
+
+        let op_post = Post {
+            no: 5000,
+            subnum: 0,
+            resto: 0,
+            sticky: Some(1),
+            deleted: Some(1),
+            tim: Some(1700000000123),
+            filename: Some("diagram".to_string()),
+            ext: Some(".png".to_string()),
+            fsize: Some(65_536),
+            w: Some(1920),
+            h: Some(1080),
+            spoiler: Some(1),
+            archive_media_unavailable: true,
+            ..Default::default()
+        };
+        let badges = project_post_status_badges(&op_post, 1.25, true, true, true, true, true);
+        let kinds: Vec<PostBadgeKind> = badges.iter().map(|b| b.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                PostBadgeKind::You,
+                PostBadgeKind::Op,
+                PostBadgeKind::Sticky,
+                PostBadgeKind::Deleted,
+            ],
+            "is_you takes precedence over quotes_you and emits all enabled OP status pills in canonical order"
+        );
+        for b in &badges {
+            assert_eq!(b.font_size, 13.0);
+            assert_eq!(b.horizontal_padding, 10.0);
+        }
+        let ghost_reply = Post {
+            no: 5000,
+            subnum: 1,
+            resto: 5000,
+            ..Default::default()
+        };
+        let ghost_badges =
+            project_post_status_badges(&ghost_reply, 1.0, false, true, true, true, true);
+        let ghost_kinds: Vec<PostBadgeKind> = ghost_badges.iter().map(|b| b.kind).collect();
+        assert_eq!(
+            ghost_kinds,
+            vec![PostBadgeKind::QuotesYou, PostBadgeKind::Archive]
+        );
+
+        // 2. Canonical file-info metadata formatting (dimensions, filesize, spoiler, archive unavailable)
+        assert_eq!(
+            format_post_file_info(&op_post).as_deref(),
+            Some("📁 diagram.png (1920x1080, 64 KB, Spoiler) [File unavailable on archive]")
+        );
+        let unavail_no_tim = Post {
+            no: 5001,
+            resto: 5000,
+            archive_media_unavailable: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            format_post_file_info(&unavail_no_tim).as_deref(),
+            Some("[File unavailable on archive]")
+        );
+
+        // 3. Recursive NestedReplyPath tree projection: depth <= 12, self-cycle guard,
+        //    cross-board (You) isolation, and Resolved / Loading / NotFound / CloudflareChallenge nodes
+        let host_thread = Thread::new(vec![
+            Post {
+                no: 100,
+                resto: 0,
+                com: Some("Host OP".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 101,
+                resto: 100,
+                com: Some(">>100 >>102".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 102,
+                resto: 100,
+                com: Some("Nested reply with tall expanded image".to_string()),
+                tim: Some(1700000000999),
+                filename: Some("tall".to_string()),
+                ext: Some(".png".to_string()),
+                w: Some(1200),
+                h: Some(900),
+                tn_w: Some(200),
+                tn_h: Some(150),
+                ..Default::default()
+            },
+        ]);
+        let mut session = TabSession::with_thread(host_thread);
+        session.set_viewport_size(1100.0, 900.0);
+        // Host board /g/ marks #999 as (You); cross-board /v/ marks #2002 as (You)
+        session.record_live_you_post(Some("g"), 999, "pw");
+        let mut v_you = HashMap::new();
+        v_you.insert(2002, "pw".to_string());
+        session.sync_cross_board_you_map("v", v_you);
+
+        let v_thread = Arc::new(Thread::new(vec![
+            Post {
+                no: 999,
+                resto: 0,
+                com: Some("Cross /v/ OP with same post no as /g/ You, quoting >>2002".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 2002,
+                resto: 999,
+                com: Some("True /v/ (You) reply".to_string()),
+                archive_media_unavailable: true,
+                ..Default::default()
+            },
+        ]));
+        session.insert_cross_thread("v", 999, v_thread);
+
+        let ck_resolved_999 = encode_cross_thread_child_key("v", 999);
+        let ck_resolved_2002 = encode_cross_thread_child_key("v", 2002);
+        let ck_loading = encode_cross_thread_child_key("a", encode_archive_subpost_key(300, 2));
+        let ck_not_found = encode_cross_thread_child_key("ck", 404);
+        let ck_cf = encode_cross_thread_child_key("jp", 503);
+
+        session.set_cross_quote_state(
+            ck_resolved_999,
+            CrossQuoteState::Resolved {
+                board_code: "v".to_string(),
+                thread_no: 999,
+                post_key: 999,
+            },
+        );
+        session.set_cross_quote_state(
+            ck_resolved_2002,
+            CrossQuoteState::Resolved {
+                board_code: "v".to_string(),
+                thread_no: 999,
+                post_key: 2002,
+            },
+        );
+        session.set_cross_quote_state(
+            ck_loading,
+            CrossQuoteState::Loading {
+                board_code: "a".to_string(),
+                thread_no: None,
+                post_key: encode_archive_subpost_key(300, 2),
+            },
+        );
+        session.set_cross_quote_state(
+            ck_not_found,
+            CrossQuoteState::NotFound {
+                board_code: "ck".to_string(),
+                post_key: 404,
+            },
+        );
+        session.set_cross_quote_state(
+            ck_cf,
+            CrossQuoteState::CloudflareChallenge {
+                board_code: "jp".to_string(),
+                thread_no: Some(500),
+                post_key: 503,
+                domain: "arch.b4k.dev".to_string(),
+                url: "https://arch.b4k.dev/jp/post/503/".to_string(),
+            },
+        );
+
+        let _ = session.toggle_quote_at_path(vec![101], 102);
+        let _ = session.toggle_quote_at_path(vec![101], 101); // Immediate self-cycle must be ignored
+        let _ = session.toggle_quote_at_path(vec![101], ck_resolved_999);
+        let _ = session.toggle_quote_at_path(vec![101, ck_resolved_999], ck_resolved_2002);
+        let _ = session.toggle_quote_at_path(vec![101], ck_loading);
+        let _ = session.toggle_quote_at_path(vec![101], ck_not_found);
+        let _ = session.toggle_quote_at_path(vec![101], ck_cf);
+
+        // Build a 15-deep mutual chain [100, 101, 100, 101, ...] to verify depth <= 12 cap
+        let mut chain = vec![100_u64];
+        for step in 0..15 {
+            let next_no = if step % 2 == 0 { 101 } else { 100 };
+            let _ = session.toggle_quote_at_path(chain.clone(), next_no);
+            chain.push(next_no);
+        }
+
+        let tab_kind = TabKind::thread("g", 100, "Host", "4chan");
+        let stream_index = session.stream_index();
+        {
+            let stream = session.post_stream(&tab_kind).expect("stream");
+            let projected_101 = project_stream_nested_replies(
+                &session,
+                &stream,
+                &stream_index,
+                false,
+                &[101],
+                false,
+            );
+            assert_eq!(
+                projected_101.len(),
+                5,
+                "self-cycle 101->101 must be filtered out"
+            );
+
+            // Verify cross-board (You) isolation on /v/#999 and child /v/#2002
+            let res_node = projected_101
+                .iter()
+                .find(|n| n.quoted_no == ck_resolved_999)
+                .expect("resolved /v/#999");
+            let ProjectedNestedKind::Post(ref p999) = res_node.kind else {
+                panic!("expected Resolved Post node");
+            };
+            assert!(
+                !p999.is_you,
+                "Host /g/ (You) #999 must not mark cross-board /v/#999 as is_you"
+            );
+            assert!(
+                p999.quotes_you,
+                "Cross-board /v/#999 quoting /v/#2002 (You) must set quotes_you = true"
+            );
+            assert_eq!(p999.source_pill_label.as_deref(), Some("/v/#999"));
+            assert_eq!(p999.children.len(), 1);
+            let ProjectedNestedKind::Post(ref p2002) = p999.children[0].kind else {
+                panic!("expected nested child /v/#2002");
+            };
+            assert!(p2002.is_you);
+            assert_eq!(
+                p2002.unavailable_file_info.as_deref(),
+                Some("[File unavailable on archive]")
+            );
+
+            // Verify Loading, NotFound, and CloudflareChallenge projections
+            assert!(projected_101.iter().any(|n| matches!(
+                &n.kind,
+                ProjectedNestedKind::Status {
+                    kind: NestedStatusKind::Loading,
+                    status_label,
+                    ..
+                } if status_label == "↳ /a/#300,2 — Fetching thread…"
+            )));
+            assert!(projected_101.iter().any(|n| matches!(
+                &n.kind,
+                ProjectedNestedKind::Status {
+                    kind: NestedStatusKind::NotFound,
+                    status_label,
+                    ..
+                } if status_label == "↳ /ck/#404 — Not found on 4chan or external archives"
+            )));
+            assert!(projected_101.iter().any(|n| matches!(
+                &n.kind,
+                ProjectedNestedKind::CloudflareChallenge {
+                    domain: "arch.b4k.dev",
+                    quote_header,
+                    ..
+                } if quote_header == "↳ /jp/#503"
+            )));
+
+            // Verify depth <= 12 cap on [100, 101, 100, ...]
+            let projected_100 = project_stream_nested_replies(
+                &session,
+                &stream,
+                &stream_index,
+                false,
+                &[100],
+                false,
+            );
+            fn max_path_len(nodes: &[ProjectedNestedReply<'_>]) -> usize {
+                nodes
+                    .iter()
+                    .map(|n| match &n.kind {
+                        ProjectedNestedKind::Post(p) if !p.children.is_empty() => {
+                            max_path_len(&p.children)
+                        }
+                        _ => n.path.len(),
+                    })
+                    .max()
+                    .unwrap_or(0)
+            }
+            assert_eq!(
+                max_path_len(&projected_100),
+                13,
+                "Recursion stops when parent_path.len() > 12 (max child path len == 13, i.e. depth 12)"
+            );
+        }
+
+        // 4. Headless height estimator uses real nested media geometry rather than flat 165px stub
+        let h_thumb = {
+            let stream = session.post_stream(&tab_kind).expect("stream");
+            let item_101 = stream.get(1).expect("post 101");
+            estimate_stream_post_height_headless(
+                &session,
+                &item_101,
+                false,
+                &stream_index,
+                1.0,
+                PostCardWidthMode::Expand,
+                0.0,
+            )
+        };
+        let _ = session.toggle_media_at_path(&tab_kind, vec![101, 102], &[], false);
+        let h_expanded_nested = {
+            let stream = session.post_stream(&tab_kind).expect("stream");
+            let item_101 = stream.get(1).expect("post 101");
+            estimate_stream_post_height_headless(
+                &session,
+                &item_101,
+                false,
+                &stream_index,
+                1.0,
+                PostCardWidthMode::Expand,
+                0.0,
+            )
+        };
+        assert!(
+            h_expanded_nested > h_thumb + 250.0,
+            "Expanding 1200x900 image inside nested reply [101, 102] must increase headless root height (thumb={h_thumb}, expanded={h_expanded_nested})"
+        );
+    }
 }
