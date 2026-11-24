@@ -65,17 +65,26 @@ pub enum TransportOutcome {
 }
 
 #[derive(Debug, Clone)]
-enum TransportBackend {
+enum HttpTransport {
     Reqwest(reqwest::Client),
     Fixture,
 }
 
-/// Instance-owned imageboard client parameterized over [`ChanSite`], [`TransportBackend`]
+#[derive(Debug, Clone, Copy)]
+enum ThreadFetchGoal {
+    Standard,
+    CrossQuote {
+        target_post_key: u64,
+        force_refresh: bool,
+    },
+}
+
+/// Instance-owned imageboard client parameterized over [`ChanSite`], [`HttpTransport`]
 /// (`Reqwest` vs offline `Fixture`), origin-scoped [`bough_runtime::SharedCookieStore`],
 /// in-flight download tracking, and ephemeral private-tab media bytes.
 #[derive(Debug, Clone)]
 pub struct ChanClient {
-    transport: TransportBackend,
+    transport: HttpTransport,
     pub site: ChanSite,
     tracker: Arc<DownloadTracker>,
     private_bytes: EphemeralMediaBytes,
@@ -187,7 +196,7 @@ impl ChanClient {
         let specs = site.all_cookie_domain_specs(&default_archives);
         let fallback_dom = site.primary_cookie_domain();
         Self {
-            transport: TransportBackend::Reqwest(client),
+            transport: HttpTransport::Reqwest(client),
             site,
             tracker: Arc::new(DownloadTracker::default()),
             private_bytes: Arc::new(RwLock::new(HashMap::new())),
@@ -214,7 +223,7 @@ impl ChanClient {
         let specs = site.all_cookie_domain_specs(&default_archives);
         let fallback_dom = site.primary_cookie_domain();
         Self {
-            transport: TransportBackend::Fixture,
+            transport: HttpTransport::Fixture,
             site,
             tracker: Arc::new(DownloadTracker::default()),
             private_bytes: Arc::new(RwLock::new(HashMap::new())),
@@ -494,9 +503,9 @@ impl ChanClient {
         }
     }
 
-    /// Returns `true` when this client uses the offline [`TransportBackend::Fixture`] adapter.
+    /// Returns `true` when this client uses the offline [`HttpTransport::Fixture`] adapter.
     pub fn is_fixture(&self) -> bool {
-        matches!(self.transport, TransportBackend::Fixture)
+        matches!(self.transport, HttpTransport::Fixture)
     }
 
     /// Binds this client's ephemeral private-media byte map to an external shared map (such as
@@ -650,6 +659,87 @@ impl ChanClient {
         MediaKey::ephemeral(format!("flags/{}.gif", code.to_lowercase()))
     }
 
+    fn wrap_scoped_ephemeral(&self, key: MediaKey) -> MediaKey {
+        if self.is_private_scope {
+            key
+        } else {
+            match key {
+                MediaKey::Ephemeral(raw) => MediaKey::ephemeral(format!("pub-eph/{raw}")),
+                other => other,
+            }
+        }
+    }
+
+    pub(crate) fn scoped_thread_thumbnail_key(
+        &self,
+        board: &str,
+        thread_no: u64,
+        post: &Post,
+    ) -> MediaKey {
+        self.wrap_scoped_ephemeral(Self::private_thread_thumbnail_key(board, thread_no, post))
+    }
+
+    pub(crate) fn scoped_thread_thumbnail_filename_key(
+        &self,
+        board: &str,
+        thread_no: u64,
+        filename: &str,
+    ) -> MediaKey {
+        self.wrap_scoped_ephemeral(Self::private_thread_thumbnail_filename_key(
+            board, thread_no, filename,
+        ))
+    }
+
+    pub(crate) fn scoped_thread_original_key(
+        &self,
+        board: &str,
+        thread_no: u64,
+        post: &Post,
+    ) -> MediaKey {
+        self.wrap_scoped_ephemeral(Self::private_thread_original_key(board, thread_no, post))
+    }
+
+    pub(crate) fn scoped_thread_original_filename_key(
+        &self,
+        board: &str,
+        thread_no: u64,
+        filename: &str,
+    ) -> MediaKey {
+        self.wrap_scoped_ephemeral(Self::private_thread_original_filename_key(
+            board, thread_no, filename,
+        ))
+    }
+
+    pub(crate) fn scoped_board_thumbnail_key(&self, board: &str, op_or_post: &Post) -> MediaKey {
+        self.wrap_scoped_ephemeral(Self::private_board_thumbnail_key(board, op_or_post))
+    }
+
+    pub(crate) fn scoped_board_thumbnail_filename_key(
+        &self,
+        board: &str,
+        year_month: &str,
+        filename: &str,
+    ) -> MediaKey {
+        self.wrap_scoped_ephemeral(Self::private_board_thumbnail_filename_key(
+            board, year_month, filename,
+        ))
+    }
+
+    pub(crate) fn scoped_board_original_filename_key(
+        &self,
+        board: &str,
+        year_month: &str,
+        filename: &str,
+    ) -> MediaKey {
+        self.wrap_scoped_ephemeral(Self::private_board_original_filename_key(
+            board, year_month, filename,
+        ))
+    }
+
+    pub(crate) fn scoped_flag_key(&self, code: &str) -> MediaKey {
+        self.wrap_scoped_ephemeral(Self::private_flag_key(code))
+    }
+
     /// Pure lookup for a thread post's thumbnail (`Some(store)` for public tabs, `None` for private tabs).
     /// Never spawns network requests.
     pub fn resolve_thread_thumbnail(
@@ -662,16 +752,22 @@ impl ChanClient {
         if !post.has_file() {
             return None;
         }
-        if let Some(s) = store
-            && let Some(disk_path) = s.resolve_thread_thumbnail(board, thread_no, post)
-        {
-            return Some(MediaKey::Disk(disk_path));
+        if let Some(s) = store {
+            if let Some(disk_path) = s.resolve_thread_thumbnail(board, thread_no, post) {
+                return Some(MediaKey::Disk(disk_path));
+            }
+            if self.is_private_scope
+                || self.auto_archive()
+                || s.find_thread_dir(board, thread_no).is_some()
+            {
+                return None;
+            }
         }
-        let primary = Self::private_thread_thumbnail_key(board, thread_no, post);
+        let primary = self.scoped_thread_thumbnail_key(board, thread_no, post);
         if self.has_valid_private_media(&primary) {
             return Some(primary);
         }
-        let board_thumb = Self::private_board_thumbnail_key(board, post);
+        let board_thumb = self.scoped_board_thumbnail_key(board, post);
         if self.has_valid_private_media(&board_thumb) {
             return Some(board_thumb);
         }
@@ -680,7 +776,7 @@ impl ChanClient {
                 || ext.eq_ignore_ascii_case(".png")
                 || ext.eq_ignore_ascii_case(".gif"))
         {
-            let orig = Self::private_thread_original_key(board, thread_no, post);
+            let orig = self.scoped_thread_original_key(board, thread_no, post);
             if self.has_valid_private_media(&orig) {
                 return Some(orig);
             }
@@ -718,12 +814,18 @@ impl ChanClient {
         if !post.has_file() {
             return None;
         }
-        if let Some(s) = store
-            && let Some(disk_path) = s.get_existing_thread_media(board, thread_no, post)
-        {
-            return Some(MediaKey::Disk(disk_path));
+        if let Some(s) = store {
+            if let Some(disk_path) = s.get_existing_thread_media(board, thread_no, post) {
+                return Some(MediaKey::Disk(disk_path));
+            }
+            if self.is_private_scope
+                || self.auto_archive()
+                || s.find_thread_dir(board, thread_no).is_some()
+            {
+                return None;
+            }
         }
-        let candidate = Self::private_thread_original_key(board, thread_no, post);
+        let candidate = self.scoped_thread_original_key(board, thread_no, post);
         self.has_valid_private_media(&candidate).then_some(candidate)
     }
 
@@ -742,7 +844,7 @@ impl ChanClient {
                 .resolve_board_thumbnail(board, op_or_post)
                 .map(MediaKey::Disk),
             None => {
-                let candidate = Self::private_board_thumbnail_key(board, op_or_post);
+                let candidate = self.scoped_board_thumbnail_key(board, op_or_post);
                 self.has_valid_private_media(&candidate).then_some(candidate)
             }
         }
@@ -786,7 +888,7 @@ impl ChanClient {
                     .then_some(MediaKey::Disk(candidate))
             }
             None => {
-                let candidate = Self::private_board_original_filename_key(board, &ym, &fname);
+                let candidate = self.scoped_board_original_filename_key(board, &ym, &fname);
                 self.has_valid_private_media(&candidate).then_some(candidate)
             }
         }
@@ -805,7 +907,7 @@ impl ChanClient {
                     .then_some(MediaKey::Disk(candidate))
             }
             None => {
-                let candidate = Self::private_flag_key(trimmed);
+                let candidate = self.scoped_flag_key(trimmed);
                 self.has_valid_private_media(&candidate).then_some(candidate)
             }
         }
@@ -814,8 +916,8 @@ impl ChanClient {
     fn populate_private_mock_thread_media(&self, board: &str, thread_no: u64, thread: &Thread) {
         for post in &thread.posts {
             if post.has_file() {
-                let thumb = Self::private_thread_thumbnail_key(board, thread_no, post);
-                let orig = Self::private_thread_original_key(board, thread_no, post);
+                let thumb = self.scoped_thread_thumbnail_key(board, thread_no, post);
+                let orig = self.scoped_thread_original_key(board, thread_no, post);
                 let is_png = post
                     .ext
                     .as_deref()
@@ -857,8 +959,8 @@ impl ChanClient {
         inflight: Option<&InflightThreadHandle>,
     ) -> TransportOutcome {
         match &self.transport {
-            TransportBackend::Fixture => TransportOutcome::Unavailable,
-            TransportBackend::Reqwest(client) => {
+            HttpTransport::Fixture => TransportOutcome::Unavailable,
+            HttpTransport::Reqwest(client) => {
                 for attempt in 0..2_u8 {
                     if attempt == 0
                         && let Some(handle) = inflight
@@ -1129,9 +1231,17 @@ impl ChanClient {
         priority: RequestPriority,
     ) -> Result<Thread, ApiError> {
         let clean_board = ArchiveStore::clean_board(board);
-        if matches!(self.transport, TransportBackend::Fixture) {
+        if matches!(self.transport, HttpTransport::Fixture) {
             return self
-                .fetch_thread_inner(&clean_board, thread_no, store, existing_in_ram, priority, None)
+                .fetch_thread_unified(
+                    &clean_board,
+                    thread_no,
+                    store,
+                    existing_in_ram,
+                    priority,
+                    ThreadFetchGoal::Standard,
+                    None,
+                )
                 .await;
         }
 
@@ -1147,12 +1257,13 @@ impl ChanClient {
         self.rate_limiter
             .coalesce_thread_fetch(key, priority, move |handle| async move {
                 client_cloned
-                    .fetch_thread_inner(
+                    .fetch_thread_unified(
                         &clean_board,
                         thread_no,
                         store_cloned.as_ref(),
                         existing_in_ram,
                         priority,
+                        ThreadFetchGoal::Standard,
                         Some(&handle),
                     )
                     .await
@@ -1168,7 +1279,7 @@ impl ChanClient {
         thread_no: u64,
         priority: RequestPriority,
     ) -> Result<Thread, ApiError> {
-        if matches!(self.transport, TransportBackend::Fixture) {
+        if matches!(self.transport, HttpTransport::Fixture) {
             return Err(ApiError::NotFound(
                 "ExternalArchive disabled in offline fixture mode".to_string(),
             ));
@@ -1238,7 +1349,7 @@ impl ChanClient {
         files_only: bool,
         priority: RequestPriority,
     ) -> Result<(FoolFuukaPostLookup, String), ApiError> {
-        if matches!(self.transport, TransportBackend::Fixture) {
+        if matches!(self.transport, HttpTransport::Fixture) {
             return Err(ApiError::NotFound(
                 "ExternalArchive disabled in offline fixture mode".to_string(),
             ));
@@ -1363,15 +1474,46 @@ impl ChanClient {
         priority: RequestPriority,
     ) -> Result<Thread, ApiError> {
         let clean_board = ArchiveStore::clean_board(board);
-        let disk_existing = store.and_then(|s| s.load_thread(&clean_board, thread_no));
+        self.fetch_thread_unified(
+            &clean_board,
+            thread_no,
+            store,
+            existing_in_ram,
+            priority,
+            ThreadFetchGoal::CrossQuote {
+                target_post_key,
+                force_refresh,
+            },
+            None,
+        )
+        .await
+    }
 
-        if !force_refresh
+    #[allow(clippy::too_many_arguments)]
+    async fn fetch_thread_unified(
+        &self,
+        clean_board: &str,
+        thread_no: u64,
+        store: Option<&ArchiveStore>,
+        existing_in_ram: Option<Thread>,
+        priority: RequestPriority,
+        goal: ThreadFetchGoal,
+        inflight: Option<&InflightThreadHandle>,
+    ) -> Result<Thread, ApiError> {
+        let disk_existing = store.and_then(|s| s.load_thread(clean_board, thread_no));
+        let has_disk_json = disk_existing.is_some();
+        let has_disk_archive = has_disk_json
+            || store.is_some_and(|s| s.find_thread_dir(clean_board, thread_no).is_some());
+        let save_store = store.filter(|_| self.auto_archive() || has_disk_archive);
+
+        if let ThreadFetchGoal::CrossQuote {
+            target_post_key,
+            force_refresh: false,
+        } = goal
             && let Some(ref local_t) = disk_existing
         {
             if local_t.find_post(target_post_key).is_some() {
-                let save_store =
-                    store.filter(|s| self.auto_archive() || s.find_thread_dir(&clean_board, thread_no).is_some());
-                self.download_thread_thumbnails(save_store, &clean_board, local_t);
+                self.download_thread_thumbnails(save_store, clean_board, local_t);
                 return Ok(local_t.clone());
             }
             if local_t.is_dead() && local_t.external_archive_synced {
@@ -1381,160 +1523,6 @@ impl ChanClient {
             }
         }
 
-        let effective_force = force_refresh || disk_existing.is_some();
-        let base_existing = match (existing_in_ram, disk_existing) {
-            (Some(ram_t), Some(disk_t)) => Some(super::merge_thread_posts(&disk_t, &ram_t)),
-            (Some(ram_t), None) => Some(ram_t),
-            (None, Some(disk_t)) => Some(disk_t),
-            (None, None) => None,
-        };
-
-        if !effective_force || matches!(self.transport, TransportBackend::Fixture) {
-            let mut fetched = self
-                .fetch_thread_with_priority(&clean_board, thread_no, store, priority)
-                .await?;
-            if let Some(ref prev) = base_existing {
-                fetched = super::merge_thread_posts(prev, &fetched);
-            }
-            if fetched.find_post(target_post_key).is_none()
-                && !fetched.external_archive_synced
-                && !matches!(self.transport, TransportBackend::Fixture)
-                && let Ok(ext_t) = self
-                    .fetch_from_external_archives(&clean_board, thread_no, priority)
-                    .await
-            {
-                let was_dead = fetched.is_dead();
-                fetched = super::merge_thread_posts(&fetched, &ext_t);
-                if !was_dead {
-                    if let Some(op) = fetched.posts.first_mut() {
-                        op.archived = None;
-                    }
-                    fetched.external_archive_synced = false;
-                }
-            }
-            if let Some(s) = store
-                && (self.auto_archive() || s.find_thread_dir(&clean_board, thread_no).is_some())
-            {
-                let _ = s.save_thread(&clean_board, thread_no, &fetched);
-            }
-            return Ok(fetched);
-        }
-
-        // Unconditional stale-cache refresh on `priority` lane (skips stale IMS & 10s same-thread guard)
-        let url = self.site.thread_url(&clean_board, thread_no);
-        match self
-            .send_conditional_get_with_origin(&RateLimitOrigin::ChanSite, &url, None, priority)
-            .await
-        {
-            TransportOutcome::Ok(text) => {
-                self.rate_limiter.record_thread_poll(&clean_board, thread_no);
-                let remote_thread = parse_thread(&text)?;
-                let mut merged = match &base_existing {
-                    Some(prev) => super::merge_thread_posts(prev, &remote_thread),
-                    None => remote_thread,
-                };
-                if merged.find_post(target_post_key).is_none()
-                    && !merged.external_archive_synced
-                    && let Ok(ext_t) = self
-                        .fetch_from_external_archives(&clean_board, thread_no, priority)
-                        .await
-                {
-                    let was_dead = merged.is_dead();
-                    merged = super::merge_thread_posts(&merged, &ext_t);
-                    if !was_dead {
-                        if let Some(op) = merged.posts.first_mut() {
-                            op.archived = None;
-                        }
-                        merged.external_archive_synced = false;
-                    }
-                }
-                let save_store = store.filter(|s| {
-                    self.auto_archive() || s.find_thread_dir(&clean_board, thread_no).is_some()
-                });
-                if let Some(ss) = save_store {
-                    let _ = ss.save_thread(&clean_board, thread_no, &merged);
-                }
-                self.download_thread_thumbnails(save_store, &clean_board, &merged);
-                Ok(merged)
-            }
-            TransportOutcome::NotFound => {
-                match self
-                    .fetch_from_external_archives(&clean_board, thread_no, priority)
-                    .await
-                {
-                    Ok(ext_t) => {
-                        let mut merged = match &base_existing {
-                            Some(prev) => super::merge_thread_posts(prev, &ext_t),
-                            None => ext_t,
-                        };
-                        if let Some(op) = merged.posts.first_mut() {
-                            op.archived = Some(1);
-                        }
-                        merged.external_archive_synced = true;
-                        let save_store = store.filter(|s| {
-                            self.auto_archive()
-                                || s.find_thread_dir(&clean_board, thread_no).is_some()
-                        });
-                        if let Some(ss) = save_store {
-                            let _ = ss.save_thread(&clean_board, thread_no, &merged);
-                        }
-                        self.download_thread_thumbnails(save_store, &clean_board, &merged);
-                        return Ok(merged);
-                    }
-                    Err(e @ ApiError::CloudflareChallenge { .. }) if base_existing.is_none() => {
-                        return Err(e);
-                    }
-                    Err(_) => {}
-                }
-                if let Some(mut prev) = base_existing {
-                    if let Some(op) = prev.posts.first_mut() {
-                        op.archived = Some(1);
-                    }
-                    prev.external_archive_synced = true;
-                    if let Some(s) = store
-                        && s.find_thread_dir(&clean_board, thread_no).is_some()
-                    {
-                        let _ = s.save_thread(&clean_board, thread_no, &prev);
-                    }
-                    return Ok(prev);
-                }
-                Err(ApiError::NotFound(format!(
-                    "Thread /{clean_board}/{thread_no} returned 404 Not Found"
-                )))
-            }
-            TransportOutcome::CloudflareChallenge {
-                domain,
-                url,
-                status,
-            } => Err(ApiError::CloudflareChallenge {
-                domain,
-                url,
-                message: format!("HTTP {status} Cloudflare challenge"),
-            }),
-            TransportOutcome::RateLimited(msg) => Err(ApiError::InvalidFormat(msg)),
-            TransportOutcome::NotModified | TransportOutcome::Unavailable => {
-                base_existing.ok_or_else(|| {
-                    ApiError::InvalidFormat(format!(
-                        "Thread /{clean_board}/{thread_no} unavailable during refresh"
-                    ))
-                })
-            }
-        }
-    }
-
-    async fn fetch_thread_inner(
-        &self,
-        clean_board: &str,
-        thread_no: u64,
-        store: Option<&ArchiveStore>,
-        existing_in_ram: Option<Thread>,
-        priority: RequestPriority,
-        inflight: Option<&InflightThreadHandle>,
-    ) -> Result<Thread, ApiError> {
-        let disk_existing = store.and_then(|s| s.load_thread(clean_board, thread_no));
-        let has_disk_archive = disk_existing.is_some()
-            || store.is_some_and(|s| s.find_thread_dir(clean_board, thread_no).is_some());
-        let save_store = store.filter(|_| self.auto_archive() || has_disk_archive);
         let existing_opt = match (disk_existing, existing_in_ram) {
             (Some(d), Some(r)) => Some(super::merge_thread_posts(&d, &r)),
             (Some(d), None) => Some(d),
@@ -1548,18 +1536,38 @@ impl ChanClient {
             && existing.is_dead()
             && existing.external_archive_synced
         {
+            if let ThreadFetchGoal::CrossQuote {
+                target_post_key, ..
+            } = goal
+                && existing.find_post(target_post_key).is_none()
+            {
+                return Err(ApiError::NotFound(format!(
+                    "Post /{clean_board}/#{target_post_key} absent from dead synced thread #{thread_no}"
+                )));
+            }
             return Ok(existing.clone());
         }
 
-        if !matches!(self.transport, TransportBackend::Fixture) {
+        let is_fixture = matches!(self.transport, HttpTransport::Fixture);
+        let skip_ims_and_poll_guard = !is_fixture
+            && matches!(
+                goal,
+                ThreadFetchGoal::CrossQuote { force_refresh, .. } if force_refresh || has_disk_json
+            );
+
+        if !is_fixture && !skip_ims_and_poll_guard {
             self.rate_limiter
                 .await_same_thread_poll_guard(clean_board, thread_no, priority, inflight)
                 .await;
         }
         let url = self.site.thread_url(clean_board, thread_no);
-        let ims = store
-            .and_then(|s| s.find_thread_dir(clean_board, thread_no))
-            .and_then(|d| ArchiveStore::if_modified_since(&d.join("thread.json")));
+        let ims = if skip_ims_and_poll_guard {
+            None
+        } else {
+            store
+                .and_then(|s| s.find_thread_dir(clean_board, thread_no))
+                .and_then(|d| ArchiveStore::if_modified_since(&d.join("thread.json")))
+        };
 
         match self
             .send_conditional_get_internal(
@@ -1573,52 +1581,100 @@ impl ChanClient {
         {
             TransportOutcome::NotModified => {
                 self.rate_limiter.record_thread_poll(clean_board, thread_no);
-                if let Some(s) = store
-                    && let Some(thread) = s.load_thread(clean_board, thread_no)
-                {
-                    s.promote_board_thumbnails_for_thread(clean_board, &thread);
-                    self.download_thread_thumbnails(Some(s), clean_board, &thread);
-                    return Ok(thread);
-                }
-                if let Some(existing) = existing_opt {
-                    return Ok(existing);
+                let mut loaded = store
+                    .and_then(|s| s.load_thread(clean_board, thread_no))
+                    .or_else(|| existing_opt.clone());
+                if let Some(ref mut thread) = loaded {
+                    if let ThreadFetchGoal::CrossQuote {
+                        target_post_key, ..
+                    } = goal
+                        && thread.find_post(target_post_key).is_none()
+                        && !thread.external_archive_synced
+                        && !is_fixture
+                        && let Ok(ext_t) = self
+                            .fetch_from_external_archives(clean_board, thread_no, priority)
+                            .await
+                    {
+                        let was_dead = thread.is_dead();
+                        *thread = super::merge_thread_posts(thread, &ext_t);
+                        if !was_dead {
+                            if let Some(op) = thread.posts.first_mut() {
+                                op.archived = None;
+                            }
+                            thread.external_archive_synced = false;
+                        }
+                        if let Some(ss) = save_store {
+                            let _ = ss.save_thread(clean_board, thread_no, thread);
+                        }
+                    }
+                    if let Some(s) = store {
+                        s.promote_board_thumbnails_for_thread(clean_board, thread);
+                    }
+                    self.download_thread_thumbnails(save_store.or(store), clean_board, thread);
+                    return Ok(thread.clone());
                 }
             }
             TransportOutcome::Ok(text) => {
                 self.rate_limiter.record_thread_poll(clean_board, thread_no);
-                if let Ok(remote_thread) = parse_thread(&text) {
-                    let final_thread = match &existing_opt {
-                        Some(existing_thread) => {
-                            let merged = super::merge_thread_posts(existing_thread, &remote_thread);
-                            if let Some(ss) = save_store
-                                && ss.save_thread(clean_board, thread_no, &merged).is_none()
-                            {
-                                ss.save_thread_json(clean_board, thread_no, &text);
+                match parse_thread(&text) {
+                    Ok(remote_thread) => {
+                        let mut final_thread = match &existing_opt {
+                            Some(existing_thread) => {
+                                super::merge_thread_posts(existing_thread, &remote_thread)
                             }
-                            merged
-                        }
-                        None => {
-                            if let Some(ss) = save_store {
-                                ss.save_thread_json(clean_board, thread_no, &text);
+                            None => remote_thread,
+                        };
+                        let mut supplemented_from_ext = false;
+                        if let ThreadFetchGoal::CrossQuote {
+                            target_post_key, ..
+                        } = goal
+                            && final_thread.find_post(target_post_key).is_none()
+                            && !final_thread.external_archive_synced
+                            && !is_fixture
+                            && let Ok(ext_t) = self
+                                .fetch_from_external_archives(clean_board, thread_no, priority)
+                                .await
+                        {
+                            let was_dead = final_thread.is_dead();
+                            final_thread = super::merge_thread_posts(&final_thread, &ext_t);
+                            if !was_dead {
+                                if let Some(op) = final_thread.posts.first_mut() {
+                                    op.archived = None;
+                                }
+                                final_thread.external_archive_synced = false;
                             }
-                            remote_thread
+                            supplemented_from_ext = true;
                         }
-                    };
 
-                    self.download_thread_thumbnails(save_store, clean_board, &final_thread);
-                    if let Some(s) = save_store
-                        && let Some(loaded) = s.load_thread(clean_board, thread_no)
-                    {
-                        return Ok(loaded);
+                        if let Some(ss) = save_store {
+                            if existing_opt.is_some() || supplemented_from_ext {
+                                if ss.save_thread(clean_board, thread_no, &final_thread).is_none() {
+                                    ss.save_thread_json(clean_board, thread_no, &text);
+                                }
+                            } else {
+                                ss.save_thread_json(clean_board, thread_no, &text);
+                            }
+                        }
+                        self.download_thread_thumbnails(save_store, clean_board, &final_thread);
+                        if matches!(goal, ThreadFetchGoal::Standard)
+                            && let Some(s) = save_store
+                            && let Some(reloaded) = s.load_thread(clean_board, thread_no)
+                        {
+                            return Ok(reloaded);
+                        }
+                        return Ok(final_thread);
                     }
-                    return Ok(final_thread);
+                    Err(e) if matches!(goal, ThreadFetchGoal::CrossQuote { .. }) => {
+                        return Err(e);
+                    }
+                    Err(_) => {}
                 }
             }
             TransportOutcome::NotFound => {
                 // Warm-404: thread was previously cached in local ArchiveStore OR loaded in RAM (PrivateTab / !auto_archive)
                 if let Some(mut existing_thread) = existing_opt {
                     if !existing_thread.external_archive_synced
-                        && !matches!(self.transport, TransportBackend::Fixture)
+                        && !is_fixture
                         && let Ok(archive_thread) = self
                             .fetch_from_external_archives(clean_board, thread_no, priority)
                             .await
@@ -1638,7 +1694,7 @@ impl ChanClient {
                     if let Some(op) = existing_thread.posts.first_mut() {
                         op.archived = Some(1);
                     }
-                    if !matches!(self.transport, TransportBackend::Fixture) {
+                    if !is_fixture {
                         existing_thread.external_archive_synced = true;
                     }
                     if let Some(ss) = save_store {
@@ -1649,7 +1705,7 @@ impl ChanClient {
                 }
 
                 // Cold-404: not in local ArchiveStore or TabSession RAM -> query ExternalArchives
-                if !matches!(self.transport, TransportBackend::Fixture) {
+                if !is_fixture {
                     match self
                         .fetch_from_external_archives(clean_board, thread_no, priority)
                         .await
@@ -1676,8 +1732,9 @@ impl ChanClient {
                     }
                 }
 
-                if let Some(thread) =
-                    self.load_bundled_thread_fixture(store, clean_board, thread_no)
+                if matches!(goal, ThreadFetchGoal::Standard)
+                    && let Some(thread) =
+                        self.load_bundled_thread_fixture(store, clean_board, thread_no)
                 {
                     return Ok(thread);
                 }
@@ -1700,7 +1757,15 @@ impl ChanClient {
             TransportOutcome::RateLimited(msg) => {
                 return Err(ApiError::InvalidFormat(msg));
             }
-            TransportOutcome::Unavailable => {}
+            TransportOutcome::Unavailable => {
+                if skip_ims_and_poll_guard {
+                    return existing_opt.ok_or_else(|| {
+                        ApiError::InvalidFormat(format!(
+                            "Thread /{clean_board}/{thread_no} unavailable during refresh"
+                        ))
+                    });
+                }
+            }
         }
 
         if let Some(s) = store
@@ -1825,7 +1890,7 @@ impl ChanClient {
         if let Some(s) = store {
             s.promote_board_thumbnails_for_thread(&clean_board, thread);
         }
-        if matches!(self.transport, TransportBackend::Fixture) {
+        if matches!(self.transport, HttpTransport::Fixture) {
             return;
         }
 
@@ -1892,7 +1957,7 @@ impl ChanClient {
         board: &str,
         index: &IndexPage,
     ) {
-        if matches!(self.transport, TransportBackend::Fixture) {
+        if matches!(self.transport, HttpTransport::Fixture) {
             return;
         }
         let clean_board = ArchiveStore::clean_board(board);
@@ -1954,7 +2019,7 @@ impl ChanClient {
         board: &str,
         catalog: &[CatalogPage],
     ) {
-        if matches!(self.transport, TransportBackend::Fixture) {
+        if matches!(self.transport, HttpTransport::Fixture) {
             return;
         }
         let clean_board = ArchiveStore::clean_board(board);
@@ -1980,7 +2045,7 @@ impl ChanClient {
                             }
                             None => {
                                 let k =
-                                    Self::private_board_thumbnail_filename_key(&b, &ym, &fname);
+                                    client.scoped_board_thumbnail_filename_key(&b, &ym, &fname);
                                 client.has_valid_private_media(&k)
                             }
                         };
@@ -2030,7 +2095,7 @@ impl ChanClient {
         priority: RequestPriority,
         archive_source_domain: Option<&str>,
     ) -> Result<MediaKey, ApiError> {
-        let TransportBackend::Reqwest(ref client) = self.transport else {
+        let HttpTransport::Reqwest(ref client) = self.transport else {
             return Err(ApiError::InvalidFormat(
                 "Offline fixture transport".to_string(),
             ));
@@ -2170,7 +2235,7 @@ impl ChanClient {
     ) -> Result<MediaKey, ApiError> {
         let dest = match store {
             Some(s) => MediaKey::Disk(s.board_index_thumbnails_dir(board, year_month).join(filename)),
-            None => Self::private_board_thumbnail_filename_key(board, year_month, filename),
+            None => self.scoped_board_thumbnail_filename_key(board, year_month, filename),
         };
         if self.is_valid_media(store, &dest) {
             return Ok(dest);
@@ -2189,7 +2254,7 @@ impl ChanClient {
     ) -> Result<MediaKey, ApiError> {
         let dest = match store {
             Some(s) => MediaKey::Disk(s.board_index_media_dir(board, year_month).join(filename)),
-            None => Self::private_board_original_filename_key(board, year_month, filename),
+            None => self.scoped_board_original_filename_key(board, year_month, filename),
         };
         if self.is_valid_media(store, &dest) {
             return Ok(dest);
@@ -2231,12 +2296,12 @@ impl ChanClient {
         archive_source_domain: Option<&str>,
     ) -> Result<MediaKey, ApiError> {
         let Some(s) = store else {
-            let dest = Self::private_thread_thumbnail_filename_key(board, thread_no, filename);
+            let dest = self.scoped_thread_thumbnail_filename_key(board, thread_no, filename);
             if self.has_valid_private_media(&dest) {
                 return Ok(dest);
             }
             let ym = ArchiveStore::year_month_from_timestamp(op_time);
-            let board_thumb = Self::private_board_thumbnail_filename_key(board, &ym, filename);
+            let board_thumb = self.scoped_board_thumbnail_filename_key(board, &ym, filename);
             if let Some(bytes) = self.get_private_media(&board_thumb)
                 && ArchiveStore::check_magic_bytes_slice(&bytes)
             {
@@ -2525,7 +2590,7 @@ impl ChanClient {
                 s.resolve_thread_dir(board, op_time, thread_no)
                     .join(filename),
             ),
-            None => Self::private_thread_original_filename_key(board, thread_no, filename),
+            None => self.scoped_thread_original_filename_key(board, thread_no, filename),
         };
 
         if self.is_valid_media(store, &dest) {
@@ -2617,7 +2682,7 @@ impl ChanClient {
     ) -> Result<MediaKey, ApiError> {
         let flag_key = match store {
             Some(s) => MediaKey::Disk(s.country_flag_path(code)),
-            None => Self::private_flag_key(code),
+            None => self.scoped_flag_key(code),
         };
         if self.is_valid_media(store, &flag_key) {
             return Ok(flag_key);
@@ -2632,7 +2697,7 @@ impl ChanClient {
         }
     }
 
-    /// Fetches a 4chan T-Captcha challenge for `(board, thread_no)` through the active `TransportBackend`.
+    /// Fetches a 4chan T-Captcha challenge for `(board, thread_no)` through the active `HttpTransport`.
     pub async fn fetch_captcha(
         &self,
         board: &str,
@@ -2655,7 +2720,7 @@ impl ChanClient {
     ) -> Result<super::posting::CaptchaChallenge, String> {
         let url = self.site.captcha_url_with_ticket(board, thread_no, ticket);
         match &self.transport {
-            TransportBackend::Fixture => {
+            HttpTransport::Fixture => {
                 let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
                 let json = format!(
                     r#"{{"c":"fixture_challenge_token","ttl":180,"cd":3,"img":"{}","img_width":220,"img_height":80,"bg":"{}","bg_width":270}}"#,
@@ -2663,7 +2728,7 @@ impl ChanClient {
                 );
                 super::posting::parse_captcha_json(&json)
             }
-            TransportBackend::Reqwest(client) => {
+            HttpTransport::Reqwest(client) => {
                 self.rate_limiter
                     .acquire_api_slot(&RateLimitOrigin::ChanSite, RequestPriority::Interactive)
                     .await;
@@ -2735,7 +2800,7 @@ impl ChanClient {
         let (content_type, body_bytes) = super::posting::build_multipart_post_body(post_req)?;
 
         match &self.transport {
-            TransportBackend::Fixture => {
+            HttpTransport::Fixture => {
                 if post_req.comment.trim().is_empty()
                     && post_req.file_path.is_none()
                     && post_req.clipboard_image_png.is_none()
@@ -2778,7 +2843,7 @@ impl ChanClient {
                     Vec::new(),
                 )
             }
-            TransportBackend::Reqwest(client) => {
+            HttpTransport::Reqwest(client) => {
                 self.rate_limiter
                     .acquire_api_slot(&RateLimitOrigin::ChanSite, RequestPriority::Interactive)
                     .await;
@@ -2861,7 +2926,7 @@ impl ChanClient {
         );
 
         match &self.transport {
-            TransportBackend::Fixture => {
+            HttpTransport::Fixture => {
                 if token.trim().is_empty() || pin.trim().is_empty() {
                     return Err("Error: You have left one or more fields blank.".to_string());
                 }
@@ -2875,7 +2940,7 @@ impl ChanClient {
                     set_cookies,
                 )
             }
-            TransportBackend::Reqwest(client) => {
+            HttpTransport::Reqwest(client) => {
                 self.rate_limiter
                     .acquire_api_slot(&RateLimitOrigin::ChanSite, RequestPriority::Interactive)
                     .await;
@@ -2941,14 +3006,14 @@ impl ChanClient {
         let form_body = super::posting::build_delete_form_body(del_req);
 
         match &self.transport {
-            TransportBackend::Fixture => {
+            HttpTransport::Fixture => {
                 if del_req.password.trim().is_empty() || del_req.password.trim() == "wrong" {
                     let err_html = r#"<html><body><span id="errmsg">Error: Password incorrect.</span></body></html>"#;
                     return super::posting::parse_delete_response_html(err_html);
                 }
                 super::posting::parse_delete_response_html("<html><body></body></html>")
             }
-            TransportBackend::Reqwest(client) => {
+            HttpTransport::Reqwest(client) => {
                 self.rate_limiter
                     .acquire_api_slot(&RateLimitOrigin::ChanSite, RequestPriority::Interactive)
                     .await;

@@ -135,12 +135,9 @@ fn render_projected_nested_nodes<'a>(
                     crate::gui::components::post_stream_view::render_cf_challenge_banner_iced(
                         domain,
                         url,
-                        ctx.client
+                        ctx.repo
                             .cookie_store()
-                            .has_unverified_clearance_ua_in_context(
-                                domain,
-                                ctx.client.is_private_scope(),
-                            ),
+                            .has_unverified_clearance_ua_in_context(domain, ctx.is_private),
                         Some(quoted_no),
                         ctx.font_scale,
                         palette,

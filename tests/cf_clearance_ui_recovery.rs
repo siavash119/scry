@@ -371,9 +371,9 @@ fn test_egui_cf_clearance_banner_paste_clipboard_browser_import_cross_quote_and_
         );
         chan.settings.external_archives = vec![cf_archive_provider(&rig)];
         chan.settings_state.sync_from_settings(&chan.settings);
-        chan.sync_cookie_and_privacy_to_client();
+        chan.sync_cookie_and_privacy_to_repo();
         chan.settings_state.sync_cookies(&chan.cookie_store);
-        chan.rebuild_client();
+        chan.rebuild_repo_transport();
     }
 
     // 1. Check chan:auth & chan:external_archives per-domain cookie badges & Session & Privacy shortcut!
@@ -610,7 +610,6 @@ async fn test_iced_cf_clearance_banner_paste_clipboard_browser_import_and_settin
     use iced::{Point, Rectangle, Size};
     use rschan::bough_iced::scroll_ops::find_bounds;
     use rschan::bough_runtime::seed_sandbox_gecko_profile;
-    use rschan::gui::app::Message;
     use rschan::gui::components::{
         cf_challenge_banner_id, cf_challenge_import_browser_btn_id,
         cf_challenge_open_browser_btn_id, cf_challenge_paste_btn_id, cf_challenge_retry_btn_id,
@@ -647,19 +646,29 @@ async fn test_iced_cf_clearance_banner_paste_clipboard_browser_import_and_settin
         chan.settings.external_archives = vec![cf_archive_provider(&rig)];
         chan.set_sandbox_browser_dirs(vec![gecko_dir]);
         chan.settings_state.sync_from_settings(&chan.settings);
-        chan.sync_cookie_and_privacy_to_client();
+        chan.sync_cookie_and_privacy_to_repo();
         chan.settings_state.sync_cookies(&chan.cookie_store);
-        chan.rebuild_client();
+        chan.rebuild_repo_transport();
     }
 
-    // 1. Fetch 404 thread /g/77700 -> hits 403 CF challenge on archive -> deliver ThreadLoaded(Err)
+    // 1. Fetch 404 thread /g/77700 -> hits 403 CF challenge on archive -> deliver PreparedThreadLoaded(Err)
     let cf_err = app
         .chan()
-        .client
-        .fetch_thread("g", 77700, Some(&app.chan().archive))
+        .repo
+        .scoped(false)
+        .fetch_thread_prepared(
+            "g",
+            77700,
+            None,
+            rschan::model::api::RequestPriority::Interactive,
+        )
         .await
-        .expect_err("must hit 403 CF challenge without clearance");
-    assert!(cf_err.is_cloudflare_challenge());
+        .expect_err("must hit 403 CF challenge without clearance")
+        .error;
+    assert!(matches!(
+        cf_err,
+        rschan::model::api::ChanTaskError::CloudflareChallenge { .. }
+    ));
 
     let tab_id = app.add_tab(
         None,
@@ -667,10 +676,7 @@ async fn test_iced_cf_clearance_banner_paste_clipboard_browser_import_and_settin
         TabKind::thread("g", 77700, "", "loopback"),
     );
     let _ = app.select_tab(tab_id);
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id,
-        result: Err(cf_err.into()),
-    });
+    let _ = app.send_thread_loaded(tab_id, Err(cf_err));
 
     let renderer = <iced::Renderer as Headless>::new(
         iced::advanced::renderer::Settings::default(),
@@ -796,14 +802,18 @@ async fn test_iced_cf_clearance_banner_paste_clipboard_browser_import_and_settin
     click_id(&mut app, cf_challenge_import_browser_btn_id(None));
     let recovered = app
         .chan()
-        .client
-        .fetch_thread("g", 77700, Some(&app.chan().archive))
+        .repo
+        .scoped(false)
+        .fetch_thread_prepared(
+            "g",
+            77700,
+            None,
+            rschan::model::api::RequestPriority::Interactive,
+        )
         .await
-        .expect("fetch_thread must succeed 200 OK after Import from Local Browser");
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id,
-        result: Ok(recovered),
-    });
+        .expect("fetch_thread must succeed 200 OK after Import from Local Browser")
+        .thread;
+    let _ = app.send_thread_loaded(tab_id, Ok(recovered));
     assert!(
         check_mounted(&app, cf_challenge_banner_id(None)).is_none(),
         "CF challenge banner in ChanIcedView must unmount once thread loads 200 OK"

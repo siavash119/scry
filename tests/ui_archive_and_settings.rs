@@ -1356,10 +1356,7 @@ fn test_jk_navigation_skips_posts_filtered_by_user_settings() {
         },
     ];
 
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: t1,
-        result: Ok(rschan::model::api::Thread::new(posts)),
-    });
+    let _ = app.send_thread_loaded(t1, Ok(rschan::model::api::Thread::new(posts)));
 
     // 2. Add 4chan X filter for crypto / bitcoin
     let _ = app.send(Message::Settings(SettingsMessage::UpdatePostFilter {
@@ -1463,10 +1460,7 @@ fn test_refresh_board_with_first_post_filtered_selects_first_visible_thread() {
     }));
 
     // 2. Load board index with the filtered thread 0
-    let _ = app.send(Message::BoardLoaded {
-        tab_id: board_tab,
-        result: Ok(index_data.clone()),
-    });
+    let _ = app.send_board_loaded(board_tab, Ok(index_data.clone()));
 
     // Thread 0 is filtered out, so the first visible thread (index 1) must be selected!
     assert_eq!(
@@ -1477,10 +1471,7 @@ fn test_refresh_board_with_first_post_filtered_selects_first_visible_thread() {
 
     // 3. Refreshing the board index view must preserve or select the first visible thread (index 1)
     let _ = app.send(Message::Board(BoardMessage::Refresh));
-    let _ = app.send(Message::BoardLoaded {
-        tab_id: board_tab,
-        result: Ok(index_data),
-    });
+    let _ = app.send_board_loaded(board_tab, Ok(index_data));
 
     assert_eq!(
         app.tab(board_tab).focused_idx(),
@@ -3880,7 +3871,7 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
             &thumb_bytes,
         )
         .unwrap();
-    app.chan().archive.invalidate_negative_caches();
+    app.chan().repo.maintenance().invalidate_negative_caches();
 
     let long_op_comment = (1..=25)
         .map(|line| format!("Archive OP line {line} with searchable content"))
@@ -3933,6 +3924,7 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
         })
         .collect();
 
+    app.chan().repo.maintenance().warm_archive_records_media(&records);
     let _ = app.send(Message::ArchiveThreadsLoaded {
         tab_id: archive_tab,
         result: Ok((records, vec!["g".to_string(), "v".to_string()])),
@@ -4367,7 +4359,7 @@ async fn test_iced_external_archives_and_network_settings_section_renders_and_mu
     assert_eq!(app.chan().settings.archive_api_min_interval_ms, 1800);
     assert_eq!(app.chan().settings.archive_media_max_concurrent, 5);
     assert_eq!(
-        app.chan().client.rate_limit_config(),
+        app.chan().repo.rate_limit_config(),
         app.chan().settings.rate_limit_config(),
         "ChanClient rate limiter must reflect live Settings mutations in Iced shell"
     );

@@ -48,7 +48,7 @@ pub fn ui_board_view(
 ) {
     let p = ctx.palette;
     let session = snap.tab(tab_id).unwrap_or(&core.default_state);
-    let archive = core.archive_for_tab(snap.tabs, snap.topology(), tab_id);
+    let is_private = ctx.is_private || core.is_tab_private(snap.tabs, snap.topology(), tab_id);
     let tab_kind = TabKind::View(route.clone());
     let scale = core.settings.effective_post_font_scale();
     let width_mode = core.settings.post_card_width_mode;
@@ -228,8 +228,8 @@ pub fn ui_board_view(
                 let file_info_str = format_post_file_info(op);
                 let configured_media = configure_egui_post_media(EguiPostMediaConfig {
                     tab_id: Some(tab_id),
-                    client: &core.client,
-                    archive,
+                    repo: &core.repo,
+                    is_private,
                     board_code,
                     thread_no: op.no,
                     post: op,
@@ -306,8 +306,8 @@ pub fn ui_board_view(
                             let r_finfo = format_post_file_info(reply);
                             let r_media = configure_egui_post_media(EguiPostMediaConfig {
                                 tab_id: Some(tab_id),
-                                client: &core.client,
-                                archive,
+                                repo: &core.repo,
+                                is_private,
                                 board_code,
                                 thread_no: op.no,
                                 post: reply,
@@ -507,8 +507,8 @@ pub fn ui_board_view(
                             render_country_flag_badge(
                                 ui,
                                 Some(tab_id),
-                                &core.client,
-                                archive,
+                                &core.repo,
+                                is_private,
                                 snap.media,
                                 code,
                                 op.country_name.as_deref(),
@@ -693,7 +693,7 @@ pub fn ui_board_view(
                                     tab_id,
                                     core,
                                     session,
-                                    archive,
+                                    is_private,
                                     snap.media,
                                     comment_cache,
                                     &board_owned,
@@ -821,7 +821,7 @@ fn render_board_preview_reply(
     tab_id: TabId,
     core: &ChanCore,
     session: &TabSession,
-    archive: Option<&crate::model::archive_store::ArchiveStore>,
+    is_private: bool,
     media_store: &MediaStore,
     comment_cache: &RefCell<
         std::collections::HashMap<
@@ -879,8 +879,8 @@ fn render_board_preview_reply(
         let file_info_str = format_post_file_info(reply);
         let configured_media = configure_egui_post_media(EguiPostMediaConfig {
             tab_id: Some(tab_id),
-            client: &core.client,
-            archive,
+            repo: &core.repo,
+            is_private,
             board_code,
             thread_no,
             post: reply,
@@ -999,8 +999,8 @@ fn render_board_preview_reply(
                     render_country_flag_badge(
                         ui,
                         Some(tab_id),
-                        &core.client,
-                        archive,
+                        &core.repo,
+                        is_private,
                         media_store,
                         code,
                         reply.country_name.as_deref(),

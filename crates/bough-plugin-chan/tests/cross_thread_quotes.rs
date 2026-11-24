@@ -724,6 +724,7 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
         }"##,
     )
     .expect("parse t100");
+    let t100_msg = Message::prepared_thread(&core.repo, false, pub_tab, "g", 100, false, Ok(t100));
     let _ = run_core_msg(
         &mut core,
         &mut tabs,
@@ -732,10 +733,7 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
         pub_tab,
         false,
         win_id,
-        Message::ThreadLoaded {
-            tab_id: pub_tab,
-            result: Ok(t100),
-        },
+        t100_msg,
     )
     .await;
 
@@ -768,7 +766,10 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
             })
         );
     }
-    assert_eq!(core.archive.lookup_thread_no_for_post("g", 201), Some(200));
+    assert_eq!(
+        core.repo.maintenance().archive().lookup_thread_no_for_post("g", 201),
+        Some(200)
+    );
     assert_eq!(chan_t200_hits.load(Ordering::SeqCst), 1);
 
     // 2. Stale-Cache Refresh: post #205 is now added to /g/200 on loopback ChanSite!
@@ -812,7 +813,10 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
         assert_eq!(t_no, 200);
         assert_eq!(b_code, "g");
     }
-    assert_eq!(core.archive.lookup_thread_no_for_post("g", 205), Some(200));
+    assert_eq!(
+        core.repo.maintenance().archive().lookup_thread_no_for_post("g", 205),
+        Some(200)
+    );
 
     // Unnest >>201 from #101 so we can test bulk `c` (`TogglePostNesting`) on #101 from clean state
     let _ = run_core_msg(
@@ -884,7 +888,7 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
         );
     }
     assert_eq!(
-        core.archive.lookup_thread_no_for_post("v", 999),
+        core.repo.maintenance().archive().lookup_thread_no_for_post("v", 999),
         Some(888),
         "full thread /v/888 must be archived into ArchiveStore + post_index"
     );
@@ -971,6 +975,8 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
         }"##,
     )
     .expect("parse priv_t100");
+    let priv_msg =
+        Message::prepared_thread(&core.repo, true, priv_tab, "g", 100, false, Ok(priv_t100));
     let _ = run_core_msg(
         &mut core,
         &mut tabs,
@@ -979,10 +985,7 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
         priv_tab,
         true,
         win_id,
-        Message::ThreadLoaded {
-            tab_id: priv_tab,
-            result: Ok(priv_t100),
-        },
+        priv_msg,
     )
     .await;
 
@@ -1015,11 +1018,11 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
         })
     );
     assert!(
-        core.archive.load_thread("a", 77700).is_none(),
+        core.repo.maintenance().archive().load_thread("a", 77700).is_none(),
         "PrivateTab cross-thread expansion must write zero files to ArchiveStore"
     );
     assert_eq!(
-        core.archive.lookup_thread_no_for_post("a", 77702),
+        core.repo.maintenance().archive().lookup_thread_no_for_post("a", 77702),
         None,
         "PrivateTab cross-thread expansion must write zero rows to SQLite post_index"
     );

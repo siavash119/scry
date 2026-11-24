@@ -97,7 +97,7 @@ async fn test_builtin_external_archive_registry_crud_reorder_interval_override_a
         core.settings.external_archives[0].min_interval_ms_override,
         Some(2250)
     );
-    let live_rl = core.client.rate_limit_config();
+    let live_rl = core.repo.rate_limit_config();
     let (interval_dur, _) = live_rl.api_params_for(&RateLimitOrigin::external_archive("archive.4plebs.org"));
     assert_eq!(interval_dur.as_millis(), 2250);
 
@@ -1230,11 +1230,12 @@ async fn test_warm_404_catchup_ghost_preservation_files_fallback_null_media_and_
         .find(|p| p.no == 88004 && p.subnum == 0)
         .cloned()
         .expect("88004");
-    let client_ref = router
+    let repo_ref = router
         .plugin::<ChanCore>(CHAN_PLUGIN_ID)
         .expect("chan")
-        .client
+        .repo
         .clone();
+    let client_ref = repo_ref.maintenance().client().clone();
     let fallback_key = client_ref
         .download_thread_post_original_with_fallback(
             "g",
@@ -1523,8 +1524,15 @@ async fn test_warm_404_catchup_ghost_preservation_files_fallback_null_media_and_
         .and_then(|t| t.op())
         .cloned()
         .expect("private 99000 loaded in RAM");
-    let eph_orig = client_ref
-        .resolve_thread_media(None, "g", 99000, &priv_post)
+    let eph_orig = repo_ref
+        .peek_media(
+            true,
+            bough_plugin_chan::model::repository::MediaQuery::ThreadOriginal {
+                board: "g",
+                thread_no: 99000,
+                post: &priv_post,
+            },
+        )
         .expect("private original must be cached in MediaKey::Ephemeral");
     assert!(eph_orig.is_ephemeral());
 
@@ -1545,8 +1553,15 @@ async fn test_warm_404_catchup_ghost_preservation_files_fallback_null_media_and_
         .collect();
     pump_all(&mut router, &mut workspace, &mut media, win_id, false, outs_close_priv).await;
     assert!(
-        client_ref
-            .resolve_thread_media(None, "g", 99000, &priv_post)
+        repo_ref
+            .peek_media(
+                true,
+                bough_plugin_chan::model::repository::MediaQuery::ThreadOriginal {
+                    board: "g",
+                    thread_no: 99000,
+                    post: &priv_post,
+                },
+            )
             .is_none(),
         "AllPrivateClosed must purge ExternalArchive ephemeral media bytes"
     );
@@ -1609,7 +1624,7 @@ fn test_sandboxed_chan_core_never_leaks_non_loopback_external_archives_across_up
 
     let core = ChanCore::with_settings(settings);
     let init_non_loopback: Vec<_> = core
-        .client
+        .repo
         .external_archives()
         .into_iter()
         .filter(|p| !p.is_loopback())
@@ -1664,7 +1679,7 @@ fn test_sandboxed_chan_core_never_leaks_non_loopback_external_archives_across_up
         let client_archives = router
             .plugin::<ChanCore>(CHAN_PLUGIN_ID)
             .expect("core")
-            .client
+            .repo
             .external_archives();
         assert_eq!(
             client_archives.len(),

@@ -184,9 +184,9 @@ fn test_merged_container_invalidates_when_children_change() {
 
     // Initial switch to container tab
     let _ = app.select_tab(container_id);
-    let _ = app.send(Message::MergedLoaded {
-        tab_id: container_id,
-        result: Ok(vec![
+    let _ = app.send_merged_loaded(
+        container_id,
+        Ok(vec![
             rschan::gui::components::container_merged_view::MergedPostItem {
                 post: rschan::model::api::post::Post {
                     no: 100,
@@ -198,7 +198,7 @@ fn test_merged_container_invalidates_when_children_change() {
                 thread_no: 100,
             },
         ]),
-    });
+    );
 
     app.tab_mut(container_id).set_merged_container_thread_ids(vec![t1]);
     assert_eq!(app.tab(container_id).merged_posts().len(), 1);

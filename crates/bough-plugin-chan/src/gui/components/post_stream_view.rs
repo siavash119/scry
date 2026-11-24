@@ -587,12 +587,9 @@ impl PostStreamView {
                 let banner = render_cf_challenge_banner_iced(
                     &cf.domain,
                     &cf.url,
-                    ctx.client
+                    ctx.repo
                         .cookie_store()
-                        .has_unverified_clearance_ua_in_context(
-                            &cf.domain,
-                            ctx.client.is_private_scope(),
-                        ),
+                        .has_unverified_clearance_ua_in_context(&cf.domain, ctx.is_private),
                     None,
                     ctx.font_scale,
                     palette,

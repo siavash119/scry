@@ -208,13 +208,23 @@ pub fn configure_post_card_media<Message>(
         CardMediaKind::StaticImage
     };
 
-    let thumb_key = ctx
-        .client
-        .resolve_thread_thumbnail(ctx.archive, board_code, thread_no, post)
-        .or_else(|| ctx.client.resolve_board_thumbnail(ctx.archive, board_code, post));
+    let thumb_key = ctx.repo.peek_media(
+        ctx.is_private,
+        crate::model::repository::MediaQuery::ThreadThumbnail {
+            board: board_code,
+            thread_no,
+            post,
+        },
+    );
     let full_key = if expansion_mode.is_expanded() && !is_video {
-        ctx.client
-            .resolve_thread_media(ctx.archive, board_code, thread_no, post)
+        ctx.repo.peek_media(
+            ctx.is_private,
+            crate::model::repository::MediaQuery::ThreadOriginal {
+                board: board_code,
+                thread_no,
+                post,
+            },
+        )
     } else {
         None
     };

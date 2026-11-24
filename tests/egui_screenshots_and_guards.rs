@@ -158,12 +158,14 @@ fn test_async_screenshot_shows_immediate_in_progress_status_then_drains_png_and_
             ..Default::default()
         },
     ]);
+    let repo = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(thread),
-        },
+        Message::prepared_thread(&repo, false, tab_id, "g", 710_100, false, Ok(thread)),
     );
 
     // Trigger PostScreenshot (`Shift+S` / ScreenshotSelectedPosts) without draining background completion yet!
@@ -337,11 +339,21 @@ fn test_egui_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
         .focused_tree()
         .and_then(|t| t.active_tab_id)
         .expect("active tab");
+    let repo = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
+        Message::prepared_thread(
+            &repo,
+            false,
             tab_id,
-            result: Ok(Thread::new(vec![
+            "g",
+            720_100,
+            false,
+            Ok(Thread::new(vec![
                 Post {
                     no: 720_100,
                     resto: 0,
@@ -360,7 +372,7 @@ fn test_egui_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
                     ..Default::default()
                 },
             ])),
-        },
+        ),
     );
 
     // Dispatch seq 1 (full thread -> 24x48, waits for seq 2) then seq 2 (single post -> 10x12, finishes first)
@@ -469,12 +481,12 @@ fn test_egui_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_wi
     shell
         .media_store_mut()
         .store_private_bytes(&thumb_ephem, cyan_png.clone());
-    let client_ref = shell
+    let repo_ref = shell
         .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
         .expect("chan")
-        .client
+        .repo
         .clone();
-    if let Ok(mut g) = client_ref.private_bytes().write()
+    if let Ok(mut g) = repo_ref.private_bytes().write()
         && let MediaKey::Ephemeral(k) = &thumb_ephem
     {
         g.insert(k.clone(), std::sync::Arc::new(cyan_png));
@@ -482,10 +494,15 @@ fn test_egui_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_wi
 
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: priv_tid,
-            result: Ok(Thread::new(vec![priv_post])),
-        },
+        Message::prepared_thread(
+            &repo_ref,
+            true,
+            priv_tid,
+            "g",
+            889_100,
+            false,
+            Ok(Thread::new(vec![priv_post])),
+        ),
     );
 
     // Trigger PrivateTab screenshot onto background wgpu worker
@@ -567,7 +584,9 @@ fn test_gui_post_and_thread_screenshots_via_shortcuts_selection_gallery_and_clip
     let store = shell
         .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
         .expect("chan")
-        .archive
+        .repo
+        .maintenance()
+        .archive()
         .clone();
 
     let op_time = 1_710_700_000_u64;
@@ -671,12 +690,14 @@ fn test_gui_post_and_thread_screenshots_via_shortcuts_selection_gallery_and_clip
         .and_then(|t| t.active_tab_id)
         .expect("active thread tab");
 
+    let repo = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id,
-            result: Ok(thread),
-        },
+        Message::prepared_thread(&repo, false, tab_id, "g", 700_100, false, Ok(thread)),
     );
     // Expand OP image inline + nest >>700101 under OP
     shell.send_plugin_message::<ChanPlugin>(
@@ -942,6 +963,13 @@ fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_privat
         .write_media_file(&tdir.join(format!("{tim_nested}.png")), &big_png)
         .expect("write nested big");
 
+    let repo_for_job = rschan::model::repository::ChanRepository::with_fixtures(
+        rschan::model::api::ChanSite::default(),
+        sandbox.join("chrome_check_archive"),
+    );
+    repo_for_job
+        .maintenance()
+        .warm_thread_media("g", 800_100, &thread);
     let mut session = rschan::model::session::TabSession::with_thread(thread);
     session.record_live_you_post(Some("g"), 800_100, "secretpw");
     session.toggle_post_selection(800_100);
@@ -967,8 +995,8 @@ fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_privat
         },
         session,
         compiled_filters: Vec::new(),
-        client: rschan::model::api::ChanClient::with_fixtures(rschan::model::api::ChanSite::default()),
-        archive: Some(store),
+        repo: repo_for_job,
+        is_private: false,
         render_width: 960.0,
         render_height: 800.0,
         font_scale: 1.0,
@@ -1065,18 +1093,18 @@ fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_privat
         .write_to(&mut Cursor::new(&mut magenta_png), ImageFormat::Png)
         .expect("encode magenta png");
 
-    // Store under both full and thumbnail ephemeral keys resolved by `ChanClient` when `archive == None`
-    let client_ref = shell
+    // Store under both full and thumbnail ephemeral keys resolved by `ChanRepository` when `is_private == true`
+    let repo_ref = shell
         .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
         .expect("chan")
-        .client
+        .repo
         .clone();
     let thumb_ephem =
         rschan::model::api::ChanClient::private_thread_thumbnail_key("g", 888_999, &priv_post);
     shell
         .media_store_mut()
         .store_private_bytes(&thumb_ephem, magenta_png.clone());
-    if let Ok(mut g) = client_ref.private_bytes().write()
+    if let Ok(mut g) = repo_ref.private_bytes().write()
         && let MediaKey::Ephemeral(k) = &thumb_ephem
     {
         g.insert(k.clone(), std::sync::Arc::new(magenta_png));
@@ -1084,10 +1112,15 @@ fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_privat
 
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: priv_tid,
-            result: Ok(Thread::new(vec![priv_post])),
-        },
+        Message::prepared_thread(
+            &repo_ref,
+            true,
+            priv_tid,
+            "g",
+            888_999,
+            false,
+            Ok(Thread::new(vec![priv_post])),
+        ),
     );
     shell.run_headless_frame(
         &ctx,
@@ -1297,11 +1330,21 @@ fn test_cli_screenshot_routes_through_egui_wgpu_and_glow_diagnostic() {
             .focused_tree()
             .and_then(|t| t.active_tab_id)
             .expect("glow tab id");
+        let glow_repo = glow_shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .repo
+            .clone();
         glow_shell.send_plugin_message::<ChanPlugin>(
             CHAN_PLUGIN_ID,
-            Message::ThreadLoaded {
-                tab_id: tid,
-                result: Ok(Thread {
+            Message::prepared_thread(
+                &glow_repo,
+                false,
+                tid,
+                "g",
+                950_300,
+                false,
+                Ok(Thread {
                     posts: vec![Post {
                         no: 950_300,
                         resto: 0,
@@ -1312,7 +1355,7 @@ fn test_cli_screenshot_routes_through_egui_wgpu_and_glow_diagnostic() {
                     }],
                     ..Default::default()
                 }),
-            },
+            ),
         );
         send_key_and_drain(
             &mut glow_shell,

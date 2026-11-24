@@ -154,12 +154,22 @@ async fn test_standalone_rschan_browser_shell_tabs_keybinds_stash_and_settings()
         ],
         ..Default::default()
     };
+    let repo = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::ThreadLoaded {
-            tab_id: thread_tab_id,
-            result: Ok(sample_thread),
-        },
+        rschan::Message::prepared_thread(
+            &repo,
+            false,
+            thread_tab_id,
+            "g",
+            110203754,
+            false,
+            Ok(sample_thread),
+        ),
     );
 
     // 3. Scoped 'j' keybind advances focused post from 0 -> 1 inside ChanPlugin
@@ -535,11 +545,21 @@ async fn test_three_mode_container_homogeneous_merged_and_heterogeneous_unified_
         .0
         .expect("t2");
 
+    let repo = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::ThreadLoaded {
-            tab_id: t1_id,
-            result: Ok(Thread {
+        rschan::Message::prepared_thread(
+            &repo,
+            false,
+            t1_id,
+            "g",
+            1001,
+            false,
+            Ok(Thread {
                 posts: vec![Post {
                     no: 1001,
                     resto: 0,
@@ -552,13 +572,18 @@ async fn test_three_mode_container_homogeneous_merged_and_heterogeneous_unified_
                 }],
                 ..Default::default()
             }),
-        },
+        ),
     );
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::ThreadLoaded {
-            tab_id: t2_id,
-            result: Ok(Thread {
+        rschan::Message::prepared_thread(
+            &repo,
+            false,
+            t2_id,
+            "g",
+            1002,
+            false,
+            Ok(Thread {
                 posts: vec![Post {
                     no: 1002,
                     resto: 0,
@@ -571,7 +596,7 @@ async fn test_three_mode_container_homogeneous_merged_and_heterogeneous_unified_
                 }],
                 ..Default::default()
             }),
-        },
+        ),
     );
 
     // 1. Homogeneous Chan container defaults (`Auto`) to `PluginMerged` (`ContainerMergedView`)
@@ -1476,13 +1501,15 @@ async fn test_code_review_regressions_ipc_socket_storage_dir_window_dims_keybind
         "ChanPlugin::feed_items must never read thread.json synchronously from disk during view"
     );
 
-    // Hydrate `chan_tid` via `ThreadLoaded` (as async background fetch does) and verify thumbnail preview!
+    // Hydrate `chan_tid` via `PreparedThreadLoaded` (as async background fetch does) and verify thumbnail preview!
+    let repo = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::ThreadLoaded {
-            tab_id: chan_tid,
-            result: Ok(mock_thread),
-        },
+        rschan::Message::prepared_thread(&repo, false, chan_tid, "g", 99001, false, Ok(mock_thread)),
     );
     let (items_after, _) = shell.router().collect_feed_items(
         shell.workspace(),
@@ -2515,11 +2542,21 @@ async fn test_plugin_tab_store_route_replacement_undo_restore_and_private_purge_
         .expect("tree")
         .active_tab_id
         .expect("chan tab");
+    let repo = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::ThreadLoaded {
-            tab_id: chan_tab_id,
-            result: Ok(Thread {
+        rschan::Message::prepared_thread(
+            &repo,
+            false,
+            chan_tab_id,
+            "g",
+            5001,
+            false,
+            Ok(Thread {
                 posts: vec![
                     Post {
                         no: 5001,
@@ -2536,7 +2573,7 @@ async fn test_plugin_tab_store_route_replacement_undo_restore_and_private_purge_
                 ],
                 ..Default::default()
             }),
-        },
+        ),
     );
     let _ = shell.update(ShellMessage::KeyPressed {
         window_id: None,
@@ -6438,12 +6475,22 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
         ],
         ..Default::default()
     };
+    let repo = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::ThreadLoaded {
-            tab_id: chan_tab_id,
-            result: Ok(sample_thread.clone()),
-        },
+        rschan::Message::prepared_thread(
+            &repo,
+            false,
+            chan_tab_id,
+            "g",
+            500100,
+            false,
+            Ok(sample_thread.clone()),
+        ),
     );
 
     let hom_cid = shell
@@ -6469,10 +6516,15 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
         .expect("hom_child_id");
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::ThreadLoaded {
-            tab_id: hom_child_id,
-            result: Ok(sample_thread),
-        },
+        rschan::Message::prepared_thread(
+            &repo,
+            false,
+            hom_child_id,
+            "g",
+            500100,
+            false,
+            Ok(sample_thread),
+        ),
     );
 
     // Select the UnifiedFeed container

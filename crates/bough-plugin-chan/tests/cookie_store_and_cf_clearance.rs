@@ -100,9 +100,9 @@ fn test_chan_plugin_migrates_legacy_flat_cookies_exposes_domain_specs_and_syncs_
     assert_eq!(priv_hdr, "cf_clearance=legacy_cf_tok");
 
     // 4. Verify clean default User-Agent (no `rschan/0.1.0`) and live ShellSettings sync
-    assert_eq!(chan.client.default_user_agent(), DEFAULT_SHELL_USER_AGENT);
-    assert!(!chan.client.default_user_agent().contains("rschan"));
-    assert!(!chan.client.use_account_cookies_in_private_tabs());
+    assert_eq!(chan.repo.default_user_agent(), DEFAULT_SHELL_USER_AGENT);
+    assert!(!chan.repo.default_user_agent().contains("rschan"));
+    assert!(!chan.repo.use_account_cookies_in_private_tabs());
 
     let _ = settings.handle(
         SettingsEvent::ui(
@@ -123,8 +123,8 @@ fn test_chan_plugin_migrates_legacy_flat_cookies_exposes_domain_specs_and_syncs_
     let chan_after = router
         .plugin::<ChanCore>(CHAN_PLUGIN_ID)
         .expect("downcast ChanCore");
-    assert!(chan_after.client.use_account_cookies_in_private_tabs());
-    assert_eq!(chan_after.client.default_user_agent(), custom_ua);
+    assert!(chan_after.repo.use_account_cookies_in_private_tabs());
+    assert_eq!(chan_after.repo.default_user_agent(), custom_ua);
 }
 
 #[derive(Debug, Clone)]
@@ -1202,19 +1202,29 @@ fn test_private_tab_inline_banner_imports_stay_in_ephemeral_overlay_and_purge_on
     };
 
     // Deliver CloudflareChallenge error to `priv_tid`
+    let repo_snapshot = router
+        .plugin::<ChanCore>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
     let _ = router.send_plugin_message::<ChanCore>(
         &ws,
         upd_ctx,
         &mut media,
         CHAN_PLUGIN_ID,
-        Message::ThreadLoaded {
-            tab_id: priv_tid,
-            result: Err(ChanTaskError::CloudflareChallenge {
+        Message::prepared_thread(
+            &repo_snapshot,
+            true,
+            priv_tid,
+            "g",
+            777001,
+            false,
+            Err(ChanTaskError::CloudflareChallenge {
                 domain: "desuarchive.org".to_string(),
                 url: "https://desuarchive.org/g/thread/777001/".to_string(),
                 message: "Challenge".to_string(),
             }),
-        },
+        ),
     );
 
     // 1. Trigger `CfClipboardRead` (Paste from Clipboard) AND `CfImportFromBrowser` on `PrivateTab`!
@@ -1245,8 +1255,8 @@ fn test_private_tab_inline_banner_imports_stay_in_ephemeral_overlay_and_purge_on
 
     // Verify PrivateTab sees `cf_clearance`, `__cf_bm`, AND bound `User-Agent`!
     let chan = router.plugin::<ChanCore>(CHAN_PLUGIN_ID).expect("chan");
-    let priv_client = chan.client.for_tab(true);
-    let pub_client = chan.client.for_tab(false);
+    let priv_client = chan.repo.scoped(true);
+    let pub_client = chan.repo.scoped(false);
     assert_eq!(
         priv_client
             .effective_cookie_header_for_url("https://desuarchive.org/g/thread/777001/")
@@ -1308,7 +1318,7 @@ fn test_private_tab_inline_banner_imports_stay_in_ephemeral_overlay_and_purge_on
     );
 
     let chan_after = router.plugin::<ChanCore>(CHAN_PLUGIN_ID).expect("chan");
-    let priv_client_after = chan_after.client.for_tab(true);
+    let priv_client_after = chan_after.repo.scoped(true);
     assert_eq!(
         priv_client_after.effective_cookie_header_for_url("https://desuarchive.org/g/thread/777001/"),
         None,

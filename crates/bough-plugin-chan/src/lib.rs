@@ -708,6 +708,98 @@ mod architecture_tests {
         }
     }
 
+    #[test]
+    fn test_chan_repository_privacy_and_zero_sync_disk_or_legacy_loaded_guards() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+
+        // 1. `src/model/repository.rs` must stay domain-typed with zero `crate::core` dependency
+        let repo_src = strip_cfg_test_module(
+            &std::fs::read_to_string(manifest_dir.join("src/model/repository.rs"))
+                .expect("read repository.rs"),
+        );
+        assert!(
+            !repo_src.contains("crate::core"),
+            "src/model/repository.rs must not depend on crate::core"
+        );
+
+        // 2. Legacy synchronous `*Loaded` message variants & UI-thread prep helpers must not exist
+        let mut core_and_gui_files = Vec::new();
+        collect_rs_files(&manifest_dir.join("src/core"), &mut core_and_gui_files);
+        collect_rs_files(&manifest_dir.join("src/gui"), &mut core_and_gui_files);
+        collect_rs_files(&manifest_dir.join("src/egui_view"), &mut core_and_gui_files);
+        for file in &core_and_gui_files {
+            let non_test = strip_cfg_test_module(
+                &std::fs::read_to_string(file)
+                    .unwrap_or_else(|e| panic!("read {}: {e}", file.display())),
+            );
+            for retired in [
+                "::ThreadLoaded",
+                "::BoardLoaded",
+                "::CatalogLoaded",
+                "::MergedLoaded",
+                "::ArchivePostThreadResolved",
+                "::ThreadAutoUpdated",
+                "\n    ThreadLoaded {",
+                "\n    BoardLoaded {",
+                "\n    CatalogLoaded {",
+                "\n    MergedLoaded {",
+                "\n    ArchivePostThreadResolved {",
+                "\n    ThreadAutoUpdated {",
+                "prepare_legacy_thread_result",
+                "apply_thread_fetch_result",
+            ] {
+                assert!(
+                    !non_test.contains(retired),
+                    "{} must not contain retired legacy synchronous variant/helper `{retired}`",
+                    file.display()
+                );
+            }
+        }
+
+        // 3. Zero synchronous filesystem JSON reads or SQLite `(You)` queries in `src/core/update/` & `src/core/plugin.rs`
+        let mut ui_thread_files = Vec::new();
+        collect_rs_files(&manifest_dir.join("src/core/update"), &mut ui_thread_files);
+        ui_thread_files.push(manifest_dir.join("src/core/plugin.rs"));
+        for file in &ui_thread_files {
+            let non_test = strip_cfg_test_module(
+                &std::fs::read_to_string(file)
+                    .unwrap_or_else(|e| panic!("read {}: {e}", file.display())),
+            );
+            for banned_sync_io in [
+                ".load_thread(",
+                ".load_cached_file(",
+                ".get_user_posts_",
+                ".toggle_user_post(",
+                ".for_tab(",
+            ] {
+                assert!(
+                    !non_test.contains(banned_sync_io),
+                    "{} must not perform synchronous UI-thread I/O or manual client scoping `{banned_sync_io}`",
+                    file.display()
+                );
+            }
+        }
+
+        // 4. Views & screenshot jobs resolve media via `ChanRepository::peek_media` rather than paired `(ChanClient, Option<ArchiveStore>)`
+        let mut view_and_shot_files = Vec::new();
+        collect_rs_files(&manifest_dir.join("src/gui"), &mut view_and_shot_files);
+        collect_rs_files(&manifest_dir.join("src/egui_view"), &mut view_and_shot_files);
+        view_and_shot_files.push(manifest_dir.join("src/core/screenshot.rs"));
+        for file in &view_and_shot_files {
+            let non_test = strip_cfg_test_module(
+                &std::fs::read_to_string(file)
+                    .unwrap_or_else(|e| panic!("read {}: {e}", file.display())),
+            );
+            for banned in ["ChanClient", "Option<ArchiveStore>", "Option<&'a ArchiveStore>"] {
+                assert!(
+                    !non_test.contains(banned),
+                    "{} must use ChanRepository (`peek_media`) instead of `{banned}`",
+                    file.display()
+                );
+            }
+        }
+    }
+
     #[cfg(feature = "egui")]
     #[test]
     fn test_chan_egui_view_mounts_chan_core_and_renders_route_fallbacks() {

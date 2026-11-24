@@ -42,10 +42,7 @@ fn test_dead_thread_404_marks_tab_dead_and_stops_auto_update() {
         rschan::model::api::post::Post { no: 88889, resto: 88888, name: "Anon".to_string(), ..Default::default() },
         rschan::model::api::post::Post { no: 88890, resto: 88888, name: "Anon".to_string(), ..Default::default() },
     ];
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: t1,
-        result: Ok(rschan::model::api::Thread::new(posts)),
-    });
+    let _ = app.send_thread_loaded(t1, Ok(rschan::model::api::Thread::new(posts)));
 
     assert!(!app.tab(t1).is_dead());
     assert_ne!(
@@ -54,12 +51,7 @@ fn test_dead_thread_404_marks_tab_dead_and_stops_auto_update() {
     );
 
     // 2. Thread receives 404 Not Found on update (pruned/dead)
-    let _ = app.send(Message::ThreadAutoUpdated {
-        tab_id: t1,
-        board_code: "g".to_string(),
-        thread_no: 88888,
-        result: Err("404 Not Found: Thread /g/88888 returned 404 Not Found".into()),
-    });
+    let _ = app.send_thread_auto_updated(t1, "g".to_string(), 88888, Err("404 Not Found: Thread /g/88888 returned 404 Not Found".into()));
 
     // 3. Tab state and node MUST be marked as dead
     assert!(app.tab(t1).is_dead());
@@ -111,10 +103,7 @@ fn test_archived_thread_marked_dead_and_stops_auto_update() {
     assert!(thread.is_dead());
     assert!(thread.is_archived());
 
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: t1,
-        result: Ok(thread),
-    });
+    let _ = app.send_thread_loaded(t1, Ok(thread));
 
     assert!(app.tab(t1).is_dead());
     assert_eq!(
@@ -1091,10 +1080,7 @@ fn test_large_thread_virtualization_and_performance() {
         });
     }
 
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: thread_tab,
-        result: Ok(rschan::model::api::Thread::new(posts)),
-    });
+    let _ = app.send_thread_loaded(thread_tab, Ok(rschan::model::api::Thread::new(posts)));
 
     assert_eq!(app.tab(thread_tab).thread_data().unwrap().posts.len(), 350);
 
@@ -1137,10 +1123,7 @@ fn test_pol_545472844_render_speed() {
         TabKind::thread("pol".to_string(), 545472844, "Sticky".to_string(), "4chan".to_string()),
     );
     let _ = app.select_tab(t);
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: t,
-        result: Ok(thread),
-    });
+    let _ = app.send_thread_loaded(t, Ok(thread));
 
     let t0 = std::time::Instant::now();
     let _ = app.view();
@@ -1269,10 +1252,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
 
     let thread = rschan::model::api::Thread::new(vec![p100, p105, p108, p110]);
 
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: t_id,
-        result: Ok(thread),
-    });
+    let _ = app.send_thread_loaded(t_id, Ok(thread));
 
     app.tab_mut(t_id).focus_item(0);
 
@@ -1479,10 +1459,7 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
 
     let thread = rschan::model::api::Thread::new(vec![p100, p105, p110, p120]);
 
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: t_id,
-        result: Ok(thread),
-    });
+    let _ = app.send_thread_loaded(t_id, Ok(thread));
 
     app.tab_mut(t_id).focus_item(0);
 
@@ -1657,10 +1634,7 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
         ..Default::default()
     };
 
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: t_id,
-        result: Ok(rschan::model::api::Thread::new(vec![p100.clone(), p105.clone()])),
-    });
+    let _ = app.send_thread_loaded(t_id, Ok(rschan::model::api::Thread::new(vec![p100.clone(), p105.clone()])));
 
     // Both root comments are pre-populated in comment_contents
     assert!(app.view_cache(t_id).comment_contents.contains_key(&[100]));
@@ -1716,20 +1690,23 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
     );
 
     // 3. Verify comment selection in ContainerMergedView, BoardView, and ArchiveView
-    let _ = app.send(Message::MergedLoaded {
-        tab_id: t_id,
-        result: Ok(vec![rschan::gui::components::container_merged_view::MergedPostItem {
+    let merged_cid = app.add_container(None, "Selection Container");
+    let _ = app.select_tab(merged_cid);
+    let _ = app.send_merged_loaded(
+        merged_cid,
+        Ok(vec![rschan::gui::components::container_merged_view::MergedPostItem {
             board_code: "g".to_string(),
             thread_no: 100,
             post: p100.clone(),
         }]),
-    });
+    );
     let _ = app.send(rschan::ChanViewMessage::PostStreamCommentAction {
         path: vec![100],
         post_no: 100,
         action: Action::SelectWord,
     });
-    assert!(app.view_cache(t_id).comment_contents.contains_key(&[100]));
+    assert!(app.view_cache(merged_cid).comment_contents.contains_key(&[100]));
+    let _ = app.select_tab(t_id);
 
     let _ = app.send(rschan::ChanViewMessage::BoardCommentAction {
         path: vec![100],
@@ -1810,10 +1787,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
     img_buf.put_pixel(1, 1, image::Rgba([0, 255, 0, 255]));
     img_buf.save(&orig_media_path).unwrap();
 
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: t_id,
-        result: Ok(rschan::model::api::Thread::new(vec![p500, p505])),
-    });
+    let _ = app.send_thread_loaded(t_id, Ok(rschan::model::api::Thread::new(vec![p500, p505])));
 
     // 1. Press 'y' -> copies focused root post (500) cleaned comment text to clipboard
     let _ = app.press_iced_key(
@@ -1947,10 +1921,7 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
         com: Some(">>700 First reply".to_string()),
         ..Default::default()
     };
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: t_id,
-        result: Ok(rschan::model::api::Thread::new(vec![p700.clone(), p701.clone()])),
-    });
+    let _ = app.send_thread_loaded(t_id, Ok(rschan::model::api::Thread::new(vec![p700.clone(), p701.clone()])));
 
     // 1. Focus post 701 and press 'q' (QuoteSelectedPost) -> opens Quick Reply and quotes >>701
     app.tab_mut(t_id).focus_item(1);
@@ -2050,10 +2021,7 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
         let vw = state.viewport_width();
         state.set_viewport_size(vw, 500.0);
     }
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: t_id,
-        result: Ok(rschan::model::api::Thread::new(vec![p700, p701, p702, p703])),
-    });
+    let _ = app.send_thread_loaded(t_id, Ok(rschan::model::api::Thread::new(vec![p700, p701, p702, p703])));
 
     {
         let state = app.tab(t_id);
@@ -2548,10 +2516,7 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
             ..Default::default()
         },
     ];
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: t_id,
-        result: Ok(Thread::new(posts)),
-    });
+    let _ = app.send_thread_loaded(t_id, Ok(Thread::new(posts)));
     // Mark post 1201 as (You)
     app.tab_mut(t_id).record_live_you_post(None, 1201, "pwd");
 
@@ -3273,7 +3238,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     let hard_screenshots_dir = sandbox.join("hard_screenshots");
     app.chan_mut().settings.storage_directory = archives_dir.clone();
     app.chan_mut().settings.screenshots_directory = hard_screenshots_dir.clone();
-    app.chan_mut().rebuild_archive();
+    app.chan_mut().rebuild_repo_storage();
     assert_eq!(
         app.chan().settings.screenshot_storage_mode,
         ScreenshotStorageMode::HardPath
@@ -3332,10 +3297,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     store.save_thread("g", 5000, &thread).unwrap();
     let thread_screenshots_dir = store.resolve_thread_screenshots_dir("g", 1700000000, 5000);
 
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: t_id,
-        result: Ok(thread),
-    });
+    let _ = app.send_thread_loaded(t_id, Ok(thread));
 
     // Helper that exercises the async screenshot pipeline:
     // 1. Triggers the command on the UI thread and verifies the immediate non-blocking in-progress status.
@@ -3473,9 +3435,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     // 5. Multi-thread Container view screenshot in RelativeToData mode saves to {archives_folder}/screenshots/
     let c_id = app.add_container(None, "Rust & Go");
     let _ = app.select_tab(c_id);
-    let _ = app.send(Message::MergedLoaded {
-        tab_id: c_id,
-        result: Ok(vec![
+    let _ = app.send_merged_loaded(c_id, Ok(vec![
             rschan::model::session::MergedPostItem {
                 board_code: "g".to_string(),
                 thread_no: 5000,
@@ -3496,8 +3456,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
                     ..Default::default()
                 },
             },
-        ]),
-    });
+        ]));
     let container_filename = run_async_screenshot(
         &mut app,
         c_id,
@@ -3579,9 +3538,7 @@ async fn test_selected_only_view_mode_and_header_element_positions() {
         TabKind::thread("g".to_string(), 5000, "Selected View".to_string(), "4chan".to_string()),
     );
     let _ = app.select_tab(t_id);
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: t_id,
-        result: Ok(Thread {
+    let _ = app.send_thread_loaded(t_id, Ok(Thread {
             posts: vec![
                 Post {
                     no: 5000,
@@ -3600,8 +3557,7 @@ async fn test_selected_only_view_mode_and_header_element_positions() {
                 },
             ],
             ..Default::default()
-        }),
-    });
+        }));
     let _ = app.send(Message::PostStream(PostStreamMessage::ToggleSelectPost(5000)));
     let _ = app.send(Message::PostStream(PostStreamMessage::ToggleSelectPost(5002)));
     let _ = app.cmd(AppCommand::ToggleSelectedOnly);
@@ -3799,10 +3755,7 @@ fn test_massive_thread_and_merged_container_tab_switch_view_and_jk_performance()
     );
     let _ = app.select_tab(thread_tab);
 
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: thread_tab,
-        result: Ok(Thread::new(posts)),
-    });
+    let _ = app.send_thread_loaded(thread_tab, Ok(Thread::new(posts)));
 
     // Verify StreamIndexData is cached and reused by pointer identity across calls
     let idx_arc_1 = app.tab(thread_tab).stream_index();
@@ -3896,10 +3849,7 @@ fn test_pagedown_pageup_and_mouse_scroll_clamp_focused_post_in_viewport() {
         })
         .collect();
 
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: thread_tab,
-        result: Ok(Thread::new(posts)),
-    });
+    let _ = app.send_thread_loaded(thread_tab, Ok(Thread::new(posts)));
     assert_eq!(app.tab(thread_tab).focused_idx(), 0);
 
     // 1. Small ArrowDown scroll (+80px): post 0 remains substantially visible in the 700px viewport.
@@ -3975,10 +3925,7 @@ fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass()
         })
         .collect();
 
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: thread_tab,
-        result: Ok(Thread::new(posts)),
-    });
+    let _ = app.send_thread_loaded(thread_tab, Ok(Thread::new(posts)));
     {
         let state = app.tab_mut(thread_tab);
         state.set_scroll_y(0.0);
@@ -4135,10 +4082,7 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
         })
         .collect();
 
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: thread_tab,
-        result: Ok(Thread::new(posts)),
-    });
+    let _ = app.send_thread_loaded(thread_tab, Ok(Thread::new(posts)));
     {
         let state = app.tab_mut(thread_tab);
         state.set_viewport_size(960.0, 700.0);
@@ -4326,10 +4270,7 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
         TabKind::thread("g", 100, "Width Modes Test", "4chan"),
     );
     let _ = app.select_tab(thread_tab);
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: thread_tab,
-        result: Ok(thread),
-    });
+    let _ = app.send_thread_loaded(thread_tab, Ok(thread));
     {
         let state = app.tab_mut(thread_tab);
         state.set_viewport_size(1200.0, 800.0);
@@ -4571,7 +4512,7 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
     img_101
         .save(thread_dir.join("1700000101001.png"))
         .unwrap();
-    app.chan().archive.invalidate_negative_caches();
+    app.chan().repo.maintenance().invalidate_negative_caches();
 
     let thread_tab = app.add_tab(
         None,
@@ -4579,10 +4520,7 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
         TabKind::thread("g", 100, "Landscape Image Thread", "4chan"),
     );
     let _ = app.select_tab(thread_tab);
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: thread_tab,
-        result: Ok(thread),
-    });
+    let _ = app.send_thread_loaded(thread_tab, Ok(thread));
     {
         let state = app.tab_mut(thread_tab);
         state.set_viewport_size(1400.0, 1000.0);
@@ -4697,7 +4635,7 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
     img_102
         .save(thread_dir.join("1700000102001.png"))
         .unwrap();
-    app.chan().archive.invalidate_negative_caches();
+    app.chan().repo.maintenance().invalidate_negative_caches();
     {
         let state = app.tab_mut(thread_tab);
         if let Some(mut t) = state.thread_data().cloned() {
@@ -4848,10 +4786,7 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
         TabKind::thread("g", 110203754, "Header Row Test", "4chan"),
     );
     let _ = app.select_tab(thread_tab);
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: thread_tab,
-        result: Ok(thread),
-    });
+    let _ = app.send_thread_loaded(thread_tab, Ok(thread));
 
     // Toggle (You) on #110203755 and activate in-page search highlight for "needle" on #110203756
     let _ = app.send(Message::PostStream(PostStreamMessage::TogglePostYou(
@@ -5675,13 +5610,10 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
         let mut tree = iced::advanced::widget::Tree::empty();
         let t = app.add_tab(None, "/g/ - #100", TabKind::thread("g", 100, "T", "4chan"));
         let _ = app.select_tab(t);
-        let _ = app.send(Message::ThreadLoaded {
-            tab_id: t,
-            result: Ok(Thread::new(vec![
+        let _ = app.send_thread_loaded(t, Ok(Thread::new(vec![
                 Post { no: 100, com: Some("OP".into()), ..Default::default() },
                 Post { no: 101, resto: 100, com: Some("&gt;&gt;999999 reply".into()), ..Default::default() },
-            ])),
-        });
+            ])));
         let _ = draw_blue_px(&app, &mut tree);
         let _ = app.cmd(AppCommand::NavigateNext);
         let reused = draw_blue_px(&app, &mut tree);
@@ -5701,13 +5633,10 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
         let mut tree = iced::advanced::widget::Tree::empty();
         let t = app.add_tab(None, "/g/ - #100", TabKind::thread("g", 100, "T", "4chan"));
         let _ = app.select_tab(t);
-        let _ = app.send(Message::ThreadLoaded {
-            tab_id: t,
-            result: Ok(Thread::new(vec![
+        let _ = app.send_thread_loaded(t, Ok(Thread::new(vec![
                 Post { no: 100, com: Some("OP".into()), ..Default::default() },
                 Post { no: 101, resto: 100, com: Some("&gt;&gt;100 and &gt;&gt;999999".into()), ..Default::default() },
-            ])),
-        });
+            ])));
         let _ = draw_blue_px(&app, &mut tree);
         app.tab_mut(t).focus_item(0);
         let _ = app.cmd(AppCommand::TogglePostYou);
@@ -5726,13 +5655,10 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
             app.chan_mut().settings.post_card_width_mode = PostCardWidthMode::Expand;
             let t = app.add_tab(None, "/g/ - #100", TabKind::thread("g", 100, "T", "4chan"));
             let _ = app.select_tab(t);
-            let _ = app.send(Message::ThreadLoaded {
-                tab_id: t,
-                result: Ok(Thread::new(vec![
+            let _ = app.send_thread_loaded(t, Ok(Thread::new(vec![
                     Post { no: 100, com: Some("OP".into()), ..Default::default() },
                     Post { no: 101, resto: 100, com: Some(com.to_string()), ..Default::default() },
-                ])),
-            });
+                ])));
             draw_fn(&app, &mut iced::advanced::widget::Tree::empty())
         };
         let with_quote = render_line(&mut draw_blue_px, "&gt;implying &gt;&gt;999999 is real");
@@ -5749,17 +5675,14 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
             let mut app = create_test_app();
             let c = app.add_tab(None, "/g/ - Catalog", TabKind::catalog("g", "4chan"));
             let _ = app.select_tab(c);
-            let _ = app.send(Message::CatalogLoaded {
-                tab_id: c,
-                result: Ok(vec![CatalogPage {
+            let _ = app.send_catalog_loaded(c, Ok(vec![CatalogPage {
                     page: 1,
                     threads: vec![CatalogThread {
                         no: 100,
                         com: Some(com.to_string()),
                         ..Default::default()
                     }],
-                }]),
-            });
+                }]));
             draw_fn(&app, &mut iced::advanced::widget::Tree::empty())
         };
         let cat_with = render_catalog(&mut draw_blue_px, "Check &gt;&gt;999999 teaser");
@@ -5964,14 +5887,14 @@ fn test_virtualized_container_and_thread_image_posts_exact_height_and_jk_scroll_
             let folder = app.add_container(None, "Container");
             let t1 = app.add_tab(Some(folder), "/g/ - #700000", TabKind::thread("g", 700000, "T1", "4chan"));
             let t2 = app.add_tab(Some(folder), "/vt/ - #800000", TabKind::thread("vt", 800000, "T2", "4chan"));
-            let _ = app.send(Message::ThreadLoaded { tab_id: t1, result: Ok(Thread::new(make_posts(700000, 55))) });
-            let _ = app.send(Message::ThreadLoaded { tab_id: t2, result: Ok(Thread::new(make_posts(800000, 55))) });
+            let _ = app.send_thread_loaded(t1, Ok(Thread::new(make_posts(700000, 55))));
+            let _ = app.send_thread_loaded(t2, Ok(Thread::new(make_posts(800000, 55))));
             let _ = app.select_tab(folder);
             folder
         } else {
             let t1 = app.add_tab(None, "/g/ - #700000", TabKind::thread("g", 700000, "T1", "4chan"));
             let _ = app.select_tab(t1);
-            let _ = app.send(Message::ThreadLoaded { tab_id: t1, result: Ok(Thread::new(make_posts(700000, 110))) });
+            let _ = app.send_thread_loaded(t1, Ok(Thread::new(make_posts(700000, 110))));
             t1
         };
 
@@ -6203,10 +6126,7 @@ fn test_post_card_delegates_layout_and_geometry_to_universal_card_and_spec() {
         TabKind::thread("g", 950_000, "Spec Test", "4chan"),
     );
     let _ = app.select_tab(tab_id);
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id,
-        result: Ok(Thread::new(vec![op.clone(), reply.clone()])),
-    });
+    let _ = app.send_thread_loaded(tab_id, Ok(Thread::new(vec![op.clone(), reply.clone()])));
     app.tab_mut(tab_id)
         .record_live_you_post(None, 950_000, "Developer");
 
@@ -6441,7 +6361,7 @@ fn test_post_stream_thread_container_and_nested_reply_full_resolution_zoom() {
                 image::ImageFormat::Png,
             )
             .unwrap();
-        let store = app.chan().archive.clone();
+        let store = app.chan().repo.maintenance().archive().clone();
         let _ = store.write_media_file(
             &store
                 .thread_dir("g", 0, 960_000)
@@ -6462,10 +6382,7 @@ fn test_post_stream_thread_container_and_nested_reply_full_resolution_zoom() {
                 "/g/ - #960000",
                 TabKind::thread("g", 960_000, "Pano", "4chan"),
             );
-            let _ = app.send(Message::ThreadLoaded {
-                tab_id: t1,
-                result: Ok(Thread::new(posts)),
-            });
+            let _ = app.send_thread_loaded(t1, Ok(Thread::new(posts)));
             let _ = app.select_tab(folder);
             folder
         } else {
@@ -6475,10 +6392,7 @@ fn test_post_stream_thread_container_and_nested_reply_full_resolution_zoom() {
                 TabKind::thread("g", 960_000, "Pano", "4chan"),
             );
             let _ = app.select_tab(t1);
-            let _ = app.send(Message::ThreadLoaded {
-                tab_id: t1,
-                result: Ok(Thread::new(posts)),
-            });
+            let _ = app.send_thread_loaded(t1, Ok(Thread::new(posts)));
             t1
         };
 
@@ -6730,10 +6644,7 @@ fn test_chan_body_line_highlighter_and_hydrated_selectable_body_integration() {
             ..Default::default()
         })
         .collect();
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id,
-        result: Ok(Thread::new(posts)),
-    });
+    let _ = app.send_thread_loaded(tab_id, Ok(Thread::new(posts)));
 
     // Pool is backed by bough_iced::HydratedBodyPool<NestedReplyPath> and prunes >80 stream offscreen items
     assert!(app.view_cache(tab_id).comment_contents.pool().len() < 80);
@@ -6917,10 +6828,7 @@ async fn test_post_stream_projects_virtual_stream_subkey_and_mounts_keyed_virtua
         })
         .collect();
 
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: thread_id,
-        result: Ok(Thread::new(posts)),
-    });
+    let _ = app.send_thread_loaded(thread_id, Ok(Thread::new(posts)));
 
     // Nest replies under OP (`c`), step onto first nested reply (`J`), expand & 1:1 zoom nested media (`e`, `z`)
     let _ = app.cmd(AppCommand::TogglePostNesting);
@@ -7108,7 +7016,8 @@ async fn test_fast_auto_scroll_on_large_thread_never_exceeds_single_redraw_inval
 
     let thread = Thread::new(posts);
     {
-        let store = &app.chan().archive;
+        let maint = app.chan().repo.maintenance();
+        let store = maint.archive();
         store
             .save_thread("g", thread_no, &thread)
             .expect("save 1200-post thread to sandboxed archive");
@@ -7122,14 +7031,21 @@ async fn test_fast_auto_scroll_on_large_thread_never_exceeds_single_redraw_inval
             std::fs::write(&thumb_path, &jpeg_variants[k % jpeg_variants.len()])
                 .expect("write sandboxed thumbnail JPEG");
         }
-        store.invalidate_negative_caches();
+        maint.warm_thread_media("g", thread_no, &thread);
         let resolved_thumbs = thread
             .posts
             .iter()
             .filter(|p| {
                 app.chan()
-                    .client
-                    .resolve_thread_thumbnail(Some(store), "g", thread_no, p)
+                    .repo
+                    .peek_media(
+                        false,
+                        rschan::model::repository::MediaQuery::ThreadThumbnail {
+                            board: "g",
+                            thread_no,
+                            post: p,
+                        },
+                    )
                     .is_some()
             })
             .count();
@@ -7139,10 +7055,7 @@ async fn test_fast_auto_scroll_on_large_thread_never_exceeds_single_redraw_inval
         );
     }
 
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: thread_tab,
-        result: Ok(thread),
-    });
+    let _ = app.send_thread_loaded(thread_tab, Ok(thread));
 
     let mut tree = iced::advanced::widget::Tree::empty();
     let mut sim_now = Instant::now();
@@ -7484,9 +7397,7 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
         TabKind::thread("g", 100, "Public Thread", "4chan"),
     );
     let _ = app.select_tab(pub_tab);
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: pub_tab,
-        result: Ok(Thread {
+    let _ = app.send_thread_loaded(pub_tab, Ok(Thread {
             posts: vec![
                 Post {
                     no: 100,
@@ -7502,8 +7413,7 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
                 },
             ],
             ..Default::default()
-        }),
-    });
+        }));
     let _ = app.send(Message::QuickReply(QuickReplyMessage::QuotePost(100)));
     assert!(app.chan_view().view_caches.contains_tab(pub_tab));
     assert!(app.view_cache(pub_tab).comment_contents.contains_key(&[100]));
@@ -7535,9 +7445,7 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
         TabKind::thread("g", 200, "Second Public", "4chan"),
     );
     let _ = app.select_tab(pub_thread_2);
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: pub_thread_2,
-        result: Ok(Thread {
+    let _ = app.send_thread_loaded(pub_thread_2, Ok(Thread {
             posts: vec![Post {
                 no: 200,
                 resto: 0,
@@ -7545,8 +7453,7 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
                 ..Default::default()
             }],
             ..Default::default()
-        }),
-    });
+        }));
     assert!(app.view_cache(pub_thread_2).comment_contents.contains_key(&[200]));
     let _ = app.close_tab_by_id(pub_thread_2);
     assert!(
@@ -7572,9 +7479,7 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
         TabKind::thread("g", 902, "Secret 2", "4chan"),
     );
     let _ = app.select_tab(priv_1);
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: priv_1,
-        result: Ok(Thread {
+    let _ = app.send_thread_loaded(priv_1, Ok(Thread {
             posts: vec![Post {
                 no: 901,
                 resto: 0,
@@ -7582,12 +7487,9 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
                 ..Default::default()
             }],
             ..Default::default()
-        }),
-    });
+        }));
     let _ = app.select_tab(priv_2);
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: priv_2,
-        result: Ok(Thread {
+    let _ = app.send_thread_loaded(priv_2, Ok(Thread {
             posts: vec![Post {
                 no: 902,
                 resto: 0,
@@ -7595,8 +7497,7 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
                 ..Default::default()
             }],
             ..Default::default()
-        }),
-    });
+        }));
     assert!(app.chan_view().view_caches.contains_tab(priv_1));
     assert!(app.chan_view().view_caches.contains_tab(priv_2));
 
@@ -7677,9 +7578,7 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
         TabKind::thread("g", 903, "Secret Win", "4chan"),
     );
     let _ = app.select_tab(pw_tab);
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: pw_tab,
-        result: Ok(Thread {
+    let _ = app.send_thread_loaded(pw_tab, Ok(Thread {
             posts: vec![Post {
                 no: 903,
                 resto: 0,
@@ -7687,8 +7586,7 @@ fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_o
                 ..Default::default()
             }],
             ..Default::default()
-        }),
-    });
+        }));
     let _ = app.send(Message::CommandTriggered(
         rschan::model::command::AppCommand::CopyPostText,
     ));
@@ -7802,10 +7700,7 @@ async fn test_iced_comment_text_never_disappears_after_virtual_stream_recycle() 
         content: Size::new(win_size.width, 18_000.0),
     };
 
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: thread_tab,
-        result: Ok(Thread::new(posts)),
-    });
+    let _ = app.send_thread_loaded(thread_tab, Ok(Thread::new(posts)));
     let _ = app.send(rschan::ChanViewMessage::PostStreamScrolled(mk_iced_vp(0.0)));
     app.ensure_comment_contents(thread_tab);
 
@@ -8166,7 +8061,8 @@ async fn test_iced_one_to_one_expanded_image_2d_middle_click_autoscroll() {
     }]);
 
     {
-        let store = &app.chan().archive;
+        let maint = app.chan().repo.maintenance();
+        let store = maint.archive();
         store
             .save_thread("g", thread_no, &thread)
             .expect("save thread");
@@ -8175,7 +8071,7 @@ async fn test_iced_one_to_one_expanded_image_2d_middle_click_autoscroll() {
         std::fs::write(tdir.join("thumbnails").join(format!("{tim}s.jpg")), &thumb_jpg)
             .expect("write thumb");
         std::fs::write(tdir.join(format!("{tim}.png")), &full_png).expect("write full");
-        store.invalidate_negative_caches();
+        maint.warm_thread_media("g", thread_no, &thread);
     }
 
     app.tab_mut(tab_id).set_thread_data(Some(thread));
@@ -8447,9 +8343,7 @@ fn test_iced_async_screenshot_shows_immediate_in_progress_status_then_drains_png
         TabKind::thread("g", 940_100, "Async Iced Shot", "4chan"),
     );
     let _ = app.select_tab(t_id);
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: t_id,
-        result: Ok(Thread::new(vec![
+    let _ = app.send_thread_loaded(t_id, Ok(Thread::new(vec![
             Post {
                 no: 940_100,
                 resto: 0,
@@ -8467,8 +8361,7 @@ fn test_iced_async_screenshot_shows_immediate_in_progress_status_then_drains_png
                 com: Some("Reply post".to_string()),
                 ..Default::default()
             },
-        ])),
-    });
+        ])));
 
     // Press `Shift+S` (`ScreenshotSelectedPosts`) — returns immediately without blocking on tiny-skia!
     let _ = app.press_iced_key(
@@ -8648,11 +8541,21 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
         CHAN_PLUGIN_ID,
         rschan::core::Message::Settings(SettingsMessage::SaveScreenshotsDirectory),
     );
+    let core_repo = shell
+        .plugin::<ChanCore>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
     let _ = shell.send_plugin_message::<ChanCore>(
         CHAN_PLUGIN_ID,
-        rschan::core::Message::ThreadLoaded {
-            tab_id: tid,
-            result: Ok(Thread::new(vec![
+        rschan::core::Message::prepared_thread(
+            &core_repo,
+            false,
+            tid,
+            "g",
+            940_200,
+            false,
+            Ok(Thread::new(vec![
                 Post {
                     no: 940_200,
                     resto: 0,
@@ -8671,7 +8574,7 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
                     ..Default::default()
                 },
             ])),
-        },
+        ),
     );
 
     // Trigger seq 1 (full thread -> 28x52, finishes second) then seq 2 (single post -> 14x16, finishes first)
@@ -8743,9 +8646,7 @@ fn test_iced_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_wi
         TabKind::thread("g", 940_300, "Private Shot", "4chan"),
     );
     let _ = app.select_tab(priv_tid);
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: priv_tid,
-        result: Ok(Thread::new(vec![Post {
+    let _ = app.send_thread_loaded(priv_tid, Ok(Thread::new(vec![Post {
             no: 940_300,
             resto: 0,
             time: 1_710_940_300,
@@ -8753,8 +8654,7 @@ fn test_iced_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_wi
             sub: Some("Secret Iced Thread".to_string()),
             com: Some("Must not leak onto clipboard after AllPrivateClosed".to_string()),
             ..Default::default()
-        }])),
-    });
+        }])));
 
     // Trigger screenshot in PrivateTab (`Shift+S`)
     let _ = app.press_iced_key(

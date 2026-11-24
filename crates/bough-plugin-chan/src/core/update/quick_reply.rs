@@ -445,8 +445,8 @@ impl ChanCore {
             TabKind::View(ChanRoute::Thread { board_code, .. })
             | TabKind::View(ChanRoute::Board { board_code, .. })
             | TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
-                let clean_b = crate::model::archive_store::ArchiveStore::clean_board(board_code);
-                if let Some(ram_you) = self.public_board_you_posts.get(&clean_b).cloned() {
+                let clean_b = crate::model::repository::ChanRepository::clean_board(board_code);
+                if let Some(ram_you) = self.repo.get_public_board_you_posts(&clean_b) {
                     self.apply_prepared_single_board_you_posts(
                         tabs,
                         topo,
@@ -458,7 +458,7 @@ impl ChanCore {
                     PluginTask::none()
                 } else {
                     crate::core::tasks::fetch_you_posts_for_tab(
-                        self.archive.clone(),
+                        self.repo.scoped(false),
                         tab_id,
                         kind.clone(),
                         Vec::new(),
@@ -474,12 +474,12 @@ impl ChanCore {
                         continue;
                     }
                     let cb =
-                        crate::model::archive_store::ArchiveStore::clean_board(&child.board_code);
+                        crate::model::repository::ChanRepository::clean_board(&child.board_code);
                     if cb.is_empty() {
                         continue;
                     }
-                    if let Some(bm) = self.public_board_you_posts.get(&cb) {
-                        ram_maps.insert(cb, bm.clone());
+                    if let Some(bm) = self.repo.get_public_board_you_posts(&cb) {
+                        ram_maps.insert(cb, bm);
                     } else {
                         all_boards_in_ram = false;
                         break;
@@ -496,7 +496,7 @@ impl ChanCore {
                     PluginTask::none()
                 } else {
                     crate::core::tasks::fetch_you_posts_for_tab(
-                        self.archive.clone(),
+                        self.repo.scoped(false),
                         tab_id,
                         TabKind::Container,
                         children,
@@ -537,7 +537,7 @@ impl ChanCore {
             self.sync_tab_unread_badges(tabs, topo, out, tab_id);
             return;
         };
-        let clean_b = crate::model::archive_store::ArchiveStore::clean_board(board_code);
+        let clean_b = crate::model::repository::ChanRepository::clean_board(board_code);
         let mut per_board = std::collections::HashMap::with_capacity(1);
         per_board.insert(clean_b, db_you);
         self.apply_prepared_multi_board_you_posts(tabs, topo, out, tab_id, Some(per_board));
@@ -570,7 +570,7 @@ impl ChanCore {
         };
         let board_keys: Vec<String> = per_board
             .keys()
-            .map(|b| crate::model::archive_store::ArchiveStore::clean_board(b))
+            .map(|b| crate::model::repository::ChanRepository::clean_board(b))
             .filter(|b| !b.is_empty())
             .collect();
         {
@@ -578,7 +578,7 @@ impl ChanCore {
             let _ = state.merge_background_you_posts(per_board);
             for cb in board_keys {
                 if let Some(effective) = state.cross_board_you_posts().get(&cb) {
-                    self.public_board_you_posts.insert(cb, effective.clone());
+                    self.repo.set_public_board_you_posts(&cb, effective.clone());
                 }
             }
         }
@@ -763,27 +763,26 @@ impl ChanCore {
         };
         let default_pwd = self.settings.deletion_password.clone();
         let is_private = self.is_tab_private(tabs, topo, tab_id);
-        let is_now_you = if is_private {
-            !tabs.entry_or_default(tab_id, true).is_you_post(post_no)
-        } else {
-            self.archive
-                .toggle_user_post(&board_code, thread_no, post_no, &default_pwd)
+        let known_current = {
+            let st = tabs.entry_or_default(tab_id, is_private);
+            if is_private || st.you_posts_loaded() {
+                Some(st.is_you_post(post_no))
+            } else {
+                None
+            }
         };
+        let (is_now_you, has_board_in_ram) = self.repo.scoped(is_private).apply_user_post_toggle(
+            &board_code,
+            thread_no,
+            post_no,
+            known_current,
+            &default_pwd,
+        );
 
         tabs.entry_or_default(tab_id, is_private)
             .apply_you_post_toggle_on_board(Some(&board_code), post_no, is_now_you, &default_pwd);
-        let clean_b = crate::model::archive_store::ArchiveStore::clean_board(&board_code);
+        let clean_b = crate::model::repository::ChanRepository::clean_board(&board_code);
         if !is_private {
-            let has_board_in_ram = if let Some(bm) = self.public_board_you_posts.get_mut(&clean_b) {
-                if is_now_you {
-                    bm.insert(post_no, default_pwd.clone());
-                } else {
-                    bm.remove(&post_no);
-                }
-                true
-            } else {
-                false
-            };
             let other_ids: Vec<TabId> = tabs
                 .iter_live_mut()
                 .filter_map(|(oid, _)| (oid != tab_id).then_some(oid))
@@ -1263,11 +1262,11 @@ impl ChanCore {
                     &self.effective_default_user_agent(),
                     is_priv,
                 );
-                let client = self.client.for_tab(is_priv);
+                let scoped_repo = self.repo.scoped(is_priv);
                 let tab_id = target_id;
                 PluginTask::perform(
                     async move {
-                        client
+                        scoped_repo
                             .fetch_captcha_with_ticket(
                                 &board_code,
                                 thread_no,
@@ -1371,11 +1370,11 @@ impl ChanCore {
                         &self.effective_default_user_agent(),
                         is_priv,
                     );
-                let client = self.client.for_tab(is_priv);
+                let scoped_repo = self.repo.scoped(is_priv);
                 let tab_id = target_id;
                 PluginTask::perform(
                     async move {
-                        client
+                        scoped_repo
                             .submit_post(&req, &ua, cookie_header.as_deref())
                             .await
                     },
@@ -1424,25 +1423,17 @@ impl ChanCore {
                                 outcome.post_no
                             };
                             let clean_b =
-                                crate::model::archive_store::ArchiveStore::clean_board(
+                                crate::model::repository::ChanRepository::clean_board(
                                     &outcome.board,
                                 );
-                            let has_board_in_ram = if !tab_priv {
-                                self.archive.record_user_post(
-                                    &outcome.board,
-                                    t_no,
-                                    outcome.post_no,
-                                    &password,
-                                );
-                                if let Some(bm) = self.public_board_you_posts.get_mut(&clean_b) {
-                                    bm.insert(outcome.post_no, password.clone());
-                                    true
-                                } else {
-                                    false
-                                }
-                            } else {
-                                false
-                            };
+                            self.repo.scoped(tab_priv).record_user_post(
+                                &outcome.board,
+                                t_no,
+                                outcome.post_no,
+                                &password,
+                            );
+                            let has_board_in_ram = !tab_priv
+                                && self.repo.get_public_board_you_posts(&clean_b).is_some();
                             let other_ids: Vec<TabId> = tabs
                                 .iter_live_mut()
                                 .filter_map(|(oid, _)| (oid != tab_id).then_some(oid))
@@ -1602,11 +1593,11 @@ impl ChanCore {
                         &self.effective_default_user_agent(),
                         is_priv,
                     );
-                let client = self.client.for_tab(is_priv);
+                let scoped_repo = self.repo.scoped(is_priv);
                 let tab_id = target_id;
                 PluginTask::perform(
                     async move {
-                        client
+                        scoped_repo
                             .delete_post(&req, &ua, cookie_header.as_deref())
                             .await
                     },

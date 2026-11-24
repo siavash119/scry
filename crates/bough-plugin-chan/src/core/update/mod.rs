@@ -15,14 +15,14 @@ use bough_runtime::{
 };
 
 use crate::core::geometry::fast_archive_card_height_estimate;
-use crate::core::message::{ArchiveMessage, CatalogMessage, Message};
+use crate::core::message::{ArchiveMessage, CatalogMessage, IngestionPhase, Message};
 use crate::core::tasks::{
-    fetch_archive_threads, fetch_thread_auto_update, rescan_archive_task,
+    fetch_archive_threads, fetch_board_remote, fetch_catalog_remote, fetch_container_remote,
+    fetch_thread_auto_update, rescan_archive_task,
 };
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession};
-use crate::model::api::CatalogExt;
-use crate::model::archive_store::ArchiveStore;
 use crate::model::command::AppCommand;
+use crate::model::repository::ChanRepository;
 use crate::model::tab::{ChanRoute, TabId, TabKind};
 
 impl ChanCore {
@@ -71,11 +71,8 @@ impl ChanCore {
                     state.reset_refresh_timer();
                     state.set_is_auto_updating(true);
                     let existing_in_ram = state.thread_data().cloned();
-                    let client = self.client.for_tab(is_private);
-                    let store = (!is_private).then(|| self.archive.clone());
                     tasks.push(fetch_thread_auto_update(
-                        client,
-                        store,
+                        self.repo.scoped(is_private),
                         existing_in_ram,
                         tab_id,
                         &board_code,
@@ -87,8 +84,7 @@ impl ChanCore {
                 PluginTask::batch(tasks)
             }
             Message::MediaDownloadTick => {
-                self.archive.invalidate_negative_caches();
-                let _ = self.client.take_media_updated();
+                let _ = self.repo.take_media_updated();
                 PluginTask::none()
             }
             Message::GifLoaded { key, animation } => {
@@ -101,42 +97,16 @@ impl ChanCore {
                 }
                 PluginTask::none()
             }
-            Message::ThreadAutoUpdated { tab_id, result, .. } => {
-                self.apply_thread_fetch_result(tabs, topo, out, tab_id, result, true)
-            }
             Message::OriginalMediaDownloaded {
                 tab_id,
                 post_no,
                 result,
             } => {
-                self.archive.invalidate_negative_caches();
+                self.repo.maintenance().invalidate_negative_caches();
                 if result.is_err() {
                     let is_private = self.is_tab_private(tabs, topo, tab_id);
-                    let matches_key = |p: &crate::model::api::post::Post| {
-                        p.stream_key() == post_no || (p.subnum == 0 && p.no == post_no)
-                    };
-                    let is_archive_backed =
-                        |ext_src: Option<&String>, p: &crate::model::api::post::Post| {
-                            ext_src.is_some()
-                                || p.archive_media_url.is_some()
-                                || p.archive_thumb_url.is_some()
-                        };
-
                     if !is_private {
-                        for th_arc in self.public_cross_threads.values_mut() {
-                            if th_arc.posts.iter().any(|p| {
-                                matches_key(p)
-                                    && is_archive_backed(th_arc.external_archive_source.as_ref(), p)
-                            }) {
-                                let th_mut = std::sync::Arc::make_mut(th_arc);
-                                let ext_src = th_mut.external_archive_source.clone();
-                                for p in &mut th_mut.posts {
-                                    if matches_key(p) && is_archive_backed(ext_src.as_ref(), p) {
-                                        p.archive_media_unavailable = true;
-                                    }
-                                }
-                            }
-                        }
+                        self.repo.mark_public_cross_archive_media_unavailable(post_no);
                     }
 
                     if let Some(state) = tabs.get_mut(tab_id) {
@@ -147,6 +117,7 @@ impl ChanCore {
                     state.on_original_media_downloaded(post_no);
                 }
                 if let Ok(key) = &result {
+                    self.repo.record_validated_media_key(key);
                     media.invalidate_handle(key.clone());
                     if key
                         .extension()
@@ -210,8 +181,9 @@ impl ChanCore {
                 clipboard_payload,
                 ..
             } => {
-                self.archive.invalidate_negative_caches();
+                self.repo.maintenance().invalidate_negative_caches();
                 if let Ok(key) = &result {
+                    self.repo.record_validated_media_key(key);
                     media.invalidate_handle(key.clone());
                     if key
                         .extension()
@@ -266,56 +238,11 @@ impl ChanCore {
                 self.handle_settings_message(tabs, topo, out, settings_msg)
             }
             Message::RefreshCurrentTab => self.manual_refresh_active_tab(tabs, topo, out),
-            Message::BoardLoaded { tab_id, result } => {
-                self.is_refreshing = false;
-                if let Ok(mut data) = result {
-                    for thread in &mut data.threads {
-                        thread.warm_index();
-                    }
-                    let board_opt = match Self::tab_kind(topo, tab_id) {
-                        Some(TabKind::View(ChanRoute::Board { board_code, .. })) => {
-                            if let Some(store) = self.archive_for_tab(tabs, topo, tab_id) {
-                                for thread in &data.threads {
-                                    for post in &thread.posts {
-                                        if post.has_file() {
-                                            let _ = store.resolve_board_thumbnail(&board_code, post);
-                                        }
-                                    }
-                                }
-                            }
-                            Some(board_code)
-                        }
-                        _ => None,
-                    };
-                    let is_private = self.is_tab_private(tabs, topo, tab_id);
-                    let board_you_posts = board_opt
-                        .as_deref()
-                        .filter(|_| !is_private)
-                        .map(|b| {
-                            let clean_b = ArchiveStore::clean_board(b);
-                            self.public_board_you_posts
-                                .get(&clean_b)
-                                .cloned()
-                                .unwrap_or_else(|| self.archive.get_user_posts_for_board(&clean_b))
-                        });
-                    self.apply_board_page_loaded(
-                        tabs,
-                        topo,
-                        out,
-                        tab_id,
-                        board_opt.as_deref(),
-                        crate::core::message::PreparedBoardData {
-                            page: data,
-                            board_you_posts,
-                        },
-                    );
-                }
-                PluginTask::none()
-            }
             Message::PreparedBoardLoaded {
                 tab_id,
                 board_code,
                 page,
+                phase,
                 result,
             } => {
                 let route_matches = match Self::tab_kind(topo, tab_id) {
@@ -324,7 +251,8 @@ impl ChanCore {
                         page: cur_page,
                         ..
                     })) => {
-                        ArchiveStore::clean_board(cur_b) == ArchiveStore::clean_board(&board_code)
+                        ChanRepository::clean_board(cur_b)
+                            == ChanRepository::clean_board(&board_code)
                             && cur_page == page
                     }
                     None => {
@@ -336,7 +264,9 @@ impl ChanCore {
                 if !route_matches {
                     return PluginTask::none();
                 }
-                self.is_refreshing = false;
+                let is_private = self.is_tab_private(tabs, topo, tab_id);
+                let needs_catchup = phase.needs_remote_catchup() && result.is_ok();
+                self.is_refreshing = needs_catchup;
                 if let Ok(prepared) = result {
                     self.apply_board_page_loaded(
                         tabs,
@@ -344,19 +274,26 @@ impl ChanCore {
                         out,
                         tab_id,
                         Some(&board_code),
+                        phase,
                         prepared,
                     );
                 }
+                if needs_catchup {
+                    return fetch_board_remote(
+                        self.repo.scoped(is_private),
+                        tab_id,
+                        &board_code,
+                        page,
+                    );
+                }
                 PluginTask::none()
-            }
-            Message::ThreadLoaded { tab_id, result } => {
-                self.apply_thread_fetch_result(tabs, topo, out, tab_id, result, false)
             }
             Message::PreparedThreadLoaded {
                 tab_id,
                 board_code,
                 thread_no,
                 is_auto_update,
+                phase,
                 result,
             } => self.apply_prepared_thread_fetch_result(
                 tabs,
@@ -366,6 +303,7 @@ impl ChanCore {
                     tab_id,
                     expected_route: Some((&board_code, thread_no)),
                     actual_thread_no_override: None,
+                    phase,
                     result,
                     is_auto_update,
                 },
@@ -382,7 +320,7 @@ impl ChanCore {
                 use crate::model::session::CrossQuoteState;
 
                 let is_private = self.is_tab_private(tabs, topo, tab_id);
-                let clean_board = ArchiveStore::clean_board(&board_code);
+                let clean_board = ChanRepository::clean_board(&board_code);
                 let raw_no = decode_archive_subpost_key(post_key)
                     .map(|(n, _)| n)
                     .unwrap_or(post_key);
@@ -396,8 +334,8 @@ impl ChanCore {
                         let arc_thread = std::sync::Arc::new(thread);
                         if !is_private {
                             self.index_public_thread(&clean_board, thread_no, &arc_thread);
-                            self.public_board_you_posts
-                                .insert(clean_board.clone(), board_you_posts.clone());
+                            self.repo
+                                .set_public_board_you_posts(&clean_board, board_you_posts.clone());
                         }
                         if let Some(state) = tabs.get_mut(tab_id)
                             && state.cross_quote_states().contains_key(&child_key)
@@ -420,7 +358,6 @@ impl ChanCore {
                                     post_key,
                                 },
                             );
-                            // Also resolve any sibling Loading or CloudflareChallenge cross-quotes in this tab that belong to the newly fetched thread
                             let sibling_keys: Vec<(u64, u64)> = state
                                 .cross_quote_states()
                                 .iter()
@@ -474,8 +411,8 @@ impl ChanCore {
                     }
                     CrossQuoteFetchOutcome::NotFound => {
                         if !is_private {
-                            self.public_negative_cross_posts
-                                .insert((clean_board.clone(), raw_no));
+                            self.repo
+                                .insert_public_negative_cross_post(&clean_board, raw_no);
                         }
                         if let Some(state) = tabs.get_mut(tab_id) {
                             if is_private {
@@ -499,15 +436,15 @@ impl ChanCore {
                 post_key,
                 resolved_thread_no,
             } => {
-                let clean_board = ArchiveStore::clean_board(&board_code);
+                let clean_board = ChanRepository::clean_board(&board_code);
                 let raw_no = crate::model::api::post::decode_archive_subpost_key(post_key)
                     .map(|(n, _)| n)
                     .unwrap_or(post_key);
                 let is_private = self.is_tab_private(tabs, topo, source_tab_id);
                 if let Some(t_no) = resolved_thread_no {
                     if !is_private {
-                        self.public_post_to_thread
-                            .insert((clean_board.clone(), raw_no), t_no);
+                        self.repo
+                            .record_public_post_to_thread(&clean_board, raw_no, t_no);
                     }
                     self.open_cross_thread_tab_from(
                         topo,
@@ -528,34 +465,6 @@ impl ChanCore {
                     )
                 }
             }
-            Message::ArchivePostThreadResolved {
-                tab_id,
-                board_code,
-                post_no,
-                resolved_thread_no,
-                result,
-            } => {
-                let prepared = self.prepare_legacy_thread_result(
-                    tabs,
-                    topo,
-                    tab_id,
-                    Some((&board_code, resolved_thread_no)),
-                    result,
-                );
-                self.apply_archive_post_thread_resolved(
-                    tabs,
-                    topo,
-                    out,
-                    ArchivePostResolveSpec {
-                        tab_id,
-                        board_code: &board_code,
-                        post_no,
-                        resolved_thread_no,
-                        enforce_route_guard: false,
-                    },
-                    prepared,
-                )
-            }
             Message::PreparedArchivePostThreadResolved {
                 tab_id,
                 board_code,
@@ -571,61 +480,13 @@ impl ChanCore {
                     board_code: &board_code,
                     post_no,
                     resolved_thread_no,
-                    enforce_route_guard: true,
                 },
                 result,
             ),
-            Message::MergedLoaded { tab_id, result } => {
-                self.is_refreshing = false;
-                if let Ok(posts) = result {
-                    let is_private = self.is_tab_private(tabs, topo, tab_id);
-                    let per_board_you_posts = (!is_private).then(|| {
-                        let mut per_board = std::collections::HashMap::new();
-                        for item in &posts {
-                            let cb = ArchiveStore::clean_board(&item.board_code);
-                            if !cb.is_empty() && !per_board.contains_key(&cb) {
-                                let bm = self
-                                    .public_board_you_posts
-                                    .get(&cb)
-                                    .cloned()
-                                    .unwrap_or_else(|| self.archive.get_user_posts_for_board(&cb));
-                                per_board.insert(cb, bm);
-                            }
-                        }
-                        for child in Self::collect_child_threads(topo, tab_id) {
-                            if child.is_private {
-                                continue;
-                            }
-                            let cb = ArchiveStore::clean_board(&child.board_code);
-                            if !cb.is_empty() && !per_board.contains_key(&cb) {
-                                let bm = self
-                                    .public_board_you_posts
-                                    .get(&cb)
-                                    .cloned()
-                                    .unwrap_or_else(|| self.archive.get_user_posts_for_board(&cb));
-                                per_board.insert(cb, bm);
-                            }
-                        }
-                        per_board
-                    });
-                    self.apply_merged_posts_loaded(
-                        tabs,
-                        topo,
-                        out,
-                        tab_id,
-                        None,
-                        crate::core::message::PreparedMergedData {
-                            posts,
-                            public_threads: Vec::new(),
-                            per_board_you_posts,
-                        },
-                    );
-                }
-                PluginTask::none()
-            }
             Message::PreparedMergedLoaded {
                 tab_id,
                 expected_child_ids,
+                phase,
                 result,
             } => {
                 let route_matches = match Self::tab_kind(topo, tab_id) {
@@ -645,7 +506,9 @@ impl ChanCore {
                 if !route_matches {
                     return PluginTask::none();
                 }
-                self.is_refreshing = false;
+                let is_private = self.is_tab_private(tabs, topo, tab_id);
+                let needs_catchup = phase.needs_remote_catchup() && result.is_ok();
+                self.is_refreshing = needs_catchup;
                 if let Ok(prepared) = result {
                     self.apply_merged_posts_loaded(
                         tabs,
@@ -653,51 +516,15 @@ impl ChanCore {
                         out,
                         tab_id,
                         Some(expected_child_ids),
+                        phase,
                         prepared,
                     );
                 }
-                PluginTask::none()
-            }
-            Message::CatalogLoaded { tab_id, result } => {
-                self.is_refreshing = false;
-                if let Ok(catalog) = result {
-                    let all_threads: Vec<_> = CatalogExt::all_threads(catalog.as_slice())
-                        .into_iter()
-                        .cloned()
-                        .collect();
-                    let board_opt = match Self::tab_kind(topo, tab_id) {
-                        Some(TabKind::View(ChanRoute::Catalog { board_code, .. })) => {
-                            if let Some(store) = self.archive_for_tab(tabs, topo, tab_id) {
-                                let clean_board = ArchiveStore::clean_board(&board_code);
-                                for ct in &all_threads {
-                                    store.probe_catalog_thumbnail(&clean_board, ct);
-                                }
-                            }
-                            Some(board_code)
-                        }
-                        _ => None,
-                    };
-                    let is_private = self.is_tab_private(tabs, topo, tab_id);
-                    let board_you_posts = board_opt
-                        .as_deref()
-                        .filter(|_| !is_private)
-                        .map(|b| {
-                            let clean_b = ArchiveStore::clean_board(b);
-                            self.public_board_you_posts
-                                .get(&clean_b)
-                                .cloned()
-                                .unwrap_or_else(|| self.archive.get_user_posts_for_board(&clean_b))
-                        });
-                    self.apply_catalog_threads_loaded(
-                        tabs,
-                        topo,
-                        out,
+                if needs_catchup {
+                    return fetch_container_remote(
+                        self.repo.scoped(is_private),
                         tab_id,
-                        board_opt.as_deref(),
-                        crate::core::message::PreparedCatalogData {
-                            threads: all_threads,
-                            board_you_posts,
-                        },
+                        Self::collect_child_threads(topo, tab_id),
                     );
                 }
                 PluginTask::none()
@@ -705,6 +532,7 @@ impl ChanCore {
             Message::PreparedCatalogLoaded {
                 tab_id,
                 board_code,
+                phase,
                 result,
             } => {
                 let route_matches = match Self::tab_kind(topo, tab_id) {
@@ -712,7 +540,8 @@ impl ChanCore {
                         board_code: ref cur_b,
                         ..
                     })) => {
-                        ArchiveStore::clean_board(cur_b) == ArchiveStore::clean_board(&board_code)
+                        ChanRepository::clean_board(cur_b)
+                            == ChanRepository::clean_board(&board_code)
                     }
                     None => {
                         self.is_refreshing = false;
@@ -723,7 +552,9 @@ impl ChanCore {
                 if !route_matches {
                     return PluginTask::none();
                 }
-                self.is_refreshing = false;
+                let is_private = self.is_tab_private(tabs, topo, tab_id);
+                let needs_catchup = phase.needs_remote_catchup() && result.is_ok();
+                self.is_refreshing = needs_catchup;
                 if let Ok(prepared) = result {
                     self.apply_catalog_threads_loaded(
                         tabs,
@@ -731,7 +562,15 @@ impl ChanCore {
                         out,
                         tab_id,
                         Some(&board_code),
+                        phase,
                         prepared,
+                    );
+                }
+                if needs_catchup {
+                    return fetch_catalog_remote(
+                        self.repo.scoped(is_private),
+                        tab_id,
+                        &board_code,
                     );
                 }
                 PluginTask::none()
@@ -760,9 +599,9 @@ impl ChanCore {
                 }
                 if !self.is_tab_private(tabs, topo, tab_id) {
                     for (b, db_map) in &mut per_board_you_posts {
-                        let cb = ArchiveStore::clean_board(b);
-                        if let Some(authoritative_ram) = self.public_board_you_posts.get(&cb) {
-                            *db_map = authoritative_ram.clone();
+                        let cb = ChanRepository::clean_board(b);
+                        if let Some(authoritative_ram) = self.repo.get_public_board_you_posts(&cb) {
+                            *db_map = authoritative_ram;
                         }
                     }
                 }
@@ -922,7 +761,7 @@ impl ChanCore {
                 let Some(raw) = text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
                     return PluginTask::none();
                 };
-                self.sync_cookie_and_privacy_to_client();
+                self.sync_cookie_and_privacy_to_repo();
                 let is_private = self.is_tab_private(tabs, topo, tab_id);
                 let filter_specs = self.cookie_store.domain_specs_for_target(None);
                 let (imported_count, extracted_ua) = self.cookie_store.import_raw_with_specs(
@@ -975,7 +814,7 @@ impl ChanCore {
                     ));
                     return PluginTask::none();
                 };
-                self.sync_cookie_and_privacy_to_client();
+                self.sync_cookie_and_privacy_to_repo();
                 let (imported_count, extracted_ua) =
                     self.cookie_store.import_for_domain(&raw, Some(&domain));
                 if imported_count > 0 || extracted_ua.is_some() {
@@ -1117,7 +956,7 @@ impl ChanCore {
                 board_code,
                 thread_no,
             } => {
-                self.archive.delete_thread(&board_code, thread_no);
+                self.repo.maintenance().delete_thread(&board_code, thread_no);
                 if let Some(id) = topo.active_tab {
                     let is_private = self.is_tab_private(tabs, topo, id);
                     tabs.entry_or_default(id, is_private)
@@ -1209,7 +1048,7 @@ impl ChanCore {
                     });
                     if current_board == board_code {
                         self.is_refreshing = true;
-                        return fetch_archive_threads(self.archive.clone(), id, board_code);
+                        return fetch_archive_threads(self.repo.maintenance(), id, board_code);
                     }
                 }
                 PluginTask::none()
@@ -1223,7 +1062,7 @@ impl ChanCore {
                     let is_private = self.is_tab_private(tabs, topo, id);
                     tabs.entry_or_default(id, is_private)
                         .begin_archive_scan("Scanning archive directory...".to_string());
-                    return rescan_archive_task(self.archive.clone(), id, board_code, false);
+                    return rescan_archive_task(self.repo.maintenance(), id, board_code, false);
                 }
                 PluginTask::none()
             }
@@ -1236,7 +1075,7 @@ impl ChanCore {
                     let is_private = self.is_tab_private(tabs, topo, id);
                     tabs.entry_or_default(id, is_private)
                         .begin_archive_scan("Rebuilding archive database...".to_string());
-                    return rescan_archive_task(self.archive.clone(), id, board_code, true);
+                    return rescan_archive_task(self.repo.maintenance(), id, board_code, true);
                 }
                 PluginTask::none()
             }
@@ -1361,6 +1200,7 @@ impl ChanCore {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_board_page_loaded(
         &mut self,
         tabs: &mut PluginTabStore<TabSession>,
@@ -1368,6 +1208,7 @@ impl ChanCore {
         out: &mut ChanOutcome,
         tab_id: TabId,
         board_code: Option<&str>,
+        phase: IngestionPhase,
         prepared: crate::core::message::PreparedBoardData,
     ) {
         if let Some(b_code) = board_code {
@@ -1383,19 +1224,26 @@ impl ChanCore {
             self.apply_prepared_single_board_you_posts(tabs, topo, out, tab_id, "", None);
         }
         let is_private = self.is_tab_private(tabs, topo, tab_id);
-        {
+        let scroll_y = {
             let state = tabs.entry_or_default(tab_id, is_private);
+            let preserve_scroll = phase.is_cached_disk() || state.board_data().is_some();
             state.set_board_data(Some(prepared.page));
-            state.set_scroll_y(0.0);
-        }
+            if preserve_scroll {
+                state.scroll_y()
+            } else {
+                state.set_scroll_y(0.0);
+                0.0
+            }
+        };
         self.ensure_focused_item_visible(tabs, topo, tab_id);
         out.scroll_intents.push(ScrollIntent {
             tab_id,
             scroller: StreamScrollerKind::Board,
-            op: ScrollOp::ScrollToY(0.0),
+            op: ScrollOp::ScrollToY(scroll_y),
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_catalog_threads_loaded(
         &mut self,
         tabs: &mut PluginTabStore<TabSession>,
@@ -1403,6 +1251,7 @@ impl ChanCore {
         out: &mut ChanOutcome,
         tab_id: TabId,
         board_code: Option<&str>,
+        phase: IngestionPhase,
         prepared: crate::core::message::PreparedCatalogData,
     ) {
         if let Some(b_code) = board_code {
@@ -1418,19 +1267,26 @@ impl ChanCore {
             self.apply_prepared_single_board_you_posts(tabs, topo, out, tab_id, "", None);
         }
         let is_private = self.is_tab_private(tabs, topo, tab_id);
-        {
+        let scroll_y = {
             let state = tabs.entry_or_default(tab_id, is_private);
+            let preserve_scroll = phase.is_cached_disk() || state.catalog_data().is_some();
             state.set_catalog_data(Some(prepared.threads));
-            state.set_scroll_y(0.0);
-        }
+            if preserve_scroll {
+                state.scroll_y()
+            } else {
+                state.set_scroll_y(0.0);
+                0.0
+            }
+        };
         self.ensure_focused_item_visible(tabs, topo, tab_id);
         out.scroll_intents.push(ScrollIntent {
             tab_id,
             scroller: StreamScrollerKind::Catalog,
-            op: ScrollOp::ScrollToY(0.0),
+            op: ScrollOp::ScrollToY(scroll_y),
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_merged_posts_loaded(
         &mut self,
         tabs: &mut PluginTabStore<TabSession>,
@@ -1438,6 +1294,7 @@ impl ChanCore {
         out: &mut ChanOutcome,
         tab_id: TabId,
         expected_child_ids: Option<Vec<TabId>>,
+        phase: IngestionPhase,
         prepared: crate::core::message::PreparedMergedData,
     ) {
         let is_private = self.is_tab_private(tabs, topo, tab_id);
@@ -1453,11 +1310,21 @@ impl ChanCore {
             tab_id,
             prepared.per_board_you_posts,
         );
-        let state = tabs.entry_or_default(tab_id, is_private);
-        if let Some(ids) = expected_child_ids {
-            state.set_merged_container_thread_ids(ids);
+        let scroll_y = {
+            let state = tabs.entry_or_default(tab_id, is_private);
+            if let Some(ids) = expected_child_ids {
+                state.set_merged_container_thread_ids(ids);
+            }
+            state.set_merged_posts(prepared.posts);
+            state.scroll_y()
+        };
+        if phase.is_cached_disk() && topo.active_tab == Some(tab_id) {
+            out.scroll_intents.push(ScrollIntent {
+                tab_id,
+                scroller: StreamScrollerKind::Container,
+                op: ScrollOp::ScrollToY(scroll_y),
+            });
         }
-        state.set_merged_posts(prepared.posts);
     }
 
     fn apply_archive_post_thread_resolved(
@@ -1474,28 +1341,26 @@ impl ChanCore {
         let tab_id = spec.tab_id;
         let post_no = spec.post_no;
         let resolved_thread_no = spec.resolved_thread_no;
-        let clean_b = ArchiveStore::clean_board(spec.board_code);
+        let clean_b = ChanRepository::clean_board(spec.board_code);
         let lookup_key = (clean_b.clone(), post_no);
-        if spec.enforce_route_guard {
-            let route_matches = match Self::tab_kind(topo, tab_id) {
-                Some(TabKind::View(ChanRoute::Thread {
-                    board_code: ref cur_b,
-                    thread_no: cur_t,
-                    ..
-                })) => {
-                    ArchiveStore::clean_board(cur_b) == clean_b
-                        && (cur_t == post_no || cur_t == resolved_thread_no)
-                }
-                None => {
-                    self.is_refreshing = false;
-                    false
-                }
-                _ => false,
-            };
-            if !route_matches {
-                self.pending_route_target_posts.remove(&lookup_key);
-                return PluginTask::none();
+        let route_matches = match Self::tab_kind(topo, tab_id) {
+            Some(TabKind::View(ChanRoute::Thread {
+                board_code: ref cur_b,
+                thread_no: cur_t,
+                ..
+            })) => {
+                ChanRepository::clean_board(cur_b) == clean_b
+                    && (cur_t == post_no || cur_t == resolved_thread_no)
             }
+            None => {
+                self.is_refreshing = false;
+                false
+            }
+            _ => false,
+        };
+        if !route_matches {
+            self.pending_route_target_posts.remove(&lookup_key);
+            return PluginTask::none();
         }
 
         let is_private = self.is_tab_private(tabs, topo, tab_id);
@@ -1546,10 +1411,9 @@ impl ChanCore {
             out,
             post_stream::PreparedThreadLoad {
                 tab_id,
-                expected_route: spec
-                    .enforce_route_guard
-                    .then_some((clean_b.as_str(), current_route_thread_no)),
+                expected_route: Some((clean_b.as_str(), current_route_thread_no)),
                 actual_thread_no_override: Some(resolved_thread_no),
+                phase: IngestionPhase::RemoteSynced,
                 result,
                 is_auto_update: false,
             },
@@ -1562,5 +1426,4 @@ struct ArchivePostResolveSpec<'a> {
     board_code: &'a str,
     post_no: u64,
     resolved_thread_no: u64,
-    enforce_route_guard: bool,
 }

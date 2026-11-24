@@ -30,21 +30,21 @@ impl ChanCore {
             }
         }
         if effect.rebind_archive {
-            self.rebuild_archive();
+            self.rebuild_repo_storage();
         }
         if effect.rebind_client {
-            self.rebuild_client();
+            self.rebuild_repo_transport();
         } else {
             if effect.update_rate_limits {
-                self.client
+                self.repo
                     .apply_rate_limits(self.settings.rate_limit_config());
             }
             if effect.sync_external_archives {
-                self.client
+                self.repo
                     .set_external_archives(self.effective_client_external_archives());
             }
-            self.client.set_auto_archive(self.settings.auto_archive);
-            self.sync_cookie_and_privacy_to_client();
+            self.repo.set_auto_archive(self.settings.auto_archive);
+            self.sync_cookie_and_privacy_to_repo();
         }
         if effect.recompile_filters || effect.sync_archive_subpost_visibility {
             if effect.recompile_filters {
@@ -148,10 +148,10 @@ impl ChanCore {
                 self.settings_state.is_authenticating_pass = true;
                 let cookie_header = self.cookie_store.cookie_header_value();
                 let ua = self.settings.user_agent.clone();
-                let client = self.client.clone();
+                let scoped_repo = self.repo.scoped(false);
                 return PluginTask::perform(
                     async move {
-                        client
+                        scoped_repo
                             .authenticate_pass(&token, &pin, &ua, cookie_header.as_deref())
                             .await
                     },
@@ -422,7 +422,7 @@ impl ChanCore {
                 return PluginTask::none();
             }
             SettingsMessage::ImportDomainCookiesFromBrowser { domain } => {
-                self.sync_cookie_and_privacy_to_client();
+                self.sync_cookie_and_privacy_to_repo();
                 if self.is_sandboxed() || !self.sandbox_browser_dirs.is_empty() {
                     let report = self.cookie_store.import_browser_dirs_for_domain(
                         &self.sandbox_browser_dirs,

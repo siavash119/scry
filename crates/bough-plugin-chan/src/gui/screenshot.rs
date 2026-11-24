@@ -13,8 +13,7 @@ use crate::gui::app::{ChanPlugin, ChanTopology};
 use crate::gui::components::ViewContext;
 use crate::gui::components::container_merged_view::ContainerMergedView;
 use crate::gui::components::thread_view::ThreadView;
-use crate::model::api::ChanClient;
-use crate::model::archive_store::ArchiveStore;
+use crate::model::repository::{ChanRepository, MaintenanceRepo};
 use crate::model::tab::{ChanRoute, TabId, TabKind};
 
 pub use crate::core::screenshot::{ChanScreenshotJob, RenderedScreenshot, resolve_screenshot_output_path};
@@ -112,8 +111,8 @@ pub struct ScreenshotRenderJob {
     pub plan: ScreenshotPlan,
     pub session: crate::model::session::TabSession,
     pub compiled_filters: Vec<crate::model::filter::FilterRule>,
-    pub client: ChanClient,
-    pub archive: Option<ArchiveStore>,
+    pub repo: ChanRepository,
+    pub is_private: bool,
     pub render_width: f32,
     pub render_height: f32,
     pub font_scale: f32,
@@ -135,8 +134,8 @@ impl ScreenshotRenderJob {
             plan: job.plan.clone(),
             session: job.session.clone(),
             compiled_filters: job.compiled_filters.clone(),
-            client: job.client.clone(),
-            archive: job.archive.clone(),
+            repo: job.repo.clone(),
+            is_private: job.is_private,
             render_width: job.render_width,
             render_height: job.render_height,
             font_scale: job.font_scale,
@@ -179,13 +178,13 @@ impl ScreenshotRenderJob {
         view_cache.ensure_comment_contents_for_posts(&session, &self.plan.post_nos);
 
         let media =
-            bough_iced::MediaCache::with_shared_private_bytes(self.client.private_bytes().clone());
+            bough_iced::MediaCache::with_shared_private_bytes(self.repo.private_bytes().clone());
         let ctx = ViewContext {
             tab_id: 0,
             tab_state: &session,
             view_cache: &view_cache,
-            client: &self.client,
-            archive: self.archive.as_ref(),
+            repo: &self.repo,
+            is_private: self.is_private,
             media: &media,
             viewport_width: self.render_width,
             viewport_height: self.render_height,
@@ -234,7 +233,7 @@ impl ScreenshotRenderJob {
 
         let mut saved_path = None;
         if let Some(dest) = self.save_dest {
-            ArchiveStore::write_atomic(&dest, &png_bytes)?;
+            MaintenanceRepo::write_atomic(&dest, &png_bytes)?;
             saved_path = Some(dest);
         }
 
@@ -377,6 +376,7 @@ mod tests {
     use crate::gui::app::state::ThreadViewMode;
     use crate::model::api::post::Post;
     use crate::model::api::Thread;
+    use crate::model::archive_store::ArchiveStore;
     use crate::model::settings::TestSandbox;
 
     #[tokio::test]
@@ -580,6 +580,9 @@ mod tests {
             .write_media_file(&thread_dir.join(format!("{tim_nested}.png")), &png_buf)
             .unwrap();
 
+        let repo = ChanRepository::with_fixtures(ChanSite::default(), sandbox.path());
+        repo.maintenance().warm_thread_media("g", 9200, &thread);
+
         let mut session = crate::model::session::TabSession::with_thread(thread);
         session.record_live_you_post(Some("g"), 9200, "pw");
         let _ = session.toggle_quote_at_path(vec![9200], 9201);
@@ -589,14 +592,13 @@ mod tests {
         let mut view_cache = crate::gui::app::state::ChanTabViewCache::new();
         view_cache.ensure_comment_contents(&session);
 
-        let client = ChanClient::with_fixtures(ChanSite::default());
-        let media = bough_iced::MediaCache::with_shared_private_bytes(client.private_bytes().clone());
+        let media = bough_iced::MediaCache::with_shared_private_bytes(repo.private_bytes().clone());
         let ctx = ViewContext {
             tab_id: 1,
             tab_state: &session,
             view_cache: &view_cache,
-            client: &client,
-            archive: Some(&store),
+            repo: &repo,
+            is_private: false,
             media: &media,
             viewport_width: 960.0,
             viewport_height: 800.0,

@@ -3,7 +3,10 @@ use bough_iced::{ExpandedMediaPlacement, ViewEvent, WidgetPlacement};
 use bough_runtime::{ClipboardPayload, GifAnimation};
 use iced::widget::Id;
 
-use crate::core::Message as CoreMessage;
+use crate::core::{
+    IngestionPhase, Message as CoreMessage, PreparedBoardData, PreparedCatalogData,
+    PreparedMergedData, PreparedThreadData, PreparedThreadError,
+};
 use crate::gui::components::PostStreamMessage;
 use crate::gui::components::archive_view::ArchiveMessage;
 use crate::gui::components::board_view::BoardMessage;
@@ -12,10 +15,11 @@ use crate::gui::components::chan_settings::SettingsMessage;
 use crate::gui::components::container_merged_view::MergedPostItem;
 use crate::gui::components::quick_reply::QuickReplyMessage;
 use crate::gui::iced_view::{ChanIcedEvent, ChanViewMessage};
-use crate::model::api::Thread;
 use crate::model::api::index::IndexPage;
+use crate::model::api::{ChanTaskError, Thread};
 use crate::model::command::AppCommand;
-use crate::model::tab::TabId;
+use crate::model::repository::ChanRepository;
+use crate::model::tab::{ChildThreadInfo, TabId};
 
 /// Iced UI & test dispatch convenience enum wrapping both [`CoreMessage`] domain events and
 /// [`ChanViewMessage`] presentation/bounds callbacks, converting into [`ChanIcedEvent`].
@@ -62,12 +66,6 @@ pub enum Message {
         placement: Option<WidgetPlacement>,
         scroller_id: Id,
     },
-    ThreadAutoUpdated {
-        tab_id: TabId,
-        board_code: String,
-        thread_no: u64,
-        result: Result<Thread, crate::model::api::ChanTaskError>,
-    },
     ScreenshotCompleted {
         tab_id: TabId,
         filename: String,
@@ -82,21 +80,32 @@ pub enum Message {
     PostStream(PostStreamMessage),
     QuickReply(QuickReplyMessage),
     QuickReplyForTab(TabId, QuickReplyMessage),
-    BoardLoaded {
+    PreparedBoardLoaded {
         tab_id: TabId,
-        result: Result<IndexPage, String>,
+        board_code: String,
+        page: u32,
+        phase: IngestionPhase,
+        result: Result<PreparedBoardData, String>,
     },
-    ThreadLoaded {
+    PreparedThreadLoaded {
         tab_id: TabId,
-        result: Result<Thread, crate::model::api::ChanTaskError>,
+        board_code: String,
+        thread_no: u64,
+        is_auto_update: bool,
+        phase: IngestionPhase,
+        result: Result<PreparedThreadData, PreparedThreadError>,
     },
-    MergedLoaded {
+    PreparedMergedLoaded {
         tab_id: TabId,
-        result: Result<Vec<MergedPostItem>, String>,
+        expected_child_ids: Vec<TabId>,
+        phase: IngestionPhase,
+        result: Result<PreparedMergedData, String>,
     },
-    CatalogLoaded {
+    PreparedCatalogLoaded {
         tab_id: TabId,
-        result: Result<crate::model::api::catalog::CatalogResponse, String>,
+        board_code: String,
+        phase: IngestionPhase,
+        result: Result<PreparedCatalogData, String>,
     },
     ArchiveThreadsLoaded {
         tab_id: TabId,
@@ -203,17 +212,6 @@ impl From<Message> for ChanIcedEvent {
                 placement,
                 scroller_id,
             }),
-            Message::ThreadAutoUpdated {
-                tab_id,
-                board_code,
-                thread_no,
-                result,
-            } => ViewEvent::Core(CoreMessage::ThreadAutoUpdated {
-                tab_id,
-                board_code,
-                thread_no,
-                result,
-            }),
             Message::ScreenshotCompleted {
                 tab_id,
                 filename,
@@ -237,18 +235,56 @@ impl From<Message> for ChanIcedEvent {
             Message::QuickReplyForTab(tid, qr) => {
                 ViewEvent::Core(CoreMessage::QuickReplyForTab(tid, qr))
             }
-            Message::BoardLoaded { tab_id, result } => {
-                ViewEvent::Core(CoreMessage::BoardLoaded { tab_id, result })
-            }
-            Message::ThreadLoaded { tab_id, result } => {
-                ViewEvent::Core(CoreMessage::ThreadLoaded { tab_id, result })
-            }
-            Message::MergedLoaded { tab_id, result } => {
-                ViewEvent::Core(CoreMessage::MergedLoaded { tab_id, result })
-            }
-            Message::CatalogLoaded { tab_id, result } => {
-                ViewEvent::Core(CoreMessage::CatalogLoaded { tab_id, result })
-            }
+            Message::PreparedBoardLoaded {
+                tab_id,
+                board_code,
+                page,
+                phase,
+                result,
+            } => ViewEvent::Core(CoreMessage::PreparedBoardLoaded {
+                tab_id,
+                board_code,
+                page,
+                phase,
+                result,
+            }),
+            Message::PreparedThreadLoaded {
+                tab_id,
+                board_code,
+                thread_no,
+                is_auto_update,
+                phase,
+                result,
+            } => ViewEvent::Core(CoreMessage::PreparedThreadLoaded {
+                tab_id,
+                board_code,
+                thread_no,
+                is_auto_update,
+                phase,
+                result,
+            }),
+            Message::PreparedMergedLoaded {
+                tab_id,
+                expected_child_ids,
+                phase,
+                result,
+            } => ViewEvent::Core(CoreMessage::PreparedMergedLoaded {
+                tab_id,
+                expected_child_ids,
+                phase,
+                result,
+            }),
+            Message::PreparedCatalogLoaded {
+                tab_id,
+                board_code,
+                phase,
+                result,
+            } => ViewEvent::Core(CoreMessage::PreparedCatalogLoaded {
+                tab_id,
+                board_code,
+                phase,
+                result,
+            }),
             Message::ArchiveThreadsLoaded { tab_id, result } => {
                 ViewEvent::Core(CoreMessage::ArchiveThreadsLoaded { tab_id, result })
             }
@@ -282,6 +318,91 @@ impl From<Message> for ChanIcedEvent {
                 result,
                 clipboard_payload,
             }),
+        }
+    }
+}
+
+impl Message {
+    pub fn prepared_thread(
+        repo: &ChanRepository,
+        is_private: bool,
+        tab_id: TabId,
+        board_code: impl Into<String>,
+        thread_no: u64,
+        is_auto_update: bool,
+        result: Result<Thread, ChanTaskError>,
+    ) -> Self {
+        let board_code = ChanRepository::clean_board(&board_code.into());
+        let prepared = repo
+            .scoped(is_private)
+            .prepare_thread_result_blocking(&board_code, thread_no, result);
+        Self::PreparedThreadLoaded {
+            tab_id,
+            board_code,
+            thread_no,
+            is_auto_update,
+            phase: if is_auto_update {
+                IngestionPhase::RemoteSynced
+            } else {
+                IngestionPhase::DirectSeed
+            },
+            result: prepared,
+        }
+    }
+
+    pub fn prepared_board(
+        repo: &ChanRepository,
+        is_private: bool,
+        tab_id: TabId,
+        board_code: impl Into<String>,
+        page: u32,
+        result: Result<IndexPage, String>,
+    ) -> Self {
+        let board_code = ChanRepository::clean_board(&board_code.into());
+        let scoped = repo.scoped(is_private);
+        let prepared = result.map(|index| scoped.prepare_board_data_blocking(&board_code, index));
+        Self::PreparedBoardLoaded {
+            tab_id,
+            board_code,
+            page,
+            phase: IngestionPhase::RemoteSynced,
+            result: prepared,
+        }
+    }
+
+    pub fn prepared_catalog(
+        repo: &ChanRepository,
+        is_private: bool,
+        tab_id: TabId,
+        board_code: impl Into<String>,
+        result: Result<crate::model::api::catalog::CatalogResponse, String>,
+    ) -> Self {
+        let board_code = ChanRepository::clean_board(&board_code.into());
+        let scoped = repo.scoped(is_private);
+        let prepared = result.map(|cat| scoped.prepare_catalog_data_blocking(&board_code, cat));
+        Self::PreparedCatalogLoaded {
+            tab_id,
+            board_code,
+            phase: IngestionPhase::RemoteSynced,
+            result: prepared,
+        }
+    }
+
+    pub fn prepared_merged(
+        repo: &ChanRepository,
+        is_private: bool,
+        tab_id: TabId,
+        children: &[ChildThreadInfo],
+        result: Result<Vec<MergedPostItem>, String>,
+    ) -> Self {
+        let expected_child_ids = children.iter().map(|c| c.tab_id).collect();
+        let scoped = repo.scoped(is_private);
+        let prepared = result.map(|posts| scoped.prepare_merged_posts_blocking(posts, children));
+        Self::PreparedMergedLoaded {
+            tab_id,
+            expected_child_ids,
+            phase: IngestionPhase::RemoteSynced,
+            result: prepared,
         }
     }
 }

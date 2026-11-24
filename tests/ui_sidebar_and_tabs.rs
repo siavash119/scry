@@ -320,12 +320,7 @@ fn test_background_tab_auto_updates_and_shows_unread_count() {
         ..Default::default()
     };
 
-    let _ = app.send(Message::ThreadAutoUpdated {
-        tab_id: t2,
-        board_code: "g".to_string(),
-        thread_no: 110111460,
-        result: Ok(updated_thread),
-    });
+    let _ = app.send_thread_auto_updated(t2, "g", 110111460, Ok(updated_thread));
 
     // Verify Tab 2 unread_count incremented by 3 in background
     let node = app.tree().get_node(t2).unwrap();
@@ -393,12 +388,7 @@ fn test_new_posts_badge_counter_lifecycle() {
         ..Default::default()
     };
 
-    let _ = app.send(Message::ThreadAutoUpdated {
-        tab_id: t1,
-        board_code: "g".to_string(),
-        thread_no: 110111460,
-        result: Ok(initial_thread),
-    });
+    let _ = app.send_thread_auto_updated(t1, "g", 110111460, Ok(initial_thread));
 
     assert_eq!(
         app.tree().get_node(t1).unwrap().badge.primary_count,
@@ -440,12 +430,7 @@ fn test_new_posts_badge_counter_lifecycle() {
         ..Default::default()
     };
 
-    let _ = app.send(Message::ThreadAutoUpdated {
-        tab_id: t1,
-        board_code: "g".to_string(),
-        thread_no: 110111460,
-        result: Ok(updated_thread),
-    });
+    let _ = app.send_thread_auto_updated(t1, "g", 110111460, Ok(updated_thread));
 
     assert_eq!(
         app.tree().get_node(t1).unwrap().badge.primary_count,
@@ -1010,12 +995,12 @@ fn test_unread_count_decreases_as_user_scrolls_to_new_posts() {
             ..Default::default()
         });
     }
-    let _ = app.send(Message::ThreadAutoUpdated {
-        tab_id: t1,
-        board_code: "g".to_string(),
-        thread_no: 999,
-        result: Ok(rschan::model::api::Thread::new(posts)),
-    });
+    let _ = app.send_thread_auto_updated(
+        t1,
+        "g",
+        999,
+        Ok(rschan::model::api::Thread::new(posts)),
+    );
 
     // 4 new posts arrive (total 14 posts, unread_count = 4)
     let mut updated_posts = Vec::new();
@@ -1035,12 +1020,12 @@ fn test_unread_count_decreases_as_user_scrolls_to_new_posts() {
         state.set_content_height(2000.0);
     }
 
-    let _ = app.send(Message::ThreadAutoUpdated {
-        tab_id: t1,
-        board_code: "g".to_string(),
-        thread_no: 999,
-        result: Ok(rschan::model::api::Thread::new(updated_posts)),
-    });
+    let _ = app.send_thread_auto_updated(
+        t1,
+        "g",
+        999,
+        Ok(rschan::model::api::Thread::new(updated_posts)),
+    );
 
     assert_eq!(app.tab(t1).unread_count(), 4);
     assert_eq!(app.tree().get_node(t1).unwrap().badge.primary_count, 4);
@@ -1088,12 +1073,12 @@ fn test_switching_to_tab_with_unread_posts_preserves_badge() {
             ..Default::default()
         })
         .collect();
-    let _ = app.send(Message::ThreadAutoUpdated {
-        tab_id: t1,
-        board_code: "g".to_string(),
-        thread_no: 100,
-        result: Ok(rschan::model::api::Thread::new(initial_posts)),
-    });
+    let _ = app.send_thread_auto_updated(
+        t1,
+        "g",
+        100,
+        Ok(rschan::model::api::Thread::new(initial_posts)),
+    );
 
     // User is positioned at post 4 (scroll_y = 200.0)
     {
@@ -1118,12 +1103,12 @@ fn test_switching_to_tab_with_unread_posts_preserves_badge() {
             ..Default::default()
         })
         .collect();
-    let _ = app.send(Message::ThreadAutoUpdated {
-        tab_id: t1,
-        board_code: "g".to_string(),
-        thread_no: 100,
-        result: Ok(rschan::model::api::Thread::new(updated_posts)),
-    });
+    let _ = app.send_thread_auto_updated(
+        t1,
+        "g",
+        100,
+        Ok(rschan::model::api::Thread::new(updated_posts)),
+    );
 
     // Verify unread count is 5 on both node and state
     assert_eq!(app.tree().get_node(t1).unwrap().badge.primary_count, 5);
@@ -1210,10 +1195,7 @@ fn test_first_tab_switch_after_launch_preserves_unread_count() {
             ..Default::default()
         })
         .collect();
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: t2,
-        result: Ok(rschan::model::api::Thread::new(posts)),
-    });
+    let _ = app.send_thread_loaded(t2, Ok(rschan::model::api::Thread::new(posts)));
 
     // Unread count MUST STILL BE 5 (user has not scrolled down yet!)
     assert_eq!(app.tab(t2).unread_count(), 5);
@@ -1355,10 +1337,7 @@ fn test_native_text_ellipsis_for_tab_titles_and_catalog_content() {
         }),
     );
 
-    let _ = app.send(Message::CatalogLoaded {
-        tab_id: cat_id,
-        result: Ok(catalog),
-    });
+    let _ = app.send_catalog_loaded(cat_id, Ok(catalog));
 
     // Render catalog view with overflowing post content
     let _view = app.view();
@@ -1883,8 +1862,9 @@ fn test_private_tabs_and_private_windows_ephemeral_storage_and_history_cleanup()
         let topo = app.chan_topology();
         let (chan, tabs) = app.chan_with_tabs();
         assert!(
-            chan.archive_for_tab(tabs, topo, priv_tab_id).is_none(),
-            "Private tabs must resolve archive_for_tab == None (never ArchiveStore)"
+            chan.scoped_repo_for_tab(tabs, topo, priv_tab_id)
+                .is_private(),
+            "Private tabs must resolve ScopedChanRepo::is_private() == true (never ArchiveStore)"
         );
     }
 
@@ -1900,14 +1880,15 @@ fn test_private_tabs_and_private_windows_ephemeral_storage_and_history_cleanup()
     let _ = app.view();
     let _ = app.sidebar(SidebarMessage::CloseContextMenu);
 
-    // 3. Verify private media writes only to shared in-memory `MediaCache` / `ChanClient` buffer and never to disk
+    // 3. Verify private media writes only to shared in-memory `MediaCache` / `ChanRepository` buffer and never to disk
     let fake_jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
     let priv_thumb_key =
         ChanClient::private_thread_thumbnail_filename_key("g", 110203754, "99999s.jpg");
     app.chan()
-        .client
+        .repo
+        .scoped(true)
         .store_private_media(priv_thumb_key.clone(), fake_jpeg.to_vec());
-    assert!(app.chan().client.has_valid_private_media(&priv_thumb_key));
+    assert!(app.chan().repo.has_valid_private_media(&priv_thumb_key));
     assert!(app.shell.media_cache().has_private_bytes(&priv_thumb_key));
     assert!(
         priv_thumb_key.is_ephemeral() && !priv_thumb_key.exists_on_disk(),
@@ -1969,7 +1950,7 @@ fn test_private_tabs_and_private_windows_ephemeral_storage_and_history_cleanup()
         "Closing the last private window must clear private_closed_windows"
     );
     assert!(
-        !app.chan().client.has_valid_private_media(&priv_thumb_key)
+        !app.chan().repo.has_valid_private_media(&priv_thumb_key)
             && !app.shell.media_cache().has_private_bytes(&priv_thumb_key),
         "Closing the last private window must purge in-memory private media cache"
     );
@@ -2138,10 +2119,7 @@ fn test_url_visited_thread_uses_same_auto_default_title_as_catalog_and_board_ind
     let url_tab_sub = app.active_tab_id().unwrap();
     assert_eq!(app.tree().get_node(url_tab_sub).unwrap().title, "/g/ - #610000");
 
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: url_tab_sub,
-        result: Ok(Thread::new(vec![op_with_sub.clone()])),
-    });
+    let _ = app.send_thread_loaded(url_tab_sub, Ok(Thread::new(vec![op_with_sub.clone()])));
     assert_eq!(
         app.tree().get_node(url_tab_sub).unwrap().title,
         board_expected_sub,
@@ -2179,10 +2157,7 @@ fn test_url_visited_thread_uses_same_auto_default_title_as_catalog_and_board_ind
     let _ = app.sidebar(SidebarMessage::UrlInputChanged("/g/thread/610001".to_string()));
     let _ = app.sidebar(SidebarMessage::UrlSubmitted);
     let url_tab_body = app.active_tab_id().unwrap();
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id: url_tab_body,
-        result: Ok(Thread::new(vec![op_body_only.clone()])),
-    });
+    let _ = app.send_thread_loaded(url_tab_body, Ok(Thread::new(vec![op_body_only.clone()])));
     assert_eq!(
         app.tree().get_node(url_tab_body).unwrap().title,
         board_expected_body,
@@ -2198,11 +2173,11 @@ fn test_url_visited_thread_uses_same_auto_default_title_as_catalog_and_board_ind
         app.tree().get_node(url_tab_body).unwrap().title,
         "Pinned ThinkPad Notes"
     );
-    let _ = app.send(Message::ThreadAutoUpdated {
-        tab_id: url_tab_body,
-        board_code: "g".to_string(),
-        thread_no: 610_001,
-        result: Ok(Thread::new(vec![
+    let _ = app.send_thread_auto_updated(
+        url_tab_body,
+        "g",
+        610_001,
+        Ok(Thread::new(vec![
             op_body_only,
             Post {
                 no: 610_002,
@@ -2213,7 +2188,7 @@ fn test_url_visited_thread_uses_same_auto_default_title_as_catalog_and_board_ind
                 ..Default::default()
             },
         ])),
-    });
+    );
     assert_eq!(
         app.tree().get_node(url_tab_body).unwrap().title,
         "Pinned ThinkPad Notes",

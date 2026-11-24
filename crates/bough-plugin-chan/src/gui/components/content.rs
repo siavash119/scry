@@ -30,8 +30,7 @@ impl ContentArea {
         let post_card_width_mode = plugin.settings.post_card_width_mode;
         let post_card_max_width = plugin.settings.effective_post_card_max_width();
         let is_private = plugin_ctx.is_private || snap.is_tab_private(tab_id);
-        let client = &plugin.client;
-        let archive = (!is_private).then_some(&plugin.archive);
+        let repo = &plugin.repo;
         let media = snap.media;
         let p = plugin_ctx.palette;
         let image_scaling_mode = plugin_ctx.image_scaling_mode;
@@ -87,8 +86,8 @@ impl ContentArea {
                 tab_id,
                 tab_state,
                 view_cache,
-                client,
-                archive,
+                repo,
+                is_private,
                 media,
                 viewport_width: vp_w,
                 viewport_height: vp_h,
@@ -180,8 +179,7 @@ impl ContentArea {
         let post_card_width_mode = plugin.settings.post_card_width_mode;
         let post_card_max_width = plugin.settings.effective_post_card_max_width();
         let is_private = plugin_ctx.is_private || snap.is_tab_private(container_id);
-        let client = &plugin.client;
-        let archive = (!is_private).then_some(&plugin.archive);
+        let repo = &plugin.repo;
         let media = snap.media;
         let p = plugin_ctx.palette;
         let image_scaling_mode = plugin_ctx.image_scaling_mode;
@@ -212,8 +210,8 @@ impl ContentArea {
                 tab_id: container_id,
                 tab_state,
                 view_cache,
-                client,
-                archive,
+                repo,
+                is_private,
                 media,
                 viewport_width: vp_w,
                 viewport_height: vp_h,

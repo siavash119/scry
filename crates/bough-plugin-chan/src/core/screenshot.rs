@@ -7,9 +7,8 @@ use bough_core::{CustomColors, PluginTabStore};
 use bough_runtime::ClipboardPayload;
 
 use crate::core::{ChanCore, ChanTopology};
-use crate::model::api::ChanClient;
-use crate::model::archive_store::ArchiveStore;
 use crate::model::filter::FilterRule;
+use crate::model::repository::{ChanRepository, MaintenanceRepo};
 use crate::model::session::{ScreenshotPlan, ScreenshotScope, TabSession, ThreadViewMode};
 use crate::model::settings::{AppSettings, PostCardWidthMode};
 use crate::model::tab::{ChanRoute, TabId, TabKind};
@@ -52,8 +51,8 @@ pub struct ChanScreenshotJob {
     pub plan: ScreenshotPlan,
     pub session: TabSession,
     pub compiled_filters: Vec<FilterRule>,
-    pub client: ChanClient,
-    pub archive: Option<ArchiveStore>,
+    pub repo: ChanRepository,
+    pub is_private: bool,
     pub render_width: f32,
     pub render_height: f32,
     pub font_scale: f32,
@@ -87,11 +86,10 @@ impl ChanScreenshotJob {
         }
 
         let is_private = core.is_tab_private(tabs, topo, tab_id);
-        let mut client = core.client.clone();
-        client.bind_private_bytes(bough_runtime::snapshot_shared_private_bytes(
-            core.client.private_bytes(),
+        let mut repo = core.repo.clone();
+        repo.bind_private_bytes(bough_runtime::snapshot_shared_private_bytes(
+            core.repo.private_bytes(),
         ));
-        let archive = core.archive_for_tab(tabs, topo, tab_id).cloned();
         let effective_theme = core.effective_theme_colors();
         let state = tabs.entry_or_default(tab_id, is_private);
         let plan = state
@@ -147,8 +145,8 @@ impl ChanScreenshotJob {
             plan,
             session,
             compiled_filters: core.compiled_filters.clone(),
-            client,
-            archive,
+            repo,
+            is_private,
             render_width,
             render_height,
             font_scale: core.settings.effective_post_font_scale(),
@@ -170,7 +168,7 @@ impl ChanScreenshotJob {
     ) -> Result<RenderedScreenshot, String> {
         let mut saved_path = None;
         if let Some(ref dest) = self.save_dest {
-            ArchiveStore::write_atomic(dest, &raw.png_bytes)?;
+            MaintenanceRepo::write_atomic(dest, &raw.png_bytes)?;
             saved_path = Some(dest.clone());
         }
         Ok(RenderedScreenshot {
@@ -209,8 +207,8 @@ impl ChanScreenshotJob {
             plan,
             session,
             compiled_filters: Vec::new(),
-            client: ChanClient::with_fixtures(prep.settings.site.clone()),
-            archive: Some(ArchiveStore::new(&prep.storage_dir)),
+            repo: prep.repo.clone(),
+            is_private: false,
             render_width,
             render_height: 900.0,
             font_scale,

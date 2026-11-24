@@ -134,11 +134,101 @@ pub fn chan_tree_to_shell_tree(tree: &TabTree<ChanRoute>) -> TabTree<PluginRoute
     out
 }
 
+fn is_tab_disk_seeded_in(shell: &BrowserShell, _temp_dir: &std::path::Path, tab_id: TabId) -> bool {
+    let Some(chan) = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID) else {
+        return false;
+    };
+    if !chan.repo.is_fixture() {
+        return false;
+    }
+    let Some(node) = shell.workspace().get_tab(tab_id) else {
+        return false;
+    };
+    let archives_dir = &chan.settings.storage_directory;
+    match shell_tab_kind_to_chan(&node.kind) {
+        Some(TabKind::View(ChanRoute::Archive { .. })) => false,
+        Some(TabKind::View(ChanRoute::Thread {
+            board_code,
+            thread_no,
+            ..
+        })) => {
+            if !archives_dir.exists() {
+                return false;
+            }
+            chan.repo.maintenance().invalidate_negative_caches();
+            chan.repo
+                .maintenance()
+                .archive()
+                .load_thread(&board_code, thread_no)
+                .is_some()
+        }
+        Some(TabKind::View(ChanRoute::Board {
+            board_code, page, ..
+        })) => {
+            let clean_b = rschan::model::repository::ChanRepository::clean_board(&board_code);
+            archives_dir
+                .join(&clean_b)
+                .join("index")
+                .join(format!("index_page_{page}.json"))
+                .exists()
+                || archives_dir
+                    .join(&clean_b)
+                    .join(format!("index_page_{page}.json"))
+                    .exists()
+        }
+        Some(TabKind::View(ChanRoute::Catalog { board_code, .. })) => {
+            let clean_b = rschan::model::repository::ChanRepository::clean_board(&board_code);
+            archives_dir
+                .join(&clean_b)
+                .join("index")
+                .join("catalog.json")
+                .exists()
+                || archives_dir.join(&clean_b).join("catalog.json").exists()
+        }
+        Some(TabKind::Container) => {
+            let already_merged = shell
+                .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+                .and_then(|tabs| tabs.get(tab_id))
+                .is_some_and(|s| !s.merged_posts().is_empty());
+            if already_merged {
+                return false;
+            }
+            let topo = PluginTopology::new(shell.workspace(), CHAN_PLUGIN_ID, Some(tab_id), &[]);
+            let children = rschan::ChanCore::collect_child_threads(topo, tab_id);
+            let has_in_ram = shell
+                .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+                .is_some_and(|tabs| {
+                    children
+                        .iter()
+                        .any(|c| tabs.get(c.tab_id).is_some_and(|s| s.thread_data().is_some()))
+                });
+            if has_in_ram {
+                return true;
+            }
+            if !archives_dir.exists() {
+                return false;
+            }
+            chan.repo.maintenance().invalidate_negative_caches();
+            children.iter().any(|c| {
+                chan.repo
+                    .maintenance()
+                    .archive()
+                    .load_thread(&c.board_code, c.thread_no)
+                    .is_some()
+            })
+        }
+        _ => false,
+    }
+}
+
 fn configure_sandboxed_chan(shell: &mut BrowserShell, temp_dir: &std::path::Path) {
     let test_storage_dir = temp_dir.join("archives");
     let test_screenshots_dir = temp_dir.join("screenshots");
     let test_cookie_path = temp_dir.join("cookies.json");
     let priv_bytes = shell.media_cache().private_bytes().clone();
+
+    shell.enable_headless_task_capture();
+    shell.clear_pending_plugin_tasks();
 
     if let Some(chan) = shell.plugin_mut::<ChanPlugin>(CHAN_PLUGIN_ID) {
         chan.settings.storage_directory = test_storage_dir;
@@ -146,9 +236,18 @@ fn configure_sandboxed_chan(shell: &mut BrowserShell, temp_dir: &std::path::Path
         chan.cookie_store.set_cookie_path(Some(test_cookie_path));
         chan.compiled_filters = chan.settings.compile_filters();
         chan.settings_state.sync_from_settings(&chan.settings);
-        chan.rebuild_archive();
-        chan.rebuild_client();
-        chan.client.bind_private_bytes(priv_bytes);
+        chan.rebuild_repo_storage();
+        chan.rebuild_repo_transport();
+        chan.repo.bind_private_bytes(priv_bytes);
+    }
+
+    if let Some(active_id) = shell.focused_tree().and_then(|t| t.active_tab_id)
+        && is_tab_disk_seeded_in(shell, temp_dir, active_id)
+    {
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(active_id)));
+        shell.settle_plugin_tasks();
+    } else {
+        shell.clear_pending_plugin_tasks();
     }
 }
 
@@ -158,6 +257,7 @@ pub fn create_test_app() -> TestApp {
 
     let profile = ShellProfile::sandboxed("rschan", "rschan", true, &temp_dir);
     let mut router = ViewRouter::new();
+    router.enable_headless_task_capture();
     router.register_plugin(ChanPlugin::new_plugin());
 
     let mut tree = TabTree::new();
@@ -189,6 +289,7 @@ pub fn create_test_app_with_shell_tree(
 ) -> TestApp {
     let profile = ShellProfile::sandboxed("rschan", "rschan", true, &temp_dir);
     let mut router = ViewRouter::new();
+    router.enable_headless_task_capture();
     router.register_plugin(ChanPlugin::new_plugin());
     let (mut shell, _) = BrowserShell::new_with_tree(profile, router, tree);
     configure_sandboxed_chan(&mut shell, &temp_dir);
@@ -375,10 +476,32 @@ impl TestApp {
     pub fn reset_empty_tree(&mut self) {
         let profile = ShellProfile::sandboxed("rschan", "rschan", true, &self.temp_dir);
         let mut router = ViewRouter::new();
+        router.enable_headless_task_capture();
         router.register_plugin(ChanPlugin::new_plugin());
         let (mut shell, _) = BrowserShell::new_with_tree(profile, router, TabTree::new());
         configure_sandboxed_chan(&mut shell, &self.temp_dir);
         self.shell = shell;
+    }
+
+    pub fn settle_tasks(&mut self) {
+        self.shell.settle_plugin_tasks();
+    }
+
+    pub async fn settle_tasks_async(&mut self) {
+        self.shell.settle_plugin_tasks_async().await;
+    }
+
+    fn settle_active_if_disk_seeded(&mut self) {
+        if !self.chan().repo.is_fixture() {
+            return;
+        }
+        if let Some(active_id) = self.active_tab_id()
+            && is_tab_disk_seeded_in(&self.shell, &self.temp_dir, active_id)
+        {
+            self.shell.settle_plugin_tasks();
+        } else {
+            self.shell.clear_pending_plugin_tasks();
+        }
     }
 
     pub fn chan_topology(&self) -> ChanTopology<'_> {
@@ -447,6 +570,7 @@ impl TestApp {
             let st = self.tabs_mut().entry_or_default(id, is_priv);
             st.ensure_default_viewport(vp_w, vp_h);
         }
+        self.settle_active_if_disk_seeded();
         id
     }
 
@@ -471,6 +595,9 @@ impl TestApp {
             let st = self.tabs_mut().entry_or_default(id, true);
             st.ensure_default_viewport(vp_w, vp_h);
         }
+        if self.chan().repo.is_fixture() {
+            self.shell.clear_pending_plugin_tasks();
+        }
         id
     }
 
@@ -486,19 +613,194 @@ impl TestApp {
         let vp_h = self.chan().default_state.viewport_height();
         let st = self.tabs_mut().entry_or_default(id, is_priv);
         st.ensure_default_viewport(vp_w, vp_h);
+        self.settle_active_if_disk_seeded();
         id
     }
 
     pub fn select_tab(&mut self, id: TabId) -> iced::Task<ShellMessage> {
-        self.shell
-            .update(ShellMessage::Sidebar(SidebarMessage::TabSelected(id)))
+        let task = self
+            .shell
+            .update(ShellMessage::Sidebar(SidebarMessage::TabSelected(id)));
+        self.settle_active_if_disk_seeded();
+        task
     }
 
     pub fn send(&mut self, msg: impl IntoChanTestEvent) -> iced::Task<ShellMessage> {
-        self.shell.update(ShellMessage::Plugin(RouterMessage::new(
+        let ev = msg.into_chan_event();
+        let is_timer_only_completion = matches!(
+            &ev,
+            ViewEvent::Core(
+                rschan::core::Message::ScreenshotCompleted { .. }
+                    | rschan::core::Message::SequenceScreenshotCompleted(_)
+                    | rschan::core::Message::CommandTriggered(
+                        AppCommand::ScreenshotSelectedPosts | AppCommand::ScreenshotThread
+                    )
+                    | rschan::core::Message::QuickReply(
+                        rschan::core::QuickReplyMessage::CaptchaLoaded { .. }
+                    )
+                    | rschan::core::Message::QuickReplyForTab(
+                        _,
+                        rschan::core::QuickReplyMessage::CaptchaLoaded { .. }
+                    )
+            )
+        );
+        let should_settle_fixture_io = self.chan().repo.is_fixture()
+            && matches!(
+                &ev,
+                ViewEvent::Core(
+                    rschan::core::Message::Archive(_)
+                        | rschan::core::Message::OpenArchive { .. }
+                        | rschan::core::Message::PostStream(
+                            rschan::core::PostStreamMessage::TogglePostYou(_)
+                        )
+                        | rschan::core::Message::Board(
+                            rschan::core::BoardMessage::TogglePostYou(_)
+                                | rschan::core::BoardMessage::OpenArchive(_)
+                        )
+                        | rschan::core::Message::QuickReply(
+                            rschan::core::QuickReplyMessage::ToggleYouPost { .. }
+                        )
+                        | rschan::core::Message::QuickReplyForTab(
+                            _,
+                            rschan::core::QuickReplyMessage::ToggleYouPost { .. }
+                        )
+                        | rschan::core::Message::CommandTriggered(
+                            AppCommand::TogglePostYou | AppCommand::OpenArchive
+                        )
+                )
+            );
+        let task = self
+            .shell
+            .update(ShellMessage::Plugin(RouterMessage::new(CHAN_PLUGIN_ID, ev)));
+        if is_timer_only_completion {
+            if self.chan().repo.is_fixture() {
+                self.shell.clear_pending_plugin_tasks();
+            }
+        } else if should_settle_fixture_io {
+            self.shell.settle_plugin_tasks();
+        } else {
+            self.settle_active_if_disk_seeded();
+        }
+        task
+    }
+
+    pub fn send_thread_loaded(
+        &mut self,
+        tab_id: TabId,
+        result: Result<rschan::model::api::Thread, rschan::model::api::ChanTaskError>,
+    ) -> iced::Task<ShellMessage> {
+        let (board_code, thread_no) = match self.chan_route_of(tab_id) {
+            Some(ChanRoute::Thread {
+                board_code,
+                thread_no,
+                ..
+            }) => (board_code, thread_no),
+            _ => {
+                let fallback_no = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|t| t.op().map(|p| p.no))
+                    .unwrap_or(1);
+                ("g".to_string(), fallback_no)
+            }
+        };
+        let is_priv = self.is_tab_private(tab_id);
+        let repo = self.chan().repo.clone();
+        let msg = Message::prepared_thread(&repo, is_priv, tab_id, board_code, thread_no, false, result);
+        let task = self.shell.update(ShellMessage::Plugin(RouterMessage::new(
             CHAN_PLUGIN_ID,
             msg.into_chan_event(),
-        )))
+        )));
+        if self.chan().repo.is_fixture() {
+            self.shell.settle_plugin_tasks();
+        }
+        task
+    }
+
+    pub fn send_thread_auto_updated(
+        &mut self,
+        tab_id: TabId,
+        board_code: impl Into<String>,
+        thread_no: u64,
+        result: Result<rschan::model::api::Thread, rschan::model::api::ChanTaskError>,
+    ) -> iced::Task<ShellMessage> {
+        let is_priv = self.is_tab_private(tab_id);
+        let repo = self.chan().repo.clone();
+        let msg = Message::prepared_thread(&repo, is_priv, tab_id, board_code, thread_no, true, result);
+        let task = self.shell.update(ShellMessage::Plugin(RouterMessage::new(
+            CHAN_PLUGIN_ID,
+            msg.into_chan_event(),
+        )));
+        if self.chan().repo.is_fixture() {
+            self.shell.settle_plugin_tasks();
+        }
+        task
+    }
+
+    pub fn send_board_loaded(
+        &mut self,
+        tab_id: TabId,
+        result: Result<rschan::model::api::index::IndexPage, String>,
+    ) -> iced::Task<ShellMessage> {
+        let (board_code, page) = match self.chan_route_of(tab_id) {
+            Some(ChanRoute::Board {
+                board_code, page, ..
+            }) => (board_code, page),
+            _ => ("g".to_string(), 1),
+        };
+        let is_priv = self.is_tab_private(tab_id);
+        let repo = self.chan().repo.clone();
+        let msg = Message::prepared_board(&repo, is_priv, tab_id, board_code, page, result);
+        let task = self.shell.update(ShellMessage::Plugin(RouterMessage::new(
+            CHAN_PLUGIN_ID,
+            msg.into_chan_event(),
+        )));
+        if self.chan().repo.is_fixture() {
+            self.shell.settle_plugin_tasks();
+        }
+        task
+    }
+
+    pub fn send_catalog_loaded(
+        &mut self,
+        tab_id: TabId,
+        result: Result<rschan::model::api::catalog::CatalogResponse, String>,
+    ) -> iced::Task<ShellMessage> {
+        let board_code = match self.chan_route_of(tab_id) {
+            Some(ChanRoute::Catalog { board_code, .. }) => board_code,
+            Some(ChanRoute::Board { board_code, .. }) => board_code,
+            _ => "g".to_string(),
+        };
+        let is_priv = self.is_tab_private(tab_id);
+        let repo = self.chan().repo.clone();
+        let msg = Message::prepared_catalog(&repo, is_priv, tab_id, board_code, result);
+        let task = self.shell.update(ShellMessage::Plugin(RouterMessage::new(
+            CHAN_PLUGIN_ID,
+            msg.into_chan_event(),
+        )));
+        if self.chan().repo.is_fixture() {
+            self.shell.settle_plugin_tasks();
+        }
+        task
+    }
+
+    pub fn send_merged_loaded(
+        &mut self,
+        tab_id: TabId,
+        result: Result<Vec<rschan::model::session::MergedPostItem>, String>,
+    ) -> iced::Task<ShellMessage> {
+        let children = rschan::ChanCore::collect_child_threads(self.chan_topology(), tab_id);
+        let is_priv = self.is_tab_private(tab_id);
+        let repo = self.chan().repo.clone();
+        let msg = Message::prepared_merged(&repo, is_priv, tab_id, &children, result);
+        let task = self.shell.update(ShellMessage::Plugin(RouterMessage::new(
+            CHAN_PLUGIN_ID,
+            msg.into_chan_event(),
+        )));
+        if self.chan().repo.is_fixture() {
+            self.shell.settle_plugin_tasks();
+        }
+        task
     }
 
     pub fn cmd(&mut self, cmd: AppCommand) -> iced::Task<ShellMessage> {
@@ -506,7 +808,9 @@ impl TestApp {
     }
 
     pub fn shell_cmd(&mut self, cmd: ShellCommand) -> iced::Task<ShellMessage> {
-        self.shell.update(ShellMessage::ShellCmd(cmd))
+        let task = self.shell.update(ShellMessage::ShellCmd(cmd));
+        self.settle_active_if_disk_seeded();
+        task
     }
 
     #[allow(dead_code)]
@@ -520,16 +824,22 @@ impl TestApp {
     }
 
     pub fn sidebar(&mut self, msg: SidebarMessage<RouterHeaderAction>) -> iced::Task<ShellMessage> {
-        self.shell.update(ShellMessage::Sidebar(msg))
+        let task = self.shell.update(ShellMessage::Sidebar(msg));
+        self.settle_active_if_disk_seeded();
+        task
     }
 
     pub fn open_archive_from_sidebar(&mut self) -> iced::Task<ShellMessage> {
-        self.sidebar(SidebarMessage::HeaderAction(
+        let task = self.sidebar(SidebarMessage::HeaderAction(
             RouterHeaderAction::PluginAction {
                 plugin_id: CHAN_PLUGIN_ID.to_string(),
                 action_id: "open_archives".to_string(),
             },
-        ))
+        ));
+        if self.chan().repo.is_fixture() {
+            self.shell.settle_plugin_tasks();
+        }
+        task
     }
 
     pub fn open_settings_from_sidebar(&mut self) -> iced::Task<ShellMessage> {

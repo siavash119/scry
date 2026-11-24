@@ -295,7 +295,7 @@ fn test_egui_external_archive_404_provenance_subposts_toggle_readonly_destinatio
         );
         chan.settings.external_archives = vec![loopback_desu_provider(&rig.archive_base)];
         chan.settings_state.sync_from_settings(&chan.settings);
-        chan.rebuild_client();
+        chan.rebuild_repo_transport();
     }
 
     let ctx = egui::Context::default();
@@ -602,17 +602,24 @@ async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_dest
         );
         chan.settings.external_archives = vec![loopback_desu_provider(&rig.archive_base)];
         chan.settings_state.sync_from_settings(&chan.settings);
-        chan.rebuild_client();
+        chan.rebuild_repo_transport();
     }
 
-    // 1. Fetch 404'd thread 77700 through `ChanClient` (recovers from loopback FoolFuuka archive)
-    //    and deliver `Message::ThreadLoaded` to `ChanIcedView`!
+    // 1. Fetch 404'd thread 77700 through `ChanRepository` (recovers from loopback FoolFuuka archive)
+    //    and deliver `PreparedThreadLoaded` to `ChanIcedView`!
     let recovered = app
         .chan()
-        .client
-        .fetch_thread("g", 77700, Some(&app.chan().archive))
+        .repo
+        .scoped(false)
+        .fetch_thread_prepared(
+            "g",
+            77700,
+            None,
+            rschan::model::api::RequestPriority::Interactive,
+        )
         .await
-        .expect("recover 404 thread from loopback FoolFuuka");
+        .expect("recover 404 thread from loopback FoolFuuka")
+        .thread;
     assert!(
         rig.chan_hits.load(Ordering::SeqCst) >= 1 && rig.archive_hits.load(Ordering::SeqCst) >= 1,
         "expected loopback ChanSite 404 + FoolFuuka fallback hit"
@@ -629,10 +636,7 @@ async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_dest
         TabKind::thread("g", 77700, "Recovered Systems Thread", "4chan"),
     );
     let _ = app.select_tab(tab_id);
-    let _ = app.send(Message::ThreadLoaded {
-        tab_id,
-        result: Ok(recovered),
-    });
+    let _ = app.send_thread_loaded(tab_id, Ok(recovered));
     {
         let st = app.tab_mut(tab_id);
         st.set_viewport_size(1280.0, 900.0);

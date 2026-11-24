@@ -15,7 +15,8 @@ use bough_runtime::{
 };
 
 use crate::core::tasks::{
-    fetch_archive_threads, fetch_board, fetch_catalog, fetch_thread, fetch_thread_from_post_url,
+    fetch_archive_threads, fetch_thread_from_post_url, load_board_initial, load_catalog_initial,
+    load_thread_initial,
 };
 use crate::core::{
     CHAN_PLUGIN_ID, ChanCore, ChanOutcome, ChanSettingsState, ChanTopology, Message,
@@ -26,6 +27,7 @@ use crate::model::command::{
     AppCommand, KeyPressAction, KeyPressContext, default_keybinds, resolve_key_press,
 };
 use crate::model::cookie_store::ChanCookieStore;
+use crate::model::repository::MediaQuery;
 use crate::model::session::ThreadViewMode;
 use crate::model::settings::{AppSettings, chan_settings_section_spec};
 use crate::model::tab::{ChanRoute, TabKind};
@@ -35,44 +37,44 @@ impl ChanCore {
         self.current_modifiers = ctx.modifiers;
         self.window_width = ctx.window_size.width;
         self.window_height = ctx.window_size.height;
-        if self.archive.storage_dir() != self.settings.storage_directory {
-            self.rebuild_archive();
+        if self.repo.maintenance().storage_dir() != self.settings.storage_directory {
+            self.rebuild_repo_storage();
         }
-        if self.client.site != self.settings.site
-            || self.client.is_fixture() != self.should_use_fixture_transport()
+        if self.repo.site() != &self.settings.site
+            || self.repo.is_fixture() != self.should_use_fixture_transport()
         {
-            self.rebuild_client();
+            self.rebuild_repo_transport();
         } else {
             let desired = self.settings.rate_limit_config();
-            if self.client.rate_limit_config() != desired {
-                self.client.apply_rate_limits(desired);
+            if self.repo.rate_limit_config() != desired {
+                self.repo.apply_rate_limits(desired);
             }
             let desired_archives = self.effective_client_external_archives();
-            if self.client.external_archives() != desired_archives {
-                self.client.set_external_archives(desired_archives);
+            if self.repo.external_archives() != desired_archives {
+                self.repo.set_external_archives(desired_archives);
                 self.cookie_store
                     .sync_domain_specs(&self.settings.site, &self.settings.external_archives);
             }
-            if self.client.auto_archive() != self.settings.auto_archive {
-                self.client.set_auto_archive(self.settings.auto_archive);
+            if self.repo.auto_archive() != self.settings.auto_archive {
+                self.repo.set_auto_archive(self.settings.auto_archive);
             }
             let desired_ua = self.effective_default_user_agent();
-            if self.client.default_user_agent() != desired_ua {
-                self.client.set_default_user_agent(desired_ua);
+            if self.repo.default_user_agent() != desired_ua {
+                self.repo.set_default_user_agent(desired_ua);
             }
-            if self.client.use_account_cookies_in_private_tabs()
+            if self.repo.use_account_cookies_in_private_tabs()
                 != self.use_account_cookies_in_private_tabs
             {
-                self.client
+                self.repo
                     .set_use_account_cookies_in_private_tabs(self.use_account_cookies_in_private_tabs);
             }
-            if self.client.is_sandboxed() != self.is_sandboxed() {
-                self.client.set_is_sandboxed(self.is_sandboxed());
+            if self.repo.is_sandboxed() != self.is_sandboxed() {
+                self.repo.set_is_sandboxed(self.is_sandboxed());
             }
         }
         self.default_state
             .set_show_archive_subposts(self.settings.show_archive_subposts);
-        self.client.bind_private_bytes(media.private_bytes().clone());
+        self.repo.bind_private_bytes(media.private_bytes().clone());
     }
 
     fn apply_pending_fragment_post(
@@ -121,8 +123,8 @@ impl ChanCore {
         let mut state = ChanSettingsState::new(&self.settings);
         state.sync_cookies(&self.cookie_store);
         self.settings_state = state;
-        self.rebuild_archive();
-        self.rebuild_client();
+        self.rebuild_repo_storage();
+        self.rebuild_repo_transport();
     }
 
     fn handle_session_tree_loaded(
@@ -453,8 +455,8 @@ impl PluginCore for ChanCore {
         let mut state = ChanSettingsState::new(&self.settings);
         state.sync_cookies(&self.cookie_store);
         self.settings_state = state;
-        self.rebuild_archive();
-        self.rebuild_client();
+        self.rebuild_repo_storage();
+        self.rebuild_repo_transport();
     }
 
     fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
@@ -498,7 +500,7 @@ impl PluginCore for ChanCore {
                         .insert((clean.clone(), thread_no), post_no);
                 }
                 let title = (!_is_private)
-                    .then(|| self.public_cross_threads.get(&(clean, thread_no)))
+                    .then(|| self.repo.get_public_cross_thread(&clean, thread_no))
                     .flatten()
                     .map(|t| t.default_tab_title(&board_code, thread_no))
                     .unwrap_or_else(|| format!("/{}/ - #{}", board_code, thread_no));
@@ -691,8 +693,7 @@ impl PluginCore for ChanCore {
             } => {
                 let mut out = ChanOutcome::none();
                 self.apply_pending_fragment_post(tabs, tab_id, &route, is_private);
-                let store = (!is_private).then(|| self.archive.clone());
-                let tab_client = self.client.for_tab(is_private);
+                let scoped_repo = self.repo.scoped(is_private);
                 let task = match &route {
                     ChanRoute::Thread {
                         board_code,
@@ -701,13 +702,7 @@ impl PluginCore for ChanCore {
                     } => {
                         let key = (board_code.trim_matches('/').to_lowercase(), *thread_no);
                         if self.pending_post_url_lookups.remove(&key) {
-                            fetch_thread_from_post_url(
-                                tab_client,
-                                store,
-                                tab_id,
-                                board_code,
-                                *thread_no,
-                            )
+                            fetch_thread_from_post_url(scoped_repo, tab_id, board_code, *thread_no)
                         } else if let Some(existing_thread) =
                             tabs.get(tab_id).and_then(|s| s.thread_data().cloned())
                         {
@@ -722,17 +717,17 @@ impl PluginCore for ChanCore {
                             );
                             PluginTask::none()
                         } else {
-                            fetch_thread(tab_client, store, tab_id, board_code, *thread_no)
+                            load_thread_initial(scoped_repo, tab_id, board_code, *thread_no)
                         }
                     }
                     ChanRoute::Board {
                         board_code, page, ..
-                    } => fetch_board(tab_client, store, tab_id, board_code, *page),
+                    } => load_board_initial(scoped_repo, tab_id, board_code, *page),
                     ChanRoute::Catalog { board_code, .. } => {
-                        fetch_catalog(tab_client, store, tab_id, board_code)
+                        load_catalog_initial(scoped_repo, tab_id, board_code)
                     }
                     ChanRoute::Archive { board_code } => {
-                        fetch_archive_threads(self.archive.clone(), tab_id, board_code.clone())
+                        fetch_archive_threads(self.repo.maintenance(), tab_id, board_code.clone())
                     }
                     ChanRoute::Custom { .. } => PluginTask::none(),
                 };
@@ -920,7 +915,7 @@ impl PluginCore for ChanCore {
 
     fn on_cookies_updated(&mut self) {
         self.settings_state.sync_cookies(&self.cookie_store);
-        self.sync_cookie_and_privacy_to_client();
+        self.sync_cookie_and_privacy_to_repo();
     }
 
     fn on_shell_settings_changed(&mut self, settings: &bough_core::ShellSettings) {
@@ -933,7 +928,7 @@ impl PluginCore for ChanCore {
             self.settings.user_agent = settings.default_user_agent.clone();
             self.settings_state.user_agent_input = settings.default_user_agent.clone();
         }
-        self.sync_cookie_and_privacy_to_client();
+        self.sync_cookie_and_privacy_to_repo();
     }
 
     fn supports_custom_container(&self) -> bool {
@@ -947,7 +942,6 @@ impl PluginCore for ChanCore {
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
     ) -> Vec<FeedItem> {
         let is_priv = snap.is_tab_private(tab_id);
-        let store = (!is_priv).then_some(&self.archive);
         match route {
             ChanRoute::Thread {
                 board_code,
@@ -967,9 +961,14 @@ impl PluginCore for ChanCore {
                         tab_state.is_post_visible_in_tab(p, board_code, &self.compiled_filters)
                     })
                     .map(|p| {
-                        let thumb =
-                            self.client
-                                .peek_thread_thumbnail(store, board_code, *thread_no, p);
+                        let thumb = self.repo.peek_media(
+                            is_priv,
+                            MediaQuery::ThreadThumbnail {
+                                board: board_code,
+                                thread_no: *thread_no,
+                                post: p,
+                            },
+                        );
                         let is_you = tab_state.is_you_post(p.no);
                         let body_summary = idx
                             .clean_comments
@@ -1014,7 +1013,13 @@ impl PluginCore for ChanCore {
                     .iter()
                     .filter_map(|t| {
                         let op = t.op()?;
-                        let thumb = self.client.peek_board_thumbnail(store, board_code, op);
+                        let thumb = self.repo.peek_media(
+                            is_priv,
+                            MediaQuery::BoardThumbnail {
+                                board: board_code,
+                                post: op,
+                            },
+                        );
                         Some(FeedItem {
                             id: format!("{}:{}:{}", board_code, op.no, op.no),
                             plugin_id: CHAN_PLUGIN_ID.to_string(),
@@ -1183,7 +1188,7 @@ impl PluginCore for ChanCore {
             ));
         }
 
-        if self.client.has_active_media_downloads() {
+        if self.repo.has_active_media_downloads() {
             subs.timers.push(PluginTimerSpec::new(
                 "chan_media_download",
                 Duration::from_millis(100),
@@ -1191,7 +1196,7 @@ impl PluginCore for ChanCore {
             ));
             subs.wakeups.push(PluginWakeupSpec::new(
                 "chan_media_notify",
-                self.client.media_notify(),
+                self.repo.media_notify(),
                 || Message::MediaDownloadTick,
             ));
         }

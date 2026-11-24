@@ -504,10 +504,7 @@ fn test_refreshing_board_view_tab_scrolls_back_to_top() {
             ..Default::default()
         }],
     };
-    let _ = app.send(Message::BoardLoaded {
-        tab_id: t1,
-        result: Ok(index_page),
-    });
+    let _ = app.send_board_loaded(t1, Ok(index_page));
     assert_eq!(app.tab(t1).scroll_y(), 0.0);
     assert_eq!(app.tab(t1).focused_idx(), 0);
 
@@ -608,11 +605,8 @@ fn test_catalog_view_rendering_and_sorting() {
     );
     let _ = app.select_tab(tab_id);
 
-    // 1. Deliver CatalogLoaded message
-    let _ = app.send(Message::CatalogLoaded {
-        tab_id,
-        result: Ok(catalog),
-    });
+    // 1. Deliver PreparedCatalogLoaded message
+    let _ = app.send_catalog_loaded(tab_id, Ok(catalog));
 
     let state = app.tab(tab_id);
     assert!(state.catalog_data().is_some());
@@ -663,10 +657,7 @@ fn test_catalog_keyboard_navigation_and_open_selected() {
     );
     let _ = app.select_tab(tab_id);
 
-    let _ = app.send(Message::CatalogLoaded {
-        tab_id,
-        result: Ok(catalog),
-    });
+    let _ = app.send_catalog_loaded(tab_id, Ok(catalog));
 
     let initial_count = app.tree().nodes.len();
 
@@ -792,10 +783,7 @@ fn test_catalog_view_only_selects_single_post() {
     );
     let _ = app.select_tab(tab_id);
 
-    let _ = app.send(Message::CatalogLoaded {
-        tab_id,
-        result: Ok(catalog),
-    });
+    let _ = app.send_catalog_loaded(tab_id, Ok(catalog));
 
     // 1. Initial state (bump order): focused_idx = 0
     {
@@ -844,10 +832,7 @@ fn test_catalog_view_s_keybind_cycles_sort_options() {
     );
     let _ = app.select_tab(tab_id);
 
-    let _ = app.send(Message::CatalogLoaded {
-        tab_id,
-        result: Ok(catalog),
-    });
+    let _ = app.send_catalog_loaded(tab_id, Ok(catalog));
 
     // Initial sort is BumpOrder
     assert_eq!(
@@ -1055,10 +1040,7 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
                 ..Default::default()
             }],
         }];
-    let _ = app.send(Message::CatalogLoaded {
-        tab_id: catalog_tab_id,
-        result: Ok(catalog_response),
-    });
+    let _ = app.send_catalog_loaded(catalog_tab_id, Ok(catalog_response));
     app.tab_mut(catalog_tab_id).focus_item(0);
 
     // Ctrl+g in catalog view
@@ -1155,10 +1137,7 @@ fn test_catalog_in_page_search_and_filter() {
                 },
             ],
         }];
-    let _ = app.send(Message::CatalogLoaded {
-        tab_id: catalog_tab_id,
-        result: Ok(catalog_response),
-    });
+    let _ = app.send_catalog_loaded(catalog_tab_id, Ok(catalog_response));
 
     // 1. Top toolbar filter test
     let _ = app.send(Message::Catalog(

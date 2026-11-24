@@ -32,7 +32,7 @@ fn select_effective_private_bytes(
     job: &ChanScreenshotJob,
     fallback: Option<&SharedPrivateBytes>,
 ) -> SharedPrivateBytes {
-    let job_bytes = job.client.private_bytes();
+    let job_bytes = job.repo.private_bytes();
     if let Some(fb) = fallback
         && !Arc::ptr_eq(job_bytes, fb)
     {
@@ -102,8 +102,8 @@ pub fn render_chan_screenshot_job_with_private_bytes(
     normalized_job
         .session
         .set_viewport_size(normalized_job.render_width, normalized_job.render_height);
-    if let Some(ref archive) = normalized_job.archive {
-        archive.invalidate_negative_caches();
+    if !normalized_job.is_private {
+        normalized_job.repo.maintenance().invalidate_negative_caches();
     }
 
     let private_bytes = select_effective_private_bytes(&normalized_job, fallback_private_bytes);
