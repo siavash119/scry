@@ -999,3 +999,253 @@ async fn test_chan_core_two_phase_offthread_cached_disk_then_remote_synced_acros
         Some(2)
     );
 }
+
+#[tokio::test]
+async fn test_restored_background_thread_tabs_detect_404_and_auto_update_without_switching_tabs() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    use bough_core::{ShellCommand, ShellTabKind, TabTree};
+    use bough_plugin_chan::core::{CHAN_PLUGIN_ID, ChanCore, Message};
+    use bough_plugin_chan::model::api::post::Thread;
+    use bough_plugin_chan::model::archive_store::ArchiveStore;
+    use bough_plugin_chan::model::tab::ChanRoute;
+    use bough_runtime::{
+        HostCapabilities, RouterMessage, RuntimeRouter, ShellAction, ShellBoot, ShellCore,
+        ShellProfile,
+    };
+
+    let thread_400_is_404 = Arc::new(AtomicBool::new(false));
+    let t400_flag = Arc::clone(&thread_400_is_404);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let base_url = format!("http://{}", listener.local_addr().expect("addr"));
+    let server = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let f400 = Arc::clone(&t400_flag);
+            tokio::spawn(async move {
+                let req = read_http_head(&mut sock).await;
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let (status, body) = match path {
+                    "/g/thread/100.json" => (
+                        "200 OK",
+                        r#"{"posts":[{"no":100,"resto":0,"time":1710000100,"name":"Anon","com":"Active live thread"}]}"#,
+                    ),
+                    "/g/thread/200.json" | "/g/thread/300.json" | "/g/thread/500.json" => {
+                        ("404 Not Found", r#"{"error":"Not Found"}"#)
+                    }
+                    "/g/thread/400.json" => {
+                        if f400.load(Ordering::Acquire) {
+                            ("404 Not Found", r#"{"error":"Not Found"}"#)
+                        } else {
+                            (
+                                "200 OK",
+                                r#"{"posts":[{"no":400,"resto":0,"time":1710000400,"name":"Anon","com":"Initially live background thread"}]}"#,
+                            )
+                        }
+                    }
+                    _ => ("404 Not Found", r#"{"error":"Not Found"}"#),
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let sandbox = TestSandbox::new("restored_bg_thread_tabs_detect_404");
+    let profile = ShellProfile::sandboxed("rschan", "rschan", true, sandbox.path());
+
+    // Pre-write chan plugin config pointing to our loopback server (rate limits disabled for fast test)
+    let plugin_ctx = profile.load_resolved_plugin_context(CHAN_PLUGIN_ID);
+    let mut chan_settings = AppSettings::default();
+    chan_settings.bind_default_dirs(
+        plugin_ctx.default_data_subdir("storage"),
+        plugin_ctx.default_data_subdir("screenshots"),
+    );
+    chan_settings.site = ChanSite::custom("loopback", &base_url, &base_url, &base_url);
+    chan_settings.external_archives.clear();
+    chan_settings.enforce_rate_limits = false;
+    chan_settings.auto_update_threads = true;
+    chan_settings.auto_update_interval_secs = 10;
+    std::fs::create_dir_all(plugin_ctx.config_file.parent().expect("parent")).expect("mkdir");
+    std::fs::write(
+        &plugin_ctx.config_file,
+        serde_json::to_string_pretty(&chan_settings).expect("json"),
+    )
+    .expect("write chan.json");
+
+    // Pre-seed thread 200 on disk as previously alive (Warm-404 on startup!), while 300 has no disk file (Cold-404 on startup!)
+    let store = ArchiveStore::new(&chan_settings.storage_directory);
+    store
+        .save_thread(
+            "g",
+            200,
+            &Thread::new(vec![Post {
+                no: 200,
+                resto: 0,
+                time: 1_710_000_200,
+                name: "Anon".to_string(),
+                com: Some("Previously saved live thread".to_string()),
+                ..Default::default()
+            }]),
+        )
+        .expect("save thread 200");
+
+    let mut router = RuntimeRouter::new();
+    router.register_plugin(ChanCore::new());
+    let make_thread_route = |r: &RuntimeRouter, no: u64| {
+        r.encode_route::<ChanCore>(
+            CHAN_PLUGIN_ID,
+            &ChanRoute::Thread {
+                board_code: "g".to_string(),
+                thread_no: no,
+                title: String::new(),
+                site: "loopback".to_string(),
+            },
+        )
+        .expect("encode thread route")
+    };
+
+    let mut init_tree = TabTree::new();
+    let tab_100 = init_tree.add_tab(
+        None,
+        "/g/ - #100".to_string(),
+        ShellTabKind::View(make_thread_route(&router, 100)),
+    );
+    let tab_200 = init_tree.add_tab(
+        None,
+        "/g/ - #200".to_string(),
+        ShellTabKind::View(make_thread_route(&router, 200)),
+    );
+    let tab_300 = init_tree.add_tab(
+        None,
+        "/g/ - #300".to_string(),
+        ShellTabKind::View(make_thread_route(&router, 300)),
+    );
+    let tab_400 = init_tree.add_tab(
+        None,
+        "/g/ - #400".to_string(),
+        ShellTabKind::View(make_thread_route(&router, 400)),
+    );
+    init_tree.select_tab(tab_100);
+
+    let (mut core, boot_fx) = ShellCore::boot(
+        ShellBoot::new(profile, router)
+            .with_capabilities(HostCapabilities::desktop())
+            .with_initial_tree(init_tree),
+    );
+    core.set_settle_capture(true);
+    // Queue boot_fx by dispatching a no-op settle after merging boot_fx via sandbox-style settle:
+    for msg in {
+        let (ready, futs) = boot_fx.plugin_tasks.into_parts();
+        let mut msgs = ready;
+        for f in futs {
+            msgs.push(f.await);
+        }
+        msgs
+    } {
+        let _ = core.dispatch(ShellAction::PluginMessage(msg));
+    }
+    let _ = core.settle().await;
+
+    // Active tab remains 100 — we NEVER switched to 200, 300, or 400!
+    assert_eq!(
+        core.workspace().focused_window().and_then(|w| w.active_tab_id()),
+        Some(tab_100)
+    );
+    assert_eq!(
+        core.workspace().get_tab(tab_100).and_then(|n| n.badge.alert_label.as_deref()),
+        None,
+        "Live active tab 100 must not have 404 badge"
+    );
+    assert_eq!(
+        core.workspace().get_tab(tab_200).and_then(|n| n.badge.alert_label.as_deref()),
+        Some("404"),
+        "Inactive restored Warm-404 tab 200 must show 404 badge without switching to the tab"
+    );
+    assert_eq!(
+        core.workspace().get_tab(tab_300).and_then(|n| n.badge.alert_label.as_deref()),
+        Some("404"),
+        "Inactive restored Cold-404 tab 300 must show 404 badge without switching to the tab"
+    );
+    assert_eq!(
+        core.workspace().get_tab(tab_400).and_then(|n| n.badge.alert_label.as_deref()),
+        None,
+        "Inactive restored live tab 400 must remain live initially"
+    );
+
+    // Scenario B: Tab 400 (still never clicked/focused!) 404s later and AutoUpdateTick fires!
+    thread_400_is_404.store(true, Ordering::Release);
+    if let Some((_, tabs)) = core.router_mut().plugin_with_tabs_mut::<ChanCore>(CHAN_PLUGIN_ID)
+        && let Some(st400) = tabs.get_mut(tab_400)
+    {
+        st400.set_last_refresh_at(Instant::now() - Duration::from_secs(30));
+    }
+    let _ = core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+        CHAN_PLUGIN_ID,
+        Message::AutoUpdateTick,
+    )));
+    let _ = core.settle().await;
+    assert_eq!(
+        core.workspace().get_tab(tab_400).and_then(|n| n.badge.alert_label.as_deref()),
+        Some("404"),
+        "Inactive tab 400 that 404s later must show 404 on AutoUpdateTick without switching tabs"
+    );
+
+    // Scenario C: Reopen a closed window containing an inactive 404'd thread tab 500 -> detects 404 without switching!
+    let r500 = make_thread_route(core.router(), 500);
+    let r100_b = make_thread_route(core.router(), 100);
+    let _ = core.dispatch(ShellAction::Command {
+        window_id: None,
+        command: ShellCommand::NewWindow,
+    });
+    let sec_wid = *core.workspace().window_ids().last().expect("sec wid");
+    let ws_fx_500 = core.workspace_mut().modify_tab(
+        sec_wid,
+        bough_core::TabModifyOp::AddTab {
+            parent_id: None,
+            title: "/g/ - #500".to_string(),
+            kind: ShellTabKind::View(r500),
+            force_private: false,
+            select: false,
+        },
+    );
+    let _ = core.commit_workspace(ws_fx_500);
+    let ws_fx_100 = core.workspace_mut().modify_tab(
+        sec_wid,
+        bough_core::TabModifyOp::AddTab {
+            parent_id: None,
+            title: "/g/ - #100".to_string(),
+            kind: ShellTabKind::View(r100_b),
+            force_private: false,
+            select: true,
+        },
+    );
+    let _ = core.commit_workspace(ws_fx_100);
+    // Clear 500's tab state by closing sec_wid and pruning/reopening, or simply close sec_wid before settle and reopen!
+    let _ = core.dispatch(ShellAction::CloseWindow(sec_wid));
+    let _ = core.dispatch(ShellAction::Command {
+        window_id: None,
+        command: ShellCommand::ReopenClosedWindow,
+    });
+    let _ = core.settle().await;
+    let reopened_500_badge = core
+        .workspace()
+        .iter_windows()
+        .flat_map(|(_, w)| w.tab_tree().nodes.values())
+        .find(|n| n.title == "/g/ - #500")
+        .and_then(|n| n.badge.alert_label.as_deref());
+    assert_eq!(
+        reopened_500_badge,
+        Some("404"),
+        "Inactive restored tab 500 in reopened window must show 404 without switching tabs"
+    );
+
+    server.abort();
+}

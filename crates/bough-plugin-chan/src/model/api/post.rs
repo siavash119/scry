@@ -974,9 +974,12 @@ impl Thread {
         std::sync::Arc::clone(&self.ensure_index().replies_to)
     }
 
-    /// True if the thread OP is archived or closed, or if recovered from an `ExternalArchive`.
+    /// True if the thread OP is archived or closed, or if recovered/synced after a 404 via `ExternalArchive`.
     pub fn is_dead(&self) -> bool {
-        self.is_archived() || self.is_closed() || self.external_archive_source.is_some()
+        self.is_archived()
+            || self.is_closed()
+            || self.external_archive_source.is_some()
+            || self.external_archive_synced
     }
 
     /// True if the OP is archived.

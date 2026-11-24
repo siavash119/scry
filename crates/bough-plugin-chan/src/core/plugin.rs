@@ -16,7 +16,7 @@ use bough_runtime::{
 
 use crate::core::tasks::{
     fetch_archive_threads, fetch_thread_from_post_url, load_board_initial, load_catalog_initial,
-    load_thread_initial,
+    load_thread_initial, load_thread_restored_background,
 };
 use crate::core::{
     CHAN_PLUGIN_ID, ChanCore, ChanOutcome, ChanSettingsState, ChanTopology, Message,
@@ -130,15 +130,45 @@ impl ChanCore {
     fn handle_session_tree_loaded(
         &mut self,
         tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
         loaded: &[(TabId, ChanRoute, TabBadge, bool)],
-    ) {
+    ) -> PluginTask<Message> {
         let def_w = self.default_state.viewport_width();
         let def_h = self.default_state.viewport_height();
-        for (tab_id, _route, badge, is_private) in loaded {
+        let global_auto_update = self.settings.auto_update_threads;
+        let mut tasks = Vec::new();
+        for (tab_id, route, badge, is_private) in loaded {
             let state = tabs.entry_or_default(*tab_id, *is_private);
             state.ensure_default_viewport(def_w, def_h);
+            if matches!(route, ChanRoute::Thread { .. }) {
+                state.ensure_thread_route();
+            }
             state.restore_persisted_badge(badge);
+
+            if let ChanRoute::Thread {
+                board_code,
+                thread_no,
+                ..
+            } = route
+                && !topo.workspace.is_tab_active_in_window(*tab_id)
+                && badge.alert_label.as_deref() != Some("404")
+                && !state.is_dead()
+            {
+                let allow_remote = state.is_auto_update_enabled(global_auto_update);
+                if allow_remote && !self.should_use_fixture_transport() {
+                    state.reset_refresh_timer();
+                    state.set_is_auto_updating(true);
+                }
+                tasks.push(load_thread_restored_background(
+                    self.repo.scoped(*is_private),
+                    *tab_id,
+                    board_code,
+                    *thread_no,
+                    allow_remote,
+                ));
+            }
         }
+        PluginTask::batch(tasks)
     }
 
     fn handle_container_activated(
@@ -659,8 +689,8 @@ impl PluginCore for ChanCore {
                 PluginOutcome::none()
             }
             PluginEvent::SessionTreeLoaded(loaded) => {
-                self.handle_session_tree_loaded(tabs, &loaded);
-                PluginOutcome::none()
+                let task = self.handle_session_tree_loaded(tabs, topo, &loaded);
+                ChanOutcome::none().with_task(task)
             }
             PluginEvent::TabActivated {
                 tab_id,
@@ -733,7 +763,51 @@ impl PluginCore for ChanCore {
                 };
                 out.with_task(task)
             }
-            PluginEvent::TabRestored { .. } => PluginOutcome::none(),
+            PluginEvent::TabRestored {
+                tab_id,
+                route,
+                is_private,
+            } => {
+                let mut out = ChanOutcome::none();
+                if let ChanRoute::Thread {
+                    board_code,
+                    thread_no,
+                    ..
+                } = &route
+                {
+                    let def_w = self.default_state.viewport_width();
+                    let def_h = self.default_state.viewport_height();
+                    let global_auto_update = self.settings.auto_update_threads;
+                    let (is_dead, needs_bg_load, allow_remote) = {
+                        let state = tabs.entry_or_default(tab_id, is_private);
+                        state.ensure_default_viewport(def_w, def_h);
+                        state.ensure_thread_route();
+                        let dead = state.is_dead() || Self::is_tab_dead(topo, tab_id);
+                        let allow = state.is_auto_update_enabled(global_auto_update);
+                        let needs_load = !dead
+                            && !topo.workspace.is_tab_active_in_window(tab_id)
+                            && state.thread_data().is_none();
+                        if needs_load && allow && !self.should_use_fixture_transport() {
+                            state.reset_refresh_timer();
+                            state.set_is_auto_updating(true);
+                        }
+                        (dead, needs_load, allow)
+                    };
+                    if is_dead {
+                        self.sync_tab_unread_badges(tabs, topo, &mut out, tab_id);
+                    } else if needs_bg_load {
+                        let task = load_thread_restored_background(
+                            self.repo.scoped(is_private),
+                            tab_id,
+                            board_code,
+                            *thread_no,
+                            allow_remote,
+                        );
+                        return out.with_task(task);
+                    }
+                }
+                out
+            }
             PluginEvent::AllPrivateClosed => {
                 self.private_screenshot_epoch
                     .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
