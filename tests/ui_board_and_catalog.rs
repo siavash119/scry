@@ -585,13 +585,11 @@ fn test_board_view_selectable_post_text() {
     let _ = app.view();
 
     // 3. CommentAction updates text_editor selection/cursor and updates focused_idx
-    let _ = app.send(Message::Board(
-        rschan::gui::components::board_view::BoardMessage::CommentAction {
-            path: vec![1000],
-            post_no: 1000,
-            action: iced::widget::text_editor::Action::SelectAll,
-        },
-    ));
+    let _ = app.send(rschan::ChanViewMessage::BoardCommentAction {
+        path: vec![1000],
+        post_no: 1000,
+        action: iced::widget::text_editor::Action::SelectAll,
+    });
 }
 
 #[test]

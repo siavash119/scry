@@ -11,6 +11,7 @@ pub use crate::model::session::ThreadViewMode;
 use bough_iced::AppPalette;
 use crate::gui::components::post_stream_view::{PostStreamVariant, PostStreamView};
 use crate::gui::components::ViewContext;
+use crate::gui::iced_view::{ChanIcedEvent, post_stream_event};
 
 pub const THREAD_SCROLLABLE_ID: &str = "thread_scrollable";
 
@@ -49,7 +50,7 @@ pub fn render_reply_backlinks<'a>(
     bg_color: iced::Color,
     text_size: f32,
     palette: &AppPalette,
-) -> Option<Element<'a, PostStreamMessage>> {
+) -> Option<Element<'a, ChanIcedEvent>> {
     crate::gui::components::rich_comment::render_reply_backlinks(
         replies,
         current_path,
@@ -58,10 +59,10 @@ pub fn render_reply_backlinks<'a>(
         palette,
         |action| match action {
             QuoteAction::LeftClicked { path, target } => {
-                PostStreamMessage::QuoteLeftClicked { path, target }
+                post_stream_event(PostStreamMessage::QuoteLeftClicked { path, target })
             }
             QuoteAction::RightClicked { path, target } => {
-                PostStreamMessage::QuoteRightClickedAt { path, target }
+                post_stream_event(PostStreamMessage::QuoteRightClickedAt { path, target })
             }
         },
     )
@@ -78,7 +79,7 @@ impl ThreadView {
         unread_count: usize,
         is_dead: bool,
         ctx: ViewContext<'a, '_>,
-    ) -> Element<'a, PostStreamMessage> {
+    ) -> Element<'a, ChanIcedEvent> {
         PostStreamView::view(
             PostStreamVariant::Thread {
                 board_code,
@@ -97,7 +98,7 @@ impl ThreadView {
         thread_no: u64,
         post_nos: &[u64],
         ctx: ViewContext<'a, '_>,
-    ) -> Element<'a, PostStreamMessage> {
+    ) -> Element<'a, ChanIcedEvent> {
         PostStreamView::render_screenshot_element(
             PostStreamVariant::Thread {
                 board_code,
@@ -113,12 +114,4 @@ impl ThreadView {
     }
 }
 
-pub(crate) fn format_filesize(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{} B", bytes)
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0))
-    }
-}
+pub(crate) use crate::core::geometry::format_filesize;

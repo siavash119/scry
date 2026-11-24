@@ -12,12 +12,14 @@ use bough_iced::{
 };
 
 use crate::gui::components::rich_comment::chan_body_highlighter;
+use crate::gui::iced_view::{ChanIcedEvent, ChanViewMessage, quick_reply_event};
 use bough_iced::theme::{AppPalette, checkbox_style, text_editor_style, text_input_style};
 use bough_iced::{
-    BodyHighlight, BodyHighlighterSettings, BodyTextParser, compute_body_highlighter_fingerprint,
-    format_body_highlight,
+    BodyHighlight, BodyHighlighterSettings, BodyTextParser, ViewEvent,
+    compute_body_highlighter_fingerprint, format_body_highlight,
 };
-use crate::model::api::{CaptchaChallenge, PostSubmissionOutcome};
+pub use crate::core::QuickReplyMessage;
+use crate::model::api::CaptchaChallenge;
 use crate::model::session::{
     DeleteConfirmationState, PostDestination, PostDestinationOption, PostDraft,
 };
@@ -261,8 +263,9 @@ impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
 }
 
 fn quick_reply_comment_key_binding(
+    tab_id: Option<TabId>,
     key_press: text_editor::KeyPress,
-) -> Option<text_editor::Binding<QuickReplyMessage>> {
+) -> Option<text_editor::Binding<ChanIcedEvent>> {
     use iced::keyboard::Key;
     use iced::keyboard::key::Named;
     use iced::widget::text_editor::{Binding, Motion};
@@ -295,7 +298,10 @@ fn quick_reply_comment_key_binding(
         {
             return Some(Binding::Sequence(vec![
                 Binding::Paste,
-                Binding::Custom(QuickReplyMessage::PasteOrAttachClipboard),
+                Binding::Custom(quick_reply_event(
+                    tab_id,
+                    QuickReplyMessage::PasteOrAttachClipboard,
+                )),
             ]));
         }
     }
@@ -320,98 +326,6 @@ fn quick_reply_comment_key_binding(
     }
 
     Binding::from_key_press(key_press)
-}
-
-#[derive(Debug, Clone)]
-pub enum QuickReplyMessage {
-    Open,
-    ToggleOpen,
-    Close,
-    ToggleKeepOpen,
-    DestinationChanged(PostDestination),
-    TogglePreviewMode,
-    SetPreviewMode(bool),
-    ToggleShowSubject,
-    PointerMoved(iced::Point),
-    PointerReleased,
-    NameChanged(String),
-    OptionsChanged(String),
-    ToggleSage,
-    SubjectChanged(String),
-    CommentChanged(String),
-    CommentEditorAction(text_editor::Action),
-    AppendCommentNewline,
-    QuotePost(u64),
-    QuotePostWithContext {
-        board_code: String,
-        thread_no: u64,
-        post_no: u64,
-    },
-    FilePathChanged(String),
-    BrowseFile,
-    FilePicked(Option<std::path::PathBuf>),
-    PasteClipboardImage,
-    PasteOrAttachClipboard,
-    ClipboardTextCheckedForPaste(Option<String>),
-    ClearAttachment,
-    ToggleSpoiler(bool),
-    ToggleRandomizeFilename(bool),
-    LoadCaptcha,
-    SetCaptchaFocus(bool),
-    ToggleCaptchaFocus,
-    CaptchaPrevTask,
-    CaptchaNextTask,
-    CaptchaMoveFocus {
-        dx: i32,
-        dy: i32,
-    },
-    CaptchaActivateFocused,
-    CaptchaLoaded {
-        tab_id: TabId,
-        result: Result<CaptchaChallenge, String>,
-    },
-    CaptchaSliderChanged(f32),
-    CaptchaResponseChanged(String),
-    CaptchaTaskItemClicked {
-        task_idx: usize,
-        item_idx: usize,
-    },
-    Submit,
-    PostSubmitted {
-        tab_id: TabId,
-        is_new_thread: bool,
-        password: String,
-        subject: String,
-        comment: String,
-        result: Result<PostSubmissionOutcome, String>,
-    },
-    OpenDeleteConfirm {
-        post_no: u64,
-        board_code: String,
-        has_file: bool,
-    },
-    DeletePasswordChanged(String),
-    ConfirmDelete {
-        image_only: bool,
-    },
-    CancelDelete,
-    DeleteCompleted {
-        tab_id: TabId,
-        board_code: String,
-        post_no: u64,
-        image_only: bool,
-        result: Result<(), String>,
-    },
-    ToggleYouPost {
-        post_no: u64,
-        board_code: String,
-        thread_no: u64,
-    },
-    OpenEmailVerificationSignIn,
-    OpenBlockedFaq,
-    PasteEmailVerificationFromClipboard,
-    ImportEmailVerificationText(String),
-    OpenAuthSettings,
 }
 
 #[derive(Debug, Clone)]
@@ -558,6 +472,7 @@ impl QuickReplyPanel {
     /// Builds the Quick Reply / New Thread composer body for [`bough_iced::DockablePanelContent`].
     #[allow(clippy::too_many_arguments)]
     pub fn view_dockable<'a>(
+        tab_id: Option<TabId>,
         draft: &'a PostDraft,
         destination_options: Vec<PostDestinationOption>,
         selected_destination: Option<PostDestinationOption>,
@@ -569,8 +484,9 @@ impl QuickReplyPanel {
         has_active_pass: bool,
         smooth_wheel_scrolling: bool,
         palette: &AppPalette,
-    ) -> DockablePanelContent<'a, QuickReplyMessage> {
+    ) -> DockablePanelContent<'a, ChanIcedEvent> {
         let p = *palette;
+        let qr = move |m: QuickReplyMessage| quick_reply_event(tab_id, m);
         let effective_dest = selected_destination
             .as_ref()
             .map(|o| &o.destination)
@@ -590,7 +506,7 @@ impl QuickReplyPanel {
         let dest_picker = pick_list(selected_destination, destination_options, |opt| {
             opt.to_string()
         })
-        .on_select(|opt| QuickReplyMessage::DestinationChanged(opt.destination))
+        .on_select(move |opt| qr(QuickReplyMessage::DestinationChanged(opt.destination)))
         .placeholder("Select post destination...")
         .text_size(12)
         .padding([5, 8])
@@ -617,14 +533,14 @@ impl QuickReplyPanel {
             .any(|w| w.eq_ignore_ascii_case("sage"));
 
         let name_input = text_input("Name (Anonymous)", &draft.name)
-            .on_input(QuickReplyMessage::NameChanged)
+            .on_input(move |s| qr(QuickReplyMessage::NameChanged(s)))
             .padding([5, 8])
             .size(12)
             .width(Length::FillPortion(2))
             .style(move |_t, status| text_input_style(&p, status));
 
         let options_input = text_input("Options", &draft.options)
-            .on_input(QuickReplyMessage::OptionsChanged)
+            .on_input(move |s| qr(QuickReplyMessage::OptionsChanged(s)))
             .padding([5, 8])
             .size(12)
             .width(Length::FillPortion(2))
@@ -634,7 +550,7 @@ impl QuickReplyPanel {
             "Sage",
             is_sage,
             palette,
-            QuickReplyMessage::ToggleSage,
+            qr(QuickReplyMessage::ToggleSage),
         );
 
         let mut meta_row = row![name_input, options_input, sage_btn]
@@ -646,7 +562,7 @@ impl QuickReplyPanel {
                 "Subj",
                 draft.show_subject || !draft.subject.is_empty(),
                 palette,
-                QuickReplyMessage::ToggleShowSubject,
+                qr(QuickReplyMessage::ToggleShowSubject),
             );
             meta_row = meta_row.push(subj_toggle);
         }
@@ -655,7 +571,7 @@ impl QuickReplyPanel {
 
         if is_new_thread || draft.show_subject || !draft.subject.is_empty() {
             let subj_input = text_input("Subject", &draft.subject)
-                .on_input(QuickReplyMessage::SubjectChanged)
+                .on_input(move |s| qr(QuickReplyMessage::SubjectChanged(s)))
                 .padding([5, 8])
                 .size(12)
                 .width(Length::Fill)
@@ -671,13 +587,13 @@ impl QuickReplyPanel {
             "✏ Edit",
             !draft.preview_mode,
             palette,
-            QuickReplyMessage::SetPreviewMode(false),
+            qr(QuickReplyMessage::SetPreviewMode(false)),
         );
         let preview_mode_btn = toolbar_toggle_button(
             "👁 Preview",
             draft.preview_mode,
             palette,
-            QuickReplyMessage::SetPreviewMode(true),
+            qr(QuickReplyMessage::SetPreviewMode(true)),
         );
 
         let comment_header = row![
@@ -691,7 +607,7 @@ impl QuickReplyPanel {
         .spacing(4)
         .align_y(Alignment::Center);
 
-        let comment_body: Element<'a, QuickReplyMessage> = if draft.preview_mode {
+        let comment_body: Element<'a, ChanIcedEvent> = if draft.preview_mode {
             let display_name = if draft.name.trim().is_empty() {
                 "Anonymous"
             } else {
@@ -759,7 +675,7 @@ impl QuickReplyPanel {
 
             let mut card_col = column![preview_header.wrap()].spacing(6);
 
-            let mut media_thumb: Option<Element<'a, QuickReplyMessage>> = None;
+            let mut media_thumb: Option<Element<'a, ChanIcedEvent>> = None;
             if let Some(png_bytes) = &draft.clipboard_image_png {
                 let spoiler_tag = if draft.spoiler { " (Spoiler)" } else { "" };
                 card_col = card_col.push(
@@ -922,8 +838,13 @@ impl QuickReplyPanel {
             text_editor(editor_content)
                 .id(iced::widget::Id::new(QUICK_REPLY_COMMENT_INPUT_ID))
                 .placeholder("Write comment or >>quote...")
-                .on_action(QuickReplyMessage::CommentEditorAction)
-                .key_binding(quick_reply_comment_key_binding)
+                .on_action(move |action| {
+                    ViewEvent::View(ChanViewMessage::QuickReplyCommentEditorAction {
+                        tab_id,
+                        action,
+                    })
+                })
+                .key_binding(move |kp| quick_reply_comment_key_binding(tab_id, kp))
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
                 .height(Length::Fill)
                 .padding([6, 8])
@@ -948,17 +869,17 @@ impl QuickReplyPanel {
         };
 
         let file_input = text_input("File path (or drop file / paste image)...", file_display)
-            .on_input(QuickReplyMessage::FilePathChanged)
+            .on_input(move |s| qr(QuickReplyMessage::FilePathChanged(s)))
             .padding([5, 8])
             .size(11)
             .width(Length::Fill)
             .style(move |_t, status| text_input_style(&p, status));
 
-        let browse_btn = toolbar_button("📁", palette, QuickReplyMessage::BrowseFile);
+        let browse_btn = toolbar_button("📁", palette, qr(QuickReplyMessage::BrowseFile));
         let paste_img_btn = toolbar_button(
             "📋 Img",
             palette,
-            QuickReplyMessage::PasteClipboardImage,
+            qr(QuickReplyMessage::PasteClipboardImage),
         );
         let mut file_row = row![file_input, browse_btn, paste_img_btn]
             .spacing(4)
@@ -968,20 +889,20 @@ impl QuickReplyPanel {
             file_row = file_row.push(toolbar_button(
                 "✕",
                 palette,
-                QuickReplyMessage::ClearAttachment,
+                qr(QuickReplyMessage::ClearAttachment),
             ));
         }
 
         let attachment_toggles = row![
             checkbox(draft.spoiler)
                 .label("Spoiler")
-                .on_toggle(QuickReplyMessage::ToggleSpoiler)
+                .on_toggle(move |v| qr(QuickReplyMessage::ToggleSpoiler(v)))
                 .size(14)
                 .text_size(11)
                 .style(move |_t, status| checkbox_style(&p, status)),
             checkbox(draft.randomize_filename)
                 .label("Randomize Filename")
-                .on_toggle(QuickReplyMessage::ToggleRandomizeFilename)
+                .on_toggle(move |v| qr(QuickReplyMessage::ToggleRandomizeFilename(v)))
                 .size(14)
                 .text_size(11)
                 .style(move |_t, status| checkbox_style(&p, status)),
@@ -992,7 +913,7 @@ impl QuickReplyPanel {
         let mut bottom_col = column![file_row.boxed(), attachment_toggles.boxed()].spacing(8);
 
         // Captcha / 4chan Pass Section
-        let auth_section: Element<'a, QuickReplyMessage> = if has_active_pass {
+        let auth_section: Element<'a, ChanIcedEvent> = if has_active_pass {
             container(
                 row![
                     text("✓ 4chan Pass Active — No CAPTCHA required")
@@ -1028,16 +949,16 @@ impl QuickReplyPanel {
             } else {
                 "🔐 Load CAPTCHA".to_string()
             };
-            let load_btn = toolbar_button(load_label, palette, QuickReplyMessage::LoadCaptcha);
+            let load_btn = toolbar_button(load_label, palette, qr(QuickReplyMessage::LoadCaptcha));
             let verify_email_btn = toolbar_button(
                 "✉ Verify Email",
                 palette,
-                QuickReplyMessage::OpenEmailVerificationSignIn,
+                qr(QuickReplyMessage::OpenEmailVerificationSignIn),
             );
             let paste_verified_btn = toolbar_button(
                 "📋 Paste Cookie",
                 palette,
-                QuickReplyMessage::PasteEmailVerificationFromClipboard,
+                qr(QuickReplyMessage::PasteEmailVerificationFromClipboard),
             );
 
             let mut top_cap_row = row![load_btn].spacing(6).align_y(Alignment::Center);
@@ -1060,7 +981,7 @@ impl QuickReplyPanel {
                     },
                     draft.captcha_focused,
                     palette,
-                    QuickReplyMessage::ToggleCaptchaFocus,
+                    qr(QuickReplyMessage::ToggleCaptchaFocus),
                 );
                 top_cap_row = top_cap_row.push(focus_toggle);
             }
@@ -1122,14 +1043,14 @@ impl QuickReplyPanel {
                         wizard_row = wizard_row.push(toolbar_button(
                             "← Prev",
                             palette,
-                            QuickReplyMessage::CaptchaPrevTask,
+                            qr(QuickReplyMessage::CaptchaPrevTask),
                         ));
                     }
                     if task_idx + 1 < total_tasks {
                         wizard_row = wizard_row.push(toolbar_button(
                             "Next →",
                             palette,
-                            QuickReplyMessage::CaptchaNextTask,
+                            qr(QuickReplyMessage::CaptchaNextTask),
                         ));
                     }
                     cap_col = cap_col.push(wizard_row.boxed());
@@ -1267,10 +1188,10 @@ impl QuickReplyPanel {
                                 )
                                 .padding(0)
                                 .width(Length::FillPortion(1))
-                                .on_press(QuickReplyMessage::CaptchaTaskItemClicked {
+                                .on_press(qr(QuickReplyMessage::CaptchaTaskItemClicked {
                                     task_idx,
                                     item_idx,
-                                });
+                                }));
 
                                 current_row = current_row.push(item_btn.boxed());
                                 if (item_idx + 1) % per_row == 0
@@ -1318,7 +1239,7 @@ impl QuickReplyPanel {
                         .width(Length::Fixed(img_w))
                         .height(Length::Fixed(img_h));
 
-                    let visual_layer: Element<'a, QuickReplyMessage> =
+                    let visual_layer: Element<'a, ChanIcedEvent> =
                         if let Some(bg_handle) = cached.bg_image {
                             let bg_widget = container(
                                 iced_image(bg_handle).height(Length::Fixed(img_h)),
@@ -1342,7 +1263,7 @@ impl QuickReplyPanel {
                         slider(
                             0.0..=max_slide,
                             draft.captcha_slider_offset,
-                            QuickReplyMessage::CaptchaSliderChanged,
+                            move |v| qr(QuickReplyMessage::CaptchaSliderChanged(v)),
                         )
                         .width(Length::Fill),
                     ]
@@ -1352,8 +1273,8 @@ impl QuickReplyPanel {
                     let resp_input =
                         text_input("Type CAPTCHA characters...", &draft.captcha_response)
                             .id(iced::widget::Id::new(QUICK_REPLY_CAPTCHA_INPUT_ID))
-                            .on_input(QuickReplyMessage::CaptchaResponseChanged)
-                            .on_submit(QuickReplyMessage::Submit)
+                            .on_input(move |s| qr(QuickReplyMessage::CaptchaResponseChanged(s)))
+                            .on_submit(qr(QuickReplyMessage::Submit))
                             .padding([5, 8])
                             .size(12)
                             .width(Length::Fill)
@@ -1413,22 +1334,22 @@ impl QuickReplyPanel {
                 let open_signin_btn = toolbar_button(
                     "🌐 1. Open sys.4chan.org/signin",
                     palette,
-                    QuickReplyMessage::OpenEmailVerificationSignIn,
+                    qr(QuickReplyMessage::OpenEmailVerificationSignIn),
                 );
                 let paste_cookie_btn = toolbar_button(
                     "📋 2. Paste 4chan_pass / Headers",
                     palette,
-                    QuickReplyMessage::PasteEmailVerificationFromClipboard,
+                    qr(QuickReplyMessage::PasteEmailVerificationFromClipboard),
                 );
                 let auth_settings_btn = toolbar_button(
                     "🔐 Auth Settings",
                     palette,
-                    QuickReplyMessage::OpenAuthSettings,
+                    qr(QuickReplyMessage::OpenAuthSettings),
                 );
                 let faq_btn = toolbar_button(
                     "ℹ More Info",
                     palette,
-                    QuickReplyMessage::OpenBlockedFaq,
+                    qr(QuickReplyMessage::OpenBlockedFaq),
                 );
 
                 err_col = err_col
@@ -1492,7 +1413,7 @@ impl QuickReplyPanel {
             "Post Reply"
         };
 
-        let submit_btn: Element<'a, QuickReplyMessage> = if draft.is_submitting {
+        let submit_btn: Element<'a, ChanIcedEvent> = if draft.is_submitting {
             button(text(submit_label).size(12))
                 .padding([6, 14])
                 .style(move |_t, _s| toolbar_disabled_button_style(&p))
@@ -1506,7 +1427,7 @@ impl QuickReplyPanel {
                     st.border.color = p.accent_hover;
                     st
                 })
-                .on_press(QuickReplyMessage::Submit)
+                .on_press(qr(QuickReplyMessage::Submit))
                 .boxed()
         };
 
@@ -1532,7 +1453,7 @@ impl QuickReplyPanel {
             "📌 Keep Open",
             draft.keep_open,
             palette,
-            QuickReplyMessage::ToggleKeepOpen,
+            qr(QuickReplyMessage::ToggleKeepOpen),
         );
 
         DockablePanelContent::new(header_title, form_layout)
@@ -1544,12 +1465,13 @@ impl QuickReplyPanel {
     pub fn view_delete_confirmation<'a>(
         confirm: &'a DeleteConfirmationState,
         palette: &AppPalette,
-    ) -> Element<'a, QuickReplyMessage> {
+    ) -> Element<'a, ChanIcedEvent> {
         let p = *palette;
+        let qr = |m: QuickReplyMessage| quick_reply_event(None, m);
         let pwd_input = text_input("Deletion password", &confirm.password)
             .id(iced::widget::Id::new(DELETE_CONFIRM_PASSWORD_INPUT_ID))
-            .on_input(QuickReplyMessage::DeletePasswordChanged)
-            .on_submit(QuickReplyMessage::ConfirmDelete { image_only: false })
+            .on_input(move |s| qr(QuickReplyMessage::DeletePasswordChanged(s)))
+            .on_submit(qr(QuickReplyMessage::ConfirmDelete { image_only: false }))
             .padding([3, 6])
             .size(11)
             .width(Length::Fixed(130.0))
@@ -1563,7 +1485,7 @@ impl QuickReplyPanel {
                 st.border.color = p.danger_hover;
                 st
             })
-            .on_press(QuickReplyMessage::ConfirmDelete { image_only: false });
+            .on_press(qr(QuickReplyMessage::ConfirmDelete { image_only: false }));
 
         let mut bar_row = row![
             text(format!("Delete #{}?", confirm.post_no))
@@ -1580,12 +1502,12 @@ impl QuickReplyPanel {
             let del_img_btn = toolbar_button(
                 "🖼 File Only",
                 palette,
-                QuickReplyMessage::ConfirmDelete { image_only: true },
+                qr(QuickReplyMessage::ConfirmDelete { image_only: true }),
             );
             bar_row = bar_row.push(del_img_btn);
         }
 
-        let cancel_btn = toolbar_button("Cancel", palette, QuickReplyMessage::CancelDelete);
+        let cancel_btn = toolbar_button("Cancel", palette, qr(QuickReplyMessage::CancelDelete));
         bar_row = bar_row.push(cancel_btn);
 
         if let Some(err) = &confirm.error {
@@ -1672,6 +1594,7 @@ mod tests {
                 is_dead: false,
             };
             let content = QuickReplyPanel::view_dockable(
+                Some(1),
                 &draft,
                 vec![reply_opt.clone(), new_thread_opt],
                 Some(reply_opt),

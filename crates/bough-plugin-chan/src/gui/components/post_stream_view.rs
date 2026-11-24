@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bough_iced::{
-    KeyedVirtualColumn, PLACEHOLDER_KEY, PageLayout, StreamScrollFilter, Toolbar,
+    KeyedVirtualColumn, PLACEHOLDER_KEY, PageLayout, StreamScrollFilter, Toolbar, ViewEvent,
     VirtualSliceMountSpec, mount_virtual_stream_slice, should_emit_stream_scroll, toolbar_button,
     toolbar_disabled_button_style, toolbar_toggle_button,
 };
@@ -25,6 +25,7 @@ use crate::gui::components::thread_view::{
     gallery_post_card_id, post_body_card_id, post_card_id, ThreadViewMode, THREAD_SCROLLABLE_ID,
 };
 use crate::gui::components::{PostStreamMessage, ViewContext};
+use crate::gui::iced_view::{ChanIcedEvent, ChanViewMessage, post_stream_event};
 use crate::model::session::{PostStream, StreamIndexData, StreamPostRef};
 use crate::model::settings::PostCardWidthMode;
 use crate::model::tab::{ChanRoute, TabKind};
@@ -86,7 +87,7 @@ pub(crate) fn render_cf_challenge_banner_iced<'a>(
     cross_child_key: Option<u64>,
     font_scale: f32,
     palette: &bough_iced::AppPalette,
-) -> Element<'a, PostStreamMessage> {
+) -> Element<'a, ChanIcedEvent> {
     let p = *palette;
     let scale = font_scale.clamp(0.5, 3.0);
     let s_title = (14.0 * scale).round();
@@ -144,7 +145,7 @@ pub(crate) fn render_cf_challenge_banner_iced<'a>(
                     },
                     ..Default::default()
                 })
-                .on_press(msg),
+                .on_press(post_stream_event(msg)),
         )
         .id(id)
         .boxed()
@@ -284,7 +285,7 @@ impl PostStreamView {
     pub fn view<'a>(
         variant: PostStreamVariant<'a>,
         ctx: ViewContext<'a, '_>,
-    ) -> Element<'a, PostStreamMessage> {
+    ) -> Element<'a, ChanIcedEvent> {
         let palette = ctx.palette;
         let p = *palette;
         let view_mode = ctx.tab_state.view_mode();
@@ -301,25 +302,27 @@ impl PostStreamView {
             "All Posts",
             view_mode == ThreadViewMode::All,
             palette,
-            PostStreamMessage::ViewModeChanged(ThreadViewMode::All),
+            post_stream_event(PostStreamMessage::ViewModeChanged(ThreadViewMode::All)),
         );
 
         let images_btn = toolbar_toggle_button(
             "📷 Images",
             view_mode == ThreadViewMode::ImagesOnly,
             palette,
-            PostStreamMessage::ViewModeChanged(ThreadViewMode::ImagesOnly),
+            post_stream_event(PostStreamMessage::ViewModeChanged(
+                ThreadViewMode::ImagesOnly,
+            )),
         );
 
         let gallery_btn = toolbar_toggle_button(
             "🖼 Gallery",
             view_mode == ThreadViewMode::Gallery,
             palette,
-            PostStreamMessage::ViewModeChanged(ThreadViewMode::Gallery),
+            post_stream_event(PostStreamMessage::ViewModeChanged(ThreadViewMode::Gallery)),
         );
 
         let mut toolbar = Toolbar::new(palette);
-        let mut auto_btn_opt: Option<Element<'a, PostStreamMessage>> = None;
+        let mut auto_btn_opt: Option<Element<'a, ChanIcedEvent>> = None;
 
         match variant {
             PostStreamVariant::Thread {
@@ -333,7 +336,7 @@ impl PostStreamView {
                 let back_btn = toolbar_button(
                     format!("← /{}/", board_code),
                     palette,
-                    PostStreamMessage::BackToBoard,
+                    post_stream_event(PostStreamMessage::BackToBoard),
                 );
                 toolbar = toolbar
                     .push_left(back_btn)
@@ -396,7 +399,7 @@ impl PostStreamView {
                         text_color: p.text_primary,
                         ..Default::default()
                     })
-                    .on_press(PostStreamMessage::JumpToNewPosts);
+                    .on_press(post_stream_event(PostStreamMessage::JumpToNewPosts));
                     toolbar = toolbar.push_left(unread_badge);
                 }
 
@@ -419,7 +422,7 @@ impl PostStreamView {
                         label,
                         auto_update,
                         palette,
-                        PostStreamMessage::ToggleAutoUpdate,
+                        post_stream_event(PostStreamMessage::ToggleAutoUpdate),
                     )
                 };
                 auto_btn_opt = Some(auto_btn);
@@ -444,7 +447,7 @@ impl PostStreamView {
             let you_replies_btn = toolbar_button(
                 format!("↩ {} (You)", you_reply_count),
                 palette,
-                PostStreamMessage::JumpToNextYouReply,
+                post_stream_event(PostStreamMessage::JumpToNextYouReply),
             );
             toolbar = toolbar.push_left(you_replies_btn);
         }
@@ -453,7 +456,7 @@ impl PostStreamView {
             "✏ Reply",
             ctx.tab_state.draft().is_open,
             palette,
-            PostStreamMessage::ToggleQuickReply,
+            post_stream_event(PostStreamMessage::ToggleQuickReply),
         );
 
         let selected_count = ctx.tab_state.selected_posts().len();
@@ -471,7 +474,7 @@ impl PostStreamView {
             selected_mode_label,
             view_mode == ThreadViewMode::SelectedOnly,
             palette,
-            PostStreamMessage::ViewModeChanged(selected_mode_target),
+            post_stream_event(PostStreamMessage::ViewModeChanged(selected_mode_target)),
         );
         let shot_post_label = if selected_count > 0 {
             format!("📸 Selected ({})", selected_count)
@@ -481,12 +484,12 @@ impl PostStreamView {
         let shot_post_btn = toolbar_button(
             shot_post_label,
             palette,
-            PostStreamMessage::ScreenshotSelectedPosts,
+            post_stream_event(PostStreamMessage::ScreenshotSelectedPosts),
         );
         let shot_thread_btn = toolbar_button(
             "📸 Thread",
             palette,
-            PostStreamMessage::ScreenshotThread,
+            post_stream_event(PostStreamMessage::ScreenshotThread),
         );
 
         toolbar = toolbar
@@ -498,7 +501,7 @@ impl PostStreamView {
             let clear_sel_btn = toolbar_button(
                 format!("✕ Clear ({})", selected_count),
                 palette,
-                PostStreamMessage::ClearSelectedPosts,
+                post_stream_event(PostStreamMessage::ClearSelectedPosts),
             );
             toolbar = toolbar.push_left(clear_sel_btn);
         }
@@ -512,8 +515,13 @@ impl PostStreamView {
             .push_right(images_btn)
             .push_right(gallery_btn)
             .push_right(selected_btn)
-            .search_for_tab(ctx.tab_id, "Filter", search_filter, PostStreamMessage::FilterChanged)
-            .refresh(ctx.is_refreshing, PostStreamMessage::Refresh);
+            .search_for_tab(ctx.tab_id, "Filter", search_filter, |q| {
+                post_stream_event(PostStreamMessage::FilterChanged(q))
+            })
+            .refresh(
+                ctx.is_refreshing,
+                post_stream_event(PostStreamMessage::Refresh),
+            );
 
         if let Some(auto_btn) = auto_btn_opt {
             toolbar = toolbar.push_right(auto_btn);
@@ -521,7 +529,7 @@ impl PostStreamView {
 
         let toolbar_container = toolbar.view();
 
-        let body_content: Element<'a, PostStreamMessage> = if view_mode == ThreadViewMode::Gallery {
+        let body_content: Element<'a, ChanIcedEvent> = if view_mode == ThreadViewMode::Gallery {
             let mut cards = Vec::new();
             if let Some(ref stream) = stream {
                 for item in stream.iter() {
@@ -548,7 +556,9 @@ impl PostStreamView {
                 .height(Length::Fill)
                 .on_scroll(move |s| {
                     should_emit_stream_scroll(scroll_filter, s)
-                        .then_some(PostStreamMessage::Scrolled(s.viewport))
+                        .then_some(ViewEvent::View(ChanViewMessage::PostStreamScrolled(
+                            s.viewport,
+                        )))
                 })
                 .boxed()
         } else {
@@ -734,7 +744,9 @@ impl PostStreamView {
                 .smooth_scroll(ctx.smooth_wheel_scrolling)
                 .on_scroll(move |scroll| {
                     should_emit_stream_scroll(scroll_filter, scroll)
-                        .then_some(PostStreamMessage::Scrolled(scroll.viewport))
+                        .then_some(ViewEvent::View(ChanViewMessage::PostStreamScrolled(
+                            scroll.viewport,
+                        )))
                 })
                 .height(Length::Fill)
                 .boxed()
@@ -751,7 +763,7 @@ impl PostStreamView {
         variant: PostStreamVariant<'a>,
         post_nos: &[u64],
         ctx: ViewContext<'a, '_>,
-    ) -> Element<'a, PostStreamMessage> {
+    ) -> Element<'a, ChanIcedEvent> {
         let p = *ctx.palette;
         let view_mode = ctx.tab_state.view_mode();
         let stream = ctx
@@ -834,7 +846,7 @@ impl PostStreamView {
         stream_index: &StreamIndexData,
         for_screenshot: bool,
         ctx: ViewContext<'a, '_>,
-    ) -> (Element<'a, PostStreamMessage>, f32) {
+    ) -> (Element<'a, ChanIcedEvent>, f32) {
         let palette = ctx.palette;
         let p = *palette;
         let post = item.post;
@@ -867,12 +879,19 @@ impl PostStreamView {
                     post,
                     current_path: &current_path,
                     expansion_mode: media_mode,
-                    on_toggle_media: (!for_screenshot)
-                        .then(|| PostStreamMessage::ToggleExpandMedia(current_path.clone())),
-                    on_toggle_zoom: (!for_screenshot)
-                        .then(|| PostStreamMessage::ToggleZoomMedia(current_path.clone())),
-                    on_open_external: (!for_screenshot)
-                        .then_some(PostStreamMessage::OpenMediaExternal(post.no)),
+                    on_toggle_media: (!for_screenshot).then(|| {
+                        post_stream_event(PostStreamMessage::ToggleExpandMedia(
+                            current_path.clone(),
+                        ))
+                    }),
+                    on_toggle_zoom: (!for_screenshot).then(|| {
+                        post_stream_event(PostStreamMessage::ToggleZoomMedia(
+                            current_path.clone(),
+                        ))
+                    }),
+                    on_open_external: (!for_screenshot).then(|| {
+                        post_stream_event(PostStreamMessage::OpenMediaExternal(post.no))
+                    }),
                     layout: PostMediaLayoutConfig {
                         max_inner_width: max_card_inner_w,
                         max_expanded_height: max_exp_h,
@@ -893,15 +912,15 @@ impl PostStreamView {
             ctx.tab_state.you_posts(),
             |action| match action {
                 QuoteAction::LeftClicked { path, target } => {
-                    PostStreamMessage::QuoteLeftClicked { path, target }
+                    post_stream_event(PostStreamMessage::QuoteLeftClicked { path, target })
                 }
                 QuoteAction::RightClicked { path, target } => {
-                    PostStreamMessage::QuoteRightClickedAt { path, target }
+                    post_stream_event(PostStreamMessage::QuoteRightClickedAt { path, target })
                 }
             },
         );
 
-        let com_element: Option<Element<'a, PostStreamMessage>> = post
+        let com_element: Option<Element<'a, ChanIcedEvent>> = post
             .com
             .as_ref()
             .map(|com| render_selectable_comment(ctx, com, &current_path, post_key, 13.0));
@@ -946,17 +965,19 @@ impl PostStreamView {
                     w
                 } else {
                     let is_expanded_media = media_mode.is_expanded();
-                    let source_label = if variant.is_container() {
-                        Some(format!("/{}/#{}", board_code, thread_no))
-                    } else {
-                        None
-                    };
+                    let source_badge_desc = variant.is_container().then(|| {
+                        crate::core::geometry::source_thread_badge(
+                            board_code,
+                            thread_no,
+                            ctx.font_scale,
+                        )
+                    });
                     let mut leading_items = Vec::new();
-                    if let Some(ref lbl) = source_label {
+                    if let Some(ref b) = source_badge_desc {
                         leading_items.push(HeaderItemSpec {
-                            label: lbl,
-                            font_size: 11.0,
-                            horizontal_padding: 8.0,
+                            label: b.label.as_ref(),
+                            font_size: b.font_size,
+                            horizontal_padding: b.horizontal_padding,
                         });
                     }
                     let (_, w) = resolve_post_card_width_with_mode(
@@ -1017,8 +1038,6 @@ impl PostStreamView {
                     crate::gui::components::quick_reply::QuickReplyPanel::view_delete_confirmation(
                         d, palette,
                     )
-                    .map(PostStreamMessage::QuickReply)
-                    .boxed()
                 })
         };
 
@@ -1043,25 +1062,34 @@ impl PostStreamView {
 
         if !for_screenshot {
             post_card = post_card
-                .on_number_click(PostStreamMessage::QuotePostInThread {
+                .on_number_click(post_stream_event(PostStreamMessage::QuotePostInThread {
                     board_code: board_code.to_string(),
                     thread_no,
                     post_no: post_key,
-                })
-                .on_toggle_you(PostStreamMessage::TogglePostYou(post.no))
-                .on_delete_request(PostStreamMessage::OpenDeletePost(post.no))
-                .on_toggle_select(PostStreamMessage::ToggleSelectPost(post_key))
-                .on_press(PostStreamMessage::PostFocused(idx));
+                }))
+                .on_toggle_you(post_stream_event(PostStreamMessage::TogglePostYou(post.no)))
+                .on_delete_request(post_stream_event(PostStreamMessage::OpenDeletePost(
+                    post.no,
+                )))
+                .on_toggle_select(post_stream_event(PostStreamMessage::ToggleSelectPost(
+                    post_key,
+                )))
+                .on_press(post_stream_event(PostStreamMessage::PostFocused(idx)));
         }
 
         if variant.is_container() {
+            let src_b = crate::core::geometry::source_thread_badge(
+                board_code,
+                thread_no,
+                ctx.font_scale,
+            );
             let source_badge_inner = container(
-                text(format!("/{}/#{}", board_code, thread_no))
-                    .size(11)
+                text(src_b.label.into_owned())
+                    .size(src_b.font_size)
                     .wrapping(Wrapping::None)
                     .color(p.accent),
             )
-            .padding([1, 4])
+            .padding([1.0, src_b.horizontal_padding * 0.5])
             .style(move |_theme| iced::widget::container::Style {
                 background: Some(p.bg_input.into()),
                 border: iced::Border {
@@ -1075,11 +1103,11 @@ impl PostStreamView {
                 post_card = post_card.push_leading_header(source_badge_inner);
             } else {
                 let source_badge = mouse_area(source_badge_inner)
-                    .on_press(PostStreamMessage::OpenThread {
+                    .on_press(post_stream_event(PostStreamMessage::OpenThread {
                         board_code: board_code.to_string(),
                         thread_no,
                         post_no: post_key,
-                    })
+                    }))
                     .interaction(iced::mouse::Interaction::Pointer);
                 post_card = post_card.push_leading_header(source_badge);
             }
@@ -1100,7 +1128,7 @@ impl PostStreamView {
         stream_index: &StreamIndexData,
         for_screenshot: bool,
         ctx: ViewContext<'a, '_>,
-    ) -> (Vec<Element<'a, PostStreamMessage>>, f32) {
+    ) -> (Vec<Element<'a, ChanIcedEvent>>, f32) {
         let stream_copy = *stream;
         let find_post = move |no| {
             stream_index
@@ -1136,7 +1164,7 @@ impl PostStreamView {
         item: StreamPostRef<'a>,
         for_screenshot: bool,
         ctx: ViewContext<'a, '_>,
-    ) -> Element<'a, PostStreamMessage> {
+    ) -> Element<'a, ChanIcedEvent> {
         let p = *ctx.palette;
         let post = item.post;
         let p_no = post.no;
@@ -1147,16 +1175,16 @@ impl PostStreamView {
         let is_selected = !for_screenshot && ctx.tab_state.is_post_selected(p_no);
 
         let right_click_msg = if variant.is_container() {
-            PostStreamMessage::OpenThread {
+            post_stream_event(PostStreamMessage::OpenThread {
                 board_code: board_code.to_string(),
                 thread_no,
                 post_no: p_no,
-            }
+            })
         } else {
-            PostStreamMessage::SelectPostAndSwitchView {
+            post_stream_event(PostStreamMessage::SelectPostAndSwitchView {
                 post_no: p_no,
                 mode: ThreadViewMode::All,
-            }
+            })
         };
 
         let mut card = crate::gui::components::gallery_card::GalleryCard::new(
@@ -1169,8 +1197,8 @@ impl PostStreamView {
         .font_scale(ctx.font_scale)
         .focused(is_focused)
         .selected(is_selected)
-        .on_focus(PostStreamMessage::PostFocused(orig_idx))
-        .on_open_media(PostStreamMessage::OpenMediaExternal(p_no))
+        .on_focus(post_stream_event(PostStreamMessage::PostFocused(orig_idx)))
+        .on_open_media(post_stream_event(PostStreamMessage::OpenMediaExternal(p_no)))
         .on_right_click(right_click_msg);
 
         if variant.is_container() {
@@ -1195,7 +1223,9 @@ impl PostStreamView {
         }
 
         if !for_screenshot {
-            card = card.on_toggle_select(PostStreamMessage::ToggleSelectPost(p_no));
+            card = card.on_toggle_select(post_stream_event(
+                PostStreamMessage::ToggleSelectPost(p_no),
+            ));
         }
 
         card.view()

@@ -6,6 +6,7 @@ pub use crate::model::session::MergedPostItem;
 
 use crate::gui::components::post_stream_view::{PostStreamVariant, PostStreamView};
 use crate::gui::components::ViewContext;
+use crate::gui::iced_view::ChanIcedEvent;
 
 pub const CONTAINER_SCROLLABLE_ID: &str = "container_scrollable";
 
@@ -28,7 +29,7 @@ impl ContainerMergedView {
         container_title: &'a str,
         child_thread_count: usize,
         ctx: ViewContext<'a, '_>,
-    ) -> Element<'a, PostStreamMessage> {
+    ) -> Element<'a, ChanIcedEvent> {
         PostStreamView::view(
             PostStreamVariant::Container {
                 container_title,
@@ -41,7 +42,7 @@ impl ContainerMergedView {
     pub fn render_screenshot_element<'a>(
         post_nos: &[u64],
         ctx: ViewContext<'a, '_>,
-    ) -> Element<'a, PostStreamMessage> {
+    ) -> Element<'a, ChanIcedEvent> {
         PostStreamView::render_screenshot_element(
             PostStreamVariant::Container {
                 container_title: "",

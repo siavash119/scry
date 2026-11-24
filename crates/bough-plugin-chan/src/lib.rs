@@ -727,4 +727,35 @@ mod architecture_tests {
         shell.run_headless_frame(&ctx, egui::RawInput::default());
         assert!(shell.active_url_input().contains("catalog"));
     }
+
+    #[cfg(feature = "iced")]
+    #[test]
+    fn test_iced_views_emit_direct_chan_iced_events_without_shadow_ui_message_enums() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let mut gui_files = Vec::new();
+        collect_rs_files(&manifest_dir.join("src/gui"), &mut gui_files);
+        for file in gui_files {
+            let content = std::fs::read_to_string(&file)
+                .unwrap_or_else(|e| panic!("failed to read {}: {}", file.display(), e));
+            let non_test = strip_cfg_test_module(&content);
+            for banned in [
+                "pub enum QuickReplyMessage",
+                "pub enum PostStreamMessage",
+                "pub enum BoardMessage",
+                "pub enum ArchiveMessage",
+                "fn map_quick_reply_ui_message",
+                "fn map_post_stream_ui_message",
+                "fn map_board_ui_message",
+                "fn map_archive_ui_message",
+                "fn map_catalog_ui_message",
+            ] {
+                assert!(
+                    !non_test.contains(banned),
+                    "{} must not define shadow UI message enum or pass-through mapper `{}`",
+                    file.display(),
+                    banned
+                );
+            }
+        }
+    }
 }

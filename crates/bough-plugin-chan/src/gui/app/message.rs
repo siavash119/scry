@@ -11,10 +11,7 @@ use crate::gui::components::catalog_view::CatalogMessage;
 use crate::gui::components::chan_settings::SettingsMessage;
 use crate::gui::components::container_merged_view::MergedPostItem;
 use crate::gui::components::quick_reply::QuickReplyMessage;
-use crate::gui::iced_view::{
-    ChanIcedEvent, ChanViewMessage, map_archive_ui_message, map_board_ui_message,
-    map_catalog_ui_message, map_post_stream_ui_message, map_quick_reply_ui_message,
-};
+use crate::gui::iced_view::{ChanIcedEvent, ChanViewMessage};
 use crate::model::api::Thread;
 use crate::model::api::index::IndexPage;
 use crate::model::command::AppCommand;
@@ -232,12 +229,14 @@ impl From<Message> for ChanIcedEvent {
                 ViewEvent::Core(CoreMessage::ExpireScreenshotStatus(tid))
             }
             Message::CommandTriggered(cmd) => ViewEvent::Core(CoreMessage::CommandTriggered(cmd)),
-            Message::Board(b) => map_board_ui_message(b),
-            Message::Catalog(c) => map_catalog_ui_message(c),
-            Message::Archive(a) => map_archive_ui_message(a),
-            Message::PostStream(ps) => map_post_stream_ui_message(ps),
-            Message::QuickReply(qr) => map_quick_reply_ui_message(None, qr),
-            Message::QuickReplyForTab(tid, qr) => map_quick_reply_ui_message(Some(tid), qr),
+            Message::Board(b) => ViewEvent::Core(CoreMessage::Board(b)),
+            Message::Catalog(c) => ViewEvent::Core(CoreMessage::Catalog(c)),
+            Message::Archive(a) => ViewEvent::Core(CoreMessage::Archive(a)),
+            Message::PostStream(ps) => ViewEvent::Core(CoreMessage::PostStream(ps)),
+            Message::QuickReply(qr) => ViewEvent::Core(CoreMessage::QuickReply(qr)),
+            Message::QuickReplyForTab(tid, qr) => {
+                ViewEvent::Core(CoreMessage::QuickReplyForTab(tid, qr))
+            }
             Message::BoardLoaded { tab_id, result } => {
                 ViewEvent::Core(CoreMessage::BoardLoaded { tab_id, result })
             }

@@ -4,13 +4,14 @@ use std::sync::{Arc, OnceLock};
 use bough_iced::theme::AppPalette;
 use bough_iced::{
     BodyClickedToken, BodyHighlight, BodyLineHighlighter, SelectableBodyEvent, SelectableBodyStyle,
-    build_selectable_body,
+    ViewEvent, build_selectable_body,
 };
 use iced::Widget;
 use iced::widget::{Space, column, container, mouse_area, rich_text, row, span, text};
 use iced::{Element, Length};
 
 use crate::gui::components::{PostStreamMessage, ViewContext};
+use crate::gui::iced_view::{ChanIcedEvent, ChanViewMessage, post_stream_event};
 pub use crate::model::api::post::{
     CommentSpan, CommentToken, QuoteTarget, parse_quote_target, tokenize_comment_line,
     tokenize_comment_spans,
@@ -95,7 +96,7 @@ pub fn render_selectable_comment<'a>(
     current_path: &[u64],
     post_no: u64,
     base_font_size: f32,
-) -> Element<'a, PostStreamMessage> {
+) -> Element<'a, ChanIcedEvent> {
     render_selectable_comment_with_you(
         ctx,
         raw_com,
@@ -113,7 +114,7 @@ pub fn render_selectable_comment_with_you<'a>(
     post_no: u64,
     base_font_size: f32,
     you_posts: &std::collections::HashMap<u64, String>,
-) -> Element<'a, PostStreamMessage> {
+) -> Element<'a, ChanIcedEvent> {
     if let Some(entry) = ctx.view_cache.comment_contents.entry(current_path) {
         let path_vec = current_path.to_vec();
         build_selectable_body(
@@ -121,10 +122,12 @@ pub fn render_selectable_comment_with_you<'a>(
             Some(entry.generation.get()),
             chan_body_highlighter(),
             SelectableBodyStyle::new(ctx.palette, ctx.font_scale, base_font_size),
-            move |event| PostStreamMessage::CommentBodyEvent {
-                path: path_vec.clone(),
-                post_no,
-                event,
+            move |event| {
+                ViewEvent::View(ChanViewMessage::PostStreamCommentBodyEvent {
+                    path: path_vec.clone(),
+                    post_no,
+                    event,
+                })
             },
         )
     } else {
@@ -146,10 +149,10 @@ pub fn render_selectable_comment_with_you<'a>(
             ctx.palette,
             |action| match action {
                 QuoteAction::LeftClicked { path, target } => {
-                    PostStreamMessage::QuoteLeftClicked { path, target }
+                    post_stream_event(PostStreamMessage::QuoteLeftClicked { path, target })
                 }
                 QuoteAction::RightClicked { path, target } => {
-                    PostStreamMessage::QuoteRightClickedAt { path, target }
+                    post_stream_event(PostStreamMessage::QuoteRightClickedAt { path, target })
                 }
             },
         )
