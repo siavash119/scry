@@ -215,11 +215,11 @@ fn test_switching_tabs_does_not_auto_refresh() {
             }],
             ..Default::default()
         }));
-        state1.focused_idx = 15;
-        state1.search_filter = "rust".to_string();
-        state1.view_mode = ThreadViewMode::ImagesOnly;
+        state1.focus_item(15);
+        state1.set_search_filter("rust".to_string());
+        state1.set_view_mode_raw(ThreadViewMode::ImagesOnly);
         state1.set_media_expanded_at_path(&[99], true);
-        state1.scroll_y = 1250.0;
+        state1.set_scroll_y(1250.0);
     }
 
     // Tab 2: Create a second tab and switch to it
@@ -227,32 +227,32 @@ fn test_switching_tabs_does_not_auto_refresh() {
     {
         let state2 = app.tab_mut(t2_id);
         state2.set_board_data(Some(rschan::model::api::index::IndexPage { threads: vec![] }));
-        state2.focused_idx = 3;
-        state2.search_filter = "mario".to_string();
-        state2.scroll_y = 450.0;
+        state2.focus_item(3);
+        state2.set_search_filter("mario".to_string());
+        state2.set_scroll_y(450.0);
     }
 
     let _ = app.select_tab(t2_id);
     assert!(!app.chan().is_refreshing);
-    assert_eq!(app.tab(t2_id).focused_idx, 3);
-    assert_eq!(app.tab(t2_id).search_filter, "mario");
-    assert_eq!(app.tab(t2_id).scroll_y, 450.0);
+    assert_eq!(app.tab(t2_id).focused_idx(), 3);
+    assert_eq!(app.tab(t2_id).search_filter(), "mario");
+    assert_eq!(app.tab(t2_id).scroll_y(), 450.0);
 
     // Switch back to Tab 1: all state MUST be perfectly preserved without reloading!
     let _ = app.select_tab(t1_id);
     assert!(!app.chan().is_refreshing);
     let restored_state1 = app.tab(t1_id);
-    assert_eq!(restored_state1.focused_idx, 15);
-    assert_eq!(restored_state1.search_filter, "rust");
-    assert_eq!(restored_state1.view_mode, ThreadViewMode::ImagesOnly);
+    assert_eq!(restored_state1.focused_idx(), 15);
+    assert_eq!(restored_state1.search_filter(), "rust");
+    assert_eq!(restored_state1.view_mode(), ThreadViewMode::ImagesOnly);
     assert_eq!(restored_state1.expanded_media_paths(), vec![vec![99]]);
-    assert_eq!(restored_state1.scroll_y, 1250.0);
+    assert_eq!(restored_state1.scroll_y(), 1250.0);
     assert!(restored_state1.thread_data().is_some());
     assert_eq!(restored_state1.thread_data().unwrap().posts[0].no, 1234);
 
     // Switch back to Tab 2: verify Tab 2's scroll_y is also preserved!
     let _ = app.select_tab(t2_id);
-    assert_eq!(app.tab(t2_id).scroll_y, 450.0);
+    assert_eq!(app.tab(t2_id).scroll_y(), 450.0);
 }
 
 #[test]
@@ -335,7 +335,7 @@ fn test_background_tab_auto_updates_and_shows_unread_count() {
     let _ = app.select_tab(t2);
     let node_after = app.tree().get_node(t2).unwrap();
     assert_eq!(node_after.badge.primary_count, 3);
-    assert_eq!(app.tab(t2).unread_count, 3);
+    assert_eq!(app.tab(t2).unread_count(), 3);
     assert!(app.tab(t2).thread_data().is_some());
     assert_eq!(app.tab(t2).thread_data().unwrap().posts.len(), 5);
 
@@ -344,21 +344,21 @@ fn test_background_tab_auto_updates_and_shows_unread_count() {
         rschan::gui::components::PostStreamMessage::PostFocused(2),
     ));
     assert_eq!(app.tree().get_node(t2).unwrap().badge.primary_count, 2);
-    assert_eq!(app.tab(t2).unread_count, 2);
+    assert_eq!(app.tab(t2).unread_count(), 2);
 
     // 5. Focus post index 3: unread_count decrements to 1
     let _ = app.send(Message::PostStream(
         rschan::gui::components::PostStreamMessage::PostFocused(3),
     ));
     assert_eq!(app.tree().get_node(t2).unwrap().badge.primary_count, 1);
-    assert_eq!(app.tab(t2).unread_count, 1);
+    assert_eq!(app.tab(t2).unread_count(), 1);
 
     // 6. Focus post index 4 (last new post): unread_count decrements to 0
     let _ = app.send(Message::PostStream(
         rschan::gui::components::PostStreamMessage::PostFocused(4),
     ));
     assert_eq!(app.tree().get_node(t2).unwrap().badge.primary_count, 0);
-    assert_eq!(app.tab(t2).unread_count, 0);
+    assert_eq!(app.tab(t2).unread_count(), 0);
 }
 
 #[test]
@@ -405,10 +405,10 @@ fn test_new_posts_badge_counter_lifecycle() {
         0,
         "Initial thread load must not show unread badge"
     );
-    assert_eq!(app.tab(t1).unread_count, 0);
+    assert_eq!(app.tab(t1).unread_count(), 0);
 
     // 2. User is reading at post 0; 2 new posts arrive
-    app.tab_mut(t1).focused_idx = 0;
+    app.tab_mut(t1).focus_item(0);
     let updated_thread = rschan::model::api::Thread {
         posts: vec![
             rschan::model::api::post::Post {
@@ -452,7 +452,7 @@ fn test_new_posts_badge_counter_lifecycle() {
         2,
         "Unread badge must increment by exactly 2"
     );
-    assert_eq!(app.tab(t1).unread_count, 2);
+    assert_eq!(app.tab(t1).unread_count(), 2);
 
     // 3. User clicks JumpToNewPosts -> jumps to first new post (index 3, post #4), NOT the bottom (index 4),
     //    and decrements unread_count to 1 remaining unread post (#5 at index 4)
@@ -460,24 +460,24 @@ fn test_new_posts_badge_counter_lifecycle() {
         rschan::gui::components::PostStreamMessage::JumpToNewPosts,
     ));
     assert_eq!(
-        app.tab(t1).focused_idx,
+        app.tab(t1).focused_idx(),
         3,
         "Must jump to the first new post (index 3), not the bottom (index 4)"
     );
     assert_eq!(app.tree().get_node(t1).unwrap().badge.primary_count, 1);
-    assert_eq!(app.tab(t1).unread_count, 1);
+    assert_eq!(app.tab(t1).unread_count(), 1);
 
     // 4. Triggering AppCommand::JumpToNewPosts keybind advances to the remaining unread post (index 4) and clears unread_count
     let _ = app.cmd(AppCommand::JumpToNewPosts);
-    assert_eq!(app.tab(t1).focused_idx, 4);
+    assert_eq!(app.tab(t1).focused_idx(), 4);
     assert_eq!(app.tree().get_node(t1).unwrap().badge.primary_count, 0);
-    assert_eq!(app.tab(t1).unread_count, 0);
+    assert_eq!(app.tab(t1).unread_count(), 0);
 
     // 5. Ctrl+o (JumpBackward) returns through jump_list back to index 3 and then index 0
     let _ = app.cmd(AppCommand::JumpBackward);
-    assert_eq!(app.tab(t1).focused_idx, 3);
+    assert_eq!(app.tab(t1).focused_idx(), 3);
     let _ = app.cmd(AppCommand::JumpBackward);
-    assert_eq!(app.tab(t1).focused_idx, 0);
+    assert_eq!(app.tab(t1).focused_idx(), 0);
 }
 
 #[test]
@@ -1028,10 +1028,11 @@ fn test_unread_count_decreases_as_user_scrolls_to_new_posts() {
     }
     {
         let state = app.tab_mut(t1);
-        state.focused_idx = 0;
-        state.scroll_y = 0.0;
-        state.viewport_height = 500.0;
-        state.content_height = 2000.0;
+        state.focus_item(0);
+        state.set_scroll_y(0.0);
+        let vw = state.viewport_width();
+        state.set_viewport_size(vw, 500.0);
+        state.set_content_height(2000.0);
     }
 
     let _ = app.send(Message::ThreadAutoUpdated {
@@ -1041,31 +1042,31 @@ fn test_unread_count_decreases_as_user_scrolls_to_new_posts() {
         result: Ok(rschan::model::api::Thread::new(updated_posts)),
     });
 
-    assert_eq!(app.tab(t1).unread_count, 4);
+    assert_eq!(app.tab(t1).unread_count(), 4);
     assert_eq!(app.tree().get_node(t1).unwrap().badge.primary_count, 4);
 
     // Scrolling down using NavigateNext ('j'):
     // Indices 0..9 are old posts. Index 10 is first new post.
-    app.tab_mut(t1).focused_idx = 9;
+    app.tab_mut(t1).focus_item(9);
     let _ = app.cmd(AppCommand::NavigateNext);
     // Focused index 10 (post 11) -> 3 remaining unread
-    assert_eq!(app.tab(t1).focused_idx, 10);
-    assert_eq!(app.tab(t1).unread_count, 3);
+    assert_eq!(app.tab(t1).focused_idx(), 10);
+    assert_eq!(app.tab(t1).unread_count(), 3);
     assert_eq!(app.tree().get_node(t1).unwrap().badge.primary_count, 3);
 
     // NavigateNext to index 11 (post 12) -> 2 remaining unread
     let _ = app.cmd(AppCommand::NavigateNext);
-    assert_eq!(app.tab(t1).focused_idx, 11);
-    assert_eq!(app.tab(t1).unread_count, 2);
+    assert_eq!(app.tab(t1).focused_idx(), 11);
+    assert_eq!(app.tab(t1).unread_count(), 2);
 
     // Scrolling back up must NOT increase unread count
-    app.tab_mut(t1).focused_idx = 2;
+    app.tab_mut(t1).focus_item(2);
     app.recompute_thread_unread_count(t1);
-    assert_eq!(app.tab(t1).unread_count, 2);
+    assert_eq!(app.tab(t1).unread_count(), 2);
 
     // Scrolling to the bottom clears all unread
     let _ = app.cmd(AppCommand::NavigateBottom);
-    assert_eq!(app.tab(t1).unread_count, 0);
+    assert_eq!(app.tab(t1).unread_count(), 0);
     assert_eq!(app.tree().get_node(t1).unwrap().badge.primary_count, 0);
 }
 
@@ -1097,10 +1098,11 @@ fn test_switching_to_tab_with_unread_posts_preserves_badge() {
     // User is positioned at post 4 (scroll_y = 200.0)
     {
         let state = app.tab_mut(t1);
-        state.focused_idx = 4;
-        state.scroll_y = 200.0;
-        state.viewport_height = 700.0;
-        state.content_height = 4000.0;
+        state.focus_item(4);
+        state.set_scroll_y(200.0);
+        let vw = state.viewport_width();
+        state.set_viewport_size(vw, 700.0);
+        state.set_content_height(4000.0);
     }
 
     // 2. Switch to Tab 2
@@ -1125,7 +1127,7 @@ fn test_switching_to_tab_with_unread_posts_preserves_badge() {
 
     // Verify unread count is 5 on both node and state
     assert_eq!(app.tree().get_node(t1).unwrap().badge.primary_count, 5);
-    assert_eq!(app.tab(t1).unread_count, 5);
+    assert_eq!(app.tab(t1).unread_count(), 5);
 
     // 4. Switch back to Tab 1: badge MUST NOT be cleared!
     let _ = app.select_tab(t1);
@@ -1135,28 +1137,29 @@ fn test_switching_to_tab_with_unread_posts_preserves_badge() {
         5,
         "Unread badge must be preserved on tab switch"
     );
-    assert_eq!(app.tab(t1).unread_count, 5);
+    assert_eq!(app.tab(t1).unread_count(), 5);
 
     // 5. Scrollable reports initial viewport at restored position (scroll_y = 200.0, viewport_height = 700.0, content_height = 5000.0)
     {
         let state = app.tab_mut(t1);
-        state.scroll_y = 200.0;
-        state.viewport_height = 700.0;
-        state.content_height = 5000.0;
+        state.set_scroll_y(200.0);
+        let vw = state.viewport_width();
+        state.set_viewport_size(vw, 700.0);
+        state.set_content_height(5000.0);
     }
     app.recompute_thread_unread_count(t1);
 
     // Badge MUST STILL be 5 because user is at y = 200.0 and hasn't scrolled to new posts!
     assert_eq!(app.tree().get_node(t1).unwrap().badge.primary_count, 5);
-    assert_eq!(app.tab(t1).unread_count, 5);
+    assert_eq!(app.tab(t1).unread_count(), 5);
 
     // 6. User scrolls down towards the bottom (y = 4280.0 where bottom is 5000 - 700 = 4300)
-    app.tab_mut(t1).scroll_y = 4280.0;
+    app.tab_mut(t1).set_scroll_y(4280.0);
     app.recompute_thread_unread_count(t1);
 
     // Now that the user actually scrolled to the bottom of the new posts, unread_count clears!
     assert_eq!(app.tree().get_node(t1).unwrap().badge.primary_count, 0);
-    assert_eq!(app.tab(t1).unread_count, 0);
+    assert_eq!(app.tab(t1).unread_count(), 0);
 }
 
 #[test]
@@ -1213,28 +1216,29 @@ fn test_first_tab_switch_after_launch_preserves_unread_count() {
     });
 
     // Unread count MUST STILL BE 5 (user has not scrolled down yet!)
-    assert_eq!(app.tab(t2).unread_count, 5);
+    assert_eq!(app.tab(t2).unread_count(), 5);
     assert_eq!(app.tree().get_node(t2).unwrap().badge.primary_count, 5);
 
     // 5. Initial scroller mount report (at scroll_y = 0.0, top of thread)
     {
         let state = app.tab_mut(t2);
-        state.scroll_y = 0.0;
-        state.viewport_height = 700.0;
-        state.content_height = 4000.0;
+        state.set_scroll_y(0.0);
+        let vw = state.viewport_width();
+        state.set_viewport_size(vw, 700.0);
+        state.set_content_height(4000.0);
     }
     app.recompute_thread_unread_count(t2);
 
     // Must still be 5!
-    assert_eq!(app.tab(t2).unread_count, 5);
+    assert_eq!(app.tab(t2).unread_count(), 5);
     assert_eq!(app.tree().get_node(t2).unwrap().badge.primary_count, 5);
 
     // 6. User scrolls down to the bottom
-    app.tab_mut(t2).scroll_y = 3300.0; // 3300 + 700 == 4000 (at bottom)
+    app.tab_mut(t2).set_scroll_y(3300.0); // 3300 + 700 == 4000 (at bottom)
     app.recompute_thread_unread_count(t2);
 
     // Now unread count clears
-    assert_eq!(app.tab(t2).unread_count, 0);
+    assert_eq!(app.tab(t2).unread_count(), 0);
     assert_eq!(app.tree().get_node(t2).unwrap().badge.primary_count, 0);
 }
 
@@ -1603,7 +1607,7 @@ fn test_multi_window_new_window_tear_off_cross_window_drag_and_closed_history() 
 
     // 7. Close parent_tab in torn_win_id (which also auto-closes torn_win_id since it becomes empty),
     // then switch to win1_id and press Ctrl+Shift+t (ReopenClosedTab) -> reopens in currently focused win1_id!
-    app.tab_mut(parent_tab).scroll_y = 420.0;
+    app.tab_mut(parent_tab).set_scroll_y(420.0);
     let _ = app.shell_cmd(ShellCommand::CloseActiveTab);
     assert_eq!(
         app.window_ids().len(),
@@ -1621,7 +1625,7 @@ fn test_multi_window_new_window_tear_off_cross_window_drag_and_closed_history() 
     );
     assert!(app.tree().nodes.contains_key(&child_tab));
     assert_eq!(
-        app.tab(parent_tab).scroll_y, 420.0,
+        app.tab(parent_tab).scroll_y(), 420.0,
         "Reopened tab must preserve its in-memory TabSession state"
     );
 

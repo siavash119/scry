@@ -172,7 +172,7 @@ async fn test_standalone_rschan_browser_shell_tabs_keybinds_stash_and_settings()
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(thread_tab_id))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(1)
     );
 
@@ -218,7 +218,7 @@ async fn test_standalone_rschan_browser_shell_tabs_keybinds_stash_and_settings()
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(reopened_id))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(1),
         "Reopened tab must restore stashed ChanPlugin TabSession state"
     );
@@ -2236,7 +2236,7 @@ async fn test_settings_zero_collisions_shell_close_overlay_editable_profile_path
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .expect("chan tabs");
         let st = tabs.get(thread_tab_id).expect("state");
-        assert!(!st.draft.is_open, "Shell Escape must close Quick Reply");
+        assert!(!st.draft().is_open, "Shell Escape must close Quick Reply");
         assert!(
             !shell
                 .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, thread_tab_id)
@@ -2547,7 +2547,7 @@ async fn test_plugin_tab_store_route_replacement_undo_restore_and_private_purge_
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(chan_tab_id))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(1)
     );
 
@@ -2569,7 +2569,7 @@ async fn test_plugin_tab_store_route_replacement_undo_restore_and_private_purge_
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(chan_tab_id))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(1)
     );
 
@@ -2627,7 +2627,7 @@ async fn test_plugin_tab_store_route_replacement_undo_restore_and_private_purge_
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(chan_tab_id))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(0),
         "In-place route replacement on ChanPlugin tab must reset TabSession focused_idx to 0"
     );
@@ -2851,7 +2851,7 @@ async fn test_dockable_panels_pin_collapse_escape_detach_and_prefs_persistence()
         !shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(chan_tab))
-            .is_some_and(|s| s.draft.is_open),
+            .is_some_and(|s| s.draft().is_open),
         "Closing docked quick_reply via Escape must notify ChanPlugin::PanelClosed"
     );
 
@@ -3436,7 +3436,7 @@ async fn test_rebound_quick_reply_shortcuts_alt_d_detach_and_detached_panel_keyb
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(chan_tab))
             .expect("chan tab session")
-            .draft
+            .draft()
             .preview_mode
     );
 
@@ -3453,7 +3453,7 @@ async fn test_rebound_quick_reply_shortcuts_alt_d_detach_and_detached_panel_keyb
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(chan_tab))
             .expect("chan tab session")
-            .draft
+            .draft()
             .preview_mode,
         "Rebound toggle_post_preview (Ctrl+Shift+p) must fire via ChanPlugin::compiled_keybinds even while input is focused"
     );
@@ -3483,7 +3483,7 @@ async fn test_rebound_quick_reply_shortcuts_alt_d_detach_and_detached_panel_keyb
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(chan_tab))
             .expect("chan tab session")
-            .draft
+            .draft()
             .preview_mode,
         "Rebound shortcut inside detached Quick Reply window must toggle preview_mode back off"
     );
@@ -4621,14 +4621,14 @@ async fn test_per_tab_quick_reply_concurrent_detached_cascade_tab_close_stash_an
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_a))
-            .map(|s| s.draft.comment.as_str()),
+            .map(|s| s.draft().comment.as_str()),
         Some("Draft for Tab A")
     );
     assert_eq!(
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_b))
-            .map(|s| s.draft.comment.as_str()),
+            .map(|s| s.draft().comment.as_str()),
         Some("Draft for Tab B")
     );
 
@@ -4701,14 +4701,14 @@ async fn test_per_tab_quick_reply_concurrent_detached_cascade_tab_close_stash_an
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_a))
-            .is_some_and(|s| s.draft.keep_open && s.draft.preview_mode),
+            .is_some_and(|s| s.draft().keep_open && s.draft().preview_mode),
         "Detached window keyboard events in win_a must target tab_a"
     );
     assert!(
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_b))
-            .is_some_and(|s| !s.draft.keep_open && !s.draft.preview_mode),
+            .is_some_and(|s| !s.draft().keep_open && !s.draft().preview_mode),
         "Detached window keyboard events in win_a must NOT leak onto tab_b"
     );
 
@@ -4744,8 +4744,8 @@ async fn test_per_tab_quick_reply_concurrent_detached_cascade_tab_close_stash_an
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(reopened_tab_a))
         .expect("restored TabSession");
-    assert!(!reopened_draft.draft.is_open);
-    assert_eq!(reopened_draft.draft.comment, "Draft for Tab A");
+    assert!(!reopened_draft.draft().is_open);
+    assert_eq!(reopened_draft.draft().comment, "Draft for Tab A");
 
     // 5. Non-matching `UpdateRouteInPlace` on Tab B (e.g. navigating to NotesPlugin in-place)
     //    closes Tab B's stale detached Quick Reply OS window automatically!
@@ -4959,7 +4959,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(chan_tab_id))
-            .map(|s| s.search_filter.as_str()),
+            .map(|s| s.search_filter()),
         Some("thinkpad")
     );
 
@@ -4982,7 +4982,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(chan_tab_id))
-            .map(|s| s.search_filter.as_str()),
+            .map(|s| s.search_filter()),
         Some("x"),
         "Typing after Ctrl+f must replace selected filter text AND leave unfocused URL bar intact"
     );
@@ -5014,7 +5014,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(chan_tab_id))
-            .map(|s| s.search_filter.as_str()),
+            .map(|s| s.search_filter()),
         Some("z")
     );
 
@@ -5086,7 +5086,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
             shell
                 .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
                 .and_then(|t| t.get(chan_tab_id))
-                .map(|s| s.search_filter.as_str()),
+                .map(|s| s.search_filter()),
             Some("q"),
             "Filter input in {title} must select all text so typing replaces it"
         );
@@ -5321,7 +5321,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(container_id))
-            .map(|s| s.search_filter.as_str()),
+            .map(|s| s.search_filter()),
         Some("p"),
         "Container merged view filter input must select all text so typing replaces it"
     );
@@ -6872,7 +6872,7 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(chan_tab_id))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(1)
     );
     assert_eq!(shell.unified_feed_focused_idx(container_id), Some(3));
@@ -6886,7 +6886,7 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(chan_tab_id))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(0),
         "Single 'g' on ChanPlugin tab must execute ChanPlugin NavigateTop without UnifiedFeed 'g g' interference"
     );
@@ -6934,7 +6934,7 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(hom_cid))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(1)
     );
     let _ = shell.update(ShellMessage::DefaultView(
@@ -6954,7 +6954,7 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(hom_cid))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(1),
         "ChanPlugin merged container focus must not advance while container is in UnifiedFeed mode"
     );

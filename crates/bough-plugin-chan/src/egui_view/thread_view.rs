@@ -206,7 +206,7 @@ pub fn ui_post_stream(
 
     tab_cache.sync_session_frame_checks(session, &tab_kind, &core.compiled_filters);
 
-    let view_mode = session.view_mode;
+    let view_mode = session.view_mode();
     let stream_opt = session.post_stream_with_board(variant.default_board());
     let stream_index = session.stream_index();
     let total_posts = stream_opt.as_ref().map_or(0, |s| s.len());
@@ -254,7 +254,7 @@ pub fn ui_post_stream(
                 }
 
                 if unread_count > 0 {
-                    let unread_you = session.unread_you_count;
+                    let unread_you = session.unread_you_count();
                     let badge_lbl = if unread_you > 0 {
                         format!("▼ +{unread_count} new ({unread_you} You)")
                     } else {
@@ -301,11 +301,11 @@ pub fn ui_post_stream(
             out_messages.push(Message::PostStream(PostStreamMessage::JumpToNextYouReply));
         }
 
-        if ui_toolbar_toggle_button(left_ui, "✏ Reply", session.draft.is_open, &p).clicked() {
+        if ui_toolbar_toggle_button(left_ui, "✏ Reply", session.draft().is_open, &p).clicked() {
             out_messages.push(Message::PostStream(PostStreamMessage::ToggleQuickReply));
         }
 
-        let selected_count = session.selected_posts.len();
+        let selected_count = session.selected_posts().len();
         let shot_lbl = if selected_count > 0 {
             format!("📸 Selected ({selected_count})")
         } else {
@@ -324,7 +324,7 @@ pub fn ui_post_stream(
         {
             out_messages.push(Message::PostStream(PostStreamMessage::ClearSelectedPosts));
         }
-        if let Some(ref status) = session.screenshot_status {
+        if let Some(status) = session.screenshot_status() {
             ui_toolbar_pill(left_ui, status, &p);
         }
 
@@ -355,7 +355,7 @@ pub fn ui_post_stream(
         }
 
         if let Some(next_filter) =
-            ui_toolbar_filter_input(right_ui, tab_id, &session.search_filter, &p)
+            ui_toolbar_filter_input(right_ui, tab_id, session.search_filter(), &p)
         {
             out_messages.push(Message::PostStream(PostStreamMessage::FilterChanged(
                 next_filter,
@@ -423,8 +423,8 @@ pub fn ui_post_stream(
     });
 
     // Compute in-page search match indices if active
-    let highlight_matches: BTreeSet<usize> = if session.in_page_search_highlight
-        && !session.in_page_search_query.trim().is_empty()
+    let highlight_matches: BTreeSet<usize> = if session.in_page_search_highlight()
+        && !session.in_page_search_query().trim().is_empty()
     {
         session
             .matching_visible_post_indices(variant.default_board(), &core.compiled_filters)
@@ -459,7 +459,7 @@ pub fn ui_post_stream(
 
     // 2.5 Inline Cloudflare Challenge Banner (when a previously loaded thread hits a CF challenge on refresh)
     if stream_opt.is_some()
-        && let Some(ref cf) = session.cf_challenge
+        && let Some(cf) = session.cf_challenge()
     {
         egui::Frame::NONE
             .inner_margin(Margin::symmetric(12, 8))
@@ -484,7 +484,7 @@ pub fn ui_post_stream(
 
     // 3. Empty / Loading / 404 / Cloudflare Challenge States when stream is None
     let Some(ref stream) = stream_opt else {
-        if let Some(ref cf) = session.cf_challenge {
+        if let Some(cf) = session.cf_challenge() {
             egui::Frame::NONE
                 .inner_margin(Margin::symmetric(24, 28))
                 .show(ui, |ui| {
@@ -581,9 +581,9 @@ pub fn ui_post_stream(
     let mut filter_hasher = std::collections::hash_map::DefaultHasher::new();
     width_geom_key.hash(&mut filter_hasher);
     (view_mode as u8).hash(&mut filter_hasher);
-    session.search_filter.hash(&mut filter_hasher);
-    session.show_archive_subposts.hash(&mut filter_hasher);
-    session.cross_quote_generation.hash(&mut filter_hasher);
+    session.search_filter().hash(&mut filter_hasher);
+    session.show_archive_subposts().hash(&mut filter_hasher);
+    session.revisions().stream_items_epoch.hash(&mut filter_hasher);
     let geom_key = filter_hasher.finish();
 
     tab_cache
@@ -592,13 +592,12 @@ pub fn ui_post_stream(
 
     let mut est_hasher = std::collections::hash_map::DefaultHasher::new();
     geom_key.hash(&mut est_hasher);
-    session.stream.expansion_state_hash().hash(&mut est_hasher);
-    session.nested_quotes.len().hash(&mut est_hasher);
-    session.cross_quote_generation.hash(&mut est_hasher);
-    session.you_posts.len().hash(&mut est_hasher);
+    session.stream().expansion_state_hash().hash(&mut est_hasher);
+    session.nested_quotes().len().hash(&mut est_hasher);
+    session.revisions().stream_items_epoch.hash(&mut est_hasher);
+    session.you_posts().len().hash(&mut est_hasher);
     session
-        .delete_confirm
-        .as_ref()
+        .delete_confirm()
         .map(|d| d.post_no)
         .hash(&mut est_hasher);
     let est_state_key = est_hasher.finish();
@@ -739,17 +738,17 @@ pub fn ui_post_stream(
     let actual_scroll_y = tab_cache.post_stream.stream.scroll_y;
     let actual_content_h = tab_cache.post_stream.stream.content_height;
     if !tab_cache.post_stream.is_stabilizing_scroll()
-        && (!session.stream.is_within_scroll_deadband(
+        && (!session.stream().is_within_scroll_deadband(
             actual_scroll_y,
             actual_vp_rect.width(),
             actual_vp_rect.height(),
             actual_content_h,
-        ) || session.pending_scroll_realign.is_some())
+        ) || session.stream().pending_scroll_realign.is_some())
     {
         let suppress_focus_clamp = tab_cache.post_stream.take_core_clamp_suppression();
         let cur_focused_vis = vis
             .visible_indices
-            .binary_search(&session.focused_idx)
+            .binary_search(&session.focused_idx())
             .ok();
         let clamped_focused_idx = if suppress_focus_clamp {
             None
@@ -923,15 +922,15 @@ fn render_gallery_mode_body(
         // Request one settle frame after scroll_with_delta_animation adjusts ScrollArea offset
         ui.ctx().request_repaint();
     } else if (prev_gallery_y - actual_scroll_y).abs() >= 1.0
-        || (session.scroll_y - actual_scroll_y).abs() >= 1.0
-        || (session.viewport_height - actual_vp.height()).abs() >= 1.0
+        || (session.scroll_y() - actual_scroll_y).abs() >= 1.0
+        || (session.viewport_height() - actual_vp.height()).abs() >= 1.0
     {
         let suppress_focus_clamp = std::mem::take(&mut tab_cache.gallery_suppress_next_clamp);
         let clamped_focused_idx = if suppress_focus_clamp {
             None
         } else {
             bough_egui::resolve_clamped_focus_by_rects(
-                Some(session.focused_idx),
+                Some(session.focused_idx()),
                 actual_vp,
                 &rendered_gallery_cards,
             )
@@ -973,7 +972,7 @@ pub(crate) fn render_single_gallery_card(
     let scale = font_scale.clamp(0.5, 3.0);
     let post = item.post;
     let p_no = post.no;
-    let is_focused = !for_screenshot && item.index == session.focused_idx;
+    let is_focused = !for_screenshot && item.index == session.focused_idx();
     let is_selected = !for_screenshot && session.is_post_selected(p_no);
 
     let border_col = if is_focused { p.accent } else { p.border_color };

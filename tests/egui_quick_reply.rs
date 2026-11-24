@@ -267,7 +267,7 @@ fn test_quick_reply_docked_and_detached_composer_quoting_destinations_and_previe
     let draft_comment = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| s.draft.comment.clone())
+        .map(|s| s.draft().comment.clone())
         .unwrap_or_default();
     assert_eq!(
         draft_comment,
@@ -281,7 +281,7 @@ fn test_quick_reply_docked_and_detached_composer_quoting_destinations_and_previe
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .map(|s| s.draft.options.as_str()),
+            .map(|s| s.draft().options.as_str()),
         Some("sage")
     );
 
@@ -292,7 +292,7 @@ fn test_quick_reply_docked_and_detached_composer_quoting_destinations_and_previe
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .is_some_and(|s| s.draft.preview_mode)
+            .is_some_and(|s| s.draft().preview_mode)
     );
     assert!(
         contains_rendered_substr(&out_preview, ">>701 (You)"),
@@ -462,7 +462,7 @@ fn test_quick_reply_ctrl_v_clipboard_text_and_png_paste() {
     let comment_after_text_paste = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| s.draft.comment.clone())
+        .map(|s| s.draft().comment.clone())
         .unwrap_or_default();
     assert!(
         comment_after_text_paste.contains("Copied text from OP"),
@@ -497,7 +497,7 @@ fn test_quick_reply_ctrl_v_clipboard_text_and_png_paste() {
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .is_some_and(|s| s.draft.clipboard_image_png.is_some()),
+            .is_some_and(|s| s.draft().clipboard_image_png.is_some()),
         "Ctrl+v while comment editor is focused must attach PNG image via ClipboardReadRequest when clipboard holds an image"
     );
     assert!(contains_rendered_substr(
@@ -534,7 +534,7 @@ fn test_quick_reply_ctrl_v_clipboard_text_and_png_paste() {
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .is_some_and(|s| s.draft.clipboard_image_png.is_none() && s.draft.file_path.is_none()),
+            .is_some_and(|s| s.draft().clipboard_image_png.is_none() && s.draft().file_path.is_none()),
         "Clearing attachment must reset clipboard_image_png and file_path"
     );
 }
@@ -672,7 +672,7 @@ fn test_interactive_two_layer_captcha_slider_mouse_drag_arrow_nudging_and_submis
     let dragged_offset = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| s.draft.captcha_slider_offset)
+        .map(|s| s.draft().captcha_slider_offset)
         .unwrap_or(0.0);
     assert!(
         (dragged_offset - 28.0).abs() < 1.0,
@@ -696,7 +696,7 @@ fn test_interactive_two_layer_captcha_slider_mouse_drag_arrow_nudging_and_submis
     let after_arrow = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| s.draft.captcha_slider_offset)
+        .map(|s| s.draft().captcha_slider_offset)
         .unwrap_or(0.0);
     assert!(
         after_arrow > dragged_offset,
@@ -716,7 +716,7 @@ fn test_interactive_two_layer_captcha_slider_mouse_drag_arrow_nudging_and_submis
     let after_shift_arrow = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| s.draft.captcha_slider_offset)
+        .map(|s| s.draft().captcha_slider_offset)
         .unwrap_or(0.0);
     assert!(
         after_shift_arrow > after_arrow,
@@ -747,7 +747,7 @@ fn test_interactive_two_layer_captcha_slider_mouse_drag_arrow_nudging_and_submis
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .map(|s| s.draft.captcha_response.as_str()),
+            .map(|s| s.draft().captcha_response.as_str()),
         Some("WXYZ")
     );
 
@@ -941,7 +941,7 @@ fn test_multi_task_captcha_wizard_and_private_tab_texture_eviction() {
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(priv_tab_id))
-            .map(|s| (s.draft.captcha_response.clone(), s.draft.is_captcha_complete())),
+            .map(|s| (s.draft().captcha_response.clone(), s.draft().is_captcha_complete())),
         Some(("12".to_string(), true))
     );
 
@@ -1028,7 +1028,7 @@ fn test_post_card_inline_delete_confirmation_bar_buttons_toggle_and_shortcuts() 
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .is_some_and(|s| s.delete_confirm.is_none()),
+            .is_some_and(|s| s.delete_confirm().is_none()),
         "DeleteSelectedPost must ignore non-(You) posts"
     );
 
@@ -1085,7 +1085,7 @@ fn test_post_card_inline_delete_confirmation_bar_buttons_toggle_and_shortcuts() 
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .is_some_and(|s| s.delete_confirm.is_none()),
+            .is_some_and(|s| s.delete_confirm().is_none()),
         "Escape must dismiss active delete_confirm bar"
     );
 
@@ -1106,7 +1106,7 @@ fn test_post_card_inline_delete_confirmation_bar_buttons_toggle_and_shortcuts() 
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .is_some_and(|s| s.delete_confirm.is_none()),
+            .is_some_and(|s| s.delete_confirm().is_none()),
         "Clicking Cancel must dismiss active delete_confirm bar"
     );
 
@@ -1145,7 +1145,7 @@ fn test_post_card_inline_delete_confirmation_bar_buttons_toggle_and_shortcuts() 
         if shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .and_then(|s| s.delete_confirm.as_ref())
+            .and_then(|s| s.delete_confirm())
             .and_then(|c| c.error.as_ref())
             .is_some()
         {
@@ -1173,7 +1173,7 @@ fn test_post_card_inline_delete_confirmation_bar_buttons_toggle_and_shortcuts() 
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .and_then(|s| s.delete_confirm.as_ref())
+            .and_then(|s| s.delete_confirm())
             .map(|c| c.password.as_str()),
         Some("override_pwd_981")
     );
@@ -1309,7 +1309,7 @@ fn test_post_card_inline_delete_confirmation_bar_buttons_toggle_and_shortcuts() 
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .is_some_and(|s| s.delete_confirm.as_ref().is_some_and(|c| c.post_no == 996)),
+            .is_some_and(|s| s.delete_confirm().is_some_and(|c| c.post_no == 996)),
         "Clicking PostCard '🗑' header icon must open inline delete confirmation bar for #996"
     );
     // Enter valid password and press Enter shortcut -> dispatches ConfirmDelete { image_only: false }
@@ -1800,7 +1800,7 @@ fn test_multi_viewport_keyboard_routing_secondary_window_settings_and_detached_q
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(g_tid))
-            .is_some_and(|s| s.draft.clipboard_image_png.is_some()),
+            .is_some_and(|s| s.draft().clipboard_image_png.is_some()),
         "Ctrl+v inside detached QuickReplyPanel must attach clipboard image onto owning g_tid"
     );
 
@@ -2092,7 +2092,7 @@ fn test_egui_quoting_posts_inserts_at_cursor_position_not_at_end() {
     let draft_mid = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| s.draft.comment.clone())
+        .map(|s| s.draft().comment.clone())
         .unwrap_or_default();
     assert_eq!(
         draft_mid, "First line\n>>7501\nSecond line",
@@ -2138,7 +2138,7 @@ fn test_egui_quoting_posts_inserts_at_cursor_position_not_at_end() {
     let draft_top = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| s.draft.comment.clone())
+        .map(|s| s.draft().comment.clone())
         .unwrap_or_default();
     assert_eq!(
         draft_top,

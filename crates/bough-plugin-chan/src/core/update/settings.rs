@@ -54,7 +54,7 @@ impl ChanCore {
             let tab_ids: Vec<_> = tabs.iter_live().map(|(id, _)| id).collect();
             for tab_id in tab_ids {
                 if let Some(st) = tabs.get_mut(tab_id) {
-                    st.show_archive_subposts = show_subposts;
+                    st.set_show_archive_subposts(show_subposts);
                 }
                 self.ensure_focused_item_visible(tabs, topo, tab_id);
             }

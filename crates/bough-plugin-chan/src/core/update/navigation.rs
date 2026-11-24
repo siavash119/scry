@@ -1,7 +1,5 @@
 use bough_core::{NavAction, PluginTabStore};
-use bough_runtime::{
-    PluginTask, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, StreamScrollerKind,
-};
+use bough_runtime::{PluginTask, ScrollIntent, ScrollOp, StreamScrollerKind};
 
 use crate::core::geometry::clamp_focus_to_viewport_headless;
 use crate::core::message::Message;
@@ -9,160 +7,71 @@ use crate::core::tasks::{
     fetch_archive_threads, fetch_board, fetch_catalog, fetch_container, fetch_thread,
     fetch_thread_auto_update, fetch_thread_from_post_url, fetch_thread_with_existing,
 };
-use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession, ViewSyncHint};
+use crate::core::{ChanCore, ChanOutcome, ChanTopology, SessionTransition, TabSession};
 use crate::model::api::{CatalogExt, parse_catalog, parse_index_page};
-use crate::model::session::{NavTarget, ThreadViewMode};
 use crate::model::tab::{ChanRoute, TabId, TabKind};
 
 impl ChanCore {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn scroll_to_nav_target_for_tab(
+    pub(crate) fn apply_session_transition_for_tab(
         &mut self,
         tabs: &mut PluginTabStore<TabSession>,
         topo: ChanTopology<'_>,
         out: &mut ChanOutcome,
         target_tab_id: Option<TabId>,
         tab_kind: &TabKind,
-        _view_mode: ThreadViewMode,
-        nav: NavTarget,
+        transition: SessionTransition,
     ) -> PluginTask<Message> {
-        let Some(scroller) = Self::scroller_kind_for_tab_kind(tab_kind) else {
-            return PluginTask::none();
-        };
         let Some(active_id) = target_tab_id else {
             return PluginTask::none();
         };
-        let is_private = self.is_tab_private(tabs, topo, active_id);
-        match &nav {
-            NavTarget::None => return PluginTask::none(),
-            NavTarget::SnapStart => {
-                let state = tabs.entry_or_default(active_id, is_private);
-                state.scroll_y = 0.0;
-                state.set_pending_scroll_realign_nav(None);
-                state.suppress_next_scroll_focus_clamp = true;
-                self.push_view_hint(ViewSyncHint::HydrateNavTarget {
-                    tab_id: active_id,
-                    is_private,
-                    tab_kind: tab_kind.clone(),
-                    nav: nav.clone(),
-                });
+        if let Some(title) = transition.auto_title {
+            out.title_updates.push((active_id, title));
+        }
+        let Some(op) = transition.scroll else {
+            if let Some(badge) = transition.badge {
+                let effective_dead = Self::is_tab_dead(topo, active_id)
+                    || badge.alert_label.as_deref() == Some("404");
+                let mut merged_badge = badge;
+                if effective_dead {
+                    merged_badge.alert_label = Some("404".to_string());
+                }
+                out.badge_updates.push((active_id, merged_badge));
             }
-            NavTarget::SnapEnd => {
-                {
-                    let state = tabs.entry_or_default(active_id, is_private);
-                    state.scroll_y = state.content_height.max(1_000_000.0);
-                    state.set_pending_scroll_realign_nav(None);
-                    state.suppress_next_scroll_focus_clamp = true;
-                }
-                self.push_view_hint(ViewSyncHint::HydrateNavTarget {
-                    tab_id: active_id,
-                    is_private,
-                    tab_kind: tab_kind.clone(),
-                    nav: nav.clone(),
-                });
-                if matches!(tab_kind, TabKind::Container) {
-                    self.update_container_unread_counts(tabs, topo, out, active_id);
-                } else if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {
-                    self.update_thread_unread_count(tabs, topo, out, active_id);
-                }
-            }
-            NavTarget::FocusCard { .. }
-            | NavTarget::FocusPostBody { .. }
-            | NavTarget::AlignCard { .. }
-            | NavTarget::AlignPostBody { .. } => {
-                {
-                    let state = tabs.entry_or_default(active_id, is_private);
-                    state.set_pending_scroll_realign_nav(Some(nav.clone()));
-                    state.suppress_next_scroll_focus_clamp = true;
-                }
-                self.push_view_hint(ViewSyncHint::HydrateNavTarget {
-                    tab_id: active_id,
-                    is_private,
-                    tab_kind: tab_kind.clone(),
-                    nav: nav.clone(),
-                });
-                if matches!(tab_kind, TabKind::Container) {
-                    self.update_container_unread_counts(tabs, topo, out, active_id);
-                } else if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {
-                    self.update_thread_unread_count(tabs, topo, out, active_id);
-                }
+            return PluginTask::none();
+        };
+        if !matches!(op, ScrollOp::SnapTop) {
+            if matches!(tab_kind, TabKind::Container) {
+                self.update_container_unread_counts(tabs, topo, out, active_id);
+            } else if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {
+                self.update_thread_unread_count(tabs, topo, out, active_id);
             }
         }
-
-        let op = match nav {
-            NavTarget::None => return PluginTask::none(),
-            NavTarget::SnapStart => ScrollOp::SnapTop,
-            NavTarget::SnapEnd => ScrollOp::SnapBottom,
-            NavTarget::FocusCard {
-                item_no,
-                nested_path,
-                is_down,
-            } => {
-                let slot = if matches!(
-                    tab_kind,
-                    TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
-                ) && _view_mode != ThreadViewMode::Gallery
-                {
-                    ScrollSlot::Body
-                } else {
-                    ScrollSlot::Card
-                };
-                ScrollOp::AlignItem {
-                    item_key: item_no,
-                    sub_path: nested_path,
-                    slot,
-                    mode: ScrollAlignMode::FocusStep { is_down },
-                }
-            }
-            NavTarget::FocusPostBody {
-                item_no,
-                nested_path,
-                is_down,
-            } => ScrollOp::AlignItem {
-                item_key: item_no,
-                sub_path: nested_path,
-                slot: ScrollSlot::Body,
-                mode: ScrollAlignMode::FocusStep { is_down },
-            },
-            NavTarget::AlignCard {
-                item_no,
-                nested_path,
-                align_top,
-            } => ScrollOp::AlignItem {
-                item_key: item_no,
-                sub_path: nested_path,
-                slot: ScrollSlot::Card,
-                mode: ScrollAlignMode::AlignEdge { align_top },
-            },
-            NavTarget::AlignPostBody {
-                item_no,
-                nested_path,
-                align_top,
-            } => ScrollOp::AlignItem {
-                item_key: item_no,
-                sub_path: nested_path,
-                slot: ScrollSlot::Body,
-                mode: ScrollAlignMode::AlignEdge { align_top },
-            },
-        };
-        out.scroll_intents.push(ScrollIntent {
-            tab_id: active_id,
-            scroller,
-            op,
-        });
+        if let Some(scroller) = Self::scroller_kind_for_tab_kind(tab_kind) {
+            out.scroll_intents.push(ScrollIntent {
+                tab_id: active_id,
+                scroller,
+                op,
+            });
+        }
         PluginTask::none()
     }
 
-    pub(crate) fn scroll_to_nav_target(
+    pub(crate) fn apply_session_transition(
         &mut self,
         tabs: &mut PluginTabStore<TabSession>,
         topo: ChanTopology<'_>,
         out: &mut ChanOutcome,
         tab_kind: &TabKind,
-        view_mode: ThreadViewMode,
-        nav: NavTarget,
+        transition: SessionTransition,
     ) -> PluginTask<Message> {
-        self.scroll_to_nav_target_for_tab(tabs, topo, out, topo.active_tab, tab_kind, view_mode, nav)
+        self.apply_session_transition_for_tab(
+            tabs,
+            topo,
+            out,
+            topo.active_tab,
+            tab_kind,
+            transition,
+        )
     }
 
     pub(crate) fn navigate_search_match(
@@ -177,12 +86,10 @@ impl ChanCore {
             return PluginTask::none();
         };
         let is_private = self.is_tab_private(tabs, topo, tab_id);
-        let (nav, view_mode) = {
-            let state = tabs.entry_or_default(tab_id, is_private);
-            let nav = state.step_search_match(&tab_kind, &self.compiled_filters, is_forward);
-            (nav, state.view_mode)
-        };
-        self.scroll_to_nav_target_for_tab(tabs, topo, out, Some(tab_id), &tab_kind, view_mode, nav)
+        let transition = tabs
+            .entry_or_default(tab_id, is_private)
+            .step_search_match(&tab_kind, &self.compiled_filters, is_forward);
+        self.apply_session_transition_for_tab(tabs, topo, out, Some(tab_id), &tab_kind, transition)
     }
 
     pub(crate) fn scroll_active_view(
@@ -202,9 +109,8 @@ impl ChanCore {
         let font_scale = self.settings.effective_post_font_scale();
         let width_mode = self.settings.post_card_width_mode;
         let max_card_width = self.settings.effective_post_card_max_width();
-        let is_priv = self.is_tab_private(tabs, topo, active_id);
         if let Some(state) = tabs.get_mut(active_id) {
-            state.scroll_y = (state.scroll_y + delta).max(0.0);
+            state.scroll_by_delta(delta);
             clamp_focus_to_viewport_headless(
                 state,
                 &tab_kind,
@@ -214,10 +120,6 @@ impl ChanCore {
                 max_card_width,
             );
         }
-        self.push_view_hint(ViewSyncHint::EnsureTab {
-            tab_id: active_id,
-            is_private: is_priv,
-        });
         self.update_thread_unread_count(tabs, topo, out, active_id);
         self.update_container_unread_counts(tabs, topo, out, active_id);
         out.scroll_intents.push(ScrollIntent {
@@ -246,7 +148,7 @@ impl ChanCore {
             {
                 return true;
             }
-            state.merged_session_mut().thread_ids = current_child_ids;
+            state.set_merged_container_thread_ids(current_child_ids);
         }
 
         let mut cached_threads = Vec::with_capacity(current_child_threads.len());
@@ -285,12 +187,8 @@ impl ChanCore {
         if !cached_threads.is_empty() {
             let posts = TabSession::build_merged_posts(cached_threads);
             state.set_merged_posts(posts);
-            self.push_view_hint(ViewSyncHint::EnsureTab {
-                tab_id: container_id,
-                is_private,
-            });
         } else {
-            state.merged_session_mut().posts.clear();
+            state.set_merged_posts(Vec::new());
         }
         all_loaded_in_memory
     }
@@ -310,17 +208,13 @@ impl ChanCore {
         let store_opt = (!is_private).then(|| self.archive.clone());
         let tab_client = self.client.for_tab(is_private);
         if is_private {
-            tabs.entry_or_default(tab_id, true).you_posts_loaded = true;
+            tabs.entry_or_default(tab_id, true)
+                .set_you_posts_loaded(true);
         }
         let node_unread = Self::tab_unread_count(topo, tab_id);
         let node_unread_you = Self::tab_unread_you_count(topo, tab_id);
-        {
-            let state = tabs.entry_or_default(tab_id, is_private);
-            if state.unread_count == 0 && node_unread > 0 {
-                state.unread_count = node_unread;
-                state.unread_you_count = node_unread_you;
-            }
-        }
+        tabs.entry_or_default(tab_id, is_private)
+            .seed_unread_from_badge(node_unread, node_unread_you);
 
         match tab_kind {
             TabKind::View(ChanRoute::Board {
@@ -329,9 +223,8 @@ impl ChanCore {
                 if tabs.get(tab_id).is_some_and(|s| s.board_data().is_some()) {
                     let you_task =
                         self.request_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
-                    let scroll_y = tabs.entry_or_default(tab_id, is_private).scroll_y;
+                    let scroll_y = tabs.entry_or_default(tab_id, is_private).scroll_y();
                     self.is_refreshing = false;
-                    self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
                     out.scroll_intents.push(ScrollIntent {
                         tab_id,
                         scroller: StreamScrollerKind::Board,
@@ -352,9 +245,8 @@ impl ChanCore {
                     let scroll_y = {
                         let state = tabs.entry_or_default(tab_id, is_private);
                         state.set_board_data(Some(index));
-                        state.scroll_y
+                        state.scroll_y()
                     };
-                    self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
                     self.is_refreshing = false;
                     self.ensure_focused_item_visible_for_kind(tabs, topo, tab_id, tab_kind);
                     out.scroll_intents.push(ScrollIntent {
@@ -398,7 +290,7 @@ impl ChanCore {
                         &existing_thread,
                     );
                     let state = tabs.entry_or_default(tab_id, is_private);
-                    state.show_archive_subposts = self.settings.show_archive_subposts;
+                    state.set_show_archive_subposts(self.settings.show_archive_subposts);
                     self.is_refreshing = false;
                     let pending_target = state.take_pending_target_post();
                     let found_idx = pending_target.and_then(|target_post| {
@@ -408,31 +300,18 @@ impl ChanCore {
                             .map(|(idx, _)| (target_post, idx))
                     });
                     if let Some((target_post, idx)) = found_idx {
-                        state.focused_idx = idx;
-                        state.set_pending_scroll_realign_nav(Some(NavTarget::FocusPostBody {
-                            item_no: target_post,
-                            nested_path: None,
-                            is_down: false,
-                        }));
-                        self.push_view_hint(ViewSyncHint::EnsurePostAt {
-                            tab_id,
-                            is_private,
-                            idx,
-                        });
-                        out.scroll_intents.push(ScrollIntent {
-                            tab_id,
-                            scroller: StreamScrollerKind::Thread,
-                            op: ScrollOp::AlignItem {
-                                item_key: target_post,
-                                sub_path: None,
-                                slot: ScrollSlot::Body,
-                                mode: ScrollAlignMode::FocusStep { is_down: false },
-                            },
-                        });
+                        state.focus_item(idx);
+                        let tr = state.focus_and_align_post_body(tab_kind, target_post, None, false);
+                        if let Some(op) = tr.scroll {
+                            out.scroll_intents.push(ScrollIntent {
+                                tab_id,
+                                scroller: StreamScrollerKind::Thread,
+                                op,
+                            });
+                        }
                         return you_task;
                     }
-                    let scroll_y = state.scroll_y;
-                    self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
+                    let scroll_y = state.scroll_y();
                     out.scroll_intents.push(ScrollIntent {
                         tab_id,
                         scroller: StreamScrollerKind::Thread,
@@ -440,8 +319,8 @@ impl ChanCore {
                     });
                     return you_task;
                 }
-                tabs.entry_or_default(tab_id, is_private).show_archive_subposts =
-                    self.settings.show_archive_subposts;
+                tabs.entry_or_default(tab_id, is_private)
+                    .set_show_archive_subposts(self.settings.show_archive_subposts);
                 if !is_private
                     && let Some(thread) = self.archive.load_thread(board_code, *thread_no)
                 {
@@ -478,9 +357,9 @@ impl ChanCore {
                         *thread_no,
                         &thread,
                     );
-                    let (became_dead, target_idx, scroll_y) = {
+                    let (became_dead, target_scroll_op, scroll_y) = {
                         let state = tabs.entry_or_default(tab_id, is_private);
-                        state.show_archive_subposts = self.settings.show_archive_subposts;
+                        state.set_show_archive_subposts(self.settings.show_archive_subposts);
                         if thread.is_dead() {
                             state.mark_dead();
                         }
@@ -493,36 +372,23 @@ impl ChanCore {
                                 .and_then(|t| t.find_post_with_index(target_post))
                                 .map(|(idx, _)| (target_post, idx))
                         });
-                        if let Some((target_post, idx)) = target_idx {
-                            state.focused_idx = idx;
-                            state.set_pending_scroll_realign_nav(Some(NavTarget::FocusPostBody {
-                                item_no: target_post,
-                                nested_path: None,
-                                is_down: false,
-                            }));
-                        }
-                        (became_dead, target_idx, state.scroll_y)
+                        let target_scroll_op = target_idx.and_then(|(target_post, idx)| {
+                            state.focus_item(idx);
+                            state
+                                .focus_and_align_post_body(tab_kind, target_post, None, false)
+                                .scroll
+                        });
+                        (became_dead, target_scroll_op, state.scroll_y())
                     };
-                    self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
                     self.is_refreshing = needs_catchup_check;
                     if became_dead {
                         self.sync_tab_unread_badges(tabs, topo, out, tab_id);
                     }
-                    if let Some((target_post, idx)) = target_idx {
-                        self.push_view_hint(ViewSyncHint::EnsurePostAt {
-                            tab_id,
-                            is_private,
-                            idx,
-                        });
+                    if let Some(op) = target_scroll_op {
                         out.scroll_intents.push(ScrollIntent {
                             tab_id,
                             scroller: StreamScrollerKind::Thread,
-                            op: ScrollOp::AlignItem {
-                                item_key: target_post,
-                                sub_path: None,
-                                slot: ScrollSlot::Body,
-                                mode: ScrollAlignMode::FocusStep { is_down: false },
-                            },
+                            op,
                         });
                         if needs_catchup_check {
                             return fetch_thread(
@@ -565,7 +431,7 @@ impl ChanCore {
                     let you_task =
                         self.request_you_posts_for_tab_kind(tabs, topo, out, tab_id, tab_kind);
                     self.is_refreshing = false;
-                    let scroll_y = tabs.entry_or_default(tab_id, is_private).scroll_y;
+                    let scroll_y = tabs.entry_or_default(tab_id, is_private).scroll_y();
                     out.scroll_intents.push(ScrollIntent {
                         tab_id,
                         scroller: StreamScrollerKind::Catalog,
@@ -590,9 +456,8 @@ impl ChanCore {
                         state.set_catalog_data(Some(
                             catalog.all_threads().into_iter().cloned().collect(),
                         ));
-                        state.scroll_y
+                        state.scroll_y()
                     };
-                    self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
                     self.is_refreshing = false;
                     out.scroll_intents.push(ScrollIntent {
                         tab_id,
@@ -609,7 +474,7 @@ impl ChanCore {
                     self.rebuild_container_merged_posts(tabs, topo, out, tab_id);
                 if all_loaded_in_memory {
                     self.is_refreshing = false;
-                    let scroll_y = tabs.get(tab_id).map(|s| s.scroll_y).unwrap_or(0.0);
+                    let scroll_y = tabs.get(tab_id).map(|s| s.scroll_y()).unwrap_or(0.0);
                     out.scroll_intents.push(ScrollIntent {
                         tab_id,
                         scroller: StreamScrollerKind::Container,
@@ -629,7 +494,7 @@ impl ChanCore {
                 let state = tabs.entry_or_default(tab_id, is_private);
                 if state.archive_threads().is_some() {
                     self.is_refreshing = false;
-                    let scroll_y = state.scroll_y;
+                    let scroll_y = state.scroll_y();
                     out.scroll_intents.push(ScrollIntent {
                         tab_id,
                         scroller: StreamScrollerKind::Archive,
@@ -812,8 +677,7 @@ impl ChanCore {
                 }) => {
                     self.is_refreshing = true;
                     if let Some(state) = tabs.get_mut(tab_id) {
-                        state.scroll_y = 0.0;
-                        state.focused_idx = 0;
+                        state.reset_scroll_and_focus();
                     }
                     self.ensure_focused_item_visible_for_kind(tabs, topo, tab_id, &tab_kind);
                     if topo.active_tab == Some(tab_id) {
@@ -859,8 +723,7 @@ impl ChanCore {
                 TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                     self.is_refreshing = true;
                     if let Some(state) = tabs.get_mut(tab_id) {
-                        state.scroll_y = 0.0;
-                        state.focused_idx = 0;
+                        state.reset_scroll_and_focus();
                     }
                     self.ensure_focused_item_visible_for_kind(tabs, topo, tab_id, &tab_kind);
                     if topo.active_tab == Some(tab_id) {

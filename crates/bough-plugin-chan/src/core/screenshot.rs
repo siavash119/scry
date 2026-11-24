@@ -110,13 +110,13 @@ impl ChanScreenshotJob {
             .or_else(|| state.merged_posts().first().map(|i| i.post.time))
             .unwrap_or(0);
 
-        let render_width = if state.viewport_width > 240.0 {
-            state.viewport_width
+        let render_width = if state.viewport_width() > 240.0 {
+            state.viewport_width()
         } else {
             960.0
         };
-        let render_height = if state.viewport_height > 200.0 {
-            state.viewport_height
+        let render_height = if state.viewport_height() > 200.0 {
+            state.viewport_height()
         } else {
             900.0
         };
@@ -133,9 +133,8 @@ impl ChanScreenshotJob {
 
         let mut session = state.clone();
         session.set_focused_nested_path(None);
-        session.view_mode = plan.view_mode;
-        session.viewport_width = render_width;
-        session.viewport_height = render_height;
+        session.set_view_mode_raw(plan.view_mode);
+        session.set_viewport_size(render_width, render_height);
 
         let post_card_width_mode = core.settings.post_card_width_mode;
         let post_card_max_width = core.settings.effective_post_card_max_width();

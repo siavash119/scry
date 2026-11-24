@@ -19,7 +19,7 @@ use crate::core::message::{ArchiveMessage, CatalogMessage, Message};
 use crate::core::tasks::{
     fetch_archive_threads, fetch_thread_auto_update, rescan_archive_task,
 };
-use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession, ViewSyncHint};
+use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession};
 use crate::model::api::CatalogExt;
 use crate::model::archive_store::ArchiveStore;
 use crate::model::command::AppCommand;
@@ -94,9 +94,10 @@ impl ChanCore {
             Message::GifLoaded { key, animation } => {
                 if let Ok(anim) = animation {
                     let is_private = key.is_ephemeral();
-                    media.insert_gif(key.clone(), anim, is_private);
-                    self.push_view_hint(ViewSyncHint::SyncGif(key));
-                    self.push_view_hint(ViewSyncHint::InvalidateAllExpandedMediaLayouts);
+                    media.insert_gif(key, anim, is_private);
+                    for (_, st) in tabs.iter_live_mut() {
+                        st.invalidate_expanded_media_layouts();
+                    }
                 }
                 PluginTask::none()
             }
@@ -139,72 +140,11 @@ impl ChanCore {
                     }
 
                     if let Some(state) = tabs.get_mut(tab_id) {
-                        let mut changed_any = false;
-                        if let Some(td) = state.thread_data_mut() {
-                            let ext_src = td.external_archive_source.clone();
-                            for p in &mut td.posts {
-                                if matches_key(p) && is_archive_backed(ext_src.as_ref(), p) {
-                                    p.archive_media_unavailable = true;
-                                    changed_any = true;
-                                }
-                            }
-                        }
-                        for th_arc in state.cross_threads.values_mut() {
-                            if th_arc.posts.iter().any(|p| {
-                                matches_key(p)
-                                    && is_archive_backed(th_arc.external_archive_source.as_ref(), p)
-                            }) {
-                                let th_mut = std::sync::Arc::make_mut(th_arc);
-                                let ext_src = th_mut.external_archive_source.clone();
-                                for p in &mut th_mut.posts {
-                                    if matches_key(p) && is_archive_backed(ext_src.as_ref(), p) {
-                                        p.archive_media_unavailable = true;
-                                        changed_any = true;
-                                    }
-                                }
-                            }
-                        }
-
-                        if changed_any {
-                            let cross_keys: Vec<u64> = state
-                                .cross_quote_states
-                                .iter()
-                                .filter_map(|(&ck, cs)| {
-                                    let raw_ck_post =
-                                        crate::model::api::post::decode_archive_subpost_key(
-                                            cs.post_key(),
-                                        )
-                                        .map(|(n, _)| n)
-                                        .unwrap_or(cs.post_key());
-                                    (cs.post_key() == post_no || raw_ck_post == post_no)
-                                        .then_some(ck)
-                                })
-                                .collect();
-                            state.retain_media_paths(|p| {
-                                p.last()
-                                    .is_none_or(|&tip| tip != post_no && !cross_keys.contains(&tip))
-                            });
-                            state.bump_body_pool_clear_epoch();
-                            self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
-                        }
+                        state.mark_archive_media_unavailable(post_no);
                     }
                 }
-                if let Some(state) = tabs.get(tab_id) {
-                    if state.archive_threads().is_some() {
-                        self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
-                    } else {
-                        self.push_view_hint(ViewSyncHint::InvalidateTabPostLayout {
-                            tab_id,
-                            post_no,
-                        });
-                        if state
-                            .expanded_media_paths()
-                            .iter()
-                            .any(|p| p.len() > 1)
-                        {
-                            self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
-                        }
-                    }
+                if let Some(state) = tabs.get_mut(tab_id) {
+                    state.on_original_media_downloaded(post_no);
                 }
                 if let Ok(key) = &result {
                     media.invalidate_handle(key.clone());
@@ -213,7 +153,6 @@ impl ChanCore {
                         .is_some_and(|e| e.eq_ignore_ascii_case("gif"))
                     {
                         let _ = media.ensure_gif(key.clone());
-                        self.push_view_hint(ViewSyncHint::SyncGif(key.clone()));
                     }
                 }
                 if result.is_ok()
@@ -225,7 +164,7 @@ impl ChanCore {
                         if !state.is_media_expansion_empty()
                             && let Some(t_no) = state
                                 .archive_threads()
-                                .and_then(|ts| ts.get(state.focused_idx).or_else(|| ts.first()))
+                                .and_then(|ts| ts.get(state.focused_idx()).or_else(|| ts.first()))
                                 .map(|r| r.thread_no)
                         {
                             state.set_pending_scroll_target(t_no);
@@ -237,13 +176,14 @@ impl ChanCore {
                             p.last().is_some_and(|&last_k| {
                                 last_k == post_no
                                     || state
-                                        .cross_quote_states
+                                        .cross_quote_states()
                                         .get(&last_k)
                                         .is_some_and(|cs| cs.post_key() == post_no)
                             })
                         })
                     {
-                        let matches_pending_check = match &state.stream.pending_post_layout_check {
+                        let matches_pending_check = match &state.stream().pending_post_layout_check
+                        {
                             Some(bough_core::StreamPostLayoutCheck::ExpandedMedia {
                                 item_key,
                                 sub_key,
@@ -278,7 +218,6 @@ impl ChanCore {
                         .is_some_and(|e| e.eq_ignore_ascii_case("gif"))
                     {
                         let _ = media.ensure_gif(key.clone());
-                        self.push_view_hint(ViewSyncHint::SyncGif(key.clone()));
                     }
                 }
                 if let Some(payload) = clipboard_payload {
@@ -461,7 +400,7 @@ impl ChanCore {
                                 .insert(clean_board.clone(), board_you_posts.clone());
                         }
                         if let Some(state) = tabs.get_mut(tab_id)
-                            && state.cross_quote_states.contains_key(&child_key)
+                            && state.cross_quote_states().contains_key(&child_key)
                         {
                             if !is_private {
                                 let mut single = std::collections::HashMap::with_capacity(1);
@@ -483,7 +422,7 @@ impl ChanCore {
                             );
                             // Also resolve any sibling Loading or CloudflareChallenge cross-quotes in this tab that belong to the newly fetched thread
                             let sibling_keys: Vec<(u64, u64)> = state
-                                .cross_quote_states
+                                .cross_quote_states()
                                 .iter()
                                 .filter_map(|(&ck, cs)| match cs {
                                     CrossQuoteState::Loading {
@@ -512,12 +451,6 @@ impl ChanCore {
                                 );
                             }
                             self.settings_state.sync_cookies(&self.cookie_store);
-                            self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
-                            self.push_view_hint(ViewSyncHint::RebuildComments {
-                                tab_id,
-                                is_private,
-                            });
-                            self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
                         }
                     }
                     CrossQuoteFetchOutcome::CloudflareChallenge {
@@ -537,12 +470,6 @@ impl ChanCore {
                                     url,
                                 },
                             );
-                            self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
-                            self.push_view_hint(ViewSyncHint::RebuildComments {
-                                tab_id,
-                                is_private,
-                            });
-                            self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
                         }
                     }
                     CrossQuoteFetchOutcome::NotFound => {
@@ -552,9 +479,7 @@ impl ChanCore {
                         }
                         if let Some(state) = tabs.get_mut(tab_id) {
                             if is_private {
-                                state
-                                    .negative_cross_posts
-                                    .insert((clean_board.clone(), raw_no));
+                                state.insert_negative_cross_post(clean_board.clone(), raw_no);
                             }
                             state.set_cross_quote_state(
                                 child_key,
@@ -563,12 +488,6 @@ impl ChanCore {
                                     post_key,
                                 },
                             );
-                            self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
-                            self.push_view_hint(ViewSyncHint::RebuildComments {
-                                tab_id,
-                                is_private,
-                            });
-                            self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
                         }
                     }
                 }
@@ -862,7 +781,7 @@ impl ChanCore {
                     {
                         let state = tabs.entry_or_default(id, is_private);
                         state.set_catalog_sort(sort);
-                        state.focused_idx = 0;
+                        state.focus_item(0);
                     }
                     self.ensure_focused_item_visible(tabs, topo, id);
                     out.scroll_intents.push(ScrollIntent {
@@ -947,14 +866,8 @@ impl ChanCore {
                 match result {
                     Ok((threads, boards)) => {
                         let is_private = self.is_tab_private(tabs, topo, tab_id);
-                        let state = tabs.entry_or_default(tab_id, is_private);
-                        {
-                            let arch = state.archive_session_mut();
-                            arch.threads = Some(threads);
-                            arch.boards = boards;
-                        }
-                        state.bump_body_pool_clear_epoch();
-                        self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
+                        tabs.entry_or_default(tab_id, is_private)
+                            .set_archive_loaded(threads, boards);
                     }
                     Err(e) => {
                         tracing::error!(tab_id, error = %e, "Failed to load archive threads");
@@ -966,25 +879,20 @@ impl ChanCore {
                 self.is_refreshing = false;
                 let is_private = self.is_tab_private(tabs, topo, tab_id);
                 let state = tabs.entry_or_default(tab_id, is_private);
-                state.archive_session_mut().is_scanning = false;
                 match result {
                     Ok((report, threads, boards)) => {
-                        {
-                            let arch = state.archive_session_mut();
-                            arch.threads = Some(threads);
-                            arch.boards = boards;
-                            arch.scan_status_message = Some(format!(
+                        state.complete_archive_scan(Ok((
+                            threads,
+                            boards,
+                            format!(
                                 "Scan complete: {} threads indexed in {:.2?}",
                                 report.threads_found, report.duration
-                            ));
-                        }
-                        state.bump_body_pool_clear_epoch();
-                        self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
+                            ),
+                        )));
                     }
                     Err(e) => {
                         tracing::error!(tab_id, error = %e, "Archive rescan failed");
-                        state.archive_session_mut().scan_status_message =
-                            Some(format!("Scan error: {}", e));
+                        state.complete_archive_scan(Err(format!("Scan error: {}", e)));
                     }
                 }
                 PluginTask::none()
@@ -1027,7 +935,9 @@ impl ChanCore {
                     self.cookie_store.save_nonblocking(self.is_sandboxed());
                 }
                 self.settings_state.sync_cookies(&self.cookie_store);
-                self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
+                if let Some(st) = tabs.get_mut(tab_id) {
+                    st.invalidate_all_layouts();
+                }
                 if imported_count > 0 || extracted_ua.is_some() {
                     return self.trigger_cf_retry(tabs, topo, out, tab_id, cross_child_key);
                 }
@@ -1049,7 +959,9 @@ impl ChanCore {
                     self.cookie_store.save_nonblocking(self.is_sandboxed());
                 }
                 self.settings_state.sync_cookies(&self.cookie_store);
-                self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
+                if let Some(st) = tabs.get_mut(tab_id) {
+                    st.invalidate_all_layouts();
+                }
                 if imported_count > 0 {
                     return self.trigger_cf_retry(tabs, topo, out, tab_id, cross_child_key);
                 }
@@ -1132,8 +1044,8 @@ impl ChanCore {
                     let is_private = self.is_tab_private(tabs, topo, id);
                     {
                         let state = tabs.entry_or_default(id, is_private);
-                        state.search_filter = query;
-                        state.focused_idx = 0;
+                        state.set_search_filter(query);
+                        state.focus_item(0);
                     }
                     self.ensure_focused_item_visible(tabs, topo, id);
                 }
@@ -1142,7 +1054,7 @@ impl ChanCore {
             CatalogMessage::ThreadFocused(idx) => {
                 if let Some(id) = topo.active_tab {
                     let is_private = self.is_tab_private(tabs, topo, id);
-                    tabs.entry_or_default(id, is_private).focused_idx = idx;
+                    tabs.entry_or_default(id, is_private).focus_item(idx);
                 }
                 PluginTask::none()
             }
@@ -1208,32 +1120,27 @@ impl ChanCore {
                 self.archive.delete_thread(&board_code, thread_no);
                 if let Some(id) = topo.active_tab {
                     let is_private = self.is_tab_private(tabs, topo, id);
-                    let state = tabs.entry_or_default(id, is_private);
-                    let arch = state.archive_session_mut();
-                    if let Some(ref mut threads) = arch.threads {
-                        threads.retain(|t| !(t.board == board_code && t.thread_no == thread_no));
-                    }
-                    arch.scan_status_message = Some(format!(
-                        "Deleted /{}/#{} and local files",
-                        board_code, thread_no
-                    ));
+                    tabs.entry_or_default(id, is_private)
+                        .remove_archived_thread_record(
+                            &board_code,
+                            thread_no,
+                            format!("Deleted /{}/#{} and local files", board_code, thread_no),
+                        );
                 }
                 PluginTask::none()
             }
             ArchiveMessage::FilterChanged(q) => {
                 if let Some(id) = topo.active_tab {
                     let is_private = self.is_tab_private(tabs, topo, id);
-                    tabs.entry_or_default(id, is_private).search_filter = q;
+                    tabs.entry_or_default(id, is_private).set_search_filter(q);
                 }
                 PluginTask::none()
             }
             ArchiveMessage::ToggleFullMediaOnly => {
                 if let Some(id) = topo.active_tab {
                     let is_private = self.is_tab_private(tabs, topo, id);
-                    let state = tabs.entry_or_default(id, is_private);
-                    let next = !state.archive_full_media_only();
-                    state.archive_session_mut().full_media_only = next;
-                    state.focused_idx = 0;
+                    tabs.entry_or_default(id, is_private)
+                        .toggle_archive_full_media_only();
                 }
                 PluginTask::none()
             }
@@ -1255,7 +1162,7 @@ impl ChanCore {
                 if let Some(id) = topo.active_tab
                     && let Some(state) = tabs.get_mut(id)
                 {
-                    state.archive_session_mut().board_picker_open = false;
+                    state.close_archive_board_picker();
                 }
                 PluginTask::none()
             }
@@ -1275,7 +1182,7 @@ impl ChanCore {
                     let is_private = self.is_tab_private(tabs, topo, id);
                     let already_loaded = {
                         let state = tabs.entry_or_default(id, is_private);
-                        state.archive_session_mut().board_picker_open = false;
+                        state.close_archive_board_picker();
                         current_board == board_code && state.archive_threads().is_some()
                     };
                     if already_loaded {
@@ -1314,13 +1221,8 @@ impl ChanCore {
                         _ => None,
                     };
                     let is_private = self.is_tab_private(tabs, topo, id);
-                    let state = tabs.entry_or_default(id, is_private);
-                    {
-                        let arch = state.archive_session_mut();
-                        arch.is_scanning = true;
-                        arch.scan_status_message =
-                            Some("Scanning archive directory...".to_string());
-                    }
+                    tabs.entry_or_default(id, is_private)
+                        .begin_archive_scan("Scanning archive directory...".to_string());
                     return rescan_archive_task(self.archive.clone(), id, board_code, false);
                 }
                 PluginTask::none()
@@ -1332,13 +1234,8 @@ impl ChanCore {
                         _ => None,
                     };
                     let is_private = self.is_tab_private(tabs, topo, id);
-                    let state = tabs.entry_or_default(id, is_private);
-                    {
-                        let arch = state.archive_session_mut();
-                        arch.is_scanning = true;
-                        arch.scan_status_message =
-                            Some("Rebuilding archive database...".to_string());
-                    }
+                    tabs.entry_or_default(id, is_private)
+                        .begin_archive_scan("Rebuilding archive database...".to_string());
                     return rescan_archive_task(self.archive.clone(), id, board_code, true);
                 }
                 PluginTask::none()
@@ -1346,13 +1243,7 @@ impl ChanCore {
             ArchiveMessage::ThreadFocused(idx) => {
                 if let Some(id) = topo.active_tab {
                     let is_private = self.is_tab_private(tabs, topo, id);
-                    let state = tabs.entry_or_default(id, is_private);
-                    state.focused_idx = idx;
-                    self.push_view_hint(ViewSyncHint::EnsurePostAt {
-                        tab_id: id,
-                        is_private,
-                        idx,
-                    });
+                    tabs.entry_or_default(id, is_private).focus_item(idx);
                 }
                 PluginTask::none()
             }
@@ -1385,13 +1276,8 @@ impl ChanCore {
             ArchiveMessage::ToggleExpandComment(thread_no) => {
                 if let Some(id) = topo.active_tab {
                     let is_private = self.is_tab_private(tabs, topo, id);
-                    let state = tabs.entry_or_default(id, is_private);
-                    state.toggle_comment_expansion(thread_no);
-                    self.push_view_hint(ViewSyncHint::EnsurePostNo {
-                        tab_id: id,
-                        is_private,
-                        post_no: thread_no,
-                    });
+                    tabs.entry_or_default(id, is_private)
+                        .toggle_comment_expansion(thread_no);
                 }
                 PluginTask::none()
             }
@@ -1400,17 +1286,16 @@ impl ChanCore {
                     let active_kind = Self::tab_kind(topo, id);
                     let font_scale = self.settings.effective_post_font_scale();
                     let is_private = self.is_tab_private(tabs, topo, id);
-                    let (realign_nav, view_mode) = {
+                    let realign_tr = {
                         let state = tabs.entry_or_default(id, is_private);
-                        let new_y = vp.scroll_y;
                         let new_content_h = if vp.content_height > 0.0 {
                             vp.content_height
                         } else {
-                            state.content_height
+                            state.content_height()
                         };
-                        if state.pending_scroll_realign.is_none()
-                            && state.stream.is_within_scroll_deadband(
-                                new_y,
+                        if state.pending_scroll_realign().is_none()
+                            && state.stream().is_within_scroll_deadband(
+                                vp.scroll_y,
                                 vp.viewport_width,
                                 vp.viewport_height,
                                 new_content_h,
@@ -1418,36 +1303,37 @@ impl ChanCore {
                         {
                             return PluginTask::none();
                         }
-                        let y_unchanged = (state.scroll_y - new_y).abs() < 0.5;
-                        let suppress_clamp =
-                            std::mem::take(&mut state.suppress_next_scroll_focus_clamp)
-                                || vp.suppress_focus_clamp;
-                        state.scroll_y = new_y;
-                        state.viewport_y = vp.viewport_y;
-                        state.viewport_height = vp.viewport_height;
-                        state.viewport_width = vp.viewport_width;
-                        state.content_height = new_content_h;
-                        let nav = state
-                            .take_pending_scroll_realign_nav()
-                            .filter(|_| !suppress_clamp);
-                        if !suppress_clamp
-                            && !y_unchanged
-                            && nav.is_none()
-                            && state.pending_scroll_realign.is_none()
+                        let info = state.record_scrolled_viewport(
+                            vp.scroll_y,
+                            vp.viewport_y,
+                            vp.viewport_width,
+                            vp.viewport_height,
+                            new_content_h,
+                            vp.suppress_focus_clamp,
+                        );
+                        let tr = active_kind.as_ref().and_then(|kind| {
+                            state.resolve_scroll_realign_after_hydration(kind, !info.suppress_clamp)
+                        });
+                        if !info.suppress_clamp
+                            && !info.y_unchanged
+                            && tr.is_none()
+                            && state.pending_scroll_realign().is_none()
                         {
                             if let Some(resolved_idx) = vp.clamped_focused_idx {
-                                if resolved_idx != state.focused_idx {
-                                    state.focused_idx = resolved_idx;
-                                    state.set_focused_nested_path(None);
-                                }
-                            } else if let Some(records) = state.archive_threads() {
-                                let filtered: Vec<(usize, &crate::model::db::ArchivedThreadRecord)> =
-                                    records
-                                        .iter()
-                                        .enumerate()
-                                        .filter(|(_, r)| state.is_archive_record_visible_in_view(r))
-                                        .collect();
-                                if !filtered.is_empty() {
+                                state.focus_item(resolved_idx);
+                            } else {
+                                let raw_bounds_opt = state.archive_threads().and_then(|records| {
+                                    let filtered: Vec<(usize, &crate::model::db::ArchivedThreadRecord)> =
+                                        records
+                                            .iter()
+                                            .enumerate()
+                                            .filter(|(_, r)| {
+                                                state.is_archive_record_visible_in_view(r)
+                                            })
+                                            .collect();
+                                    if filtered.is_empty() {
+                                        return None;
+                                    }
                                     let mut raw_bounds = Vec::with_capacity(filtered.len());
                                     let mut cursor = 12.0f32;
                                     for &(orig_i, rec) in &filtered {
@@ -1457,24 +1343,17 @@ impl ChanCore {
                                         raw_bounds.push((orig_i, top, bottom));
                                         cursor = bottom + 12.0;
                                     }
-                                    let raw_total_h = cursor.max(1.0);
-                                    if state
-                                        .stream
-                                        .clamp_focus_to_viewport_bounds(&raw_bounds, raw_total_h)
-                                    {
-                                        state.set_focused_nested_path(None);
-                                    }
+                                    Some((raw_bounds, cursor.max(1.0)))
+                                });
+                                if let Some((raw_bounds, raw_total_h)) = raw_bounds_opt {
+                                    state.clamp_focus_to_bounds(&raw_bounds, raw_total_h);
                                 }
                             }
                         }
-                        (nav, state.view_mode)
+                        tr
                     };
-                    self.push_view_hint(ViewSyncHint::EnsureTab {
-                        tab_id: id,
-                        is_private,
-                    });
-                    if let (Some(kind), Some(nav)) = (active_kind, realign_nav) {
-                        return self.scroll_to_nav_target(tabs, topo, out, &kind, view_mode, nav);
+                    if let (Some(kind), Some(tr)) = (active_kind, realign_tr) {
+                        return self.apply_session_transition(tabs, topo, out, &kind, tr);
                     }
                 }
                 PluginTask::none()
@@ -1507,9 +1386,8 @@ impl ChanCore {
         {
             let state = tabs.entry_or_default(tab_id, is_private);
             state.set_board_data(Some(prepared.page));
-            state.scroll_y = 0.0;
+            state.set_scroll_y(0.0);
         }
-        self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
         self.ensure_focused_item_visible(tabs, topo, tab_id);
         out.scroll_intents.push(ScrollIntent {
             tab_id,
@@ -1543,9 +1421,8 @@ impl ChanCore {
         {
             let state = tabs.entry_or_default(tab_id, is_private);
             state.set_catalog_data(Some(prepared.threads));
-            state.scroll_y = 0.0;
+            state.set_scroll_y(0.0);
         }
-        self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
         self.ensure_focused_item_visible(tabs, topo, tab_id);
         out.scroll_intents.push(ScrollIntent {
             tab_id,
@@ -1578,10 +1455,9 @@ impl ChanCore {
         );
         let state = tabs.entry_or_default(tab_id, is_private);
         if let Some(ids) = expected_child_ids {
-            state.merged_session_mut().thread_ids = ids;
+            state.set_merged_container_thread_ids(ids);
         }
         state.set_merged_posts(prepared.posts);
-        self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
     }
 
     fn apply_archive_post_thread_resolved(
@@ -1638,7 +1514,7 @@ impl ChanCore {
         }
         {
             let st = tabs.entry_or_default(tab_id, is_private);
-            st.show_archive_subposts = self.settings.show_archive_subposts;
+            st.set_show_archive_subposts(self.settings.show_archive_subposts);
             st.set_pending_target_post(Some(target_post));
         }
         let current_route_thread_no = match Self::tab_kind(topo, tab_id) {

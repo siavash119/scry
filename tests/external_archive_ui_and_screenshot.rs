@@ -427,7 +427,7 @@ fn test_egui_external_archive_404_provenance_subposts_toggle_readonly_destinatio
     let (draft_dest, draft_com) = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| (s.draft.destination.clone(), s.draft.comment.clone()))
+        .map(|s| (s.draft().destination.clone(), s.draft().comment.clone()))
         .expect("thread draft");
     assert_eq!(
         draft_dest,
@@ -485,7 +485,7 @@ fn test_egui_external_archive_404_provenance_subposts_toggle_readonly_destinatio
         .map(|s| {
             (
                 s.focused_nested_path().map(|p| p.to_vec()),
-                s.draft.comment.clone(),
+                s.draft().comment.clone(),
             )
         })
         .expect("tab state after K + q");
@@ -635,8 +635,7 @@ async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_dest
     });
     {
         let st = app.tab_mut(tab_id);
-        st.viewport_width = 1280.0;
-        st.viewport_height = 900.0;
+        st.set_viewport_size(1280.0, 900.0);
     }
 
     assert!(
@@ -700,12 +699,12 @@ async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_dest
         post_no: subpost_key,
     }));
     assert_eq!(
-        app.tab(tab_id).draft.destination,
+        app.tab(tab_id).draft().destination,
         Some(PostDestination::NewThread {
             board_code: "g".to_string(),
         })
     );
-    assert!(app.tab(tab_id).draft.comment.contains(">>77702,1"));
+    assert!(app.tab(tab_id).draft().comment.contains(">>77702,1"));
 
     // 3b. Focusing root `ArchiveSubpost` `#77702,1`, expanding nested replies (`c`), stepping `J`/`K`
     //     through `navigate_nested`, and pressing `q` (`QuoteSelectedPost`) must use `stream_key()` (`>>77702,1`)!
@@ -728,9 +727,9 @@ async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_dest
     );
     let _ = app.send(Message::CommandTriggered(AppCommand::QuoteSelectedPost));
     assert!(
-        app.tab(tab_id).draft.comment.contains(">>77702,1"),
+        app.tab(tab_id).draft().comment.contains(">>77702,1"),
         "QuoteSelectedPost (q) on root ArchiveSubpost #77702,1 must insert >>77702,1, got: {:?}",
-        app.tab(tab_id).draft.comment
+        app.tab(tab_id).draft().comment
     );
 
     // 4. Open dedicated `SettingsWindow` at `"chan:external_archives"` and lay out without panic/overflow!
