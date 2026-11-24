@@ -1956,6 +1956,12 @@ impl TabSession {
         self.thread_session_mut().is_dead = true;
     }
 
+    /// Initializes an empty [`RouteSession::Thread`] when restoring an inactive thread tab so
+    /// periodic `AutoUpdateTick` polling recognizes it without waiting for tab activation.
+    pub fn ensure_thread_route(&mut self) {
+        let _ = self.thread_session_mut();
+    }
+
     pub fn board_session(&self) -> Option<&BoardSession> {
         match &self.route {
             RouteSession::Board(s) => Some(s),

@@ -269,6 +269,16 @@ impl ChanCore {
                 && let Some((ref expected_board, actual_thread_no)) = resolved_board_and_tno
             {
                 let existing_in_ram = tabs.get(tab_id).and_then(|s| s.thread_data().cloned());
+                if is_auto_update {
+                    return crate::core::tasks::fetch_thread_auto_update(
+                        self.repo.scoped(is_private),
+                        existing_in_ram,
+                        tab_id,
+                        expected_board,
+                        actual_thread_no,
+                        crate::model::api::RequestPriority::Background,
+                    );
+                }
                 return fetch_thread_with_existing(
                     self.repo.scoped(is_private),
                     existing_in_ram,

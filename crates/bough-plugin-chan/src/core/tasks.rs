@@ -107,6 +107,34 @@ pub fn load_thread_initial(
     )
 }
 
+pub fn load_thread_restored_background(
+    repo: ScopedChanRepo,
+    tab_id: TabId,
+    board_code: &str,
+    thread_no: u64,
+    allow_remote_poll: bool,
+) -> PluginTask<Message> {
+    let clean_b = ChanRepository::clean_board(board_code);
+    let b_for_msg = clean_b.clone();
+    PluginTask::perform(
+        async move {
+            repo.load_restored_thread_background(&clean_b, thread_no, allow_remote_poll)
+                .await
+        },
+        move |opt| match opt {
+            Some((phase, result)) => Message::PreparedThreadLoaded {
+                tab_id,
+                board_code: b_for_msg,
+                thread_no,
+                is_auto_update: true,
+                phase,
+                result,
+            },
+            None => Message::Noop,
+        },
+    )
+}
+
 pub fn fetch_thread(
     repo: ScopedChanRepo,
     tab_id: TabId,

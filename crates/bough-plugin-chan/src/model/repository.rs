@@ -1260,6 +1260,74 @@ impl ScopedChanRepo {
         (IngestionPhase::RemoteSynced, res)
     }
 
+    /// Background check for an inactive restored thread tab (`SessionTreeLoaded` / `TabRestored`):
+    /// - Hydrates cached `thread.json` off-thread (`CachedDisk`) when present on disk, flagging
+    ///   `needs_remote_catchup` when `allow_remote_poll` is enabled on a non-fixture site and the
+    ///   cached thread is not already dead & synced.
+    /// - When absent on disk, polls remotely at `RequestPriority::Background` only if
+    ///   `allow_remote_poll` is enabled and transport is not offline bundled fixtures.
+    pub async fn load_restored_thread_background(
+        &self,
+        board_code: &str,
+        thread_no: u64,
+        allow_remote_poll: bool,
+    ) -> Option<(
+        IngestionPhase,
+        Result<PreparedThreadData, PreparedThreadError>,
+    )> {
+        let clean_b = ArchiveStore::clean_board(board_code);
+        if let RepoStorageScope::Public { archive, .. } = &self.storage {
+            let archive_cloned = archive.clone();
+            let scope_cloned = self.storage.clone();
+            let client_cloned = self.client.clone();
+            let b_for_disk = clean_b.clone();
+            let disk_hit = tokio::task::spawn_blocking(move || {
+                archive_cloned.invalidate_negative_caches();
+                let cached = archive_cloned.load_thread(&b_for_disk, thread_no)?;
+                if !cached.external_archive_synced {
+                    client_cloned.download_thread_media(
+                        Some(&archive_cloned),
+                        &b_for_disk,
+                        &cached,
+                    );
+                }
+                let (_, board_you_posts) =
+                    scope_cloned.ingest_loaded_thread(&b_for_disk, thread_no, &cached, true);
+                let needs_remote_catchup = allow_remote_poll
+                    && !client_cloned.is_fixture()
+                    && !(cached.is_dead() && cached.external_archive_synced);
+                Some((
+                    needs_remote_catchup,
+                    PreparedThreadData {
+                        thread: cached,
+                        board_you_posts,
+                    },
+                ))
+            })
+            .await
+            .ok()
+            .flatten();
+
+            if let Some((needs_remote_catchup, prepared)) = disk_hit {
+                return Some((
+                    IngestionPhase::CachedDisk {
+                        needs_remote_catchup,
+                    },
+                    Ok(prepared),
+                ));
+            }
+        }
+
+        if !allow_remote_poll || self.client.is_fixture() {
+            return None;
+        }
+
+        let res = self
+            .fetch_thread_prepared(&clean_b, thread_no, None, RequestPriority::Background)
+            .await;
+        Some((IngestionPhase::RemoteSynced, res))
+    }
+
     /// Fetches a thread via the unified `ChanSite` + `ExternalArchive` pipeline and prepares
     /// `ThreadIndex`, media cache warmup, `PublicRepoCaches`, and SQLite `(You)` off-thread.
     pub async fn fetch_thread_prepared(
