@@ -47,7 +47,7 @@ impl RateLimitOrigin {
     }
 }
 
-/// Live rate-limiter and concurrency configuration applied to [`ChanClient`](super::ChanClient).
+/// Live rate-limiter and concurrency configuration applied to `ChanClient`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RateLimitConfig {
     pub enforce_rate_limits: bool,

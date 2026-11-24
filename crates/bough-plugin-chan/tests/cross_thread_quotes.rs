@@ -203,10 +203,11 @@ async fn test_sqlite_post_index_save_rescan_delete_and_three_step_thread_no_reso
     use bough_core::TestSandbox;
     use bough_plugin_chan::cli::{CliArgs, CliCommand, run_cli_rescan_with_fallback};
     use bough_plugin_chan::model::api::{
-        ChanClient, ChanSite, ExternalArchiveKind, ExternalArchiveProvider, RateLimitConfig,
-        RequestPriority, Thread,
+        ChanSite, ExternalArchiveKind, ExternalArchiveProvider, RateLimitConfig, RequestPriority,
+        Thread,
     };
     use bough_plugin_chan::model::archive_store::ArchiveStore;
+    use bough_plugin_chan::model::repository::ChanRepository;
     use bough_plugin_chan::model::settings::AppSettings;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -363,14 +364,15 @@ async fn test_sqlite_post_index_save_rescan_delete_and_three_step_thread_no_reso
         }
     });
 
-    let client = ChanClient::new_with_rate_limits(
+    let repo = ChanRepository::with_rate_limits(
         ChanSite::custom("loopback", &chan_base, &chan_base, &chan_base),
         RateLimitConfig {
             enforce_rate_limits: false,
             ..Default::default()
         },
+        &storage_dir,
     );
-    client.set_external_archives(vec![ExternalArchiveProvider {
+    repo.set_external_archives(vec![ExternalArchiveProvider {
         id: "b4k".to_string(),
         name: "arch.b4k.dev".to_string(),
         domain: "arch.b4k.dev".to_string(),
@@ -381,10 +383,11 @@ async fn test_sqlite_post_index_save_rescan_delete_and_three_step_thread_no_reso
         files: Vec::new(),
         min_interval_ms_override: None,
     }]);
+    let scoped = repo.scoped(false);
 
     // Step A: post_index hit -> 0 network requests!
-    let t_local = client
-        .resolve_post_thread_no("v", 888123, Some(&store), RequestPriority::Interactive)
+    let t_local = scoped
+        .resolve_post_thread_no_checked("v", 888123, RequestPriority::Interactive)
         .await
         .expect("resolve from post_index");
     assert_eq!(t_local, 888000);
@@ -392,16 +395,16 @@ async fn test_sqlite_post_index_save_rescan_delete_and_three_step_thread_no_reso
     assert_eq!(arch_hits.load(Ordering::SeqCst), 0);
 
     // Step B: FoolFuuka `/_/api/chan/post/` hit -> 999000!
-    let t_ff = client
-        .resolve_post_thread_no("v", 999777, Some(&store), RequestPriority::Interactive)
+    let t_ff = scoped
+        .resolve_post_thread_no_checked("v", 999777, RequestPriority::Interactive)
         .await
         .expect("resolve from FoolFuuka post endpoint");
     assert_eq!(t_ff, 999000);
     assert_eq!(arch_hits.load(Ordering::SeqCst), 1);
 
     // Step C: Unindexed deadlink missing from FoolFuuka returns NotFound with ZERO speculative ChanSite probes!
-    let deadlink_res = client
-        .resolve_post_thread_no("v", 555000, Some(&store), RequestPriority::Interactive)
+    let deadlink_res = scoped
+        .resolve_post_thread_no_checked("v", 555000, RequestPriority::Interactive)
         .await;
     assert!(
         matches!(deadlink_res, Err(bough_plugin_chan::model::api::ApiError::NotFound(_))),

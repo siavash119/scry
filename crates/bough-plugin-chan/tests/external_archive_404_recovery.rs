@@ -1235,19 +1235,18 @@ async fn test_warm_404_catchup_ghost_preservation_files_fallback_null_media_and_
         .expect("chan")
         .repo
         .clone();
-    let client_ref = repo_ref.maintenance().client().clone();
-    let fallback_key = client_ref
+    let fallback_key = repo_ref
+        .maintenance()
         .download_thread_post_original_with_fallback(
             "g",
             88000,
             1_710_000_000,
             &p88003,
             true,
-            Some(&store),
         )
         .await
         .expect("88003 original must fall back from boards-only text-arch to files-arch");
-    assert!(client_ref.is_valid_media(Some(&store), &fallback_key));
+    assert!(repo_ref.maintenance().is_valid_media_key(&fallback_key));
     assert!(files_arch_hits.load(Ordering::SeqCst) >= 2);
 
     // Expanding 88004 (null media_link everywhere) via UI toggle marks `archive_media_unavailable = true` gracefully!
@@ -1416,8 +1415,9 @@ async fn test_warm_404_catchup_ghost_preservation_files_fallback_null_media_and_
         .map(|(_, o)| o)
         .collect();
     pump_all(&mut router, &mut workspace, &mut media, win_id, false, outs_reopen).await;
-    let _ = client_ref
-        .fetch_thread("g", 88000, Some(&store))
+    let _ = repo_ref
+        .scoped(false)
+        .fetch_thread_raw("g", 88000)
         .await
         .expect("offline fast-path fetch");
     assert_eq!(chan_hits.load(Ordering::SeqCst), 0, "Reopening synced 404 thread must make 0 ChanSite requests");
@@ -1425,8 +1425,9 @@ async fn test_warm_404_catchup_ghost_preservation_files_fallback_null_media_and_
     assert_eq!(files_arch_hits.load(Ordering::SeqCst), 0);
 
     // Also verify warm-404 on 88999 (absent from all external archives) sets external_archive_synced=true so 2nd fetch makes 0 HTTP calls!
-    let _ = client_ref
-        .fetch_thread("g", 88999, Some(&store))
+    let _ = repo_ref
+        .scoped(false)
+        .fetch_thread_raw("g", 88999)
         .await
         .expect("warm 88999 fallback to local");
     assert!(
@@ -1437,8 +1438,9 @@ async fn test_warm_404_catchup_ghost_preservation_files_fallback_null_media_and_
     chan_hits.store(0, Ordering::SeqCst);
     text_arch_hits.store(0, Ordering::SeqCst);
     files_arch_hits.store(0, Ordering::SeqCst);
-    let _ = client_ref
-        .fetch_thread("g", 88999, Some(&store))
+    let _ = repo_ref
+        .scoped(false)
+        .fetch_thread_raw("g", 88999)
         .await
         .expect("second open of 88999");
     assert_eq!(chan_hits.load(Ordering::SeqCst), 0);
@@ -1567,9 +1569,10 @@ async fn test_warm_404_catchup_ghost_preservation_files_fallback_null_media_and_
     );
 
     // 7. Public tab with `auto_archive == false` recovers cold-404 into RAM without writing thread.json to disk
-    client_ref.set_auto_archive(false);
-    let recovered_99001 = client_ref
-        .fetch_thread("g", 99001, Some(&store))
+    repo_ref.set_auto_archive(false);
+    let recovered_99001 = repo_ref
+        .scoped(false)
+        .fetch_thread_raw("g", 99001)
         .await
         .expect("cold-404 recovery with auto_archive=false");
     assert_eq!(

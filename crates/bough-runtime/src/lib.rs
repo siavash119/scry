@@ -47,7 +47,7 @@ pub use plugin::{
     PluginWakeupSpec, RegisteredPluginTypes, RenderedScreenshot, RouteInPlaceUpdate,
     ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, ScreenshotWorkerPool, SearchMatchStatus,
     SearchStatus, StreamScrollerKind, TabSearchState, default_io_worker_threads,
-    global_screenshot_pool, screenshot_worker_concurrency,
+    screenshot_worker_concurrency,
 };
 pub use profile::{
     DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, launch_external_url, open_local_folder,
@@ -78,7 +78,7 @@ pub use settings_spec::{
 pub use shell_core::{
     ActiveSurface, HostCapabilities, HostEffects, LogicalPanelId, LogicalPanelState,
     LogicalPanelUiAction, PanelFrame, RuntimeWindowChrome, SettingsWindowFrame, ShellAction,
-    ShellBoot, ShellCore, ShellFocusRequest, ShellFrame, WindowFrame,
+    ShellBoot, ShellCore, ShellFocusRequest, ShellFrame, ViewLifecycleStep, WindowFrame,
     apply_plugin_outcome_core_mutations, apply_settings_tab_section_update,
     resolve_container_view_mode, resolve_target_window,
 };
@@ -1677,6 +1677,7 @@ mod tests {
                             )],
                         },
                         SettingsControlSpec::InfoCallout {
+                            id: None,
                             text: "Preview: 2026-g-100.png".to_string(),
                             tone: SettingsTone::Info,
                             trailing_button: Some(SettingsButtonSpec::secondary(
@@ -2595,5 +2596,396 @@ mod tests {
             assert_eq!(f.windows[0].docked_panels.len(), 1);
             assert!(!f.windows[0].docked_panels[0].state.is_detached);
         }
+    }
+
+    #[tokio::test]
+    async fn test_shell_core_live_effect_delivery_screenshot_pool_drop_and_all_five_capabilities() {
+        use bough_core::NavAction;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+        struct CapRoute {
+            slug: String,
+        }
+        impl bough_core::RouteMeta for CapRoute {
+            fn canonical_uri(&self) -> Option<String> {
+                Some(format!("cap:{}", self.slug))
+            }
+            fn default_title(&self) -> String {
+                self.slug.clone()
+            }
+        }
+
+        #[derive(Debug, Clone)]
+        enum CapMsg {
+            AsyncDone(String),
+            TriggerFileDialog,
+            FileDialogResolved(Option<std::path::PathBuf>),
+            TriggerScreenshot,
+            ScreenshotResolved(Result<RenderedScreenshot, String>),
+            CopyText(String),
+            CopyRgbaImage,
+            CopyFiles(Vec<std::path::PathBuf>),
+            ReadImageClipboard,
+            ImageClipboardResolved(Option<usize>),
+            ReadTextClipboard,
+            TextClipboardResolved(Option<String>),
+        }
+
+        #[derive(Default)]
+        struct CapPlugin {
+            async_results: Vec<String>,
+            dialog_results: Vec<Option<std::path::PathBuf>>,
+            screenshot_results: Vec<Result<u32, String>>,
+            image_clip_bytes: Vec<Option<usize>>,
+            text_clip_results: Vec<Option<String>>,
+        }
+
+        impl PluginCore for CapPlugin {
+            type Route = CapRoute;
+            type Message = CapMsg;
+            type Settings = ();
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                "cap"
+            }
+            fn name(&self) -> &'static str {
+                "Cap"
+            }
+            fn settings(&self) {}
+            fn apply_settings(&mut self, _: (), _tabs: &mut bough_core::PluginTabStore<()>) {}
+            fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("cap:{}", route.slug)),
+                    default_title: route.slug.clone(),
+                    icon: String::new(),
+                    display_type: String::new(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                let slug = input.strip_prefix("cap:")?.to_string();
+                let slug_for_fut = slug.clone();
+                let task = PluginTask::future(async move { CapMsg::AsyncDone(slug_for_fut) });
+                Some((
+                    NavAction::FocusOrOpen {
+                        route: CapRoute { slug: slug.clone() },
+                        title: slug,
+                        focus: true,
+                    },
+                    task,
+                ))
+            }
+
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                match msg {
+                    CapMsg::AsyncDone(s) => {
+                        self.async_results.push(s);
+                        PluginOutcome::none()
+                    }
+                    CapMsg::TriggerFileDialog => {
+                        PluginOutcome::none().with_file_dialog(FileDialogRequest::new(
+                            FileDialogSpec::directory("Pick Dir", None),
+                            CapMsg::FileDialogResolved,
+                        ))
+                    }
+                    CapMsg::FileDialogResolved(res) => {
+                        self.dialog_results.push(res);
+                        PluginOutcome::none()
+                    }
+                    CapMsg::TriggerScreenshot => PluginOutcome::none().with_screenshot_request(
+                        PluginScreenshotRequest::new(None, 42u32, CapMsg::ScreenshotResolved),
+                    ),
+                    CapMsg::ScreenshotResolved(res) => {
+                        self.screenshot_results.push(res.map(|img| img.width));
+                        PluginOutcome::none()
+                    }
+                    CapMsg::CopyText(s) => {
+                        PluginOutcome::none().with_clipboard(ClipboardPayload::Text(s))
+                    }
+                    CapMsg::CopyRgbaImage => {
+                        PluginOutcome::none().with_clipboard(ClipboardPayload::RgbaImage {
+                            width: 2,
+                            height: 2,
+                            rgba: Arc::new(vec![255u8; 16]),
+                        })
+                    }
+                    CapMsg::CopyFiles(paths) => {
+                        PluginOutcome::none().with_clipboard(ClipboardPayload::Files(paths))
+                    }
+                    CapMsg::ReadImageClipboard => {
+                        PluginOutcome::none().with_clipboard_read(ClipboardReadRequest::new(
+                            ClipboardReadKind::Image,
+                            |data| {
+                                CapMsg::ImageClipboardResolved(
+                                    data.image_png.as_ref().map(Vec::len),
+                                )
+                            },
+                        ))
+                    }
+                    CapMsg::ImageClipboardResolved(len) => {
+                        self.image_clip_bytes.push(len);
+                        PluginOutcome::none()
+                    }
+                    CapMsg::ReadTextClipboard => {
+                        PluginOutcome::none().with_clipboard_read(ClipboardReadRequest::new(
+                            ClipboardReadKind::Text,
+                            |data| CapMsg::TextClipboardResolved(data.text),
+                        ))
+                    }
+                    CapMsg::TextClipboardResolved(txt) => {
+                        self.text_clip_results.push(txt);
+                        PluginOutcome::none()
+                    }
+                }
+            }
+        }
+
+        // 1. Live `ShellCore::boot` (`settle_capture == false`) returns full `HostEffects`
+        // directly to GUI hosts without stealing futures/dialogs/screenshots into `queued_effects`!
+        let sandbox = TestSandbox::new("shell_core_live_effects_and_caps");
+        let profile = ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
+        let router = RuntimeRouter::new().with_plugin(CapPlugin::default());
+        let (mut live_core, boot_fx) =
+            ShellCore::boot(ShellBoot::new(profile, router).with_capabilities(HostCapabilities::desktop()));
+        assert!(!live_core.settle_capture());
+        assert!(!live_core.screenshot_pool().is_shutdown());
+        let _ = boot_fx;
+
+        let wid = live_core.frame().windows[0].id;
+        let url_fx = live_core.dispatch(ShellAction::SubmitUrl {
+            window_id: Some(wid),
+            url: Some("cap:live".to_string()),
+        });
+        let (_, futs) = url_fx.plugin_tasks.into_parts();
+        assert_eq!(
+            futs.len(),
+            1,
+            "live ShellCore::dispatch must return PluginTask futures directly to GUI host"
+        );
+        for fut in futs {
+            let rmsg = fut.await;
+            let _ = live_core.dispatch(ShellAction::PluginMessage(rmsg));
+        }
+        assert_eq!(
+            live_core
+                .router()
+                .plugin::<CapPlugin>("cap")
+                .map(|p| p.async_results.as_slice()),
+            Some(&["live".to_string()][..])
+        );
+
+        let dlg_fx = live_core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+            "cap",
+            CapMsg::TriggerFileDialog,
+        )));
+        assert_eq!(
+            dlg_fx.file_dialogs.len(),
+            1,
+            "desktop native_file_dialogs:true must return FileDialogRequest in HostEffects"
+        );
+
+        let shot_fx = live_core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+            "cap",
+            CapMsg::TriggerScreenshot,
+        )));
+        assert_eq!(
+            shot_fx.screenshot_requests.len(),
+            1,
+            "desktop offscreen_capture:true must return PluginScreenshotRequest in HostEffects"
+        );
+
+        // Per-instance `ScreenshotWorkerPool` executes jobs and shuts down deterministically when `ShellCore` drops!
+        let ran_job = Arc::new(AtomicBool::new(false));
+        let delivered_count = Arc::new(AtomicUsize::new(0));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        {
+            let ran_c = Arc::clone(&ran_job);
+            let deliv_c = Arc::clone(&delivered_count);
+            let fallback = live_core.screenshot_pool().dispatch(
+                Box::new(|res| res.map(|r| r.width)),
+                move || {
+                    ran_c.store(true, Ordering::SeqCst);
+                    Some(Ok(RenderedScreenshot {
+                        width: 64,
+                        height: 64,
+                        rgba: Arc::new(vec![0u8; 64 * 64 * 4]),
+                        png_bytes: Vec::new(),
+                    }))
+                },
+                move |reply| {
+                    if reply == Some(Ok(64)) {
+                        deliv_c.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let _ = done_tx.send(());
+                },
+            );
+            assert!(fallback.is_none());
+        }
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("screenshot worker completed");
+        assert!(ran_job.load(Ordering::SeqCst));
+        assert_eq!(delivered_count.load(Ordering::SeqCst), 1);
+        drop(live_core); // Joins worker threads deterministically on Drop!
+
+        // 2. Verify `native_file_dialogs: false`, `image_clipboard: false`, and `offscreen_capture: false`!
+        let restricted_caps = HostCapabilities {
+            multi_window: true,
+            detached_auxiliary_windows: true,
+            native_file_dialogs: false,
+            image_clipboard: false,
+            offscreen_capture: false,
+        };
+        let (_sandbox2, mut restricted) = ShellCore::sandboxed_with_capabilities(
+            "shell_core_restricted_caps",
+            RuntimeRouter::new().with_plugin(CapPlugin::default()),
+            restricted_caps,
+        );
+        let _ = restricted.settle().await;
+
+        // 2a) `native_file_dialogs == false`: plugin `FileDialogRequest` & settings directory picker
+        // resolve immediately with `None` instead of emitting OS file dialog requests!
+        restricted.set_settle_capture(false);
+        let fx_no_dlg = restricted.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+            "cap",
+            CapMsg::TriggerFileDialog,
+        )));
+        assert!(
+            fx_no_dlg.file_dialogs.is_empty(),
+            "native_file_dialogs:false must not emit OS file_dialogs"
+        );
+        assert_eq!(
+            restricted
+                .router()
+                .plugin::<CapPlugin>("cap")
+                .map(|p| p.dialog_results.as_slice()),
+            Some(&[None][..]),
+            "native_file_dialogs:false must immediately resolve FileDialogRequest with None"
+        );
+
+        let before_cfg = restricted
+            .settings()
+            .profile_path_draft(ProfilePathKind::ConfigDir)
+            .to_string();
+        let fx_no_picker = restricted.dispatch(ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::BrowseProfileConfigDir,
+            false,
+        )));
+        assert!(
+            fx_no_picker.settings_pickers.is_empty(),
+            "native_file_dialogs:false must not emit OS settings_pickers"
+        );
+        assert_eq!(
+            restricted
+                .settings()
+                .profile_path_draft(ProfilePathKind::ConfigDir),
+            before_cfg
+        );
+
+        // 2b) `image_clipboard == false`: `ClipboardPayload::Text` still emits to OS, while
+        // `RgbaImage` and `Files` stay inside `ShellCore`'s internal fallback clipboard and
+        // `ClipboardReadKind::Image` resolves from that internal fallback clipboard!
+        let fx_txt_clip = restricted.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+            "cap",
+            CapMsg::CopyText("hello os".to_string()),
+        )));
+        assert_eq!(
+            fx_txt_clip.clipboard_writes,
+            vec![ClipboardPayload::Text("hello os".to_string())],
+            "image_clipboard:false must still emit ClipboardPayload::Text to OS"
+        );
+
+        let fx_img_clip = restricted.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+            "cap",
+            CapMsg::CopyRgbaImage,
+        )));
+        assert!(
+            fx_img_clip.clipboard_writes.is_empty(),
+            "image_clipboard:false must not emit RgbaImage to OS clipboard_writes"
+        );
+        assert!(matches!(
+            restricted.sandbox_clipboard(),
+            Some(ClipboardPayload::RgbaImage { width: 2, height: 2, .. })
+        ));
+
+        let fx_read_img = restricted.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+            "cap",
+            CapMsg::ReadImageClipboard,
+        )));
+        assert!(
+            fx_read_img.clipboard_reads.is_empty(),
+            "image_clipboard:false must resolve ClipboardReadKind::Image internally without OS read"
+        );
+        assert!(
+            restricted
+                .router()
+                .plugin::<CapPlugin>("cap")
+                .and_then(|p| p.image_clip_bytes.first().copied().flatten())
+                .is_some_and(|n| n > 0),
+            "internal fallback clipboard must encode PNG bytes for ClipboardReadKind::Image"
+        );
+
+        let fx_files_clip = restricted.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+            "cap",
+            CapMsg::CopyFiles(vec![std::path::PathBuf::from("/tmp/sample.png")]),
+        )));
+        assert!(
+            fx_files_clip.clipboard_writes.is_empty(),
+            "image_clipboard:false must not emit Files to OS clipboard_writes"
+        );
+        assert!(matches!(
+            restricted.sandbox_clipboard(),
+            Some(ClipboardPayload::Files(_))
+        ));
+
+        let fx_read_txt = restricted.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+            "cap",
+            CapMsg::ReadTextClipboard,
+        )));
+        assert_eq!(
+            fx_read_txt.clipboard_reads.len(),
+            1,
+            "image_clipboard:false must still emit ClipboardReadKind::Text to OS when live"
+        );
+
+        // 2c) `offscreen_capture == false`: immediately resolves `PluginScreenshotRequest` with Err!
+        let fx_no_shot = restricted.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+            "cap",
+            CapMsg::TriggerScreenshot,
+        )));
+        assert!(
+            fx_no_shot.screenshot_requests.is_empty(),
+            "offscreen_capture:false must not emit screenshot_requests"
+        );
+        assert_eq!(
+            restricted
+                .router()
+                .plugin::<CapPlugin>("cap")
+                .map(|p| p.screenshot_results.as_slice()),
+            Some(&[Err(
+                "Offscreen screenshot capture disabled by host capabilities".to_string()
+            )][..])
+        );
+
+        // 2d) `SettingsController::fallback_browser_draft` getter reflects draft updates directly!
+        assert_eq!(restricted.settings().fallback_browser_draft(), "");
+        let _ = restricted.dispatch(ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::SetFallbackBrowser("firefox %u".to_string()),
+            false,
+        )));
+        assert_eq!(restricted.settings().fallback_browser_draft(), "firefox %u");
     }
 }

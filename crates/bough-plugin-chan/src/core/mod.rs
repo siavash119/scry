@@ -49,10 +49,6 @@ pub use crate::model::session::{
 };
 pub use crate::model::settings::{ChanSettingsState as GenericChanSettingsState, SettingsMessage};
 pub use screenshot::{ChanScreenshotJob, RenderedScreenshot, resolve_screenshot_output_path};
-pub use tasks::{
-    download_and_load_clipboard_media_payload, download_and_open_video,
-    download_thread_post_original, load_media_clipboard_payload,
-};
 pub use update::quick_reply::QUICK_REPLY_PANEL_KEY;
 
 pub const CHAN_PLUGIN_ID: &str = "chan";
@@ -191,10 +187,14 @@ impl ChanCore {
                 let raw_no = crate::model::api::post::decode_archive_subpost_key(post_key)
                     .map(|(n, _)| n)
                     .unwrap_or(post_key);
-                self.repo
-                    .remove_public_negative_cross_post(&clean_board, raw_no);
-                if let Some(st) = tabs.get_mut(tab_id) {
-                    st.remove_negative_cross_post(&clean_board, raw_no);
+                let is_private = self.is_tab_private(tabs, topo, tab_id);
+                if is_private {
+                    if let Some(st) = tabs.get_mut(tab_id) {
+                        st.remove_negative_cross_post(&clean_board, raw_no);
+                    }
+                } else {
+                    self.repo
+                        .remove_public_negative_cross_post(&clean_board, raw_no);
                 }
                 return self.request_cross_quote_resolution(
                     tabs,
@@ -569,13 +569,13 @@ impl ChanCore {
 
         if let (Some(t_no), Some(th_arc)) = (resolved_thread_no, cached_arc) {
             let public_byou = (!is_private)
-                .then(|| self.repo.get_public_board_you_posts(&clean_board))
+                .then(|| self.repo.get_public_board_you_posts_arc(&clean_board))
                 .flatten();
             let has_board_you = is_private || public_byou.is_some();
             if th_arc.find_post(post_key).is_some() && has_board_you {
                 let st = tabs.entry_or_default(tab_id, is_private);
-                if let Some(byou) = public_byou {
-                    st.sync_cross_board_you_map(&clean_board, byou);
+                if let Some(byou_arc) = public_byou {
+                    st.sync_cross_board_you_arc(&clean_board, byou_arc);
                 }
                 st.insert_cross_thread(&clean_board, t_no, th_arc);
                 st.set_cross_quote_state(

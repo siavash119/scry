@@ -1,7 +1,7 @@
 pub mod archive;
 pub mod board;
 pub mod catalog;
-pub mod client;
+pub(crate) mod client;
 pub mod endpoint;
 pub mod external_archive;
 pub mod index;
@@ -12,7 +12,10 @@ pub mod rate_limiter;
 pub use archive::Archive;
 pub use board::{Board, BoardCooldowns, BoardsResponse};
 pub use catalog::{CatalogExt, CatalogPage, CatalogResponse, CatalogThread};
-pub use client::ChanClient;
+pub(crate) use client::ChanClient;
+pub use client::{
+    EphemeralMediaBytes, TransportOutcome, log_web_error, log_web_request, log_web_response,
+};
 pub use endpoint::ChanSite;
 pub use external_archive::{
     ArchivesImportReport, ExternalArchiveKind, ExternalArchiveProvider,

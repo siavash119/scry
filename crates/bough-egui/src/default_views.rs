@@ -12,7 +12,7 @@ use bough_core::{
 };
 use bough_runtime::{
     CrossUrlMode, CrossUrlRequest, RuntimeWindowId, ScrollAlignMode, ScrollOp, ScrollSlot,
-    collect_view_descendants,
+    ShellAction, collect_view_descendants,
 };
 use egui::{Align, CornerRadius, Frame, Id, Label, Layout, Margin, RichText, ScrollArea, Stroke};
 
@@ -82,9 +82,9 @@ pub fn ui_blank_tab(
     });
 
     if focus_url {
-        let fx = shell.workspace.ensure_sidebar_visible(wid);
+        let fx = shell.core.workspace_mut().ensure_sidebar_visible(wid);
         shell.commit(fx);
-        shell.chrome.entry(wid).or_default().pending_focus_url = true;
+        shell.core.window_chrome_mut(wid).pending_focus_url = true;
     }
 }
 
@@ -145,8 +145,9 @@ pub fn ui_dormant_plugin_tab(
     });
 
     if enable_clicked {
-        let out = shell.settings.set_plugin_enabled(plugin_id, true);
-        shell.apply_settings_outcome(out);
+        let out = shell.core.settings_mut().set_plugin_enabled(plugin_id, true);
+        let fx = shell.core.apply_settings_outcome(out);
+        shell.apply_host_effects(fx);
     } else if manage_clicked {
         shell.open_settings(Some("plugins"));
     }
@@ -160,12 +161,13 @@ pub fn ui_unclaimed_url_tab(
 ) {
     let p = *palette;
     let has_fallback = shell
-        .settings
+        .core
+        .settings()
         .fallback_browser_command
         .as_deref()
         .map(str::trim)
         .is_some_and(|s| !s.is_empty());
-    let is_standalone = shell.settings.profile().is_standalone;
+    let is_standalone = shell.core.settings().profile().is_standalone;
 
     let mut open_fallback = false;
     let mut open_privacy = false;
@@ -215,11 +217,11 @@ pub fn ui_unclaimed_url_tab(
     });
 
     if open_fallback {
-        shell.handle_cross_url_request(CrossUrlRequest {
+        let _ = shell.dispatch_shell(ShellAction::CrossUrl(CrossUrlRequest {
             source_tab: None,
             url: url.to_string(),
             mode: CrossUrlMode::ForceExternal,
-        });
+        }));
     } else if open_privacy {
         shell.open_settings(Some("privacy"));
     } else if open_plugins {
@@ -236,26 +238,24 @@ pub fn ui_container_tab(
     view_ctx: &EguiViewContext<'_>,
 ) {
     let p = view_ctx.palette;
-    let is_standalone = shell.settings.profile().is_standalone;
+    let is_standalone = shell.core.settings().profile().is_standalone;
 
     let (can_plugin_merge, merge_pid, mut feed_items, unprojected_count, child_rows, folder_title) = {
-        let Some(win) = shell.workspace.window(wid) else {
+        let Some(win) = shell.core.workspace().window(wid) else {
             return;
         };
         let tree = win.tab_tree();
         let hom = shell
-            .router
-            .homogeneous_container_plugin(tree, container_id, &shell.settings, is_standalone)
+            .core
+            .homogeneous_container_plugin(tree, container_id)
             .map(|(pid, _)| pid.to_string());
-        let can_merge = hom
-            .as_deref()
-            .is_some_and(|pid| shell.router.supports_custom_container_view(pid));
-        let (items, unproj) = shell.router.collect_feed_items(
-            &shell.workspace,
+        let can_merge = hom.is_some();
+        let (items, unproj) = shell.core.router().collect_feed_items(
+            shell.core.workspace(),
             tree,
             container_id,
-            &shell.media,
-            &shell.settings,
+            shell.core.media_store(),
+            shell.core.settings(),
             is_standalone,
         );
         let folder_t = tree
@@ -345,14 +345,10 @@ pub fn ui_container_tab(
         });
 
     if let Some(mode) = new_mode {
-        let fx = shell.workspace.modify_tab(
-            wid,
-            TabModifyOp::SetContainerViewMode {
-                tab_id: container_id,
-                mode,
-            },
-        );
-        shell.commit(fx);
+        let _ = shell.dispatch_shell(ShellAction::SetContainerViewMode {
+            container_id,
+            mode,
+        });
         return;
     }
 
@@ -360,30 +356,30 @@ pub fn ui_container_tab(
         ContainerViewMode::PluginMerged => {
             if let Some(pid) = merge_pid {
                 let mut out_msgs = Vec::new();
-                let rendered = if let Some(win) = shell.workspace.window(wid) {
-                    let mut desc = Vec::new();
-                    collect_view_descendants(win.tab_tree(), container_id, &mut desc);
-                    shell.router.ui_plugin_container(
-                        ui,
-                        &shell.workspace,
-                        &shell.media,
-                        &pid,
-                        container_id,
-                        &desc,
-                        view_ctx,
-                        &mut out_msgs,
-                    )
-                } else {
-                    false
+                let rendered = {
+                    let core_ref = &shell.core;
+                    let views_mut = &mut shell.views;
+                    if let Some(win) = core_ref.workspace().window(wid) {
+                        let mut desc = Vec::new();
+                        collect_view_descendants(win.tab_tree(), container_id, &mut desc);
+                        views_mut.ui_plugin_container(
+                            ui,
+                            core_ref.router(),
+                            core_ref.workspace(),
+                            core_ref.media_store(),
+                            &pid,
+                            container_id,
+                            &desc,
+                            view_ctx,
+                            &mut out_msgs,
+                        )
+                    } else {
+                        false
+                    }
                 };
                 let had_out_msgs = !out_msgs.is_empty();
                 for rmsg in out_msgs {
-                    let mpid = rmsg.plugin_id.clone();
-                    let uctx = shell.make_plugin_update_ctx(Some(wid));
-                    let out = shell
-                        .router
-                        .update_plugin(&shell.workspace, uctx, &mut shell.media, rmsg);
-                    shell.apply_plugin_outcome(Some(&mpid), out);
+                    let _ = shell.dispatch_shell(ShellAction::PluginMessage(rmsg));
                 }
                 if had_out_msgs {
                     ui.ctx().request_repaint();
@@ -404,7 +400,7 @@ pub fn ui_container_tab(
             );
         }
         ContainerViewMode::UnifiedFeed => {
-            let newest_first = shell.settings.unified_feed_newest_first;
+            let newest_first = shell.core.settings().unified_feed_newest_first;
             sort_feed_items_chronologically(&mut feed_items, newest_first);
             render_unified_feed(
                 shell,
@@ -565,8 +561,8 @@ fn render_unified_feed(
         });
 
     if toggle_sort {
-        let _ = shell.settings.toggle_feed_sort_order();
-        if let Some(uf) = shell.unified_feeds.get_mut(container_id) {
+        let _ = shell.core.settings_mut().toggle_feed_sort_order();
+        if let Some(uf) = shell.feed_ui.get_mut(container_id) {
             uf.reset_virtual_list();
         }
         return;
@@ -577,7 +573,8 @@ fn render_unified_feed(
     }
 
     if feed_items.is_empty() {
-        let _ = shell.unified_feeds.entry_or_default(container_id, is_private);
+        let _ = shell.core.unified_feed_stream_mut(container_id, is_private);
+        let _ = shell.feed_ui.entry_or_default(container_id, is_private);
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() * 0.28).max(20.0));
             ui.label(
@@ -618,7 +615,22 @@ fn render_unified_feed(
     let est_inner_w = (vp_w - h_pad * 2.0 - 28.0).max(160.0);
     let max_exp_h = (vp_h * 0.82).max(200.0);
 
-    let uf_state = shell.unified_feeds.entry_or_default(container_id, is_private);
+    {
+        let core_uf = shell.core.unified_feed_stream_mut(container_id, is_private);
+        core_uf.clamp_focus_index(feed_items.len());
+    }
+    let core_stream_snapshot = shell
+        .core
+        .unified_feed_stream(container_id)
+        .cloned()
+        .unwrap_or_default();
+
+    let uf_state = shell.feed_ui.entry_or_default(container_id, is_private);
+    let prev_scroll_y = uf_state.stream.scroll_y;
+    let prev_content_h = uf_state.stream.content_height;
+    uf_state.stream = core_stream_snapshot;
+    uf_state.stream.scroll_y = prev_scroll_y;
+    uf_state.stream.content_height = prev_content_h;
     uf_state.stream.clamp_focus_index(feed_items.len());
 
     let mut feed_hasher = std::collections::hash_map::DefaultHasher::new();
@@ -643,7 +655,7 @@ fn render_unified_feed(
 
     let measurer = EguiTextMeasurer(ui.ctx());
     let focused_before = uf_state.focused_idx();
-    let media_store = &shell.media;
+    let media_store = shell.core.media_store();
 
     let mut est_heights = Vec::with_capacity(feed_items.len());
     for (idx, item) in feed_items.iter().enumerate() {
@@ -838,16 +850,20 @@ fn render_unified_feed(
         });
         ui.ctx().request_repaint();
     }
+    let updated_stream = uf_state.stream.clone();
+    *shell.core.unified_feed_stream_mut(container_id, is_private) = updated_stream;
 
     if let Some(cid) = focus_child_tab {
-        let fx = shell.workspace.modify_tab(wid, TabModifyOp::Select(cid));
-        shell.commit(fx);
+        let _ = shell.dispatch_shell(ShellAction::SelectTab {
+            window_id: Some(wid),
+            tab_id: cid,
+        });
     } else if let Some((src, url, mode)) = open_url {
-        shell.handle_cross_url_request(CrossUrlRequest {
+        let _ = shell.dispatch_shell(ShellAction::CrossUrl(CrossUrlRequest {
             source_tab: Some(src),
             url,
             mode,
-        });
+        }));
     }
 }
 
@@ -865,8 +881,8 @@ fn open_new_child_tab_in_container(
     wid: RuntimeWindowId,
     container_id: TabId,
 ) {
-    let mut fx = shell.workspace.ensure_sidebar_visible(wid);
-    fx.merge(shell.workspace.modify_tab(
+    let mut fx = shell.core.workspace_mut().ensure_sidebar_visible(wid);
+    fx.merge(shell.core.workspace_mut().modify_tab(
         wid,
         TabModifyOp::AddBlankTab {
             parent_id: Some(container_id),
@@ -874,7 +890,7 @@ fn open_new_child_tab_in_container(
             select: true,
         },
     ));
-    let ch = shell.chrome.entry(wid).or_default();
+    let ch = shell.core.window_chrome_mut(wid);
     ch.sidebar_url_input.clear();
     ch.pending_focus_url = true;
     shell.commit(fx);
@@ -895,9 +911,9 @@ fn render_folder_overview(
     let mut close_child: Option<TabId> = None;
     let mut add_child = false;
 
-    let fo_state = shell
-        .folder_overviews
-        .entry_or_default(container_id, is_private);
+    let saved_scroll = shell.core.folder_overview_scroll(container_id);
+    let fo_state = shell.folder_ui.entry_or_default(container_id, is_private);
+    fo_state.scroll_y = saved_scroll;
     let scroll_area = ScrollArea::vertical()
         .id_salt(("bough_folder_overview", container_id))
         .auto_shrink([false, false]);
@@ -982,9 +998,18 @@ fn render_folder_overview(
                 });
         });
 
+    let new_scroll = fo_state.scroll_y;
+    let _ = shell.dispatch_shell(ShellAction::SetFolderOverviewScroll {
+        container_id,
+        is_private,
+        offset_y: new_scroll,
+    });
+
     if let Some(cid) = focus_child {
-        let fx = shell.workspace.modify_tab(wid, TabModifyOp::Select(cid));
-        shell.commit(fx);
+        let _ = shell.dispatch_shell(ShellAction::SelectTab {
+            window_id: Some(wid),
+            tab_id: cid,
+        });
     } else if let Some(cid) = close_child {
         shell.close_tab_by_id(cid);
     } else if add_child {

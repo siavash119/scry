@@ -770,6 +770,10 @@ mod architecture_tests {
                 ".load_cached_file(",
                 ".get_user_posts_",
                 ".toggle_user_post(",
+                ".record_user_post(",
+                ".set_user_post(",
+                ".remove_user_post(",
+                ".delete_thread(",
                 ".for_tab(",
             ] {
                 assert!(

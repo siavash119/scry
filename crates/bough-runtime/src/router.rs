@@ -1509,6 +1509,19 @@ impl RuntimeRouter {
         }
     }
 
+    pub fn is_tab_private_in(&self, plugin_id: &str, tab_id: TabId) -> bool {
+        self.entries
+            .iter()
+            .find(|e| e.plugin.id() == plugin_id)
+            .is_some_and(|e| e.plugin.is_tab_private(tab_id))
+    }
+
+    pub fn is_tab_private_any(&self, tab_id: TabId) -> bool {
+        self.entries
+            .iter()
+            .any(|e| e.plugin.is_tab_private(tab_id))
+    }
+
     pub fn recompile_plugin_keybinds(&mut self, shell_settings: &ShellSettings) {
         let empty = HashMap::new();
         for entry in &mut self.entries {

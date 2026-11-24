@@ -422,6 +422,12 @@ pub enum Message {
         domain: String,
         report: bough_runtime::BrowserCookieImportReport,
     },
+    UserPostToggleReconciled {
+        board_code: String,
+        post_no: u64,
+        is_now_you: bool,
+        password: String,
+    },
 }
 
 impl Message {

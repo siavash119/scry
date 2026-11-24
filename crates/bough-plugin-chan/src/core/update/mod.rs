@@ -17,8 +17,8 @@ use bough_runtime::{
 use crate::core::geometry::fast_archive_card_height_estimate;
 use crate::core::message::{ArchiveMessage, CatalogMessage, IngestionPhase, Message};
 use crate::core::tasks::{
-    fetch_archive_threads, fetch_board_remote, fetch_catalog_remote, fetch_container_remote,
-    fetch_thread_auto_update, rescan_archive_task,
+    delete_archived_thread_task, fetch_archive_threads, fetch_board_remote, fetch_catalog_remote,
+    fetch_container_remote, fetch_thread_auto_update, rescan_archive_task,
 };
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession};
 use crate::model::command::AppCommand;
@@ -36,6 +36,34 @@ impl ChanCore {
     ) -> PluginTask<Message> {
         match message {
             Message::Noop => PluginTask::none(),
+            Message::UserPostToggleReconciled {
+                board_code,
+                post_no,
+                is_now_you,
+                password,
+            } => {
+                let clean_b = ChanRepository::clean_board(&board_code);
+                let shared_arc = self.repo.get_public_board_you_posts_arc(&clean_b);
+                let has_board_in_ram = shared_arc.is_some();
+                self.propagate_public_you_post_change_in_ram(
+                    tabs,
+                    topo,
+                    None,
+                    &clean_b,
+                    post_no,
+                    is_now_you,
+                    &password,
+                    has_board_in_ram,
+                    shared_arc,
+                );
+                let live_ids: Vec<TabId> = tabs.iter_live().map(|(tid, _)| tid).collect();
+                for tid in live_ids {
+                    if !self.is_tab_private(tabs, topo, tid) {
+                        self.sync_tab_unread_badges(tabs, topo, out, tid);
+                    }
+                }
+                PluginTask::none()
+            }
             Message::AutoUpdateTick => {
                 let global_default = self.settings.auto_update_threads;
                 let interval_secs = self.settings.effective_auto_update_interval_secs();
@@ -105,12 +133,34 @@ impl ChanCore {
                 self.repo.maintenance().invalidate_negative_caches();
                 if result.is_err() {
                     let is_private = self.is_tab_private(tabs, topo, tab_id);
-                    if !is_private {
-                        self.repo.mark_public_cross_archive_media_unavailable(post_no);
-                    }
-
-                    if let Some(state) = tabs.get_mut(tab_id) {
-                        state.mark_archive_media_unavailable(post_no);
+                    if is_private {
+                        if let Some(state) = tabs.get_mut(tab_id) {
+                            state.mark_archive_media_unavailable_scoped(post_no, true);
+                        }
+                    } else {
+                        let updated_arcs =
+                            self.repo.mark_public_cross_archive_media_unavailable(post_no);
+                        if let Some(state) = tabs.get_mut(tab_id) {
+                            state.mark_archive_media_unavailable_scoped(post_no, false);
+                        }
+                        if !updated_arcs.is_empty() {
+                            let live_ids: Vec<TabId> =
+                                tabs.iter_live().map(|(tid, _)| tid).collect();
+                            for tid in live_ids {
+                                if !self.is_tab_private(tabs, topo, tid)
+                                    && let Some(st) = tabs.get_mut(tid)
+                                {
+                                    for (b_code, t_no, arc_t) in &updated_arcs {
+                                        st.sync_updated_cross_thread(
+                                            b_code,
+                                            *t_no,
+                                            std::sync::Arc::clone(arc_t),
+                                            post_no,
+                                        );
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 if let Some(state) = tabs.get_mut(tab_id) {
@@ -332,11 +382,13 @@ impl ChanCore {
                         board_you_posts,
                     } => {
                         let arc_thread = std::sync::Arc::new(thread);
-                        if !is_private {
+                        let shared_you_arc = if !is_private {
                             self.index_public_thread(&clean_board, thread_no, &arc_thread);
                             self.repo
-                                .set_public_board_you_posts(&clean_board, board_you_posts.clone());
-                        }
+                                .set_public_board_you_posts(&clean_board, board_you_posts.clone())
+                        } else {
+                            None
+                        };
                         if let Some(state) = tabs.get_mut(tab_id)
                             && state.cross_quote_states().contains_key(&child_key)
                         {
@@ -344,6 +396,9 @@ impl ChanCore {
                                 let mut single = std::collections::HashMap::with_capacity(1);
                                 single.insert(clean_board.clone(), board_you_posts);
                                 state.merge_background_you_posts(single);
+                                if let Some(you_arc) = shared_you_arc {
+                                    state.sync_cross_board_you_arc(&clean_board, you_arc);
+                                }
                             }
                             state.insert_cross_thread(
                                 &clean_board,
@@ -956,8 +1011,8 @@ impl ChanCore {
                 board_code,
                 thread_no,
             } => {
-                self.repo.maintenance().delete_thread(&board_code, thread_no);
-                if let Some(id) = topo.active_tab {
+                self.repo.evict_public_thread(&board_code, thread_no);
+                let active_archive_tab = if let Some(id) = topo.active_tab {
                     let is_private = self.is_tab_private(tabs, topo, id);
                     tabs.entry_or_default(id, is_private)
                         .remove_archived_thread_record(
@@ -965,8 +1020,24 @@ impl ChanCore {
                             thread_no,
                             format!("Deleted /{}/#{} and local files", board_code, thread_no),
                         );
-                }
-                PluginTask::none()
+                    match Self::tab_kind(topo, id) {
+                        Some(TabKind::View(ChanRoute::Archive {
+                            board_code: ref bf,
+                        })) => Some((
+                            id,
+                            bf.as_ref().map(|b| b.trim_start_matches('/').to_string()),
+                        )),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                delete_archived_thread_task(
+                    self.repo.maintenance(),
+                    active_archive_tab,
+                    board_code,
+                    thread_no,
+                )
             }
             ArchiveMessage::FilterChanged(q) => {
                 if let Some(id) = topo.active_tab {

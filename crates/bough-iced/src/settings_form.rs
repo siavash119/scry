@@ -911,6 +911,7 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                     r.wrap().boxed()
                 }
                 SettingsControlSpec::InfoCallout {
+                    id,
                     text: msg,
                     tone,
                     trailing_button,
@@ -922,7 +923,6 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                         SettingsTone::Info => p.text_secondary,
                         SettingsTone::Muted => p.text_muted,
                     };
-                    let is_unmatched_ua = msg.contains("cf_clearance is stored for ");
                     let inner: Element<'a, E> = if let Some(btn) = trailing_button {
                         row![
                             text(msg).size(11).color(txt_color),
@@ -949,12 +949,15 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                                 },
                                 ..Default::default()
                             });
-                        if is_unmatched_ua {
-                            box_c = box_c.id(iced::widget::Id::new(
-                                "bough_settings_privacy_unmatched_ua_warning",
-                            ));
+                        if let Some(callout_id) = id {
+                            box_c = box_c.id(iced::widget::Id::from(callout_id));
                         }
                         box_c.boxed()
+                    } else if let Some(callout_id) = id {
+                        container(inner)
+                            .width(Length::Fill)
+                            .id(iced::widget::Id::from(callout_id))
+                            .boxed()
                     } else {
                         inner
                     }

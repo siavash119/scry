@@ -4,10 +4,10 @@
 //! `PrivateTab` creation, and `ClosedTabEntry` / `ClosedWindowEntry` undo history.
 
 use bough_core::{
-    HistoryDirection, HistoryPruneOp, RouteMeta, ShellTabKind, SubtreeDropPos, TabId, TabModifyOp,
+    HistoryPruneOp, RouteMeta, ShellCommand, ShellTabKind, SubtreeDropPos, TabId, TabModifyOp,
     TreeArrange,
 };
-use bough_runtime::{PluginEvent, RuntimeWindowId};
+use bough_runtime::{RouterHeaderAction, RuntimeWindowId, ShellAction};
 use egui::{
     Align, CornerRadius, CursorIcon, Frame, Id, Layout, Margin, Order, RichText, ScrollArea, Sense,
     Stroke, StrokeKind, TextEdit,
@@ -74,7 +74,7 @@ pub fn ui_sidebar_for_window(
     let mut ops: Vec<DeferredSidebarOp> = Vec::new();
 
     let (can_go_back, can_go_fwd, active_route_opt, is_priv_win, visible_items) = {
-        let Some(win) = shell.workspace.window(wid) else {
+        let Some(win) = shell.core.workspace().window(wid) else {
             return;
         };
         let tree = win.tab_tree();
@@ -90,15 +90,15 @@ pub fn ui_sidebar_for_window(
 
     // 1. Navigation & Address Bar Row (`◀`, `▶`, URL TextEdit, `→`)
     let tab_pt = f32::from(bough_core::normalize_tab_font_size(
-        shell.settings.shell_settings().tab_font_size,
+        shell.core.settings().shell_settings().tab_font_size,
     ));
     let tab_icon_pt = (tab_pt - 1.0).max(9.0);
     let tab_small_pt = (tab_pt - 2.0).max(8.0);
     let tab_row_h = (tab_pt + 4.0).max(15.0);
-    let url_placeholder = shell.settings.profile().url_placeholder.clone();
+    let url_placeholder = shell.core.settings().profile().url_placeholder.clone();
     let url_id = sidebar_url_input_id(wid);
     {
-        let ch = shell.chrome.entry(wid).or_default();
+        let ch = shell.core.window_chrome_mut(wid);
         let request_url_focus = std::mem::take(&mut ch.pending_focus_url);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -154,15 +154,12 @@ pub fn ui_sidebar_for_window(
     ui.add_space(4.0);
 
     // 2. Top Action Row (`⚙` Settings, Plugin Header Actions, `🕓` History)
-    let plugin_actions = shell.router.sidebar_header_actions(
+    let plugin_actions = shell.core.router().sidebar_header_actions(
         active_route_opt.as_ref(),
-        &shell.settings,
-        shell.settings.profile().is_standalone,
+        shell.core.settings(),
+        shell.core.settings().profile().is_standalone,
     );
-    let is_history_open = shell
-        .chrome
-        .get(&wid)
-        .is_some_and(|c| c.is_history_open);
+    let is_history_open = shell.core.window_chrome(wid).is_history_open;
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -200,7 +197,7 @@ pub fn ui_sidebar_for_window(
     // Optional Closed-Tabs / Closed-Windows History Drawer
     if is_history_open {
         ui.add_space(4.0);
-        let hist = shell.workspace.closed_history(Some(wid));
+        let hist = shell.core.workspace().closed_history(Some(wid));
         let closed_tabs: Vec<(usize, String)> = hist
             .tabs
             .iter()
@@ -327,12 +324,9 @@ pub fn ui_sidebar_for_window(
     ui.add_space(4.0);
 
     // 4. Tree Style Tab Hierarchy List + Drag-and-Drop Hit-Testing
-    let renaming_tab = shell.chrome.get(&wid).and_then(|c| c.renaming_tab);
-    let pending_focus_rename = shell
-        .chrome
-        .get_mut(&wid)
-        .map(|c| std::mem::take(&mut c.pending_focus_rename))
-        .unwrap_or(false);
+    let renaming_tab = shell.core.window_chrome(wid).renaming_tab;
+    let pending_focus_rename =
+        std::mem::take(&mut shell.core.window_chrome_mut(wid).pending_focus_rename);
     let mut dragged_id = shell.drag_state.map(|d| d.dragged_tab);
     let pointer_pos = ui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
     let mut row_rects: Vec<(TabId, egui::Rect)> = Vec::with_capacity(visible_items.len());
@@ -470,7 +464,8 @@ pub fn ui_sidebar_for_window(
                                             |ui| {
                                                 if renaming_tab == Some(item.id) {
                                                     let ren_id = sidebar_rename_input_id(wid);
-                                                    if let Some(ch) = shell.chrome.get_mut(&wid) {
+                                                    {
+                                                        let ch = shell.core.window_chrome_mut(wid);
                                                         let r = ui.add(
                                                             TextEdit::singleline(
                                                                 &mut ch.renaming_title,
@@ -552,10 +547,9 @@ pub fn ui_sidebar_for_window(
                                                         let menu_pos = pointer_pos.unwrap_or_else(
                                                             || title_resp.rect.left_bottom(),
                                                         );
-                                                        let ch =
-                                                            shell.chrome.entry(wid).or_default();
-                                                        ch.context_menu_tab = Some(item.id);
-                                                        ch.context_menu_pos = Some(menu_pos);
+                                                        shell
+                                                            .context_menus
+                                                            .insert(wid, (item.id, Some(menu_pos)));
                                                         opened_ctx_menu_this_frame = true;
                                                     }
                                                 }
@@ -577,17 +571,13 @@ pub fn ui_sidebar_for_window(
             }
         });
 
-    if let Some(ctx_tid) = shell.chrome.get(&wid).and_then(|c| c.context_menu_tab) {
+    if let Some(&(ctx_tid, ctx_pos_opt)) = shell.context_menus.get(&wid) {
         if let Some(ctx_item) = visible_items.iter().find(|it| it.id == ctx_tid) {
             let fallback_pos = row_rects
                 .iter()
                 .find(|(id, _)| *id == ctx_tid)
                 .map_or(egui::Pos2::ZERO, |(_, r)| r.left_bottom());
-            let menu_pos = shell
-                .chrome
-                .get(&wid)
-                .and_then(|c| c.context_menu_pos)
-                .unwrap_or(fallback_pos);
+            let menu_pos = ctx_pos_opt.unwrap_or(fallback_pos);
 
             let mut close_menu = false;
             let area_resp = egui::Area::new(Id::unique(("bough_tab_context_menu", wid)))
@@ -711,15 +701,11 @@ pub fn ui_sidebar_for_window(
                     close_menu = true;
                 }
             }
-            if close_menu
-                && let Some(ch) = shell.chrome.get_mut(&wid)
-            {
-                ch.context_menu_tab = None;
-                ch.context_menu_pos = None;
+            if close_menu {
+                shell.context_menus.remove(&wid);
             }
-        } else if let Some(ch) = shell.chrome.get_mut(&wid) {
-            ch.context_menu_tab = None;
-            ch.context_menu_pos = None;
+        } else {
+            shell.context_menus.remove(&wid);
         }
     }
 
@@ -797,7 +783,7 @@ pub fn ui_sidebar_for_window(
         && (pos.x - sb_rect.max.x).abs() <= 6.0
         && ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary))
     {
-        shell.settings.reset_sidebar_width();
+        shell.core.settings_mut().reset_sidebar_width();
     }
 
     // Apply deferred mutations cleanly
@@ -823,34 +809,17 @@ fn render_badge_pill(
 }
 
 fn apply_sidebar_op(shell: &mut BrowserShell, wid: RuntimeWindowId, op: DeferredSidebarOp) {
-    if shell.workspace.focused_id() != Some(wid) && shell.workspace.contains_window(wid) {
-        let fx = shell.workspace.focus_window(wid);
-        shell.commit(fx);
+    if shell.core.workspace().focused_id() != Some(wid)
+        && shell.core.workspace().contains_window(wid)
+    {
+        let _ = shell.dispatch_shell(ShellAction::FocusWindow(wid));
     }
     match op {
         DeferredSidebarOp::NavigateBack => {
-            if let Some(tid) = shell.workspace.window(wid).and_then(|w| w.active_tab_id()) {
-                let fx = shell.workspace.modify_tab(
-                    wid,
-                    TabModifyOp::StepHistory {
-                        tab_id: tid,
-                        direction: HistoryDirection::Back,
-                    },
-                );
-                shell.commit(fx);
-            }
+            shell.navigate_back_in_window(Some(wid));
         }
         DeferredSidebarOp::NavigateForward => {
-            if let Some(tid) = shell.workspace.window(wid).and_then(|w| w.active_tab_id()) {
-                let fx = shell.workspace.modify_tab(
-                    wid,
-                    TabModifyOp::StepHistory {
-                        tab_id: tid,
-                        direction: HistoryDirection::Forward,
-                    },
-                );
-                shell.commit(fx);
-            }
+            shell.navigate_forward_in_window(Some(wid));
         }
         DeferredSidebarOp::SubmitUrl => shell.submit_window_url(wid),
         DeferredSidebarOp::OpenSettings => shell.open_settings(None),
@@ -858,70 +827,71 @@ fn apply_sidebar_op(shell: &mut BrowserShell, wid: RuntimeWindowId, op: Deferred
             plugin_id,
             action_id,
         } => {
-            let ctx = shell.make_plugin_update_ctx(Some(wid));
-            let out = shell.router.dispatch_event(
-                &shell.workspace,
-                &plugin_id,
-                ctx,
-                &mut shell.media,
-                PluginEvent::HeaderAction(action_id),
-            );
-            shell.apply_plugin_outcome(Some(&plugin_id), out);
+            let _ = shell.dispatch_shell(ShellAction::HeaderAction {
+                window_id: Some(wid),
+                action: RouterHeaderAction::PluginAction {
+                    plugin_id,
+                    action_id,
+                },
+            });
         }
         DeferredSidebarOp::ToggleHistory => {
-            let ch = shell.chrome.entry(wid).or_default();
-            ch.is_history_open = !ch.is_history_open;
+            let _ = shell.dispatch_shell(ShellAction::ToggleHistoryPopover(wid));
         }
         DeferredSidebarOp::SelectTab(tid) => {
-            shell.key_seq_state.clear();
-            let fx = shell.workspace.modify_tab(wid, TabModifyOp::Select(tid));
-            shell.commit(fx);
+            let _ = shell.dispatch_shell(ShellAction::SelectTab {
+                window_id: Some(wid),
+                tab_id: tid,
+            });
         }
         DeferredSidebarOp::ToggleCollapse(tid) => {
-            let fx = shell
-                .workspace
-                .modify_tab(wid, TabModifyOp::ToggleCollapse(tid));
-            shell.commit(fx);
+            let _ = shell.dispatch_shell(ShellAction::ModifyTab {
+                window_id: wid,
+                op: TabModifyOp::ToggleCollapse(tid),
+            });
         }
         DeferredSidebarOp::CloseTab(tid) => shell.close_tab_by_id(tid),
         DeferredSidebarOp::CloseChildTabs(tid) => shell.close_child_tabs_by_id(tid),
         DeferredSidebarOp::CloseSubtreeDeadTabs(tid) => shell.close_subtree_dead_tabs_by_id(tid),
-        DeferredSidebarOp::StartRename(tid, title) => {
-            let ch = shell.chrome.entry(wid).or_default();
-            ch.renaming_tab = Some(tid);
-            ch.renaming_title = title;
-            ch.pending_focus_rename = true;
+        DeferredSidebarOp::StartRename(tid, _title) => {
+            let _ = shell.dispatch_shell(ShellAction::StartTabRename {
+                window_id: wid,
+                tab_id: tid,
+            });
         }
         DeferredSidebarOp::CommitRename(tid, new_title) => {
-            let ch = shell.chrome.entry(wid).or_default();
+            let ch = shell.core.window_chrome_mut(wid);
             ch.renaming_tab = None;
             ch.renaming_title.clear();
-            let fx = shell
-                .workspace
-                .modify_tab(wid, TabModifyOp::Rename { tab_id: tid, title: new_title });
-            shell.commit(fx);
+            let trimmed = new_title.trim();
+            if !trimmed.is_empty() {
+                let _ = shell.dispatch_shell(ShellAction::ModifyTab {
+                    window_id: wid,
+                    op: TabModifyOp::Rename {
+                        tab_id: tid,
+                        title: trimmed.to_string(),
+                    },
+                });
+            }
         }
         DeferredSidebarOp::CancelRename => {
-            let ch = shell.chrome.entry(wid).or_default();
-            ch.renaming_tab = None;
-            ch.renaming_title.clear();
+            let _ = shell.dispatch_shell(ShellAction::CancelTabRename { window_id: wid });
         }
         DeferredSidebarOp::AddChildBlank { parent, is_private } => {
-            let fx = shell.workspace.modify_tab(
-                wid,
-                TabModifyOp::AddBlankTab {
+            let _ = shell.dispatch_shell(ShellAction::ModifyTab {
+                window_id: wid,
+                op: TabModifyOp::AddBlankTab {
                     parent_id: parent,
                     force_private: is_private,
                     select: true,
                 },
-            );
-            let ch = shell.chrome.entry(wid).or_default();
+            });
+            let ch = shell.core.window_chrome_mut(wid);
             ch.sidebar_url_input.clear();
             ch.pending_focus_url = true;
-            shell.commit(fx);
         }
         DeferredSidebarOp::AddContainer(parent) => {
-            let fx = shell.workspace.modify_tab(
+            let fx = shell.core.workspace_mut().modify_tab(
                 wid,
                 TabModifyOp::AddContainer {
                     parent_id: parent,
@@ -930,7 +900,7 @@ fn apply_sidebar_op(shell: &mut BrowserShell, wid: RuntimeWindowId, op: Deferred
                 },
             );
             if let Some(cid) = fx.affected_tab {
-                let ch = shell.chrome.entry(wid).or_default();
+                let ch = shell.core.window_chrome_mut(wid);
                 ch.renaming_tab = Some(cid);
                 ch.renaming_title = "Container".to_string();
                 ch.pending_focus_rename = true;
@@ -938,44 +908,48 @@ fn apply_sidebar_op(shell: &mut BrowserShell, wid: RuntimeWindowId, op: Deferred
             shell.commit(fx);
         }
         DeferredSidebarOp::NewPrivateWindow => {
-            shell.execute_shell_command(Some(wid), bough_core::ShellCommand::NewPrivateWindow);
+            shell.execute_shell_command(Some(wid), ShellCommand::NewPrivateWindow);
         }
         DeferredSidebarOp::TearOffSubtree(tid) => shell.move_tab_subtree_to_new_window(tid),
         DeferredSidebarOp::Arrange(arrange) => {
-            let fx = shell
-                .workspace
-                .modify_tab(wid, TabModifyOp::Arrange(arrange));
-            shell.commit(fx);
+            let _ = shell.dispatch_shell(ShellAction::ModifyTab {
+                window_id: wid,
+                op: TabModifyOp::Arrange(arrange),
+            });
         }
         DeferredSidebarOp::ReopenClosedTab(idx) => {
-            let fx = shell.workspace.reopen_closed_tab(wid, Some(idx));
-            shell.commit(fx);
+            let _ = shell.dispatch_shell(ShellAction::ReopenClosedEntry {
+                window_id: Some(wid),
+                index: idx,
+            });
         }
         DeferredSidebarOp::DeleteClosedTab(idx) => {
-            let fx = shell
-                .workspace
-                .prune_closed_history(Some(wid), HistoryPruneOp::DeleteClosedTab(idx));
-            shell.commit(fx);
+            let _ = shell.dispatch_shell(ShellAction::PruneClosedHistory {
+                window_id: Some(wid),
+                op: HistoryPruneOp::DeleteClosedTab(idx),
+            });
         }
         DeferredSidebarOp::ReopenClosedWindow(idx) => {
-            let fx = shell.workspace.reopen_closed_window(
-                Some(wid),
-                Some(idx),
-                RuntimeWindowId::unique,
-            );
-            shell.commit(fx);
+            if shell.capabilities().multi_window {
+                let fx = shell.core.workspace_mut().reopen_closed_window(
+                    Some(wid),
+                    Some(idx),
+                    RuntimeWindowId::unique,
+                );
+                shell.commit(fx);
+            }
         }
         DeferredSidebarOp::DeleteClosedWindow(idx) => {
-            let fx = shell
-                .workspace
-                .prune_closed_history(Some(wid), HistoryPruneOp::DeleteClosedWindow(idx));
-            shell.commit(fx);
+            let _ = shell.dispatch_shell(ShellAction::PruneClosedHistory {
+                window_id: Some(wid),
+                op: HistoryPruneOp::DeleteClosedWindow(idx),
+            });
         }
         DeferredSidebarOp::ClearClosedHistory => {
-            let fx = shell
-                .workspace
-                .prune_closed_history(Some(wid), HistoryPruneOp::ClearAll);
-            shell.commit(fx);
+            let _ = shell.dispatch_shell(ShellAction::PruneClosedHistory {
+                window_id: Some(wid),
+                op: HistoryPruneOp::ClearAll,
+            });
         }
         DeferredSidebarOp::FinishDrop(target_win, drop_pos) => {
             if let Some(drag) = shell.drag_state.take() {
@@ -986,16 +960,18 @@ fn apply_sidebar_op(shell: &mut BrowserShell, wid: RuntimeWindowId, op: Deferred
                     | SubtreeDropPos::After(t) => {
                         drag.dragged_tab != t
                             && !shell
-                                .workspace
+                                .core
+                                .workspace()
                                 .window(target_win)
                                 .is_some_and(|w| w.tab_tree().is_descendant(drag.dragged_tab, t))
                     }
                 };
                 if valid {
-                    let fx = shell
-                        .workspace
-                        .move_subtree(drag.dragged_tab, target_win, drop_pos);
-                    shell.commit(fx);
+                    let _ = shell.dispatch_shell(ShellAction::MoveSubtree {
+                        tab_id: drag.dragged_tab,
+                        target_window: target_win,
+                        pos: drop_pos,
+                    });
                 }
             }
         }

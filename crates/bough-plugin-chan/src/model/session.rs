@@ -591,7 +591,7 @@ pub struct TabSession {
     pending_scroll_target_seq: u64,
     jump_list: JumpList,
     you_posts: HashMap<u64, String>,
-    cross_board_you_posts: HashMap<String, HashMap<u64, String>>,
+    cross_board_you_posts: HashMap<String, std::sync::Arc<HashMap<u64, String>>>,
     db_synced_you_posts: std::collections::HashSet<u64>,
     explicitly_marked_you: HashMap<u64, (Option<String>, String)>,
     explicitly_unmarked_you: std::collections::HashSet<u64>,
@@ -772,7 +772,9 @@ impl TabSession {
         &self.you_posts
     }
 
-    pub fn cross_board_you_posts(&self) -> &HashMap<String, HashMap<u64, String>> {
+    pub fn cross_board_you_posts(
+        &self,
+    ) -> &HashMap<String, std::sync::Arc<HashMap<u64, String>>> {
         &self.cross_board_you_posts
     }
 
@@ -1210,12 +1212,23 @@ impl TabSession {
     }
 
     pub fn sync_cross_board_you_map(&mut self, board_code: &str, map: HashMap<u64, String>) {
+        self.sync_cross_board_you_arc(board_code, std::sync::Arc::new(map));
+    }
+
+    pub fn sync_cross_board_you_arc(
+        &mut self,
+        board_code: &str,
+        map: std::sync::Arc<HashMap<u64, String>>,
+    ) {
         let clean_b = crate::model::archive_store::ArchiveStore::clean_board(board_code);
         if clean_b.is_empty() {
             return;
         }
-        let prev = self.cross_board_you_posts.insert(clean_b, map.clone());
-        if prev.as_ref() != Some(&map) {
+        let prev = self.cross_board_you_posts.insert(clean_b, std::sync::Arc::clone(&map));
+        let same = prev.as_ref().is_some_and(|p| {
+            std::sync::Arc::ptr_eq(p, &map) || **p == *map
+        });
+        if !same {
             self.bump_all_comments_and_layouts();
         }
     }
@@ -1225,9 +1238,21 @@ impl TabSession {
         board_code: &str,
         post_no: u64,
         password: Option<String>,
+        shared_arc: Option<std::sync::Arc<HashMap<u64, String>>>,
     ) {
         let clean_b = crate::model::archive_store::ArchiveStore::clean_board(board_code);
-        if let Some(bm) = self.cross_board_you_posts.get_mut(&clean_b) {
+        if let Some(arc_map) = shared_arc {
+            if self.cross_board_you_posts.contains_key(&clean_b) {
+                let prev = self.cross_board_you_posts.insert(clean_b.clone(), std::sync::Arc::clone(&arc_map));
+                let changed = prev.as_ref().is_none_or(|p| **p != *arc_map);
+                if changed || self.cross_quote_states.values().any(|cs| cs.board_code() == clean_b) {
+                    self.bump_all_comments_and_layouts();
+                }
+            }
+            return;
+        }
+        if let Some(bm_arc) = self.cross_board_you_posts.get_mut(&clean_b) {
+            let bm = std::sync::Arc::make_mut(bm_arc);
             let changed = match password {
                 Some(pwd) => bm.insert(post_no, pwd).is_none(),
                 None => bm.remove(&post_no).is_some(),
@@ -1247,9 +1272,58 @@ impl TabSession {
             .remove(&(board_code.to_string(), raw_no));
     }
 
+    fn collapse_unavailable_archive_media_paths(&mut self, post_no: u64) {
+        let cross_keys: Vec<u64> = self
+            .cross_quote_states
+            .iter()
+            .filter_map(|(&ck, cs)| {
+                let raw_ck_post =
+                    crate::model::api::post::decode_archive_subpost_key(cs.post_key())
+                        .map(|(n, _)| n)
+                        .unwrap_or(cs.post_key());
+                (cs.post_key() == post_no || raw_ck_post == post_no).then_some(ck)
+            })
+            .collect();
+        self.retain_media_paths(|p| {
+            p.last()
+                .is_none_or(|&tip| tip != post_no && !cross_keys.contains(&tip))
+        });
+        self.bump_all_comments_and_layouts();
+    }
+
+    /// Replaces an already-loaded cross-thread `Arc<Thread>` snapshot with an updated shared `Arc`
+    /// from `PublicRepoCaches` (avoiding duplicate `Arc::make_mut` deep-clones across public tabs).
+    pub fn sync_updated_cross_thread(
+        &mut self,
+        board_code: &str,
+        thread_no: u64,
+        updated_thread: std::sync::Arc<Thread>,
+        unavailable_post_no: u64,
+    ) -> bool {
+        let clean = crate::model::archive_store::ArchiveStore::clean_board(board_code);
+        if let Some(slot) = self.cross_threads.get_mut(&(clean, thread_no)) {
+            *slot = updated_thread;
+            self.collapse_unavailable_archive_media_paths(unavailable_post_no);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Marks an archive-backed post's original media unavailable on download failure and collapses
     /// any expanded media paths pointing to it.
     pub fn mark_archive_media_unavailable(&mut self, post_no: u64) -> bool {
+        self.mark_archive_media_unavailable_scoped(post_no, true)
+    }
+
+    /// Scoped variant of [`Self::mark_archive_media_unavailable`]: when `mutate_cross_threads` is
+    /// `false` (public tabs backed by `PublicRepoCaches`), only mutates the tab's primary `Thread`
+    /// while `sync_updated_cross_thread` swaps shared `Arc<Thread>` handles in `O(1)`.
+    pub fn mark_archive_media_unavailable_scoped(
+        &mut self,
+        post_no: u64,
+        mutate_cross_threads: bool,
+    ) -> bool {
         let matches_key = |p: &Post| p.stream_key() == post_no || (p.subnum == 0 && p.no == post_no);
         let is_archive_backed = |ext_src: Option<&String>, p: &Post| {
             ext_src.is_some() || p.archive_media_url.is_some() || p.archive_thumb_url.is_some()
@@ -1265,37 +1339,24 @@ impl TabSession {
                 }
             }
         }
-        for th_arc in self.cross_threads.values_mut() {
-            if th_arc.posts.iter().any(|p| {
-                matches_key(p) && is_archive_backed(th_arc.external_archive_source.as_ref(), p)
-            }) {
-                let th_mut = std::sync::Arc::make_mut(th_arc);
-                let ext_src = th_mut.external_archive_source.clone();
-                for p in &mut th_mut.posts {
-                    if matches_key(p) && is_archive_backed(ext_src.as_ref(), p) {
-                        p.archive_media_unavailable = true;
-                        changed_any = true;
+        if mutate_cross_threads {
+            for th_arc in self.cross_threads.values_mut() {
+                if th_arc.posts.iter().any(|p| {
+                    matches_key(p) && is_archive_backed(th_arc.external_archive_source.as_ref(), p)
+                }) {
+                    let th_mut = std::sync::Arc::make_mut(th_arc);
+                    let ext_src = th_mut.external_archive_source.clone();
+                    for p in &mut th_mut.posts {
+                        if matches_key(p) && is_archive_backed(ext_src.as_ref(), p) {
+                            p.archive_media_unavailable = true;
+                            changed_any = true;
+                        }
                     }
                 }
             }
         }
         if changed_any {
-            let cross_keys: Vec<u64> = self
-                .cross_quote_states
-                .iter()
-                .filter_map(|(&ck, cs)| {
-                    let raw_ck_post =
-                        crate::model::api::post::decode_archive_subpost_key(cs.post_key())
-                            .map(|(n, _)| n)
-                            .unwrap_or(cs.post_key());
-                    (cs.post_key() == post_no || raw_ck_post == post_no).then_some(ck)
-                })
-                .collect();
-            self.retain_media_paths(|p| {
-                p.last()
-                    .is_none_or(|&tip| tip != post_no && !cross_keys.contains(&tip))
-            });
-            self.bump_all_comments_and_layouts();
+            self.collapse_unavailable_archive_media_paths(post_no);
         }
         changed_any
     }
@@ -2628,10 +2689,12 @@ impl TabSession {
             if clean_host == clean_target {
                 Some(&self.you_posts)
             } else {
-                self.cross_board_you_posts.get(&clean_target)
+                self.cross_board_you_posts
+                    .get(&clean_target)
+                    .map(std::sync::Arc::as_ref)
             }
         } else if let Some(board_map) = self.cross_board_you_posts.get(&clean_target) {
-            Some(board_map)
+            Some(board_map.as_ref())
         } else if self.cross_board_you_posts.is_empty() {
             Some(&self.you_posts)
         } else {
@@ -2962,9 +3025,9 @@ impl TabSession {
             .insert(post_no, (clean_b.clone(), password.to_string()));
         self.you_posts.insert(post_no, password.to_string());
         if let Some(ref cb) = clean_b
-            && let Some(bm) = self.cross_board_you_posts.get_mut(cb)
+            && let Some(bm_arc) = self.cross_board_you_posts.get_mut(cb)
         {
-            bm.insert(post_no, password.to_string());
+            std::sync::Arc::make_mut(bm_arc).insert(post_no, password.to_string());
         }
         if let Some(affected) = self.affected_posts_for_you_change(post_no) {
             self.bump_comments_for_posts(&affected);
@@ -3026,12 +3089,14 @@ impl TabSession {
                 .map(crate::model::archive_store::ArchiveStore::clean_board)
                 .filter(|s| !s.is_empty());
             if let Some(cb) = clean_b {
-                if let Some(bm) = self.cross_board_you_posts.get_mut(&cb) {
-                    bm.remove(&post_no);
+                if let Some(bm_arc) = self.cross_board_you_posts.get_mut(&cb) {
+                    std::sync::Arc::make_mut(bm_arc).remove(&post_no);
                 }
             } else {
-                for bm in self.cross_board_you_posts.values_mut() {
-                    bm.remove(&post_no);
+                for bm_arc in self.cross_board_you_posts.values_mut() {
+                    if bm_arc.contains_key(&post_no) {
+                        std::sync::Arc::make_mut(bm_arc).remove(&post_no);
+                    }
                 }
             }
             if self
@@ -3108,7 +3173,7 @@ impl TabSession {
             }
             let mut effective_board_map = HashMap::with_capacity(db_map.len());
             if let Some(prev_bm) = self.cross_board_you_posts.get(&clean_b) {
-                for (&no, pwd) in prev_bm {
+                for (&no, pwd) in prev_bm.as_ref() {
                     if ghost_ids.contains(&no) && !self.explicitly_unmarked_you.contains(&no) {
                         effective_board_map.insert(no, pwd.clone());
                     }
@@ -3141,10 +3206,11 @@ impl TabSession {
                     })
                     .or_insert_with(|| pwd.clone());
             }
+            let effective_arc = std::sync::Arc::new(effective_board_map);
             let prev = self
                 .cross_board_you_posts
-                .insert(clean_b, effective_board_map.clone());
-            if prev.as_ref() != Some(&effective_board_map) {
+                .insert(clean_b, std::sync::Arc::clone(&effective_arc));
+            if prev.as_ref().is_none_or(|p| **p != *effective_arc) {
                 cross_changed = true;
             }
         }

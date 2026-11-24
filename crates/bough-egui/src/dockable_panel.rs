@@ -66,6 +66,22 @@ impl DockablePanelId {
             self.tab_id,
         ))
     }
+
+    pub fn to_logical(&self) -> bough_runtime::LogicalPanelId {
+        bough_runtime::LogicalPanelId {
+            plugin_id: self.plugin_id.clone(),
+            panel_key: self.panel_key.clone(),
+            tab_id: self.tab_id,
+        }
+    }
+
+    pub fn from_logical(id: &bough_runtime::LogicalPanelId) -> Self {
+        Self {
+            plugin_id: id.plugin_id.clone(),
+            panel_key: id.panel_key.clone(),
+            tab_id: id.tab_id,
+        }
+    }
 }
 
 /// User chrome action emitted by docked or detached `DockablePanel` header controls.
@@ -102,6 +118,23 @@ impl Default for DockablePanelState {
 }
 
 impl DockablePanelState {
+    pub fn from_logical(st: &bough_runtime::LogicalPanelState) -> Self {
+        Self {
+            is_open: st.is_open,
+            is_detached: st.is_detached,
+            always_on_top: st.always_on_top,
+            is_collapsed: st.is_collapsed,
+            opened_in_private: st.opened_in_private,
+            pinned_tab_id: st.pinned_tab_id,
+            position: st.docked_pos.map(|(x, y)| Pos2::new(x, y)),
+            detached_position: st.detached_pos.map(|(x, y)| Pos2::new(x, y)),
+            width: st.width,
+            height: st.height,
+            min_width: st.min_width,
+            min_height: st.min_height,
+        }
+    }
+
     pub fn new(width: f32, height: f32, min_width: f32, min_height: f32) -> Self {
         let min_w = min_width.max(160.0);
         let min_h = min_height.max(80.0);

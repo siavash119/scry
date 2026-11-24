@@ -741,6 +741,7 @@ pub enum SettingsControlSpec<M> {
         badges: Vec<SettingsBadgeSpec>,
     },
     InfoCallout {
+        id: Option<String>,
         text: String,
         tone: SettingsTone,
         trailing_button: Option<SettingsButtonSpec<M>>,
@@ -826,8 +827,11 @@ impl<M: std::fmt::Debug> std::fmt::Debug for SettingsControlSpec<M> {
                 .debug_struct("StatusBadges")
                 .field("badges", badges)
                 .finish(),
-            Self::InfoCallout { text, tone, .. } => f
+            Self::InfoCallout {
+                id, text, tone, ..
+            } => f
                 .debug_struct("InfoCallout")
+                .field("id", id)
                 .field("text", text)
                 .field("tone", tone)
                 .finish(),
@@ -1078,10 +1082,12 @@ impl<M: 'static> SettingsControlSpec<M> {
             }
             Self::StatusBadges { badges } => SettingsControlSpec::StatusBadges { badges },
             Self::InfoCallout {
+                id,
                 text,
                 tone,
                 trailing_button,
             } => SettingsControlSpec::InfoCallout {
+                id,
                 text,
                 tone,
                 trailing_button: trailing_button.map(|b| b.map(f)),

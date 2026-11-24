@@ -1828,7 +1828,7 @@ fn test_multi_window_new_window_tear_off_cross_window_drag_and_closed_history() 
 fn test_private_tabs_and_private_windows_ephemeral_storage_and_history_cleanup() {
     use iced::keyboard::key::Code;
     use iced::keyboard::{Key, Modifiers};
-    use rschan::model::api::ChanClient;
+    use rschan::model::repository::ChanRepository;
 
     // 1. Verify default keybinds:
     // - Ctrl+Alt+t -> NewPrivateTab
@@ -1883,7 +1883,7 @@ fn test_private_tabs_and_private_windows_ephemeral_storage_and_history_cleanup()
     // 3. Verify private media writes only to shared in-memory `MediaCache` / `ChanRepository` buffer and never to disk
     let fake_jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
     let priv_thumb_key =
-        ChanClient::private_thread_thumbnail_filename_key("g", 110203754, "99999s.jpg");
+        ChanRepository::private_thread_thumbnail_filename_key("g", 110203754, "99999s.jpg");
     app.chan()
         .repo
         .scoped(true)
