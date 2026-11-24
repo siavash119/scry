@@ -193,7 +193,7 @@ fn test_expanding_video_triggers_local_download_and_save() {
 
     let thread = rschan::model::api::Thread::new(vec![post]);
     app.tab_mut(t1).set_thread_data(Some(thread));
-    app.tab_mut(t1).focused_idx = 0;
+    app.tab_mut(t1).focus_item(0);
 
     // 1. Expanding the video via ToggleExpandMedia triggers local download
     let _task = app.send(Message::PostStream(
@@ -224,7 +224,7 @@ fn test_o_keybind_image_expansion_does_not_double_request() {
     };
     let thread = rschan::model::api::Thread::new(vec![post]);
     app.tab_mut(t1).set_thread_data(Some(thread));
-    app.tab_mut(t1).focused_idx = 0;
+    app.tab_mut(t1).focus_item(0);
 
     // 1. Initial state: not expanded
     assert!(app.tab(t1).is_media_expansion_empty());
@@ -514,8 +514,8 @@ fn test_toggle_images_only_navigation_and_scroll_preservation() {
         let state = app.tab_mut(t1);
         state.set_thread_data(Some(thread));
         // User is reading down the thread on text-only post 1
-        state.focused_idx = 1;
-        state.view_mode = ThreadViewMode::All;
+        state.focus_item(1);
+        state.set_view_mode_raw(ThreadViewMode::All);
     }
 
     let _ = app.view();
@@ -523,9 +523,9 @@ fn test_toggle_images_only_navigation_and_scroll_preservation() {
     // 1. Toggling ON Images Only via command (or 'i' keybind):
     // Must advance focused_idx to the next image post (Post 3, idx 3) and ensure it in view
     let _ = app.cmd(AppCommand::ToggleImagesOnly);
-    assert_eq!(app.tab(t1).view_mode, ThreadViewMode::ImagesOnly);
+    assert_eq!(app.tab(t1).view_mode(), ThreadViewMode::ImagesOnly);
     assert_eq!(
-        app.tab(t1).focused_idx,
+        app.tab(t1).focused_idx(),
         3,
         "Must select next image post (idx 3) when toggling ON"
     );
@@ -535,9 +535,9 @@ fn test_toggle_images_only_navigation_and_scroll_preservation() {
     // 2. Toggling OFF Images Only via command:
     // Must KEEP currently selected post (idx 3) and keep it in view
     let _ = app.cmd(AppCommand::ToggleImagesOnly);
-    assert_eq!(app.tab(t1).view_mode, ThreadViewMode::All);
+    assert_eq!(app.tab(t1).view_mode(), ThreadViewMode::All);
     assert_eq!(
-        app.tab(t1).focused_idx,
+        app.tab(t1).focused_idx(),
         3,
         "Must keep currently selected post (idx 3) when toggling OFF"
     );
@@ -546,13 +546,13 @@ fn test_toggle_images_only_navigation_and_scroll_preservation() {
 
     // 3. Same behavior via PostStreamMessage::ViewModeChanged:
     // User moves to text-only post 2
-    app.tab_mut(t1).focused_idx = 2;
+    app.tab_mut(t1).focus_item(2);
     let _ = app.send(Message::PostStream(PostStreamMessage::ViewModeChanged(
         ThreadViewMode::ImagesOnly,
     )));
-    assert_eq!(app.tab(t1).view_mode, ThreadViewMode::ImagesOnly);
+    assert_eq!(app.tab(t1).view_mode(), ThreadViewMode::ImagesOnly);
     assert_eq!(
-        app.tab(t1).focused_idx,
+        app.tab(t1).focused_idx(),
         3,
         "Must advance to next image post (idx 3) on ViewModeChanged"
     );
@@ -561,9 +561,9 @@ fn test_toggle_images_only_navigation_and_scroll_preservation() {
     let _ = app.send(Message::PostStream(PostStreamMessage::ViewModeChanged(
         ThreadViewMode::All,
     )));
-    assert_eq!(app.tab(t1).view_mode, ThreadViewMode::All);
+    assert_eq!(app.tab(t1).view_mode(), ThreadViewMode::All);
     assert_eq!(
-        app.tab(t1).focused_idx,
+        app.tab(t1).focused_idx(),
         3,
         "Must keep currently selected post on ViewModeChanged back to All"
     );
@@ -635,16 +635,17 @@ fn test_expanded_image_pushes_text_under_image() {
     let compact_file = media_dir.join("1700000002.jpg");
     std::fs::write(&compact_file, VALID_1X1_JPEG).expect("Must write compact image");
     {
+        let mut posts = app.tab(t1).thread_data().unwrap().posts.clone();
+        posts.push(compact_post);
         let state = app.tab_mut(t1);
-        state.thread_data_mut().unwrap().posts.push(compact_post);
-        state.bump_body_pool_clear_epoch();
+        state.set_thread_data(Some(Thread::new(posts)));
         state.set_media_expanded_at_path(&[801], true);
     }
     app.ensure_comment_contents(t1);
     let _ = app.view();
 
     // 4. Collapse images back to thumbnails
-    app.tab_mut(t1).stream.clear_expanded_media();
+    app.tab_mut(t1).clear_expanded_media();
     let _ = app.view();
 }
 
@@ -781,7 +782,7 @@ fn test_gallery_mode_selection_external_open_and_keybinds() {
     let _ = app.send(Message::PostStream(PostStreamMessage::ViewModeChanged(
         ThreadViewMode::Gallery,
     )));
-    assert_eq!(app.tab(thread_id).view_mode, ThreadViewMode::Gallery);
+    assert_eq!(app.tab(thread_id).view_mode(), ThreadViewMode::Gallery);
 
     // Verify visibility in gallery mode: only p1 and p3 are visible
     {
@@ -817,38 +818,38 @@ fn test_gallery_mode_selection_external_open_and_keybinds() {
 
     // 1. Post selection in gallery mode
     let _ = app.send(Message::PostStream(PostStreamMessage::PostFocused(2)));
-    assert_eq!(app.tab(thread_id).focused_idx, 2);
+    assert_eq!(app.tab(thread_id).focused_idx(), 2);
 
     // 2. Navigation with j/k skips non-media post (index 1)
     // From index 2, NavigatePrev ('k') skips post 1 and goes directly to post 0
     let _ = app.cmd(AppCommand::NavigatePrev);
-    assert_eq!(app.tab(thread_id).focused_idx, 0);
+    assert_eq!(app.tab(thread_id).focused_idx(), 0);
 
     // From index 0, NavigateNext ('j') skips post 1 and goes directly to post 2
     let _ = app.cmd(AppCommand::NavigateNext);
-    assert_eq!(app.tab(thread_id).focused_idx, 2);
+    assert_eq!(app.tab(thread_id).focused_idx(), 2);
 
     // NavigateTop ('g') snaps to post 0
     let _ = app.cmd(AppCommand::NavigateTop);
-    assert_eq!(app.tab(thread_id).focused_idx, 0);
+    assert_eq!(app.tab(thread_id).focused_idx(), 0);
 
     // NavigateBottom ('G') snaps to post 2
     let _ = app.cmd(AppCommand::NavigateBottom);
-    assert_eq!(app.tab(thread_id).focused_idx, 2);
+    assert_eq!(app.tab(thread_id).focused_idx(), 2);
 
     // 3. OpenSelected ('o' / Enter) in gallery mode triggers external open
     let _task = app.cmd(AppCommand::OpenSelected);
 
     // 4. OpenImageExternal ('Shift+o') in gallery mode switches back to linear thread view and visits post
     let _ = app.cmd(AppCommand::OpenImageExternal);
-    assert_eq!(app.tab(thread_id).view_mode, ThreadViewMode::All);
-    assert_eq!(app.tab(thread_id).focused_idx, 2);
+    assert_eq!(app.tab(thread_id).view_mode(), ThreadViewMode::All);
+    assert_eq!(app.tab(thread_id).focused_idx(), 2);
 
     // 5. Switch back to gallery and test direct SelectPostAndSwitchView
     let _ = app.send(Message::PostStream(PostStreamMessage::ViewModeChanged(
         ThreadViewMode::Gallery,
     )));
-    assert_eq!(app.tab(thread_id).view_mode, ThreadViewMode::Gallery);
+    assert_eq!(app.tab(thread_id).view_mode(), ThreadViewMode::Gallery);
 
     let _ = app.send(Message::PostStream(
         PostStreamMessage::SelectPostAndSwitchView {
@@ -856,25 +857,25 @@ fn test_gallery_mode_selection_external_open_and_keybinds() {
             mode: ThreadViewMode::All,
         },
     ));
-    assert_eq!(app.tab(thread_id).view_mode, ThreadViewMode::All);
-    assert_eq!(app.tab(thread_id).focused_idx, 0);
+    assert_eq!(app.tab(thread_id).view_mode(), ThreadViewMode::All);
+    assert_eq!(app.tab(thread_id).focused_idx(), 0);
 
     // 6. Test 'v' keybind (AppCommand::ToggleGallery) to switch back to linear post view from gallery
     let _ = app.send(Message::PostStream(PostStreamMessage::ViewModeChanged(
         ThreadViewMode::Gallery,
     )));
-    assert_eq!(app.tab(thread_id).view_mode, ThreadViewMode::Gallery);
+    assert_eq!(app.tab(thread_id).view_mode(), ThreadViewMode::Gallery);
     let _ = app.send(Message::PostStream(PostStreamMessage::PostFocused(2)));
-    assert_eq!(app.tab(thread_id).focused_idx, 2);
+    assert_eq!(app.tab(thread_id).focused_idx(), 2);
 
     let _ = app.cmd(AppCommand::ToggleGallery);
-    assert_eq!(app.tab(thread_id).view_mode, ThreadViewMode::All);
-    assert_eq!(app.tab(thread_id).focused_idx, 2);
-    assert_eq!(app.tab(thread_id).pending_scroll_target, Some(1002));
+    assert_eq!(app.tab(thread_id).view_mode(), ThreadViewMode::All);
+    assert_eq!(app.tab(thread_id).focused_idx(), 2);
+    assert_eq!(app.tab(thread_id).pending_scroll_target(), Some(1002));
 
     // ProcessPendingScroll consumes the target and scrolls deterministically
     let _ = app.send(Message::ProcessPendingScroll);
-    assert!(app.tab(thread_id).pending_scroll_target.is_none());
+    assert!(app.tab(thread_id).pending_scroll_target().is_none());
 }
 
 #[tokio::test]
@@ -1056,9 +1057,8 @@ fn test_selected_post_image_expansion_aligns_post_bottom_only_when_image_stays_i
     let _ = app.send(Message::PostStream(PostStreamMessage::PostFocused(1)));
     {
         let state = app.tab_mut(tab_id);
-        state.viewport_width = 1000.0;
-        state.viewport_height = 720.0;
-        state.scroll_y = 0.0;
+        state.set_viewport_size(1000.0, 720.0);
+        state.set_scroll_y(0.0);
     }
 
     let before_501 = resolve_bounds(&app, 501);
@@ -1096,13 +1096,13 @@ fn test_selected_post_image_expansion_aligns_post_bottom_only_when_image_stays_i
     });
 
     assert!(
-        (app.tab(tab_id).scroll_y - expected_delta).abs() < 1.0,
+        (app.tab(tab_id).scroll_y() - expected_delta).abs() < 1.0,
         "Selected post #501 must scroll up by post_bottom - win_bottom ({}), got scroll_y = {}",
         expected_delta,
-        app.tab(tab_id).scroll_y
+        app.tab(tab_id).scroll_y()
     );
     // Verify post bottom now matches win_bottom AND expanded image remains 100% inside [win_top, win_bottom]
-    let new_media_top = expanded_501.media_screen_bounds.y - app.tab(tab_id).scroll_y;
+    let new_media_top = expanded_501.media_screen_bounds.y - app.tab(tab_id).scroll_y();
     let new_media_bottom = new_media_top + expanded_501.media_screen_bounds.height;
     assert!(
         new_media_top >= win_top && new_media_bottom <= win_bottom,
@@ -1120,12 +1120,12 @@ fn test_selected_post_image_expansion_aligns_post_bottom_only_when_image_stays_i
     let _ = app.send(Message::PostStream(PostStreamMessage::PostFocused(2)));
     {
         let state = app.tab_mut(tab_id);
-        state.stream.pending_post_layout_check = None;
-        state.scroll_y = 0.0;
+        state.clear_pending_post_layout_check();
+        state.set_scroll_y(0.0);
     }
     let unexp_502 = resolve_bounds(&app, 502);
     let align_502_top = (unexp_502.post_screen_bounds.unwrap().y - win_top).max(0.0);
-    app.tab_mut(tab_id).scroll_y = align_502_top;
+    app.tab_mut(tab_id).set_scroll_y(align_502_top);
 
     let _ = app.cmd(AppCommand::OpenSelected);
     let _ = app.send(Message::ProcessPendingFrameLifecycle);
@@ -1154,10 +1154,10 @@ fn test_selected_post_image_expansion_aligns_post_bottom_only_when_image_stays_i
         scroller_id: iced::widget::Id::new(THREAD_SCROLLABLE_ID),
     });
     assert!(
-        (app.tab(tab_id).scroll_y - align_502_top).abs() < 0.5,
+        (app.tab(tab_id).scroll_y() - align_502_top).abs() < 0.5,
         "Must NOT scroll to post_bottom when doing so would push the expanded image out of the viewport! Expected {}, got {}",
         align_502_top,
-        app.tab(tab_id).scroll_y
+        app.tab(tab_id).scroll_y()
     );
 }
 
@@ -1248,8 +1248,7 @@ fn test_expanded_media_pushes_down_text_only_below_min_text_width() {
     });
     {
         let state = app.tab_mut(tab_id);
-        state.viewport_width = 1600.0;
-        state.viewport_height = 1000.0;
+        state.set_viewport_size(1600.0, 1000.0);
         state.set_media_expanded_at_path(&[600], true);
         state.set_media_expanded_at_path(&[601], true);
     }

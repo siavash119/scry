@@ -2,19 +2,19 @@ use std::time::Duration;
 
 use bough_core::{MediaKey, NavAction, PluginTabStore, TabBadge};
 use bough_runtime::{
-    CrossUrlMode, CrossUrlRequest, GifAnimation, MediaStore, PluginTask, ScrollAlignMode,
-    ScrollIntent, ScrollOp, ScrollSlot, StreamScrollerKind,
+    CrossUrlMode, CrossUrlRequest, GifAnimation, MediaStore, PluginTask, ScrollIntent, ScrollOp,
+    StreamScrollerKind,
 };
 
 use crate::core::geometry::clamp_focus_to_viewport_headless;
 use crate::core::message::{Message, PostStreamMessage, QuickReplyMessage};
 use crate::core::screenshot::ChanScreenshotJob;
 use crate::core::tasks::{download_thread_post_original, open_resolved_chan_media_in_player};
-use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession, ViewSyncHint};
+use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession};
 use crate::model::api::Thread;
 use crate::model::api::post::QuoteTarget;
 use crate::model::command::AppCommand;
-use crate::model::session::{NavTarget, ScreenshotScope};
+use crate::model::session::ScreenshotScope;
 use crate::model::tab::{ChanRoute, TabId, TabKind};
 
 pub(crate) struct PreparedThreadLoad<'a> {
@@ -100,7 +100,11 @@ impl ChanCore {
             return;
         };
         let effective_dead = Self::is_tab_dead(topo, tab_id) || state.is_dead();
-        let badge = build_chan_badge(state.unread_count, state.unread_you_count, effective_dead);
+        let badge = build_chan_badge(
+            state.unread_count(),
+            state.unread_you_count(),
+            effective_dead,
+        );
         out.badge_updates.push((tab_id, badge));
     }
 
@@ -189,8 +193,8 @@ impl ChanCore {
 
                 let (target_post, is_initial_load, loaded_for_title) = {
                     let state = tabs.entry_or_default(tab_id, is_private);
-                    state.cf_challenge = None;
-                    state.show_archive_subposts = self.settings.show_archive_subposts;
+                    state.set_cf_challenge(None);
+                    state.set_show_archive_subposts(self.settings.show_archive_subposts);
                     let (_is_dead, _unread, target_post, is_initial_load) =
                         state.apply_loaded_thread(remote_thread, is_active, node_unread);
                     (target_post, is_initial_load, state.thread_data().cloned())
@@ -209,7 +213,6 @@ impl ChanCore {
                         loaded_thread,
                     );
                 }
-                self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
 
                 let mut affected_containers = Vec::new();
                 for (cid, state) in tabs.iter_live_mut() {
@@ -230,23 +233,20 @@ impl ChanCore {
                 if !is_auto_update
                     && let Some(item_no) = target_post
                 {
-                    if let Some(state) = tabs.get_mut(tab_id) {
-                        state.set_pending_scroll_realign_nav(Some(NavTarget::FocusPostBody {
-                            item_no,
-                            nested_path: None,
-                            is_down: false,
-                        }));
-                    }
-                    out.scroll_intents.push(ScrollIntent {
-                        tab_id,
-                        scroller: StreamScrollerKind::Thread,
-                        op: ScrollOp::AlignItem {
-                            item_key: item_no,
-                            sub_path: None,
-                            slot: ScrollSlot::Body,
-                            mode: ScrollAlignMode::FocusStep { is_down: false },
-                        },
+                    let tab_kind =
+                        Self::tab_kind(topo, tab_id).unwrap_or(TabKind::Blank);
+                    let op_opt = tabs.get_mut(tab_id).and_then(|state| {
+                        state
+                            .focus_and_align_post_body(&tab_kind, item_no, None, false)
+                            .scroll
                     });
+                    if let Some(op) = op_opt {
+                        out.scroll_intents.push(ScrollIntent {
+                            tab_id,
+                            scroller: StreamScrollerKind::Thread,
+                            op,
+                        });
+                    }
                     return PluginTask::none();
                 }
 
@@ -270,14 +270,12 @@ impl ChanCore {
                     let state = tabs.entry_or_default(tab_id, is_private);
                     state.set_is_auto_updating(false);
                     state.reset_refresh_timer();
-                    state.cf_challenge = Some(crate::model::session::CloudflareChallengeBanner {
+                    state.set_cf_challenge(Some(crate::model::session::CloudflareChallengeBanner {
                         domain,
                         url,
                         message,
-                    });
+                    }));
                     self.settings_state.sync_cookies(&self.cookie_store);
-                    self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
-                    self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(tab_id));
                     return PluginTask::none();
                 }
 
@@ -313,7 +311,6 @@ impl ChanCore {
                             fallback_you =
                                 Some((expected_board.clone(), cached_prep.board_you_posts));
                             state.set_thread_data(Some(cached_prep.thread));
-                            self.push_view_hint(ViewSyncHint::EnsureTab { tab_id, is_private });
                         }
                     }
                 }
@@ -463,10 +460,9 @@ impl ChanCore {
         tab_id: TabId,
     ) {
         let node_unread = Self::tab_unread_count(topo, tab_id);
+        let node_unread_you = Self::tab_unread_you_count(topo, tab_id);
         if let Some(state) = tabs.get_mut(tab_id) {
-            if state.unread_count == 0 && node_unread > 0 {
-                state.unread_count = node_unread;
-            }
+            state.seed_unread_from_badge(node_unread, node_unread_you);
             let _ = state.update_unread_count();
         } else {
             return;
@@ -488,7 +484,7 @@ impl ChanCore {
                 || Self::tab_unread_you_count(topo, child_id) > 0;
             let state_unread = tabs
                 .get(child_id)
-                .is_some_and(|s| s.unread_count > 0 || s.unread_you_count > 0);
+                .is_some_and(|s| s.unread_count() > 0 || s.unread_you_count() > 0);
             node_unread || state_unread
         });
         if !any_child_unread {
@@ -523,7 +519,7 @@ impl ChanCore {
                     container_remaining,
                     progress.is_at_bottom,
                 );
-                let new_you = child_state.unread_you_count;
+                let new_you = child_state.unread_you_count();
                 out.badge_updates
                     .push((child_id, build_chan_badge(new_unread, new_you, child_is_dead)));
             } else if max_seen_post_no.is_some() {
@@ -582,16 +578,7 @@ impl ChanCore {
             PostStreamMessage::PostFocused(idx) => {
                 if let Some(id) = active_id {
                     let is_private = self.is_tab_private(tabs, topo, id);
-                    {
-                        let state = tabs.entry_or_default(id, is_private);
-                        state.focused_idx = idx;
-                        state.set_focused_nested_path(None);
-                    }
-                    self.push_view_hint(ViewSyncHint::EnsurePostAt {
-                        tab_id: id,
-                        is_private,
-                        idx,
-                    });
+                    tabs.entry_or_default(id, is_private).focus_item(idx);
                     if is_container {
                         self.update_container_unread_counts(tabs, topo, out, id);
                     } else {
@@ -603,16 +590,8 @@ impl ChanCore {
             PostStreamMessage::NestedPostFocused(path) => {
                 if let Some(id) = active_id {
                     let is_private = self.is_tab_private(tabs, topo, id);
-                    if let Some(&post_no) = path.last() {
-                        self.push_view_hint(ViewSyncHint::EnsureNestedPath {
-                            tab_id: id,
-                            is_private,
-                            path: path.clone(),
-                            post_no,
-                        });
-                    }
-                    let state = tabs.entry_or_default(id, is_private);
-                    state.set_focused_nested_path(Some(path));
+                    tabs.entry_or_default(id, is_private)
+                        .set_focused_nested_path(Some(path));
                 }
                 PluginTask::none()
             }
@@ -620,44 +599,34 @@ impl ChanCore {
                 if let Some(id) = active_id {
                     let font_scale = self.settings.effective_post_font_scale();
                     let is_private = self.is_tab_private(tabs, topo, id);
-                    let (realign_nav, view_mode, changed) = {
+                    let (realign_tr, changed) = {
                         let state = tabs.entry_or_default(id, is_private);
-                        let new_y = vp.scroll_y;
-                        let new_content_h = if vp.content_height > 0.0 {
-                            vp.content_height
-                        } else {
-                            state.content_height
-                        };
-                        let y_unchanged = (state.scroll_y - new_y).abs() < 0.5;
-                        let within_deadband = state.stream.is_within_scroll_deadband(
-                            new_y,
+                        let had_realign = state.pending_scroll_realign().is_some();
+                        let info = state.record_scrolled_viewport(
+                            vp.scroll_y,
+                            vp.viewport_y,
                             vp.viewport_width,
                             vp.viewport_height,
-                            new_content_h,
+                            vp.content_height,
+                            vp.suppress_focus_clamp,
                         );
-                        let suppress_clamp =
-                            std::mem::take(&mut state.suppress_next_scroll_focus_clamp)
-                                || vp.suppress_focus_clamp;
-                        state.scroll_y = new_y;
-                        state.viewport_y = vp.viewport_y;
-                        state.viewport_height = vp.viewport_height;
-                        state.viewport_width = vp.viewport_width;
-                        state.content_height = new_content_h;
-                        if within_deadband && state.pending_scroll_realign.is_none() {
-                            (None, state.view_mode, false)
+                        if info.within_deadband && !had_realign {
+                            (None, false)
                         } else {
-                            let nav = state
-                                .take_pending_scroll_realign_nav()
-                                .filter(|_| !suppress_clamp);
-                            if !suppress_clamp
-                                && !y_unchanged
-                                && nav.is_none()
-                                && state.pending_scroll_realign.is_none()
+                            let tr = active_kind.as_ref().and_then(|kind| {
+                                state.resolve_scroll_realign_after_hydration(
+                                    kind,
+                                    !info.suppress_clamp,
+                                )
+                            });
+                            if !info.suppress_clamp
+                                && !info.y_unchanged
+                                && tr.is_none()
+                                && state.pending_scroll_realign().is_none()
                             {
                                 if let Some(resolved_idx) = vp.clamped_focused_idx {
-                                    if resolved_idx != state.focused_idx {
-                                        state.focused_idx = resolved_idx;
-                                        state.set_focused_nested_path(None);
+                                    if resolved_idx != state.focused_idx() {
+                                        state.focus_item(resolved_idx);
                                     }
                                 } else if let Some(ref kind) = active_kind {
                                     clamp_focus_to_viewport_headless(
@@ -670,23 +639,19 @@ impl ChanCore {
                                     );
                                 }
                             }
-                            (nav, state.view_mode, true)
+                            (tr, true)
                         }
                     };
                     if !changed {
                         return PluginTask::none();
                     }
-                    self.push_view_hint(ViewSyncHint::EnsureTab {
-                        tab_id: id,
-                        is_private,
-                    });
                     if is_container {
                         self.update_container_unread_counts(tabs, topo, out, id);
                     } else {
                         self.update_thread_unread_count(tabs, topo, out, id);
                     }
-                    if let (Some(kind), Some(nav)) = (active_kind, realign_nav) {
-                        return self.scroll_to_nav_target(tabs, topo, out, &kind, view_mode, nav);
+                    if let (Some(kind), Some(tr)) = (active_kind, realign_tr) {
+                        return self.apply_session_transition(tabs, topo, out, &kind, tr);
                     }
                 }
                 PluginTask::none()
@@ -836,7 +801,7 @@ impl ChanCore {
                 if let Some(id) = active_id {
                     let is_private = self.is_tab_private(tabs, topo, id);
                     let state = tabs.entry_or_default(id, is_private);
-                    state.view_mode = mode;
+                    state.set_view_mode_raw(mode);
                     if state.jump_to_local_post(post_no).is_some() {
                         state.set_pending_scroll_target(post_no);
                     }
@@ -847,7 +812,7 @@ impl ChanCore {
                 if let Some(id) = active_id
                     && let Some(state) = tabs.get_mut(id)
                 {
-                    state.stream.clear_expanded_media();
+                    state.clear_expanded_media();
                 }
                 PluginTask::none()
             }
@@ -869,27 +834,18 @@ impl ChanCore {
                     && (crate::model::api::post::is_cross_thread_child_key(quoted_no)
                         || tabs
                             .get(id)
-                            .is_some_and(|s| s.nested_quotes.contains(&(path.clone(), quoted_no))))
+                            .is_some_and(|s| s.nested_quotes().contains(&(path.clone(), quoted_no))))
                 {
-                    let state = tabs.entry_or_default(id, is_private);
-                    state.toggle_quote_at_path(path, quoted_no);
-                    self.push_view_hint(ViewSyncHint::EnsureTab {
-                        tab_id: id,
-                        is_private,
-                    });
-                    self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(id));
+                    tabs.entry_or_default(id, is_private)
+                        .toggle_quote_at_path(path, quoted_no);
                     return PluginTask::none();
                 }
 
                 let resolved = self.resolve_quote_for_tab_path(tabs, id, &kind, &path, &target);
                 match resolved {
                     crate::model::api::post::ResolvedQuote::Local(quoted_no) => {
-                        let state = tabs.entry_or_default(id, is_private);
-                        state.toggle_quote_at_path(path, quoted_no);
-                        self.push_view_hint(ViewSyncHint::EnsureTab {
-                            tab_id: id,
-                            is_private,
-                        });
+                        tabs.entry_or_default(id, is_private)
+                            .toggle_quote_at_path(path, quoted_no);
                         PluginTask::none()
                     }
                     crate::model::api::post::ResolvedQuote::CrossThread {
@@ -904,11 +860,6 @@ impl ChanCore {
                         let newly_expanded = tabs
                             .entry_or_default(id, is_private)
                             .toggle_quote_at_path(path, child_key);
-                        self.push_view_hint(ViewSyncHint::EnsureTab {
-                            tab_id: id,
-                            is_private,
-                        });
-                        self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(id));
                         if newly_expanded {
                             self.request_cross_quote_resolution(
                                 tabs,
@@ -955,21 +906,11 @@ impl ChanCore {
                 let resolved = self.resolve_quote_for_tab_path(tabs, id, &kind, &path, &target);
                 match resolved {
                     crate::model::api::post::ResolvedQuote::Local(quoted_no) => {
-                        let nav_opt = {
-                            let state = tabs.entry_or_default(id, is_private);
-                            state.jump_to_local_post(quoted_no).map(|_| {
-                                (
-                                    NavTarget::FocusCard {
-                                        item_no: quoted_no,
-                                        nested_path: None,
-                                        is_down: false,
-                                    },
-                                    state.view_mode,
-                                )
-                            })
-                        };
-                        if let Some((nav, view_mode)) = nav_opt {
-                            return self.scroll_to_nav_target(tabs, topo, out, &kind, view_mode, nav);
+                        let tr_opt = tabs
+                            .entry_or_default(id, is_private)
+                            .jump_to_local_post_and_focus_card(&kind, quoted_no, false);
+                        if let Some(tr) = tr_opt {
+                            return self.apply_session_transition(tabs, topo, out, &kind, tr);
                         }
                         PluginTask::none()
                     }
@@ -986,7 +927,7 @@ impl ChanCore {
                             .filter(|&t| t > 0)
                             .or_else(|| {
                                 tabs.get(id).and_then(|s| {
-                                    s.cross_threads.iter().find_map(|((b, t), th)| {
+                                    s.cross_threads().iter().find_map(|((b, t), th)| {
                                         (b == &clean_board && th.find_post(post_key).is_some())
                                             .then_some(*t)
                                     })
@@ -1145,7 +1086,7 @@ impl ChanCore {
                 let domain = cross_child_key
                     .and_then(|ck| {
                         tabs.get(id)
-                            .and_then(|s| s.cross_quote_states.get(&ck))
+                            .and_then(|s| s.cross_quote_states().get(&ck))
                             .and_then(|cs| match cs {
                                 crate::model::session::CrossQuoteState::CloudflareChallenge {
                                     domain,
@@ -1156,7 +1097,7 @@ impl ChanCore {
                     })
                     .or_else(|| {
                         tabs.get(id)
-                            .and_then(|s| s.cf_challenge.as_ref())
+                            .and_then(|s| s.cf_challenge())
                             .map(|c| c.domain.clone())
                     })
                     .unwrap_or_else(|| self.settings.site.primary_cookie_domain());
@@ -1187,7 +1128,9 @@ impl ChanCore {
                         self.cookie_store.save_nonblocking(self.is_sandboxed());
                     }
                     self.settings_state.sync_cookies(&self.cookie_store);
-                    self.push_view_hint(ViewSyncHint::InvalidateTabAllLayouts(id));
+                    if let Some(st) = tabs.get_mut(id) {
+                        st.invalidate_all_layouts();
+                    }
                     if report.imported_count > 0 {
                         return self.trigger_cf_retry(tabs, topo, out, id, cross_child_key);
                     }
@@ -1233,7 +1176,7 @@ impl ChanCore {
         let filename = job.plan.filename.clone();
         let copy_to_clipboard = job.copy_to_clipboard;
         if let Some(state) = tabs.get_mut(tab_id) {
-            state.latest_screenshot_seq = seq;
+            state.set_latest_screenshot_seq(seq);
         }
         if copy_to_clipboard {
             if is_private {
@@ -1307,8 +1250,8 @@ impl ChanCore {
                 || !tabs.contains_live(tab_id)
             {
                 if let Some(state) = tabs.get_mut(tab_id)
-                    && seq.is_none_or(|s| s >= state.latest_screenshot_seq)
-                    && state.screenshot_status.as_deref() == Some("⏳ Capturing screenshot...")
+                    && seq.is_none_or(|s| s >= state.latest_screenshot_seq())
+                    && state.screenshot_status() == Some("⏳ Capturing screenshot...")
                 {
                     state.set_screenshot_status(None);
                 }
@@ -1320,10 +1263,10 @@ impl ChanCore {
         match result {
             Ok(rendered) => {
                 if let Some(state) = tabs.get_mut(tab_id)
-                    && seq.is_none_or(|s| s >= state.latest_screenshot_seq)
+                    && seq.is_none_or(|s| s >= state.latest_screenshot_seq())
                 {
                     if let Some(s) = seq {
-                        state.latest_screenshot_seq = s;
+                        state.set_latest_screenshot_seq(s);
                     }
                     let status = match (rendered.saved_path.is_some(), copy_to_clipboard) {
                         (true, true) => Some(format!("📸 Saved & Copied ({})", filename)),
@@ -1351,10 +1294,10 @@ impl ChanCore {
             }
             Err(err) => {
                 if let Some(state) = tabs.get_mut(tab_id)
-                    && seq.is_none_or(|s| s >= state.latest_screenshot_seq)
+                    && seq.is_none_or(|s| s >= state.latest_screenshot_seq())
                 {
                     if let Some(s) = seq {
-                        state.latest_screenshot_seq = s;
+                        state.set_latest_screenshot_seq(s);
                     }
                     state.set_screenshot_status(Some(format!("⚠ {}", err)));
                     status_updated = true;

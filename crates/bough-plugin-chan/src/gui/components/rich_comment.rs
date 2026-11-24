@@ -102,7 +102,7 @@ pub fn render_selectable_comment<'a>(
         current_path,
         post_no,
         base_font_size,
-        &ctx.tab_state.you_posts,
+        ctx.tab_state.you_posts(),
     )
 }
 

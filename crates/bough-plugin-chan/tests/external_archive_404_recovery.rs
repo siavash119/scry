@@ -1313,16 +1313,16 @@ async fn test_warm_404_catchup_ghost_preservation_files_fallback_null_media_and_
             .and_then(|t| t.get(tid_88000))
             .expect("tid_88000 session");
         assert_eq!(
-            sess.draft.destination,
+            sess.draft().destination,
             Some(PostDestination::NewThread {
                 board_code: "g".to_string()
             }),
             "Quoting on dead ExternalArchive thread must target live NewThread destination, not dead Reply"
         );
         assert!(
-            sess.draft.comment.contains(">>88003,1"),
+            sess.draft().comment.contains(">>88003,1"),
             "Quoting ArchiveSubpost must insert >>88003,1, got: {}",
-            sess.draft.comment
+            sess.draft().comment
         );
     }
 

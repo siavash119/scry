@@ -63,7 +63,8 @@ pub fn ui_catalog_view(
         if ui_toolbar_button(left_ui, "📌 Index", &p).clicked() {
             out_messages.push(Message::Catalog(CatalogMessage::BackToBoard));
         }
-        if ui_toolbar_toggle_button(left_ui, "✏ New Thread", session.draft.is_open, &p).clicked() {
+        if ui_toolbar_toggle_button(left_ui, "✏ New Thread", session.draft().is_open, &p).clicked()
+        {
             out_messages.push(Message::Catalog(CatalogMessage::ToggleQuickReply));
         }
 
@@ -72,7 +73,7 @@ pub fn ui_catalog_view(
             out_messages.push(Message::Catalog(CatalogMessage::Refresh));
         }
         if let Some(next_filter) =
-            ui_toolbar_filter_input(right_ui, tab_id, &session.search_filter, &p)
+            ui_toolbar_filter_input(right_ui, tab_id, session.search_filter(), &p)
         {
             out_messages.push(Message::Catalog(CatalogMessage::FilterChanged(next_filter)));
         }
@@ -88,8 +89,8 @@ pub fn ui_catalog_view(
         }
     });
 
-    let highlight_matches: BTreeSet<usize> = if session.in_page_search_highlight
-        && !session.in_page_search_query.trim().is_empty()
+    let highlight_matches: BTreeSet<usize> = if session.in_page_search_highlight()
+        && !session.in_page_search_query().trim().is_empty()
     {
         session
             .matching_visible_post_indices(board_code, &core.compiled_filters)
@@ -152,7 +153,7 @@ pub fn ui_catalog_view(
                     ui.spacing_mut().item_spacing.x = gap;
                     for (col_idx, thread) in chunk.iter().enumerate() {
                         let idx = row_idx * cols + col_idx;
-                        let is_focused = idx == session.focused_idx;
+                        let is_focused = idx == session.focused_idx();
                         let is_matched = highlight_matches.contains(&idx);
                         let rect = render_catalog_card(
                             ui,

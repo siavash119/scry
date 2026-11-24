@@ -400,7 +400,7 @@ async fn test_stale_route_stamped_payloads_dropped_after_rapid_navigation_across
             .expect("tabs")
             .get_mut(t1)
             .expect("t1 state");
-        st.thread_session_mut().last_refresh_at = Instant::now() - Duration::from_secs(600);
+        st.set_last_refresh_at(Instant::now() - Duration::from_secs(600));
         st.set_auto_update_override(Some(true));
     }
     let ctx = h.ctx();
@@ -701,7 +701,7 @@ async fn test_offthread_ingestion_warms_indices_thumbnails_and_merges_you_and_gh
         !h.router
             .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
             .and_then(|tabs| tabs.get(t1))
-            .is_some_and(|s| s.you_posts_loaded),
+            .is_some_and(|s| s.you_posts_loaded()),
         "Cold TabActivated must defer SQLite (You) query to background task instead of blocking UI thread"
     );
 
@@ -862,7 +862,7 @@ async fn test_offthread_ingestion_warms_indices_thumbnails_and_merges_you_and_gh
             .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
             .and_then(|tabs| tabs.get(b_tid))
             .expect("board state");
-        assert!(b_st.you_posts_loaded && b_st.is_you_post(999));
+        assert!(b_st.you_posts_loaded() && b_st.is_you_post(999));
         let b_page = b_st.board_data().expect("board page data");
         assert!(!b_page.threads.is_empty());
         assert!(
@@ -923,7 +923,7 @@ async fn test_offthread_ingestion_warms_indices_thumbnails_and_merges_you_and_gh
             .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
             .and_then(|tabs| tabs.get(cont_id))
             .expect("container state");
-        assert!(c_st.you_posts_loaded);
+        assert!(c_st.you_posts_loaded());
         assert!(
             c_st.is_you_post_on_board("", "v", 300),
             "Container background fetch must load /v/ child thread SQLite (You) off-thread"
@@ -1037,7 +1037,7 @@ async fn test_offthread_ingestion_warms_indices_thumbnails_and_merges_you_and_gh
             .expect("priv state");
         assert!(pst.thread_data().expect("priv thread").is_index_warmed());
         assert!(pst.is_you_post(100));
-        pst.thread_session_mut().last_refresh_at = Instant::now() - Duration::from_secs(600);
+        pst.set_last_refresh_at(Instant::now() - Duration::from_secs(600));
         pst.set_auto_update_override(Some(true));
     }
     let p_auto = priv_router.update_plugin(
@@ -1236,7 +1236,7 @@ async fn test_warm_and_cached_tab_switches_defer_sqlite_you_queries_off_thread_a
             "switch_to_tab_kind must NOT eagerly run O(N) HTML warm_index() on the UI thread"
         );
         assert!(
-            !k_st.you_posts_loaded,
+            !k_st.you_posts_loaded(),
             "switch_to_tab_kind must NOT synchronously query SQLite for (You) posts on the UI thread"
         );
         assert!(
@@ -1316,7 +1316,7 @@ async fn test_warm_and_cached_tab_switches_defer_sqlite_you_queries_off_thread_a
         router
             .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(k_tid))
-            .is_some_and(|s| s.you_posts_loaded && s.is_you_post(500)),
+            .is_some_and(|s| s.you_posts_loaded() && s.is_you_post(500)),
         "Pumping PreparedYouPostsLoaded must populate /k/500 (You) posts and public_board_you_posts"
     );
 
@@ -1420,7 +1420,7 @@ async fn test_warm_and_cached_tab_switches_defer_sqlite_you_queries_off_thread_a
         .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(kb_tid))
         .expect("kb_st");
-    assert!(kb_st.you_posts_loaded);
+    assert!(kb_st.you_posts_loaded());
     assert!(kb_st.is_you_post(500), "Initial (You) #500 must be present in RAM");
     assert!(kb_st.is_you_post(501), "ToggleYouPost #501 must be synced in RAM");
     assert!(kb_st.is_you_post(502), "PostSubmitted #502 must be synced in RAM");

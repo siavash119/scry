@@ -64,7 +64,7 @@ pub fn render_nested_replies_with_width_and_board<'a>(
     let mut max_row_width = 0.0f32;
     let palette = ctx.palette;
     let p = *palette;
-    let nested_quotes = &ctx.tab_state.nested_quotes;
+    let nested_quotes = ctx.tab_state.nested_quotes();
 
     if nested_quotes.is_empty() {
         return (elements, 0.0);
@@ -95,7 +95,7 @@ pub fn render_nested_replies_with_width_and_board<'a>(
                 domain,
                 url,
                 ..
-            }) = ctx.tab_state.cross_quote_states.get(&quoted_no)
+            }) = ctx.tab_state.cross_quote_states().get(&quoted_no)
             {
                 let disp = format_post_key_display(*post_key);
                 let quote_hdr = format!("↳ /{board_code}/#{disp}");
@@ -166,7 +166,7 @@ pub fn render_nested_replies_with_width_and_board<'a>(
             }
 
             let status_opt: Option<(String, bool)> =
-                match ctx.tab_state.cross_quote_states.get(&quoted_no) {
+                match ctx.tab_state.cross_quote_states().get(&quoted_no) {
                     Some(CrossQuoteState::Loading {
                         board_code,
                         post_key,
@@ -326,7 +326,7 @@ pub fn render_nested_replies_with_width_and_board<'a>(
 
             let nested_replies = if is_cross {
                 ctx.tab_state
-                    .cross_threads_replies
+                    .cross_threads_replies()
                     .get(&(info.board_code.to_string(), info.thread_no))
                     .and_then(|m| m.get(&quoted_key))
                     .cloned()

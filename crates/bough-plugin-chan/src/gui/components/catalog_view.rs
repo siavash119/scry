@@ -29,10 +29,10 @@ impl CatalogView {
         let palette = ctx.palette;
         let p = *palette;
         let font_scale = ctx.font_scale;
-        let search_filter = &ctx.tab_state.search_filter;
+        let search_filter = ctx.tab_state.search_filter();
         let active_sort = ctx.tab_state.catalog_sort();
         let is_refreshing = ctx.is_refreshing;
-        let focused_idx = ctx.tab_state.focused_idx;
+        let focused_idx = ctx.tab_state.focused_idx();
         let highlight_matches = ctx.highlight_matches;
         let scale = font_scale.clamp(0.5, 3.0);
         let s_title = (12.0 * scale).round();
@@ -53,7 +53,7 @@ impl CatalogView {
 
         let new_thread_btn = toolbar_toggle_button(
             "✏ New Thread",
-            ctx.tab_state.draft.is_open,
+            ctx.tab_state.draft().is_open,
             palette,
             CatalogMessage::ToggleQuickReply,
         );

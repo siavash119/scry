@@ -70,7 +70,8 @@ impl ChanCore {
                 self.client.set_is_sandboxed(self.is_sandboxed());
             }
         }
-        self.default_state.show_archive_subposts = self.settings.show_archive_subposts;
+        self.default_state
+            .set_show_archive_subposts(self.settings.show_archive_subposts);
         self.client.bind_private_bytes(media.private_bytes().clone());
     }
 
@@ -129,22 +130,12 @@ impl ChanCore {
         tabs: &mut PluginTabStore<TabSession>,
         loaded: &[(TabId, ChanRoute, TabBadge, bool)],
     ) {
+        let def_w = self.default_state.viewport_width();
+        let def_h = self.default_state.viewport_height();
         for (tab_id, _route, badge, is_private) in loaded {
-            let is_dead = badge.alert_label.is_some();
             let state = tabs.entry_or_default(*tab_id, *is_private);
-            if state.viewport_width <= 0.0 {
-                state.viewport_width = self.default_state.viewport_width;
-            }
-            if state.viewport_height <= 0.0 {
-                state.viewport_height = self.default_state.viewport_height;
-            }
-            if badge.primary_count > 0 || badge.highlight_count > 0 || is_dead {
-                state.unread_count = badge.primary_count;
-                state.unread_you_count = badge.highlight_count;
-                if is_dead {
-                    state.mark_dead();
-                }
-            }
+            state.ensure_default_viewport(def_w, def_h);
+            state.restore_persisted_badge(badge);
         }
     }
 
@@ -158,7 +149,7 @@ impl ChanCore {
         let mut out = ChanOutcome::none();
         let reopen_qr = {
             let s = tabs.entry_or_default(container_id, is_private);
-            s.draft.is_open && !topo.is_tab_panel_open(QUICK_REPLY_PANEL_KEY, container_id)
+            s.draft().is_open && !topo.is_tab_panel_open(QUICK_REPLY_PANEL_KEY, container_id)
         };
         if reopen_qr {
             out.panel_actions.push(PluginPanelAction::OpenForTab {
@@ -182,16 +173,16 @@ impl ChanCore {
             .and_then(|id| tabs.get(id))
             .map(|s| {
                 (
-                    s.draft.is_open,
-                    s.draft.is_open && s.draft.captcha_focused,
-                    s.draft.is_captcha_complete(),
+                    s.draft().is_open,
+                    s.draft().is_open && s.draft().captcha_focused,
+                    s.draft().is_captcha_complete(),
                 )
             })
             .unwrap_or((false, false, false));
         let delete_confirm_has_file = topo
             .active_tab
             .and_then(|id| tabs.get(id))
-            .and_then(|s| s.delete_confirm.as_ref())
+            .and_then(|s| s.delete_confirm())
             .map(|c| c.has_file);
 
         if delete_confirm_has_file.is_none() && !qr_open {
@@ -240,7 +231,7 @@ impl ChanCore {
             KeyPressAction::QrToggleSpoiler => {
                 let cur = qr_target
                     .and_then(|id| tabs.get(id))
-                    .map(|s| s.draft.spoiler)
+                    .map(|s| s.draft().spoiler)
                     .unwrap_or(false);
                 self.handle_quick_reply_message(
                     tabs,
@@ -252,7 +243,7 @@ impl ChanCore {
             KeyPressAction::QrToggleRandomizeFilename => {
                 let cur = qr_target
                     .and_then(|id| tabs.get(id))
-                    .map(|s| s.draft.randomize_filename)
+                    .map(|s| s.draft().randomize_filename)
                     .unwrap_or(false);
                 self.handle_quick_reply_message(
                     tabs,
@@ -278,8 +269,7 @@ impl ChanCore {
                     let is_priv = self.is_tab_private(tabs, topo, tid);
                     let _ = tabs
                         .entry_or_default(tid, is_priv)
-                        .draft
-                        .select_captcha_digit(digit_1_to_9);
+                        .update_draft(|d| d.select_captcha_digit(digit_1_to_9));
                 }
                 PluginTask::none()
             }
@@ -327,8 +317,8 @@ impl ChanCore {
         if let Some(target_id) = Self::quick_reply_target_tab_id(topo)
             && let Some(captcha_focused) = tabs
                 .get(target_id)
-                .filter(|s| s.draft.is_open)
-                .map(|s| s.draft.captcha_focused)
+                .filter(|s| s.draft().is_open)
+                .map(|s| s.draft().captcha_focused)
         {
             let mut out = ChanOutcome::none();
             let task = if captcha_focused {
@@ -363,12 +353,12 @@ impl ChanCore {
             let is_priv = self.is_tab_private(tabs, topo, id);
             let state = tabs.entry_or_default(id, is_priv);
             let had_overlay = state.archive_board_picker_open()
-                || state.in_page_search_highlight
-                || state.screenshot_status.is_some()
-                || !state.selected_posts.is_empty()
-                || !state.stream.expanded_media.is_empty()
-                || !state.stream.expanded_bodies.is_empty()
-                || state.view_mode != ThreadViewMode::All;
+                || state.in_page_search_highlight()
+                || state.screenshot_status().is_some()
+                || !state.selected_posts().is_empty()
+                || !state.stream().expanded_media.is_empty()
+                || !state.stream().expanded_bodies.is_empty()
+                || state.view_mode() != ThreadViewMode::All;
             if had_overlay {
                 state.clear_active_overlays(&tab_kind, &self.compiled_filters, false);
                 handled = true;
@@ -454,9 +444,10 @@ impl PluginCore for ChanCore {
             );
         }
         self.settings = settings;
-        self.default_state.show_archive_subposts = self.settings.show_archive_subposts;
+        self.default_state
+            .set_show_archive_subposts(self.settings.show_archive_subposts);
         for (_, st) in tabs.iter_live_mut() {
-            st.show_archive_subposts = self.settings.show_archive_subposts;
+            st.set_show_archive_subposts(self.settings.show_archive_subposts);
         }
         self.compiled_filters = self.settings.compile_filters();
         let mut state = ChanSettingsState::new(&self.settings);
@@ -675,15 +666,12 @@ impl PluginCore for ChanCore {
                 is_private,
             } => {
                 let mut out = ChanOutcome::none();
+                let def_w = self.default_state.viewport_width();
+                let def_h = self.default_state.viewport_height();
                 let reopen_qr_panel = {
                     let s = tabs.entry_or_default(tab_id, is_private);
-                    if s.viewport_width <= 0.0 {
-                        s.viewport_width = self.default_state.viewport_width;
-                    }
-                    if s.viewport_height <= 0.0 {
-                        s.viewport_height = self.default_state.viewport_height;
-                    }
-                    s.draft.is_open && !topo.is_tab_panel_open(QUICK_REPLY_PANEL_KEY, tab_id)
+                    s.ensure_default_viewport(def_w, def_h);
+                    s.draft().is_open && !topo.is_tab_panel_open(QUICK_REPLY_PANEL_KEY, tab_id)
                 };
                 if reopen_qr_panel {
                     out.panel_actions.push(PluginPanelAction::OpenForTab {
@@ -806,17 +794,14 @@ impl PluginCore for ChanCore {
                 let vp_h = (content_height - 80.0).max(300.0);
                 self.window_width = content_width;
                 self.window_height = content_height;
-                self.default_state.viewport_width = vp_w;
-                self.default_state.viewport_height = vp_h;
+                self.default_state.set_viewport_size(vp_w, vp_h);
                 if let Some(tid) = active_tab
                     && let Some(s) = tabs.get_mut(tid)
                 {
-                    s.viewport_width = vp_w;
-                    s.viewport_height = vp_h;
+                    s.set_viewport_size(vp_w, vp_h);
                 }
                 for (_, s) in tabs.iter_live_mut() {
-                    s.viewport_width = vp_w;
-                    s.viewport_height = vp_h;
+                    s.set_viewport_size(vp_w, vp_h);
                 }
                 PluginOutcome::none()
             }
@@ -824,16 +809,15 @@ impl PluginCore for ChanCore {
                 active_tab, path, ..
             } => {
                 if let Some(tid) = active_tab {
-                    let was_open = tabs.get(tid).is_some_and(|s| s.draft.is_open);
+                    let was_open = tabs.get(tid).is_some_and(|s| s.draft().is_open);
                     if self.sync_draft_destination_on_open(tabs, topo, tid, was_open) {
                         let is_priv = self.is_tab_private(tabs, topo, tid);
-                        {
-                            let st = tabs.entry_or_default(tid, is_priv);
-                            st.draft.is_open = true;
-                            st.draft.captcha_focused = false;
-                            st.draft.clipboard_image_png = None;
-                            st.draft.file_path = Some(path);
-                        }
+                        tabs.entry_or_default(tid, is_priv).update_draft(|d| {
+                            d.is_open = true;
+                            d.captcha_focused = false;
+                            d.clipboard_image_png = None;
+                            d.file_path = Some(path);
+                        });
                         let prep_task = self.prepare_quick_reply_for_tab(tabs, topo, tid);
                         PluginOutcome::from_task(prep_task).with_panel_action(
                             PluginPanelAction::OpenForTab {
@@ -877,8 +861,10 @@ impl PluginCore for ChanCore {
                     && let Some(tid) = target_tab.or_else(|| Self::quick_reply_target_tab_id(topo))
                     && let Some(st) = tabs.get_mut(tid)
                 {
-                    st.draft.is_open = false;
-                    st.draft.captcha_focused = false;
+                    st.update_draft(|d| {
+                        d.is_open = false;
+                        d.captcha_focused = false;
+                    });
                 }
                 PluginOutcome::none()
             }
@@ -1103,7 +1089,7 @@ impl PluginCore for ChanCore {
         let Some(ts) = snap.tab(tid) else {
             return false;
         };
-        ts.draft.is_open && Self::tab_kind(snap.topology(), tid).is_some()
+        ts.draft().is_open && Self::tab_kind(snap.topology(), tid).is_some()
     }
 
     fn search_status(
@@ -1126,7 +1112,7 @@ impl PluginCore for ChanCore {
             _ => "",
         };
         let matches = state.matching_visible_post_indices(board_code, &self.compiled_filters);
-        let current_match_idx = matches.iter().position(|&idx| idx == state.focused_idx);
+        let current_match_idx = matches.iter().position(|&idx| idx == state.focused_idx());
         SearchStatus {
             match_count: matches.len(),
             current_match_idx,

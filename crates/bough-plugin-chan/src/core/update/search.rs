@@ -15,7 +15,7 @@ impl ChanCore {
     ) {
         let is_private = self.is_tab_private(tabs, topo, tab_id);
         tabs.entry_or_default(tab_id, is_private)
-            .in_page_search_query = query.to_string();
+            .set_in_page_search_query(query.to_string());
     }
 
     pub(crate) fn apply_search_step(
@@ -29,7 +29,7 @@ impl ChanCore {
     ) -> PluginTask<Message> {
         let is_private = self.is_tab_private(tabs, topo, tab_id);
         tabs.entry_or_default(tab_id, is_private)
-            .in_page_search_query = query.to_string();
+            .set_in_page_search_query(query.to_string());
         self.navigate_search_match(tabs, topo, out, tab_id, forward)
     }
 
@@ -42,7 +42,7 @@ impl ChanCore {
     ) {
         let is_private = self.is_tab_private(tabs, topo, tab_id);
         tabs.entry_or_default(tab_id, is_private)
-            .in_page_search_highlight = enabled;
+            .set_in_page_search_highlight(enabled);
     }
 
     pub(crate) fn apply_search_closed(
@@ -51,7 +51,7 @@ impl ChanCore {
         tab_id: TabId,
     ) {
         if let Some(state) = tabs.get_mut(tab_id) {
-            state.in_page_search_highlight = false;
+            state.set_in_page_search_highlight(false);
         }
     }
 }

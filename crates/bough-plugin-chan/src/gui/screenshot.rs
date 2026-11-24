@@ -173,9 +173,8 @@ impl ScreenshotRenderJob {
     /// encodes the PNG, and atomically writes to `save_dest` if configured.
     pub fn execute(self) -> Result<RenderedScreenshot, String> {
         let mut session = self.session;
-        session.view_mode = self.plan.view_mode;
-        session.viewport_width = self.render_width;
-        session.viewport_height = self.render_height;
+        session.set_view_mode_raw(self.plan.view_mode);
+        session.set_viewport_size(self.render_width, self.render_height);
         let mut view_cache = crate::gui::app::state::ChanTabViewCache::new();
         view_cache.ensure_comment_contents_for_posts(&session, &self.plan.post_nos);
 
@@ -582,8 +581,8 @@ mod tests {
             .unwrap();
 
         let mut session = crate::model::session::TabSession::with_thread(thread);
-        session.you_posts.insert(9200, "pw".to_string());
-        session.nested_quotes.push((vec![9200], 9201));
+        session.record_live_you_post(Some("g"), 9200, "pw");
+        let _ = session.toggle_quote_at_path(vec![9200], 9201);
         let tab_kind = TabKind::thread("g", 9200, "OP", "4chan");
         let _ = session.toggle_media_at_path(&tab_kind, vec![9200], &[], false);
         let _ = session.toggle_media_at_path(&tab_kind, vec![9200, 9201], &[], false);

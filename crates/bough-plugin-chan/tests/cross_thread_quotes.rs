@@ -758,9 +758,9 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
 
     {
         let st = tabs.get(pub_tab).expect("pub_tab session");
-        assert!(st.nested_quotes.contains(&(vec![101], key_g_201)));
+        assert!(st.nested_quotes().contains(&(vec![101], key_g_201)));
         assert_eq!(
-            st.cross_quote_states.get(&key_g_201),
+            st.cross_quote_states().get(&key_g_201),
             Some(&CrossQuoteState::Resolved {
                 board_code: "g".to_string(),
                 thread_no: 200,
@@ -798,7 +798,7 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
     {
         let st = tabs.get(pub_tab).expect("pub_tab session");
         assert_eq!(
-            st.cross_quote_states.get(&key_g_205),
+            st.cross_quote_states().get(&key_g_205),
             Some(&CrossQuoteState::Resolved {
                 board_code: "g".to_string(),
                 thread_no: 200,
@@ -833,13 +833,13 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
         !tabs
             .get(pub_tab)
             .unwrap()
-            .nested_quotes
+            .nested_quotes()
             .contains(&(vec![101], key_g_201))
     );
 
     // 3. Focus #101 (idx 1) and press `c` (`TogglePostNesting`):
     //    - Expands local >>100 AND all cross-thread quotes (`>>201`, deadlink `>>>/v/999`, missing `>>>/v/404999`)!
-    tabs.get_mut(pub_tab).unwrap().focused_idx = 1;
+    tabs.get_mut(pub_tab).unwrap().focus_item(1);
     let key_v_999 = encode_cross_thread_child_key("v", 999);
     let key_v_404999 = encode_cross_thread_child_key("v", 404999);
     let _ = run_core_msg(
@@ -856,12 +856,12 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
 
     {
         let st = tabs.get(pub_tab).expect("pub_tab");
-        assert!(st.nested_quotes.contains(&(vec![101], 100)), "local quote >>100 nested");
-        assert!(st.nested_quotes.contains(&(vec![101], key_g_201)), "cross-thread >>201 nested");
-        assert!(st.nested_quotes.contains(&(vec![101], key_v_999)), "cross-board >>>/v/999 nested");
-        assert!(st.nested_quotes.contains(&(vec![101], key_v_404999)), "missing >>>/v/404999 nested");
+        assert!(st.nested_quotes().contains(&(vec![101], 100)), "local quote >>100 nested");
+        assert!(st.nested_quotes().contains(&(vec![101], key_g_201)), "cross-thread >>201 nested");
+        assert!(st.nested_quotes().contains(&(vec![101], key_v_999)), "cross-board >>>/v/999 nested");
+        assert!(st.nested_quotes().contains(&(vec![101], key_v_404999)), "missing >>>/v/404999 nested");
         assert_eq!(
-            st.cross_quote_states.get(&key_v_999),
+            st.cross_quote_states().get(&key_v_999),
             Some(&CrossQuoteState::Resolved {
                 board_code: "v".to_string(),
                 thread_no: 888,
@@ -871,12 +871,12 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
         );
         // Backlinks map for /v/888 must include 1002 replying to 999!
         let rmap = st
-            .cross_threads_replies
+            .cross_threads_replies()
             .get(&("v".to_string(), 888))
             .expect("backlinks for /v/888");
         assert_eq!(rmap.get(&999).map(Vec::as_slice), Some(&[1002][..]));
         assert_eq!(
-            st.cross_quote_states.get(&key_v_404999),
+            st.cross_quote_states().get(&key_v_404999),
             Some(&CrossQuoteState::NotFound {
                 board_code: "v".to_string(),
                 post_key: 404999,
@@ -905,7 +905,7 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
     assert!(
         tabs.get(pub_tab)
             .unwrap()
-            .nested_quotes
+            .nested_quotes()
             .iter()
             .all(|(p, _)| p.first() != Some(&101)),
         "second `c` collapses all nested local and cross-thread children under #101"
@@ -927,7 +927,10 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
         "session negative cache must prevent re-querying missing post 404999 on repeated `c`"
     );
     assert_eq!(
-        tabs.get(pub_tab).unwrap().cross_quote_states.get(&key_v_404999),
+        tabs.get(pub_tab)
+            .unwrap()
+            .cross_quote_states()
+            .get(&key_v_404999),
         Some(&CrossQuoteState::NotFound {
             board_code: "v".to_string(),
             post_key: 404999,
@@ -1001,7 +1004,10 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
     .await;
 
     assert_eq!(
-        tabs.get(priv_tab).unwrap().cross_quote_states.get(&key_a_77702),
+        tabs.get(priv_tab)
+            .unwrap()
+            .cross_quote_states()
+            .get(&key_a_77702),
         Some(&CrossQuoteState::Resolved {
             board_code: "a".to_string(),
             thread_no: 77700,

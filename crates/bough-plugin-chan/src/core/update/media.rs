@@ -33,7 +33,7 @@ impl ChanCore {
         let clean = crate::model::archive_store::ArchiveStore::clean_board(board_code);
         if let Some(t) = tabs
             .get(tab_id)
-            .and_then(|s| s.cross_threads.get(&(clean.clone(), thread_no)))
+            .and_then(|s| s.cross_threads().get(&(clean.clone(), thread_no)))
             .and_then(|t| t.op().map(|op| op.time))
             .filter(|&t| t > 0)
         {

@@ -85,8 +85,8 @@ impl BoardView {
         let palette = ctx.palette;
         let p = *palette;
         let index_page = ctx.tab_state.board_data();
-        let search_filter = &ctx.tab_state.search_filter;
-        let focused_idx = ctx.tab_state.focused_idx;
+        let search_filter = ctx.tab_state.search_filter();
+        let focused_idx = ctx.tab_state.focused_idx();
 
         let prev_btn: Element<'_, BoardMessage> = if page > 1 {
             toolbar_button("◀ Prev", palette, BoardMessage::PrevPage)
@@ -114,7 +114,7 @@ impl BoardView {
 
         let new_thread_btn = toolbar_toggle_button(
             "✏ New Thread",
-            ctx.tab_state.draft.is_open,
+            ctx.tab_state.draft().is_open,
             palette,
             BoardMessage::ToggleQuickReply,
         );
@@ -319,8 +319,7 @@ impl BoardView {
 
                     let delete_bar = ctx
                         .tab_state
-                        .delete_confirm
-                        .as_ref()
+                        .delete_confirm()
                         .filter(|d| d.post_no == op.no)
                         .map(|d| {
                             crate::gui::components::quick_reply::QuickReplyPanel::view_delete_confirmation(

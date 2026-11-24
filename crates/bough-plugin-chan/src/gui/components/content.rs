@@ -43,7 +43,7 @@ impl ContentArea {
         let modifiers = plugin_ctx.modifiers;
         let filters = plugin.compiled_filters.as_slice();
         let route_cloned = route.clone();
-        let highlight_on = tab_state.in_page_search_highlight
+        let highlight_on = tab_state.in_page_search_highlight()
             || plugin_ctx.search.is_some_and(|s| s.highlight_enabled);
         let is_search_open = plugin_ctx.search.is_some();
 
@@ -117,7 +117,7 @@ impl ContentArea {
                         .boxed()
                 }
                 ChanRoute::Thread { thread_no, .. } => {
-                    let effective_unread = tab_state.unread_count.max(node_unread);
+                    let effective_unread = tab_state.unread_count().max(node_unread);
                     let is_dead = node_dead || tab_state.is_dead();
                     let auto_update =
                         tab_state.is_auto_update_enabled(auto_update_threads) && !is_dead;
@@ -198,7 +198,7 @@ impl ContentArea {
         let scale_factor = plugin_ctx.scale_factor;
         let modifiers = plugin_ctx.modifiers;
         let filters = plugin.compiled_filters.as_slice();
-        let highlight_on = tab_state.in_page_search_highlight
+        let highlight_on = tab_state.in_page_search_highlight()
             || plugin_ctx.search.is_some_and(|s| s.highlight_enabled);
         let is_search_open = plugin_ctx.search.is_some();
 

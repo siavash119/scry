@@ -262,7 +262,7 @@ fn test_thread_post_stream_renders_post_cards_width_modes_and_vim_navigation() {
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(1)
     );
 
@@ -272,7 +272,7 @@ fn test_thread_post_stream_renders_post_cards_width_modes_and_vim_navigation() {
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(39)
     );
 
@@ -283,7 +283,7 @@ fn test_thread_post_stream_renders_post_cards_width_modes_and_vim_navigation() {
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(0)
     );
 }
@@ -919,7 +919,7 @@ fn test_selectable_layout_job_quotes_greentext_urls_nested_replies_jumplist_and_
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(0),
         "right-clicking >>510000 must jump focus to post #510000"
     );
@@ -937,7 +937,7 @@ fn test_selectable_layout_job_quotes_greentext_urls_nested_replies_jumplist_and_
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(2),
         "Ctrl+o must jump back to post #510002 on JumpList"
     );
@@ -953,7 +953,7 @@ fn test_selectable_layout_job_quotes_greentext_urls_nested_replies_jumplist_and_
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(0),
         "Ctrl+i must jump forward to post #510000 on JumpList"
     );
@@ -1004,7 +1004,7 @@ fn test_selectable_layout_job_quotes_greentext_urls_nested_replies_jumplist_and_
     let draft_com = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| s.draft.comment.clone())
+        .map(|s| s.draft().comment.clone())
         .unwrap_or_default();
     assert!(
         draft_com.contains(">>510001"),
@@ -1015,7 +1015,7 @@ fn test_selectable_layout_job_quotes_greentext_urls_nested_replies_jumplist_and_
     let scroll_before = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| s.scroll_y)
+        .map(|s| s.scroll_y())
         .unwrap_or(0.0);
     shell.run_headless_frame(
         &ctx,
@@ -1039,7 +1039,7 @@ fn test_selectable_layout_job_quotes_greentext_urls_nested_replies_jumplist_and_
     let scroll_after = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| s.scroll_y)
+        .map(|s| s.scroll_y())
         .unwrap_or(0.0);
     assert!(
         scroll_after > scroll_before + 50.0,
@@ -1344,7 +1344,7 @@ fn test_post_stream_modes_media_zoom_search_and_plugin_merged_container() {
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(thread1_tab))
-            .map(|s| (s.view_mode, s.focused_idx)),
+            .map(|s| (s.view_mode(), s.focused_idx())),
         Some((ThreadViewMode::All, 2)),
         "right-clicking Gallery card must switch back to All mode and jump to post"
     );
@@ -1640,7 +1640,7 @@ fn test_egui_autoscroll_1200_post_400_image_100_scroll_benchmark() {
     let (final_scroll_y, final_content_h, final_focused_idx) = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(thread_tab))
-        .map(|s| (s.scroll_y, s.content_height, s.focused_idx))
+        .map(|s| (s.scroll_y(), s.content_height(), s.focused_idx()))
         .expect("thread tab session");
 
     println!(
@@ -1855,7 +1855,7 @@ fn test_egui_j_at_bottom_of_thread_stays_at_bottom_without_jumping_or_reselectin
     let (scroll_at_bottom, focused_at_bottom) = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| (s.scroll_y, s.focused_idx))
+        .map(|s| (s.scroll_y(), s.focused_idx()))
         .expect("thread session at bottom");
     assert_eq!(
         focused_at_bottom, 119,
@@ -1887,7 +1887,7 @@ fn test_egui_j_at_bottom_of_thread_stays_at_bottom_without_jumping_or_reselectin
         let (scroll_now, focused_now) = shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .map(|s| (s.scroll_y, s.focused_idx))
+            .map(|s| (s.scroll_y(), s.focused_idx()))
             .expect("thread session after pressing j at bottom");
         assert_eq!(
             focused_now, 119,
@@ -2060,7 +2060,7 @@ fn test_egui_image_expansion_preserves_scroll_and_succeeds_across_repeated_and_a
     let scroll_before = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| s.scroll_y)
+        .map(|s| s.scroll_y())
         .expect("scroll_before");
 
     // Click thumbnail inside post #830040 (below header + file_info sub-header) across two frames
@@ -2130,7 +2130,7 @@ fn test_egui_image_expansion_preserves_scroll_and_succeeds_across_repeated_and_a
     let scroll_after_expand = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| s.scroll_y)
+        .map(|s| s.scroll_y())
         .expect("scroll_after_expand");
     let card_39_after = bough_egui::card_rect_by_id(
         &ctx,
@@ -2541,7 +2541,7 @@ fn test_egui_expanding_image_never_loses_selected_post_to_posts_above() {
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(50),
         "stepping down 50 times must focus post #850050 (idx 50)"
     );
@@ -2569,7 +2569,7 @@ fn test_egui_expanding_image_never_loses_selected_post_to_posts_above() {
         let focused_after = shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .map(|s| s.focused_idx);
+            .map(|s| s.focused_idx());
         assert_eq!(
             focused_after,
             Some(50),
@@ -2601,7 +2601,7 @@ fn test_egui_expanding_image_never_loses_selected_post_to_posts_above() {
     let focused_after_nudge = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| s.focused_idx);
+        .map(|s| s.focused_idx());
     assert_eq!(
         focused_after_nudge,
         Some(50),
@@ -2645,7 +2645,7 @@ fn test_egui_expanding_image_never_loses_selected_post_to_posts_above() {
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(50)
     );
 
@@ -2667,7 +2667,7 @@ fn test_egui_expanding_image_never_loses_selected_post_to_posts_above() {
         let focused_click_exp = shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .map(|s| s.focused_idx);
+            .map(|s| s.focused_idx());
         assert_eq!(
             focused_click_exp,
             Some(50),
@@ -2901,7 +2901,7 @@ fn test_egui_view_mode_switching_all_images_gallery_preserves_and_scrolls_to_sel
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(85),
         "#870085 (idx 85) must be selected in All Posts"
     );
@@ -2912,7 +2912,7 @@ fn test_egui_view_mode_switching_all_images_gallery_preserves_and_scrolls_to_sel
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(85),
         "switching All -> ImagesOnly must keep image post #870085 (idx 85) selected!"
     );
@@ -2928,7 +2928,7 @@ fn test_egui_view_mode_switching_all_images_gallery_preserves_and_scrolls_to_sel
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(85),
         "switching ImagesOnly -> Gallery must keep #870085 (idx 85) selected!"
     );
@@ -2940,7 +2940,7 @@ fn test_egui_view_mode_switching_all_images_gallery_preserves_and_scrolls_to_sel
     let focused_back_in_all = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| s.focused_idx);
+        .map(|s| s.focused_idx());
     assert_eq!(
         focused_back_in_all,
         Some(85),
@@ -2988,7 +2988,7 @@ fn test_egui_view_mode_switching_all_images_gallery_preserves_and_scrolls_to_sel
     let focused_after_gallery_scroll = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| s.focused_idx)
+        .map(|s| s.focused_idx())
         .unwrap_or(0);
     assert!(
         focused_after_gallery_scroll >= 60,
@@ -3144,7 +3144,7 @@ fn test_egui_toggle_all_inline_expand_and_contract_keeps_selected_post_in_view()
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(65)
     );
 
@@ -3192,7 +3192,7 @@ fn test_egui_toggle_all_inline_expand_and_contract_keeps_selected_post_in_view()
     let focused_after_exp_all = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| s.focused_idx)
+        .map(|s| s.focused_idx())
         .unwrap_or(0);
     assert!(
         (63..=67).contains(&focused_after_exp_all),
@@ -3253,7 +3253,7 @@ fn test_egui_toggle_all_inline_expand_and_contract_keeps_selected_post_in_view()
     let focused_after_con_all = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| s.focused_idx)
+        .map(|s| s.focused_idx())
         .unwrap_or(0);
     assert!(
         (64..=67).contains(&focused_after_con_all),
@@ -3620,7 +3620,7 @@ fn test_egui_expanding_all_media_never_pushes_zoomed_in_selected_post_out_of_vie
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_b))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(80)
     );
     assert_eq!(
@@ -4548,7 +4548,7 @@ fn test_egui_post_selection_includes_post_number_skips_replies_label_and_post_fo
     let draft_com = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| s.draft.comment.clone())
+        .map(|s| s.draft().comment.clone())
         .unwrap_or_default();
     assert!(
         draft_com.contains(">>550001"),
@@ -4565,7 +4565,7 @@ fn test_egui_post_selection_includes_post_number_skips_replies_label_and_post_fo
     let content_h_13pt = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| s.content_height)
+        .map(|s| s.content_height())
         .unwrap_or(0.0);
 
     shell.send_plugin_message::<ChanPlugin>(
@@ -4583,7 +4583,7 @@ fn test_egui_post_selection_includes_post_number_skips_replies_label_and_post_fo
     let content_h_22pt = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| s.content_height)
+        .map(|s| s.content_height())
         .unwrap_or(0.0);
     assert!(
         h_22pt > h_13pt + 12.0 && content_h_22pt > content_h_13pt + 400.0,
@@ -5461,7 +5461,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
     let (_, vp_y, vp_h, _) = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map(|s| (s.scroll_y, s.viewport_y, s.viewport_height, s.content_height))
+        .map(|s| (s.scroll_y(), s.viewport_y(), s.viewport_height(), s.content_height()))
         .expect("session viewport");
     let vp_bottom = vp_y + vp_h;
 
@@ -5602,7 +5602,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
     let (_, _sm_vp_y, sm_vp_h, _) = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(short_tab))
-        .map(|s| (s.scroll_y, s.viewport_y, s.viewport_height, s.content_height))
+        .map(|s| (s.scroll_y(), s.viewport_y(), s.viewport_height(), s.content_height()))
         .expect("small screen session vp");
     let media_e_rect = shell
         .router()
@@ -5687,7 +5687,7 @@ fn test_egui_expanding_bottom_image_in_thread_fits_image_in_screen() {
     let wheel_focused_before = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(wheel_tab))
-        .map(|s| s.focused_idx)
+        .map(|s| s.focused_idx())
         .expect("wheel_tab session");
     assert!(
         wheel_focused_before < 199,
@@ -7087,7 +7087,7 @@ fn test_egui_middle_mouse_click_toggles_autoscroll_and_hold_drag_exits_on_releas
     let toggled_scroll_y = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map_or(0.0, |s| s.scroll_y);
+        .map_or(0.0, |s| s.scroll_y());
     assert!(
         toggled_scroll_y > 80.0,
         "Toggled auto-scroll must scroll as pointer moves (got {toggled_scroll_y})"
@@ -7124,7 +7124,7 @@ fn test_egui_middle_mouse_click_toggles_autoscroll_and_hold_drag_exits_on_releas
     let before_hold_drag_y = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map_or(0.0, |s| s.scroll_y);
+        .map_or(0.0, |s| s.scroll_y());
 
     let _ = run_events(
         &mut shell,
@@ -7152,7 +7152,7 @@ fn test_egui_middle_mouse_click_toggles_autoscroll_and_hold_drag_exits_on_releas
     let during_hold_drag_y = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map_or(0.0, |s| s.scroll_y);
+        .map_or(0.0, |s| s.scroll_y());
     assert!(
         during_hold_drag_y > before_hold_drag_y + 80.0,
         "Hold-and-drag must scroll while middle mouse is held ({before_hold_drag_y} -> {during_hold_drag_y})"
@@ -7181,14 +7181,14 @@ fn test_egui_middle_mouse_click_toggles_autoscroll_and_hold_drag_exits_on_releas
     let settled_y = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map_or(0.0, |s| s.scroll_y);
+        .map_or(0.0, |s| s.scroll_y());
     for _ in 0..4 {
         let _ = run_events(&mut shell, vec![egui::Event::PointerMoved(drag_down)]);
     }
     let post_release_y = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map_or(0.0, |s| s.scroll_y);
+        .map_or(0.0, |s| s.scroll_y());
     assert_eq!(
         settled_y, post_release_y,
         "Scroll offset must stay completely stationary after hold-drag release"
@@ -7472,7 +7472,7 @@ fn test_egui_returning_to_main_post_from_many_nested_posts_scrolls_main_content_
             op_rect_after_k.min.y >= 20.0 && op_rect_after_k.min.y < 260.0,
             "stepping K back to main post must keep main post content in view near top (got op_rect.min.y={:.1}, scroll_y={:.1})!",
             op_rect_after_k.min.y,
-            sess.scroll_y
+            sess.scroll_y()
         );
     }
 
@@ -7489,9 +7489,9 @@ fn test_egui_returning_to_main_post_from_many_nested_posts_scrolls_main_content_
             .expect("tab session at bottom nested");
         assert_eq!(sess.focused_nested_path(), Some(&[930_000, 930_018][..]));
         assert!(
-            sess.scroll_y > 800.0,
+            sess.scroll_y() > 800.0,
             "navigating to 18th nested post must scroll deep down into nested posts (got scroll_y={:.1})",
-            sess.scroll_y
+            sess.scroll_y()
         );
     }
     press_key(&mut shell, egui::Key::J, true);
@@ -7510,7 +7510,7 @@ fn test_egui_returning_to_main_post_from_many_nested_posts_scrolls_main_content_
             op_rect_after_wrap.min.y >= 20.0 && op_rect_after_wrap.min.y < 260.0,
             "wrapping J from bottom nested post back to main post must scroll main post content into view (got op_rect.min.y={:.1}, scroll_y={:.1})!",
             op_rect_after_wrap.min.y,
-            sess.scroll_y
+            sess.scroll_y()
         );
     }
 
@@ -7539,11 +7539,11 @@ fn test_egui_returning_to_main_post_from_many_nested_posts_scrolls_main_content_
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
             .expect("tab session on #930001");
-        assert_eq!(sess.focused_idx, 1);
+        assert_eq!(sess.focused_idx(), 1);
         assert!(
-            sess.scroll_y > 800.0,
+            sess.scroll_y() > 800.0,
             "stepping j past 18-nested-reply OP to #930001 must scroll past OP's nested replies (got scroll_y={:.1})",
-            sess.scroll_y
+            sess.scroll_y()
         );
     }
     press_key(&mut shell, egui::Key::K, false);
@@ -7552,7 +7552,7 @@ fn test_egui_returning_to_main_post_from_many_nested_posts_scrolls_main_content_
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
             .expect("tab session after k back to #930000");
-        assert_eq!(sess.focused_idx, 0);
+        assert_eq!(sess.focused_idx(), 0);
         assert_eq!(sess.focused_nested_path(), None);
         let op_rect_after_prev = bough_egui::card_rect_by_id(
             &ctx,
@@ -7563,7 +7563,7 @@ fn test_egui_returning_to_main_post_from_many_nested_posts_scrolls_main_content_
             op_rect_after_prev.min.y >= 20.0 && op_rect_after_prev.min.y < 260.0,
             "stepping k onto main post #930000 must put main post content in view instead of scrolling to bottom of nested posts (got op_rect.min.y={:.1}, scroll_y={:.1})!",
             op_rect_after_prev.min.y,
-            sess.scroll_y
+            sess.scroll_y()
         );
     }
 }
@@ -7743,7 +7743,7 @@ fn test_egui_one_to_one_expanded_image_2d_middle_click_autoscroll() {
     let scroll_y = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .map_or(0.0, |s| s.scroll_y);
+        .map_or(0.0, |s| s.scroll_y());
     assert!(
         scroll_x > 80.0,
         "2D autoscroll inside 1:1 expanded image must pan horizontally (got scroll_x={scroll_x:.1})"
