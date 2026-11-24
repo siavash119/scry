@@ -99,9 +99,14 @@ fn send_key_and_drain(
     }
 }
 
+static WGPU_OFFSCREEN_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(feature = "egui")]
 #[test]
 fn test_async_screenshot_shows_immediate_in_progress_status_then_drains_png_and_clipboard() {
+    let _wgpu_guard = WGPU_OFFSCREEN_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if !bough_egui::is_offscreen_wgpu_available() {
         return;
     }
@@ -171,7 +176,7 @@ fn test_async_screenshot_shows_immediate_in_progress_status_then_drains_png_and_
         shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
-            .and_then(|s| s.screenshot_status.as_deref()),
+            .and_then(|s| s.screenshot_status()),
         Some("⏳ Capturing screenshot..."),
         "Triggering screenshot in bough-egui must immediately set in-progress status before worker finishes"
     );
@@ -390,7 +395,7 @@ fn test_egui_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
     let status = shell
         .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tab_id))
-        .and_then(|s| s.screenshot_status.as_deref())
+        .and_then(|s| s.screenshot_status())
         .unwrap_or("");
     assert!(
         status.contains("-p720100.png"),
@@ -401,6 +406,9 @@ fn test_egui_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
 #[cfg(feature = "egui")]
 #[test]
 fn test_egui_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_without_leak() {
+    let _wgpu_guard = WGPU_OFFSCREEN_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if !bough_egui::is_offscreen_wgpu_available() {
         return;
     }
@@ -533,6 +541,9 @@ fn find_png_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
 #[cfg(feature = "egui")]
 #[test]
 fn test_gui_post_and_thread_screenshots_via_shortcuts_selection_gallery_and_clipboard() {
+    let _wgpu_guard = WGPU_OFFSCREEN_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if !bough_egui::is_offscreen_wgpu_available() {
         return;
     }
@@ -869,6 +880,9 @@ fn test_gui_post_and_thread_screenshots_via_shortcuts_selection_gallery_and_clip
 #[cfg(feature = "egui")]
 #[test]
 fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_private_bytes_without_disk_trace() {
+    let _wgpu_guard = WGPU_OFFSCREEN_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let (sandbox, mut shell, ctx) =
         create_sandboxed_chan_egui_shell("egui_screenshot_chrome_free_and_private_tab");
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
@@ -929,10 +943,10 @@ fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_privat
         .expect("write nested big");
 
     let mut session = rschan::model::session::TabSession::with_thread(thread);
-    session.you_posts.insert(800_100, "secretpw".to_string());
-    session.selected_posts.insert(800_100);
+    session.record_live_you_post(Some("g"), 800_100, "secretpw");
+    session.toggle_post_selection(800_100);
     session.open_delete_confirmation(800_100, "g", true, "secretpw");
-    session.nested_quotes.push((vec![800_100], 800_101));
+    let _ = session.toggle_quote_at_path(vec![800_100], 800_101);
     let tab_kind = rschan::model::tab::TabKind::View(rschan::model::tab::ChanRoute::Thread {
         board_code: "g".to_string(),
         thread_no: 800_100,
@@ -1131,6 +1145,9 @@ fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_privat
 
 #[test]
 fn test_cli_screenshot_routes_through_egui_wgpu_and_glow_diagnostic() {
+    let _wgpu_guard = WGPU_OFFSCREEN_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let sandbox = TestSandbox::new("egui_cli_screenshot_routing");
     let mut settings_ctrl = bough_runtime::SettingsController::load(
         ShellProfile::sandboxed("rschan", "rschan", true, &sandbox).with_toolkit_id("egui"),
@@ -1308,7 +1325,7 @@ fn test_cli_screenshot_routes_through_egui_wgpu_and_glow_diagnostic() {
         let status = glow_shell
             .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
             .and_then(|tabs| tabs.get(tid))
-            .and_then(|s| s.screenshot_status.as_deref())
+            .and_then(|s| s.screenshot_status())
             .unwrap_or("");
         assert!(
             status.contains("wgpu"),

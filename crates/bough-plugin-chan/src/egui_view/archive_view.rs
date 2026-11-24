@@ -79,7 +79,7 @@ pub fn ui_archive_view(
         records
             .iter()
             .filter(|r| {
-                is_archive_record_visible_with_options(r, &session.search_filter, full_media_only)
+                is_archive_record_visible_with_options(r, session.search_filter(), full_media_only)
             })
             .count()
     });
@@ -132,14 +132,14 @@ pub fn ui_archive_view(
             out_messages.push(Message::Archive(ArchiveMessage::RescanArchive));
         }
         if let Some(next_filter) =
-            ui_toolbar_filter_input(right_ui, tab_id, &session.search_filter, &p)
+            ui_toolbar_filter_input(right_ui, tab_id, session.search_filter(), &p)
         {
             out_messages.push(Message::Archive(ArchiveMessage::FilterChanged(next_filter)));
         }
     });
 
-    let highlight_matches: BTreeSet<usize> = if session.in_page_search_highlight
-        && !session.in_page_search_query.trim().is_empty()
+    let highlight_matches: BTreeSet<usize> = if session.in_page_search_highlight()
+        && !session.in_page_search_query().trim().is_empty()
     {
         session
             .matching_visible_post_indices(board_filter.unwrap_or(""), &core.compiled_filters)
@@ -172,7 +172,7 @@ pub fn ui_archive_view(
                 .filter(|(_, r)| {
                     is_archive_record_visible_with_options(
                         r,
-                        &session.search_filter,
+                        session.search_filter(),
                         full_media_only,
                     )
                 })
@@ -199,7 +199,7 @@ pub fn ui_archive_view(
                 "archive_egui_view".hash(&mut geom_hasher);
                 board_filter.hash(&mut geom_hasher);
                 full_media_only.hash(&mut geom_hasher);
-                session.search_filter.hash(&mut geom_hasher);
+                session.search_filter().hash(&mut geom_hasher);
                 (op_max_h_setting.max(0.0).round() as u32).hash(&mut geom_hasher);
                 ((ui.ctx().pixels_per_point() * 1000.0).round() as u32).hash(&mut geom_hasher);
 
@@ -216,7 +216,7 @@ pub fn ui_archive_view(
 
                 let mut est_hasher = std::collections::hash_map::DefaultHasher::new();
                 geom_key.hash(&mut est_hasher);
-                session.stream.expansion_state_hash().hash(&mut est_hasher);
+                session.stream().expansion_state_hash().hash(&mut est_hasher);
                 let est_state_key = est_hasher.finish();
 
                 if tab_cache.archive_est_heights_key != est_state_key
@@ -315,18 +315,18 @@ pub fn ui_archive_view(
                 let actual_scroll_y = tab_cache.archive_stream.stream.scroll_y;
                 let actual_content_h = tab_cache.archive_stream.stream.content_height;
                 if !tab_cache.archive_stream.is_stabilizing_scroll()
-                    && (!session.stream.is_within_scroll_deadband(
+                    && (!session.stream().is_within_scroll_deadband(
                         actual_scroll_y,
                         actual_vp.width(),
                         actual_vp.height(),
                         actual_content_h,
-                    ) || session.pending_scroll_realign.is_some())
+                    ) || session.stream().pending_scroll_realign.is_some())
                 {
                     let suppress_focus_clamp =
                         tab_cache.archive_stream.take_core_clamp_suppression();
                     let cur_focused_vis = filtered
                         .iter()
-                        .position(|&(orig_i, _)| orig_i == session.focused_idx);
+                        .position(|&(orig_i, _)| orig_i == session.focused_idx());
                     let clamped_focused_idx = if suppress_focus_clamp {
                         None
                     } else {
@@ -455,12 +455,12 @@ fn render_archive_record_card(
     let max_card_width = core.settings.effective_post_card_max_width();
     let op_max_h = core.settings.effective_op_comment_max_height();
 
-    let is_focused = orig_idx == session.focused_idx;
+    let is_focused = orig_idx == session.focused_idx();
     let thread_no = record.thread_no;
     let board_code = record.board.clone();
     let op_path = vec![thread_no];
-    let expansion_mode = session.stream.root_media_expansion_mode(thread_no);
-    let is_comment_expanded = session.stream.is_root_body_expanded(thread_no);
+    let expansion_mode = session.stream().root_media_expansion_mode(thread_no);
+    let is_comment_expanded = session.stream().is_root_body_expanded(thread_no);
 
     let raw_title = record
         .subject
@@ -801,8 +801,8 @@ fn render_archive_record_card(
                         Some(comment_cache),
                         raw_com,
                         false,
-                        &session.you_posts,
-                        session.body_pool_clear_epoch,
+                        session.you_posts(),
+                        session.dirty_all_epoch(),
                         &path_for_com,
                         13.0,
                         scale,

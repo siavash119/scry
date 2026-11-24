@@ -27,9 +27,7 @@ use egui::{
 };
 
 use crate::core::screenshot::ChanScreenshotJob;
-use crate::core::{
-    ChanCore, Message, QUICK_REPLY_PANEL_KEY, TabSession, ViewSyncHint,
-};
+use crate::core::{ChanCore, Message, QUICK_REPLY_PANEL_KEY, TabSession};
 use crate::egui_view::state::ChanEguiTabCache;
 use crate::egui_view::thread_view::{EguiPostStreamVariant, ui_post_stream};
 use crate::model::tab::ChanRoute;
@@ -235,67 +233,6 @@ impl ChanEguiView {
             .get(&(key, sub_path))
             .and_then(|s| s.media_rect)
     }
-
-    fn drain_core_hints(&mut self, core: &ChanCore) {
-        for hint in core.take_view_hints() {
-            match hint {
-                ViewSyncHint::EnsureTab { tab_id, is_private } => {
-                    self.tabs
-                        .entry(tab_id)
-                        .or_insert_with(|| ChanEguiTabCache::new(is_private))
-                        .is_private = is_private;
-                }
-                ViewSyncHint::RebuildComments { tab_id, is_private } => {
-                    let entry = self
-                        .tabs
-                        .entry(tab_id)
-                        .or_insert_with(|| ChanEguiTabCache::new(is_private));
-                    entry.is_private = is_private;
-                    entry.clear_comments();
-                }
-                ViewSyncHint::InvalidateAllExpandedMediaLayouts => {
-                    for cache in self.tabs.values_mut() {
-                        cache.reset_all_layouts();
-                    }
-                }
-                ViewSyncHint::InvalidateTabAllLayouts(tab_id) => {
-                    if let Some(cache) = self.tabs.get_mut(&tab_id) {
-                        cache.reset_all_layouts();
-                    }
-                }
-                ViewSyncHint::InvalidateTabPostLayout { tab_id, post_no } => {
-                    if let Some(cache) = self.tabs.get_mut(&tab_id) {
-                        cache.invalidate_post_layout(post_no);
-                    }
-                }
-                ViewSyncHint::EnsurePostNo {
-                    tab_id,
-                    is_private,
-                    post_no,
-                } => {
-                    let entry = self
-                        .tabs
-                        .entry(tab_id)
-                        .or_insert_with(|| ChanEguiTabCache::new(is_private));
-                    entry.is_private = is_private;
-                    entry.invalidate_post_comments(post_no);
-                }
-                ViewSyncHint::SyncDraftEditor { tab_id, is_private } => {
-                    let entry = self
-                        .tabs
-                        .entry(tab_id)
-                        .or_insert_with(|| ChanEguiTabCache::new(is_private));
-                    entry.is_private = is_private;
-                    entry.qr_sync_cursor_to_end = true;
-                }
-                ViewSyncHint::EnsurePostAt { .. }
-                | ViewSyncHint::EnsureNestedPath { .. }
-                | ViewSyncHint::HydrateNavTarget { .. }
-                | ViewSyncHint::WarmCaptchaChallenge { .. }
-                | ViewSyncHint::SyncGif(_) => {}
-            }
-        }
-    }
 }
 
 impl IntoRegisteredPlugin for ChanCore {
@@ -315,12 +252,14 @@ impl PluginView<ChanCore> for ChanEguiView {
         ctx: &EguiViewContext<'_>,
         emit: &mut dyn FnMut(Message),
     ) {
-        self.drain_core_hints(core);
         let tab_cache = self
             .tabs
             .entry(tab_id)
             .or_insert_with(|| ChanEguiTabCache::new(ctx.is_private));
         tab_cache.is_private = ctx.is_private;
+        if let Some(session) = snap.tab(tab_id) {
+            tab_cache.reconcile(session);
+        }
 
         let mut out_messages = Vec::new();
         match route {
@@ -336,7 +275,7 @@ impl PluginView<ChanCore> for ChanEguiView {
                     Instant::now(),
                 );
                 let unread_count =
-                    ChanCore::tab_unread_count(snap.topology(), tab_id).max(session.unread_count);
+                    ChanCore::tab_unread_count(snap.topology(), tab_id).max(session.unread_count());
                 let is_dead = ChanCore::is_tab_dead(snap.topology(), tab_id) || session.is_dead();
 
                 ui_post_stream(
@@ -424,12 +363,14 @@ impl PluginView<ChanCore> for ChanEguiView {
         ctx: &EguiViewContext<'_>,
         emit: &mut dyn FnMut(Message),
     ) -> bool {
-        self.drain_core_hints(core);
         let tab_cache = self
             .tabs
             .entry(container_id)
             .or_insert_with(|| ChanEguiTabCache::new(ctx.is_private));
         tab_cache.is_private = ctx.is_private;
+        if let Some(session) = snap.tab(container_id) {
+            tab_cache.reconcile(session);
+        }
 
         let container_title = snap
             .topology()
@@ -495,7 +436,6 @@ impl PluginView<ChanCore> for ChanEguiView {
         if panel_key != QUICK_REPLY_PANEL_KEY {
             return None;
         }
-        self.drain_core_hints(core);
         let tid = target_tab?;
         let is_priv = snap.is_tab_private(tid);
         let tab_cache = self
@@ -503,6 +443,9 @@ impl PluginView<ChanCore> for ChanEguiView {
             .entry(tid)
             .or_insert_with(|| ChanEguiTabCache::new(is_priv));
         tab_cache.is_private = is_priv;
+        if let Some(session) = snap.tab(tid) {
+            tab_cache.reconcile(session);
+        }
 
         let mut out_messages = Vec::new();
         let meta = quick_reply::render_quick_reply_panel(

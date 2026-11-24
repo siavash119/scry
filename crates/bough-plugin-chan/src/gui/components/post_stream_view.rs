@@ -287,8 +287,8 @@ impl PostStreamView {
     ) -> Element<'a, PostStreamMessage> {
         let palette = ctx.palette;
         let p = *palette;
-        let view_mode = ctx.tab_state.view_mode;
-        let search_filter = &ctx.tab_state.search_filter;
+        let view_mode = ctx.tab_state.view_mode();
+        let search_filter = ctx.tab_state.search_filter();
         let stream = ctx
             .tab_state
             .post_stream_with_board(variant.default_board());
@@ -369,7 +369,7 @@ impl PostStreamView {
                 }
 
                 if unread_count > 0 {
-                    let unread_you = ctx.tab_state.unread_you_count;
+                    let unread_you = ctx.tab_state.unread_you_count();
                     let badge_label = if unread_you > 0 {
                         format!("▼ +{} new ({} You)", unread_count, unread_you)
                     } else {
@@ -451,12 +451,12 @@ impl PostStreamView {
 
         let reply_btn = toolbar_toggle_button(
             "✏ Reply",
-            ctx.tab_state.draft.is_open,
+            ctx.tab_state.draft().is_open,
             palette,
             PostStreamMessage::ToggleQuickReply,
         );
 
-        let selected_count = ctx.tab_state.selected_posts.len();
+        let selected_count = ctx.tab_state.selected_posts().len();
         let selected_mode_label = if selected_count > 0 {
             format!("✓ Selected ({})", selected_count)
         } else {
@@ -503,8 +503,8 @@ impl PostStreamView {
             toolbar = toolbar.push_left(clear_sel_btn);
         }
 
-        if let Some(ref status) = ctx.tab_state.screenshot_status {
-            toolbar = toolbar.push_pill(status.clone());
+        if let Some(status) = ctx.tab_state.screenshot_status() {
+            toolbar = toolbar.push_pill(status.to_string());
         }
 
         toolbar = toolbar
@@ -539,7 +539,7 @@ impl PostStreamView {
                 }
             }
             let gallery_grid = row(cards).spacing(12).wrap();
-            let scroll_filter = StreamScrollFilter::from_stream(&ctx.tab_state.stream);
+            let scroll_filter = StreamScrollFilter::from_stream(ctx.tab_state.stream());
             scrollable(container(gallery_grid).padding(16))
                 .id(variant.scroller_id())
                 .auto_scroll(true)
@@ -552,7 +552,7 @@ impl PostStreamView {
                 })
                 .boxed()
         } else {
-            let vstream = &ctx.tab_state.stream;
+            let vstream = ctx.tab_state.stream();
             let geometry_key = crate::gui::components::post_card::layout_geometry_key_with_card_width(
                 ctx.tab_state,
                 ctx.viewport_width,
@@ -573,7 +573,7 @@ impl PostStreamView {
             .padding(12.0)
             .cache_item_layouts(true);
 
-            if let Some(ref cf) = ctx.tab_state.cf_challenge {
+            if let Some(cf) = ctx.tab_state.cf_challenge() {
                 let banner = render_cf_challenge_banner_iced(
                     &cf.domain,
                     &cf.url,
@@ -681,7 +681,7 @@ impl PostStreamView {
                         .boxed(),
                     );
                 }
-            } else if ctx.tab_state.cf_challenge.is_none() {
+            } else if ctx.tab_state.cf_challenge().is_none() {
                 match variant {
                     PostStreamVariant::Thread { is_dead, .. } => {
                         let empty_msg = if is_dead {
@@ -753,7 +753,7 @@ impl PostStreamView {
         ctx: ViewContext<'a, '_>,
     ) -> Element<'a, PostStreamMessage> {
         let p = *ctx.palette;
-        let view_mode = ctx.tab_state.view_mode;
+        let view_mode = ctx.tab_state.view_mode();
         let stream = ctx
             .tab_state
             .post_stream_with_board(variant.default_board());
@@ -843,7 +843,7 @@ impl PostStreamView {
         let board_code = item.board_code;
         let thread_no = item.thread_no;
         let current_path = vec![post_key];
-        let is_focused = !for_screenshot && idx == ctx.tab_state.focused_idx;
+        let is_focused = !for_screenshot && idx == ctx.tab_state.focused_idx();
         let is_matched = !for_screenshot
             && ctx
                 .highlight_matches
@@ -890,7 +890,7 @@ impl PostStreamView {
             p.bg_input,
             11.0,
             palette,
-            &ctx.tab_state.you_posts,
+            ctx.tab_state.you_posts(),
             |action| match action {
                 QuoteAction::LeftClicked { path, target } => {
                     PostStreamMessage::QuoteLeftClicked { path, target }
@@ -1011,8 +1011,7 @@ impl PostStreamView {
             None
         } else {
             ctx.tab_state
-                .delete_confirm
-                .as_ref()
+                .delete_confirm()
                 .filter(|d| d.post_no == post.no)
                 .map(|d| {
                     crate::gui::components::quick_reply::QuickReplyPanel::view_delete_confirmation(
@@ -1144,7 +1143,7 @@ impl PostStreamView {
         let orig_idx = item.index;
         let board_code = item.board_code;
         let thread_no = item.thread_no;
-        let is_focused = !for_screenshot && orig_idx == ctx.tab_state.focused_idx;
+        let is_focused = !for_screenshot && orig_idx == ctx.tab_state.focused_idx();
         let is_selected = !for_screenshot && ctx.tab_state.is_post_selected(p_no);
 
         let right_click_msg = if variant.is_container() {

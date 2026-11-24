@@ -199,7 +199,7 @@ fn test_quote_reply_left_click_nests_and_unnests_post() {
         path: vec![101],
         target: rschan::model::api::post::QuoteTarget::Local(100),
     }));
-    assert!(app.tab(t1).nested_quotes.contains(&(vec![101], 100)), "Left click must nest reply post");
+    assert!(app.tab(t1).nested_quotes().contains(&(vec![101], 100)), "Left click must nest reply post");
 
     // View renders with nested post cleanly
     let _ = app.view();
@@ -209,7 +209,7 @@ fn test_quote_reply_left_click_nests_and_unnests_post() {
         path: vec![101],
         target: rschan::model::api::post::QuoteTarget::Local(100),
     }));
-    assert!(!app.tab(t1).nested_quotes.contains(&(vec![101], 100)), "Second left click must un-nest reply post");
+    assert!(!app.tab(t1).nested_quotes().contains(&(vec![101], 100)), "Second left click must un-nest reply post");
 }
 
 #[test]
@@ -229,13 +229,13 @@ fn test_quote_reply_right_click_selects_and_scrolls_to_post() {
         rschan::model::api::post::Post { no: 202, resto: 200, com: Some(">>200 check this".to_string()), ..Default::default() },
     ]);
     app.tab_mut(t1).set_thread_data(Some(thread));
-    app.tab_mut(t1).focused_idx = 2;
+    app.tab_mut(t1).focus_item(2);
 
     // Right-click quote >>200: selects and scrolls to post 200 (focused_idx = 0)
     let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteRightClicked {
         target: rschan::model::api::post::QuoteTarget::Local(200),
     }));
-    assert_eq!(app.tab(t1).focused_idx, 0, "Right click must select and scroll to quoted post");
+    assert_eq!(app.tab(t1).focused_idx(), 0, "Right click must select and scroll to quoted post");
 }
 
 #[test]
@@ -273,7 +273,7 @@ fn test_cross_thread_quote_opens_sibling_tab_and_selects_post() {
     );
     assert!(
         app.tab(current_thread_id)
-            .nested_quotes
+            .nested_quotes()
             .contains(&(vec![301], expected_child_key)),
         "Left-click must register cross-thread child key in nested_quotes"
     );
@@ -325,18 +325,18 @@ fn test_recursive_deeper_nested_comments() {
         path: vec![4],
         target: rschan::model::api::post::QuoteTarget::Local(3),
     }));
-    assert!(app.tab(t1).nested_quotes.contains(&(vec![4], 3)));
+    assert!(app.tab(t1).nested_quotes().contains(&(vec![4], 3)));
 
     // 2. Click >>2 inside the now-nested Post 3: nests Post 2 inside Post 3 under branch [4, 3]!
     let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![4, 3],
         target: rschan::model::api::post::QuoteTarget::Local(2),
     }));
-    assert!(app.tab(t1).nested_quotes.contains(&(vec![4, 3], 2)));
+    assert!(app.tab(t1).nested_quotes().contains(&(vec![4, 3], 2)));
 
     // Verify Post 2 is NOT nested under original top-level post 3:
     assert!(
-        !app.tab(t1).nested_quotes.contains(&(vec![3], 2)),
+        !app.tab(t1).nested_quotes().contains(&(vec![3], 2)),
         "Post 2 must only nest in the clicked post [4, 3], NOT original post [3]"
     );
 
@@ -345,11 +345,11 @@ fn test_recursive_deeper_nested_comments() {
         path: vec![4, 3, 2],
         target: rschan::model::api::post::QuoteTarget::Local(1),
     }));
-    assert!(app.tab(t1).nested_quotes.contains(&(vec![4, 3, 2], 1)));
+    assert!(app.tab(t1).nested_quotes().contains(&(vec![4, 3, 2], 1)));
 
     // Verify Post 1 is NOT nested under original post 2:
     assert!(
-        !app.tab(t1).nested_quotes.contains(&(vec![2], 1)),
+        !app.tab(t1).nested_quotes().contains(&(vec![2], 1)),
         "Post 1 must only nest in clicked branch [4, 3, 2], NOT original post [2]"
     );
 
@@ -361,9 +361,9 @@ fn test_recursive_deeper_nested_comments() {
         path: vec![4, 3],
         target: rschan::model::api::post::QuoteTarget::Local(2),
     }));
-    assert!(!app.tab(t1).nested_quotes.contains(&(vec![4, 3], 2)));
-    assert!(!app.tab(t1).nested_quotes.contains(&(vec![4, 3, 2], 1)), "Descendants of un-nested branch must be cleaned up");
-    assert!(app.tab(t1).nested_quotes.contains(&(vec![4], 3)), "Post 3 should remain nested inside Post 4");
+    assert!(!app.tab(t1).nested_quotes().contains(&(vec![4, 3], 2)));
+    assert!(!app.tab(t1).nested_quotes().contains(&(vec![4, 3, 2], 1)), "Descendants of un-nested branch must be cleaned up");
+    assert!(app.tab(t1).nested_quotes().contains(&(vec![4], 3)), "Post 3 should remain nested inside Post 4");
 }
 
 #[test]
@@ -401,7 +401,7 @@ fn test_expand_images_in_nested_replies() {
         path: vec![10],
         target: rschan::model::api::post::QuoteTarget::Local(20),
     }));
-    assert!(app.tab(t1).nested_quotes.contains(&(vec![10], 20)));
+    assert!(app.tab(t1).nested_quotes().contains(&(vec![10], 20)));
 
     // 2. Expand image inside nested reply (Post 20 under Post 10)
     let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![10, 20])));
@@ -525,7 +525,7 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
         path: vec![10],
         target: rschan::model::api::post::QuoteTarget::Local(20),
     }));
-    assert!(app.tab(t1).nested_quotes.contains(&(vec![10], 20)));
+    assert!(app.tab(t1).nested_quotes().contains(&(vec![10], 20)));
 
     // Both top-level Post 10 and nested Post 20 have distinct comment contents!
     assert!(app.view_cache(t1).comment_contents.contains_key(&[10]));
@@ -552,7 +552,7 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
         path: vec![10],
         target: rschan::model::api::post::QuoteTarget::Local(20),
     }));
-    assert!(!app.tab(t1).nested_quotes.contains(&(vec![10], 20)));
+    assert!(!app.tab(t1).nested_quotes().contains(&(vec![10], 20)));
 
     let _ = app.view();
 }
@@ -632,7 +632,7 @@ fn test_quote_replies_clickable_in_nested_replies() {
         path: vec![10],
         target: rschan::model::api::post::QuoteTarget::Local(20),
     }));
-    assert!(app.tab(t1).nested_quotes.contains(&(vec![10], 20)));
+    assert!(app.tab(t1).nested_quotes().contains(&(vec![10], 20)));
 
     // 2. Click quote reply >>10 inside the nested Post 20!
     let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
@@ -640,7 +640,7 @@ fn test_quote_replies_clickable_in_nested_replies() {
         target: rschan::model::api::post::QuoteTarget::Local(10),
     }));
     assert!(
-        app.tab(t1).nested_quotes.contains(&(vec![10, 20], 10)),
+        app.tab(t1).nested_quotes().contains(&(vec![10, 20], 10)),
         "Quote reply inside nested reply must be clickable and nest"
     );
 
@@ -679,13 +679,13 @@ fn test_clicking_post_card_selects_it() {
     {
         let state = app.tab_mut(t1);
         state.set_thread_data(Some(thread));
-        state.focused_idx = 0;
+        state.focus_item(0);
     }
     app.ensure_comment_contents(t1);
 
     // 1. Clicking on Post 20's card selects it (focused_idx = 1)
     let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::PostFocused(1)));
-    assert_eq!(app.tab(t1).focused_idx, 1);
+    assert_eq!(app.tab(t1).focused_idx(), 1);
 
     // 2. Clicking inside Post 10's comment area also selects it (focused_idx = 0)
     let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::CommentAction {
@@ -693,7 +693,7 @@ fn test_clicking_post_card_selects_it() {
         post_no: 10,
         action: iced::widget::text_editor::Action::Click(iced::Point::ORIGIN, iced::advanced::mouse::click::Kind::Single),
     }));
-    assert_eq!(app.tab(t1).focused_idx, 0);
+    assert_eq!(app.tab(t1).focused_idx(), 0);
 
     // 3. Render view confirms selection highlight and card rendering
     let _ = app.view();
@@ -743,12 +743,12 @@ fn test_c_keybind_toggles_nested_replies_and_quotes() {
     {
         let state = app.tab_mut(t1);
         state.set_thread_data(Some(thread));
-        state.focused_idx = 0; // Post 10 selected
+        state.focus_item(0); // Post 10 selected
     }
     app.ensure_comment_contents(t1);
 
     // 1. Initially no nested posts; expand post 10's image
-    assert!(app.tab(t1).nested_quotes.is_empty());
+    assert!(app.tab(t1).nested_quotes().is_empty());
     app.tab_mut(t1).set_media_expanded_at_path(&[10], true);
     assert!(app.tab(t1).is_media_path_expanded(&[10]));
 
@@ -757,11 +757,11 @@ fn test_c_keybind_toggles_nested_replies_and_quotes() {
 
     // Verify sorted ascending by post number: 5, then 20, then 30!
     assert_eq!(
-        app.tab(t1).nested_quotes,
-        vec![(vec![10], 5), (vec![10], 20), (vec![10], 30)],
+        app.tab(t1).nested_quotes(),
+        &[(vec![10], 5), (vec![10], 20), (vec![10], 30)],
         "Auto-expanded nested replies and quotes must be sorted by post number"
     );
-    assert_eq!(app.tab(t1).nested_quotes.len(), 3, "Only 1 level of nesting");
+    assert_eq!(app.tab(t1).nested_quotes().len(), 3, "Only 1 level of nesting");
     assert!(app.tab(t1).is_media_path_expanded(&[10]), "Image must remain expanded when nesting");
 
     // 3. Render view confirms all nested posts render cleanly
@@ -770,7 +770,7 @@ fn test_c_keybind_toggles_nested_replies_and_quotes() {
     // 4. Press 'c' keybind again: closes all nested posts since some were already nested under post 10
     let _ = app.cmd(rschan::model::command::AppCommand::TogglePostNesting);
     assert!(
-        app.tab(t1).nested_quotes.is_empty(),
+        app.tab(t1).nested_quotes().is_empty(),
         "Pressing 'c' again must close all nested posts under selected post"
     );
     assert!(
@@ -814,28 +814,28 @@ fn test_k_on_top_post_scrolls_to_top_and_j_on_bottom_post_scrolls_to_bottom() {
     {
         let state = app.tab_mut(t1);
         state.set_thread_data(Some(thread));
-        state.focused_idx = 0; // Top post selected
-        state.scroll_y = 350.0; // Scrolled down into long post
+        state.focus_item(0); // Top post selected
+        state.set_scroll_y(350.0); // Scrolled down into long post
     }
     app.ensure_comment_contents(t1);
 
     // 1. Pressing 'k' on top post when scrolled down resets scroll_y to 0.0 and scrolls to top
     let _ = app.cmd(rschan::model::command::AppCommand::NavigatePrev);
-    assert_eq!(app.tab(t1).focused_idx, 0);
+    assert_eq!(app.tab(t1).focused_idx(), 0);
     assert_eq!(
-        app.tab(t1).scroll_y, 0.0,
+        app.tab(t1).scroll_y(), 0.0,
         "Pressing 'k' on top post must scroll up to the top"
     );
 
     // 2. Select bottom post
-    app.tab_mut(t1).focused_idx = 1;
-    app.tab_mut(t1).unread_count = 5;
+    app.tab_mut(t1).focus_item(1);
+    app.tab_mut(t1).set_unread_counts(5, 0);
 
     // 3. Pressing 'j' on bottom post scrolls all the way down and clears unread counter
     let _ = app.cmd(rschan::model::command::AppCommand::NavigateNext);
-    assert_eq!(app.tab(t1).focused_idx, 1);
+    assert_eq!(app.tab(t1).focused_idx(), 1);
     assert_eq!(
-        app.tab(t1).unread_count, 0,
+        app.tab(t1).unread_count(), 0,
         "Pressing 'j' on bottom post must scroll all the way down and mark read"
     );
 }
@@ -947,7 +947,8 @@ fn test_alternating_odd_even_post_and_nested_background_colors() {
     {
         let state = app.tab_mut(t1);
         state.set_thread_data(Some(thread));
-        state.nested_quotes = vec![(vec![100], 101), (vec![100], 102)];
+        state.toggle_quote_at_path(vec![100], 101);
+        state.toggle_quote_at_path(vec![100], 102);
     }
     app.ensure_comment_contents(t1);
 
@@ -1104,15 +1105,15 @@ fn test_large_thread_virtualization_and_performance() {
     for _ in 0..15 {
         let _ = app.cmd(rschan::model::command::AppCommand::NavigateNext);
     }
-    assert_eq!(app.tab(thread_tab).focused_idx, 15);
+    assert_eq!(app.tab(thread_tab).focused_idx(), 15);
 
     // 4. Jump to bottom 'G' jumps to post 349 smoothly with exact bounds
     let _ = app.cmd(rschan::model::command::AppCommand::NavigateBottom);
-    assert_eq!(app.tab(thread_tab).focused_idx, 349);
+    assert_eq!(app.tab(thread_tab).focused_idx(), 349);
 
     // 5. Jump back to top 'g'
     let _ = app.cmd(rschan::model::command::AppCommand::NavigateTop);
-    assert_eq!(app.tab(thread_tab).focused_idx, 0);
+    assert_eq!(app.tab(thread_tab).focused_idx(), 0);
     let _ = app.view();
 }
 
@@ -1270,14 +1271,14 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
         result: Ok(thread),
     });
 
-    app.tab_mut(t_id).focused_idx = 0;
+    app.tab_mut(t_id).focus_item(0);
 
     // 1. Keybind 'c' (TogglePostNesting) nests direct replies to root post 100
     let _ = app.cmd(rschan::model::command::AppCommand::TogglePostNesting);
     {
         let state = app.tab(t_id);
-        assert!(state.nested_quotes.contains(&(vec![100], 105)));
-        assert!(state.nested_quotes.contains(&(vec![100], 110)));
+        assert!(state.nested_quotes().contains(&(vec![100], 105)));
+        assert!(state.nested_quotes().contains(&(vec![100], 110)));
         assert_eq!(state.focused_nested_path(), None);
     }
 
@@ -1287,7 +1288,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
 
     // 3. Keybind 'C' (ToggleSubNesting) nests replies to the selected nested reply 105
     let _ = app.cmd(rschan::model::command::AppCommand::ToggleSubNesting);
-    assert!(app.tab(t_id).nested_quotes.contains(&(vec![100, 105], 108)));
+    assert!(app.tab(t_id).nested_quotes().contains(&(vec![100, 105], 108)));
 
     // 4. Keybind 'J' navigates recursively down into [100, 105, 108]
     let _ = app.cmd(rschan::model::command::AppCommand::NavigateNextNested);
@@ -1325,7 +1326,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
     // 11. When nested reply 105 is selected, 'O' (OpenImageExternal) visits the reply in the thread
     let _ = app.cmd(rschan::model::command::AppCommand::OpenImageExternal);
     assert_eq!(
-        app.tab(t_id).focused_idx, 1,
+        app.tab(t_id).focused_idx(), 1,
         "'O' must visit the reply post (index 1 for post 105) in the thread"
     );
     assert_eq!(
@@ -1334,14 +1335,14 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
     );
 
     // 12. Move focus back to post 100, select nested reply [100, 105], then press 'c'
-    app.tab_mut(t_id).focused_idx = 0;
+    app.tab_mut(t_id).focus_item(0);
     let _ = app.cmd(rschan::model::command::AppCommand::NavigateNextNested);
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105][..]));
 
     // 'c' always un-nests at the root level:
     let _ = app.cmd(rschan::model::command::AppCommand::TogglePostNesting);
     assert!(
-        app.tab(t_id).nested_quotes.is_empty(),
+        app.tab(t_id).nested_quotes().is_empty(),
         "'c' must always un-nest all replies at root level"
     );
     assert_eq!(
@@ -1357,27 +1358,27 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
     // Pressing 'd' on root post (`sub_focus == None`) is a clean no-op:
     app.tab_mut(t_id).set_focused_nested_path(None);
     let _ = app.cmd(rschan::model::command::AppCommand::CloseFocusedNestedPost);
-    assert!(app.tab(t_id).nested_quotes.contains(&(vec![100], 105)));
-    assert!(app.tab(t_id).nested_quotes.contains(&(vec![100, 105], 108)));
-    assert!(app.tab(t_id).nested_quotes.contains(&(vec![100], 110)));
+    assert!(app.tab(t_id).nested_quotes().contains(&(vec![100], 105)));
+    assert!(app.tab(t_id).nested_quotes().contains(&(vec![100, 105], 108)));
+    assert!(app.tab(t_id).nested_quotes().contains(&(vec![100], 110)));
 
     // Focus `[100, 105, 108]` (sole child under `[100, 105]`) and press 'd':
     // closes `[100, 105, 108]` and steps `sub_focus` up to parent nested card `[100, 105]`!
     app.tab_mut(t_id)
         .set_focused_nested_path(Some(vec![100, 105, 108]));
     let _ = app.cmd(rschan::model::command::AppCommand::CloseFocusedNestedPost);
-    assert!(!app.tab(t_id).nested_quotes.contains(&(vec![100, 105], 108)));
+    assert!(!app.tab(t_id).nested_quotes().contains(&(vec![100, 105], 108)));
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105][..]));
 
     // Now press 'd' on `[100, 105]`: closes `[100, 105]` and advances `sub_focus` to next sibling `[100, 110]`!
     let _ = app.cmd(rschan::model::command::AppCommand::CloseFocusedNestedPost);
-    assert!(!app.tab(t_id).nested_quotes.contains(&(vec![100], 105)));
-    assert!(app.tab(t_id).nested_quotes.contains(&(vec![100], 110)));
+    assert!(!app.tab(t_id).nested_quotes().contains(&(vec![100], 105)));
+    assert!(app.tab(t_id).nested_quotes().contains(&(vec![100], 110)));
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 110][..]));
 
     // Now press 'd' on last remaining nested reply `[100, 110]`: closes it and returns `sub_focus` to `None` (root post)!
     let _ = app.cmd(rschan::model::command::AppCommand::CloseFocusedNestedPost);
-    assert!(app.tab(t_id).nested_quotes.is_empty());
+    assert!(app.tab(t_id).nested_quotes().is_empty());
     assert_eq!(app.tab(t_id).focused_nested_path(), None);
 
     // 13. Keybind configuration parsing checks
@@ -1480,7 +1481,7 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
         result: Ok(thread),
     });
 
-    app.tab_mut(t_id).focused_idx = 0;
+    app.tab_mut(t_id).focus_item(0);
 
     // Nest 105 under 100
     let _ = app.cmd(AppCommand::TogglePostNesting);
@@ -1489,12 +1490,12 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
 
     // Step A: Visit reply 105 in thread via 'O' (OpenImageExternal)
     let _ = app.cmd(AppCommand::OpenImageExternal);
-    assert_eq!(app.tab(t_id).focused_idx, 1); // Post 105
+    assert_eq!(app.tab(t_id).focused_idx(), 1); // Post 105
     assert_eq!(app.tab(t_id).focused_nested_path(), None);
 
     // Jump list now contains the original position at post 100 with nested path [100, 105]
     assert_eq!(
-        app.tab(t_id).jump_list.history.first(),
+        app.tab(t_id).jump_list().history.first(),
         Some(&JumpPosition {
             post_no: 100,
             nested_path: Some(vec![100, 105]),
@@ -1506,44 +1507,44 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
     let _ = app.send(Message::PostStream(PostStreamMessage::QuoteRightClicked {
         target: QuoteTarget::Local(120),
     }));
-    assert_eq!(app.tab(t_id).focused_idx, 3); // Post 120
+    assert_eq!(app.tab(t_id).focused_idx(), 3); // Post 120
 
     // Step C: Press Ctrl+o (JumpBackward) -> should jump back to post 105 (index 1)
     let _ = app.cmd(AppCommand::JumpBackward);
-    assert_eq!(app.tab(t_id).focused_idx, 1); // Back at post 105!
+    assert_eq!(app.tab(t_id).focused_idx(), 1); // Back at post 105!
     assert_eq!(app.tab(t_id).focused_nested_path(), None);
 
     // Step D: Press Ctrl+o again -> should jump back to post 100 with nested path [100, 105]
     let _ = app.cmd(AppCommand::JumpBackward);
-    assert_eq!(app.tab(t_id).focused_idx, 0); // Back at post 100!
+    assert_eq!(app.tab(t_id).focused_idx(), 0); // Back at post 100!
     assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105][..]));
 
     // Step E: Press Ctrl+i (JumpForward) -> jumps forward to post 105
     let _ = app.cmd(AppCommand::JumpForward);
-    assert_eq!(app.tab(t_id).focused_idx, 1);
+    assert_eq!(app.tab(t_id).focused_idx(), 1);
 
     // Step F: Press Ctrl+i again -> jumps forward to post 120
     let _ = app.cmd(AppCommand::JumpForward);
-    assert_eq!(app.tab(t_id).focused_idx, 3);
+    assert_eq!(app.tab(t_id).focused_idx(), 3);
 
     // Step G: Test Mouse Back button navigates through the jump list
     let _ = app.cmd(AppCommand::JumpBackward);
-    assert_eq!(app.tab(t_id).focused_idx, 1); // Back at post 105!
+    assert_eq!(app.tab(t_id).focused_idx(), 1); // Back at post 105!
 
     // Step H: Test Mouse Forward button navigates forward in the jump list
     let _ = app.cmd(AppCommand::JumpForward);
-    assert_eq!(app.tab(t_id).focused_idx, 3); // Forward at post 120!
+    assert_eq!(app.tab(t_id).focused_idx(), 3); // Forward at post 120!
 
     // Step I: Right-clicking a nested quoted reply jumps to that post
-    app.tab_mut(t_id).focused_idx = 0; // Focus post 100
+    app.tab_mut(t_id).focus_item(0); // Focus post 100
     let _ = app.send(Message::PostStream(PostStreamMessage::QuoteRightClicked {
         target: QuoteTarget::Local(110),
     }));
-    assert_eq!(app.tab(t_id).focused_idx, 2, "Right clicking quoted reply >>110 must jump to post 110 (index 2)");
+    assert_eq!(app.tab(t_id).focused_idx(), 2, "Right clicking quoted reply >>110 must jump to post 110 (index 2)");
 
     // Mouse Back button returns to post 100
     let _ = app.cmd(AppCommand::JumpBackward);
-    assert_eq!(app.tab(t_id).focused_idx, 0, "Mouse Back button must return to post 100");
+    assert_eq!(app.tab(t_id).focused_idx(), 0, "Mouse Back button must return to post 100");
 
     // 3. Keybinding chord parsing checks
     use rschan::bough_iced::key_press_input_from_iced;
@@ -1683,24 +1684,24 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
     );
 
     // Right-clicking >>100 in post 105 via CommentRightClicked jumps to post 100 and records in JumpList
-    app.tab_mut(t_id).focused_idx = 1; // Focus post 105
+    app.tab_mut(t_id).focus_item(1); // Focus post 105
     let _ = app.send(Message::PostStream(PostStreamMessage::CommentRightClicked {
         path: vec![105],
         post_no: 105,
         point: iced::Point::new(1.0, 0.5),
     }));
     assert_eq!(
-        app.tab(t_id).focused_idx, 0,
+        app.tab(t_id).focused_idx(), 0,
         "CommentRightClicked on >>100 must jump focus to post 100 (index 0)"
     );
     assert_eq!(
-        app.tab(t_id).jump_list.history.last().map(|j| j.post_no),
+        app.tab(t_id).jump_list().history.last().map(|j| j.post_no),
         Some(105),
         "JumpList must record origin post 105"
     );
 
     // Double-click word selection on >>100 in post 105 selects the word without triggering QuoteLeftClicked
-    assert!(app.tab(t_id).nested_quotes.is_empty());
+    assert!(app.tab(t_id).nested_quotes().is_empty());
     let _ = app.send(Message::PostStream(PostStreamMessage::CommentAction {
         path: vec![105],
         post_no: 105,
@@ -1710,7 +1711,7 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
         ),
     }));
     assert!(
-        app.tab(t_id).nested_quotes.is_empty(),
+        app.tab(t_id).nested_quotes().is_empty(),
         "Double-clicking to select a word must not toggle quote nesting"
     );
 
@@ -1952,17 +1953,17 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
     });
 
     // 1. Focus post 701 and press 'q' (QuoteSelectedPost) -> opens Quick Reply and quotes >>701
-    app.tab_mut(t_id).focused_idx = 1;
+    app.tab_mut(t_id).focus_item(1);
     let _ = app.press_iced_key(
         &Key::Character("q".into()),
         &Code::KeyQ,
         &Modifiers::empty(),
         false,
     );
-    assert!(app.tab(t_id).draft.is_open);
-    assert_eq!(app.tab(t_id).draft.comment, ">>701\n");
+    assert!(app.tab(t_id).draft().is_open);
+    assert_eq!(app.tab(t_id).draft().comment, ">>701\n");
     assert!(
-        !app.tab(t_id).draft.is_loading_captcha,
+        !app.tab(t_id).draft().is_loading_captcha,
         "Opening Quick Reply must not load captcha until user explicitly clicks or triggers load_captcha keybind"
     );
 
@@ -1974,13 +1975,13 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
         true,
     );
     assert!(
-        app.tab(t_id).draft.is_loading_captcha,
+        app.tab(t_id).draft().is_loading_captcha,
         "Pressing load_captcha keybind (Ctrl+r) must trigger LoadCaptcha"
     );
 
     // 2. Toggle Sage, append comment line, and load/solve T-Captcha
     let _ = app.send(Message::QuickReply(QuickReplyMessage::ToggleSage));
-    assert_eq!(app.tab(t_id).draft.options, "sage");
+    assert_eq!(app.tab(t_id).draft().options, "sage");
     let _ = app.send(Message::QuickReply(QuickReplyMessage::CommentChanged(
         ">>701\nMy reply text".to_string(),
     )));
@@ -2002,8 +2003,8 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
     let _ = app.send(Message::QuickReply(QuickReplyMessage::CaptchaResponseChanged(
         "ABCD".to_string(),
     )));
-    assert_eq!(app.tab(t_id).draft.captcha_slider_offset, 24.0);
-    assert_eq!(app.tab(t_id).draft.captcha_response, "ABCD");
+    assert_eq!(app.tab(t_id).draft().captcha_slider_offset, 24.0);
+    assert_eq!(app.tab(t_id).draft().captcha_response, "ABCD");
 
     // 3. Submit reply -> PostSubmitted records post #702 as (You) in archive.db and TabSession
     let _ = app.send(Message::QuickReply(QuickReplyMessage::PostSubmitted {
@@ -2020,7 +2021,7 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
         }),
     }));
 
-    assert!(!app.tab(t_id).draft.is_open);
+    assert!(!app.tab(t_id).draft().is_open);
     assert!(app.tab(t_id).is_you_post(702));
     let store = rschan::model::archive_store::ArchiveStore::new(&temp_dir);
     assert_eq!(
@@ -2043,10 +2044,11 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
     };
     {
         let state = app.tab_mut(t_id);
-        state.focused_idx = 0;
-        state.scroll_y = 10.0;
-        state.content_height = 2000.0;
-        state.viewport_height = 500.0;
+        state.focus_item(0);
+        state.set_scroll_y(10.0);
+        state.set_content_height(2000.0);
+        let vw = state.viewport_width();
+        state.set_viewport_size(vw, 500.0);
     }
     let _ = app.send(Message::ThreadLoaded {
         tab_id: t_id,
@@ -2056,7 +2058,7 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
     {
         let state = app.tab(t_id);
         assert!(state.quotes_you_post(&state.thread_data().unwrap().posts[3]));
-        assert_eq!(state.unread_you_count, 1);
+        assert_eq!(state.unread_you_count(), 1);
         assert_eq!(app.tree().nodes[&t_id].badge.highlight_count, 1);
         let rendered_703 = app
             .view_cache(t_id)
@@ -2072,18 +2074,18 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
     }
 
     // 5. Manual toggle (You) via 'Y' (TogglePostYou) on post 700
-    app.tab_mut(t_id).focused_idx = 0;
+    app.tab_mut(t_id).focus_item(0);
     let _ = app.cmd(AppCommand::TogglePostYou);
     assert!(app.tab(t_id).is_you_post(700));
     let _ = app.cmd(AppCommand::TogglePostYou);
     assert!(!app.tab(t_id).is_you_post(700));
 
     // 6. Delete post 701 via 'D' (DeleteSelectedPost) -> must only work when post is marked (You)
-    app.tab_mut(t_id).focused_idx = 1;
+    app.tab_mut(t_id).focus_item(1);
     assert!(!app.tab(t_id).is_you_post(701));
     let _ = app.cmd(AppCommand::DeleteSelectedPost);
     assert!(
-        app.tab(t_id).delete_confirm.is_none(),
+        app.tab(t_id).delete_confirm().is_none(),
         "DeleteSelectedPost must not open confirmation on non-(You) posts"
     );
 
@@ -2094,8 +2096,7 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
     {
         let del_confirm = app
             .tab(t_id)
-            .delete_confirm
-            .as_ref()
+            .delete_confirm()
             .expect("Should open delete confirm on (You) post");
         assert_eq!(del_confirm.post_no, 701);
         assert!(del_confirm.has_file);
@@ -2146,7 +2147,7 @@ fn test_quick_reply_detached_window_and_auth_settings() {
 
     // 1. Open Quick Reply and detach into a native OS window
     let _ = app.send(Message::QuickReply(QuickReplyMessage::Open));
-    assert!(app.tab(t_id).draft.is_open);
+    assert!(app.tab(t_id).draft().is_open);
     assert!(app.is_quick_reply_panel_open());
     assert!(
         app.dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
@@ -2273,7 +2274,7 @@ fn test_new_thread_submission_auto_opens_child_thread_tab() {
     )));
     let _ = app.send(Message::QuickReply(QuickReplyMessage::Submit));
     assert_eq!(
-        app.tab(b_id).draft.status_error.as_deref(),
+        app.tab(b_id).draft().status_error.as_deref(),
         Some("New threads require a file attachment.")
     );
 
@@ -2383,7 +2384,7 @@ fn test_kuroba_multi_task_captcha_ticket_and_firefox_headers_import() {
             item_idx: 1,
         },
     ));
-    assert_eq!(app.tab(t_id).draft.captcha_response, "21");
+    assert_eq!(app.tab(t_id).draft().captcha_response, "21");
     let _ = app.view();
 }
 
@@ -2403,9 +2404,9 @@ fn test_quick_reply_edit_preview_mutual_exclusivity_and_editor_key_isolation() {
 
     // 1. Quote post 110203754 -> opens in Edit mode (!preview_mode) with synchronized editor content
     let _ = app.send(Message::QuickReply(QuickReplyMessage::QuotePost(110203754)));
-    assert!(app.tab(t_id).draft.is_open);
-    assert!(!app.tab(t_id).draft.preview_mode);
-    assert_eq!(app.tab(t_id).draft.comment, ">>110203754\n");
+    assert!(app.tab(t_id).draft().is_open);
+    assert!(!app.tab(t_id).draft().preview_mode);
+    assert_eq!(app.tab(t_id).draft().comment, ">>110203754\n");
     assert_eq!(
         app.view_cache(t_id)
             .draft_comment_content
@@ -2425,7 +2426,7 @@ fn test_quick_reply_edit_preview_mutual_exclusivity_and_editor_key_isolation() {
         Action::Edit(Edit::Paste(Arc::new("normal reply line".to_string()))),
     )));
     assert_eq!(
-        app.tab(t_id).draft.comment,
+        app.tab(t_id).draft().comment,
         ">>110203754\n>greentext line\nnormal reply line"
     );
 
@@ -2440,23 +2441,23 @@ fn test_quick_reply_edit_preview_mutual_exclusivity_and_editor_key_isolation() {
         Action::Edit(Edit::Insert('!')),
     )));
     assert_eq!(
-        app.tab(t_id).draft.comment,
+        app.tab(t_id).draft().comment,
         ">>110203754\n>greentext line!\nnormal reply line"
     );
     let _ = app.view();
 
     // 3. Switch to Preview mode -> replaces editor with preview (preview_mode = true)
     let _ = app.send(Message::QuickReply(QuickReplyMessage::SetPreviewMode(true)));
-    assert!(app.tab(t_id).draft.preview_mode);
+    assert!(app.tab(t_id).draft().preview_mode);
     let _ = app.view();
 
     // 4. Switch back to Edit mode -> replaces preview with editor (preview_mode = false) and preserves text
     let _ = app.send(Message::QuickReply(QuickReplyMessage::SetPreviewMode(
         false,
     )));
-    assert!(!app.tab(t_id).draft.preview_mode);
+    assert!(!app.tab(t_id).draft().preview_mode);
     assert_eq!(
-        app.tab(t_id).draft.comment,
+        app.tab(t_id).draft().comment,
         ">>110203754\n>greentext line!\nnormal reply line"
     );
     let _ = app.view();
@@ -2467,14 +2468,14 @@ fn test_quick_reply_edit_preview_mutual_exclusivity_and_editor_key_isolation() {
     )));
     let _ = app.send(Message::QuickReply(QuickReplyMessage::QuotePost(110203799)));
     assert_eq!(
-        app.tab(t_id).draft.comment,
+        app.tab(t_id).draft().comment,
         ">>110203799\n>>110203754\n>greentext line!\nnormal reply line"
     );
     let _ = app.send(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
         Action::Edit(Edit::Paste(Arc::new("top reply\n".to_string()))),
     )));
     assert_eq!(
-        app.tab(t_id).draft.comment,
+        app.tab(t_id).draft().comment,
         ">>110203799\ntop reply\n>>110203754\n>greentext line!\nnormal reply line"
     );
     let _ = app.view();
@@ -2544,17 +2545,17 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
         result: Ok(Thread::new(posts)),
     });
     // Mark post 1201 as (You)
-    app.tab_mut(t_id).you_posts.insert(1201, "pwd".to_string());
+    app.tab_mut(t_id).record_live_you_post(None, 1201, "pwd");
 
     // 1. Navigate to (You) posts and replies quoting (You) via ']' (NavigateNextYouReply) and '[' (NavigatePrevYouReply)
-    assert_eq!(app.tab(t_id).focused_idx, 0);
+    assert_eq!(app.tab(t_id).focused_idx(), 0);
     let _ = app.press_iced_key(
         &Key::Character("]".into()),
         &Code::BracketRight,
         &Modifiers::empty(),
         false,
     );
-    assert_eq!(app.tab(t_id).focused_idx, 1); // post 1201 ((You) post itself)
+    assert_eq!(app.tab(t_id).focused_idx(), 1); // post 1201 ((You) post itself)
 
     let _ = app.press_iced_key(
         &Key::Character("]".into()),
@@ -2562,10 +2563,10 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
         &Modifiers::empty(),
         false,
     );
-    assert_eq!(app.tab(t_id).focused_idx, 3); // post 1203 (first reply to (You))
+    assert_eq!(app.tab(t_id).focused_idx(), 3); // post 1203 (first reply to (You))
 
     let _ = app.send(Message::PostStream(PostStreamMessage::JumpToNextYouReply));
-    assert_eq!(app.tab(t_id).focused_idx, 4); // post 1204 (second reply to (You))
+    assert_eq!(app.tab(t_id).focused_idx(), 4); // post 1204 (second reply to (You))
 
     let _ = app.press_iced_key(
         &Key::Character("[".into()),
@@ -2573,7 +2574,7 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
         &Modifiers::empty(),
         false,
     );
-    assert_eq!(app.tab(t_id).focused_idx, 3); // back to post 1203
+    assert_eq!(app.tab(t_id).focused_idx(), 3); // back to post 1203
 
     let _ = app.press_iced_key(
         &Key::Character("[".into()),
@@ -2581,11 +2582,11 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
         &Modifiers::empty(),
         false,
     );
-    assert_eq!(app.tab(t_id).focused_idx, 1); // back to post 1201 ((You))
+    assert_eq!(app.tab(t_id).focused_idx(), 1); // back to post 1201 ((You))
 
     // JumpBackward (Ctrl+o) returns to origin before the last (You) jump
     let _ = app.cmd(AppCommand::JumpBackward);
-    assert_eq!(app.tab(t_id).focused_idx, 3);
+    assert_eq!(app.tab(t_id).focused_idx(), 3);
 
     // 2. Detach Quick Reply -> persists is_detached = true across close/reopen
     let _ = app.send(Message::QuickReply(QuickReplyMessage::Open));
@@ -2611,14 +2612,14 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
         panel_id: panel_id.clone(),
         action: DockablePanelAction::Close,
     });
-    assert!(!app.tab(t_id).draft.is_open);
+    assert!(!app.tab(t_id).draft().is_open);
     assert!(
         app.dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
             .and_then(|p| p.detached_window_id)
             .is_none()
     );
     let _ = app.send(Message::QuickReply(QuickReplyMessage::QuotePost(1201)));
-    assert!(app.tab(t_id).draft.is_open);
+    assert!(app.tab(t_id).draft().is_open);
     assert!(
         app.dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
             .and_then(|p| p.detached_window_id)
@@ -2643,14 +2644,14 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
     );
 
     // 3. TogglePostPreview (Ctrl+p) works even when input is focused
-    assert!(!app.tab(t_id).draft.preview_mode);
+    assert!(!app.tab(t_id).draft().preview_mode);
     let _ = app.press_iced_key(
         &Key::Character("p".into()),
         &Code::KeyP,
         &Modifiers::CTRL,
         true,
     );
-    assert!(app.tab(t_id).draft.preview_mode);
+    assert!(app.tab(t_id).draft().preview_mode);
     let _ = app.view();
     let _ = app.press_iced_key(
         &Key::Character("p".into()),
@@ -2658,7 +2659,7 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
         &Modifiers::CTRL,
         true,
     );
-    assert!(!app.tab(t_id).draft.preview_mode);
+    assert!(!app.tab(t_id).draft().preview_mode);
 
     // 4. Load multi-task CAPTCHA -> auto-focuses CAPTCHA solver & enforces 30s reload cooldown
     let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -2671,15 +2672,15 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
         tab_id: t_id,
         result: Ok(challenge),
     }));
-    assert!(app.tab(t_id).draft.captcha_focused);
-    assert_eq!(app.tab(t_id).draft.active_captcha_task_idx, 0);
+    assert!(app.tab(t_id).draft().captcha_focused);
+    assert_eq!(app.tab(t_id).draft().active_captcha_task_idx, 0);
 
     // Pressing LoadCaptcha within 30s does NOT start loading a new captcha; it keeps the current challenge
     let _ = app.send(Message::QuickReply(QuickReplyMessage::LoadCaptcha));
-    assert!(!app.tab(t_id).draft.is_loading_captcha);
+    assert!(!app.tab(t_id).draft().is_loading_captcha);
     assert!(
         app.tab(t_id)
-            .draft
+            .draft()
             .status_info
             .as_deref()
             .unwrap_or("")
@@ -2694,10 +2695,10 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
         false,
     );
     assert_eq!(
-        app.tab(t_id).draft.captcha_task_selections[0],
+        app.tab(t_id).draft().captcha_task_selections[0],
         Some(1)
     );
-    assert_eq!(app.tab(t_id).draft.active_captcha_task_idx, 1);
+    assert_eq!(app.tab(t_id).draft().active_captcha_task_idx, 1);
 
     // Move focus right with 'l' twice in Task 1 (to tile index 2) and press Space to select it
     let _ = app.press_iced_key(
@@ -2712,15 +2713,15 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
         &Modifiers::empty(),
         false,
     );
-    assert_eq!(app.tab(t_id).draft.focused_captcha_item_idx, 2);
+    assert_eq!(app.tab(t_id).draft().focused_captcha_item_idx, 2);
     let _ = app.press_iced_key(
         &Key::Named(Named::Space),
         &Code::Space,
         &Modifiers::empty(),
         false,
     );
-    assert_eq!(app.tab(t_id).draft.captcha_response, "12");
-    assert!(app.tab(t_id).draft.is_captcha_complete());
+    assert_eq!(app.tab(t_id).draft().captcha_response, "12");
+    assert!(app.tab(t_id).draft().is_captcha_complete());
 
     // Press 'i' in CAPTCHA solver -> returns keyboard focus to Comment Editor (captcha_focused = false)
     let _ = app.press_iced_key(
@@ -2729,7 +2730,7 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
         &Modifiers::empty(),
         false,
     );
-    assert!(!app.tab(t_id).draft.captcha_focused);
+    assert!(!app.tab(t_id).draft().captcha_focused);
 
     // ToggleCaptchaFocus (Ctrl+k) switches back to CAPTCHA solver without reloading the challenge
     let _ = app.press_iced_key(
@@ -2738,8 +2739,8 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
         &Modifiers::CTRL,
         true,
     );
-    assert!(app.tab(t_id).draft.captcha_focused);
-    assert_eq!(app.tab(t_id).draft.captcha_response, "12");
+    assert!(app.tab(t_id).draft().captcha_focused);
+    assert_eq!(app.tab(t_id).draft().captcha_response, "12");
 
     // 5. Post submission lifecycle (`📌 Keep Open` via `Alt+i` / `ToggleKeepOpen`):
     // (a) When `keep_open == true` -> stays open after submit
@@ -2749,7 +2750,7 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
         &Modifiers::ALT,
         true,
     );
-    assert!(app.tab(t_id).draft.keep_open);
+    assert!(app.tab(t_id).draft().keep_open);
     let _ = app.send(Message::QuickReply(QuickReplyMessage::PostSubmitted {
         tab_id: t_id,
         is_new_thread: false,
@@ -2764,14 +2765,14 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
         }),
     }));
     assert!(
-        app.tab(t_id).draft.is_open,
+        app.tab(t_id).draft().is_open,
         "Keep Open Quick Reply must remain open after post submission"
     );
     assert!(app.is_quick_reply_panel_open());
 
     // (b) When `keep_open == false` -> auto-closes after submit
     let _ = app.send(Message::QuickReply(QuickReplyMessage::ToggleKeepOpen));
-    assert!(!app.tab(t_id).draft.keep_open);
+    assert!(!app.tab(t_id).draft().keep_open);
     let _ = app.send(Message::QuickReply(QuickReplyMessage::PostSubmitted {
         tab_id: t_id,
         is_new_thread: false,
@@ -2786,7 +2787,7 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
         }),
     }));
     assert!(
-        !app.tab(t_id).draft.is_open,
+        !app.tab(t_id).draft().is_open,
         "Unpinned Quick Reply must auto-close after post submission"
     );
     assert!(!app.is_quick_reply_panel_open());
@@ -2797,7 +2798,6 @@ fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realign
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
     use rschan::model::command::AppCommand;
-    use rschan::model::session::NavTarget;
 
     let mut app = create_test_app();
     let t_id = app.add_tab(
@@ -2830,9 +2830,9 @@ fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realign
 
     {
         let state = app.tab_mut(t_id);
-        state.you_posts.insert(2005, "pwd".to_string());
+        state.record_live_you_post(None, 2005, "pwd");
         state.set_thread_data(Some(Thread::new(posts)));
-        state.focused_idx = 0;
+        state.focus_item(0);
     }
     app.ensure_comment_contents(t_id);
     // Before pressing `]`, post #2200 (idx 200) is NOT yet populated in comment_contents
@@ -2840,11 +2840,11 @@ fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realign
 
     // First time pressing `]` (`NavigateNextYouReply`) jumps to idx 5 (post #2005 `(You)`)
     let _ = app.cmd(AppCommand::NavigateNextYouReply);
-    assert_eq!(app.tab(t_id).focused_idx, 5);
+    assert_eq!(app.tab(t_id).focused_idx(), 5);
 
     // Second press of `]` jumps far down the thread to idx 200 (post #2200 quoting `>>2005`)
     let _ = app.cmd(AppCommand::NavigateNextYouReply);
-    assert_eq!(app.tab(t_id).focused_idx, 200);
+    assert_eq!(app.tab(t_id).focused_idx(), 200);
     // `scroll_to_nav_target` must pre-populate `comment_contents` around idx 200 before `find_bounds`
     assert!(
         app.view_cache(t_id)
@@ -2862,13 +2862,12 @@ fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realign
         "Populated comment buffer must include (You) annotation"
     );
     assert_eq!(
-        app.tab(t_id).pending_scroll_realign,
-        NavTarget::AlignCard {
-            item_no: 2200,
-            nested_path: None,
+        app.tab(t_id).stream().pending_scroll_realign,
+        Some(rschan::bough_core::StreamScrollTarget::AlignEdge {
+            index: 2200,
+            sub_key: None,
             align_top: true,
-        }
-        .to_scroll_target()
+        })
     );
 }
 
@@ -3050,7 +3049,7 @@ fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
     // 1. At the very bottom of a thread (RelativeOffset::END / scrollbar bottom),
     // the 12px column bottom padding places the last card's bottom at viewport_bottom - 12.0.
     // Pressing 'b' (ScrollSelectedToBottomResolved) or 'j' (PostBoundsResolved) must not shift scroll_y.
-    app.tab_mut(t_id).scroll_y = 500.0;
+    app.tab_mut(t_id).set_scroll_y(500.0);
     let bottom_placement = rschan::bough_iced::scroll_ops::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 12.0,
@@ -3073,7 +3072,7 @@ fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
         ),
     });
     assert_eq!(
-        app.tab(t_id).scroll_y, 500.0,
+        app.tab(t_id).scroll_y(), 500.0,
         "'b' at the bottom of a thread must match scrollbar bottom (12px padding) without scrolling up"
     );
 
@@ -3085,13 +3084,13 @@ fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
         ),
     });
     assert_eq!(
-        app.tab(t_id).scroll_y, 500.0,
+        app.tab(t_id).scroll_y(), 500.0,
         "'j' at the bottom of a thread must match scrollbar bottom (12px padding)"
     );
 
     // 2. At the very top of a thread (scroll_y = 0.0), the 12px column top padding places
     // the first card's top at viewport_top + 12.0. Pressing 't' or 'k' must not shift scroll_y.
-    app.tab_mut(t_id).scroll_y = 0.0;
+    app.tab_mut(t_id).set_scroll_y(0.0);
     let top_placement = rschan::bough_iced::scroll_ops::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 12.0,
@@ -3114,7 +3113,7 @@ fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
         ),
     });
     assert_eq!(
-        app.tab(t_id).scroll_y, 0.0,
+        app.tab(t_id).scroll_y(), 0.0,
         "'t' at the top of a thread must match scrollbar top (12px padding) without scrolling down"
     );
 }
@@ -3189,8 +3188,8 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
 
     // 4. Individual per-thread timer check: set t1 due (35s ago) and t2 not due (5s ago)
     let now = Instant::now();
-    app.tab_mut(t1).thread_session_mut().last_refresh_at = now - Duration::from_secs(35);
-    app.tab_mut(t2).thread_session_mut().last_refresh_at = now - Duration::from_secs(5);
+    app.tab_mut(t1).set_last_refresh_at(now - Duration::from_secs(35));
+    app.tab_mut(t2).set_last_refresh_at(now - Duration::from_secs(5));
 
     let _ = app.send(Message::AutoUpdateTick);
     assert!(
@@ -3205,7 +3204,7 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
     // 5. Manual refresh on t2 resets t2's timer to now
     let _ = app.select_tab(t2);
     let old_t2_refresh = Instant::now() - Duration::from_secs(25);
-    app.tab_mut(t2).thread_session_mut().last_refresh_at = old_t2_refresh;
+    app.tab_mut(t2).set_last_refresh_at(old_t2_refresh);
     let _ = app.cmd(AppCommand::RefreshView);
     assert!(
         app.tab(t2).thread_session().unwrap().last_refresh_at
@@ -3216,9 +3215,9 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
     // 6. RefreshAllThreads ('R') refreshes both t1 and t2 and resets their timers
     let past = Instant::now() - Duration::from_secs(20);
     app.tab_mut(t1).set_is_auto_updating(false);
-    app.tab_mut(t1).thread_session_mut().last_refresh_at = past;
+    app.tab_mut(t1).set_last_refresh_at(past);
     app.tab_mut(t2).set_is_auto_updating(false);
-    app.tab_mut(t2).thread_session_mut().last_refresh_at = past;
+    app.tab_mut(t2).set_last_refresh_at(past);
 
     let _ = app.cmd(AppCommand::RefreshAllThreads);
     assert!(app.tab(t1).is_auto_updating());
@@ -3348,12 +3347,12 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
              };
              let _ = app.cmd(cmd);
              assert_eq!(
-                 app.tab(tab_id).screenshot_status.as_deref(),
+                 app.tab(tab_id).screenshot_status(),
                  Some("⏳ Capturing screenshot..."),
                  "Triggering screenshot must immediately set non-blocking in-progress status"
              );
              assert!(
-                 app.tab(tab_id).screenshot_status_set_at.is_none(),
+                 app.tab(tab_id).screenshot_status_set_at().is_none(),
                  "In-progress status must not start expiration timer before completion"
              );
              let filename = job.plan.filename.clone();
@@ -3388,10 +3387,10 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
         "Focused post screenshot PNG should be saved in hard_screenshots_dir by default"
     );
     assert_eq!(
-        app.tab(t_id).screenshot_status.as_deref(),
+        app.tab(t_id).screenshot_status(),
         Some(format!("📸 Saved & Copied ({})", single_filename).as_str())
     );
-    assert!(app.tab(t_id).screenshot_status_set_at.is_some());
+    assert!(app.tab(t_id).screenshot_status_set_at().is_some());
     let single_bytes = std::fs::read(&single_path).unwrap();
     assert!(single_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     let decoded_single = image::load_from_memory(&single_bytes).unwrap();
@@ -3433,7 +3432,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
         "Multi-post screenshot PNG in RelativeToData mode should be saved in {{thread_folder}}/screenshots/"
     );
     assert_eq!(
-        app.tab(t_id).selected_posts.len(),
+        app.tab(t_id).selected_posts().len(),
         2,
         "Selected posts should remain selected after taking screenshot"
     );
@@ -3457,9 +3456,9 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
 
     // 4. First Escape clears selected_posts without leaving Gallery mode
     let _ = app.shell_cmd(rschan::bough_core::ShellCommand::CloseOverlay);
-    assert!(app.tab(t_id).selected_posts.is_empty());
+    assert!(app.tab(t_id).selected_posts().is_empty());
     assert_eq!(
-        app.tab(t_id).view_mode,
+        app.tab(t_id).view_mode(),
         rschan::gui::components::thread_view::ThreadViewMode::Gallery
     );
 
@@ -3598,7 +3597,7 @@ async fn test_selected_only_view_mode_and_header_element_positions() {
     let _ = app.send(Message::PostStream(PostStreamMessage::ToggleSelectPost(5000)));
     let _ = app.send(Message::PostStream(PostStreamMessage::ToggleSelectPost(5002)));
     let _ = app.cmd(AppCommand::ToggleSelectedOnly);
-    assert_eq!(app.tab(t_id).view_mode, ThreadViewMode::SelectedOnly);
+    assert_eq!(app.tab(t_id).view_mode(), ThreadViewMode::SelectedOnly);
 
     {
         let mut elem = app.view();
@@ -3819,7 +3818,7 @@ fn test_massive_thread_and_merged_container_tab_switch_view_and_jk_performance()
         let _ = app.view();
     }
     let jk_elapsed = t_render.elapsed();
-    assert_eq!(app.tab(thread_tab).focused_idx, 10);
+    assert_eq!(app.tab(thread_tab).focused_idx(), 10);
     assert!(
         jk_elapsed.as_millis() < 600,
         "20 j/k steps + 21 view() renders on 2,500-post thread took {:?} (expected < 600ms in debug mode)",
@@ -3893,20 +3892,20 @@ fn test_pagedown_pageup_and_mouse_scroll_clamp_focused_post_in_viewport() {
         tab_id: thread_tab,
         result: Ok(Thread::new(posts)),
     });
-    assert_eq!(app.tab(thread_tab).focused_idx, 0);
+    assert_eq!(app.tab(thread_tab).focused_idx(), 0);
 
     // 1. Small ArrowDown scroll (+80px): post 0 remains substantially visible in the 700px viewport.
     let _ = app.cmd(AppCommand::ScrollViewDown);
-    assert_eq!(app.tab(thread_tab).scroll_y, 80.0);
+    assert_eq!(app.tab(thread_tab).scroll_y(), 80.0);
     assert_eq!(
-        app.tab(thread_tab).focused_idx, 0,
+        app.tab(thread_tab).focused_idx(), 0,
         "Small 80px scroll must keep post 0 focused while it remains substantially visible"
     );
 
     // 2. PageDown (Ctrl+d / PageDown): scrolls down by 0.8 * 700 = 560px (scroll_y = 620px).
     // Post 0 is now above the viewport -> focused_idx clamps to the topmost visible post in [620, 1320].
     let _ = app.cmd(AppCommand::ScrollViewPageDown);
-    let after_pagedown_idx = app.tab(thread_tab).focused_idx;
+    let after_pagedown_idx = app.tab(thread_tab).focused_idx();
     assert!(
         after_pagedown_idx >= 2,
         "PageDown must clamp focused_idx into the new viewport (got {})",
@@ -3916,7 +3915,7 @@ fn test_pagedown_pageup_and_mouse_scroll_clamp_focused_post_in_viewport() {
     // 3. Pressing 'j' (NavigateNext) after PageDown advances smoothly from `after_pagedown_idx` to `after_pagedown_idx + 1`
     let _ = app.cmd(AppCommand::NavigateNext);
     assert_eq!(
-        app.tab(thread_tab).focused_idx,
+        app.tab(thread_tab).focused_idx(),
         after_pagedown_idx + 1,
         "j after PageDown must advance from the viewport-clamped post rather than snapping back to post #1"
     );
@@ -3925,7 +3924,7 @@ fn test_pagedown_pageup_and_mouse_scroll_clamp_focused_post_in_viewport() {
     for _ in 0..3 {
         let _ = app.cmd(AppCommand::ScrollViewPageDown);
     }
-    let deep_idx = app.tab(thread_tab).focused_idx;
+    let deep_idx = app.tab(thread_tab).focused_idx();
     assert!(
         deep_idx > after_pagedown_idx + 1,
         "Further PageDown scrolls must advance focused_idx into the lower viewport (got {})",
@@ -3936,7 +3935,7 @@ fn test_pagedown_pageup_and_mouse_scroll_clamp_focused_post_in_viewport() {
     for _ in 0..5 {
         let _ = app.cmd(AppCommand::ScrollViewPageUp);
     }
-    let after_pageup_idx = app.tab(thread_tab).focused_idx;
+    let after_pageup_idx = app.tab(thread_tab).focused_idx();
     assert!(
         (1..=4).contains(&after_pageup_idx),
         "Scrolling up past the focused post must clamp focused_idx to the bottommost visible post in the upper viewport (got {})",
@@ -3975,9 +3974,10 @@ fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass()
     });
     {
         let state = app.tab_mut(thread_tab);
-        state.scroll_y = 0.0;
-        state.content_height = 24000.0;
-        state.viewport_height = 700.0;
+        state.set_scroll_y(0.0);
+        state.set_content_height(24000.0);
+        let vw = state.viewport_width();
+        state.set_viewport_size(vw, 700.0);
     }
 
     // 1. User presses 'G' (NavigateBottom) while scrolled at the top (scroll_y = 0.0).
@@ -3985,9 +3985,9 @@ fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass()
 
     let (comment_count_before_scroll, vplan_before_scroll) = {
         let state = app.tab(thread_tab);
-        assert_eq!(state.focused_idx, 199);
+        assert_eq!(state.focused_idx(), 199);
         assert!(
-            state.scroll_y >= state.content_height,
+            state.scroll_y() >= state.content_height(),
             "NavigateBottom must immediately advance scroll_y to the bottom before AboutToWait builds the UI"
         );
         let vcache = app.view_cache(thread_tab);
@@ -4001,18 +4001,18 @@ fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass()
                 })
                 .collect()
         };
-        let eff_scroll = if state.content_height > 0.0
-            && state.scroll_y + state.viewport_height + 60.0 >= state.content_height
+        let eff_scroll = if state.content_height() > 0.0
+            && state.scroll_y() + state.viewport_height() + 60.0 >= state.content_height()
         {
             f32::MAX
         } else {
-            state.scroll_y
+            state.scroll_y()
         };
         let vplan = compute_virtual_stream_plan(
             &est_heights,
             eff_scroll,
-            state.viewport_height,
-            Some(state.focused_idx),
+            state.viewport_height(),
+            Some(state.focused_idx()),
         );
         // Every bottom-window post mounted by VirtualStreamPlan must already be hydrated before RedrawRequested Pass 1
         for vis_i in vplan.hydration_indices() {
@@ -4054,20 +4054,20 @@ fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass()
                 })
                 .collect()
         };
-        let eff_scroll = if state.content_height > 0.0
-            && state.scroll_y + state.viewport_height + 60.0 >= state.content_height
+        let eff_scroll = if state.content_height() > 0.0
+            && state.scroll_y() + state.viewport_height() + 60.0 >= state.content_height()
         {
             f32::MAX
         } else {
-            state.scroll_y
+            state.scroll_y()
         };
         (
             vcache.comment_contents.len(),
             compute_virtual_stream_plan(
                 &est_heights,
                 eff_scroll,
-                state.viewport_height,
-                Some(state.focused_idx),
+                state.viewport_height(),
+                Some(state.focused_idx()),
             ),
         )
     };
@@ -4135,9 +4135,8 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
     });
     {
         let state = app.tab_mut(thread_tab);
-        state.viewport_width = 960.0;
-        state.viewport_height = 700.0;
-        state.content_height = 22000.0;
+        state.set_viewport_size(960.0, 700.0);
+        state.set_content_height(22000.0);
     }
 
     // 1. Jump to bottom via G (`NavigateBottom`) and run a full layout pass
@@ -4152,7 +4151,7 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
 
     {
         let state = app.tab(thread_tab);
-        assert_eq!(state.focused_idx, 219);
+        assert_eq!(state.focused_idx(), 219);
         let cache = app.view_cache(thread_tab).measured_layout_cache.read().unwrap();
         assert!(
             !cache.card_heights.is_empty(),
@@ -4191,16 +4190,16 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
 
     let (expected_scroll_y, expected_content_height) = {
         let state = app.tab(thread_tab);
-        assert_eq!(state.focused_idx, 218);
+        assert_eq!(state.focused_idx(), 218);
         assert!(
-            state.pending_scroll_realign.is_none(),
+            state.stream().pending_scroll_realign.is_none(),
             "PostBoundsResolved must clear pending_scroll_realign even when scrolling by delta"
         );
         assert!(
-            state.scroll_y <= state.content_height - state.viewport_height,
+            state.scroll_y() <= state.content_height() - state.viewport_height(),
             "PostBoundsResolved after NavigateBottom must normalize scroll_y from the sentinel instead of leaving ~999,908.0"
         );
-        (state.scroll_y, state.content_height)
+        (state.scroll_y(), state.content_height())
     };
 
     // 3. Simulate RedrawRequested Pass 1 where Scrollable reports that exact scroll offset:
@@ -4221,8 +4220,8 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
 
     {
         let state = app.tab(thread_tab);
-        assert_eq!(state.focused_idx, 218);
-        assert!((state.scroll_y - expected_scroll_y).abs() < 0.5);
+        assert_eq!(state.focused_idx(), 218);
+        assert!((state.scroll_y() - expected_scroll_y).abs() < 0.5);
     }
 }
 
@@ -4327,8 +4326,7 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     });
     {
         let state = app.tab_mut(thread_tab);
-        state.viewport_width = 1200.0;
-        state.viewport_height = 800.0;
+        state.set_viewport_size(1200.0, 800.0);
     }
 
     let renderer = iced::futures::executor::block_on(
@@ -4581,8 +4579,7 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
     });
     {
         let state = app.tab_mut(thread_tab);
-        state.viewport_width = 1400.0;
-        state.viewport_height = 1000.0;
+        state.set_viewport_size(1400.0, 1000.0);
         state.set_media_expanded_at_path(&[100], true);
         state.set_media_expanded_at_path(&[101], true);
     }
@@ -4697,7 +4694,7 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
     app.chan().archive.invalidate_negative_caches();
     {
         let state = app.tab_mut(thread_tab);
-        if let Some(t) = state.thread_data_mut() {
+        if let Some(mut t) = state.thread_data().cloned() {
             t.posts.push(Post {
                 no: 102,
                 resto: 100,
@@ -4714,10 +4711,10 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
                 tn_h: Some(250),
                 ..Default::default()
             });
+            state.set_thread_data(Some(t));
         }
         state.set_media_expanded_at_path(&[102], true);
-        state.viewport_width = 1600.0;
-        state.viewport_height = 1400.0;
+        state.set_viewport_size(1600.0, 1400.0);
     }
 
     let tall_limits = iced::advanced::layout::Limits::new(
@@ -4856,10 +4853,9 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
     )));
     {
         let state = app.tab_mut(thread_tab);
-        state.in_page_search_query = "needle".to_string();
-        state.in_page_search_highlight = true;
-        state.viewport_width = 1400.0;
-        state.viewport_height = 900.0;
+        state.set_in_page_search_query("needle".to_string());
+        state.set_in_page_search_highlight(true);
+        state.set_viewport_size(1400.0, 900.0);
     }
 
     let renderer = iced::futures::executor::block_on(
@@ -4962,8 +4958,7 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
     let _ = app.select_tab(container_tab);
     {
         let state = app.tab_mut(container_tab);
-        state.viewport_width = 1400.0;
-        state.viewport_height = 900.0;
+        state.set_viewport_size(1400.0, 900.0);
     }
     let _ = app.send(Message::Settings(
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Expand),
@@ -5151,7 +5146,7 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
     let _ = app.select_tab(board_tab);
     let _ = app.send(Message::QuickReply(QuickReplyMessage::Open));
     assert_eq!(
-        app.tab(board_tab).draft.destination,
+        app.tab(board_tab).draft().destination,
         Some(PostDestination::NewThread {
             board_code: "g".to_string(),
         }),
@@ -5186,15 +5181,15 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
         thread_no: 6100,
         post_no: 6105,
     }));
-    assert!(app.tab(board_tab).draft.is_open);
+    assert!(app.tab(board_tab).draft().is_open);
     assert_eq!(
-        app.tab(board_tab).draft.destination,
+        app.tab(board_tab).draft().destination,
         Some(PostDestination::Reply {
             board_code: "g".to_string(),
             thread_no: 6100,
         })
     );
-    assert_eq!(app.tab(board_tab).draft.comment.trim(), ">>6105");
+    assert_eq!(app.tab(board_tab).draft().comment.trim(), ">>6105");
 
     // Catalog tab sorted by Replies descending: #7200 (50 replies) comes before #7100 (10 replies),
     // and closed #7299 is excluded!
@@ -5253,13 +5248,13 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
     let _ = app.select_tab(catalog_tab);
     let _ = app.cmd(AppCommand::QuoteSelectedPost);
     assert_eq!(
-        app.tab(catalog_tab).draft.destination,
+        app.tab(catalog_tab).draft().destination,
         Some(PostDestination::Reply {
             board_code: "vt".to_string(),
             thread_no: 7200,
         })
     );
-    assert_eq!(app.tab(catalog_tab).draft.comment.trim(), ">>7200");
+    assert_eq!(app.tab(catalog_tab).draft().comment.trim(), ">>7200");
 
     // Archive tab remains strictly read-only (`available_post_destinations` is empty, `Open` refuses)
     let archive_tab = app.add_tab(
@@ -5269,7 +5264,7 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
     );
     let _ = app.select_tab(archive_tab);
     let _ = app.send(Message::QuickReply(QuickReplyMessage::Open));
-    assert!(!app.tab(archive_tab).draft.is_open);
+    assert!(!app.tab(archive_tab).draft().is_open);
 
     // 3. Container tab with multi-board child threads (`/g/ #8000`, `/g/ #8100`, `/vt/ #9000`, plus dead `/g/ #8999`):
     //    - Default on open = focused post's live thread (`/vt/ #9000`)
@@ -5360,7 +5355,7 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
 
     // Select container_tab (rebuilds `merged_posts`: idx 0=#8000, 1=#8100, 2=#9000, 3=#9001)
     let _ = app.select_tab(container_tab);
-    app.tab_mut(container_tab).focused_idx = 3; // Focused on #9001 in `/vt/ #9000`
+    app.tab_mut(container_tab).focus_item(3); // Focused on #9001 in `/vt/ #9000`
 
     {
         let topo = app.chan_topology();
@@ -5396,7 +5391,7 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
     // Open Quick Reply on Container -> defaults to focused post's thread (`Reply /vt/ #9000`)
     let _ = app.send(Message::QuickReply(QuickReplyMessage::Open));
     assert_eq!(
-        app.tab(container_tab).draft.destination,
+        app.tab(container_tab).draft().destination,
         Some(PostDestination::Reply {
             board_code: "vt".to_string(),
             thread_no: 9000,
@@ -5406,9 +5401,9 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
     // Scrolling with `k` (`NavigatePrev`) moves focus without silently mutating `draft.destination`!
     let _ = app.cmd(AppCommand::NavigatePrev);
     let _ = app.cmd(AppCommand::NavigatePrev);
-    assert_eq!(app.tab(container_tab).focused_idx, 1);
+    assert_eq!(app.tab(container_tab).focused_idx(), 1);
     assert_eq!(
-        app.tab(container_tab).draft.destination,
+        app.tab(container_tab).draft().destination,
         Some(PostDestination::Reply {
             board_code: "vt".to_string(),
             thread_no: 9000,
@@ -5432,7 +5427,7 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
         tab_id: container_tab,
         result: Ok(challenge),
     }));
-    assert!(app.tab(container_tab).draft.captcha_challenge.is_some());
+    assert!(app.tab(container_tab).draft().captcha_challenge.is_some());
 
     // Switching between two `Reply` targets on `/g/` (#8000 -> #8100) PRESERVES loaded CAPTCHA!
     let _ = app.send(Message::QuickReply(QuickReplyMessage::DestinationChanged(
@@ -5442,7 +5437,7 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
         },
     )));
     assert!(
-        app.tab(container_tab).draft.captcha_challenge.is_some(),
+        app.tab(container_tab).draft().captcha_challenge.is_some(),
         "Switching Reply targets on the same board must preserve CAPTCHA state"
     );
 
@@ -5453,7 +5448,7 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
         },
     )));
     assert!(
-        app.tab(container_tab).draft.captcha_challenge.is_none(),
+        app.tab(container_tab).draft().captcha_challenge.is_none(),
         "Switching Reply -> NewThread must invalidate CAPTCHA challenge"
     );
 
@@ -5465,15 +5460,15 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
         post_no: 8000,
     }));
     assert_eq!(
-        app.tab(container_tab).draft.destination,
+        app.tab(container_tab).draft().destination,
         Some(PostDestination::Reply {
             board_code: "g".to_string(),
             thread_no: 8000,
         })
     );
-    assert_eq!(app.tab(container_tab).draft.comment.trim(), ">>8000");
+    assert_eq!(app.tab(container_tab).draft().comment.trim(), ">>8000");
     assert_eq!(
-        app.tab(child_g1).draft.comment,
+        app.tab(child_g1).draft().comment,
         "",
         "Container draft must never mutate child Thread tab's independent PostDraft"
     );
@@ -5492,14 +5487,14 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
         post_no: 9001,
     }));
     assert_eq!(
-        app.tab(container_tab).draft.destination,
+        app.tab(container_tab).draft().destination,
         Some(PostDestination::Reply {
             board_code: "g".to_string(),
             thread_no: 8000,
         }),
         "Non-empty composer must keep PostDestination locked on subsequent click-quotes"
     );
-    let comment_body = app.tab(container_tab).draft.comment.clone();
+    let comment_body = app.tab(container_tab).draft().comment.clone();
     assert!(comment_body.contains(">>8000"));
     assert!(comment_body.contains(">>8100"));
     assert!(comment_body.contains(">>>/vt/9001"));
@@ -5526,17 +5521,17 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
         assert_eq!(selected.as_ref().map(|o| o.is_dead), Some(true));
     }
     let _ = app.send(Message::QuickReply(QuickReplyMessage::LoadCaptcha));
-    assert!(!app.tab(container_tab).draft.is_loading_captcha);
+    assert!(!app.tab(container_tab).draft().is_loading_captcha);
     assert!(
         app.tab(container_tab)
-            .draft
+            .draft()
             .status_error
             .as_deref()
             .is_some_and(|e| e.contains("Target thread is closed or 404"))
     );
     let _ = app.send(Message::QuickReply(QuickReplyMessage::Submit));
-    assert!(!app.tab(container_tab).draft.is_submitting);
-    assert_eq!(app.tab(container_tab).draft.comment, comment_body);
+    assert!(!app.tab(container_tab).draft().is_submitting);
+    assert_eq!(app.tab(container_tab).draft().comment, comment_body);
 
     // 5. Switch destination to live `/g/ #8100` and submit Reply from `container_tab`:
     //    - Focus stays on `container_tab`
@@ -5550,8 +5545,8 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
         },
     )));
     let stale_instant = std::time::Instant::now() - std::time::Duration::from_secs(120);
-    app.tab_mut(child_g2).thread_session_mut().last_refresh_at = stale_instant;
-    app.tab_mut(child_vt).thread_session_mut().last_refresh_at = stale_instant;
+    app.tab_mut(child_g2).set_last_refresh_at(stale_instant);
+    app.tab_mut(child_vt).set_last_refresh_at(stale_instant);
     app.chan_mut().is_refreshing = false;
 
     let _ = app.send(Message::QuickReply(QuickReplyMessage::PostSubmitted {
@@ -5574,7 +5569,7 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
         "Submitting a Reply from Container must keep focus on the Container tab"
     );
     assert!(
-        !app.tab(container_tab).draft.is_open,
+        !app.tab(container_tab).draft().is_open,
         "Container Quick Reply should close after submit when keep_open is false"
     );
     assert!(
@@ -5590,7 +5585,7 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
         "Submitting a Reply to /g/ #8100 from Container must also refresh open live Thread tab child_g2"
     );
     assert!(
-        app.tab(child_g2).you_posts.contains_key(&8155),
+        app.tab(child_g2).you_posts().contains_key(&8155),
         "Matching open Thread tab must immediately know about the newly submitted (You) post"
     );
     assert_eq!(
@@ -5708,7 +5703,7 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
             ])),
         });
         let _ = draw_blue_px(&app, &mut tree);
-        app.tab_mut(t).focused_idx = 0;
+        app.tab_mut(t).focus_item(0);
         let _ = app.cmd(AppCommand::TogglePostYou);
         let reused = draw_blue_px(&app, &mut tree);
         let fresh = draw_blue_px(&app, &mut iced::advanced::widget::Tree::empty());
@@ -6044,7 +6039,7 @@ fn test_virtualized_container_and_thread_image_posts_exact_height_and_jk_scroll_
         for _ in 0..16 {
             let _ = app.cmd(AppCommand::NavigatePrev);
             let _ = app.send(Message::ProcessPendingFrameLifecycle);
-            let idx = app.tab(active_tab).focused_idx;
+            let idx = app.tab(active_tab).focused_idx();
             let post_no = if is_container {
                 app.tab(active_tab).merged_posts()[idx].post.no
             } else {
@@ -6207,8 +6202,7 @@ fn test_post_card_delegates_layout_and_geometry_to_universal_card_and_spec() {
         result: Ok(Thread::new(vec![op.clone(), reply.clone()])),
     });
     app.tab_mut(tab_id)
-        .you_posts
-        .insert(950_000, "Developer".to_string());
+        .record_live_you_post(None, 950_000, "Developer");
 
     let win_size = Size::new(1280.0, 840.0);
     let viewport = Rectangle::with_size(win_size);
@@ -6543,8 +6537,10 @@ fn test_post_stream_thread_container_and_nested_reply_full_resolution_zoom() {
             .clear();
         {
             let st = app.tab_mut(active_tab);
-            st.viewport_width = laid_out_card.viewport_screen_bounds.width;
-            st.viewport_height = laid_out_card.viewport_screen_bounds.height;
+            st.set_viewport_size(
+                laid_out_card.viewport_screen_bounds.width,
+                laid_out_card.viewport_screen_bounds.height,
+            );
         }
         let est_1to1_h = {
             let st = app.tab(active_tab);
@@ -6799,7 +6795,7 @@ fn test_chan_body_line_highlighter_and_hydrated_selectable_body_integration() {
     }
     assert!(
         app.tab(tab_id)
-            .nested_quotes
+            .nested_quotes()
             .contains(&(vec![970_001], 970_000)),
         "Single-click release on >>970000 in SelectableBody must expand inline nested quote"
     );
@@ -6852,7 +6848,7 @@ fn test_chan_body_line_highlighter_and_hydrated_selectable_body_integration() {
     }
     assert!(
         app.tab(tab_id)
-            .nested_quotes
+            .nested_quotes()
             .contains(&(vec![970_001], 970_000)),
         "Drag-selection release over >>970000 must NOT toggle/collapse inline nested quote"
     );
@@ -6930,8 +6926,8 @@ async fn test_post_stream_projects_virtual_stream_subkey_and_mounts_keyed_virtua
     let _ = app.cmd(AppCommand::ToggleInlineExpand);
     let _ = app.cmd(AppCommand::ToggleMediaZoom);
 
-    // Verify `TabSession.stream` directly owns root + `NestedReplyPath` sub_focus & FullResolution media
-    let vs = &app.tab(thread_id).stream;
+    // Verify `TabSession::stream()` directly owns root + `NestedReplyPath` sub_focus & FullResolution media
+    let vs = app.tab(thread_id).stream();
     assert_eq!(vs.focused_idx, 0);
     assert_eq!(vs.sub_focus, Some(vec![880_000, 880_001]));
     assert_eq!(
@@ -7361,8 +7357,8 @@ async fn test_fast_auto_scroll_on_large_thread_never_exceeds_single_redraw_inval
                     "Frame {frame_idx} hit 3 consecutive RedrawRequested invalidations! \
                      msgs={}, invalidation={invalidation:?}, scroll_y={:.1}, focused_idx={}",
                     msgs.len(),
-                    app.tab(thread_tab).scroll_y,
-                    app.tab(thread_tab).focused_idx,
+                    app.tab(thread_tab).scroll_y(),
+                    app.tab(thread_tab).focused_idx(),
                 );
             }
 
@@ -7432,9 +7428,9 @@ async fn test_fast_auto_scroll_on_large_thread_never_exceeds_single_redraw_inval
     let p95_ms = sorted_ms[(sorted_ms.len() * 95) / 100];
     let p99_ms = sorted_ms[(sorted_ms.len() * 99) / 100];
     let max_ms = *sorted_ms.last().unwrap_or(&0.0);
-    let final_scroll_y = app.tab(thread_tab).scroll_y;
-    let final_focused_idx = app.tab(thread_tab).focused_idx;
-    let final_content_h = app.tab(thread_tab).content_height;
+    let final_scroll_y = app.tab(thread_tab).scroll_y();
+    let final_focused_idx = app.tab(thread_tab).focused_idx();
+    let final_content_h = app.tab(thread_tab).content_height();
 
     println!(
         "[AutoScroll 1200-post / 400-image / 100-scroll benchmark] \
@@ -7981,12 +7977,11 @@ async fn test_iced_returning_to_main_post_from_many_nested_posts_targets_main_po
 
     app.tab_mut(tab_id)
         .set_thread_data(Some(rschan::model::api::Thread::new(posts)));
-    app.tab_mut(tab_id).viewport_width = 1000.0;
-    app.tab_mut(tab_id).viewport_height = 680.0;
+    app.tab_mut(tab_id).set_viewport_size(1000.0, 680.0);
 
     // Expand all 16 nested replies under #940000 via `c`
     let _ = app.cmd(rschan::model::command::AppCommand::TogglePostNesting);
-    assert_eq!(app.tab(tab_id).nested_quotes.len(), 16);
+    assert_eq!(app.tab(tab_id).nested_quotes().len(), 16);
     app.ensure_comment_contents(tab_id);
 
     let renderer = <iced::Renderer as Headless>::new(
@@ -8047,7 +8042,7 @@ async fn test_iced_returning_to_main_post_from_many_nested_posts_targets_main_po
 
     // `pending_scroll_realign` must record `FocusBody` (not `FocusStep` on the 1,500px outer card!)
     assert_eq!(
-        app.tab(tab_id).stream.pending_scroll_realign,
+        app.tab(tab_id).stream().pending_scroll_realign,
         Some(rschan::bough_core::StreamScrollTarget::FocusBody {
             index: thread_no as usize,
             sub_key: None,
@@ -8361,9 +8356,9 @@ async fn test_iced_one_to_one_expanded_image_2d_middle_click_autoscroll() {
         hscroll_translation.x
     );
     assert!(
-        app.tab(tab_id).scroll_y > 40.0,
+        app.tab(tab_id).scroll_y() > 40.0,
         "Iced 1:1 expanded image must also autoscroll the enclosing vertical stream (got scroll_y={:.1})",
-        app.tab(tab_id).scroll_y
+        app.tab(tab_id).scroll_y()
     );
 
     // Press Escape to cancel autoscroll -> subsequent frames must keep both scroll_x and scroll_y stationary!
@@ -8385,7 +8380,7 @@ async fn test_iced_one_to_one_expanded_image_2d_middle_click_autoscroll() {
         )],
     );
     let settled_x = hscroll_translation.x;
-    let settled_y = app.tab(tab_id).scroll_y;
+    let settled_y = app.tab(tab_id).scroll_y();
     for _ in 0..4 {
         sim_now += Duration::from_millis(24);
         dispatch_events(
@@ -8420,9 +8415,9 @@ async fn test_iced_one_to_one_expanded_image_2d_middle_click_autoscroll() {
         }
     };
     assert!(
-        (after_cancel_x - settled_x).abs() < 0.5 && (app.tab(tab_id).scroll_y - settled_y).abs() < 0.5,
+        (after_cancel_x - settled_x).abs() < 0.5 && (app.tab(tab_id).scroll_y() - settled_y).abs() < 0.5,
         "pressing Escape must cancel both horizontal and vertical 1:1 autoscroll ({settled_x:.1}->{after_cancel_x:.1}, {settled_y:.1}->{:.1})",
-        app.tab(tab_id).scroll_y
+        app.tab(tab_id).scroll_y()
     );
 }
 
@@ -8482,12 +8477,12 @@ fn test_iced_async_screenshot_shows_immediate_in_progress_status_then_drains_png
         false,
     );
     assert_eq!(
-        app.tab(t_id).screenshot_status.as_deref(),
+        app.tab(t_id).screenshot_status(),
         Some("⏳ Capturing screenshot..."),
         "Pressing Shift+S in bough-iced must immediately set in-progress status before worker completion drains"
     );
     assert!(
-        app.tab(t_id).screenshot_status_set_at.is_none(),
+        app.tab(t_id).screenshot_status_set_at().is_none(),
         "In-progress status must not start expiration timer before completion"
     );
     assert!(
@@ -8502,12 +8497,12 @@ fn test_iced_async_screenshot_shows_immediate_in_progress_status_then_drains_png
     );
     assert_eq!(app.pending_screenshot_count(), 0);
 
-    let status = app.tab(t_id).screenshot_status.clone().unwrap_or_default();
+    let status = app.tab(t_id).screenshot_status().unwrap_or_default().to_string();
     assert!(
         status.starts_with("📸 Saved & Copied ("),
         "Tab screenshot_status must update to Saved & Copied after drain, got {status:?}"
     );
-    assert!(app.tab(t_id).screenshot_status_set_at.is_some());
+    assert!(app.tab(t_id).screenshot_status_set_at().is_some());
     assert!(matches!(
         app.last_clipboard_content(),
         Some(iced::clipboard::Content::Image(_))
@@ -8713,7 +8708,7 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
     let status = shell
         .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tid))
-        .and_then(|s| s.screenshot_status.as_deref())
+        .and_then(|s| s.screenshot_status())
         .unwrap_or("");
     assert!(
         status.contains("-p940200.png"),

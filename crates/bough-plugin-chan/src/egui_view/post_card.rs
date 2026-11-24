@@ -406,7 +406,7 @@ pub fn render_stream_post_card(
     let current_path = vec![post_key];
 
     let is_focused = !for_screenshot
-        && idx == env.session.focused_idx
+        && idx == env.session.focused_idx()
         && env.session.focused_nested_path().is_none();
     let show_matched = !for_screenshot && is_matched;
     let is_you = env.session.is_you_post(post.no);
@@ -461,15 +461,14 @@ pub fn render_stream_post_card(
         .get(&post_key)
         .unwrap_or(&empty_replies);
 
-    let child_posts = collect_direct_nested_children(&current_path, &env.session.nested_quotes);
+    let child_posts = collect_direct_nested_children(&current_path, env.session.nested_quotes());
     let has_nested = !child_posts.is_empty();
 
     let delete_confirm_opt: Option<&DeleteConfirmationState> = if for_screenshot {
         None
     } else {
         env.session
-            .delete_confirm
-            .as_ref()
+            .delete_confirm()
             .filter(|dc| dc.post_no == post.no)
     };
 
@@ -676,7 +675,7 @@ pub fn render_stream_post_card(
                     env.tab_id,
                     replies_to_this,
                     &path_for_pills,
-                    &env.session.you_posts,
+                    env.session.you_posts(),
                     (11.0 * scale).round(),
                     &p,
                     for_screenshot,
@@ -703,8 +702,8 @@ pub fn render_stream_post_card(
                     comment_cache,
                     com_str,
                     is_clean,
-                    &env.session.you_posts,
-                    env.session.body_pool_clear_epoch,
+                    env.session.you_posts(),
+                    env.session.dirty_all_epoch(),
                     &path_for_com,
                     13.0,
                     scale,
@@ -782,7 +781,7 @@ fn compute_nested_children_min_inner_width(
     parent_path: &[u64],
     parent_avail_inner_w: f32,
 ) -> f32 {
-    let child_nos = collect_direct_nested_children(parent_path, &env.session.nested_quotes);
+    let child_nos = collect_direct_nested_children(parent_path, env.session.nested_quotes());
     if child_nos.is_empty() {
         return 0.0;
     }
@@ -810,7 +809,7 @@ fn compute_nested_children_min_inner_width(
     for quoted_no in child_nos {
         let is_cross = crate::model::api::post::is_cross_thread_child_key(quoted_no);
         if is_cross {
-            match env.session.cross_quote_states.get(&quoted_no) {
+            match env.session.cross_quote_states().get(&quoted_no) {
                 Some(
                     crate::model::session::CrossQuoteState::Loading { .. }
                     | crate::model::session::CrossQuoteState::NotFound { .. }
@@ -891,7 +890,7 @@ fn compute_nested_children_min_inner_width(
 
         let nested_replies = if is_cross {
             env.session
-                .cross_threads_replies
+                .cross_threads_replies()
                 .get(&(child_board.to_string(), child_thread_no))
                 .and_then(|m| m.get(&quoted_post.stream_key()))
                 .unwrap_or(&empty_replies)
@@ -967,7 +966,7 @@ fn render_nested_replies_recursive(
     nested_slot_sink: &mut Vec<NestedSlotEntry>,
     out_messages: &mut Vec<Message>,
 ) {
-    let child_nos = collect_direct_nested_children(parent_path, &env.session.nested_quotes);
+    let child_nos = collect_direct_nested_children(parent_path, env.session.nested_quotes());
     if child_nos.is_empty() {
         return;
     }
@@ -992,7 +991,7 @@ fn render_nested_replies_recursive(
                 domain,
                 url,
                 ..
-            }) = env.session.cross_quote_states.get(&quoted_no)
+            }) = env.session.cross_quote_states().get(&quoted_no)
             {
                 let disp = crate::model::api::post::format_post_key_display(*post_key);
                 let quote_hdr = format!("↳ /{board_code}/#{disp}");
@@ -1074,7 +1073,7 @@ fn render_nested_replies_recursive(
 
             let status_card_opt: Option<(String, bool)> = match env
                 .session
-                .cross_quote_states
+                .cross_quote_states()
                 .get(&quoted_no)
             {
                 Some(crate::model::session::CrossQuoteState::Loading {
@@ -1279,7 +1278,7 @@ fn render_nested_replies_recursive(
             let empty_replies = Vec::new();
             let nested_replies = if is_cross {
                 env.session
-                    .cross_threads_replies
+                    .cross_threads_replies()
                     .get(&(child_board.to_string(), child_thread_no))
                     .and_then(|m| m.get(&quoted_post.stream_key()))
                     .unwrap_or(&empty_replies)
@@ -1289,7 +1288,7 @@ fn render_nested_replies_recursive(
                     .get(&quoted_post.stream_key())
                     .unwrap_or(&empty_replies)
             };
-            let deeper = collect_direct_nested_children(&child_path, &env.session.nested_quotes);
+            let deeper = collect_direct_nested_children(&child_path, env.session.nested_quotes());
             let has_deeper = !deeper.is_empty();
 
             let padding = CardPadding {
@@ -1542,7 +1541,7 @@ fn render_nested_replies_recursive(
                             com_str,
                             is_clean,
                             child_you_map,
-                            env.session.body_pool_clear_epoch,
+                            env.session.dirty_all_epoch(),
                             &path_for_com,
                             11.0,
                             scale,

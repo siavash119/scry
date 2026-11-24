@@ -1510,8 +1510,7 @@ fn build_stream_post_universal_card_spec_inner<'a>(
     };
 
     let extra_header_height = if session
-        .delete_confirm
-        .as_ref()
+        .delete_confirm()
         .is_some_and(|dc| dc.post_no == post.no)
     {
         44.0
@@ -1534,7 +1533,7 @@ fn build_stream_post_universal_card_spec_inner<'a>(
         .map(|replies| {
             let sample = if exact_shaping {
                 let has_you_reply =
-                    replies.iter().any(|r_no| session.you_posts.contains_key(r_no));
+                    replies.iter().any(|r_no| session.you_posts().contains_key(r_no));
                 let disp = crate::model::api::post::format_post_key_display(replies[0]);
                 if has_you_reply {
                     Cow::Owned(format!(">>{} (You)", disp))
@@ -1566,11 +1565,11 @@ fn build_stream_post_universal_card_spec_inner<'a>(
         None
     };
 
-    let nested_children_count = if session.nested_quotes.is_empty() {
+    let nested_children_count = if session.nested_quotes().is_empty() {
         0
     } else {
         session
-            .nested_quotes
+            .nested_quotes()
             .iter()
             .filter(|(path, _)| path.first().copied() == Some(post_key))
             .count()
@@ -1604,7 +1603,8 @@ fn build_stream_post_universal_card_spec_inner<'a>(
 }
 
 /// Computes the `u64` geometry cache key via [`bough_iced::compute_stream_geometry_key`]
-/// covering every state field that changes `PostCard` geometry.
+/// covering global stream parameters (single-post mutations evict individual items via
+/// [`ModelTabSession::dirty_posts_since`] without wiping unrelated cards' measured heights).
 pub fn layout_geometry_key_with_card_width(
     session: &ModelTabSession,
     viewport_width: f32,
@@ -1616,19 +1616,11 @@ pub fn layout_geometry_key_with_card_width(
 ) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     is_container.hash(&mut hasher);
-    session.show_archive_subposts.hash(&mut hasher);
-    session.stream_fingerprint().hash(&mut hasher);
-    session.stream.expansion_state_hash().hash(&mut hasher);
-    session.nested_quotes.hash(&mut hasher);
-    session.cross_quote_generation.hash(&mut hasher);
-    session.you_posts.len().hash(&mut hasher);
-    session.in_page_search_highlight.hash(&mut hasher);
-    if session.in_page_search_highlight {
-        session.in_page_search_query.trim().hash(&mut hasher);
-    }
-    if let Some(ref dc) = session.delete_confirm {
-        dc.post_no.hash(&mut hasher);
-        dc.error.hash(&mut hasher);
+    session.show_archive_subposts().hash(&mut hasher);
+    session.dirty_all_epoch().hash(&mut hasher);
+    session.in_page_search_highlight().hash(&mut hasher);
+    if session.in_page_search_highlight() {
+        session.in_page_search_query().trim().hash(&mut hasher);
     }
     bough_iced::compute_stream_geometry_key(
         viewport_width,
@@ -1637,7 +1629,7 @@ pub fn layout_geometry_key_with_card_width(
         width_mode,
         max_card_width,
         hasher.finish(),
-        !session.is_media_expansion_empty(),
+        true,
     )
 }
 
@@ -1694,15 +1686,15 @@ pub fn estimate_post_card_height(
 ) -> f32 {
     let vw = if params.viewport_width > 120.0 {
         params.viewport_width
-    } else if session.viewport_width > 120.0 {
-        session.viewport_width
+    } else if session.viewport_width() > 120.0 {
+        session.viewport_width()
     } else {
         900.0
     };
     let vh = if params.viewport_height > 120.0 {
         params.viewport_height
-    } else if session.viewport_height > 120.0 {
-        session.viewport_height
+    } else if session.viewport_height() > 120.0 {
+        session.viewport_height()
     } else {
         700.0
     };
@@ -1728,9 +1720,9 @@ pub fn estimate_post_card_height(
     let exact_shaping = bough_core::is_within_geometry_lookahead(
         item.index,
         total_stream_len,
-        Some(session.focused_idx),
-        session.scroll_y,
-        session.content_height,
+        Some(session.focused_idx()),
+        session.scroll_y(),
+        session.content_height(),
     );
 
     let (w, h) = compute_stream_post_card_geometry(

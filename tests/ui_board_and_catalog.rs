@@ -34,7 +34,7 @@ fn test_o_keybind_from_board_view_opens_thread_not_expand_image() {
         }],
     };
     app.tab_mut(board_tab_id).set_board_data(Some(board_index));
-    app.tab_mut(board_tab_id).focused_idx = 0;
+    app.tab_mut(board_tab_id).focus_item(0);
 
     // 3. Press 'o' (OpenSelected) from board view
     let _ = app.cmd(AppCommand::OpenSelected);
@@ -85,7 +85,7 @@ fn test_e_keybind_from_board_view_expands_image_and_toggles() {
         }],
     };
     app.tab_mut(board_tab_id).set_board_data(Some(board_index));
-    app.tab_mut(board_tab_id).focused_idx = 0;
+    app.tab_mut(board_tab_id).focus_item(0);
 
     // 3. Initially not expanded; ToggleMediaZoom ('z') is strictly a no-op on BoardView!
     assert!(app.tab(board_tab_id).is_media_expansion_empty());
@@ -167,7 +167,7 @@ fn test_e_keybind_from_board_view_opens_video() {
         }],
     };
     app.tab_mut(board_tab_id).set_board_data(Some(board_index));
-    app.tab_mut(board_tab_id).focused_idx = 0;
+    app.tab_mut(board_tab_id).focus_item(0);
 
     // Press 'e' on video -> dispatches download_and_open_video task without panicking
     let _ = app.cmd(AppCommand::ToggleInlineExpand);
@@ -475,19 +475,19 @@ fn test_refreshing_board_view_tab_scrolls_back_to_top() {
     // Initial state: scrolled down and focused on thread 5
     {
         let state = app.tab_mut(t1);
-        state.scroll_y = 520.0;
-        state.focused_idx = 5;
+        state.set_scroll_y(520.0);
+        state.focus_item(5);
     }
 
     // 1. Refreshing board view via BoardMessage::Refresh resets scroll_y and focused_idx to 0
     let _ = app.send(Message::Board(BoardMessage::Refresh));
     assert_eq!(
-        app.tab(t1).scroll_y,
+        app.tab(t1).scroll_y(),
         0.0,
         "Refreshing board must scroll back to top"
     );
     assert_eq!(
-        app.tab(t1).focused_idx,
+        app.tab(t1).focused_idx(),
         0,
         "Focused idx must reset to 0 on refresh"
     );
@@ -508,21 +508,21 @@ fn test_refreshing_board_view_tab_scrolls_back_to_top() {
         tab_id: t1,
         result: Ok(index_page),
     });
-    assert_eq!(app.tab(t1).scroll_y, 0.0);
-    assert_eq!(app.tab(t1).focused_idx, 0);
+    assert_eq!(app.tab(t1).scroll_y(), 0.0);
+    assert_eq!(app.tab(t1).focused_idx(), 0);
 
     // 3. User scrolls down again
-    app.tab_mut(t1).scroll_y = 350.0;
-    app.tab_mut(t1).focused_idx = 3;
+    app.tab_mut(t1).set_scroll_y(350.0);
+    app.tab_mut(t1).focus_item(3);
 
     // 4. Refreshing via Message::RefreshCurrentTab (toolbar / 'r' keybind) also resets scroll_y to 0.0
     let _ = app.send(Message::RefreshCurrentTab);
     assert_eq!(
-        app.tab(t1).scroll_y,
+        app.tab(t1).scroll_y(),
         0.0,
         "Manual refresh must scroll back to top"
     );
-    assert_eq!(app.tab(t1).focused_idx, 0);
+    assert_eq!(app.tab(t1).focused_idx(), 0);
 
     let _ = app.view();
 }
@@ -646,7 +646,7 @@ fn test_catalog_view_rendering_and_sorting() {
     let _ = app.send(Message::Catalog(
         rschan::gui::components::catalog_view::CatalogMessage::FilterChanged("Desktop".to_string()),
     ));
-    assert_eq!(app.tab(tab_id).search_filter, "Desktop");
+    assert_eq!(app.tab(tab_id).search_filter(), "Desktop");
 }
 
 #[test]
@@ -804,12 +804,12 @@ fn test_catalog_view_only_selects_single_post() {
         let state = app.tab(tab_id);
         let visible = state.visible_catalog_threads("g", &app.chan().compiled_filters);
         assert!(visible.len() > 1);
-        assert_eq!(state.focused_idx, 0);
+        assert_eq!(state.focused_idx(), 0);
     }
 
     // 2. Step forward with j: focused_idx should increment by 1
     let _ = app.cmd(AppCommand::NavigateNext);
-    assert_eq!(app.tab(tab_id).focused_idx, 1);
+    assert_eq!(app.tab(tab_id).focused_idx(), 1);
 
     // Verify view renders cleanly with single selection
     let _view = app.view();
@@ -819,15 +819,15 @@ fn test_catalog_view_only_selects_single_post() {
     let _ = app.send(Message::CatalogSortChanged(
         rschan::gui::app::state::CatalogSort::Replies,
     ));
-    assert_eq!(app.tab(tab_id).focused_idx, 0);
+    assert_eq!(app.tab(tab_id).focused_idx(), 0);
 
     // 4. Step forward again with j
     let _ = app.cmd(AppCommand::NavigateNext);
-    assert_eq!(app.tab(tab_id).focused_idx, 1);
+    assert_eq!(app.tab(tab_id).focused_idx(), 1);
 
     // 5. Step backward with k
     let _ = app.cmd(AppCommand::NavigatePrev);
-    assert_eq!(app.tab(tab_id).focused_idx, 0);
+    assert_eq!(app.tab(tab_id).focused_idx(), 0);
 }
 
 #[test]
@@ -917,7 +917,7 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
         ],
     };
     app.tab_mut(board_tab_id).set_board_data(Some(board_index));
-    app.tab_mut(board_tab_id).focused_idx = 0;
+    app.tab_mut(board_tab_id).focus_item(0);
 
     // 1. Test Ctrl+g keybind in board view: opens thread 1001 in background
     let _ = app.cmd(AppCommand::OpenThreadBackground);
@@ -1061,7 +1061,7 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
         tab_id: catalog_tab_id,
         result: Ok(catalog_response),
     });
-    app.tab_mut(catalog_tab_id).focused_idx = 0;
+    app.tab_mut(catalog_tab_id).focus_item(0);
 
     // Ctrl+g in catalog view
     let _ = app.cmd(AppCommand::OpenThreadBackground);
@@ -1171,7 +1171,7 @@ fn test_catalog_in_page_search_and_filter() {
         let visible = state.visible_catalog_threads("g", &app.chan().compiled_filters);
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].no, 102);
-        assert_eq!(state.focused_idx, 0);
+        assert_eq!(state.focused_idx(), 0);
     }
 
     // Clear filter
@@ -1201,7 +1201,7 @@ fn test_catalog_in_page_search_and_filter() {
 
     // Navigate to next search match ('n')
     let _ = app.shell_cmd(rschan::bough_core::ShellCommand::FindNext);
-    assert_eq!(app.tab(catalog_tab_id).focused_idx, 1);
+    assert_eq!(app.tab(catalog_tab_id).focused_idx(), 1);
 
     // Verify view renders with match highlighting without panics
     let _view = app.view();
@@ -1217,5 +1217,5 @@ fn test_catalog_in_page_search_and_filter() {
     }
 
     let _ = app.shell_cmd(rschan::bough_core::ShellCommand::FindNext);
-    assert_eq!(app.tab(catalog_tab_id).focused_idx, 2);
+    assert_eq!(app.tab(catalog_tab_id).focused_idx(), 2);
 }

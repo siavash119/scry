@@ -442,15 +442,10 @@ impl TestApp {
         });
         let id = id_opt.expect("focused window exists");
         if has_session {
-            let vp_w = self.chan().default_state.viewport_width;
-            let vp_h = self.chan().default_state.viewport_height;
+            let vp_w = self.chan().default_state.viewport_width();
+            let vp_h = self.chan().default_state.viewport_height();
             let st = self.tabs_mut().entry_or_default(id, is_priv);
-            if st.viewport_width <= 0.0 {
-                st.viewport_width = vp_w;
-            }
-            if st.viewport_height <= 0.0 {
-                st.viewport_height = vp_h;
-            }
+            st.ensure_default_viewport(vp_w, vp_h);
         }
         id
     }
@@ -471,15 +466,10 @@ impl TestApp {
         });
         let id = id_opt.expect("focused window exists");
         if has_session {
-            let vp_w = self.chan().default_state.viewport_width;
-            let vp_h = self.chan().default_state.viewport_height;
+            let vp_w = self.chan().default_state.viewport_width();
+            let vp_h = self.chan().default_state.viewport_height();
             let st = self.tabs_mut().entry_or_default(id, true);
-            if st.viewport_width <= 0.0 {
-                st.viewport_width = vp_w;
-            }
-            if st.viewport_height <= 0.0 {
-                st.viewport_height = vp_h;
-            }
+            st.ensure_default_viewport(vp_w, vp_h);
         }
         id
     }
@@ -492,15 +482,10 @@ impl TestApp {
             select: true,
         });
         let id = id_opt.expect("focused window exists");
-        let vp_w = self.chan().default_state.viewport_width;
-        let vp_h = self.chan().default_state.viewport_height;
+        let vp_w = self.chan().default_state.viewport_width();
+        let vp_h = self.chan().default_state.viewport_height();
         let st = self.tabs_mut().entry_or_default(id, is_priv);
-        if st.viewport_width <= 0.0 {
-            st.viewport_width = vp_w;
-        }
-        if st.viewport_height <= 0.0 {
-            st.viewport_height = vp_h;
-        }
+        st.ensure_default_viewport(vp_w, vp_h);
         id
     }
 

@@ -75,7 +75,8 @@ pub fn ui_board_view(
                 board_code.to_string(),
             )));
         }
-        if ui_toolbar_toggle_button(left_ui, "✏ New Thread", session.draft.is_open, &p).clicked() {
+        if ui_toolbar_toggle_button(left_ui, "✏ New Thread", session.draft().is_open, &p).clicked()
+        {
             out_messages.push(Message::Board(BoardMessage::ToggleQuickReply));
         }
 
@@ -94,14 +95,14 @@ pub fn ui_board_view(
             ui_toolbar_disabled_button(right_ui, "◀ Prev", &p);
         }
         if let Some(next_filter) =
-            ui_toolbar_filter_input(right_ui, tab_id, &session.search_filter, &p)
+            ui_toolbar_filter_input(right_ui, tab_id, session.search_filter(), &p)
         {
             out_messages.push(Message::Board(BoardMessage::FilterChanged(next_filter)));
         }
     });
 
-    let highlight_matches: BTreeSet<usize> = if session.in_page_search_highlight
-        && !session.in_page_search_query.trim().is_empty()
+    let highlight_matches: BTreeSet<usize> = if session.in_page_search_highlight()
+        && !session.in_page_search_query().trim().is_empty()
     {
         session
             .matching_visible_post_indices(board_code, &core.compiled_filters)
@@ -185,7 +186,7 @@ pub fn ui_board_view(
                 if !is_thread_visible(
                     thread,
                     board_code,
-                    &session.search_filter,
+                    session.search_filter(),
                     &core.compiled_filters,
                 ) {
                     continue;
@@ -194,7 +195,7 @@ pub fn ui_board_view(
                     continue;
                 };
 
-                let is_focused = idx == session.focused_idx;
+                let is_focused = idx == session.focused_idx();
                 let is_root_focused = is_focused && session.focused_nested_path().is_none();
                 let is_matched = highlight_matches.contains(&idx);
                 let thread_no = op.no;
@@ -253,8 +254,7 @@ pub fn ui_board_view(
                 let stats_label = format!("💬 {replies_count}  🖼 {images_count}");
 
                 let delete_confirm_opt = session
-                    .delete_confirm
-                    .as_ref()
+                    .delete_confirm()
                     .filter(|dc| dc.post_no == op.no);
 
                 let padding = CardPadding {
@@ -608,8 +608,8 @@ pub fn ui_board_view(
                                     Some(comment_cache),
                                     raw_com,
                                     false,
-                                    &session.you_posts,
-                                    session.body_pool_clear_epoch,
+                                    session.you_posts(),
+                                    session.dirty_all_epoch(),
                                     &path_for_com,
                                     13.0,
                                     scale,
@@ -766,8 +766,8 @@ pub fn ui_board_view(
 
     let is_animating_board = now_time < tab_cache.board_animating_until;
     if !is_animating_board
-        && ((session.scroll_y - actual_scroll_y).abs() >= 1.0
-            || (session.viewport_height - actual_vp.height()).abs() >= 1.0)
+        && ((session.scroll_y() - actual_scroll_y).abs() >= 1.0
+            || (session.viewport_height() - actual_vp.height()).abs() >= 1.0)
     {
         out_messages.push(Message::Board(BoardMessage::Scrolled(StreamViewport {
             scroll_y: actual_scroll_y,
@@ -1015,8 +1015,8 @@ fn render_board_preview_reply(
                         Some(comment_cache),
                         raw_com,
                         false,
-                        &session.you_posts,
-                        session.body_pool_clear_epoch,
+                        session.you_posts(),
+                        session.dirty_all_epoch(),
                         &path_for_com,
                         11.0,
                         scale,

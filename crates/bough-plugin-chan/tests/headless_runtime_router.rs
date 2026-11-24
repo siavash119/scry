@@ -349,7 +349,7 @@ async fn test_headless_chan_core_url_routing_async_loads_badges_container_and_fe
         h.router
             .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(thread_tid))
-            .map(|s| s.focused_idx),
+            .map(|s| s.focused_idx()),
         Some(1),
         "#p110203755 URL fragment must focus reply #110203755"
     );
@@ -917,7 +917,7 @@ async fn test_headless_chan_core_clipboard_file_dialogs_and_subscriptions() {
         h.router
             .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tid))
-            .is_some_and(|s| s.draft.clipboard_image_png.is_some()),
+            .is_some_and(|s| s.draft().clipboard_image_png.is_some()),
         "Clipboard PNG bytes must attach in memory to PostDraft"
     );
 
@@ -1403,7 +1403,7 @@ async fn test_headless_chan_core_declarative_settings_and_screenshot_pipeline() 
         h.router
             .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tid))
-            .and_then(|s| s.screenshot_status.as_deref()),
+            .and_then(|s| s.screenshot_status()),
         Some("⏳ Capturing screenshot...")
     );
     assert_eq!(turn1_out.screenshot_requests.len(), 1);
@@ -1444,7 +1444,7 @@ async fn test_headless_chan_core_declarative_settings_and_screenshot_pipeline() 
         .router
         .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(tid))
-        .and_then(|s| s.screenshot_status.clone())
+        .and_then(|s| s.screenshot_status().map(str::to_string))
         .unwrap_or_default();
     assert!(
         status.contains("Saved & Copied"),
@@ -2160,7 +2160,7 @@ async fn test_zero_gui_non_iced_plugin_view_harness_with_chan_and_notes_cores() 
         .router
         .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
         .and_then(|t| t.get(th_tid))
-        .and_then(|s| s.screenshot_status.clone())
+        .and_then(|s| s.screenshot_status().map(str::to_string))
         .unwrap_or_default();
     assert!(
         shot_status.contains("Screenshot rasterizer not implemented"),
@@ -2504,7 +2504,7 @@ async fn test_out_of_order_screenshot_completions_save_both_files_while_newer_wi
         h.router
             .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
             .and_then(|t| t.get(tid))
-            .and_then(|s| s.screenshot_status.as_deref()),
+            .and_then(|s| s.screenshot_status()),
         Some(format!("📸 Saved & Copied ({job2_filename})").as_str()),
         "Older screenshot seq 1 completing second must NOT clobber newer seq 2 status banner"
     );

@@ -104,7 +104,7 @@ pub(crate) fn quick_reply_panel_meta(
 ) -> Option<EguiPanelMeta> {
     let tid = target_tab?;
     let session = snap.tab(tid)?;
-    if !session.draft.is_open {
+    if !session.draft().is_open {
         return None;
     }
     let (_options, selected_destination) =
@@ -113,7 +113,7 @@ pub(crate) fn quick_reply_panel_meta(
     let effective_dest = selected_destination
         .as_ref()
         .map(|o| &o.destination)
-        .or(session.draft.destination.as_ref());
+        .or(session.draft().destination.as_ref());
     let is_new_thread = effective_dest
         .map(PostDestination::is_new_thread)
         .unwrap_or_else(|| {
@@ -123,7 +123,7 @@ pub(crate) fn quick_reply_panel_meta(
             )
         });
     let min_h = compute_quick_reply_min_height(
-        &session.draft,
+        session.draft(),
         is_new_thread,
         core.cookie_store.has_active_pass(),
     );
@@ -159,12 +159,12 @@ pub(crate) fn render_quick_reply_panel(
     out_messages: &mut Vec<Message>,
 ) -> Option<EguiPanelMeta> {
     let session = snap.tab(tid)?;
-    if !session.draft.is_open {
+    if !session.draft().is_open {
         return None;
     }
 
     let p = *palette;
-    let draft = &session.draft;
+    let draft = session.draft();
     if draft.clipboard_image_png.is_none() {
         tab_cache.qr_clipboard_preview_tex = None;
     }
@@ -427,7 +427,7 @@ pub(crate) fn render_quick_reply_panel(
                                     draft,
                                     is_new_thread,
                                     is_sage,
-                                    &session.you_posts,
+                                    session.you_posts(),
                                     &p,
                                 );
                             });

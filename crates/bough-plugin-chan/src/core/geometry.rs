@@ -123,13 +123,13 @@ pub fn estimate_stream_post_height_headless(
     width_mode: PostCardWidthMode,
     max_card_width: f32,
 ) -> f32 {
-    let vw = if session.viewport_width > 120.0 {
-        session.viewport_width
+    let vw = if session.viewport_width() > 120.0 {
+        session.viewport_width()
     } else {
         900.0
     };
-    let vh = if session.viewport_height > 120.0 {
-        session.viewport_height
+    let vh = if session.viewport_height() > 120.0 {
+        session.viewport_height()
     } else {
         700.0
     };
@@ -153,8 +153,7 @@ pub fn estimate_stream_post_height_headless(
         Vec::new()
     };
     let extra_header_height = if session
-        .delete_confirm
-        .as_ref()
+        .delete_confirm()
         .is_some_and(|dc| dc.post_no == post.no)
     {
         44.0
@@ -186,11 +185,11 @@ pub fn estimate_stream_post_height_headless(
     } else {
         None
     };
-    let nested_children_count = if session.nested_quotes.is_empty() {
+    let nested_children_count = if session.nested_quotes().is_empty() {
         0
     } else {
         session
-            .nested_quotes
+            .nested_quotes()
             .iter()
             .filter(|(path, _)| path.first().copied() == Some(post_key))
             .count()
