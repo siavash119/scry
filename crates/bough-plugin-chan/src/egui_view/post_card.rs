@@ -238,7 +238,7 @@ pub fn render_stream_post_card(
     let avail_stream_w = ui.available_width().max(200.0);
     let max_outer_w = env.effective_max_outer_width(avail_stream_w);
     let max_inner_w = (max_outer_w - 28.0).max(160.0);
-    let max_exp_h = (env.viewport_height - 140.0).max(200.0);
+    let max_exp_h = (env.viewport_height - 140.0).max(120.0);
     let max_thumb_box = if env.is_container { 175.0 } else { 200.0 };
     let media_mode: MediaExpansionMode = env.session.media_expansion_mode_at_path(&current_path);
 

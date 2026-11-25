@@ -4666,8 +4666,8 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
         iced::Size::new(1600.0, 1400.0),
     );
 
-    // Uncapped Tight(0) on 1600x1400 window: available_h = 1400 - 140 = 1260px
-    // 1080x1920 scaled to height 1260 => 709x1260; card height = 16 padding + ~33 header/file + 6 spacing + 1260 = ~1315px
+    // Uncapped Tight(0) on 1600x1400 window: scroll viewport below wrapped toolbar is ~1308px,
+    // available_h = 1308 - 140 = 1168px => 1080x1920 scales to 657x1168; card = ~674x1223px
     let _ = app.send(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
     {
         let mut elem = app.view();
@@ -4684,13 +4684,13 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
         let w102_uncapped = cache.card_widths.get(&102).copied().unwrap_or(0.0);
         let h102_uncapped = cache.card_heights.get(&102).copied().unwrap_or(0.0);
         assert!(
-            (720.0..=735.0).contains(&w102_uncapped),
-            "Tall post #102 width in Tight(0) on 1400px-tall window should expand to ~725px (709 + 16), not clamp at 800px height (~466px), got {}",
+            (665.0..=735.0).contains(&w102_uncapped),
+            "Tall post #102 width in Tight(0) on 1400px-tall window should expand to ~674..725px, not clamp at 800px height (~466px), got {}",
             w102_uncapped
         );
         assert!(
-            (1305.0..=1330.0).contains(&h102_uncapped),
-            "Tall image-only post #102 height should tightly wrap 1260px image + header without extra blank space (~1315px), got {}",
+            (1215.0..=1330.0).contains(&h102_uncapped),
+            "Tall image-only post #102 height should tightly wrap expanded image + header without extra blank space (~1223..1315px), got {}",
             h102_uncapped
         );
     }

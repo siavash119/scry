@@ -378,7 +378,7 @@ impl CardMedia {
 
     pub fn layout_bounds(mut self, max_inner_width: f32, max_expanded_height: f32) -> Self {
         self.max_inner_width = max_inner_width.max(120.0);
-        self.max_expanded_height = max_expanded_height.max(200.0);
+        self.max_expanded_height = max_expanded_height.max(120.0);
         self
     }
 
@@ -546,7 +546,7 @@ impl CardMedia {
 
         let tex_opts = trilinear_mipmap_texture_options();
         let avail_w = self.max_inner_width.max(120.0);
-        let avail_h = self.max_expanded_height.max(200.0);
+        let avail_h = self.max_expanded_height.max(120.0);
         let (ow, oh) = resolved_dims.unwrap_or((125, 125));
         let is_expanded = self.expansion_mode.is_expanded();
         let shift_held = ui.input(|i| i.modifiers.shift);

@@ -1047,7 +1047,7 @@ pub fn build_stream_post_universal_card_spec<'a>(
         MediaExpansionMode::Thumbnail
     };
     let max_thumb_box = if params.is_container { 175.0 } else { 200.0 };
-    let max_exp_h = (vh - 140.0).max(200.0);
+    let max_exp_h = (vh - 140.0).max(120.0);
 
     let is_you = session.is_you_post(post.no);
     let quotes_you = session.quotes_you_post(post);

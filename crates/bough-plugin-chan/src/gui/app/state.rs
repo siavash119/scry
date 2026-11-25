@@ -149,9 +149,7 @@ impl ChanTabViewCache {
 
         if rev.route_epoch != prev.route_epoch || matches!(dirty, DirtyPosts::All) {
             if let Ok(mut guard) = self.measured_layout_cache.write() {
-                guard.card_heights.clear();
-                guard.card_widths.clear();
-                guard.estimated_heights.clear();
+                guard.clear_items();
             }
         } else if let DirtyPosts::Posts(post_nos) = dirty
             && !post_nos.is_empty()
@@ -162,13 +160,7 @@ impl ChanTabViewCache {
             let stream_opt = session.post_stream_with_board("");
             let archive_opt = session.archive_threads();
             for &no in post_nos {
-                let clamped = bough_core::clamp_stream_item_key(no);
-                guard.card_heights.remove(&clamped);
-                guard.card_widths.remove(&clamped);
-                guard.estimated_heights.remove(&clamped);
-                guard.card_heights.remove(&no);
-                guard.card_widths.remove(&no);
-                guard.estimated_heights.remove(&no);
+                guard.evict_item(no);
                 if is_container
                     && let Some(ref stream) = stream_opt
                 {
@@ -179,9 +171,7 @@ impl ChanTabViewCache {
                                 item.board_code,
                                 item.post.stream_key(),
                             );
-                            guard.card_heights.remove(&ck);
-                            guard.card_widths.remove(&ck);
-                            guard.estimated_heights.remove(&ck);
+                            guard.evict_item(ck);
                         }
                     }
                 }
@@ -192,9 +182,7 @@ impl ChanTabViewCache {
                                 &rec.board,
                                 rec.thread_no,
                             );
-                            guard.card_heights.remove(&ck);
-                            guard.card_widths.remove(&ck);
-                            guard.estimated_heights.remove(&ck);
+                            guard.evict_item(ck);
                         }
                     }
                 }
@@ -382,12 +370,14 @@ impl ChanTabViewCache {
                     *cached
                 } else if let Some(item) = stream.get(orig_idx) {
                     if vis_len <= 220 {
-                        self.estimate_stream_post_height(
+                        crate::core::geometry::estimate_stream_post_height_headless(
                             session,
                             &item,
                             is_container,
                             &idx_cache,
                             1.0,
+                            PostCardWidthMode::Tight,
+                            0.0,
                         )
                     } else {
                         let approx_lines = item

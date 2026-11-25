@@ -312,6 +312,37 @@ impl<'a, Message> AspectFittedImage<'a, Message> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AspectFittedLayoutSig {
+    natural_size: Option<(u32, u32)>,
+    is_thumbnail_fallback: bool,
+    one_to_one: bool,
+    max_width_bits: u32,
+    max_height_bits: Option<u32>,
+    media_key: Option<MediaKey>,
+}
+
+#[derive(Default)]
+struct AspectFittedImageState {
+    last_sig: Option<AspectFittedLayoutSig>,
+}
+
+impl<Message> AspectFittedImage<'_, Message> {
+    fn layout_sig(&self) -> AspectFittedLayoutSig {
+        AspectFittedLayoutSig {
+            natural_size: self.natural_size,
+            is_thumbnail_fallback: self.is_thumbnail_fallback,
+            one_to_one: self.one_to_one,
+            max_width_bits: self.max_width.to_bits(),
+            max_height_bits: self.max_height.map(f32::to_bits),
+            media_key: self
+                .media_source
+                .as_ref()
+                .map(|(_, key, _, _)| key.clone()),
+        }
+    }
+}
+
 impl<Message> iced::advanced::widget::Meta for AspectFittedImage<'_, Message> {}
 
 impl<Message, Theme, Renderer> iced::advanced::Widget<Message, Theme, Renderer>
@@ -319,6 +350,22 @@ impl<Message, Theme, Renderer> iced::advanced::Widget<Message, Theme, Renderer>
 where
     Renderer: iced::advanced::image::Renderer<Handle = iced::widget::image::Handle>,
 {
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<AspectFittedImageState>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(AspectFittedImageState::default())
+    }
+
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        let state = tree.state.downcast_mut::<AspectFittedImageState>();
+        let sig = self.layout_sig();
+        if state.last_sig.as_ref() != Some(&sig) {
+            tree.size = iced::Size::ZERO;
+        }
+    }
+
     fn size(&self) -> iced::Size<Length> {
         iced::Size {
             width: Length::Fit,
@@ -368,6 +415,8 @@ where
             };
             compute_aspect_fitted_size(intrinsic_w, intrinsic_h, eff_max_w, eff_max_h)
         };
+        let state = tree.state.downcast_mut::<AspectFittedImageState>();
+        state.last_sig = Some(self.layout_sig());
         tree.size = limits.resolve(
             Length::Fixed(fitted.width),
             Length::Fixed(fitted.height),
@@ -1976,7 +2025,7 @@ impl<Message> CardMedia<Message> {
 
     pub fn layout_bounds(mut self, max_inner_width: f32, max_expanded_height: f32) -> Self {
         self.max_inner_width = max_inner_width.max(120.0);
-        self.max_expanded_height = max_expanded_height.max(200.0);
+        self.max_expanded_height = max_expanded_height.max(120.0);
         self
     }
 
@@ -2197,7 +2246,7 @@ impl<Message> CardMedia<Message> {
         let is_expanded = self.expansion_mode.is_expanded();
         let (ow, oh) = resolved_dims.unwrap_or((125, 125));
         let avail_w = self.max_inner_width.max(120.0);
-        let avail_h = self.max_expanded_height.max(200.0);
+        let avail_h = self.max_expanded_height.max(120.0);
         let mut is_full_res_active = false;
 
         let media_inner: iced::Element<'a, Message> = match &self.kind {
