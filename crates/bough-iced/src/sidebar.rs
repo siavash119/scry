@@ -331,10 +331,8 @@ impl Sidebar {
             params.header_buttons.as_slice()
         };
 
-        let mut top_actions: iced::widget::Row<Element<'_, SidebarMessage<A>>> = row![]
-            .spacing(4)
-            .height(Length::Fixed(TOP_ACTIONS_HEIGHT))
-            .width(Length::Fill);
+        let mut top_actions: iced::widget::Row<Element<'_, SidebarMessage<A>>> =
+            row![].spacing(4).width(Length::Fill);
 
         for slot in buttons_slice {
             match slot {
@@ -342,15 +340,18 @@ impl Sidebar {
                     let is_active = spec.is_active;
                     let btn = button(
                         row![
-                            text(spec.icon.clone()).size(ui_small_pt),
-                            text(spec.label.clone()).size(ui_small_pt),
+                            text(spec.icon.clone())
+                                .size(ui_small_pt)
+                                .wrapping(iced::widget::text::Wrapping::None),
+                            text(spec.label.clone())
+                                .size(ui_small_pt)
+                                .wrapping(iced::widget::text::Wrapping::None),
                         ]
                         .spacing(3)
                         .align_y(Alignment::Center),
                     )
                     .on_press(SidebarMessage::HeaderAction(spec.action.clone()))
-                    .width(Length::FillPortion(1))
-                    .padding([4, 5])
+                    .padding([4, 6])
                     .style(move |_theme, status| iced::widget::button::Style {
                         background: if is_active {
                             Some(p.accent.into())
@@ -372,15 +373,18 @@ impl Sidebar {
                 SidebarHeaderButton::HistoryToggle => {
                     let history_btn = button(
                         row![
-                            text("🕓").size(ui_small_pt),
-                            text("History").size(ui_small_pt),
+                            text("🕓")
+                                .size(ui_small_pt)
+                                .wrapping(iced::widget::text::Wrapping::None),
+                            text("History")
+                                .size(ui_small_pt)
+                                .wrapping(iced::widget::text::Wrapping::None),
                         ]
-                            .spacing(3)
-                            .align_y(Alignment::Center),
+                        .spacing(3)
+                        .align_y(Alignment::Center),
                     )
                     .on_press(SidebarMessage::ToggleHistory)
-                    .width(Length::FillPortion(1))
-                    .padding([4, 5])
+                    .padding([4, 6])
                     .style(move |_theme, status| iced::widget::button::Style {
                         background: if is_history_open {
                             Some(p.accent.into())
@@ -1254,7 +1258,11 @@ impl Sidebar {
             tab_list = tab_list.push(root_end_zone.boxed());
         }
 
-        let mut content = column![nav_box, top_actions].spacing(6).padding(8);
+        let top_actions_wrapped = top_actions.wrap().vertical_spacing(4);
+        let mut content: iced::widget::Column<Element<'_, SidebarMessage<A>>> =
+            column![nav_box.boxed(), top_actions_wrapped.boxed()]
+                .spacing(6)
+                .padding(8);
 
         if is_history_open {
             let closed_tabs = closed_history.tabs;
@@ -1501,5 +1509,170 @@ impl Sidebar {
                 ..Default::default()
             })
             .boxed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::DARK_PALETTE;
+    use iced::advanced::layout::Limits;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::Tree;
+    use iced::advanced::Widget as _;
+    use iced::Size;
+
+    #[derive(Debug, Clone)]
+    struct DummyRoute;
+
+    impl RouteMeta for DummyRoute {
+        fn canonical_uri(&self) -> Option<String> {
+            Some("test://home".to_string())
+        }
+        fn default_title(&self) -> String {
+            "Home".to_string()
+        }
+        fn default_icon(&self) -> &str {
+            "📄"
+        }
+        fn display_type(&self) -> &str {
+            "Test"
+        }
+    }
+
+    fn header_buttons_fixture() -> Vec<SidebarHeaderButton<&'static str>> {
+        vec![
+            SidebarHeaderButton::Host(SidebarActionSpec {
+                icon: "💾".to_string(),
+                label: "Archive".to_string(),
+                is_active: false,
+                action: "archive",
+            }),
+            SidebarHeaderButton::Host(SidebarActionSpec {
+                icon: "+".to_string(),
+                label: "Scratch".to_string(),
+                is_active: false,
+                action: "scratch",
+            }),
+            SidebarHeaderButton::HistoryToggle,
+            SidebarHeaderButton::Host(SidebarActionSpec {
+                icon: "⚙".to_string(),
+                label: "Settings".to_string(),
+                is_active: false,
+                action: "settings",
+            }),
+        ]
+    }
+
+    #[test]
+    fn test_sidebar_header_buttons_wrap_cleanly_without_squishing() {
+        let renderer = iced::futures::executor::block_on(
+            <iced::Renderer as Headless>::new(
+                iced::advanced::renderer::Settings::default(),
+                Some("tiny-skia"),
+            ),
+        )
+        .expect("tiny-skia renderer");
+
+        let tab_tree: TabTree<DummyRoute> = TabTree::new();
+        let closed_history = bough_core::ClosedHistorySlice {
+            tabs: &[],
+            windows: &[],
+            is_private_scope: false,
+        };
+
+        let measure_top_action_buttons = |sidebar_w: f32| -> Vec<(f32, f32, f32, f32)> {
+            let mut elem = Sidebar::view_for_window(
+                SidebarViewParams {
+                    window_id: None,
+                    tab_tree: &tab_tree,
+                    closed_history,
+                    url_input: "",
+                    url_placeholder: "Enter URL...",
+                    header_buttons: header_buttons_fixture(),
+                    dragged_tab: None,
+                    drop_target: None,
+                    context_menu_tab: None,
+                    renaming_tab: None,
+                    renaming_title: "",
+                    is_history_open: false,
+                    smooth_wheel_scrolling: false,
+                    ui_font_size: 13,
+                    tab_font_size: 12,
+                    palette: DARK_PALETTE,
+                    tab_blink: None,
+                },
+                sidebar_w,
+            );
+            let mut tree = Tree::empty();
+            tree.diff(&mut elem);
+            elem.layout(
+                &mut tree,
+                &renderer,
+                &Limits::new(Size::ZERO, Size::new(sidebar_w, 720.0)),
+            );
+
+            // Container -> Column [nav_box (0), top_actions_wrapped (1), ...]
+            let col_tree = &tree.children[0];
+            let wrap_tree = &col_tree.children[1];
+            let base_x = col_tree.translation.x + wrap_tree.translation.x;
+            let base_y = col_tree.translation.y + wrap_tree.translation.y;
+            wrap_tree
+                .children
+                .iter()
+                .map(|btn_t| {
+                    (
+                        base_x + btn_t.translation.x,
+                        base_y + btn_t.translation.y,
+                        btn_t.size.width,
+                        btn_t.size.height,
+                    )
+                })
+                .collect()
+        };
+
+        // 1. Wide sidebar (360px): all 4 buttons fit on a single row at their natural widths
+        let wide_btns = measure_top_action_buttons(360.0);
+        assert_eq!(wide_btns.len(), 4);
+        let first_y = wide_btns[0].1;
+        for (idx, &(x, y, w, h)) in wide_btns.iter().enumerate() {
+            assert!(
+                (y - first_y).abs() < 1.0,
+                "At 360px width, button #{idx} must sit on row 0 (y={y:.1}, expected {first_y:.1})"
+            );
+            assert!(
+                w >= 50.0 && h <= 30.0,
+                "Button #{idx} must preserve natural single-line pill geometry, got {w:.1}x{h:.1}"
+            );
+            assert!(x + w <= 360.0 - 7.5);
+        }
+
+        // 2. Narrow sidebar (160px): buttons wrap cleanly onto multiple rows without squishing widths or heights
+        let narrow_btns = measure_top_action_buttons(160.0);
+        assert_eq!(narrow_btns.len(), 4);
+        for (idx, ((_, _, wide_w, wide_h), &(nx, _ny, nw, nh))) in
+            wide_btns.iter().zip(narrow_btns.iter()).enumerate()
+        {
+            assert!(
+                (nw - *wide_w).abs() < 1.0 && (nh - *wide_h).abs() < 1.0,
+                "At 160px width, button #{idx} must wrap instead of squishing! narrow=({nw:.1}x{nh:.1}) vs wide=({wide_w:.1}x{wide_h:.1})"
+            );
+            assert!(
+                nx + nw <= 160.0,
+                "Wrapped button #{idx} overflowed 160px sidebar! x={nx:.1}, w={nw:.1}"
+            );
+        }
+        let min_y = narrow_btns
+            .iter()
+            .map(|b| b.1)
+            .fold(f32::INFINITY, f32::min);
+        let max_y = narrow_btns
+            .iter()
+            .map(|b| b.1)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            max_y - min_y >= 20.0,
+            "At 160px width, 4 sidebar header buttons must wrap across multiple rows! min_y={min_y:.1}, max_y={max_y:.1}"
+        );
     }
 }
