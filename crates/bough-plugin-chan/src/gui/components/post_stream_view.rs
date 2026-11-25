@@ -528,232 +528,282 @@ impl PostStreamView {
         }
 
         let toolbar_container = toolbar.view();
+        let owned_palette = *palette;
+        let owned_matches: Option<Arc<[usize]>> = ctx.highlight_matches.map(Arc::from);
+        let tab_id = ctx.tab_id;
+        let tab_state = ctx.tab_state;
+        let view_cache = ctx.view_cache;
+        let repo = ctx.repo;
+        let is_private = ctx.is_private;
+        let media = ctx.media;
+        let max_thumbnail_size = ctx.max_thumbnail_size;
+        let font_scale = ctx.font_scale;
+        let op_comment_max_height = ctx.op_comment_max_height;
+        let post_card_width_mode = ctx.post_card_width_mode;
+        let post_card_max_width = ctx.post_card_max_width;
+        let filters = ctx.filters;
+        let is_refreshing = ctx.is_refreshing;
+        let image_scaling_mode = ctx.image_scaling_mode;
+        let smooth_wheel_scrolling = ctx.smooth_wheel_scrolling;
+        let scale_factor = ctx.scale_factor;
+        let modifiers = ctx.modifiers;
 
-        let body_content: Element<'a, ChanIcedEvent> = if view_mode == ThreadViewMode::Gallery {
-            let mut cards = Vec::new();
-            if let Some(ref stream) = stream {
-                for item in stream.iter() {
-                    if !item.post.has_file() {
-                        continue;
-                    }
-                    if !ctx.tab_state.is_post_visible_in_tab(
-                        item.post,
-                        item.board_code,
-                        ctx.filters,
-                    ) {
-                        continue;
-                    }
-                    cards.push(Self::view_gallery_card(variant, item, false, ctx));
-                }
-            }
-            let gallery_grid = row(cards).spacing(12).wrap();
-            let scroll_filter = StreamScrollFilter::from_stream(ctx.tab_state.stream());
-            scrollable(container(gallery_grid).padding(16))
-                .id(variant.scroller_id())
-                .auto_scroll(true)
-                .smooth_scroll(ctx.smooth_wheel_scrolling)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .on_scroll(move |s| {
-                    should_emit_stream_scroll(scroll_filter, s)
-                        .then_some(ViewEvent::View(ChanViewMessage::PostStreamScrolled(
-                            s.viewport,
-                        )))
-                })
-                .boxed()
-        } else {
-            let vstream = ctx.tab_state.stream();
-            let geometry_key = crate::gui::components::post_card::layout_geometry_key_with_card_width(
-                ctx.tab_state,
-                ctx.viewport_width,
-                ctx.viewport_height,
-                variant.is_container(),
-                ctx.font_scale,
-                ctx.post_card_width_mode,
-                ctx.post_card_max_width,
-            );
-            if let Ok(mut guard) = ctx.view_cache.measured_layout_cache.write() {
-                guard.ensure_key(geometry_key);
-            }
-            let mut post_list = KeyedVirtualColumn::new(
-                Arc::clone(&ctx.view_cache.measured_layout_cache),
-                geometry_key,
-            )
-            .spacing(12.0)
-            .padding(12.0)
-            .cache_item_layouts(true);
-
-            if let Some(cf) = ctx.tab_state.cf_challenge() {
-                let banner = render_cf_challenge_banner_iced(
-                    &cf.domain,
-                    &cf.url,
-                    ctx.repo
-                        .cookie_store()
-                        .has_unverified_clearance_ua_in_context(&cf.domain, ctx.is_private),
-                    None,
-                    ctx.font_scale,
-                    palette,
-                );
-                post_list.push(
-                    CF_BANNER_KEY,
-                    container(banner)
-                        .padding(if stream.is_some() { 4 } else { 20 })
-                        .center_x(Length::Fill)
-                        .boxed(),
-                );
-            }
-
-            if let Some(ref stream) = stream {
-                let replies_map = &stream_index.replies_map;
-                let vis = ctx
+        let body_content: Element<'a, ChanIcedEvent> =
+            iced::widget::responsive(move |body_size| {
+                let ctx = ViewContext {
+                    tab_id,
+                    tab_state,
+                    view_cache,
+                    repo,
+                    is_private,
+                    media,
+                    viewport_width: body_size.width,
+                    viewport_height: body_size.height,
+                    max_thumbnail_size,
+                    highlight_matches: owned_matches.as_deref(),
+                    font_scale,
+                    op_comment_max_height,
+                    post_card_width_mode,
+                    post_card_max_width,
+                    palette: &owned_palette,
+                    filters,
+                    is_refreshing,
+                    image_scaling_mode,
+                    smooth_wheel_scrolling,
+                    scale_factor,
+                    modifiers,
+                };
+                let palette = ctx.palette;
+                let stream = ctx
                     .tab_state
-                    .stream_visibility(variant.default_board(), ctx.filters);
-                let visible_items: Vec<StreamPostRef<'a>> = vis
-                    .visible_indices
-                    .iter()
-                    .filter_map(|&idx| stream.get(idx))
-                    .collect();
-                let focused_vis_idx = vis
-                    .visible_indices
-                    .binary_search(&vstream.focused_idx)
-                    .ok();
-                let rendered_count = visible_items.len();
+                    .post_stream_with_board(variant.default_board());
+                let stream_index = ctx.tab_state.stream_index();
 
-                mount_virtual_stream_slice(
-                    &mut post_list,
-                    VirtualSliceMountSpec {
-                        stream: vstream,
-                        cache: &ctx.view_cache.measured_layout_cache,
-                        geometry_key,
-                        len: rendered_count,
-                        focused_vis_idx,
-                        spacing: 12.0,
-                        unvirtualized: false,
-                        skip_premeasure_below_threshold: true,
-                        viewport_height_override: Some(ctx.viewport_height),
-                    },
-                    |vis_i| {
-                        let item = &visible_items[vis_i];
-                        stream_item_cache_key(
-                            variant.is_container(),
-                            item.board_code,
-                            item.post.stream_key(),
-                        )
-                    },
-                    |vis_i, exact| {
-                        let item = &visible_items[vis_i];
-                        let is_matched = ctx
-                            .highlight_matches
-                            .is_some_and(|m| m.contains(&item.index));
-                        compute_stream_post_card_geometry(
+                if view_mode == ThreadViewMode::Gallery {
+                    let mut cards = Vec::new();
+                    if let Some(ref stream) = stream {
+                        for item in stream.iter() {
+                            if !item.post.has_file() {
+                                continue;
+                            }
+                            if !ctx.tab_state.is_post_visible_in_tab(
+                                item.post,
+                                item.board_code,
+                                ctx.filters,
+                            ) {
+                                continue;
+                            }
+                            cards.push(Self::view_gallery_card(variant, item, false, ctx));
+                        }
+                    }
+                    let gallery_grid = row(cards).spacing(12).wrap();
+                    let scroll_filter = StreamScrollFilter::from_stream(ctx.tab_state.stream());
+                    scrollable(container(gallery_grid).padding(16))
+                        .id(variant.scroller_id())
+                        .auto_scroll(true)
+                        .smooth_scroll(ctx.smooth_wheel_scrolling)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .on_scroll(move |s| {
+                            should_emit_stream_scroll(scroll_filter, s)
+                                .then_some(ViewEvent::View(ChanViewMessage::PostStreamScrolled(
+                                    s.viewport,
+                                )))
+                        })
+                        .boxed()
+                } else {
+                    let vstream = ctx.tab_state.stream();
+                    let geometry_key =
+                        crate::gui::components::post_card::layout_geometry_key_with_card_width(
                             ctx.tab_state,
-                            item,
-                            &stream_index,
-                            StreamPostGeometryParams {
-                                is_container: variant.is_container(),
-                                font_scale: ctx.font_scale,
-                                viewport_width: ctx.viewport_width,
-                                viewport_height: ctx.viewport_height,
-                                width_mode: ctx.post_card_width_mode,
-                                max_card_width: ctx.post_card_max_width,
-                            },
-                            is_matched,
-                            exact,
-                        )
-                    },
-                    |vis_i, _| {
-                        Self::view_single_post(
-                            variant,
-                            stream,
-                            visible_items[vis_i],
-                            replies_map,
-                            &stream_index,
-                            false,
-                            ctx,
-                        )
-                        .0
-                    },
-                );
+                            ctx.viewport_width,
+                            ctx.viewport_height,
+                            variant.is_container(),
+                            ctx.font_scale,
+                            ctx.post_card_width_mode,
+                            ctx.post_card_max_width,
+                        );
+                    if let Ok(mut guard) = ctx.view_cache.measured_layout_cache.write() {
+                        guard.ensure_key(geometry_key);
+                    }
+                    let mut post_list = KeyedVirtualColumn::new(
+                        Arc::clone(&ctx.view_cache.measured_layout_cache),
+                        geometry_key,
+                    )
+                    .spacing(12.0)
+                    .padding(12.0)
+                    .cache_item_layouts(true);
 
-                if rendered_count == 0 && view_mode == ThreadViewMode::SelectedOnly {
-                    post_list.push(
-                        PLACEHOLDER_KEY,
-                        container(
-                            text("No selected posts to display. Click ☐ on a post header or press 'Alt+s' to select posts.")
-                                .size(14)
-                                .color(p.text_muted),
-                        )
-                        .padding(24)
-                        .center_x(Length::Fill)
-                        .boxed(),
-                    );
-                }
-            } else if ctx.tab_state.cf_challenge().is_none() {
-                match variant {
-                    PostStreamVariant::Thread { is_dead, .. } => {
-                        let empty_msg = if is_dead {
-                            column![
-                                text("404 Not Found").size(22).color(p.danger),
-                                text("This thread does not exist or has been pruned from the server.")
-                                    .size(13)
-                                    .color(p.text_secondary),
-                            ]
-                            .spacing(6)
-                            .align_x(Alignment::Center)
-                        } else {
-                            column![text("Loading thread posts...").size(14).color(p.text_muted)]
-                                .align_x(Alignment::Center)
-                        };
+                    if let Some(cf) = ctx.tab_state.cf_challenge() {
+                        let banner = render_cf_challenge_banner_iced(
+                            &cf.domain,
+                            &cf.url,
+                            ctx.repo
+                                .cookie_store()
+                                .has_unverified_clearance_ua_in_context(&cf.domain, ctx.is_private),
+                            None,
+                            ctx.font_scale,
+                            palette,
+                        );
                         post_list.push(
-                            THREAD_PLACEHOLDER_KEY,
-                            container(empty_msg)
-                                .padding(32)
+                            CF_BANNER_KEY,
+                            container(banner)
+                                .padding(if stream.is_some() { 4 } else { 20 })
                                 .center_x(Length::Fill)
                                 .boxed(),
                         );
                     }
-                    PostStreamVariant::Container {
-                        child_thread_count, ..
-                    } => {
-                        post_list.push(
-                            CONTAINER_PLACEHOLDER_KEY,
-                            container(
-                                text(if child_thread_count == 0 {
-                                    "No child threads inside this container. Add threads to view merged posts!"
-                                } else {
-                                    "Loading merged child thread posts..."
-                                })
-                                .size(14)
-                                .color(p.text_muted),
-                            )
-                            .padding(24)
-                            .center_x(Length::Fill)
-                            .boxed(),
+
+                    if let Some(ref stream) = stream {
+                        let replies_map = &stream_index.replies_map;
+                        let vis = ctx
+                            .tab_state
+                            .stream_visibility(variant.default_board(), ctx.filters);
+                        let visible_items: Vec<StreamPostRef<'a>> = vis
+                            .visible_indices
+                            .iter()
+                            .filter_map(|&idx| stream.get(idx))
+                            .collect();
+                        let focused_vis_idx = vis
+                            .visible_indices
+                            .binary_search(&vstream.focused_idx)
+                            .ok();
+                        let rendered_count = visible_items.len();
+
+                        mount_virtual_stream_slice(
+                            &mut post_list,
+                            VirtualSliceMountSpec {
+                                stream: vstream,
+                                cache: &ctx.view_cache.measured_layout_cache,
+                                geometry_key,
+                                len: rendered_count,
+                                focused_vis_idx,
+                                spacing: 12.0,
+                                unvirtualized: false,
+                                skip_premeasure_below_threshold: true,
+                                viewport_height_override: Some(ctx.viewport_height),
+                            },
+                            |vis_i| {
+                                let item = &visible_items[vis_i];
+                                stream_item_cache_key(
+                                    variant.is_container(),
+                                    item.board_code,
+                                    item.post.stream_key(),
+                                )
+                            },
+                            |vis_i, exact| {
+                                let item = &visible_items[vis_i];
+                                let is_matched = ctx
+                                    .highlight_matches
+                                    .is_some_and(|m| m.contains(&item.index));
+                                compute_stream_post_card_geometry(
+                                    ctx.tab_state,
+                                    item,
+                                    &stream_index,
+                                    StreamPostGeometryParams {
+                                        is_container: variant.is_container(),
+                                        font_scale: ctx.font_scale,
+                                        viewport_width: ctx.viewport_width,
+                                        viewport_height: ctx.viewport_height,
+                                        width_mode: ctx.post_card_width_mode,
+                                        max_card_width: ctx.post_card_max_width,
+                                    },
+                                    is_matched,
+                                    exact,
+                                )
+                            },
+                            |vis_i, _| {
+                                Self::view_single_post(
+                                    variant,
+                                    stream,
+                                    visible_items[vis_i],
+                                    replies_map,
+                                    &stream_index,
+                                    Some(geometry_key),
+                                    false,
+                                    ctx,
+                                )
+                                .0
+                            },
                         );
+
+                        if rendered_count == 0 && view_mode == ThreadViewMode::SelectedOnly {
+                            post_list.push(
+                                PLACEHOLDER_KEY,
+                                container(
+                                    text("No selected posts to display. Click ☐ on a post header or press 'Alt+s' to select posts.")
+                                        .size(14)
+                                        .color(p.text_muted),
+                                )
+                                .padding(24)
+                                .center_x(Length::Fill)
+                                .boxed(),
+                            );
+                        }
+                    } else if ctx.tab_state.cf_challenge().is_none() {
+                        match variant {
+                            PostStreamVariant::Thread { is_dead, .. } => {
+                                let empty_msg = if is_dead {
+                                    column![
+                                        text("404 Not Found").size(22).color(p.danger),
+                                        text("This thread does not exist or has been pruned from the server.")
+                                            .size(13)
+                                            .color(p.text_secondary),
+                                    ]
+                                    .spacing(6)
+                                    .align_x(Alignment::Center)
+                                } else {
+                                    column![text("Loading thread posts...").size(14).color(p.text_muted)]
+                                        .align_x(Alignment::Center)
+                                };
+                                post_list.push(
+                                    THREAD_PLACEHOLDER_KEY,
+                                    container(empty_msg)
+                                        .padding(32)
+                                        .center_x(Length::Fill)
+                                        .boxed(),
+                                );
+                            }
+                            PostStreamVariant::Container {
+                                child_thread_count, ..
+                            } => {
+                                post_list.push(
+                                    CONTAINER_PLACEHOLDER_KEY,
+                                    container(
+                                        text(if child_thread_count == 0 {
+                                            "No child threads inside this container. Add threads to view merged posts!"
+                                        } else {
+                                            "Loading merged child thread posts..."
+                                        })
+                                        .size(14)
+                                        .color(p.text_muted),
+                                    )
+                                    .padding(24)
+                                    .center_x(Length::Fill)
+                                    .boxed(),
+                                );
+                            }
+                        }
                     }
+
+                    let scroll_filter = StreamScrollFilter::from_stream(vstream);
+                    scrollable(post_list.into_element())
+                        .id(variant.scroller_id())
+                        .auto_scroll(true)
+                        .smooth_scroll(ctx.smooth_wheel_scrolling)
+                        .on_scroll(move |scroll| {
+                            should_emit_stream_scroll(scroll_filter, scroll)
+                                .then_some(ViewEvent::View(ChanViewMessage::PostStreamScrolled(
+                                    scroll.viewport,
+                                )))
+                        })
+                        .height(Length::Fill)
+                        .boxed()
                 }
-            }
+            })
+            .boxed();
 
-            let scroll_filter = StreamScrollFilter::from_stream(vstream);
-            scrollable(post_list.into_element())
-                .id(variant.scroller_id())
-                .auto_scroll(true)
-                .smooth_scroll(ctx.smooth_wheel_scrolling)
-                .on_scroll(move |scroll| {
-                    should_emit_stream_scroll(scroll_filter, scroll)
-                        .then_some(ViewEvent::View(ChanViewMessage::PostStreamScrolled(
-                            scroll.viewport,
-                        )))
-                })
-                .height(Length::Fill)
-                .boxed()
-        };
-
-        PageLayout::view(
-            toolbar_container,
-            body_content,
-            palette,
-        )
+        PageLayout::view(toolbar_container, body_content, palette)
     }
 
     pub fn render_screenshot_element<'a>(
@@ -807,6 +857,7 @@ impl PostStreamView {
                         item,
                         replies_map,
                         &stream_index,
+                        None,
                         true,
                         ctx,
                     );
@@ -835,12 +886,14 @@ impl PostStreamView {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn view_single_post<'a>(
         variant: PostStreamVariant<'a>,
         stream: &PostStream<'a>,
         item: StreamPostRef<'a>,
         replies_map: &HashMap<u64, Vec<u64>>,
         stream_index: &StreamIndexData,
+        geometry_key: Option<u64>,
         for_screenshot: bool,
         ctx: ViewContext<'a, '_>,
     ) -> (Element<'a, ChanIcedEvent>, f32) {
@@ -865,7 +918,7 @@ impl PostStreamView {
         let max_card_inner_w = (max_card_outer_w - 16.0)
             .min(ctx.viewport_width - 40.0)
             .max(160.0);
-        let max_exp_h = (ctx.viewport_height - 140.0).max(200.0);
+        let max_exp_h = (ctx.viewport_height - 140.0).max(120.0);
         let media_mode = ctx.tab_state.media_expansion_mode_at_path(&current_path);
         let (file_info_element, media_element, should_push_down, _) =
             build_thread_post_media_with_zoom(
@@ -952,7 +1005,9 @@ impl PostStreamView {
                     stream_item_cache_key(variant.is_container(), board_code, post_key);
                 let cached_w = if !for_screenshot
                     && nested_max_row_w <= 0.0
+                    && let Some(expected_geom) = geometry_key
                     && let Ok(guard) = ctx.view_cache.measured_layout_cache.read()
+                    && guard.geometry_key == expected_geom
                 {
                     guard.card_widths.get(&cache_key).copied()
                 } else {
@@ -987,7 +1042,7 @@ impl PostStreamView {
                             horizontal_padding: 16.0,
                             max_outer_width: ctx.effective_max_card_width(avail_stream_w),
                             max_stream_width: avail_stream_w,
-                            max_expanded_height: (ctx.viewport_height - 140.0).max(200.0),
+                            max_expanded_height: max_exp_h,
                             max_thumb_box: thumb_size,
                             is_expanded_media,
                             show_file_info: true,
@@ -1016,8 +1071,10 @@ impl PostStreamView {
                     );
                     if !for_screenshot
                         && nested_max_row_w <= 0.0
+                        && let Some(expected_geom) = geometry_key
                         && let Ok(mut guard) = ctx.view_cache.measured_layout_cache.write()
                     {
+                        guard.ensure_key(expected_geom);
                         guard.card_widths.insert(cache_key, w);
                     }
                     w

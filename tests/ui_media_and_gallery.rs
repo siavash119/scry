@@ -1406,3 +1406,311 @@ fn test_expanded_media_pushes_down_text_only_below_min_text_width() {
         "1.5x scale requires 450px > 360px -> push down underneath"
     );
 }
+
+#[test]
+fn test_post_110426552_media_expand_ui_scale_and_collapse_dimensions() {
+    use iced::advanced::layout::Limits;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::Operation;
+    use iced::advanced::{Layout, Widget};
+    use iced::{Rectangle, Size};
+    use rschan::bough_core::{MediaKey, ShellCommand};
+    use rschan::bough_iced::scroll_ops::find_expanded_media_bounds;
+    use rschan::gui::components::PostStreamMessage;
+    use rschan::gui::components::post_card::post_media_id;
+    use rschan::gui::components::thread_view::post_body_card_id;
+    use rschan::model::api::Thread;
+    use rschan::model::api::post::Post;
+
+    fn encode_fast_png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+        use image::ImageEncoder as _;
+        let img = image::RgbImage::from_pixel(w, h, image::Rgb(rgb));
+        let mut buf = Vec::new();
+        let enc = image::codecs::png::PngEncoder::new_with_quality(
+            &mut buf,
+            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::FilterType::NoFilter,
+        );
+        enc.write_image(img.as_raw(), w, h, image::ExtendedColorType::Rgb8)
+            .expect("encode fast png");
+        buf
+    }
+
+    let mut app = create_test_app();
+    let phys_w = 1920.0_f32;
+    let phys_h = 900.0_f32;
+    app.resize_focused_window(phys_w, phys_h);
+
+    // Build a 100-post thread (> VIRTUAL_STREAM_THRESHOLD = 80) matching /g/thread/110413134:
+    // - #110413134 (OP): 1200x848, thumb 250x176
+    // - #110426552: 759x508, thumb 125x83 (initially NOT on disk -> async download on expand)
+    // - #110426553: 320x240, thumb 125x94 (pre-cached on disk -> warm expand)
+    let mut posts = Vec::with_capacity(100);
+    posts.push(Post {
+        no: 110_413_134,
+        resto: 0,
+        time: 1_795_456_923,
+        name: "Anonymous".to_string(),
+        com: Some("OP in /g/thread/110413134".to_string()),
+        tim: Some(1_795_456_923_587_135),
+        filename: Some("op_banner".to_string()),
+        ext: Some(".png".to_string()),
+        w: Some(1200),
+        h: Some(848),
+        tn_w: Some(250),
+        tn_h: Some(176),
+        fsize: Some(587_501),
+        ..Default::default()
+    });
+    posts.push(Post {
+        no: 110_426_552,
+        resto: 110_413_134,
+        time: 1_795_568_224,
+        name: "Anonymous".to_string(),
+        com: Some("Reply #110426552 side-by-side 759x508".to_string()),
+        tim: Some(1_795_568_224_387_961),
+        filename: Some("reply_759x508".to_string()),
+        ext: Some(".png".to_string()),
+        w: Some(759),
+        h: Some(508),
+        tn_w: Some(125),
+        tn_h: Some(83),
+        fsize: Some(536_855),
+        ..Default::default()
+    });
+    posts.push(Post {
+        no: 110_426_553,
+        resto: 110_413_134,
+        time: 1_795_568_225,
+        name: "Anonymous".to_string(),
+        com: None,
+        tim: Some(1_795_568_225_000_001),
+        filename: Some("reply_320x240".to_string()),
+        ext: Some(".png".to_string()),
+        w: Some(320),
+        h: Some(240),
+        tn_w: Some(125),
+        tn_h: Some(94),
+        fsize: Some(84_000),
+        ..Default::default()
+    });
+    for i in 3..100_u64 {
+        posts.push(Post {
+            no: 110_426_551 + i,
+            resto: 110_413_134,
+            time: 1_795_568_225 + i,
+            name: "Anonymous".to_string(),
+            com: Some(format!("Spacer post #{i}")),
+            ..Default::default()
+        });
+    }
+    let thread = Thread::new(posts);
+
+    let store =
+        rschan::model::archive_store::ArchiveStore::new(&app.chan().settings.storage_directory);
+    store
+        .save_thread("g", 110_413_134, &thread)
+        .expect("save thread");
+    let tdir = store.resolve_thread_dir("g", 1_795_456_923, 110_413_134);
+    std::fs::create_dir_all(tdir.join("thumbnails")).expect("mkdir thumbnails");
+    image::RgbImage::from_pixel(250, 176, image::Rgb([20, 90, 230]))
+        .save(tdir.join("thumbnails/1795456923587135s.jpg"))
+        .expect("write op thumb");
+    std::fs::write(
+        tdir.join("1795456923587135.png"),
+        encode_fast_png(1200, 848, [10, 220, 70]),
+    )
+    .expect("write op orig");
+    image::RgbImage::from_pixel(125, 83, image::Rgb([20, 90, 230]))
+        .save(tdir.join("thumbnails/1795568224387961s.jpg"))
+        .expect("write 552 thumb");
+    image::RgbImage::from_pixel(125, 94, image::Rgb([20, 90, 230]))
+        .save(tdir.join("thumbnails/1795568225000001s.jpg"))
+        .expect("write 553 thumb");
+    std::fs::write(
+        tdir.join("1795568225000001.png"),
+        encode_fast_png(320, 240, [10, 220, 70]),
+    )
+    .expect("write 553 orig");
+    app.chan().repo.maintenance().invalidate_negative_caches();
+
+    let tab_id = app.add_tab(
+        None,
+        "/g/ - #110413134",
+        TabKind::thread("g", 110_413_134, "Media Expansion Dimensions", "4chan"),
+    );
+    let _ = app.send_thread_loaded(tab_id, Ok(thread));
+
+    let renderer = iced::futures::executor::block_on(
+        <iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("tiny-skia"),
+        ),
+    )
+    .expect("tiny-skia renderer");
+    let mut tree = iced::advanced::widget::Tree::empty();
+
+    let measure_post = |app: &mut TestApp,
+                        tree: &mut iced::advanced::widget::Tree,
+                        post_no: u64|
+     -> (Rectangle, Rectangle, Rectangle) {
+        let ui_scale = app.shell_settings().ui_scale;
+        let win_size = Size::new(phys_w / ui_scale, phys_h / ui_scale);
+        let viewport = Rectangle::with_size(win_size);
+        let mut elem = app.view();
+        tree.diff(&mut elem);
+        elem.layout(tree, &renderer, &Limits::new(Size::ZERO, win_size));
+        let mut op = find_expanded_media_bounds(
+            post_media_id(&[post_no]),
+            Some(post_body_card_id(post_no)),
+        );
+        elem.operate(
+            tree,
+            Layout::new(tree.size),
+            &viewport,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op),
+        );
+        let p = match op.finish() {
+            iced::advanced::widget::operation::Outcome::Some(Some(p)) => p,
+            _ => panic!("expected placement for post #{post_no}"),
+        };
+        let vp = p.viewport_screen_bounds;
+        let post_r = p.post_screen_bounds.expect("post bounds");
+        drop(elem);
+        app.tab_mut(tab_id).set_viewport_size(vp.width, vp.height);
+        (vp, p.media_screen_bounds, post_r)
+    };
+
+    // 1. Initial thumbnail layout pass populates KeyedVirtualColumn & MeasuredLayoutCache
+    let (_, thumb_op, _) = measure_post(&mut app, &mut tree, 110_413_134);
+    let (_, thumb_552, _) = measure_post(&mut app, &mut tree, 110_426_552);
+    let (_, thumb_553, _) = measure_post(&mut app, &mut tree, 110_426_553);
+    assert!(
+        (thumb_552.width - 200.0).abs() < 2.0 && (thumb_552.height - 133.0).abs() < 2.0,
+        "Initial #110426552 thumbnail must be 200x133, got {}x{}",
+        thumb_552.width,
+        thumb_552.height
+    );
+    assert!(
+        (thumb_553.width - 200.0).abs() < 2.0 && (thumb_553.height - 150.0).abs() < 2.0,
+        "Initial #110426553 thumbnail must be 200x150, got {}x{}",
+        thumb_553.width,
+        thumb_553.height
+    );
+
+    // 2. Warm-cache expand (#110426553 320x240) & async-download expand (#110426552 759x508)
+    //    must immediately expand to exact dimensions WITHOUT changing UI scale!
+    let _ = app.send(Message::PostStream(PostStreamMessage::ToggleExpandMedia(
+        vec![110_426_553],
+    )));
+    let (_, exp_553, _) = measure_post(&mut app, &mut tree, 110_426_553);
+    assert!(
+        (exp_553.width - 320.0).abs() < 2.0 && (exp_553.height - 240.0).abs() < 2.0,
+        "Warm-cached #110426553 must expand immediately to 320x240 without UI scale change, got {}x{}",
+        exp_553.width,
+        exp_553.height
+    );
+
+    let _ = app.send(Message::PostStream(PostStreamMessage::ToggleExpandMedia(
+        vec![110_426_552],
+    )));
+    // Render a frame while original PNG is still downloading (thumbnail fallback at expanded bounds)
+    let _ = measure_post(&mut app, &mut tree, 110_426_552);
+    let orig_552 = tdir.join("1795568224387961.png");
+    std::fs::write(&orig_552, encode_fast_png(759, 508, [10, 220, 70])).expect("write 552 orig");
+    app.chan().repo.maintenance().invalidate_negative_caches();
+    let _ = app.send(Message::OriginalMediaDownloaded {
+        tab_id,
+        post_no: 110_426_552,
+        result: Ok(MediaKey::Disk(orig_552)),
+    });
+    let (_, exp_552, _) = measure_post(&mut app, &mut tree, 110_426_552);
+    assert!(
+        (exp_552.width - 759.0).abs() < 2.0 && (exp_552.height - 508.0).abs() < 2.0,
+        "Downloaded #110426552 must expand immediately to 759x508 without UI scale change, got {}x{}",
+        exp_552.width,
+        exp_552.height
+    );
+
+    let _ = app.send(Message::PostStream(PostStreamMessage::ToggleExpandMedia(
+        vec![110_413_134],
+    )));
+    let (vp_1x, exp_op_1x, post_op_1x) = measure_post(&mut app, &mut tree, 110_413_134);
+    assert!(
+        exp_op_1x.height <= vp_1x.height - 80.0 && post_op_1x.height <= vp_1x.height,
+        "OP #110413134 expanded card ({:.1}px, media {:.1}px) must fit inside scroll viewport height ({:.1}px)",
+        post_op_1x.height,
+        exp_op_1x.height,
+        vp_1x.height
+    );
+
+    // 3. Changing UI scale via Ctrl+= (1.4x) and Ctrl+- (0.9x) must never over-expand beyond
+    //    either natural 759x508 dimensions or the active scroll viewport height!
+    for _ in 0..4 {
+        let _ = app.shell_cmd(ShellCommand::IncreaseUiScale);
+    }
+    let (vp_1_4x, exp_552_1_4x, post_552_1_4x) = measure_post(&mut app, &mut tree, 110_426_552);
+    assert!(
+        exp_552_1_4x.width <= 759.5
+            && exp_552_1_4x.height <= vp_1_4x.height - 80.0
+            && post_552_1_4x.height <= vp_1_4x.height,
+        "At 1.4x UI scale (vp_h={:.1}), #110426552 must fit inside scroll viewport without over-expanding! media=({:.1}x{:.1}), post_h={:.1}",
+        vp_1_4x.height,
+        exp_552_1_4x.width,
+        exp_552_1_4x.height,
+        post_552_1_4x.height
+    );
+
+    for _ in 0..5 {
+        let _ = app.shell_cmd(ShellCommand::DecreaseUiScale);
+    }
+    let (vp_0_9x, exp_op_0_9x, post_op_0_9x) = measure_post(&mut app, &mut tree, 110_413_134);
+    assert!(
+        exp_op_0_9x.height <= vp_0_9x.height - 80.0 && post_op_0_9x.height <= vp_0_9x.height,
+        "At 0.9x UI scale (vp_h={:.1}), OP #110413134 must fit inside scroll viewport! media_h={:.1}, post_h={:.1}",
+        vp_0_9x.height,
+        exp_op_0_9x.height,
+        post_op_0_9x.height
+    );
+    let _ = measure_post(&mut app, &mut tree, 110_426_552);
+    let _ = measure_post(&mut app, &mut tree, 110_426_553);
+
+    // 4. Collapsing at 0.9x (without touching UI scale again) must immediately restore every
+    //    thumbnail's exact 200px-boxed dimensions instead of keeping expansion dimensions!
+    for post_no in [110_413_134, 110_426_552, 110_426_553] {
+        let _ = app.send(Message::PostStream(PostStreamMessage::ToggleExpandMedia(
+            vec![post_no],
+        )));
+    }
+    let (_, col_op, _) = measure_post(&mut app, &mut tree, 110_413_134);
+    let (_, col_552, _) = measure_post(&mut app, &mut tree, 110_426_552);
+    let (_, col_553, _) = measure_post(&mut app, &mut tree, 110_426_553);
+    assert!(
+        (col_552.width - thumb_552.width).abs() < 2.0
+            && (col_552.height - thumb_552.height).abs() < 2.0,
+        "Collapsed #110426552 thumbnail must return to {}x{}, got {}x{}",
+        thumb_552.width,
+        thumb_552.height,
+        col_552.width,
+        col_552.height
+    );
+    assert!(
+        (col_553.width - thumb_553.width).abs() < 2.0
+            && (col_553.height - thumb_553.height).abs() < 2.0,
+        "Collapsed #110426553 thumbnail must return to {}x{}, got {}x{}",
+        thumb_553.width,
+        thumb_553.height,
+        col_553.width,
+        col_553.height
+    );
+    assert!(
+        (col_op.width - thumb_op.width).abs() < 2.0
+            && (col_op.height - thumb_op.height).abs() < 2.0,
+        "Collapsed OP #110413134 thumbnail must return to {}x{}, got {}x{}",
+        thumb_op.width,
+        thumb_op.height,
+        col_op.width,
+        col_op.height
+    );
+}

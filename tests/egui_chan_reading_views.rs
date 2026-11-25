@@ -7637,6 +7637,183 @@ fn test_egui_one_to_one_expanded_image_2d_middle_click_autoscroll() {
     );
 }
 
+#[test]
+fn test_egui_post_110426552_media_expand_ui_scale_and_collapse_dimensions() {
+    use bough_core::{MediaKey, ShellCommand};
+    use rschan::egui_view::ChanEguiView;
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_post_110426552_expand_scale_collapse");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 900.0));
+    let raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/110413134");
+    let thread = Thread::new(vec![
+        Post {
+            no: 110_413_134,
+            resto: 0,
+            time: 1_795_456_923,
+            name: "Anonymous".to_string(),
+            com: Some("OP in /g/thread/110413134".to_string()),
+            tim: Some(1_795_456_923_587_135),
+            filename: Some("op_banner".to_string()),
+            ext: Some(".png".to_string()),
+            w: Some(1200),
+            h: Some(848),
+            tn_w: Some(250),
+            tn_h: Some(176),
+            fsize: Some(587_501),
+            ..Default::default()
+        },
+        Post {
+            no: 110_426_552,
+            resto: 110_413_134,
+            time: 1_795_568_224,
+            name: "Anonymous".to_string(),
+            com: Some("Reply #110426552 with 759x508 png".to_string()),
+            tim: Some(1_795_568_224_387_961),
+            filename: Some("reply_759x508".to_string()),
+            ext: Some(".png".to_string()),
+            w: Some(759),
+            h: Some(508),
+            tn_w: Some(125),
+            tn_h: Some(83),
+            fsize: Some(536_855),
+            ..Default::default()
+        },
+    ]);
+
+    let store = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .maintenance()
+        .archive()
+        .clone();
+    store
+        .save_thread("g", 110_413_134, &thread)
+        .expect("save thread");
+    let tdir = store.resolve_thread_dir("g", 1_795_456_923, 110_413_134);
+    std::fs::create_dir_all(tdir.join("thumbnails")).expect("mkdir thumbnails");
+    image::RgbImage::from_pixel(125, 83, image::Rgb([20, 90, 230]))
+        .save(tdir.join("thumbnails/1795568224387961s.jpg"))
+        .expect("write thumb");
+    store.invalidate_negative_caches();
+
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(thread));
+    for _ in 0..8 {
+        std::thread::sleep(std::time::Duration::from_millis(4));
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+
+    let thumb_rect = shell
+        .router()
+        .plugin_view::<ChanEguiView>(CHAN_PLUGIN_ID)
+        .and_then(|v| v.post_stream_media_rect(tab_id, 110_426_552, None))
+        .expect("initial thumb rect");
+    assert!(
+        (thumb_rect.width() - 200.0).abs() < 2.0 && (thumb_rect.height() - 133.0).abs() < 2.0,
+        "Initial egui #110426552 thumbnail must be 200x133, got {:?}",
+        thumb_rect.size()
+    );
+
+    // Expand while missing on disk, then deliver OriginalMediaDownloaded
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(rschan::core::PostStreamMessage::ToggleExpandMedia(vec![
+            110_426_552,
+        ])),
+    );
+    let _ = shell.run_headless_frame(&ctx, raw());
+
+    let orig_path = tdir.join("1795568224387961.png");
+    {
+        use image::ImageEncoder as _;
+        let img = image::RgbImage::from_pixel(759, 508, image::Rgb([10, 220, 70]));
+        let mut buf = Vec::new();
+        image::codecs::png::PngEncoder::new_with_quality(
+            &mut buf,
+            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::FilterType::NoFilter,
+        )
+        .write_image(img.as_raw(), 759, 508, image::ExtendedColorType::Rgb8)
+        .expect("encode png");
+        std::fs::write(&orig_path, buf).expect("write orig png");
+    }
+    store.invalidate_negative_caches();
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::OriginalMediaDownloaded {
+            tab_id,
+            post_no: 110_426_552,
+            result: Ok(MediaKey::Disk(orig_path)),
+        },
+    );
+    for _ in 0..8 {
+        std::thread::sleep(std::time::Duration::from_millis(4));
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+
+    let exp_rect = shell
+        .router()
+        .plugin_view::<ChanEguiView>(CHAN_PLUGIN_ID)
+        .and_then(|v| v.post_stream_media_rect(tab_id, 110_426_552, None))
+        .expect("expanded media rect");
+    assert!(
+        (exp_rect.width() - 759.0).abs() < 2.0 && (exp_rect.height() - 508.0).abs() < 2.0,
+        "Expanded egui #110426552 must be 759x508, got {:?}",
+        exp_rect.size()
+    );
+
+    // Step UI scale up to 1.4x and verify expanded media stays bounded inside viewport height
+    for _ in 0..4 {
+        shell.execute_shell_command(None, ShellCommand::IncreaseUiScale);
+    }
+    for _ in 0..4 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+    let vp_h_1_4x = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map_or(0.0, |s| s.viewport_height());
+    let scaled_rect = shell
+        .router()
+        .plugin_view::<ChanEguiView>(CHAN_PLUGIN_ID)
+        .and_then(|v| v.post_stream_media_rect(tab_id, 110_426_552, None))
+        .expect("scaled media rect");
+    assert!(
+        scaled_rect.width() <= 759.5 && scaled_rect.height() <= vp_h_1_4x - 80.0,
+        "Scaled egui #110426552 ({:?}) must fit inside scaled viewport height ({vp_h_1_4x:.1})",
+        scaled_rect.size()
+    );
+
+    // Collapse back to thumbnail -> must restore 200x133
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(rschan::core::PostStreamMessage::ToggleExpandMedia(vec![
+            110_426_552,
+        ])),
+    );
+    for _ in 0..4 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+    let col_rect = shell
+        .router()
+        .plugin_view::<ChanEguiView>(CHAN_PLUGIN_ID)
+        .and_then(|v| v.post_stream_media_rect(tab_id, 110_426_552, None))
+        .expect("collapsed media rect");
+    assert!(
+        (col_rect.width() - thumb_rect.width()).abs() < 2.0
+            && (col_rect.height() - thumb_rect.height()).abs() < 2.0,
+        "Collapsed egui #110426552 must return to 200x133, got {:?}",
+        col_rect.size()
+    );
+}
+
 
 
 

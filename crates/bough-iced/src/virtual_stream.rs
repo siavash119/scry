@@ -77,17 +77,48 @@ pub struct MeasuredLayoutCache {
     pub card_y_offsets: HashMap<u64, f32>,
     pub estimated_heights: HashMap<u64, f32>,
     pub total_content_height: f32,
+    clear_gen: u64,
+    invalidation_seq: u64,
+    evicted_item_gens: HashMap<u64, u64>,
 }
 
 impl MeasuredLayoutCache {
+    /// Clears all cached card dimensions and increments `clear_gen` so any mounted
+    /// [`KeyedVirtualColumn`] discards its per-item laid-out reuse markers on the next pass.
+    pub fn clear_items(&mut self) {
+        self.card_heights.clear();
+        self.card_widths.clear();
+        self.card_y_offsets.clear();
+        self.estimated_heights.clear();
+        self.evicted_item_gens.clear();
+        self.total_content_height = 0.0;
+        self.clear_gen = self.clear_gen.wrapping_add(1);
+    }
+
+    /// Evicts a single item's cached width/height/offset in $O(1)$ and advances its per-item
+    /// invalidation generation so [`KeyedVirtualColumn`] re-lays out that item even when
+    /// `geometry_key`, viewport width, and child widget tags remain unchanged.
+    pub fn evict_item(&mut self, item_key: u64) {
+        let safe_key = clamp_stream_item_key(item_key);
+        self.card_heights.remove(&safe_key);
+        self.card_widths.remove(&safe_key);
+        self.card_y_offsets.remove(&safe_key);
+        self.estimated_heights.remove(&safe_key);
+        if item_key != safe_key {
+            self.card_heights.remove(&item_key);
+            self.card_widths.remove(&item_key);
+            self.card_y_offsets.remove(&item_key);
+            self.estimated_heights.remove(&item_key);
+        }
+        self.invalidation_seq = self.invalidation_seq.wrapping_add(1);
+        self.evicted_item_gens
+            .insert(safe_key, self.invalidation_seq);
+    }
+
     pub fn ensure_key(&mut self, expected_key: u64) {
         if self.geometry_key != expected_key {
             self.geometry_key = expected_key;
-            self.card_heights.clear();
-            self.card_widths.clear();
-            self.card_y_offsets.clear();
-            self.estimated_heights.clear();
-            self.total_content_height = 0.0;
+            self.clear_items();
         }
     }
 
@@ -122,7 +153,8 @@ impl MeasuredLayoutCache {
 struct KeyedVirtualColumnState {
     keys: Vec<u64>,
     cached_trees: HashMap<u64, iced::advanced::widget::Tree>,
-    laid_out_keys: std::collections::HashSet<u64>,
+    laid_out_item_gens: HashMap<u64, u64>,
+    seen_clear_gen: u64,
     laid_out_geom_key: u64,
     laid_out_max_w: f32,
     flex_cache: iced::advanced::layout::flex::Cache,
@@ -232,7 +264,7 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                 .zip(tree.children.iter_mut().zip(self.children.iter_mut()))
             {
                 if child_tree.tag != child.tag() {
-                    state.laid_out_keys.remove(&key);
+                    state.laid_out_item_gens.remove(&key);
                 }
                 child_tree.diff(child);
             }
@@ -250,12 +282,12 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
             let mut child_tree = match state.cached_trees.remove(&key) {
                 Some(existing) => {
                     if existing.tag != child.tag() {
-                        state.laid_out_keys.remove(&key);
+                        state.laid_out_item_gens.remove(&key);
                     }
                     existing
                 }
                 None => {
-                    state.laid_out_keys.remove(&key);
+                    state.laid_out_item_gens.remove(&key);
                     iced::advanced::widget::Tree::new(&*child)
                 }
             };
@@ -266,7 +298,7 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
 
         if state.cached_trees.len() > MAX_RECYCLED_WIDGET_TREES {
             state.cached_trees.clear();
-            state.laid_out_keys.clear();
+            state.laid_out_item_gens.clear();
         }
     }
 
@@ -293,12 +325,43 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
         let max_cross = inner_limits.max.width;
 
         if self.cache_item_layouts && !cross_dynamic && max_cross.is_finite() {
+            let read_snapshot = match self.measured_cache.read() {
+                Ok(guard) if guard.geometry_key == self.geometry_key => {
+                    let c_gen = guard.clear_gen;
+                    let item_gens: Vec<u64> = self
+                        .keys
+                        .iter()
+                        .map(|&k| {
+                            guard
+                                .evicted_item_gens
+                                .get(&clamp_stream_item_key(k))
+                                .copied()
+                                .unwrap_or(0)
+                        })
+                        .collect();
+                    Some((c_gen, item_gens))
+                }
+                _ => None,
+            };
+            let (cache_clear_gen, current_item_gens) = match read_snapshot {
+                Some(snapshot) => snapshot,
+                None => match self.measured_cache.write() {
+                    Ok(mut guard) => {
+                        guard.ensure_key(self.geometry_key);
+                        (guard.clear_gen, vec![0; self.keys.len()])
+                    }
+                    Err(_) => (0, vec![0; self.keys.len()]),
+                },
+            };
+
             if state.laid_out_geom_key != self.geometry_key
                 || (state.laid_out_max_w - max_cross).abs() >= 0.5
+                || state.seen_clear_gen != cache_clear_gen
             {
                 state.laid_out_geom_key = self.geometry_key;
                 state.laid_out_max_w = max_cross;
-                state.laid_out_keys.clear();
+                state.seen_clear_gen = cache_clear_gen;
+                state.laid_out_item_gens.clear();
             }
 
             let total_spacing = self.spacing * self.children.len().saturating_sub(1) as f32;
@@ -309,8 +372,9 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
 
             for (i, child) in self.children.iter_mut().enumerate() {
                 let key = self.keys[i];
+                let expected_gen = current_item_gens.get(i).copied().unwrap_or(0);
                 let can_reuse = key < VIRTUAL_STREAM_SENTINEL_START
-                    && state.laid_out_keys.contains(&key)
+                    && state.laid_out_item_gens.get(&key) == Some(&expected_gen)
                     && tree.children[i].size.height > 0.0
                     && subtree_has_valid_layout(&tree.children[i]);
 
@@ -323,7 +387,7 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                     );
                     child.layout(&mut tree.children[i], renderer, &child_limits);
                     if key < VIRTUAL_STREAM_SENTINEL_START && tree.children[i].size.height > 0.0 {
-                        state.laid_out_keys.insert(key);
+                        state.laid_out_item_gens.insert(key, expected_gen);
                     }
                 }
 
@@ -345,7 +409,7 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                 inner_limits.resolve_height(Length::Shrink, main_y - self.padding.top);
             tree.size = Size::new(resolved_cross, resolved_main).expand(self.padding);
         } else {
-            state.laid_out_keys.clear();
+            state.laid_out_item_gens.clear();
             tree.size = iced::advanced::layout::flex::resolve(
                 iced::advanced::layout::flex::Axis::Vertical,
                 renderer,
@@ -2451,5 +2515,88 @@ mod tests {
                 target: None,
             }
         ));
+    }
+
+    #[test]
+    fn test_keyed_virtual_column_re_layouts_evicted_item_and_aspect_fitted_image_without_geom_key_change() {
+        use bough_core::MediaKey;
+        use iced::advanced::Widget as _;
+        use iced::advanced::layout::Limits;
+        use iced::advanced::renderer::Headless;
+
+        let renderer = iced::futures::executor::block_on(
+            <iced::Renderer as Headless>::new(
+                iced::advanced::renderer::Settings::default(),
+                Some("tiny-skia"),
+            ),
+        )
+        .expect("tiny-skia renderer");
+
+        let media_cache = crate::media::MediaCache::new();
+        let thumb_key = MediaKey::ephemeral("kvc_thumb_125x83.png");
+        let orig_key = MediaKey::ephemeral("kvc_orig_759x508.png");
+        let encode_png = |w: u32, h: u32| {
+            let mut buf = Vec::new();
+            image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+                w,
+                h,
+                image::Rgba([20, 180, 90, 255]),
+            ))
+            .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .expect("encode png");
+            buf
+        };
+        media_cache.store_private_bytes(&thumb_key, encode_png(125, 83));
+        media_cache.store_private_bytes(&orig_key, encode_png(759, 508));
+
+        let cache = Arc::new(RwLock::new(MeasuredLayoutCache::default()));
+        let geom_key = 42_u64;
+        let item_key = 110_426_552_u64;
+        let limits = Limits::new(Size::ZERO, Size::new(1400.0, 900.0));
+        let mut tree = iced::advanced::widget::Tree::empty();
+
+        let render_pass = |tree: &mut iced::advanced::widget::Tree, mode: MediaExpansionMode| -> (f32, f32) {
+            let built = crate::media::CardMedia::<()>::new()
+                .thumbnail(thumb_key.clone())
+                .full_media_maybe(mode.is_expanded().then(|| orig_key.clone()))
+                .thumbnail_dims(Some((125, 83)))
+                .natural_dims(Some((759, 508)))
+                .expansion_mode(mode)
+                .max_thumbnail_box(200.0)
+                .layout_bounds(1300.0, 760.0)
+                .build(&media_cache, &crate::theme::DARK_PALETTE);
+            let card = crate::universal_card::UniversalCard::new(0, &crate::theme::DARK_PALETTE)
+                .width(Length::Fill)
+                .card_media(built)
+                .body(iced::widget::text("Side-by-side comment").boxed())
+                .into_element();
+            let mut col = KeyedVirtualColumn::new(Arc::clone(&cache), geom_key).cache_item_layouts(true);
+            col.push(item_key, card);
+            let mut elem = col.into_element();
+            tree.diff(&mut elem);
+            elem.layout(tree, &renderer, &limits);
+            let guard = cache.read().expect("cache lock");
+            (
+                guard.card_widths.get(&item_key).copied().unwrap_or(0.0),
+                guard.card_heights.get(&item_key).copied().unwrap_or(0.0),
+            )
+        };
+
+        // 1. Thumbnail pass caches ~200x133 card height
+        let (_, thumb_h) = render_pass(&mut tree, MediaExpansionMode::Thumbnail);
+        assert!(thumb_h > 140.0 && thumb_h < 200.0, "expected ~160px thumb card height, got {thumb_h}");
+
+        // 2. Evict item (keeping geom_key & limits identical!) and expand to 759x508 -> must re-layout immediately
+        cache.write().expect("cache lock").evict_item(item_key);
+        let (_, exp_h) = render_pass(&mut tree, MediaExpansionMode::Fit);
+        assert!(exp_h > 515.0 && exp_h < 560.0, "expected ~536px expanded card height, got {exp_h}");
+
+        // 3. Evict item and collapse back to thumbnail -> must restore ~160px height instead of keeping 536px
+        cache.write().expect("cache lock").evict_item(item_key);
+        let (_, collapsed_h) = render_pass(&mut tree, MediaExpansionMode::Thumbnail);
+        assert!(
+            (collapsed_h - thumb_h).abs() < 1.5,
+            "collapsed card height ({collapsed_h}) must match initial thumbnail card height ({thumb_h})"
+        );
     }
 }

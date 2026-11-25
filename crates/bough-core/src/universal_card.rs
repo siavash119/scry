@@ -227,7 +227,7 @@ pub fn compute_fitted_expanded_image_dims(
     let wf = (orig_w.max(1)) as f32;
     let hf = (orig_h.max(1)) as f32;
     let max_w = avail_w.max(120.0);
-    let max_h = avail_h.max(200.0);
+    let max_h = avail_h.max(120.0);
     let scale = (max_w / wf).min(max_h / hf).clamp(0.0, 1.0);
     ((wf * scale).round().max(1.0), (hf * scale).round().max(1.0))
 }
