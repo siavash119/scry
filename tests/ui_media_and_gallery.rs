@@ -1714,3 +1714,344 @@ fn test_post_110426552_media_expand_ui_scale_and_collapse_dimensions() {
         col_op.height
     );
 }
+
+#[test]
+fn test_animated_gif_playback_across_virtual_stream_warm_downloaded_and_private_tabs() {
+    use iced::advanced::layout::Limits;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::Operation;
+    use iced::advanced::{Layout, Widget};
+    use iced::{Rectangle, Size};
+    use rschan::bough_core::MediaKey;
+    use rschan::bough_iced::scroll_ops::find_expanded_media_bounds;
+    use rschan::gui::components::PostStreamMessage;
+    use rschan::gui::components::post_card::post_media_id;
+    use rschan::gui::components::thread_view::post_body_card_id;
+    use rschan::model::api::index::{IndexPage, PageThread};
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+    use rschan::model::db::ArchivedThreadRecord;
+
+    fn make_two_frame_gif_bytes(w: u32, h: u32) -> Vec<u8> {
+        use image::codecs::gif::{GifEncoder, Repeat};
+        use image::{Delay, Frame, Rgba, RgbaImage};
+
+        let mut out = Vec::new();
+        {
+            let mut enc = GifEncoder::new(&mut out);
+            enc.set_repeat(Repeat::Infinite).expect("repeat");
+            let f0 = Frame::from_parts(
+                RgbaImage::from_pixel(w, h, Rgba([240, 15, 15, 255])),
+                0,
+                0,
+                Delay::from_numer_denom_ms(50, 1),
+            );
+            let f1 = Frame::from_parts(
+                RgbaImage::from_pixel(w, h, Rgba([15, 240, 15, 255])),
+                0,
+                0,
+                Delay::from_numer_denom_ms(50, 1),
+            );
+            enc.encode_frames([f0, f1]).expect("encode gif frames");
+        }
+        out
+    }
+
+    fn sample_media_pixel(
+        app: &mut TestApp,
+        renderer: &mut iced::Renderer,
+        tree: &mut iced::advanced::widget::Tree,
+        post_no: u64,
+    ) -> (Rectangle, [u8; 3]) {
+        let win_size = Size::new(1280.0, 800.0);
+        let viewport = Rectangle::with_size(win_size);
+        let style = iced::advanced::renderer::Style {
+            text_color: iced::Color::WHITE,
+        };
+
+        let mut elem = app.view();
+        tree.diff(&mut elem);
+        elem.layout(tree, renderer, &Limits::new(Size::ZERO, win_size));
+
+        let mut op = find_expanded_media_bounds(
+            post_media_id(&[post_no]),
+            Some(post_body_card_id(post_no)),
+        );
+        elem.operate(
+            tree,
+            Layout::new(tree.size),
+            &viewport,
+            renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op),
+        );
+        let p = match op.finish() {
+            iced::advanced::widget::operation::Outcome::Some(Some(p)) => p,
+            _ => panic!("expected placement for post #{post_no}"),
+        };
+        let media_bounds = p.media_screen_bounds;
+
+        <iced::Renderer as iced::advanced::Renderer>::reset(renderer, viewport);
+        elem.draw(
+            tree,
+            renderer,
+            &iced::Theme::Dark,
+            &style,
+            Layout::new(tree.size),
+            iced::mouse::Cursor::Unavailable,
+            &viewport,
+        );
+        drop(elem);
+
+        let rgba = renderer.screenshot(Size::new(1280, 800), 1.0, iced::Color::BLACK);
+        let cx = (media_bounds.x + media_bounds.width * 0.5).round() as usize;
+        let cy = (media_bounds.y + media_bounds.height * 0.5).round() as usize;
+        let idx = (cy * 1280 + cx) * 4;
+        (media_bounds, [rgba[idx], rgba[idx + 1], rgba[idx + 2]])
+    }
+
+    let mut app = create_test_app();
+    app.resize_focused_window(1280.0, 800.0);
+
+    // Build a 100-post virtualized thread (> VIRTUAL_STREAM_THRESHOLD = 80) so KeyedVirtualColumn
+    // item layout reuse and AspectFittedImage frame updates are exercised together on every tick:
+    // - #100: warm GIF already on disk
+    // - #101: cold GIF downloaded on expand
+    let mut posts = Vec::with_capacity(100);
+    posts.push(Post {
+        no: 100,
+        resto: 0,
+        time: 1_795_000_100,
+        name: "Anonymous".to_string(),
+        com: Some("Warm GIF on disk".to_string()),
+        tim: Some(1_795_000_100_001),
+        filename: Some("warm_anim".to_string()),
+        ext: Some(".gif".to_string()),
+        w: Some(280),
+        h: Some(180),
+        tn_w: Some(140),
+        tn_h: Some(90),
+        fsize: Some(4096),
+        ..Default::default()
+    });
+    posts.push(Post {
+        no: 101,
+        resto: 100,
+        time: 1_795_000_101,
+        name: "Anonymous".to_string(),
+        com: Some("Cold GIF downloaded on expand".to_string()),
+        tim: Some(1_795_000_101_002),
+        filename: Some("cold_anim".to_string()),
+        ext: Some(".gif".to_string()),
+        w: Some(280),
+        h: Some(180),
+        tn_w: Some(140),
+        tn_h: Some(90),
+        fsize: Some(4096),
+        ..Default::default()
+    });
+    for i in 2..100_u64 {
+        posts.push(Post {
+            no: 100 + i,
+            resto: 100,
+            time: 1_795_000_100 + i,
+            name: "Anonymous".to_string(),
+            com: Some(format!("Filler post #{i}")),
+            ..Default::default()
+        });
+    }
+    let thread = Thread::new(posts);
+
+    let store =
+        rschan::model::archive_store::ArchiveStore::new(&app.chan().settings.storage_directory);
+    store.save_thread("wsg", 100, &thread).expect("save thread");
+    let tdir = store.resolve_thread_dir("wsg", 1_795_000_100, 100);
+    std::fs::create_dir_all(tdir.join("thumbnails")).expect("mkdir thumbnails");
+    image::RgbImage::from_pixel(140, 90, image::Rgb([20, 40, 220]))
+        .save(tdir.join("thumbnails/1795000100001s.jpg"))
+        .expect("thumb 100");
+    image::RgbImage::from_pixel(140, 90, image::Rgb([20, 40, 220]))
+        .save(tdir.join("thumbnails/1795000101002s.jpg"))
+        .expect("thumb 101");
+
+    let gif_bytes = make_two_frame_gif_bytes(280, 180);
+    std::fs::write(tdir.join("1795000100001.gif"), &gif_bytes).expect("write warm gif");
+    app.chan().repo.maintenance().invalidate_negative_caches();
+
+    let tab_id = app.add_tab(
+        None,
+        "/wsg/ - #100",
+        TabKind::thread("wsg", 100, "GIF Playback", "4chan"),
+    );
+    let _ = app.send_thread_loaded(tab_id, Ok(thread));
+    assert!(!app.tab(tab_id).has_expanded_gif());
+
+    let mut renderer = iced::futures::executor::block_on(
+        <iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("tiny-skia"),
+        ),
+    )
+    .expect("tiny-skia renderer");
+    let mut tree = iced::advanced::widget::Tree::empty();
+
+    let (thumb_100, px_thumb) = sample_media_pixel(&mut app, &mut renderer, &mut tree, 100);
+    assert!((thumb_100.width - 200.0).abs() < 2.0 && (thumb_100.height - 129.0).abs() < 2.0);
+    assert!(px_thumb[2] > 180, "Initial thumbnail must render blue JPEG");
+
+    // 1. Warm on-disk GIF (#100) must expand to 280x180 and animate between red & green frames
+    let _ = app.send(Message::PostStream(PostStreamMessage::ToggleExpandMedia(
+        vec![100],
+    )));
+    assert!(app.tab(tab_id).has_expanded_gif());
+    let _ = app.subscription();
+
+    let mut warm_red = false;
+    let mut warm_green = false;
+    for _ in 0..8 {
+        let _ = app.send(Message::AnimationTick);
+        let (b, px) = sample_media_pixel(&mut app, &mut renderer, &mut tree, 100);
+        assert!((b.width - 280.0).abs() < 2.0 && (b.height - 180.0).abs() < 2.0);
+        if px[0] > 180 && px[1] < 80 {
+            warm_red = true;
+        }
+        if px[1] > 180 && px[0] < 80 {
+            warm_green = true;
+        }
+        if warm_red && warm_green {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        warm_red && warm_green,
+        "Warm GIF #100 inside KeyedVirtualColumn must animate across frames! red={warm_red}, green={warm_green}"
+    );
+
+    // 2. Cold GIF (#101) downloaded via OriginalMediaDownloaded (populated through RuntimeRouter's
+    //    MediaStore -> shared with BrowserShell's MediaCache) must also animate across frames
+    let _ = app.send(Message::PostStream(PostStreamMessage::ToggleExpandMedia(
+        vec![101],
+    )));
+    let _ = sample_media_pixel(&mut app, &mut renderer, &mut tree, 101);
+    let cold_gif_path = tdir.join("1795000101002.gif");
+    std::fs::write(&cold_gif_path, &gif_bytes).expect("write cold gif");
+    app.chan().repo.maintenance().invalidate_negative_caches();
+    let _ = app.send(Message::OriginalMediaDownloaded {
+        tab_id,
+        post_no: 101,
+        result: Ok(MediaKey::Disk(cold_gif_path)),
+    });
+
+    let mut cold_red = false;
+    let mut cold_green = false;
+    for _ in 0..8 {
+        let _ = app.send(Message::AnimationTick);
+        let (b, px) = sample_media_pixel(&mut app, &mut renderer, &mut tree, 101);
+        assert!((b.width - 280.0).abs() < 2.0 && (b.height - 180.0).abs() < 2.0);
+        if px[0] > 180 && px[1] < 80 {
+            cold_red = true;
+        }
+        if px[1] > 180 && px[0] < 80 {
+            cold_green = true;
+        }
+        if cold_red && cold_green {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        cold_red && cold_green,
+        "Downloaded GIF #101 must animate across frames! red={cold_red}, green={cold_green}"
+    );
+
+    // 3. PrivateWindow ephemeral GIF animates and is completely purged from both MediaStore & MediaCache on close
+    let _ = app.shell_cmd(rschan::bough_core::ShellCommand::NewPrivateWindow);
+    let priv_win = app.focused_window_id().expect("priv win");
+    let priv_tab = app.add_private_tab(
+        None,
+        "/wsg/ - #500",
+        TabKind::thread("wsg", 500, "Private GIF", "4chan"),
+    );
+    let priv_thread = Thread::new(vec![Post {
+        no: 500,
+        resto: 0,
+        time: 1_795_000_500,
+        name: "Anonymous".to_string(),
+        com: Some("Private ephemeral GIF".to_string()),
+        tim: Some(1_795_000_500_005),
+        filename: Some("priv_anim".to_string()),
+        ext: Some(".gif".to_string()),
+        w: Some(280),
+        h: Some(180),
+        tn_w: Some(140),
+        tn_h: Some(90),
+        fsize: Some(4096),
+        ..Default::default()
+    }]);
+    let priv_key = MediaKey::ephemeral("wsg/500/1795000500005.gif");
+    app.media_cache()
+        .store_private_bytes(&priv_key, gif_bytes.clone());
+    let _ = app.send_thread_loaded(priv_tab, Ok(priv_thread));
+    let _ = app.send(Message::OriginalMediaDownloaded {
+        tab_id: priv_tab,
+        post_no: 500,
+        result: Ok(priv_key.clone()),
+    });
+    assert!(app.media_cache().get_gif(&priv_key).is_some());
+    let _ = app.update(rschan::bough_iced::ShellMessage::WindowClosed(priv_win));
+    assert!(
+        app.media_cache().get_gif(&priv_key).is_none()
+            && app.media_cache().store().get_gif(&priv_key).is_none(),
+        "Closing last private window must purge ephemeral GIF from both MediaCache and MediaStore"
+    );
+
+    // 4. Board and Archive views also report has_expanded_gif() so AnimationTick stays active
+    let board_tab = app.add_tab(None, "/wsg/", TabKind::board("wsg", "4chan"));
+    let _ = app.send_board_loaded(
+        board_tab,
+        Ok(IndexPage {
+            threads: vec![PageThread::new(vec![Post {
+                no: 900,
+                resto: 0,
+                ext: Some(".gif".to_string()),
+                tim: Some(1_795_000_900),
+                ..Default::default()
+            }])],
+        }),
+    );
+    app.tab_mut(board_tab).set_media_expanded_at_path(&[900], true);
+    assert!(app.tab(board_tab).has_expanded_gif());
+
+    let archive_tab = app.add_tab(None, "Archive", TabKind::archive(None));
+    app.tab_mut(archive_tab)
+        .set_archive_threads(Some(vec![ArchivedThreadRecord {
+            board: "wsg".to_string(),
+            thread_no: 901,
+            op_time: 1_795_000_901,
+            last_modified: 1_795_000_901,
+            subject: None,
+            comment: None,
+            author: None,
+            tripcode: None,
+            replies_count: 0,
+            images_count: 1,
+            is_closed: false,
+            is_sticky: false,
+            is_dead: false,
+            op_media_tim: Some(1_795_000_901),
+            op_media_filename: Some("arch".to_string()),
+            op_media_ext: Some(".gif".to_string()),
+            op_media_w: Some(200),
+            op_media_h: Some(200),
+            op_media_size: Some(1024),
+            op_media_md5: None,
+            folder_path: String::new(),
+            has_thumbnail: true,
+            has_original_media: true,
+            is_fully_archived: true,
+            scanned_at: 1_795_000_901,
+        }]));
+    app.tab_mut(archive_tab)
+        .set_media_expanded_at_path(&[901], true);
+    assert!(app.tab(archive_tab).has_expanded_gif());
+}
