@@ -480,6 +480,8 @@ struct MediaStoreShared {
     preview_buffers: RwLock<HashMap<MediaKey, DecodedRgbaBuffer>>,
     full_dimensions: RwLock<HashMap<MediaKey, (u32, u32)>>,
     full_images: RwLock<HashMap<MediaKey, Arc<image::RgbaImage>>>,
+    gifs: RwLock<HashMap<MediaKey, GifAnimation>>,
+    private_gif_keys: RwLock<HashSet<MediaKey>>,
     pending_gpu_decodes: Mutex<PendingGpuDecodeList>,
     tiled_renders: RwLock<HashMap<TiledRenderKey, Arc<TiledRgbaImage>>>,
     inflight_decodes: Mutex<HashSet<MediaKey>>,
@@ -520,6 +522,8 @@ impl MediaStoreShared {
             preview_buffers: RwLock::new(HashMap::new()),
             full_dimensions: RwLock::new(HashMap::new()),
             full_images: RwLock::new(HashMap::new()),
+            gifs: RwLock::new(HashMap::new()),
+            private_gif_keys: RwLock::new(HashSet::new()),
             pending_gpu_decodes: Mutex::new(Vec::new()),
             tiled_renders: RwLock::new(HashMap::new()),
             inflight_decodes: Mutex::new(HashSet::new()),
@@ -566,6 +570,12 @@ impl MediaStoreShared {
         }
         if let Ok(mut f_guard) = self.full_images.write() {
             f_guard.remove(key);
+        }
+        if let Ok(mut gif_guard) = self.gifs.write() {
+            gif_guard.remove(key);
+        }
+        if let Ok(mut priv_gif_guard) = self.private_gif_keys.write() {
+            priv_gif_guard.remove(key);
         }
         if let Ok(mut p_guard) = self.pending_gpu_decodes.lock() {
             p_guard.retain(|(k, _, _)| k != key);
@@ -882,8 +892,6 @@ impl Drop for MediaWorkerOwner {
 pub struct MediaStore {
     owner: Arc<MediaWorkerOwner>,
     progressive_async: Arc<AtomicBool>,
-    gifs: HashMap<MediaKey, GifAnimation>,
-    private_gif_keys: HashSet<MediaKey>,
     animation_start: Instant,
 }
 
@@ -893,12 +901,13 @@ impl std::fmt::Debug for MediaStore {
         let priv_len = s.private_bytes.read().ok().map(|g| g.len()).unwrap_or(0);
         let preview_len = s.preview_buffers.read().ok().map(|g| g.len()).unwrap_or(0);
         let full_len = s.full_images.read().ok().map(|g| g.len()).unwrap_or(0);
+        let gifs_len = s.gifs.read().ok().map(|g| g.len()).unwrap_or(0);
         f.debug_struct("MediaStore")
             .field("private_bytes_len", &priv_len)
             .field("preview_buffers_len", &preview_len)
             .field("full_images_len", &full_len)
             .field("progressive_async", &self.is_progressive_async())
-            .field("gifs_len", &self.gifs.len())
+            .field("gifs_len", &gifs_len)
             .field("elapsed", &self.animation_start.elapsed())
             .finish()
     }
@@ -919,19 +928,15 @@ impl MediaStore {
         Self {
             owner: Arc::new(MediaWorkerOwner::new(private_bytes)),
             progressive_async: Arc::new(AtomicBool::new(false)),
-            gifs: HashMap::new(),
-            private_gif_keys: HashSet::new(),
             animation_start: Instant::now(),
         }
     }
 
-    /// Lightweight clone sharing the worker and static pixel caches while omitting cloned GIF maps.
+    /// Lightweight clone sharing the worker, static pixel caches, and GIF animations.
     pub fn shallow_static_clone(&self) -> Self {
         Self {
             owner: Arc::clone(&self.owner),
             progressive_async: Arc::clone(&self.progressive_async),
-            gifs: HashMap::new(),
-            private_gif_keys: HashSet::new(),
             animation_start: self.animation_start,
         }
     }
@@ -1420,52 +1425,87 @@ impl MediaStore {
         in_full || in_tiled
     }
 
-    pub fn gifs(&self) -> &HashMap<MediaKey, GifAnimation> {
-        &self.gifs
+    pub fn has_gifs(&self) -> bool {
+        self.owner
+            .shared
+            .gifs
+            .read()
+            .ok()
+            .is_some_and(|g| !g.is_empty())
     }
 
-    pub fn gifs_mut(&mut self) -> &mut HashMap<MediaKey, GifAnimation> {
-        &mut self.gifs
+    pub fn gif_keys(&self) -> Vec<MediaKey> {
+        self.owner
+            .shared
+            .gifs
+            .read()
+            .ok()
+            .map(|g| g.keys().cloned().collect())
+            .unwrap_or_default()
     }
 
-    pub fn get_gif(&self, key: impl Into<MediaKey>) -> Option<&GifAnimation> {
+    pub fn get_gif(&self, key: impl Into<MediaKey>) -> Option<GifAnimation> {
         let key = key.into();
-        self.gifs.get(&key)
+        let epoch = self.current_epoch_for(&key)?;
+        if !self.is_epoch_valid(&key, epoch) {
+            return None;
+        }
+        self.owner
+            .shared
+            .gifs
+            .read()
+            .ok()
+            .and_then(|g| g.get(&key).cloned())
     }
 
     pub fn insert_gif(
-        &mut self,
+        &self,
         key: impl Into<MediaKey>,
         animation: GifAnimation,
         is_private: bool,
     ) {
         let key = key.into();
-        if is_private || key.is_ephemeral() {
-            self.private_gif_keys.insert(key.clone());
+        let s = &self.owner.shared;
+        if (is_private || key.is_ephemeral())
+            && let Ok(mut priv_guard) = s.private_gif_keys.write()
+        {
+            priv_guard.insert(key.clone());
         }
-        self.gifs.insert(key, animation);
+        if let Ok(mut gif_guard) = s.gifs.write() {
+            gif_guard.insert(key, animation);
+        }
     }
 
-    pub fn ensure_gif(&mut self, key: impl Into<MediaKey>) -> Option<&GifAnimation> {
+    pub fn ensure_gif(&self, key: impl Into<MediaKey>) -> Option<GifAnimation> {
         let key = key.into();
-        if !self.gifs.contains_key(&key) {
-            let loaded = match &key {
-                MediaKey::Ephemeral(_) => self
-                    .get_private_bytes(&key)
-                    .and_then(|bytes| GifAnimation::from_bytes(&bytes).ok())
-                    .map(|anim| (anim, true)),
-                MediaKey::Disk(path) => GifAnimation::load_from_file(path)
-                    .ok()
-                    .map(|anim| (anim, false)),
-            };
-            if let Some((anim, is_priv)) = loaded {
-                if is_priv {
-                    self.private_gif_keys.insert(key.clone());
-                }
-                self.gifs.insert(key.clone(), anim);
-            }
+        let epoch = self.current_epoch_for(&key)?;
+        let existing = self
+            .owner
+            .shared
+            .gifs
+            .read()
+            .ok()
+            .and_then(|g| g.get(&key).cloned());
+        if let Some(anim) = existing {
+            return Some(anim);
         }
-        self.gifs.get(&key)
+
+        let loaded = match &key {
+            MediaKey::Ephemeral(_) => self
+                .get_private_bytes(&key)
+                .and_then(|bytes| GifAnimation::from_bytes(&bytes).ok())
+                .map(|anim| (anim, true)),
+            MediaKey::Disk(path) => GifAnimation::load_from_file(path)
+                .ok()
+                .map(|anim| (anim, false)),
+        }?;
+
+        if !self.is_epoch_valid(&key, epoch) {
+            return None;
+        }
+        let (anim, is_priv) = loaded;
+        self.insert_gif(key, anim.clone(), is_priv);
+        Some(anim)
     }
 
     /// Purges all ephemeral private media bytes, their decoded RGBA buffers, dimensions,
@@ -1474,7 +1514,12 @@ impl MediaStore {
     /// handle cache invalidates immediately.
     pub fn clear_private(&mut self) -> HashSet<MediaKey> {
         let s = &self.owner.shared;
-        let mut purged_keys: HashSet<MediaKey> = std::mem::take(&mut self.private_gif_keys);
+        let mut purged_keys: HashSet<MediaKey> = s
+            .private_gif_keys
+            .write()
+            .ok()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
         if let Ok(mut ep) = s.epochs.write() {
             ep.bump_global();
             if let Ok(mut guard) = s.private_bytes.write() {
@@ -1493,6 +1538,9 @@ impl MediaStore {
             if let Ok(mut f_guard) = s.full_images.write() {
                 f_guard.retain(|key, _| !key.is_ephemeral() && !purged_keys.contains(key));
             }
+            if let Ok(mut gif_guard) = s.gifs.write() {
+                gif_guard.retain(|key, _| !key.is_ephemeral() && !purged_keys.contains(key));
+            }
             if let Ok(mut g_guard) = s.pending_gpu_decodes.lock() {
                 g_guard.retain(|(key, _, _)| !key.is_ephemeral() && !purged_keys.contains(key));
             }
@@ -1506,8 +1554,6 @@ impl MediaStore {
                 }
             }
         }
-        self.gifs
-            .retain(|key, _| !key.is_ephemeral() && !purged_keys.contains(key));
         crate::player::purge_ephemeral_player_files();
         purged_keys
     }
@@ -1530,6 +1576,12 @@ impl MediaStore {
             if let Ok(mut f_guard) = s.full_images.write() {
                 f_guard.clear();
             }
+            if let Ok(mut gif_guard) = s.gifs.write() {
+                gif_guard.clear();
+            }
+            if let Ok(mut priv_gif_guard) = s.private_gif_keys.write() {
+                priv_gif_guard.clear();
+            }
             if let Ok(mut g_guard) = s.pending_gpu_decodes.lock() {
                 g_guard.clear();
             }
@@ -1543,8 +1595,6 @@ impl MediaStore {
                 }
             }
         }
-        self.gifs.clear();
-        self.private_gif_keys.clear();
     }
 }
 

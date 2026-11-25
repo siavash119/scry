@@ -115,13 +115,23 @@ impl egui::load::BytesLoader for PrivateMediaBytesLoader {
                 .or_default()
                 .insert(MediaKey::ephemeral(ephem_key));
         }
+        let mime = std::path::Path::new(ephem_key)
+            .extension()
+            .and_then(|e| e.to_str())
+            .and_then(|ext| match ext.to_ascii_lowercase().as_str() {
+                "gif" => Some("image/gif".to_string()),
+                "webp" => Some("image/webp".to_string()),
+                "png" => Some("image/png".to_string()),
+                "jpg" | "jpeg" => Some("image/jpeg".to_string()),
+                _ => None,
+            });
         if let Ok(guard) = self.slice_cache.read()
             && let Some(cached) = guard.get(ephem_key)
         {
             return Ok(egui::load::BytesPoll::Ready {
                 size: None,
                 bytes: egui::load::Bytes::Shared(Arc::clone(cached)),
-                mime: None,
+                mime,
             });
         }
         let raw_arc = self
@@ -137,7 +147,7 @@ impl egui::load::BytesLoader for PrivateMediaBytesLoader {
         Ok(egui::load::BytesPoll::Ready {
             size: None,
             bytes: egui::load::Bytes::Shared(shared_slice),
-            mime: None,
+            mime,
         })
     }
 

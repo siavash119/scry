@@ -1648,6 +1648,68 @@ impl TabSession {
         paths
     }
 
+    /// Returns `true` if any currently expanded media path in this session (across `Thread`,
+    /// `Container` merged stream, `Board` index, `Archive`, or resolved inline cross-thread quotes)
+    /// points to a `.gif` attachment.
+    pub fn has_expanded_gif(&self) -> bool {
+        if self.stream.expanded_media.is_empty() {
+            return false;
+        }
+        let is_gif_ext = |ext: Option<&str>| ext.is_some_and(|e| e.eq_ignore_ascii_case(".gif"));
+        let target_nos: std::collections::HashSet<u64> = self
+            .stream
+            .expanded_media
+            .iter()
+            .filter_map(|k| {
+                let raw = Self::stream_key_to_path(k).last().copied()?;
+                Some(
+                    self.cross_quote_states
+                        .get(&raw)
+                        .map_or(raw, |cs| cs.post_key()),
+                )
+            })
+            .collect();
+
+        if let Some(thread) = self.thread_data()
+            && thread
+                .posts
+                .iter()
+                .any(|p| target_nos.contains(&p.no) && is_gif_ext(p.ext.as_deref()))
+        {
+            return true;
+        }
+        if self.merged_posts().iter().any(|item| {
+            (target_nos.contains(&item.post.no) || target_nos.contains(&item.post.stream_key()))
+                && is_gif_ext(item.post.ext.as_deref())
+        }) {
+            return true;
+        }
+        if self.cross_threads.values().any(|ct| {
+            ct.posts
+                .iter()
+                .any(|p| target_nos.contains(&p.no) && is_gif_ext(p.ext.as_deref()))
+        }) {
+            return true;
+        }
+        if let Some(board) = self.board_data()
+            && board.threads.iter().any(|t| {
+                t.posts
+                    .iter()
+                    .any(|p| target_nos.contains(&p.no) && is_gif_ext(p.ext.as_deref()))
+            })
+        {
+            return true;
+        }
+        if let Some(records) = self.archive_threads()
+            && records
+                .iter()
+                .any(|r| target_nos.contains(&r.thread_no) && is_gif_ext(r.op_media_ext.as_deref()))
+        {
+            return true;
+        }
+        false
+    }
+
     pub fn retain_media_paths(&mut self, mut pred: impl FnMut(&[u64]) -> bool) {
         self.stream
             .expanded_media

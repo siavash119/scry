@@ -305,10 +305,9 @@ impl ChanIcedView {
     ) {
         self.view_caches.reconcile_live_tabs(tabs);
         if let Some(m) = media
-            && !m.store().gifs().is_empty()
+            && m.store().has_gifs()
         {
-            let keys: Vec<bough_core::MediaKey> = m.store().gifs().keys().cloned().collect();
-            for key in keys {
+            for key in m.store().gif_keys() {
                 if m.get_gif(&key).is_none() {
                     let _ = m.ensure_gif(key);
                 }
@@ -1574,33 +1573,10 @@ impl PluginView<ChanCore> for ChanIcedView {
     ) -> Subscription<ChanIcedEvent> {
         let mut subs = Vec::new();
 
-        let has_expanded_gifs = snap.tabs.iter_live().any(|(_, state)| {
-            let expanded_paths = state.expanded_media_paths();
-            if expanded_paths.is_empty() {
-                return false;
-            }
-            let has_thread_gif = if let Some(thread) = state.thread_data() {
-                thread.posts.iter().any(|p| {
-                    expanded_paths.iter().any(|path| path.last() == Some(&p.no))
-                        && p.ext
-                            .as_deref()
-                            .is_some_and(|e| e.eq_ignore_ascii_case(".gif"))
-                })
-            } else {
-                false
-            };
-            let has_merged_gif = state.merged_posts().iter().any(|item| {
-                expanded_paths
-                    .iter()
-                    .any(|path| path.last() == Some(&item.post.no))
-                    && item
-                        .post
-                        .ext
-                        .as_deref()
-                        .is_some_and(|e| e.eq_ignore_ascii_case(".gif"))
-            });
-            has_thread_gif || has_merged_gif
-        });
+        let has_expanded_gifs = snap
+            .tabs
+            .iter_live()
+            .any(|(_, state)| state.has_expanded_gif());
         if has_expanded_gifs {
             subs.push(
                 iced::time::every(std::time::Duration::from_millis(40))

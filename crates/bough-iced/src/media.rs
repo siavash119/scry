@@ -713,6 +713,8 @@ struct IcedMediaHandles {
     handles: RwLock<HashMap<MediaKey, (MediaCacheEpoch, iced::widget::image::Handle)>>,
     tiled_renders: RwLock<HashMap<TiledRenderKey, (MediaCacheEpoch, Arc<TiledPhysicalImage>)>>,
     direct_gpu_handles: RwLock<HashMap<MediaKey, (MediaCacheEpoch, DirectGpuEntry)>>,
+    gifs: RwLock<HashMap<MediaKey, (MediaCacheEpoch, Arc<GifAnimation>)>>,
+    private_gif_keys: RwLock<HashSet<MediaKey>>,
 }
 
 impl IcedMediaHandles {
@@ -726,17 +728,33 @@ impl IcedMediaHandles {
         if let Ok(mut d) = self.direct_gpu_handles.write() {
             d.remove(key);
         }
+        if let Ok(mut g) = self.gifs.write() {
+            g.remove(key);
+        }
+        if let Ok(mut pg) = self.private_gif_keys.write() {
+            pg.remove(key);
+        }
     }
 
     fn purge_private(&self, purged_keys: &HashSet<MediaKey>) {
+        let mut extra_priv = self
+            .private_gif_keys
+            .write()
+            .ok()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
+        extra_priv.extend(purged_keys.iter().cloned());
         if let Ok(mut h) = self.handles.write() {
-            h.retain(|k, _| !k.is_ephemeral() && !purged_keys.contains(k));
+            h.retain(|k, _| !k.is_ephemeral() && !extra_priv.contains(k));
         }
         if let Ok(mut t) = self.tiled_renders.write() {
-            t.retain(|(k, _, _), _| !k.is_ephemeral() && !purged_keys.contains(k));
+            t.retain(|(k, _, _), _| !k.is_ephemeral() && !extra_priv.contains(k));
         }
         if let Ok(mut d) = self.direct_gpu_handles.write() {
-            d.retain(|k, _| !k.is_ephemeral() && !purged_keys.contains(k));
+            d.retain(|k, _| !k.is_ephemeral() && !extra_priv.contains(k));
+        }
+        if let Ok(mut g) = self.gifs.write() {
+            g.retain(|k, _| !k.is_ephemeral() && !extra_priv.contains(k));
         }
     }
 
@@ -750,6 +768,12 @@ impl IcedMediaHandles {
         if let Ok(mut d) = self.direct_gpu_handles.write() {
             d.clear();
         }
+        if let Ok(mut g) = self.gifs.write() {
+            g.clear();
+        }
+        if let Ok(mut pg) = self.private_gif_keys.write() {
+            pg.clear();
+        }
     }
 }
 
@@ -759,18 +783,17 @@ impl IcedMediaHandles {
 pub struct MediaCache {
     store: MediaStore,
     gpu: Arc<IcedMediaHandles>,
-    gifs: HashMap<MediaKey, GifAnimation>,
-    private_gif_keys: HashSet<MediaKey>,
 }
 
 impl std::fmt::Debug for MediaCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let handle_len = self.gpu.handles.read().ok().map(|g| g.len()).unwrap_or(0);
+        let gifs_len = self.gpu.gifs.read().ok().map(|g| g.len()).unwrap_or(0);
         f.debug_struct("MediaCache")
             .field("store", &self.store)
             .field("cached_handles_len", &handle_len)
             .field("progressive_async", &self.is_progressive_async())
-            .field("gifs_len", &self.gifs.len())
+            .field("gifs_len", &gifs_len)
             .field("elapsed", &self.elapsed())
             .finish()
     }
@@ -795,8 +818,6 @@ impl MediaCache {
         Self {
             store,
             gpu: Arc::new(IcedMediaHandles::default()),
-            gifs: HashMap::new(),
-            private_gif_keys: HashSet::new(),
         }
     }
 
@@ -814,8 +835,6 @@ impl MediaCache {
         Self {
             store: self.store.shallow_static_clone(),
             gpu: Arc::clone(&self.gpu),
-            gifs: HashMap::new(),
-            private_gif_keys: HashSet::new(),
         }
     }
 
@@ -835,8 +854,6 @@ impl MediaCache {
         Self {
             store: self.store.without_progressive_async(),
             gpu: Arc::clone(&self.gpu),
-            gifs: HashMap::new(),
-            private_gif_keys: HashSet::new(),
         }
     }
 
@@ -936,14 +953,6 @@ impl MediaCache {
 
     pub fn private_bytes(&self) -> &SharedPrivateBytes {
         self.store.private_bytes()
-    }
-
-    pub fn gifs(&self) -> &HashMap<MediaKey, GifAnimation> {
-        &self.gifs
-    }
-
-    pub fn gifs_mut(&mut self) -> &mut HashMap<MediaKey, GifAnimation> {
-        &mut self.gifs
     }
 
     pub fn animation_start(&self) -> Instant {
@@ -1144,44 +1153,69 @@ impl MediaCache {
         self.gpu.evict_key(&key);
     }
 
-    pub fn get_gif(&self, key: impl Into<MediaKey>) -> Option<&GifAnimation> {
+    pub fn get_gif(&self, key: impl Into<MediaKey>) -> Option<Arc<GifAnimation>> {
         let key = key.into();
-        self.gifs.get(&key)
+        let cached = self
+            .gpu
+            .gifs
+            .read()
+            .ok()
+            .and_then(|g| g.get(&key).cloned());
+        if let Some((epoch, anim)) = cached
+            && self.store.is_epoch_valid(&key, epoch)
+        {
+            return Some(anim);
+        }
+        None
     }
 
     pub fn insert_gif(
-        &mut self,
+        &self,
         key: impl Into<MediaKey>,
         animation: GifAnimation,
         is_private: bool,
     ) {
         let key = key.into();
-        if is_private || key.is_ephemeral() {
-            self.private_gif_keys.insert(key.clone());
+        let Some(epoch) = self.store.current_epoch_for(&key) else {
+            return;
+        };
+        if (is_private || key.is_ephemeral())
+            && let Ok(mut pg) = self.gpu.private_gif_keys.write()
+        {
+            pg.insert(key.clone());
         }
-        self.gifs.insert(key, animation);
+        if let Ok(mut g) = self.gpu.gifs.write() {
+            g.insert(key, (epoch, Arc::new(animation)));
+        }
     }
 
-    /// Decodes and caches a [`GifAnimation`] for `key` if not yet cached, returning a reference
+    /// Decodes and caches a [`GifAnimation`] for `key` if not yet cached, returning an [`Arc`]
     /// to the animation when available.
-    pub fn ensure_gif(&mut self, key: impl Into<MediaKey>) -> Option<&GifAnimation> {
+    pub fn ensure_gif(&self, key: impl Into<MediaKey>) -> Option<Arc<GifAnimation>> {
         let key = key.into();
-        if !self.gifs.contains_key(&key) {
-            let is_priv = key.is_ephemeral();
-            if let Some(raw) = self.store.ensure_gif(key.clone()).cloned() {
-                if is_priv {
-                    self.private_gif_keys.insert(key.clone());
-                }
-                self.gifs.insert(key.clone(), GifAnimation::from(raw));
-            }
+        if let Some(existing) = self.get_gif(&key) {
+            return Some(existing);
         }
-        self.gifs.get(&key)
+        let epoch = self.store.current_epoch_for(&key)?;
+        let raw = self.store.ensure_gif(key.clone())?;
+        if !self.store.is_epoch_valid(&key, epoch) {
+            return None;
+        }
+        let anim = Arc::new(GifAnimation::from(raw));
+        if key.is_ephemeral()
+            && let Ok(mut pg) = self.gpu.private_gif_keys.write()
+        {
+            pg.insert(key.clone());
+        }
+        if let Ok(mut g) = self.gpu.gifs.write() {
+            g.insert(key, (epoch, Arc::clone(&anim)));
+        }
+        Some(anim)
     }
 
     pub fn gif_frame_handle(&self, key: impl Into<MediaKey>) -> Option<iced::widget::image::Handle> {
         let key = key.into();
-        self.gifs
-            .get(&key)
+        self.ensure_gif(key)
             .map(|anim| anim.frame_at(self.elapsed()).clone())
     }
 
@@ -1189,26 +1223,17 @@ impl MediaCache {
     /// source buffers, [`TiledPhysicalImage`] tiles, [`ImageScalingMode::DirectGpu`] handles, and
     /// any private GIF animations while preserving non-private cached media.
     pub fn clear_private(&mut self) {
-        let mut purged_keys = self.store.clear_private();
-        purged_keys.extend(std::mem::take(&mut self.private_gif_keys));
+        let purged_keys = self.store.clear_private();
         self.gpu.purge_private(&purged_keys);
-        self.gifs
-            .retain(|key, _| !key.is_ephemeral() && !purged_keys.contains(key));
     }
 
     pub(crate) fn purge_private_keys(&mut self, purged_keys: &HashSet<MediaKey>) {
-        let mut all_keys = purged_keys.clone();
-        all_keys.extend(std::mem::take(&mut self.private_gif_keys));
-        self.gpu.purge_private(&all_keys);
-        self.gifs
-            .retain(|key, _| !key.is_ephemeral() && !all_keys.contains(key));
+        self.gpu.purge_private(purged_keys);
     }
 
     pub fn clear_all(&mut self) {
         self.store.clear_all();
         self.gpu.clear_all();
-        self.gifs.clear();
-        self.private_gif_keys.clear();
     }
 }
 
