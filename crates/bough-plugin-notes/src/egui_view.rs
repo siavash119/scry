@@ -167,7 +167,12 @@ impl PluginView<NotesCore> for NotesEguiView {
                                         ui.set_min_width((ui.available_width() - 2.0).max(80.0));
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(para).size(14.0).color(fg),
+                                                RichText::new(para)
+                                                    .size(14.0)
+                                                    .line_height(Some(
+                                                        bough_egui::body_line_height(14.0),
+                                                    ))
+                                                    .color(fg),
                                             )
                                             .selectable(true),
                                         );

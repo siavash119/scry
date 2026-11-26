@@ -52,6 +52,7 @@ pub fn build_comment_layout_job(
     job.wrap.max_width = wrap_width.max(40.0);
 
     let font_id = FontId::proportional(font_size.max(8.0));
+    let line_height = Some(bough_egui::body_line_height(font_size));
     let mut spans_by_char_range: Vec<(Range<usize>, QuoteTarget)> = Vec::new();
     let mut char_cursor: usize = 0;
 
@@ -62,6 +63,7 @@ pub fn build_comment_layout_job(
                 0.0,
                 TextFormat {
                     font_id: font_id.clone(),
+                    line_height,
                     color: default_text_color,
                     ..Default::default()
                 },
@@ -90,6 +92,7 @@ pub fn build_comment_layout_job(
                             0.0,
                             TextFormat {
                                 font_id: font_id.clone(),
+                                line_height,
                                 color: line_text_color,
                                 ..Default::default()
                             },
@@ -111,6 +114,7 @@ pub fn build_comment_layout_job(
                             0.0,
                             TextFormat {
                                 font_id: font_id.clone(),
+                                line_height,
                                 color: q_color,
                                 underline: Stroke::new(1.0, q_color),
                                 ..Default::default()
@@ -128,6 +132,7 @@ pub fn build_comment_layout_job(
                             0.0,
                             TextFormat {
                                 font_id: font_id.clone(),
+                                line_height,
                                 color: palette.accent,
                                 underline: Stroke::new(1.0, palette.accent),
                                 ..Default::default()

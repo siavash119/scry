@@ -211,12 +211,8 @@ pub fn palette_to_visuals(palette: &AppPalette) -> egui::Visuals {
     };
 
     v.text_options.font_hinting = true;
-    v.text_options.subpixel_binning = false;
-    v.text_options.color_transfer_function = if is_dark {
-        egui::epaint::FontColorTransferFunction::DARK_MODE_DEFAULT
-    } else {
-        egui::epaint::FontColorTransferFunction::LIGHT_MODE_DEFAULT
-    };
+    v.text_options.subpixel_binning = true;
+    v.text_options.color_transfer_function = egui::epaint::FontColorTransferFunction::Off;
 
     v.override_text_color = None;
     v.panel_fill = palette.bg_base;
@@ -363,6 +359,16 @@ pub fn apply_scroll_settings_to_style(
     };
 }
 
+/// Relative line-height multiplier (`1.375`) for multi-line body and comment paragraphs,
+/// matching the `1.375x` paragraph rhythm (`18px` at `13pt`) of the desktop shell.
+pub const BODY_LINE_HEIGHT_FACTOR: f32 = 1.375;
+
+/// Computes the pixel-rounded logical line height for body or comment text at `font_size`.
+#[inline]
+pub fn body_line_height(font_size: f32) -> f32 {
+    (font_size.max(8.0) * BODY_LINE_HEIGHT_FACTOR).round()
+}
+
 /// [`bough_core::TextMeasurer`] backed by [`egui::Context::fonts_mut`] for `Tight` card width math.
 pub struct EguiTextMeasurer<'a>(pub &'a egui::Context);
 
@@ -376,10 +382,12 @@ impl TextMeasurer for EguiTextMeasurer<'_> {
         } else {
             f32::INFINITY
         };
+        let eff_size = font_size.max(1.0);
         let mut job = egui::text::LayoutJob::single_section(
             text.to_string(),
             egui::TextFormat {
-                font_id: FontId::proportional(font_size.max(1.0)),
+                font_id: FontId::proportional(eff_size),
+                line_height: Some(body_line_height(eff_size)),
                 color: Color32::WHITE,
                 ..Default::default()
             },

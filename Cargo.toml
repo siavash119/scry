@@ -33,6 +33,7 @@ egui-wgpu = { version = "0.37.0", default-features = false }
 fontique = { version = "0.11.1", default-features = false, features = ["system", "fontconfig-dlopen"] }
 harfrust = "0.12.0"
 skrifa = { version = "0.44.0", default-features = false, features = ["std", "autohint_shaping"] }
+system-fonts = "0.1.2"
 wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "vulkan", "gles", "metal", "dx12"] }
 pollster = "0.4"
 arboard = "3.7"
