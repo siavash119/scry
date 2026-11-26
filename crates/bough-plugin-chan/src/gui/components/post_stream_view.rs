@@ -541,6 +541,7 @@ impl PostStreamView {
         let op_comment_max_height = ctx.op_comment_max_height;
         let post_card_width_mode = ctx.post_card_width_mode;
         let post_card_max_width = ctx.post_card_max_width;
+        let gallery_layout_mode = ctx.gallery_layout_mode;
         let filters = ctx.filters;
         let is_refreshing = ctx.is_refreshing;
         let image_scaling_mode = ctx.image_scaling_mode;
@@ -565,6 +566,7 @@ impl PostStreamView {
                     op_comment_max_height,
                     post_card_width_mode,
                     post_card_max_width,
+                    gallery_layout_mode,
                     palette: &owned_palette,
                     filters,
                     is_refreshing,
@@ -596,7 +598,7 @@ impl PostStreamView {
                             cards.push(Self::view_gallery_card(variant, item, false, ctx));
                         }
                     }
-                    let gallery_grid = row(cards).spacing(12).wrap();
+                    let gallery_grid = row(cards).spacing(12).wrap().vertical_spacing(12);
                     let scroll_filter = StreamScrollFilter::from_stream(ctx.tab_state.stream());
                     scrollable(container(gallery_grid).padding(16))
                         .id(variant.scroller_id())
@@ -830,7 +832,7 @@ impl PostStreamView {
                     cards.push(Self::view_gallery_card(variant, item, true, ctx));
                 }
             }
-            let gallery_grid = row(cards).spacing(12).wrap();
+            let gallery_grid = row(cards).spacing(12).wrap().vertical_spacing(12);
             container(gallery_grid)
                 .padding(16)
                 .width(Length::Fixed(ctx.viewport_width))
@@ -1249,6 +1251,7 @@ impl PostStreamView {
             variant.gallery_card_id(p_no),
         )
         .font_scale(ctx.font_scale)
+        .layout_mode(ctx.gallery_layout_mode)
         .focused(is_focused)
         .selected(is_selected)
         .on_focus(post_stream_event(PostStreamMessage::PostFocused(orig_idx)))

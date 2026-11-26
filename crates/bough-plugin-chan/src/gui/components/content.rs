@@ -29,6 +29,7 @@ impl ContentArea {
         let op_comment_max_height = plugin.settings.effective_op_comment_max_height();
         let post_card_width_mode = plugin.settings.post_card_width_mode;
         let post_card_max_width = plugin.settings.effective_post_card_max_width();
+        let gallery_layout_mode = plugin.settings.gallery_layout_mode;
         let is_private = plugin_ctx.is_private || snap.is_tab_private(tab_id);
         let repo = &plugin.repo;
         let media = snap.media;
@@ -97,6 +98,7 @@ impl ContentArea {
                 op_comment_max_height,
                 post_card_width_mode,
                 post_card_max_width,
+                gallery_layout_mode,
                 palette: &p,
                 filters,
                 is_refreshing,
@@ -178,6 +180,7 @@ impl ContentArea {
         let op_comment_max_height = plugin.settings.effective_op_comment_max_height();
         let post_card_width_mode = plugin.settings.post_card_width_mode;
         let post_card_max_width = plugin.settings.effective_post_card_max_width();
+        let gallery_layout_mode = plugin.settings.gallery_layout_mode;
         let is_private = plugin_ctx.is_private || snap.is_tab_private(container_id);
         let repo = &plugin.repo;
         let media = snap.media;
@@ -221,6 +224,7 @@ impl ContentArea {
                 op_comment_max_height,
                 post_card_width_mode,
                 post_card_max_width,
+                gallery_layout_mode,
                 palette: &p,
                 filters,
                 is_refreshing,

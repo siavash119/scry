@@ -836,9 +836,11 @@ fn render_gallery_mode_body(
     }
 
     let mut rendered_gallery_cards: Vec<(usize, egui::Rect)> = Vec::new();
+    let mut content_origin_y = 0.0_f32;
     let mut deferred_scroll_issued = false;
     let stream_opt = session.post_stream_with_board(variant.default_board());
     let sa_out = sa.show(ui, |ui| {
+        content_origin_y = ui.min_rect().min.y;
         scroll_plan.begin_content(ui);
         Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
             let Some(ref stream) = stream_opt else {
@@ -874,6 +876,7 @@ fn render_gallery_mode_body(
             let cols = ((ui.available_width() - 4.0 + 12.0) / (190.0 + 12.0))
                 .floor()
                 .max(1.0) as usize;
+            let gallery_layout_mode = core.settings.gallery_layout_mode;
             ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
             for chunk in gallery_items.chunks(cols) {
                 ui.horizontal_top(|ui| {
@@ -889,6 +892,7 @@ fn render_gallery_mode_body(
                             session,
                             item,
                             font_scale,
+                            gallery_layout_mode,
                             &p,
                             false,
                             out_messages,
@@ -926,6 +930,13 @@ fn render_gallery_mode_body(
         || (session.viewport_height() - actual_vp.height()).abs() >= 1.0
     {
         let suppress_focus_clamp = std::mem::take(&mut tab_cache.gallery_suppress_next_clamp);
+        let laid_out_scroll_y = (actual_vp.min.y - content_origin_y).max(0.0);
+        let post_layout_dy = actual_scroll_y - laid_out_scroll_y;
+        if post_layout_dy.abs() > 0.5 {
+            for (_, r) in &mut rendered_gallery_cards {
+                *r = r.translate(Vec2::new(0.0, -post_layout_dy));
+            }
+        }
         let clamped_focused_idx = if suppress_focus_clamp {
             None
         } else {
@@ -964,6 +975,7 @@ pub(crate) fn render_single_gallery_card(
     session: &TabSession,
     item: StreamPostRef<'_>,
     font_scale: f32,
+    gallery_layout_mode: crate::model::settings::GalleryLayoutMode,
     palette: &AppPalette,
     for_screenshot: bool,
     out_messages: &mut Vec<Message>,
@@ -979,6 +991,9 @@ pub(crate) fn render_single_gallery_card(
     let border_w: f32 = if is_focused { 2.0 } else { 1.0 };
     let custom_border = border_w > 1.0;
     let inner_w: f32 = 190.0 - 16.0 - 2.0;
+    let header_h = (16.0 * scale).round().max(14.0);
+    let fname_h = (15.0 * scale).round().max(13.0);
+    let meta_h = (14.0 * scale).round().max(12.0);
 
     let mut prepared = Frame::NONE
         .fill(p.bg_card)
@@ -1012,98 +1027,107 @@ pub(crate) fn render_single_gallery_card(
             cui.set_clip_rect(inner_clip);
             cui.spacing_mut().item_spacing.y = 4.0;
 
-            // 1. Header row (strictly bounded to `inner_w`)
-            cui.horizontal(|ui| {
-                ui.set_min_width(inner_w);
-                ui.set_max_width(inner_w);
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if !for_screenshot
-                    && crate::egui_view::post_card::render_post_select_checkbox(
-                        ui,
-                        is_selected,
-                        10.0,
-                        2,
-                        &p,
-                    )
-                    .clicked()
-                {
-                    inner_btn_clicked = true;
-                    out_messages.push(Message::PostStream(
-                        PostStreamMessage::ToggleSelectPost(p_no),
-                    ));
-                }
-
-                if is_container {
-                    let rem_before_badge = ui.available_width().max(40.0);
-                    let num_str = format!("#{p_no}");
-                    let num_font = egui::FontId::proportional((11.0 * scale).round().max(8.0));
-                    let num_w = ui.fonts_mut(|f| {
-                        f.layout_no_wrap(num_str.clone(), num_font.clone(), p.text_secondary)
-                            .size()
-                            .x
-                    });
-                    let badge_max_w = (rem_before_badge - num_w - 14.0).max(36.0);
-                    Frame::NONE
-                        .fill(p.bg_input)
-                        .stroke(Stroke::new(1.0, p.border_color))
-                        .corner_radius(CornerRadius::same(3))
-                        .inner_margin(Margin::symmetric(4, 1))
-                        .show(ui, |ui| {
-                            render_elided_single_line(
-                                ui,
-                                format!("/{}/#{}", item.board_code, item.thread_no),
-                                10.0,
-                                p.accent,
-                                badge_max_w,
-                                Align::LEFT,
-                            );
-                        });
-                    let rem_right = ui.available_width().max(1.0);
-                    let (r_rect, r_resp) =
-                        ui.allocate_exact_size(Vec2::new(rem_right, 16.0), Sense::hover());
-                    let num_col = if is_focused {
-                        p.accent
-                    } else {
-                        p.text_secondary
-                    };
-                    render_elided_in_rect(
-                        ui,
-                        r_rect,
-                        num_str,
-                        (11.0 * scale).round(),
-                        num_col,
-                        Align::RIGHT,
-                    );
-                    if let Some(date) = post.now.as_deref().filter(|d| !d.is_empty()) {
-                        r_resp.on_hover_text(date);
+            // 1. Header row (strictly bounded to `inner_w` x `header_h`)
+            cui.allocate_ui_with_layout(
+                Vec2::new(inner_w, header_h),
+                egui::Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_min_size(Vec2::new(inner_w, header_h));
+                    ui.set_max_size(Vec2::new(inner_w, header_h));
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if !for_screenshot
+                        && crate::egui_view::post_card::render_post_select_checkbox(
+                            ui,
+                            is_selected,
+                            10.0,
+                            2,
+                            &p,
+                        )
+                        .clicked()
+                    {
+                        inner_btn_clicked = true;
+                        out_messages.push(Message::PostStream(
+                            PostStreamMessage::ToggleSelectPost(p_no),
+                        ));
                     }
-                } else {
-                    ui.label(
-                        RichText::new(format!("#{p_no}"))
-                            .size((11.0 * scale).round())
-                            .color(if is_focused {
-                                p.accent
-                            } else {
-                                p.text_secondary
-                            }),
-                    );
-                    let rem_w = ui.available_width().max(1.0);
-                    let (auth_rect, _) =
-                        ui.allocate_exact_size(Vec2::new(rem_w, 16.0), Sense::hover());
-                    render_elided_in_rect(
-                        ui,
-                        auth_rect,
-                        post.clean_name(),
-                        (10.0 * scale).round(),
-                        p.text_muted,
-                        Align::RIGHT,
-                    );
-                }
-            });
 
-            // 2. Centered Thumbnail (fixed 150x150 slot so rows align cleanly & pending decodes never shrink)
+                    if is_container {
+                        let rem_before_badge = ui.available_width().max(40.0);
+                        let num_str = format!("#{p_no}");
+                        let num_font =
+                            egui::FontId::proportional((11.0 * scale).round().max(8.0));
+                        let num_w = ui.fonts_mut(|f| {
+                            f.layout_no_wrap(num_str.clone(), num_font.clone(), p.text_secondary)
+                                .size()
+                                .x
+                        });
+                        let badge_max_w = (rem_before_badge - num_w - 14.0).max(36.0);
+                        Frame::NONE
+                            .fill(p.bg_input)
+                            .stroke(Stroke::new(1.0, p.border_color))
+                            .corner_radius(CornerRadius::same(3))
+                            .inner_margin(Margin::symmetric(4, 1))
+                            .show(ui, |ui| {
+                                render_elided_single_line(
+                                    ui,
+                                    format!("/{}/#{}", item.board_code, item.thread_no),
+                                    10.0,
+                                    p.accent,
+                                    badge_max_w,
+                                    Align::LEFT,
+                                );
+                            });
+                        let rem_right = ui.available_width().max(1.0);
+                        let (r_rect, r_resp) =
+                            ui.allocate_exact_size(Vec2::new(rem_right, header_h), Sense::hover());
+                        let num_col = if is_focused {
+                            p.accent
+                        } else {
+                            p.text_secondary
+                        };
+                        render_elided_in_rect(
+                            ui,
+                            r_rect,
+                            num_str,
+                            (11.0 * scale).round(),
+                            num_col,
+                            Align::RIGHT,
+                        );
+                        if let Some(date) = post.now.as_deref().filter(|d| !d.is_empty()) {
+                            r_resp.on_hover_text(date);
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new(format!("#{p_no}"))
+                                .size((11.0 * scale).round())
+                                .color(if is_focused {
+                                    p.accent
+                                } else {
+                                    p.text_secondary
+                                }),
+                        );
+                        let rem_w = ui.available_width().max(1.0);
+                        let (auth_rect, _) =
+                            ui.allocate_exact_size(Vec2::new(rem_w, header_h), Sense::hover());
+                        render_elided_in_rect(
+                            ui,
+                            auth_rect,
+                            post.clean_name(),
+                            (10.0 * scale).round(),
+                            p.text_muted,
+                            Align::RIGHT,
+                        );
+                    }
+                },
+            );
+
+            // 2. Centered Thumbnail Slot + Overlaid Corner Pills (card size never changes with pills)
             let (t_w, t_h) =
                 compute_thumbnail_pixel_dims(post.tn_w, post.tn_h, post.w, post.h, 150.0);
+            let slot_h = match gallery_layout_mode {
+                crate::model::settings::GalleryLayoutMode::Tight => t_h.max(28.0),
+                crate::model::settings::GalleryLayoutMode::Fixed => 150.0,
+            };
             let thumb_key = repo.peek_media(
                 is_private,
                 crate::model::repository::MediaQuery::ThreadThumbnail {
@@ -1113,70 +1137,68 @@ pub(crate) fn render_single_gallery_card(
                 },
             );
 
-            cui.vertical_centered(|ui| {
-                let (box_rect, _) =
-                    ui.allocate_exact_size(Vec2::new(150.0, 150.0), Sense::hover());
-                let img_rect =
-                    egui::Rect::from_center_size(box_rect.center(), Vec2::new(t_w, t_h));
-                let hit_id =
-                    Id::unique(("chan_egui_gallery_thumb", tab_id, item.board_code, p_no));
-                let sense = if for_screenshot {
-                    Sense::hover()
-                } else {
-                    Sense::click()
-                };
-                let resp = ui.interact(img_rect, hit_id, sense);
+            let (box_rect, _) =
+                cui.allocate_exact_size(Vec2::new(inner_w, slot_h), Sense::hover());
+            let img_rect = egui::Rect::from_center_size(box_rect.center(), Vec2::new(t_w, t_h));
+            let hit_id = Id::unique(("chan_egui_gallery_thumb", tab_id, item.board_code, p_no));
+            let sense = if for_screenshot {
+                Sense::hover()
+            } else {
+                Sense::click()
+            };
+            let resp = cui.interact(img_rect, hit_id, sense);
 
-                if let Some(ref key) = thumb_key
-                    && media_store.is_media_available(key.clone())
-                {
-                    if let Some(tid) = tab_id {
-                        bough_egui::record_tab_private_media(ui.ctx(), tid, key);
-                    }
-                    let uri = media_key_to_uri(key);
-                    ui.painter_at(img_rect)
-                        .rect_filled(img_rect, CornerRadius::same(4), p.bg_input);
-                    Image::from_uri(uri)
-                        .texture_options(trilinear_mipmap_texture_options())
-                        .fit_to_exact_size(Vec2::new(t_w, t_h))
-                        .maintain_aspect_ratio(false)
-                        .corner_radius(CornerRadius::same(4))
-                        .paint_at(ui, img_rect);
-                } else {
-                    ui.painter_at(img_rect).rect(
-                        img_rect,
-                        CornerRadius::same(4),
-                        p.bg_input,
-                        Stroke::new(1.0, p.border_subtle),
-                        egui::StrokeKind::Inside,
-                    );
-                    ui.painter_at(img_rect).text(
-                        img_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "📷 Loading...",
-                        egui::FontId::proportional(11.0),
-                        p.text_muted,
-                    );
+            if let Some(ref key) = thumb_key
+                && media_store.is_media_available(key.clone())
+            {
+                if let Some(tid) = tab_id {
+                    bough_egui::record_tab_private_media(cui.ctx(), tid, key);
                 }
+                let uri = media_key_to_uri(key);
+                cui.painter_at(img_rect).rect_filled(
+                    img_rect,
+                    CornerRadius::same(4),
+                    p.bg_input,
+                );
+                Image::from_uri(uri)
+                    .texture_options(trilinear_mipmap_texture_options())
+                    .fit_to_exact_size(Vec2::new(t_w, t_h))
+                    .maintain_aspect_ratio(false)
+                    .corner_radius(CornerRadius::same(4))
+                    .paint_at(cui, img_rect);
+            } else {
+                cui.painter_at(img_rect).rect(
+                    img_rect,
+                    CornerRadius::same(4),
+                    p.bg_input,
+                    Stroke::new(1.0, p.border_subtle),
+                    egui::StrokeKind::Inside,
+                );
+                cui.painter_at(img_rect).text(
+                    img_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "📷 Loading...",
+                    egui::FontId::proportional(11.0),
+                    p.text_muted,
+                );
+            }
 
-                if !for_screenshot {
-                    let ptr_primary = resp.hovered()
-                        && ui
-                            .ctx()
-                            .input(|i| i.pointer.button_clicked(egui::PointerButton::Primary));
-                    let ptr_secondary = resp.hovered()
-                        && ui
-                            .ctx()
-                            .input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary));
-                    if resp.clicked() || ptr_primary {
-                        thumb_clicked = true;
-                    } else if resp.secondary_clicked() || ptr_secondary {
-                        thumb_right_clicked = true;
-                    }
+            if !for_screenshot {
+                let ptr_primary = resp.hovered()
+                    && cui
+                        .ctx()
+                        .input(|i| i.pointer.button_clicked(egui::PointerButton::Primary));
+                let ptr_secondary = resp.hovered()
+                    && cui
+                        .ctx()
+                        .input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary));
+                if resp.clicked() || ptr_primary {
+                    thumb_clicked = true;
+                } else if resp.secondary_clicked() || ptr_secondary {
+                    thumb_right_clicked = true;
                 }
-            });
+            }
 
-            // 3. Badges row (wraps cleanly within `inner_w`)
             let is_video = post.is_video();
             let is_gif = post
                 .ext
@@ -1195,58 +1217,74 @@ pub(crate) fn render_single_gallery_card(
                 .is_some();
 
             if is_video || is_gif || is_spoiler || has_local_orig {
-                cui.horizontal_wrapped(|ui| {
-                    ui.set_max_width(inner_w);
-                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
-                    if is_video {
-                        let tag = if post
-                            .ext
-                            .as_deref()
-                            .is_some_and(|e| e.eq_ignore_ascii_case(".mp4"))
-                        {
-                            "▶ MP4"
-                        } else {
-                            "▶ WEBM"
-                        };
-                        crate::egui_view::post_card::render_status_pill(
-                            ui,
-                            tag,
-                            p.accent,
-                            p.text_primary,
-                        );
-                    } else if is_gif {
-                        crate::egui_view::post_card::render_status_pill(
-                            ui,
-                            "▶ GIF",
-                            p.accent_green,
-                            p.text_primary,
-                        );
-                    }
-                    if is_spoiler {
-                        crate::egui_view::post_card::render_status_pill(
-                            ui,
-                            "⚠ SPOILER",
-                            p.danger,
-                            p.text_primary,
-                        );
-                    }
-                    if has_local_orig {
-                        crate::egui_view::post_card::render_status_pill(
-                            ui,
-                            "💾 Local",
-                            p.bg_input,
-                            p.accent_green,
-                        );
-                    }
-                });
+                let overlay_painter = cui.painter_at(box_rect);
+                let inset = box_rect.shrink(3.0);
+                if is_spoiler {
+                    paint_gallery_corner_pill(
+                        &overlay_painter,
+                        inset.left_top(),
+                        egui::Align2::LEFT_TOP,
+                        "⚠ SPOILER",
+                        p.danger.gamma_multiply(0.92),
+                        bough_egui::theme::contrast_text_on_color(&p, p.danger),
+                        None,
+                    );
+                }
+                if is_video {
+                    let tag = if post
+                        .ext
+                        .as_deref()
+                        .is_some_and(|e| e.eq_ignore_ascii_case(".mp4"))
+                    {
+                        "▶ MP4"
+                    } else {
+                        "▶ WEBM"
+                    };
+                    paint_gallery_corner_pill(
+                        &overlay_painter,
+                        inset.left_bottom(),
+                        egui::Align2::LEFT_BOTTOM,
+                        tag,
+                        p.accent.gamma_multiply(0.92),
+                        bough_egui::theme::contrast_text_on_color(&p, p.accent),
+                        None,
+                    );
+                } else if is_gif {
+                    paint_gallery_corner_pill(
+                        &overlay_painter,
+                        inset.left_bottom(),
+                        egui::Align2::LEFT_BOTTOM,
+                        "▶ GIF",
+                        p.accent_green.gamma_multiply(0.92),
+                        bough_egui::theme::contrast_text_on_color(&p, p.accent_green),
+                        None,
+                    );
+                }
+                if has_local_orig {
+                    let local_bg = egui::Color32::from_rgba_unmultiplied(
+                        p.bg_base.r(),
+                        p.bg_base.g(),
+                        p.bg_base.b(),
+                        228,
+                    );
+                    paint_gallery_corner_pill(
+                        &overlay_painter,
+                        inset.right_bottom(),
+                        egui::Align2::RIGHT_BOTTOM,
+                        "💾 Local",
+                        local_bg,
+                        p.accent_green,
+                        Some(Stroke::new(1.0, p.accent_green)),
+                    );
+                }
             }
 
-            // 4. Filename & dimensions (single-line elided strictly within `inner_w`)
+            // 3. Filename & dimensions (single-line elided strictly within `inner_w`)
             let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
             let ext = post.ext.as_deref().unwrap_or("");
             let full_fname = format!("{fname}{ext}");
             let (fn_rect, fn_resp) =
-                cui.allocate_exact_size(Vec2::new(inner_w, (14.0 * scale).round()), Sense::hover());
+                cui.allocate_exact_size(Vec2::new(inner_w, fname_h), Sense::hover());
             let was_elided = render_elided_in_rect(
                 cui,
                 fn_rect,
@@ -1264,10 +1302,8 @@ pub(crate) fn render_single_gallery_card(
                 Some(sz) => format!("{dim_str} • {}", format_filesize(sz)),
                 None => dim_str,
             };
-            let (meta_rect, _) = cui.allocate_exact_size(
-                Vec2::new(inner_w, (13.0 * scale).round()),
-                Sense::hover(),
-            );
+            let (meta_rect, _) =
+                cui.allocate_exact_size(Vec2::new(inner_w, meta_h), Sense::hover());
             render_elided_in_rect(
                 cui,
                 meta_rect,
@@ -1401,6 +1437,7 @@ pub(crate) fn render_posts_unvirtualized(
                                 &job.session,
                                 item,
                                 job.font_scale,
+                                job.gallery_layout_mode,
                                 &p,
                                 true,
                                 &mut sink,
@@ -1540,4 +1577,28 @@ fn render_elided_in_rect(
     };
     ui.painter_at(rect).galley(pos, galley, color);
     elided
+}
+
+fn paint_gallery_corner_pill(
+    painter: &egui::Painter,
+    anchor: egui::Pos2,
+    align: egui::Align2,
+    label: &str,
+    bg: egui::Color32,
+    fg: egui::Color32,
+    border: Option<Stroke>,
+) {
+    let galley = painter.layout_no_wrap(
+        label.to_string(),
+        egui::FontId::proportional(9.0),
+        fg,
+    );
+    let pad = Vec2::new(4.0, 1.5);
+    let pill_size = galley.size() + pad * 2.0;
+    let pill_rect = align.anchor_size(anchor, pill_size);
+    painter.rect_filled(pill_rect, CornerRadius::same(3), bg);
+    if let Some(stroke) = border {
+        painter.rect_stroke(pill_rect, CornerRadius::same(3), stroke, egui::StrokeKind::Inside);
+    }
+    painter.galley(pill_rect.min + pad, galley, fg);
 }

@@ -256,6 +256,9 @@ impl ChanCore {
             SettingsMessage::PostCardWidthModeSelected(m) => {
                 SettingsEdit::PostCardWidthModeSelected(m)
             }
+            SettingsMessage::GalleryLayoutModeSelected(m) => {
+                SettingsEdit::GalleryLayoutModeSelected(m)
+            }
             SettingsMessage::PostCardMaxWidthInputChanged(v) => {
                 SettingsEdit::PostCardMaxWidthInputChanged(v)
             }

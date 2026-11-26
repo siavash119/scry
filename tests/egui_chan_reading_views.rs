@@ -2971,9 +2971,11 @@ fn test_egui_view_mode_switching_all_images_gallery_preserves_and_scrolls_to_sel
     // Focus #870000 at top first, then wheel-scroll Gallery to the very bottom
     shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        Message::PostStream(rschan::core::PostStreamMessage::PostFocused(0)),
+        Message::CommandTriggered(rschan::model::command::AppCommand::NavigateTop),
     );
-    shell.run_headless_frame(&ctx, frame_input());
+    for _ in 0..3 {
+        shell.run_headless_frame(&ctx, frame_input());
+    }
     for _ in 0..5 {
         shell.run_headless_frame(
             &ctx,
@@ -7812,6 +7814,152 @@ fn test_egui_post_110426552_media_expand_ui_scale_and_collapse_dimensions() {
         "Collapsed egui #110426552 must return to 200x133, got {:?}",
         col_rect.size()
     );
+}
+
+#[test]
+fn test_egui_gallery_tight_vs_fixed_layout_and_pill_size_spacing_invariance() {
+    use rschan::egui_view::egui_gallery_card_id;
+    use rschan::model::session::ThreadViewMode;
+    use rschan::model::settings::{GalleryLayoutMode, SettingsMessage};
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_gallery_tight_fixed_pills");
+    // Viewport wide enough for 4 columns (`4 * 190 + 3 * 12 + 32 = 828px` + sidebar `250px` -> `1180px`)
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 900.0));
+    let raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/770000");
+
+    let make_post = |no: u64, tim: u64, ext: &str, tn_w: u32, tn_h: u32, spoiler: bool| Post {
+        no,
+        resto: if no == 770_000 { 0 } else { 770_000 },
+        time: 1_720_000_000,
+        name: "Anonymous".to_string(),
+        tim: Some(tim),
+        filename: Some(format!("clip_{no}")),
+        ext: Some(ext.to_string()),
+        w: Some(tn_w * 8),
+        h: Some(tn_h * 8),
+        tn_w: Some(tn_w),
+        tn_h: Some(tn_h),
+        fsize: Some(1_500_000),
+        spoiler: spoiler.then_some(1),
+        ..Default::default()
+    };
+
+    let thread = Thread::new(vec![
+        make_post(770_000, 1_720_000_000_000, ".jpg", 125, 70, false),
+        make_post(770_001, 1_720_000_001_000, ".gif", 125, 70, false),
+        make_post(770_002, 1_720_000_002_000, ".webm", 125, 70, false),
+        make_post(770_003, 1_720_000_003_000, ".mp4", 125, 70, true),
+        make_post(770_004, 1_720_000_004_000, ".png", 70, 125, false),
+        make_post(770_005, 1_720_000_005_000, ".webm", 70, 125, false),
+    ]);
+
+    let store = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .maintenance()
+        .archive()
+        .clone();
+    store
+        .save_thread("g", 770_000, &thread)
+        .expect("save thread");
+    let tdir = store.resolve_thread_dir("g", 1_720_000_000, 770_000);
+    // Seed local MP4 & WEBM originals via `write_media_file` so #770003 and #770005 render `💾 Local` pills!
+    store
+        .write_media_file(
+            &tdir.join("1720000003000.mp4"),
+            b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom",
+        )
+        .expect("write local mp4");
+    store
+        .write_media_file(
+            &tdir.join("1720000005000.webm"),
+            b"\x1A\x45\xDF\xA3\x01\x00\x00\x00\x00\x00\x00\x1Fwebm",
+        )
+        .expect("write local webm");
+
+    send_egui_thread_loaded(&mut shell, tab_id, Ok(thread));
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(rschan::core::PostStreamMessage::ViewModeChanged(
+            ThreadViewMode::Gallery,
+        )),
+    );
+    for _ in 0..3 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+
+    let card_rect = |c: &egui::Context, no: u64| -> egui::Rect {
+        c.data(|d| d.get_temp::<egui::Rect>(egui_gallery_card_id(tab_id, no)))
+            .unwrap_or_else(|| panic!("expected egui gallery card rect for #{no}"))
+    };
+
+    // 1. Default `GalleryLayoutMode::Tight`:
+    //    - Row 0 has #770000 (.jpg), #770001 (.gif), #770002 (.webm), #770003 (.mp4 + spoiler + Local)
+    //    - All 4 cards MUST have identical width (190.0) and identical height despite extra pills!
+    let r0 = card_rect(&ctx, 770_000);
+    let r1 = card_rect(&ctx, 770_001);
+    let r2 = card_rect(&ctx, 770_002);
+    let r3 = card_rect(&ctx, 770_003);
+    let r4_portrait = card_rect(&ctx, 770_004);
+    let r5_portrait_pills = card_rect(&ctx, 770_005);
+
+    for (no, r) in [(770_001, r1), (770_002, r2), (770_003, r3)] {
+        assert!(
+            (r.width() - r0.width()).abs() < 0.1 && (r.height() - r0.height()).abs() < 0.1,
+            "Gallery card #{no} with pills changed size! got {:?} vs plain jpg {:?}",
+            r.size(),
+            r0.size()
+        );
+    }
+    assert!(
+        (r5_portrait_pills.size() - r4_portrait.size()).length() < 0.1,
+        "Portrait card with WEBM + Local pills must match plain portrait card size! {:?} vs {:?}",
+        r5_portrait_pills.size(),
+        r4_portrait.size()
+    );
+    assert!(
+        r0.height() < r4_portrait.height() - 40.0,
+        "Tight gallery mode must keep landscape cards shorter than portrait cards ({:?} vs {:?})",
+        r0.size(),
+        r4_portrait.size()
+    );
+    // Horizontal spacing = 12px, vertical row spacing = 12px
+    assert!((r1.min.x - r0.max.x - 12.0).abs() < 0.5);
+    assert!((r2.min.x - r1.max.x - 12.0).abs() < 0.5);
+    assert!((r4_portrait.min.y - r0.max.y - 12.0).abs() < 0.5);
+
+    // 2. Switch to `GalleryLayoutMode::Fixed` via plugin settings message:
+    //    - Every card (landscape, portrait, 0 pills, 3 pills) has exact uniform width & height!
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Settings(SettingsMessage::GalleryLayoutModeSelected(
+            GalleryLayoutMode::Fixed,
+        )),
+    );
+    for _ in 0..3 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+
+    let f0 = card_rect(&ctx, 770_000);
+    let f3 = card_rect(&ctx, 770_003);
+    let f4 = card_rect(&ctx, 770_004);
+    let f5 = card_rect(&ctx, 770_005);
+    for (no, fr) in [(770_003, f3), (770_004, f4), (770_005, f5)] {
+        assert!(
+            (fr.width() - f0.width()).abs() < 0.1 && (fr.height() - f0.height()).abs() < 0.1,
+            "Fixed gallery mode card #{no} must match uniform fixed size! got {:?} vs {:?}",
+            fr.size(),
+            f0.size()
+        );
+    }
 }
 
 

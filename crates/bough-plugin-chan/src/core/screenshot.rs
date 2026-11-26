@@ -10,7 +10,7 @@ use crate::core::{ChanCore, ChanTopology};
 use crate::model::filter::FilterRule;
 use crate::model::repository::{ChanRepository, MaintenanceRepo};
 use crate::model::session::{ScreenshotPlan, ScreenshotScope, TabSession, ThreadViewMode};
-use crate::model::settings::{AppSettings, PostCardWidthMode};
+use crate::model::settings::{AppSettings, GalleryLayoutMode, PostCardWidthMode};
 use crate::model::tab::{ChanRoute, TabId, TabKind};
 
 /// Offscreen PNG screenshot result with optional persisted archive path.
@@ -59,6 +59,7 @@ pub struct ChanScreenshotJob {
     pub op_comment_max_height: f32,
     pub post_card_width_mode: PostCardWidthMode,
     pub post_card_max_width: f32,
+    pub gallery_layout_mode: GalleryLayoutMode,
     pub crop_to_content_width: bool,
     pub effective_theme: CustomColors,
     pub save_dest: Option<PathBuf>,
@@ -153,6 +154,7 @@ impl ChanScreenshotJob {
             op_comment_max_height: core.settings.op_comment_max_height,
             post_card_width_mode,
             post_card_max_width,
+            gallery_layout_mode: core.settings.gallery_layout_mode,
             crop_to_content_width,
             effective_theme,
             save_dest,
@@ -215,6 +217,7 @@ impl ChanScreenshotJob {
             op_comment_max_height: 0.0,
             post_card_width_mode: PostCardWidthMode::Expand,
             post_card_max_width: render_width,
+            gallery_layout_mode: prep.settings.gallery_layout_mode,
             crop_to_content_width: false,
             effective_theme: prep.effective_theme.clone(),
             save_dest,

@@ -4,8 +4,9 @@ pub use crate::model::filter::{
 pub use crate::model::settings::{
     AppSettings, CustomColors, DEFAULT_SCREENSHOT_CONTAINER_TEMPLATE,
     DEFAULT_SCREENSHOT_TARGET_FULL_STREAM, DEFAULT_SCREENSHOT_TARGET_SELECTED_POSTS,
-    DEFAULT_SCREENSHOT_TARGET_SINGLE_POST, DEFAULT_SCREENSHOT_THREAD_TEMPLATE, PostCardWidthMode,
-    ScreenshotFilenameConfig, ScreenshotStorageMode, SettingsMessage, chan_settings_section_spec,
+    DEFAULT_SCREENSHOT_TARGET_SINGLE_POST, DEFAULT_SCREENSHOT_THREAD_TEMPLATE, GalleryLayoutMode,
+    PostCardWidthMode, ScreenshotFilenameConfig, ScreenshotStorageMode, SettingsMessage,
+    chan_settings_section_spec,
 };
 
 pub type ChanSettingsState = crate::model::settings::ChanSettingsState<String>;

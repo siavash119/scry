@@ -1006,6 +1006,7 @@ fn test_screenshot_suppresses_interactive_chrome_and_private_tab_captures_privat
         op_comment_max_height: 0.0,
         post_card_width_mode: PostCardWidthMode::Expand,
         post_card_max_width: 960.0,
+        gallery_layout_mode: rschan::model::settings::GalleryLayoutMode::Tight,
         crop_to_content_width: false,
         effective_theme: bough_core::ThemePreset::Dark.colors(),
         save_dest: None,
