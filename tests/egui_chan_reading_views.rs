@@ -7962,6 +7962,212 @@ fn test_egui_gallery_tight_vs_fixed_layout_and_pill_size_spacing_invariance() {
     }
 }
 
+#[test]
+fn test_egui_catalog_tight_vs_fixed_layout_and_title_ratio_invariance() {
+    use rschan::model::api::catalog::{CatalogPage, CatalogThread};
+    use rschan::model::settings::{GalleryLayoutMode, SettingsMessage};
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_catalog_tight_fixed_title_ratio");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 900.0));
+    let raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let cat_tab = open_url_and_settle(&mut shell, &ctx, screen, "/g/catalog");
+
+    let long_body = "Line one of catalog teaser comment with plenty of text for wrapping. \
+        Line two continues across the card width cleanly. \
+        Line three keeps going with >greentext and details. \
+        Line four adds even more commentary beyond six rows. \
+        Line five overflows any normal catalog preview box. \
+        Line six and seven ensure ellipsis truncation kicks in.";
+
+    let threads = vec![
+        // #780000: 16:9 landscape, NO title, full long comment
+        CatalogThread {
+            no: 780_000,
+            time: 1_715_200_000,
+            tim: Some(1_715_200_000_000),
+            ext: Some(".jpg".to_string()),
+            tn_w: Some(150),
+            tn_h: Some(84),
+            w: Some(1920),
+            h: Some(1080),
+            sub: None,
+            com: Some(long_body.to_string()),
+            replies: Some(14),
+            images: Some(4),
+            ..Default::default()
+        },
+        // #780001: 16:9 landscape, WITH multi-line title + sticky + closed, full long comment
+        CatalogThread {
+            no: 780_001,
+            time: 1_715_200_060,
+            tim: Some(1_715_200_001_000),
+            ext: Some(".png".to_string()),
+            tn_w: Some(150),
+            tn_h: Some(84),
+            w: Some(1920),
+            h: Some(1080),
+            sticky: Some(1),
+            closed: Some(1),
+            sub: Some("Multi-word Catalog Subject Header Line".to_string()),
+            com: Some(long_body.to_string()),
+            replies: Some(250),
+            images: Some(88),
+            ..Default::default()
+        },
+        // #780002: 16:9 landscape, short 1-line comment, no title
+        CatalogThread {
+            no: 780_002,
+            time: 1_715_200_120,
+            tim: Some(1_715_200_002_000),
+            ext: Some(".jpg".to_string()),
+            tn_w: Some(150),
+            tn_h: Some(84),
+            w: Some(1920),
+            h: Some(1080),
+            sub: None,
+            com: Some("Short teaser".to_string()),
+            replies: Some(2),
+            images: Some(1),
+            ..Default::default()
+        },
+        // #780003: 1:1 square, title only, empty comment
+        CatalogThread {
+            no: 780_003,
+            time: 1_715_200_180,
+            tim: Some(1_715_200_003_000),
+            ext: Some(".webp".to_string()),
+            tn_w: Some(150),
+            tn_h: Some(150),
+            w: Some(800),
+            h: Some(800),
+            sub: Some("Square Image Thread".to_string()),
+            com: None,
+            replies: Some(9),
+            images: Some(3),
+            ..Default::default()
+        },
+        // #780004 (row 1): 9:16 portrait, 3-line title, long comment, sticky + closed
+        CatalogThread {
+            no: 780_004,
+            time: 1_715_200_240,
+            tim: Some(1_715_200_004_000),
+            ext: Some(".png".to_string()),
+            tn_w: Some(84),
+            tn_h: Some(150),
+            w: Some(1080),
+            h: Some(1920),
+            sticky: Some(1),
+            closed: Some(1),
+            sub: Some(
+                "Verbose Three Line Catalog Subject Header With Plenty Of Words Here".to_string(),
+            ),
+            com: Some(long_body.to_string()),
+            replies: Some(500),
+            images: Some(210),
+            ..Default::default()
+        },
+        // #780005 (row 1): text-only OP (no file), empty title, empty comment
+        CatalogThread {
+            no: 780_005,
+            time: 1_715_200_300,
+            sub: None,
+            com: None,
+            replies: Some(0),
+            images: Some(0),
+            ..Default::default()
+        },
+    ];
+
+    send_egui_catalog_loaded(&mut shell, cat_tab, Ok(vec![CatalogPage { page: 1, threads }]));
+    for _ in 0..3 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+
+    let cat_rect = |ctx: &egui::Context, no: u64| {
+        bough_egui::card_rect_by_id(ctx, rschan::egui_view::egui_catalog_card_id(cat_tab, no))
+            .unwrap_or_else(|| panic!("expected catalog card rect for #{no}"))
+    };
+
+    // 1. Default `GalleryLayoutMode::Tight`:
+    //    - Full-teaser 16:9 card WITH title + sticky/closed (#780001) has exact same size as WITHOUT title (#780000).
+    //    - Short 1-line comment card (#780002) shrinks tighter than 6-row teaser card (#780000).
+    //    - 16:9 landscape card (#780000) hugs 84px thumbnail height vs 150px portrait card (#780004).
+    let t0 = cat_rect(&ctx, 780_000);
+    let t1 = cat_rect(&ctx, 780_001);
+    let t2_short = cat_rect(&ctx, 780_002);
+    let t4_portrait = cat_rect(&ctx, 780_004);
+
+    assert!(
+        (t0.width() - 186.0).abs() < 0.5 && (t1.width() - 186.0).abs() < 0.5,
+        "Catalog cards must stay 186px wide: {:?}, {:?}",
+        t0.size(),
+        t1.size()
+    );
+    assert!(
+        (t0.height() - t1.height()).abs() < 0.1,
+        "Having a multi-line title + sticky/closed must not inflate full-teaser card height in Tight mode! {:?} vs {:?}",
+        t0.size(),
+        t1.size()
+    );
+    assert!(
+        t2_short.height() < t0.height() - 30.0,
+        "Tight catalog mode must shrink around 1-line comments ({:?} vs {:?})",
+        t2_short.size(),
+        t0.size()
+    );
+    assert!(
+        t0.height() < t4_portrait.height() - 40.0,
+        "Tight catalog mode must hug 16:9 thumbnail height vs 9:16 portrait ({:?} vs {:?})",
+        t0.size(),
+        t4_portrait.size()
+    );
+    assert!((t1.min.x - t0.max.x - 12.0).abs() < 0.5);
+
+    // 2. Switch to `GalleryLayoutMode::Fixed`:
+    //    - Every single card (16:9, 1:1, 9:16, no-file, title/no-title, empty/short/long comment)
+    //      has 100% identical width & height and uniform 12px horizontal & vertical grid spacing!
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Settings(SettingsMessage::GalleryLayoutModeSelected(
+            GalleryLayoutMode::Fixed,
+        )),
+    );
+    for _ in 0..3 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+
+    let f0 = cat_rect(&ctx, 780_000);
+    let f1 = cat_rect(&ctx, 780_001);
+    let f2 = cat_rect(&ctx, 780_002);
+    let f3 = cat_rect(&ctx, 780_003);
+    let f4 = cat_rect(&ctx, 780_004);
+    let f5 = cat_rect(&ctx, 780_005);
+
+    for (no, fr) in [
+        (780_001, f1),
+        (780_002, f2),
+        (780_003, f3),
+        (780_004, f4),
+        (780_005, f5),
+    ] {
+        assert!(
+            (fr.width() - f0.width()).abs() < 0.1 && (fr.height() - f0.height()).abs() < 0.1,
+            "Fixed catalog mode card #{no} must match uniform fixed size! got {:?} vs {:?}",
+            fr.size(),
+            f0.size()
+        );
+    }
+    assert!((f1.min.x - f0.max.x - 12.0).abs() < 0.5);
+    assert!((f4.min.y - f0.max.y - 12.0).abs() < 0.5);
+    assert!((f5.min.y - f1.max.y - 12.0).abs() < 0.5);
+}
+
 
 
 
