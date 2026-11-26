@@ -23,7 +23,7 @@ use iced::{Element, Length};
 use crate::gui::app::TabSession;
 use crate::model::filter::FilterRule;
 use crate::model::repository::{ChanRepository, MediaQuery};
-use crate::model::settings::PostCardWidthMode;
+use crate::model::settings::{GalleryLayoutMode, PostCardWidthMode};
 use crate::model::tab::TabId;
 
 /// Shared rendering context passed across all view components (`ThreadView`, `ContainerMergedView`,
@@ -44,6 +44,7 @@ pub struct ViewContext<'a, 'h> {
     pub op_comment_max_height: f32,
     pub post_card_width_mode: PostCardWidthMode,
     pub post_card_max_width: f32,
+    pub gallery_layout_mode: GalleryLayoutMode,
     pub palette: &'h AppPalette,
     pub filters: &'a [FilterRule],
     pub is_refreshing: bool,

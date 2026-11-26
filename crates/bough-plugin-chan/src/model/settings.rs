@@ -55,6 +55,17 @@ pub enum ScreenshotStorageMode {
 /// Ergonomic alias re-exporting [`bough_core::CardWidthMode`] (`Tight`, `Fixed`, `Expand`).
 pub type PostCardWidthMode = bough_core::CardWidthMode;
 
+/// Controls how Gallery mode cards size their thumbnail slots (`Tight` vs `Fixed`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GalleryLayoutMode {
+    /// Hug each thumbnail's aspect-fitted height without vertical letterboxing.
+    #[default]
+    Tight,
+    /// Allocate a uniform `150x150` thumbnail slot so every gallery card has the exact same size.
+    Fixed,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(from = "AppSettingsWire", into = "AppSettingsWire")]
 pub struct AppSettings {
@@ -68,6 +79,7 @@ pub struct AppSettings {
     pub op_comment_max_height: f32,
     pub post_card_width_mode: PostCardWidthMode,
     pub post_card_max_width: f32,
+    pub gallery_layout_mode: GalleryLayoutMode,
     pub post_filters: HashMap<String, String>,
     pub user_agent: String,
     pub default_post_name: String,
@@ -111,6 +123,8 @@ struct AppSettingsWire {
     post_card_width_mode: PostCardWidthMode,
     #[serde(default = "default_post_card_max_width")]
     post_card_max_width: f32,
+    #[serde(default)]
+    gallery_layout_mode: GalleryLayoutMode,
     #[serde(default)]
     post_filters: HashMap<String, String>,
     #[serde(default = "default_user_agent")]
@@ -173,6 +187,7 @@ impl From<AppSettings> for AppSettingsWire {
             op_comment_max_height: s.op_comment_max_height,
             post_card_width_mode: s.post_card_width_mode,
             post_card_max_width: s.post_card_max_width,
+            gallery_layout_mode: s.gallery_layout_mode,
             post_filters: s.post_filters,
             user_agent: s.user_agent,
             default_post_name: s.default_post_name,
@@ -263,6 +278,7 @@ impl From<AppSettingsWire> for AppSettings {
             op_comment_max_height: w.op_comment_max_height,
             post_card_width_mode: w.post_card_width_mode,
             post_card_max_width: w.post_card_max_width,
+            gallery_layout_mode: w.gallery_layout_mode,
             post_filters: w.post_filters,
             user_agent: w.user_agent,
             default_post_name: w.default_post_name,
@@ -392,6 +408,7 @@ impl Default for AppSettings {
             op_comment_max_height: DEFAULT_OP_COMMENT_MAX_HEIGHT,
             post_card_width_mode: PostCardWidthMode::Tight,
             post_card_max_width: DEFAULT_POST_CARD_MAX_WIDTH,
+            gallery_layout_mode: GalleryLayoutMode::Tight,
             post_filters: HashMap::new(),
             user_agent: default_user_agent(),
             default_post_name: String::new(),
@@ -1819,6 +1836,10 @@ impl<C: CommentContent> ChanSettingsState<C> {
                 settings.post_card_width_mode = mode;
                 SettingsEffect::save()
             }
+            SettingsEdit::GalleryLayoutModeSelected(mode) => {
+                settings.gallery_layout_mode = mode;
+                SettingsEffect::save()
+            }
             SettingsEdit::PostCardMaxWidthInputChanged(val) => {
                 self.post_card_max_width_input = val;
                 if self.apply_post_card_max_width_input(settings) {
@@ -2483,6 +2504,7 @@ pub enum SettingsEdit {
     DecreaseOpCommentMaxHeight,
     ResetOpCommentMaxHeight,
     PostCardWidthModeSelected(PostCardWidthMode),
+    GalleryLayoutModeSelected(GalleryLayoutMode),
     PostCardMaxWidthInputChanged(String),
     IncreasePostCardMaxWidth,
     DecreasePostCardMaxWidth,
@@ -2598,6 +2620,7 @@ pub enum SettingsMessage {
     DecreaseOpCommentMaxHeight,
     ResetOpCommentMaxHeight,
     PostCardWidthModeSelected(PostCardWidthMode),
+    GalleryLayoutModeSelected(GalleryLayoutMode),
     PostCardMaxWidthInputChanged(String),
     IncreasePostCardMaxWidth,
     DecreasePostCardMaxWidth,
@@ -3402,6 +3425,33 @@ fn build_general_section_spec(
                     "Reset",
                     SettingsMessage::ResetPostCardMaxWidth,
                 )),
+            },
+            SettingsControlSpec::SegmentedChoices {
+                label: Some("Gallery Card Layout".to_string()),
+                description: Some(
+                    "Tight hugs each thumbnail's height without vertical letterboxing; Fixed gives every gallery card a uniform square media slot.".to_string(),
+                ),
+                options: vec![
+                    SettingsChoiceOption::new(
+                        "gallery_tight",
+                        "Tight",
+                        settings.gallery_layout_mode == GalleryLayoutMode::Tight,
+                        SettingsMessage::GalleryLayoutModeSelected(GalleryLayoutMode::Tight),
+                    ),
+                    SettingsChoiceOption::new(
+                        "gallery_fixed",
+                        "Fixed Size",
+                        settings.gallery_layout_mode == GalleryLayoutMode::Fixed,
+                        SettingsMessage::GalleryLayoutModeSelected(GalleryLayoutMode::Fixed),
+                    ),
+                ],
+                trailing_badges: Vec::new(),
+                reset: (settings.gallery_layout_mode != GalleryLayoutMode::Tight).then(|| {
+                    SettingsButtonSpec::chip(
+                        "Reset",
+                        SettingsMessage::GalleryLayoutModeSelected(GalleryLayoutMode::Tight),
+                    )
+                }),
             },
             SettingsControlSpec::Stepper {
                 label: "OP Post Max Height".to_string(),
