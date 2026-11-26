@@ -4375,4 +4375,126 @@ mod tests {
             "Filled sidebar tab style must render colored background on idle tab rows"
         );
     }
+
+    #[test]
+    fn test_egui_renaming_tab_never_expands_sidebar_and_reset_syncs_panel() {
+        let sandbox = TestSandbox::new("egui_sidebar_rename_no_expand");
+        let profile = ShellProfile::sandboxed("bough", "Bough", false, &sandbox);
+        let router = ViewRouter::new().with_core_only(DemoCore::default());
+        let mut shell = BrowserShell::new(profile, router);
+        let ctx = egui::Context::default();
+        shell.install_loaders(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0));
+        let base_input = move || egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        };
+
+        let wid = shell.workspace().focused_id().unwrap();
+        let make_demo_route = |slug: &str, title: &str| {
+            bough_core::ShellTabKind::View(
+                bough_runtime::PluginRoute::from_typed(
+                    "demo",
+                    bough_runtime::PluginRouteMeta {
+                        canonical_uri: Some(format!("demo://{slug}")),
+                        default_title: title.to_string(),
+                        icon: "📄".to_string(),
+                        display_type: "Demo".to_string(),
+                    },
+                    &DemoRoute {
+                        slug: slug.to_string(),
+                    },
+                )
+                .expect("demo route"),
+            )
+        };
+
+        let long_title = "/g/ - Friendly Linux & Systems Programming General — Super Long UnbrokenAndWrapped Tab Title That Far Exceeds 250px Sidebar Width";
+        let mut parent_id = None;
+        for depth in 0..5 {
+            let fx = shell.workspace_mut().modify_tab(
+                wid,
+                bough_core::TabModifyOp::AddTab {
+                    parent_id,
+                    title: format!("{long_title} [depth={depth}]"),
+                    kind: make_demo_route(&format!("d{depth}"), long_title),
+                    force_private: false,
+                    select: true,
+                },
+            );
+            parent_id = fx.affected_tab;
+            shell.commit(fx);
+        }
+        let deep_tid = parent_id.expect("deeply nested tab");
+
+        for _ in 0..3 {
+            let _ = shell.run_headless_frame(&ctx, base_input());
+        }
+        let initial_sb_w = shell.settings().sidebar_width;
+        assert!(
+            (initial_sb_w - 250.0).abs() < 1.0,
+            "Initial sidebar width should be 250px, got {initial_sb_w}"
+        );
+        let before_row = crate::sidebar_tab_row_rect(&ctx, wid, deep_tid).expect("deep row before rename");
+
+        // Trigger RenameActiveTab on the deeply nested long-titled tab and run 15 frames + type text!
+        shell.execute_shell_command(Some(wid), ShellCommand::RenameActiveTab);
+        for step in 0..15 {
+            let mut input = base_input();
+            if step == 3 {
+                input.events.push(egui::Event::Text(
+                    " — Extra Appended Rename Text That Keeps Going And Going".to_string(),
+                ));
+            }
+            let _ = shell.run_headless_frame(&ctx, input);
+            let cur_w = shell.settings().sidebar_width;
+            assert!(
+                (cur_w - initial_sb_w).abs() < 0.5,
+                "Renaming tab must NEVER expand sidebar_width! frame={step}, got {cur_w} vs initial {initial_sb_w}"
+            );
+            let rename_row = crate::sidebar_tab_row_rect(&ctx, wid, deep_tid)
+                .expect("rename row rect during rename");
+            assert!(
+                rename_row.max.x <= initial_sb_w + 0.5,
+                "Rename row rect must stay strictly within 250px sidebar! got {rename_row:?}"
+            );
+            assert!(
+                (rename_row.max.x - before_row.max.x).abs() < 2.0,
+                "Rename row right edge must match normal tab row right edge! got {rename_row:?} vs {before_row:?}"
+            );
+        }
+
+        // Commit rename via Enter and verify sidebar width is still 250.0
+        let mut commit_in = base_input();
+        commit_in.events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let _ = shell.run_headless_frame(&ctx, commit_in);
+        let _ = shell.run_headless_frame(&ctx, base_input());
+        assert!(
+            (shell.settings().sidebar_width - initial_sb_w).abs() < 0.5,
+            "Sidebar width after committing rename must stay at {initial_sb_w}, got {}",
+            shell.settings().sidebar_width
+        );
+
+        // Also verify programmatic `reset_sidebar_width()` immediately snaps `PanelState` back to 250px!
+        shell.settings_mut().set_sidebar_width(420.0, false);
+        let _ = shell.run_headless_frame(&ctx, base_input());
+        let widened_row = crate::sidebar_tab_row_rect(&ctx, wid, deep_tid).unwrap();
+        assert!(widened_row.max.x > 390.0, "Expected widened row at 420px sidebar: {widened_row:?}");
+
+        shell.settings_mut().reset_sidebar_width();
+        let _ = shell.run_headless_frame(&ctx, base_input());
+        let reset_row = crate::sidebar_tab_row_rect(&ctx, wid, deep_tid).unwrap();
+        assert!(
+            (shell.settings().sidebar_width - 250.0).abs() < 0.5 && reset_row.max.x <= 250.5,
+            "reset_sidebar_width() must snap egui PanelState back to 250px instead of being overwritten! width={}, rect={reset_row:?}",
+            shell.settings().sidebar_width
+        );
+    }
 }

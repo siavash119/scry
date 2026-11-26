@@ -2604,24 +2604,42 @@ impl BrowserShell {
                 .inner_margin(Margin::same(8));
 
             let sb_id = egui::Id::unique(("bough_sidebar", wid));
+            let configured_sb_w = self
+                .core
+                .settings()
+                .sidebar_width
+                .clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH);
+            let primary_down = ui.input(|i| i.pointer.primary_down());
+            let panel_id = ui.make_persistent_id(sb_id);
+            if !primary_down
+                && !self.sidebar_width_dirty
+                && let Some(mut st) = egui::containers::panel::PanelState::load(&ctx, panel_id)
+                && (st.outer_rect.width() - configured_sb_w).abs() > 1.0
+            {
+                st.outer_rect.max.x = st.outer_rect.min.x + configured_sb_w;
+                ctx.data_mut(|d| d.insert_persisted(panel_id, st));
+            }
             let resp = egui::Panel::left(sb_id)
                 .resizable(true)
-                .default_size(
-                    self.core
-                        .settings()
-                        .sidebar_width
-                        .clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH),
-                )
+                .default_size(configured_sb_w)
                 .size_range(MIN_SIDEBAR_WIDTH..=MAX_SIDEBAR_WIDTH)
                 .frame(sb_frame)
                 .show(ui, |sb_ui| {
                     sb_ui.set_style(sb_style);
-                    crate::sidebar::ui_sidebar_for_window(self, sb_ui, wid, &sidebar_p);
+                    let inner_rect = sb_ui.max_rect();
+                    sb_ui.shrink_clip_rect(inner_rect);
+                    sb_ui.set_min_size(inner_rect.size());
+                    let mut content_ui = sb_ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(inner_rect)
+                            .layout(*sb_ui.layout()),
+                    );
+                    content_ui.set_min_size(inner_rect.size());
+                    crate::sidebar::ui_sidebar_for_window(self, &mut content_ui, wid, &sidebar_p);
                 });
             actual_sidebar_w = resp.response.rect.width();
             let clamped = actual_sidebar_w.clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH);
             let width_changed = (clamped - self.core.settings().sidebar_width).abs() > 1.0;
-            let primary_down = ui.input(|i| i.pointer.primary_down());
             if width_changed {
                 if primary_down {
                     self.core.settings_mut().set_sidebar_width(clamped, false);
