@@ -2545,16 +2545,31 @@ where
             }
             ShellCommand::NewTab => {
                 if let Some(wid) = eff_wid {
-                    let parent = self.workspace.window(wid).and_then(|w| w.active_tab_id());
+                    let (active_id, sibling_parent) = self
+                        .workspace
+                        .window(wid)
+                        .map(|w| {
+                            let aid = w.active_tab_id();
+                            let pid = aid
+                                .and_then(|id| w.tab_tree().nodes.get(&id))
+                                .and_then(|n| n.parent_id);
+                            (aid, pid)
+                        })
+                        .unwrap_or((None, None));
                     let mut ws_fx = self.workspace.ensure_sidebar_visible(wid);
-                    ws_fx.merge(self.workspace.modify_tab(
+                    let add_fx = self.workspace.modify_tab(
                         wid,
                         TabModifyOp::AddBlankTab {
-                            parent_id: parent,
+                            parent_id: sibling_parent,
                             force_private: false,
                             select: true,
                         },
-                    ));
+                    );
+                    let new_id = add_fx.affected_tab;
+                    ws_fx.merge(add_fx);
+                    if let (Some(nid), Some(aid)) = (new_id, active_id) {
+                        let _ = self.workspace.place_sibling_after(wid, nid, aid);
+                    }
                     let ch = self.chrome.entry(wid).or_default();
                     ch.sidebar_url_input.clear();
                     ch.pending_focus_url = true;
@@ -2565,23 +2580,37 @@ where
             }
             ShellCommand::NewContainer => {
                 if let Some(wid) = eff_wid {
-                    let parent = self.workspace.window(wid).and_then(|w| w.active_tab_id());
+                    let (active_id, sibling_parent) = self
+                        .workspace
+                        .window(wid)
+                        .map(|w| {
+                            let aid = w.active_tab_id();
+                            let pid = aid
+                                .and_then(|id| w.tab_tree().nodes.get(&id))
+                                .and_then(|n| n.parent_id);
+                            (aid, pid)
+                        })
+                        .unwrap_or((None, None));
                     let mut ws_fx = self.workspace.ensure_sidebar_visible(wid);
                     let add_fx = self.workspace.modify_tab(
                         wid,
                         TabModifyOp::AddContainer {
-                            parent_id: parent,
+                            parent_id: sibling_parent,
                             title: "Container".to_string(),
                             select: true,
                         },
                     );
-                    if let Some(cid) = add_fx.affected_tab {
+                    let new_id = add_fx.affected_tab;
+                    if let Some(cid) = new_id {
                         let ch = self.chrome.entry(wid).or_default();
                         ch.renaming_tab = Some(cid);
                         ch.renaming_title = "Container".to_string();
                         ch.pending_focus_rename = true;
                     }
                     ws_fx.merge(add_fx);
+                    if let (Some(cid), Some(aid)) = (new_id, active_id) {
+                        let _ = self.workspace.place_sibling_after(wid, cid, aid);
+                    }
                     fx.merge(self.commit_workspace_effects(ws_fx));
                     fx.focus_requests
                         .push(ShellFocusRequest::TabRenameInput(wid));
@@ -2589,16 +2618,31 @@ where
             }
             ShellCommand::NewPrivateTab => {
                 if let Some(wid) = eff_wid {
-                    let parent = self.workspace.window(wid).and_then(|w| w.active_tab_id());
+                    let (active_id, sibling_parent) = self
+                        .workspace
+                        .window(wid)
+                        .map(|w| {
+                            let aid = w.active_tab_id();
+                            let pid = aid
+                                .and_then(|id| w.tab_tree().nodes.get(&id))
+                                .and_then(|n| n.parent_id);
+                            (aid, pid)
+                        })
+                        .unwrap_or((None, None));
                     let mut ws_fx = self.workspace.ensure_sidebar_visible(wid);
-                    ws_fx.merge(self.workspace.modify_tab(
+                    let add_fx = self.workspace.modify_tab(
                         wid,
                         TabModifyOp::AddBlankTab {
-                            parent_id: parent,
+                            parent_id: sibling_parent,
                             force_private: true,
                             select: true,
                         },
-                    ));
+                    );
+                    let new_id = add_fx.affected_tab;
+                    ws_fx.merge(add_fx);
+                    if let (Some(nid), Some(aid)) = (new_id, active_id) {
+                        let _ = self.workspace.place_sibling_after(wid, nid, aid);
+                    }
                     let ch = self.chrome.entry(wid).or_default();
                     ch.sidebar_url_input.clear();
                     ch.pending_focus_url = true;

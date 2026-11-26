@@ -1,4 +1,4 @@
-use bough_core::ImageScalingMode;
+use bough_core::{ImageScalingMode, SidebarTabStyle};
 use iced::widget::{Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Size, Widget};
 
@@ -23,6 +23,11 @@ pub const SETTINGS_STATUS_FOOTER_ID: &str = "bough_settings_status_footer";
 /// Stable widget identifier for an [`ImageScalingMode`] selector button inside `SettingsWindow` / `SettingsTab`.
 pub fn settings_image_scaling_button_id(mode: ImageScalingMode) -> iced::widget::Id {
     iced::widget::Id::from(format!("bough_settings_image_scaling_{}", mode.id()))
+}
+
+/// Stable widget identifier for a [`SidebarTabStyle`] selector button inside `SettingsWindow` / `SettingsTab`.
+pub fn settings_sidebar_tab_style_button_id(style: SidebarTabStyle) -> iced::widget::Id {
+    iced::widget::Id::from(format!("bough_settings_sidebar_tab_style_{}", style.id()))
 }
 
 /// Stable widget identifier for the mouse-wheel smooth scrolling toggle container inside `SettingsWindow` / `SettingsTab`.

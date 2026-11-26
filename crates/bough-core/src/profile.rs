@@ -208,6 +208,35 @@ impl ImageScalingMode {
     }
 }
 
+/// Visual background style for tab rows in the Tree Style Tab sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarTabStyle {
+    /// Transparent idle tab rows (highlighted only when active, hovered, dragged, or blinking).
+    #[default]
+    Minimal,
+    /// Card-filled tab rows (`bg_card` fill with subtle border when idle, `bg_card_hover` + `accent` border when active).
+    Filled,
+}
+
+impl SidebarTabStyle {
+    pub const ALL: &'static [Self] = &[Self::Minimal, Self::Filled];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Minimal => "minimal",
+            Self::Filled => "filled",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Minimal => "No Background",
+            Self::Filled => "Colored Background",
+        }
+    }
+}
+
 /// Smooth-scrolling preferences shared across mouse-wheel/scrollbar and keyboard/navigation paths.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScrollPrefs {
@@ -230,6 +259,8 @@ pub struct ShellSettings {
     pub custom_colors: Option<CustomColors>,
     #[serde(default)]
     pub keep_sidebar_global_theme: bool,
+    #[serde(default)]
+    pub sidebar_tab_style: SidebarTabStyle,
     #[serde(default)]
     pub image_scaling_mode: ImageScalingMode,
     /// Whether discrete mouse-wheel notches and scrollbar rail clicks smoothly interpolate across
@@ -289,6 +320,7 @@ impl Default for ShellSettings {
             theme: default_theme_name(),
             custom_colors: None,
             keep_sidebar_global_theme: false,
+            sidebar_tab_style: SidebarTabStyle::default(),
             image_scaling_mode: ImageScalingMode::default(),
             smooth_wheel_scrolling: false,
             smooth_keyboard_scrolling: false,

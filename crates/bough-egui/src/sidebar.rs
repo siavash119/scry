@@ -4,8 +4,7 @@
 //! `PrivateTab` creation, and `ClosedTabEntry` / `ClosedWindowEntry` undo history.
 
 use bough_core::{
-    HistoryPruneOp, RouteMeta, ShellCommand, ShellTabKind, SubtreeDropPos, TabId, TabModifyOp,
-    TreeArrange,
+    HistoryPruneOp, ShellCommand, SidebarTabStyle, SubtreeDropPos, TabId, TabModifyOp, TreeArrange,
 };
 use bough_runtime::{RouterHeaderAction, RuntimeWindowId, ShellAction};
 use egui::{
@@ -51,8 +50,7 @@ enum DeferredSidebarOp {
     CommitRename(TabId, String),
     CancelRename,
     AddChildBlank { parent: Option<TabId>, is_private: bool },
-    AddContainer(Option<TabId>),
-    NewPrivateWindow,
+    ShellCmd(ShellCommand),
     TearOffSubtree(TabId),
     Arrange(TreeArrange),
     ReopenClosedTab(usize),
@@ -94,7 +92,6 @@ pub fn ui_sidebar_for_window(
     ));
     let tab_icon_pt = (tab_pt - 1.0).max(9.0);
     let tab_small_pt = (tab_pt - 2.0).max(8.0);
-    let tab_row_h = (tab_pt + 4.0).max(15.0);
     let url_placeholder = shell.core.settings().profile().url_placeholder.clone();
     let url_id = sidebar_url_input_id(wid);
     {
@@ -153,44 +150,42 @@ pub fn ui_sidebar_for_window(
 
     ui.add_space(4.0);
 
-    // 2. Top Action Row (`⚙` Settings, Plugin Header Actions, `🕓` History)
+    // 2. Top Action Row (Plugin Header Actions, `🕓 History`, `⚙ Settings`)
+    let ui_pt = f32::from(bough_core::normalize_ui_font_size(
+        shell.core.settings().shell_settings().ui_font_size,
+    ));
+    let ui_small_pt = (ui_pt - 2.0).max(8.0);
     let plugin_actions = shell.core.router().sidebar_header_actions(
         active_route_opt.as_ref(),
         shell.core.settings(),
         shell.core.settings().profile().is_standalone,
     );
     let is_history_open = shell.core.window_chrome(wid).is_history_open;
+    let is_settings_active = shell.core.settings().is_window_open()
+        || active_route_opt
+            .as_ref()
+            .is_some_and(bough_runtime::PluginRoute::is_settings);
 
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        if ui
-            .small_button("⚙ Settings")
-            .on_hover_text("Open Settings")
-            .clicked()
-        {
-            ops.push(DeferredSidebarOp::OpenSettings);
-        }
+        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
         for (pid, act) in plugin_actions {
             let label = format!("{} {}", act.icon, act.label);
-            let txt = if act.is_active {
-                RichText::new(label).color(p.accent).strong()
-            } else {
-                RichText::new(label).color(p.text_primary)
-            };
-            if ui.small_button(txt).clicked() {
+            if render_header_action_button(ui, &label, ui_small_pt, act.is_active, &p).clicked() {
                 ops.push(DeferredSidebarOp::PluginHeaderAction {
                     plugin_id: pid,
                     action_id: act.action_id,
                 });
             }
         }
-        let hist_txt = if is_history_open {
-            RichText::new("🕓 History").color(p.accent).strong()
-        } else {
-            RichText::new("🕓 History").color(p.text_secondary)
-        };
-        if ui.small_button(hist_txt).clicked() {
+        if render_header_action_button(ui, "🕓 History", ui_small_pt, is_history_open, &p).clicked()
+        {
             ops.push(DeferredSidebarOp::ToggleHistory);
+        }
+        if render_header_action_button(ui, "⚙ Settings", ui_small_pt, is_settings_active, &p)
+            .on_hover_text("Open Settings")
+            .clicked()
+        {
+            ops.push(DeferredSidebarOp::OpenSettings);
         }
     });
 
@@ -279,20 +274,15 @@ pub fn ui_sidebar_for_window(
 
     ui.add_space(6.0);
 
-    // 3. Tabs Section Header (`TABS` + `+` / `📁` / `🕶️`)
-    let active_tab_id = visible_items.iter().find(|it| it.is_active).map(|it| it.id);
+    // 3. Tabs Section Header (`TABS` + `+` / `📁` / `🕶️` sibling creation buttons)
+    let tab_style = shell.core.settings().shell_settings().sidebar_tab_style;
     ui.horizontal(|ui| {
         let hdr = if is_priv_win {
-            "🕶️ PRIVATE TABS"
+            "🕶️ TABS [PRIVATE]"
         } else {
             "TABS"
         };
-        ui.label(
-            RichText::new(hdr)
-                .size(11.0)
-                .strong()
-                .color(p.text_muted),
-        );
+        ui.label(RichText::new(hdr).size(10.0).color(p.text_muted));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             if ui
@@ -300,23 +290,17 @@ pub fn ui_sidebar_for_window(
                 .on_hover_text("New Private Tab")
                 .clicked()
             {
-                ops.push(DeferredSidebarOp::AddChildBlank {
-                    parent: active_tab_id,
-                    is_private: true,
-                });
+                ops.push(DeferredSidebarOp::ShellCmd(ShellCommand::NewPrivateTab));
             }
             if ui
                 .small_button("📁")
                 .on_hover_text("New Container Folder")
                 .clicked()
             {
-                ops.push(DeferredSidebarOp::AddContainer(active_tab_id));
+                ops.push(DeferredSidebarOp::ShellCmd(ShellCommand::NewContainer));
             }
             if ui.small_button("+").on_hover_text("New Tab").clicked() {
-                ops.push(DeferredSidebarOp::AddChildBlank {
-                    parent: active_tab_id,
-                    is_private: false,
-                });
+                ops.push(DeferredSidebarOp::ShellCmd(ShellCommand::NewTab));
             }
         });
     });
@@ -333,6 +317,7 @@ pub fn ui_sidebar_for_window(
     let mut tabs_area_rect = egui::Rect::NOTHING;
     let mut last_row_bottom = 0.0_f32;
     let mut opened_ctx_menu_this_frame = false;
+    let row_outer_h = (tab_pt + 12.0).max(26.0);
 
     ScrollArea::vertical()
         .id_salt(("bough_sidebar_tabs", wid))
@@ -343,226 +328,245 @@ pub fn ui_sidebar_for_window(
             last_row_bottom = ui.min_rect().min.y;
 
             for item in &visible_items {
-                let indent_px = (item.depth as f32) * 14.0;
-                let row_bg = if item.is_active {
-                    p.bg_card_hover
-                } else {
-                    p.bg_card
-                };
-                let row_border = if item.is_active {
-                    Stroke::new(1.5, p.accent)
-                } else {
-                    Stroke::new(1.0, p.border_subtle)
-                };
+                let indent_px = (item.depth as f32) * 12.0;
 
-                let icon = match &item.kind {
-                    ShellTabKind::Blank => {
-                        if item.is_private {
-                            "🕶️"
-                        } else {
-                            "📄"
-                        }
-                    }
-                    ShellTabKind::Container => "📁",
-                    ShellTabKind::View(r) => {
-                        if item.is_private {
-                            "🕶️"
-                        } else {
-                            r.default_icon()
-                        }
-                    }
-                };
-
-                let row_resp = ui
-                    .horizontal(|ui| {
+                let rect = if renaming_tab == Some(item.id) {
+                    ui.horizontal(|ui| {
                         if indent_px > 0.0 {
                             ui.add_space(indent_px);
                         }
-                        let frame_resp = Frame::NONE
-                            .fill(row_bg)
-                            .stroke(row_border)
-                            .corner_radius(CornerRadius::same(4))
-                            .inner_margin(Margin::symmetric(6, 3))
-                            .show(ui, |ui| {
-                                ui.set_min_width((ui.available_width() - 2.0).max(40.0));
-                                ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.0;
-
-                                    // Collapse / expand chevron for parent or container tabs
-                                    if item.has_children {
-                                        let chev = if item.is_collapsed { "▸" } else { "▾" };
-                                        if ui
-                                            .small_button(
-                                                RichText::new(chev)
-                                                    .size(tab_icon_pt)
-                                                    .color(p.text_secondary),
-                                            )
-                                            .clicked()
-                                        {
-                                            ops.push(DeferredSidebarOp::ToggleCollapse(item.id));
-                                        }
-                                    } else {
-                                        ui.add_space(tab_icon_pt + 1.0);
-                                    }
-
-                                    ui.label(RichText::new(icon).size(tab_icon_pt));
-
-                                    // Right-aligned close button & rolled-up TabBadge pills, with the
-                                    // remaining middle width allocated to the clickable/draggable title.
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.spacing_mut().item_spacing.x = 3.0;
-                                        if ui
-                                            .small_button(
-                                                RichText::new("✕")
-                                                    .size(tab_small_pt)
-                                                    .color(p.text_muted),
-                                            )
-                                            .on_hover_text("Close tab")
-                                            .clicked()
-                                        {
-                                            ops.push(DeferredSidebarOp::CloseTab(item.id));
-                                        }
-                                        if let Some(ref alert) = item.badge.alert_label {
-                                            render_badge_pill(
-                                                ui,
-                                                alert,
-                                                tab_small_pt,
-                                                p.danger,
-                                                contrast_text_on_color(&p, p.danger),
-                                            );
-                                        }
-                                        if item.total_highlight_count > 0 {
-                                            let lbl = match &item.effective_highlight_label {
-                                                Some(tag) => {
-                                                    format!("{} {tag}", item.total_highlight_count)
-                                                }
-                                                None => format!("!{}", item.total_highlight_count),
-                                            };
-                                            render_badge_pill(
-                                                ui,
-                                                &lbl,
-                                                tab_small_pt,
-                                                p.match_highlight,
-                                                contrast_text_on_highlight(&p),
-                                            );
-                                        }
-                                        if item.total_primary_count > 0 {
-                                            render_badge_pill(
-                                                ui,
-                                                &item.total_primary_count.to_string(),
-                                                tab_small_pt,
-                                                p.accent,
-                                                contrast_text_on_color(&p, p.accent),
-                                            );
-                                        }
-
-                                        let rem_w = ui.available_width().max(24.0);
-                                        ui.allocate_ui_with_layout(
-                                            egui::vec2(rem_w, tab_row_h),
-                                            Layout::left_to_right(Align::Center),
-                                            |ui| {
-                                                if renaming_tab == Some(item.id) {
-                                                    let ren_id = sidebar_rename_input_id(wid);
-                                                    {
-                                                        let ch = shell.core.window_chrome_mut(wid);
-                                                        let r = ui.add(
-                                                            TextEdit::singleline(
-                                                                &mut ch.renaming_title,
-                                                            )
-                                                            .id(ren_id)
-                                                            .font(egui::FontId::proportional(tab_pt))
-                                                            .desired_width(rem_w),
-                                                        );
-                                                        if pending_focus_rename {
-                                                            let len =
-                                                                ch.renaming_title.chars().count();
-                                                            focus_and_select_all_text_edit(
-                                                                ui.ctx(),
-                                                                ren_id,
-                                                                len,
-                                                            );
-                                                        }
-                                                        if r.lost_focus() {
-                                                            if ui.input(|i| {
-                                                                i.key_pressed(egui::Key::Escape)
-                                                            }) {
-                                                                ops.push(
-                                                                    DeferredSidebarOp::CancelRename,
-                                                                );
-                                                            } else {
-                                                                ops.push(
-                                                                    DeferredSidebarOp::CommitRename(
-                                                                        item.id,
-                                                                        ch.renaming_title.clone(),
-                                                                    ),
-                                                                );
-                                                            }
-                                                        }
-                                                    }
-                                                } else {
-                                                    let title_resp = ui.add_sized(
-                                                        [rem_w, tab_row_h],
-                                                        egui::Label::new(
-                                                            RichText::new(&item.title)
-                                                                .size(tab_pt)
-                                                                .color(if item.is_active {
-                                                                    p.text_primary
-                                                                } else {
-                                                                    p.text_secondary
-                                                                }),
-                                                        )
-                                                        .truncate()
-                                                        .sense(Sense::click_and_drag()),
-                                                    );
-                                                    if title_resp.clicked() {
-                                                        ops.push(DeferredSidebarOp::SelectTab(
-                                                            item.id,
-                                                        ));
-                                                    }
-                                                    if title_resp.middle_clicked() {
-                                                        ops.push(DeferredSidebarOp::CloseTab(
-                                                            item.id,
-                                                        ));
-                                                    }
-                                                    if title_resp.drag_started()
-                                                        || (dragged_id.is_none()
-                                                            && title_resp.dragged())
-                                                    {
-                                                        dragged_id = Some(item.id);
-                                                        shell.drag_state = Some(TabDragState {
-                                                            dragged_tab: item.id,
-                                                            source_window: wid,
-                                                            hover_drop: None,
-                                                        });
-                                                    }
-                                                    if title_resp.secondary_clicked()
-                                                        || (title_resp.hovered()
-                                                            && ui.input(|i| {
-                                                                i.pointer.button_pressed(
-                                                                    egui::PointerButton::Secondary,
-                                                                )
-                                                            }))
-                                                    {
-                                                        let menu_pos = pointer_pos.unwrap_or_else(
-                                                            || title_resp.rect.left_bottom(),
-                                                        );
-                                                        shell
-                                                            .context_menus
-                                                            .insert(wid, (item.id, Some(menu_pos)));
-                                                        opened_ctx_menu_this_frame = true;
-                                                    }
-                                                }
-                                            },
-                                        );
-                                    });
-                                });
-                            });
-                        frame_resp.response
+                        let rem_w = ui.available_width().max(48.0);
+                        let ren_id = sidebar_rename_input_id(wid);
+                        let ch = shell.core.window_chrome_mut(wid);
+                        let r = ui.add(
+                            TextEdit::singleline(&mut ch.renaming_title)
+                                .id(ren_id)
+                                .font(egui::FontId::proportional(tab_pt))
+                                .desired_width((rem_w - 44.0).max(24.0)),
+                        );
+                        if pending_focus_rename {
+                            let len = ch.renaming_title.chars().count();
+                            focus_and_select_all_text_edit(ui.ctx(), ren_id, len);
+                        }
+                        let title_snapshot = ch.renaming_title.clone();
+                        let save_clicked = ui
+                            .small_button(RichText::new("✓").size(11.0).color(p.accent_green))
+                            .clicked();
+                        let cancel_clicked = ui
+                            .small_button(RichText::new("✕").size(10.0).color(p.danger))
+                            .clicked();
+                        if save_clicked {
+                            ops.push(DeferredSidebarOp::CommitRename(item.id, title_snapshot));
+                        } else if cancel_clicked {
+                            ops.push(DeferredSidebarOp::CancelRename);
+                        } else if r.lost_focus() {
+                            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                ops.push(DeferredSidebarOp::CancelRename);
+                            } else {
+                                ops.push(DeferredSidebarOp::CommitRename(item.id, title_snapshot));
+                            }
+                        }
+                        r.rect
                     })
-                    .inner;
+                    .inner
+                } else {
+                    let tree_prefix = if item.is_container {
+                        if item.is_collapsed {
+                            "📁 ▶ "
+                        } else {
+                            "📁 ▼ "
+                        }
+                    } else if item.has_children {
+                        if item.is_collapsed {
+                            "▶ "
+                        } else {
+                            "▼ "
+                        }
+                    } else if item.depth > 0 {
+                        "↳ "
+                    } else {
+                        ""
+                    };
+                    let prefix = if item.is_private {
+                        format!("{tree_prefix}🕶️ ")
+                    } else {
+                        tree_prefix.to_string()
+                    };
+                    let display_label = format!("{prefix}{}", item.title);
 
-                let rect = row_resp.rect;
+                    ui.horizontal(|ui| {
+                        if indent_px > 0.0 {
+                            ui.add_space(indent_px);
+                        }
+                        let row_w = ui.available_width().max(48.0);
+                        let (row_rect, row_resp) = ui.allocate_exact_size(
+                            egui::vec2(row_w, row_outer_h),
+                            Sense::click_and_drag(),
+                        );
+                        let is_hovered = row_resp.hovered();
+                        if is_hovered && dragged_id.is_none() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+
+                        let (bg_fill, border_stroke, title_color) = match tab_style {
+                            SidebarTabStyle::Minimal => {
+                                let fill = if item.is_active {
+                                    Some(p.accent)
+                                } else if is_hovered {
+                                    Some(p.bg_card)
+                                } else {
+                                    None
+                                };
+                                let fg = if item.is_active {
+                                    contrast_text_on_color(&p, p.accent)
+                                } else {
+                                    p.text_secondary
+                                };
+                                (fill, Stroke::NONE, fg)
+                            }
+                            SidebarTabStyle::Filled => {
+                                let fill = if item.is_active || is_hovered {
+                                    Some(p.bg_card_hover)
+                                } else {
+                                    Some(p.bg_card)
+                                };
+                                let stroke = if item.is_active {
+                                    Stroke::new(1.5, p.accent)
+                                } else if is_hovered {
+                                    Stroke::new(1.0, p.border_color)
+                                } else {
+                                    Stroke::new(1.0, p.border_subtle)
+                                };
+                                let fg = if item.is_active {
+                                    p.text_primary
+                                } else {
+                                    p.text_secondary
+                                };
+                                (fill, stroke, fg)
+                            }
+                        };
+
+                        let painter = ui.painter_at(row_rect);
+                        if let Some(fill) = bg_fill {
+                            painter.rect_filled(row_rect, CornerRadius::same(4), fill);
+                        }
+                        if border_stroke.width > 0.0 {
+                            painter.rect_stroke(
+                                row_rect,
+                                CornerRadius::same(4),
+                                border_stroke,
+                                StrokeKind::Inside,
+                            );
+                        }
+
+                        // Paint right-aligned rolled-up TabBadge pills without shifting title alignment
+                        let mut badges_left_x = row_rect.max.x - 6.0;
+                        if let Some(ref alert) = item.badge.alert_label {
+                            badges_left_x = paint_badge_pill_right(
+                                &painter,
+                                badges_left_x,
+                                row_rect.center().y,
+                                alert,
+                                tab_small_pt,
+                                p.danger,
+                                contrast_text_on_color(&p, p.danger),
+                            ) - 4.0;
+                        } else if item.total_primary_count > 0 || item.total_highlight_count > 0 {
+                            let has_hl = item.total_highlight_count > 0;
+                            let badge_lbl = if has_hl {
+                                let hl_lbl =
+                                    item.effective_highlight_label.as_deref().unwrap_or("You");
+                                if item.total_primary_count > 0 {
+                                    format!(
+                                        "+{} ({} {hl_lbl})",
+                                        item.total_primary_count, item.total_highlight_count
+                                    )
+                                } else {
+                                    format!("{} {hl_lbl}", item.total_highlight_count)
+                                }
+                            } else {
+                                format!("+{}", item.total_primary_count)
+                            };
+                            let (badge_bg, badge_fg) = if has_hl {
+                                (p.match_highlight, contrast_text_on_highlight(&p))
+                            } else {
+                                (p.accent, contrast_text_on_color(&p, p.accent))
+                            };
+                            badges_left_x = paint_badge_pill_right(
+                                &painter,
+                                badges_left_x,
+                                row_rect.center().y,
+                                &badge_lbl,
+                                tab_small_pt,
+                                badge_bg,
+                                badge_fg,
+                            ) - 4.0;
+                        }
+
+                        // Left-aligned single-line tab title with ellipsis truncation
+                        let text_left_x = row_rect.min.x + 6.0;
+                        let text_max_w = (badges_left_x - text_left_x - 2.0).max(16.0);
+                        let mut job = egui::text::LayoutJob::simple_singleline(
+                            display_label,
+                            egui::FontId::proportional(tab_pt),
+                            title_color,
+                        );
+                        job.wrap.max_width = text_max_w;
+                        job.wrap.max_rows = 1;
+                        job.wrap.break_anywhere = true;
+                        job.wrap.overflow_character = Some('…');
+                        let galley = painter.layout_job(job);
+                        let is_elided = galley.elided;
+                        let text_y = row_rect.center().y - galley.size().y * 0.5;
+                        painter.galley(egui::pos2(text_left_x, text_y), galley, title_color);
+
+                        let chevron_hit_w = if item.is_container { 32.0 } else { 20.0 };
+                        if row_resp.clicked() {
+                            let clicked_chevron = item.has_children
+                                && pointer_pos.is_some_and(|pos| {
+                                    pos.x <= row_rect.min.x + chevron_hit_w
+                                        && row_rect.width() > chevron_hit_w + 24.0
+                                });
+                            if clicked_chevron {
+                                ops.push(DeferredSidebarOp::ToggleCollapse(item.id));
+                            } else {
+                                ops.push(DeferredSidebarOp::SelectTab(item.id));
+                            }
+                        }
+                        if row_resp.middle_clicked() {
+                            ops.push(DeferredSidebarOp::CloseTab(item.id));
+                        }
+                        if row_resp.drag_started()
+                            || (dragged_id.is_none() && row_resp.dragged())
+                        {
+                            dragged_id = Some(item.id);
+                            shell.drag_state = Some(TabDragState {
+                                dragged_tab: item.id,
+                                source_window: wid,
+                                hover_drop: None,
+                            });
+                        }
+                        if row_resp.secondary_clicked()
+                            || (row_resp.hovered()
+                                && ui.input(|i| {
+                                    i.pointer.button_pressed(egui::PointerButton::Secondary)
+                                }))
+                        {
+                            let menu_pos =
+                                pointer_pos.unwrap_or_else(|| row_rect.left_bottom());
+                            shell.context_menus.insert(wid, (item.id, Some(menu_pos)));
+                            opened_ctx_menu_this_frame = true;
+                        }
+
+                        if is_elided && dragged_id.is_none() {
+                            row_resp.on_hover_text(&item.title);
+                        }
+
+                        row_rect
+                    })
+                    .inner
+                };
+
                 last_row_bottom = rect.max.y;
                 row_rects.push((item.id, rect));
                 ui.ctx().data_mut(|d| {
@@ -608,7 +612,9 @@ pub fn ui_sidebar_for_window(
                                 close_menu = true;
                             }
                             if menu_ui.button("New Private Window").clicked() {
-                                ops.push(DeferredSidebarOp::NewPrivateWindow);
+                                ops.push(DeferredSidebarOp::ShellCmd(
+                                    ShellCommand::NewPrivateWindow,
+                                ));
                                 close_menu = true;
                             }
                             if menu_ui.button("Rename Tab").clicked() {
@@ -792,20 +798,59 @@ pub fn ui_sidebar_for_window(
     }
 }
 
-fn render_badge_pill(
+fn render_header_action_button(
     ui: &mut egui::Ui,
+    label: &str,
+    font_size: f32,
+    is_active: bool,
+    p: &AppPalette,
+) -> egui::Response {
+    let fg = if is_active {
+        contrast_text_on_color(p, p.accent)
+    } else {
+        p.text_primary
+    };
+    let fill = if is_active { p.accent } else { p.bg_card };
+    let border = if is_active { p.accent } else { p.border_color };
+    ui.add(
+        egui::Button::new(RichText::new(label).size(font_size).color(fg))
+            .fill(fill)
+            .stroke(Stroke::new(1.0, border))
+            .corner_radius(CornerRadius::same(4))
+            .wrap_mode(egui::TextWrapMode::Extend),
+    )
+}
+
+fn paint_badge_pill_right(
+    painter: &egui::Painter,
+    right_x: f32,
+    center_y: f32,
     text: &str,
     font_size: f32,
     bg: egui::Color32,
     fg: egui::Color32,
-) {
-    Frame::NONE
-        .fill(bg)
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(5, 1))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(font_size).strong().color(fg));
-        });
+) -> f32 {
+    let galley = painter.layout_no_wrap(
+        text.to_string(),
+        egui::FontId::proportional(font_size),
+        fg,
+    );
+    let pad_x = 5.0;
+    let pad_y = 2.0;
+    let pill_w = galley.size().x + pad_x * 2.0;
+    let pill_h = galley.size().y + pad_y * 2.0;
+    let left_x = right_x - pill_w;
+    let pill_rect = egui::Rect::from_min_size(
+        egui::pos2(left_x, center_y - pill_h * 0.5),
+        egui::vec2(pill_w, pill_h),
+    );
+    painter.rect_filled(pill_rect, CornerRadius::same(10), bg);
+    painter.galley(
+        egui::pos2(left_x + pad_x, center_y - galley.size().y * 0.5),
+        galley,
+        fg,
+    );
+    left_x
 }
 
 fn apply_sidebar_op(shell: &mut BrowserShell, wid: RuntimeWindowId, op: DeferredSidebarOp) {
@@ -890,25 +935,8 @@ fn apply_sidebar_op(shell: &mut BrowserShell, wid: RuntimeWindowId, op: Deferred
             ch.sidebar_url_input.clear();
             ch.pending_focus_url = true;
         }
-        DeferredSidebarOp::AddContainer(parent) => {
-            let fx = shell.core.workspace_mut().modify_tab(
-                wid,
-                TabModifyOp::AddContainer {
-                    parent_id: parent,
-                    title: "Container".to_string(),
-                    select: true,
-                },
-            );
-            if let Some(cid) = fx.affected_tab {
-                let ch = shell.core.window_chrome_mut(wid);
-                ch.renaming_tab = Some(cid);
-                ch.renaming_title = "Container".to_string();
-                ch.pending_focus_rename = true;
-            }
-            shell.commit(fx);
-        }
-        DeferredSidebarOp::NewPrivateWindow => {
-            shell.execute_shell_command(Some(wid), ShellCommand::NewPrivateWindow);
+        DeferredSidebarOp::ShellCmd(cmd) => {
+            shell.execute_shell_command(Some(wid), cmd);
         }
         DeferredSidebarOp::TearOffSubtree(tid) => shell.move_tab_subtree_to_new_window(tid),
         DeferredSidebarOp::Arrange(arrange) => {
