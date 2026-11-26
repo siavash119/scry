@@ -246,25 +246,40 @@ pub fn ui_sidebar_for_window(
                     );
                 } else {
                     for (idx, title) in closed_tabs {
-                        ui.horizontal(|ui| {
-                            if ui.small_button(format!("↩ {title}")).clicked() {
-                                ops.push(DeferredSidebarOp::ReopenClosedTab(idx));
-                            }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
                             if ui.small_button("✕").clicked() {
                                 ops.push(DeferredSidebarOp::DeleteClosedTab(idx));
+                            }
+                            let avail = ui.available_width().max(24.0);
+                            if ui
+                                .add_sized(
+                                    [avail, 20.0],
+                                    egui::Button::new(format!("↩ {title}")).small().truncate(),
+                                )
+                                .clicked()
+                            {
+                                ops.push(DeferredSidebarOp::ReopenClosedTab(idx));
                             }
                         });
                     }
                     for (idx, count) in closed_wins {
-                        ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if ui.small_button("✕").clicked() {
+                                ops.push(DeferredSidebarOp::DeleteClosedWindow(idx));
+                            }
+                            let avail = ui.available_width().max(24.0);
                             if ui
-                                .small_button(format!("🪟 Restore Window ({count} tabs)"))
+                                .add_sized(
+                                    [avail, 20.0],
+                                    egui::Button::new(format!("🪟 Restore Window ({count} tabs)"))
+                                        .small()
+                                        .truncate(),
+                                )
                                 .clicked()
                             {
                                 ops.push(DeferredSidebarOp::ReopenClosedWindow(idx));
-                            }
-                            if ui.small_button("✕").clicked() {
-                                ops.push(DeferredSidebarOp::DeleteClosedWindow(idx));
                             }
                         });
                     }
@@ -331,44 +346,60 @@ pub fn ui_sidebar_for_window(
                 let indent_px = (item.depth as f32) * 12.0;
 
                 let rect = if renaming_tab == Some(item.id) {
-                    ui.horizontal(|ui| {
-                        if indent_px > 0.0 {
-                            ui.add_space(indent_px);
-                        }
-                        let rem_w = ui.available_width().max(48.0);
-                        let ren_id = sidebar_rename_input_id(wid);
-                        let ch = shell.core.window_chrome_mut(wid);
-                        let r = ui.add(
-                            TextEdit::singleline(&mut ch.renaming_title)
-                                .id(ren_id)
-                                .font(egui::FontId::proportional(tab_pt))
-                                .desired_width((rem_w - 44.0).max(24.0)),
-                        );
-                        if pending_focus_rename {
-                            let len = ch.renaming_title.chars().count();
-                            focus_and_select_all_text_edit(ui.ctx(), ren_id, len);
-                        }
-                        let title_snapshot = ch.renaming_title.clone();
-                        let save_clicked = ui
-                            .small_button(RichText::new("✓").size(11.0).color(p.accent_green))
-                            .clicked();
-                        let cancel_clicked = ui
-                            .small_button(RichText::new("✕").size(10.0).color(p.danger))
-                            .clicked();
-                        if save_clicked {
-                            ops.push(DeferredSidebarOp::CommitRename(item.id, title_snapshot));
-                        } else if cancel_clicked {
-                            ops.push(DeferredSidebarOp::CancelRename);
-                        } else if r.lost_focus() {
-                            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                                ops.push(DeferredSidebarOp::CancelRename);
-                            } else {
-                                ops.push(DeferredSidebarOp::CommitRename(item.id, title_snapshot));
+                    let row_avail_w = ui.available_width().max(48.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(row_avail_w, row_outer_h),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            ui.set_max_width(row_avail_w);
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            let cancel_clicked = ui
+                                .small_button(RichText::new("✕").size(10.0).color(p.danger))
+                                .clicked();
+                            let save_clicked = ui
+                                .small_button(RichText::new("✓").size(11.0).color(p.accent_green))
+                                .clicked();
+                            let rem_after_btns = ui.available_width().max(24.0);
+                            let effective_indent = indent_px.min((rem_after_btns - 32.0).max(0.0));
+                            let edit_w = (rem_after_btns - effective_indent).max(24.0);
+                            let ren_id = sidebar_rename_input_id(wid);
+                            let (r, title_snapshot) = {
+                                let ch = shell.core.window_chrome_mut(wid);
+                                let r = ui.add(
+                                    TextEdit::singleline(&mut ch.renaming_title)
+                                        .id(ren_id)
+                                        .font(egui::FontId::proportional(tab_pt))
+                                        .clip_text(true)
+                                        .desired_width(edit_w),
+                                );
+                                if pending_focus_rename {
+                                    let len = ch.renaming_title.chars().count();
+                                    focus_and_select_all_text_edit(ui.ctx(), ren_id, len);
+                                }
+                                (r, ch.renaming_title.clone())
+                            };
+                            if effective_indent > 0.0 {
+                                ui.add_space(effective_indent);
                             }
-                        }
-                        r.rect
-                    })
-                    .inner
+                            if save_clicked {
+                                ops.push(DeferredSidebarOp::CommitRename(item.id, title_snapshot));
+                            } else if cancel_clicked {
+                                ops.push(DeferredSidebarOp::CancelRename);
+                            } else if r.lost_focus() {
+                                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                    ops.push(DeferredSidebarOp::CancelRename);
+                                } else {
+                                    ops.push(DeferredSidebarOp::CommitRename(
+                                        item.id,
+                                        title_snapshot,
+                                    ));
+                                }
+                            }
+                            r.rect
+                        },
+                    )
+                    .response
+                    .rect
                 } else {
                     let tree_prefix = if item.is_container {
                         if item.is_collapsed {
