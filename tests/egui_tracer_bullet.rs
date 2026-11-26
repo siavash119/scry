@@ -282,8 +282,15 @@ fn test_middle_click_autoscroll_on_notes_and_folder_overview_cancels_on_any_key_
 
     // Add 25 Blank child tabs under `cont_tid` so Auto resolves to `FolderOverview` and overflows vertically
     for _ in 0..25 {
-        shell.execute_shell_command(Some(wid), ShellCommand::NewTab);
-        shell.execute_shell_command(Some(wid), ShellCommand::SwitchParentTab);
+        let fx = shell.workspace_mut().modify_tab(
+            wid,
+            bough_core::TabModifyOp::AddBlankTab {
+                parent_id: Some(cont_tid),
+                force_private: false,
+                select: false,
+            },
+        );
+        shell.commit(fx);
     }
     assert_eq!(
         shell.focused_tree().and_then(|t| t.active_tab_id),

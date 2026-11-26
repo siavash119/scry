@@ -12,7 +12,8 @@ use bough_core::{
     DomainKeyCode, DomainNamedKey, ImageScalingMode, KeyPressInput, KeySequenceState, KeybindChord,
     KeybindCollision, KeybindSequence, MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH,
     PluginKeybindSpec, PluginThemeOverride, SequenceMatchOutcome, SettingsBundle, ShellCommand,
-    ShellSettings, ThemePreset, assign_plugin_keybind_exclusive, assign_shell_keybind_exclusive,
+    ShellSettings, SidebarTabStyle, ThemePreset, assign_plugin_keybind_exclusive,
+    assign_shell_keybind_exclusive,
     default_shell_keybinds, default_stream_keybind_specs, extract_candidate_chords,
     format_cookie_expiry, normalize_cookie_domain, parse_cookie_import_input,
     parse_keybind_sequence_csv, resolve_bare_cookie_name, resolve_domain_key, resolve_theme_colors,
@@ -273,6 +274,7 @@ pub enum ShellSettingsMessage {
         value: String,
     },
     ToggleKeepSidebarGlobal(bool),
+    SetSidebarTabStyle(SidebarTabStyle),
     SetImageScalingMode(ImageScalingMode),
     ToggleSmoothWheelScrolling(bool),
     ToggleSmoothKeyboardScrolling(bool),
@@ -1799,6 +1801,11 @@ impl SettingsController {
         self.persist_shell_settings();
     }
 
+    pub fn set_sidebar_tab_style(&mut self, style: SidebarTabStyle) {
+        self.settings.sidebar_tab_style = style;
+        self.persist_shell_settings();
+    }
+
     pub fn set_image_scaling_mode(&mut self, mode: ImageScalingMode) {
         self.settings.image_scaling_mode = mode;
         self.persist_shell_settings();
@@ -2691,6 +2698,10 @@ impl SettingsController {
             }
             ShellSettingsMessage::ToggleKeepSidebarGlobal(val) => {
                 self.set_keep_sidebar_global(val);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SetSidebarTabStyle(style) => {
+                self.set_sidebar_tab_style(style);
                 SettingsOutcome::none()
             }
             ShellSettingsMessage::SetImageScalingMode(mode) => {
@@ -4018,7 +4029,40 @@ impl SettingsController {
         }
         cards.push(typo_card);
 
-        // 3. Expanded Image Scaling
+        // 3. Sidebar Tabs
+        let tab_style_opts: Vec<SettingsChoiceOption<ShellSettingsMessage>> = SidebarTabStyle::ALL
+            .iter()
+            .map(|&style| {
+                SettingsChoiceOption::new(
+                    format!("bough_settings_sidebar_tab_style_{}", style.id()),
+                    style.label(),
+                    self.settings.sidebar_tab_style == style,
+                    ShellSettingsMessage::SetSidebarTabStyle(style),
+                )
+            })
+            .collect();
+        let mut sidebar_tabs_card = SettingsCardSpec::new(
+            "Sidebar Tabs",
+            vec![SettingsControlSpec::SegmentedChoices {
+                label: Some("Tab Row Background".to_string()),
+                description: Some(
+                    "Choose transparent minimal rows or filled card backgrounds in the sidebar tab tree."
+                        .to_string(),
+                ),
+                options: tab_style_opts,
+                trailing_badges: Vec::new(),
+                reset: None,
+            }],
+        );
+        if self.settings.sidebar_tab_style != SidebarTabStyle::default() {
+            sidebar_tabs_card = sidebar_tabs_card.with_reset(
+                "Reset",
+                ShellSettingsMessage::SetSidebarTabStyle(SidebarTabStyle::default()),
+            );
+        }
+        cards.push(sidebar_tabs_card);
+
+        // 4. Expanded Image Scaling
         let scaling_opts: Vec<SettingsChoiceOption<ShellSettingsMessage>> = ImageScalingMode::ALL
             .iter()
             .map(|&mode| {

@@ -2369,3 +2369,100 @@ fn test_close_child_tabs_and_close_404_threads_commands_keybinds_and_context_men
     assert!(app.tree().get_node(board_tab).is_some());
     assert_eq!(app.active_tab_id(), Some(board_tab));
 }
+
+#[test]
+fn test_sidebar_header_new_tab_container_and_tab_style_toggle() {
+    let mut app = create_test_app();
+    app.reset_empty_tree();
+
+    let root = app.add_tab(
+        None,
+        "/g/ - Technology",
+        TabKind::board("g", "4chan"),
+    );
+    assert_eq!(app.active_tab_id(), Some(root));
+
+    // 1. Click `+` (NewTab(None)) in sidebar header -> opens as sibling of active root tab (`parent_id == None`)
+    let _ = app.sidebar(SidebarMessage::NewTab(None));
+    let new_blank = app.active_tab_id().unwrap();
+    assert_ne!(new_blank, root);
+    let blank_node = app.tree().get_node(new_blank).unwrap();
+    assert_eq!(blank_node.parent_id, None);
+    assert!(!blank_node.is_private);
+    assert!(matches!(
+        blank_node.kind,
+        rschan::bough_core::ShellTabKind::Blank
+    ));
+
+    // 2. Click `📁` (NewContainer(None)) in sidebar header -> opens as sibling Container and starts inline rename
+    let _ = app.select_tab(root);
+    let _ = app.sidebar(SidebarMessage::NewContainer(None));
+    let container_id = app.active_tab_id().unwrap();
+    assert_ne!(container_id, root);
+    assert_ne!(container_id, new_blank);
+    let container_node = app.tree().get_node(container_id).unwrap();
+    assert_eq!(container_node.parent_id, None);
+    assert_eq!(
+        app.tree().root_tabs,
+        vec![root, container_id, new_blank],
+        "Sibling creation must insert immediately after the active tab"
+    );
+    assert!(matches!(
+        container_node.kind,
+        rschan::bough_core::ShellTabKind::Container
+    ));
+    assert_eq!(
+        app.focused_chrome().unwrap().renaming_tab,
+        Some(container_id)
+    );
+    let _ = app.sidebar(SidebarMessage::RenameInputChanged(
+        "Research Folder".to_string(),
+    ));
+    let _ = app.sidebar(SidebarMessage::RenameSubmitted);
+    assert_eq!(
+        app.tree().get_node(container_id).unwrap().title,
+        "Research Folder"
+    );
+
+    // 3. Click `🕶️` (NewPrivateTab(None)) -> opens as sibling private tab (`parent_id == None`)
+    let _ = app.sidebar(SidebarMessage::NewPrivateTab(None));
+    let priv_sib = app.active_tab_id().unwrap();
+    let priv_node = app.tree().get_node(priv_sib).unwrap();
+    assert_eq!(priv_node.parent_id, None);
+    assert!(priv_node.is_private);
+
+    // 4. Right-click context menu "New Child Tab" (`NewTab(Some(container_id))`) creates a child, and
+    //    subsequent `NewTab(None)` from that child creates a sibling inside `container_id`!
+    let _ = app.sidebar(SidebarMessage::NewTab(Some(container_id)));
+    let child1 = app.active_tab_id().unwrap();
+    assert_eq!(
+        app.tree().get_node(child1).unwrap().parent_id,
+        Some(container_id)
+    );
+    let _ = app.sidebar(SidebarMessage::NewTab(None));
+    let child2 = app.active_tab_id().unwrap();
+    assert_eq!(
+        app.tree().get_node(child2).unwrap().parent_id,
+        Some(container_id),
+        "NewTab while a child tab is active must open as a sibling under the same parent"
+    );
+    assert_eq!(
+        app.tree().get_node(container_id).unwrap().children,
+        vec![child1, child2]
+    );
+
+    // 5. Toggle SidebarTabStyle between Minimal (default) and Filled and verify view renders both
+    assert_eq!(
+        app.shell.settings().sidebar_tab_style,
+        rschan::bough_core::SidebarTabStyle::Minimal
+    );
+    let _ = app.view();
+    app.shell
+        .settings_mut()
+        .set_sidebar_tab_style(rschan::bough_core::SidebarTabStyle::Filled);
+    assert_eq!(
+        app.shell.settings().sidebar_tab_style,
+        rschan::bough_core::SidebarTabStyle::Filled
+    );
+    let _ = app.view();
+}

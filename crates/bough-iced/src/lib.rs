@@ -139,13 +139,16 @@ pub use settings_view::{
     settings_privacy_import_card_id, settings_privacy_inspector_card_id,
     settings_privacy_local_browser_import_button_id, settings_privacy_paste_import_button_id,
     settings_privacy_policy_card_id, settings_privacy_unmatched_ua_warning_id,
-    settings_smooth_keyboard_scrolling_id, settings_smooth_wheel_scrolling_id,
+    settings_sidebar_tab_style_button_id, settings_smooth_keyboard_scrolling_id,
+    settings_smooth_wheel_scrolling_id,
 };
 pub use shell::{BrowserShell, ShellMessage};
 pub use sidebar::{
-    DropPosition, DropTarget, SIDEBAR_URL_INPUT_ID, Sidebar, SidebarActionSpec,
-    SidebarHeaderButton, SidebarMessage, SidebarViewParams, TAB_RENAME_INPUT_ID, TabBlinkState,
-    is_tab_title_cut_off, sidebar_url_input_id, tab_rename_input_id, truncate_tab_title,
+    DropPosition, DropTarget, SIDEBAR_NEW_CONTAINER_BTN_ID, SIDEBAR_NEW_PRIVATE_TAB_BTN_ID,
+    SIDEBAR_NEW_TAB_BTN_ID, SIDEBAR_TAB_CONTEXT_MENU_ID, SIDEBAR_URL_INPUT_ID, Sidebar,
+    SidebarActionSpec, SidebarHeaderButton, SidebarMessage, SidebarViewParams,
+    TAB_RENAME_INPUT_ID, TabBlinkState, is_tab_title_cut_off, sidebar_url_input_id,
+    tab_rename_input_id, truncate_tab_title,
 };
 pub use theme::{
     AppPalette, CustomColorsExt, DARK_PALETTE, LIGHT_PALETTE, checkbox_style, color_to_hex,

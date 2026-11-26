@@ -3616,33 +3616,79 @@ impl BrowserShell {
                 }
                 Task::none()
             }
+            SidebarMessage::NewTab(parent_opt) => {
+                if let Some(wid) = self.core.workspace().focused_id() {
+                    self.core.window_chrome_mut(wid).context_menu_tab = None;
+                    if let Some(parent_id) = parent_opt {
+                        self.core.window_chrome_mut(wid).sidebar_url_input.clear();
+                        let mut ws_fx = self.core.workspace_mut().ensure_sidebar_visible(wid);
+                        ws_fx.merge(self.core.workspace_mut().modify_tab(
+                            wid,
+                            TabModifyOp::AddBlankTab {
+                                parent_id: Some(parent_id),
+                                force_private: false,
+                                select: true,
+                            },
+                        ));
+                        let commit_task = self.commit(ws_fx);
+                        return Task::batch(vec![
+                            commit_task,
+                            focus_and_select_all(sidebar_url_input_id(self.to_iced_wid(wid))),
+                        ]);
+                    }
+                }
+                self.execute_shell_command(self.focused_window_id(), ShellCommand::NewTab)
+            }
+            SidebarMessage::NewContainer(parent_opt) => {
+                if let Some(wid) = self.core.workspace().focused_id() {
+                    self.core.window_chrome_mut(wid).context_menu_tab = None;
+                    if let Some(parent_id) = parent_opt {
+                        let mut ws_fx = self.core.workspace_mut().ensure_sidebar_visible(wid);
+                        let add_fx = self.core.workspace_mut().modify_tab(
+                            wid,
+                            TabModifyOp::AddContainer {
+                                parent_id: Some(parent_id),
+                                title: "Container".to_string(),
+                                select: true,
+                            },
+                        );
+                        let cid = add_fx.affected_tab;
+                        ws_fx.merge(add_fx);
+                        let commit_task = self.commit(ws_fx);
+                        if let Some(cid) = cid {
+                            let rename_task = self.dispatch_core(ShellAction::StartTabRename {
+                                window_id: wid,
+                                tab_id: cid,
+                            });
+                            return Task::batch(vec![commit_task, rename_task]);
+                        }
+                        return commit_task;
+                    }
+                }
+                self.execute_shell_command(self.focused_window_id(), ShellCommand::NewContainer)
+            }
             SidebarMessage::NewPrivateTab(parent_opt) => {
                 if let Some(wid) = self.core.workspace().focused_id() {
-                    let parent_id = parent_opt.or_else(|| {
-                        self.core
-                            .workspace()
-                            .window(wid)
-                            .and_then(|w| w.active_tab_id())
-                    });
-                    let ch = self.core.window_chrome_mut(wid);
-                    ch.context_menu_tab = None;
-                    ch.sidebar_url_input.clear();
-                    let mut ws_fx = self.core.workspace_mut().ensure_sidebar_visible(wid);
-                    ws_fx.merge(self.core.workspace_mut().modify_tab(
-                        wid,
-                        TabModifyOp::AddBlankTab {
-                            parent_id,
-                            force_private: true,
-                            select: true,
-                        },
-                    ));
-                    let commit_task = self.commit(ws_fx);
-                    return Task::batch(vec![
-                        commit_task,
-                        focus_and_select_all(sidebar_url_input_id(self.to_iced_wid(wid))),
-                    ]);
+                    self.core.window_chrome_mut(wid).context_menu_tab = None;
+                    if let Some(parent_id) = parent_opt {
+                        self.core.window_chrome_mut(wid).sidebar_url_input.clear();
+                        let mut ws_fx = self.core.workspace_mut().ensure_sidebar_visible(wid);
+                        ws_fx.merge(self.core.workspace_mut().modify_tab(
+                            wid,
+                            TabModifyOp::AddBlankTab {
+                                parent_id: Some(parent_id),
+                                force_private: true,
+                                select: true,
+                            },
+                        ));
+                        let commit_task = self.commit(ws_fx);
+                        return Task::batch(vec![
+                            commit_task,
+                            focus_and_select_all(sidebar_url_input_id(self.to_iced_wid(wid))),
+                        ]);
+                    }
                 }
-                Task::none()
+                self.execute_shell_command(self.focused_window_id(), ShellCommand::NewPrivateTab)
             }
             SidebarMessage::NewPrivateWindow => {
                 if let Some(wid) = self.core.workspace().focused_id() {
@@ -4166,6 +4212,7 @@ impl BrowserShell {
                 smooth_wheel_scrolling: self.core.settings().smooth_wheel_scrolling,
                 ui_font_size: self.core.settings().ui_font_size,
                 tab_font_size: self.core.settings().tab_font_size,
+                tab_style: self.core.settings().sidebar_tab_style,
                 palette: sb_p,
                 tab_blink: self.tab_blink.as_ref(),
             };

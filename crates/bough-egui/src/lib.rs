@@ -21,7 +21,7 @@ pub mod x11_wm_class;
 pub use bough_core::{
     CookieClass, CookieDomainSpec, CookieImportBatch, CookieImportFormat, CookieStore, DomainKey,
     DomainKeyCode, DomainNamedKey, KeyModifiers, KeyPressInput, OriginCookieJar, ShellCommand,
-    StoredCookie, TabId, TestSandbox,
+    SidebarTabStyle, StoredCookie, TabId, TestSandbox,
 };
 pub use bough_runtime::{
     ALL_PLUGINS_COOKIE_SCOPE, ActiveKeybindRecording, ActiveSurface, BrowserCookieImportReport,
@@ -4228,5 +4228,151 @@ mod tests {
         })
         .join()
         .expect("join immediate viewport title test thread");
+    }
+
+    #[test]
+    fn test_egui_sidebar_left_aligned_minimal_vs_filled_tab_style_and_no_route_emoji() {
+        let sandbox = TestSandbox::new("egui_sidebar_tab_style");
+        let profile = ShellProfile::sandboxed("bough", "Bough", false, &sandbox);
+        let router = ViewRouter::new().with_core_only(DemoCore::default());
+        let mut shell = BrowserShell::new(profile, router);
+        let ctx = egui::Context::default();
+        shell.install_loaders(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0));
+        let base_input = move || egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        };
+
+        let wid = shell.workspace().focused_id().unwrap();
+        let root_blank = shell.focused_tree().and_then(|t| t.active_tab_id).unwrap();
+
+        let make_demo_route = |slug: &str| {
+            bough_core::ShellTabKind::View(
+                bough_runtime::PluginRoute::from_typed(
+                    "demo",
+                    bough_runtime::PluginRouteMeta {
+                        canonical_uri: Some(format!("demo://{slug}")),
+                        default_title: slug.to_string(),
+                        icon: "📄".to_string(),
+                        display_type: "Demo".to_string(),
+                    },
+                    &DemoRoute {
+                        slug: slug.to_string(),
+                    },
+                )
+                .expect("demo route"),
+            )
+        };
+
+        let fx_parent = shell.workspace_mut().modify_tab(
+            wid,
+            bough_core::TabModifyOp::AddTab {
+                parent_id: None,
+                title: "Alpha Root".to_string(),
+                kind: make_demo_route("alpha"),
+                force_private: false,
+                select: true,
+            },
+        );
+        let alpha_tab = fx_parent.affected_tab.unwrap();
+        shell.commit(fx_parent);
+
+        let fx_child = shell.workspace_mut().modify_tab(
+            wid,
+            bough_core::TabModifyOp::AddTab {
+                parent_id: Some(alpha_tab),
+                title: "Beta Child".to_string(),
+                kind: make_demo_route("beta"),
+                force_private: false,
+                select: false,
+            },
+        );
+        let beta_tab = fx_child.affected_tab.unwrap();
+        shell.commit(fx_child);
+
+        fn find_text_pos(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<egui::Pos2> {
+            fn walk(shape: &egui::epaint::Shape, needle: &str) -> Option<egui::Pos2> {
+                match shape {
+                    egui::epaint::Shape::Text(t) if t.galley.text().contains(needle) => Some(t.pos),
+                    egui::epaint::Shape::Vec(v) => v.iter().find_map(|s| walk(s, needle)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|c| walk(&c.shape, needle))
+        }
+
+        fn has_filled_rect_matching(shapes: &[egui::epaint::ClippedShape], target: egui::Rect) -> bool {
+            fn walk(shape: &egui::epaint::Shape, target: egui::Rect) -> bool {
+                match shape {
+                    egui::epaint::Shape::Rect(r) => {
+                        r.fill.a() > 0
+                            && (r.rect.min.x - target.min.x).abs() < 1.5
+                            && (r.rect.min.y - target.min.y).abs() < 1.5
+                            && (r.rect.width() - target.width()).abs() < 1.5
+                            && (r.rect.height() - target.height()).abs() < 1.5
+                    }
+                    egui::epaint::Shape::Vec(v) => v.iter().any(|s| walk(s, target)),
+                    _ => false,
+                }
+            }
+            shapes.iter().any(|c| walk(&c.shape, target))
+        }
+
+        // 1. Default style is `SidebarTabStyle::Minimal` (no background on idle rows, left-aligned text, no `📄` route emoji)
+        assert_eq!(
+            shell.settings().shell_settings().sidebar_tab_style,
+            SidebarTabStyle::Minimal
+        );
+        let out_min = shell.run_headless_frame(&ctx, base_input());
+        assert!(
+            find_text_pos(&out_min.shapes, "📄").is_none(),
+            "Tab rows must not clutter titles with per-route 📄 emojis"
+        );
+
+        let blank_rect = crate::sidebar_tab_row_rect(&ctx, wid, root_blank).unwrap();
+        let alpha_rect = crate::sidebar_tab_row_rect(&ctx, wid, alpha_tab).unwrap();
+        let beta_rect = crate::sidebar_tab_row_rect(&ctx, wid, beta_tab).unwrap();
+
+        let alpha_text_pos =
+            find_text_pos(&out_min.shapes, "▼ Alpha Root").expect("parent tab text with ▼ prefix");
+        let beta_text_pos =
+            find_text_pos(&out_min.shapes, "↳ Beta Child").expect("child tab text with ↳ prefix");
+        assert!(
+            (alpha_text_pos.x - (alpha_rect.min.x + 6.0)).abs() < 1.5,
+            "Parent tab title must be left-aligned (got x={}, expected {})",
+            alpha_text_pos.x,
+            alpha_rect.min.x + 6.0
+        );
+        assert!(
+            (beta_text_pos.x - (beta_rect.min.x + 6.0)).abs() < 1.5,
+            "Child tab title must be left-aligned after indent (got x={}, expected {})",
+            beta_text_pos.x,
+            beta_rect.min.x + 6.0
+        );
+        assert!(
+            !has_filled_rect_matching(&out_min.shapes, blank_rect),
+            "Minimal sidebar tab style must omit idle row background fill"
+        );
+        assert!(
+            has_filled_rect_matching(&out_min.shapes, alpha_rect),
+            "Active tab row must still render accent highlight in Minimal mode"
+        );
+
+        // 2. Switch to `SidebarTabStyle::Filled` -> idle rows render card backgrounds
+        shell
+            .settings_mut()
+            .set_sidebar_tab_style(SidebarTabStyle::Filled);
+        assert_eq!(
+            shell.settings().shell_settings().sidebar_tab_style,
+            SidebarTabStyle::Filled
+        );
+        let out_filled = shell.run_headless_frame(&ctx, base_input());
+        let blank_rect_filled = crate::sidebar_tab_row_rect(&ctx, wid, root_blank).unwrap();
+        assert!(
+            has_filled_rect_matching(&out_filled.shapes, blank_rect_filled),
+            "Filled sidebar tab style must render colored background on idle tab rows"
+        );
     }
 }

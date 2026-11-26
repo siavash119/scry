@@ -1,3 +1,4 @@
+use iced::advanced::Widget as _;
 use iced::advanced::widget::text::Ellipsis;
 use iced::widget::{
     button, column, container, mouse_area, row, scrollable, text, text_input, tooltip, Container,
@@ -5,12 +6,16 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Length, Widget};
 
-use bough_core::{RouteMeta, TabId, TabTree};
-use crate::theme::{text_input_style, AppPalette};
+use bough_core::{RouteMeta, SidebarTabStyle, TabId, TabTree};
+use crate::theme::{AppPalette, contrast_text_on_color, text_input_style};
 use crate::toolbar::{toolbar_button_style, toolbar_disabled_button_style};
 
 pub const SIDEBAR_URL_INPUT_ID: &str = "sidebar_url_input";
 pub const TAB_RENAME_INPUT_ID: &str = "tab_rename_input";
+pub const SIDEBAR_NEW_TAB_BTN_ID: &str = "sidebar_new_tab_btn";
+pub const SIDEBAR_NEW_CONTAINER_BTN_ID: &str = "sidebar_new_container_btn";
+pub const SIDEBAR_NEW_PRIVATE_TAB_BTN_ID: &str = "sidebar_new_private_tab_btn";
+pub const SIDEBAR_TAB_CONTEXT_MENU_ID: &str = "sidebar_tab_context_menu";
 
 pub fn sidebar_url_input_id(window_id: Option<iced::window::Id>) -> Id {
     match window_id {
@@ -28,15 +33,23 @@ pub fn tab_rename_input_id(window_id: Option<iced::window::Id>) -> Id {
 
 const NAV_BOX_HEIGHT: f32 = 28.0;
 const TOP_ACTIONS_HEIGHT: f32 = 24.0;
-const TABS_HEADER_HEIGHT: f32 = 14.0;
+const TABS_HEADER_SPACE_TOP: f32 = 2.0;
+const TABS_HEADER_HEIGHT: f32 = 18.0;
 const DRAG_TAB_BAR_HEIGHT: f32 = 2.0;
 const DRAG_TAB_ROW_HEIGHT: f32 = 26.0;
 const TAB_LIST_SPACING: f32 = 3.0;
 const DRAG_TAB_STRIDE: f32 = DRAG_TAB_BAR_HEIGHT * 2.0 + DRAG_TAB_ROW_HEIGHT + TAB_LIST_SPACING;
 const DRAG_BEFORE_CUTOFF: f32 = 9.0;
 const DRAG_AFTER_CUTOFF: f32 = 21.0;
-const DRAG_TABS_START_Y: f32 =
-    8.0 + NAV_BOX_HEIGHT + 6.0 + TOP_ACTIONS_HEIGHT + 6.0 + 6.0 + 6.0 + TABS_HEADER_HEIGHT + 6.0;
+const DRAG_TABS_START_Y: f32 = 8.0
+    + NAV_BOX_HEIGHT
+    + 6.0
+    + TOP_ACTIONS_HEIGHT
+    + 6.0
+    + TABS_HEADER_SPACE_TOP
+    + 6.0
+    + TABS_HEADER_HEIGHT
+    + 6.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DropPosition {
@@ -86,6 +99,8 @@ pub enum SidebarMessage<A = ()> {
     UrlSubmitted,
     HeaderAction(A),
     ToggleHistory,
+    NewTab(Option<TabId>),
+    NewContainer(Option<TabId>),
     NewPrivateTab(Option<TabId>),
     NewPrivateWindow,
     ReopenClosedTab(usize),
@@ -130,6 +145,7 @@ pub struct SidebarViewParams<'a, R, A = ()> {
     pub smooth_wheel_scrolling: bool,
     pub ui_font_size: u16,
     pub tab_font_size: u16,
+    pub tab_style: SidebarTabStyle,
     pub palette: AppPalette,
     pub tab_blink: Option<&'a TabBlinkState>,
 }
@@ -250,6 +266,7 @@ impl Sidebar {
         let ui_pt = f32::from(bough_core::normalize_ui_font_size(params.ui_font_size));
         let ui_small_pt = (ui_pt - 2.0).max(8.0);
         let tab_pt = f32::from(bough_core::normalize_tab_font_size(params.tab_font_size));
+        let tab_style = params.tab_style;
         let dragged_tab = params.dragged_tab;
         let drop_target = params.drop_target;
         let context_menu_tab = params.context_menu_tab;
@@ -495,7 +512,10 @@ impl Sidebar {
                 .unwrap_or(false);
 
             let tab_text_color = if is_active {
-                p.text_primary
+                match tab_style {
+                    SidebarTabStyle::Minimal => contrast_text_on_color(&p, p.accent),
+                    SidebarTabStyle::Filled => p.text_primary,
+                }
             } else if is_blinking {
                 p.accent
             } else if is_drag_child {
@@ -514,6 +534,7 @@ impl Sidebar {
             .width(Length::Fill)
             .padding([5, 6])
             .style(move |_theme, status| {
+                let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
                 let bg = if is_blinking {
                     Some(iced::Color { a: 0.22, ..p.accent }.into())
                 } else if is_drag_root {
@@ -522,12 +543,25 @@ impl Sidebar {
                     Some(p.bg_card.into())
                 } else if is_target_before || is_target_after {
                     Some(iced::Color { a: 0.14, ..p.accent }.into())
-                } else if is_active {
-                    Some(p.accent.into())
-                } else if matches!(status, iced::widget::button::Status::Hovered) {
-                    Some(p.bg_card.into())
                 } else {
-                    None
+                    match tab_style {
+                        SidebarTabStyle::Minimal => {
+                            if is_active {
+                                Some(p.accent.into())
+                            } else if is_hovered {
+                                Some(p.bg_card.into())
+                            } else {
+                                None
+                            }
+                        }
+                        SidebarTabStyle::Filled => {
+                            if is_active || is_hovered {
+                                Some(p.bg_card_hover.into())
+                            } else {
+                                Some(p.bg_card.into())
+                            }
+                        }
+                    }
                 };
 
                 let border = if is_blinking || is_target_before || is_target_after {
@@ -543,9 +577,32 @@ impl Sidebar {
                         radius: 4.0.into(),
                     }
                 } else {
-                    iced::Border {
-                        radius: 4.0.into(),
-                        ..Default::default()
+                    match tab_style {
+                        SidebarTabStyle::Minimal => iced::Border {
+                            radius: 4.0.into(),
+                            ..Default::default()
+                        },
+                        SidebarTabStyle::Filled => {
+                            if is_active {
+                                iced::Border {
+                                    color: p.accent,
+                                    width: 1.5,
+                                    radius: 4.0.into(),
+                                }
+                            } else if is_hovered {
+                                iced::Border {
+                                    color: p.border_color,
+                                    width: 1.0,
+                                    radius: 4.0.into(),
+                                }
+                            } else {
+                                iced::Border {
+                                    color: p.border_subtle,
+                                    width: 1.0,
+                                    radius: 4.0.into(),
+                                }
+                            }
+                        }
                     }
                 };
 
@@ -799,416 +856,29 @@ impl Sidebar {
             } else if is_renaming {
                 tab_entry.boxed()
             } else {
-                mouse_area(tab_entry)
-                    .interaction(iced::mouse::Interaction::Pointer)
-                    .on_press(SidebarMessage::TabPressed(id))
-                    .on_release(SidebarMessage::Drop)
-                    .on_right_press(SidebarMessage::TabContextMenu(id))
-                    .on_middle_press(SidebarMessage::CloseTab(id))
-                    .boxed()
+                let popup_menu = (context_menu_tab == Some(id)).then(|| {
+                    build_tab_context_menu_popup(
+                        id,
+                        tab.has_children,
+                        tab.has_dead_in_subtree,
+                        tab_tree,
+                        ui_small_pt.max(11.0),
+                        &p,
+                    )
+                });
+                TabRowMouseArea {
+                    content: tab_entry.boxed(),
+                    context_menu: popup_menu,
+                    on_press: Some(SidebarMessage::TabPressed(id)),
+                    on_release: Some(SidebarMessage::Drop),
+                    on_right_press: Some(SidebarMessage::TabContextMenu(id)),
+                    on_middle_press: Some(SidebarMessage::CloseTab(id)),
+                    on_close_menu: Some(SidebarMessage::CloseContextMenu),
+                }
+                .boxed()
             };
 
             tab_list = tab_list.push(entry_element);
-
-            if context_menu_tab == Some(id) {
-                let mut menu_items = column![].spacing(2);
-
-                let rename_btn = button(
-                    row![
-                        text("✏").size(11).color(p.accent),
-                        text("Rename Tab").size(11).color(p.text_primary),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding([4, 8])
-                .style(move |_theme, status| iced::widget::button::Style {
-                    background: if matches!(status, iced::widget::button::Status::Hovered) {
-                        Some(p.bg_input.into())
-                    } else {
-                        None
-                    },
-                    border: iced::Border {
-                        radius: 3.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                })
-                .on_press(SidebarMessage::StartRename(id));
-                menu_items = menu_items.push(rename_btn);
-
-                let can_up = tab_tree.can_move_up(id);
-                let up_btn = button(
-                    row![
-                        text("▲")
-                            .size(10)
-                            .color(if can_up { p.accent } else { p.text_muted }),
-                        text("Move Up").size(11).color(if can_up {
-                            p.text_primary
-                        } else {
-                            p.text_muted
-                        }),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding([4, 8])
-                .style(move |_theme, status| iced::widget::button::Style {
-                    background: if matches!(status, iced::widget::button::Status::Hovered) && can_up
-                    {
-                        Some(p.bg_input.into())
-                    } else {
-                        None
-                    },
-                    border: iced::Border {
-                        radius: 3.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
-                if can_up {
-                    menu_items = menu_items.push(up_btn.on_press(SidebarMessage::MoveTabUp(id)));
-                } else {
-                    menu_items = menu_items.push(up_btn);
-                }
-
-                let can_down = tab_tree.can_move_down(id);
-                let down_btn = button(
-                    row![
-                        text("▼")
-                            .size(10)
-                            .color(if can_down { p.accent } else { p.text_muted }),
-                        text("Move Down").size(11).color(if can_down {
-                            p.text_primary
-                        } else {
-                            p.text_muted
-                        }),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding([4, 8])
-                .style(move |_theme, status| iced::widget::button::Style {
-                    background: if matches!(status, iced::widget::button::Status::Hovered)
-                        && can_down
-                    {
-                        Some(p.bg_input.into())
-                    } else {
-                        None
-                    },
-                    border: iced::Border {
-                        radius: 3.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
-                if can_down {
-                    menu_items =
-                        menu_items.push(down_btn.on_press(SidebarMessage::MoveTabDown(id)));
-                } else {
-                    menu_items = menu_items.push(down_btn);
-                }
-
-                let can_indent = tab_tree.can_increase_indent(id);
-                let indent_btn = button(
-                    row![
-                        text("⇥")
-                            .size(11)
-                            .color(if can_indent { p.accent } else { p.text_muted }),
-                        text("Indent").size(11).color(if can_indent {
-                            p.text_primary
-                        } else {
-                            p.text_muted
-                        }),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding([4, 8])
-                .style(move |_theme, status| iced::widget::button::Style {
-                    background: if matches!(status, iced::widget::button::Status::Hovered)
-                        && can_indent
-                    {
-                        Some(p.bg_input.into())
-                    } else {
-                        None
-                    },
-                    border: iced::Border {
-                        radius: 3.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
-                if can_indent {
-                    menu_items =
-                        menu_items.push(indent_btn.on_press(SidebarMessage::IncreaseIndent(id)));
-                } else {
-                    menu_items = menu_items.push(indent_btn);
-                }
-
-                let can_outdent = tab_tree.can_decrease_indent(id);
-                let outdent_btn = button(
-                    row![
-                        text("⇤")
-                            .size(11)
-                            .color(if can_outdent { p.accent } else { p.text_muted }),
-                        text("Outdent").size(11).color(if can_outdent {
-                            p.text_primary
-                        } else {
-                            p.text_muted
-                        }),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding([4, 8])
-                .style(move |_theme, status| iced::widget::button::Style {
-                    background: if matches!(status, iced::widget::button::Status::Hovered)
-                        && can_outdent
-                    {
-                        Some(p.bg_input.into())
-                    } else {
-                        None
-                    },
-                    border: iced::Border {
-                        radius: 3.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
-                if can_outdent {
-                    menu_items =
-                        menu_items.push(outdent_btn.on_press(SidebarMessage::DecreaseIndent(id)));
-                } else {
-                    menu_items = menu_items.push(outdent_btn);
-                }
-
-                let new_priv_tab_btn = button(
-                    row![
-                        text("🕶️").size(11).color(p.accent),
-                        text("New Private Tab").size(11).color(p.text_primary),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding([4, 8])
-                .style(move |_theme, status| iced::widget::button::Style {
-                    background: if matches!(status, iced::widget::button::Status::Hovered) {
-                        Some(p.bg_input.into())
-                    } else {
-                        None
-                    },
-                    border: iced::Border {
-                        radius: 3.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                })
-                .on_press(SidebarMessage::NewPrivateTab(Some(id)));
-                menu_items = menu_items.push(new_priv_tab_btn);
-
-                let new_priv_win_btn = button(
-                    row![
-                        text("🕶️").size(11).color(p.accent),
-                        text("New Private Window").size(11).color(p.text_primary),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding([4, 8])
-                .style(move |_theme, status| iced::widget::button::Style {
-                    background: if matches!(status, iced::widget::button::Status::Hovered) {
-                        Some(p.bg_input.into())
-                    } else {
-                        None
-                    },
-                    border: iced::Border {
-                        radius: 3.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                })
-                .on_press(SidebarMessage::NewPrivateWindow);
-                menu_items = menu_items.push(new_priv_win_btn);
-
-                let can_move_win = tab_tree.can_move_to_new_window(id);
-                let move_win_btn = button(
-                    row![
-                        text("↗")
-                            .size(11)
-                            .color(if can_move_win { p.accent } else { p.text_muted }),
-                        text("Move to New Window").size(11).color(if can_move_win {
-                            p.text_primary
-                        } else {
-                            p.text_muted
-                        }),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding([4, 8])
-                .style(move |_theme, status| iced::widget::button::Style {
-                    background: if matches!(status, iced::widget::button::Status::Hovered)
-                        && can_move_win
-                    {
-                        Some(p.bg_input.into())
-                    } else {
-                        None
-                    },
-                    border: iced::Border {
-                        radius: 3.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
-                if can_move_win {
-                    menu_items = menu_items
-                        .push(move_win_btn.on_press(SidebarMessage::MoveTabToNewWindow(id)));
-                } else {
-                    menu_items = menu_items.push(move_win_btn);
-                }
-
-                let can_close_children = tab.has_children;
-                let close_children_btn = button(
-                    row![
-                        text("✕")
-                            .size(10)
-                            .color(if can_close_children {
-                                p.danger
-                            } else {
-                                p.text_muted
-                            }),
-                        text("Close Child Tabs").size(11).color(if can_close_children {
-                            p.text_primary
-                        } else {
-                            p.text_muted
-                        }),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding([4, 8])
-                .style(move |_theme, status| iced::widget::button::Style {
-                    background: if matches!(status, iced::widget::button::Status::Hovered)
-                        && can_close_children
-                    {
-                        Some(p.bg_input.into())
-                    } else {
-                        None
-                    },
-                    border: iced::Border {
-                        radius: 3.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
-                if can_close_children {
-                    menu_items = menu_items
-                        .push(close_children_btn.on_press(SidebarMessage::CloseChildTabs(id)));
-                } else {
-                    menu_items = menu_items.push(close_children_btn);
-                }
-
-                let can_close_dead = tab.has_dead_in_subtree;
-                let close_dead_btn = button(
-                    row![
-                        text("✕")
-                            .size(10)
-                            .color(if can_close_dead {
-                                p.danger
-                            } else {
-                                p.text_muted
-                            }),
-                        text("Close 404'd Threads").size(11).color(if can_close_dead {
-                            p.text_primary
-                        } else {
-                            p.text_muted
-                        }),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding([4, 8])
-                .style(move |_theme, status| iced::widget::button::Style {
-                    background: if matches!(status, iced::widget::button::Status::Hovered)
-                        && can_close_dead
-                    {
-                        Some(p.bg_input.into())
-                    } else {
-                        None
-                    },
-                    border: iced::Border {
-                        radius: 3.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
-                if can_close_dead {
-                    menu_items = menu_items
-                        .push(close_dead_btn.on_press(SidebarMessage::CloseSubtreeDeadTabs(id)));
-                } else {
-                    menu_items = menu_items.push(close_dead_btn);
-                }
-
-                let close_btn = button(
-                    row![
-                        text("✕").size(10).color(p.danger),
-                        text("Close Tab").size(11).color(p.text_primary),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .width(Length::Fill)
-                .padding([4, 8])
-                .style(move |_theme, status| iced::widget::button::Style {
-                    background: if matches!(status, iced::widget::button::Status::Hovered) {
-                        Some(p.bg_input.into())
-                    } else {
-                        None
-                    },
-                    border: iced::Border {
-                        radius: 3.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                })
-                .on_press(SidebarMessage::CloseTab(id));
-                menu_items = menu_items.push(close_btn);
-
-                let menu_container = container(menu_items.padding(4))
-                    .width(Length::Fill)
-                    .style(move |_theme| iced::widget::container::Style {
-                        background: Some(p.bg_card.into()),
-                        border: iced::Border {
-                            color: p.accent,
-                            width: 1.0,
-                            radius: 4.0.into(),
-                        },
-                        ..Default::default()
-                    });
-
-                let mut menu_entry: iced::widget::Row<Element<'_, SidebarMessage<A>>> =
-                    row![].align_y(Alignment::Center);
-                if tab.depth > 0 {
-                    menu_entry = menu_entry.push(
-                        Space::new()
-                            .width(Length::Fixed((tab.depth as f32) * 12.0))
-                            .boxed(),
-                    );
-                }
-                menu_entry = menu_entry.push(menu_container.boxed());
-                tab_list = tab_list.push(menu_entry.boxed());
-            }
         }
 
         if let Some(dragged_id) = dragged_tab {
@@ -1480,14 +1150,42 @@ impl Sidebar {
         } else {
             "TABS"
         };
+        let new_tab_btn = make_tabs_header_icon_button(
+            SIDEBAR_NEW_TAB_BTN_ID,
+            "+",
+            "New Tab",
+            SidebarMessage::NewTab(None),
+            &p,
+        );
+        let new_container_btn = make_tabs_header_icon_button(
+            SIDEBAR_NEW_CONTAINER_BTN_ID,
+            "📁",
+            "New Container Folder",
+            SidebarMessage::NewContainer(None),
+            &p,
+        );
+        let new_private_btn = make_tabs_header_icon_button(
+            SIDEBAR_NEW_PRIVATE_TAB_BTN_ID,
+            "🕶️",
+            "New Private Tab",
+            SidebarMessage::NewPrivateTab(None),
+            &p,
+        );
+        let tabs_header_row = row![
+            text(tabs_header_label).size(10).color(p.text_muted),
+            Space::new().width(Length::Fill),
+            new_tab_btn,
+            new_container_btn,
+            new_private_btn,
+        ]
+        .spacing(3)
+        .height(Length::Fixed(TABS_HEADER_HEIGHT))
+        .width(Length::Fill)
+        .align_y(Alignment::Center);
+
         content = content
-            .push(Space::new().height(Length::Fixed(6.0)).boxed())
-            .push(
-                container(text(tabs_header_label).size(10).color(p.text_muted))
-                    .height(Length::Fixed(TABS_HEADER_HEIGHT))
-                    .align_y(Alignment::Center)
-                    .boxed(),
-            )
+            .push(Space::new().height(Length::Fixed(TABS_HEADER_SPACE_TOP)).boxed())
+            .push(tabs_header_row.boxed())
             .push(
                 scrollable(tab_list)
                     .auto_scroll(true)
@@ -1512,6 +1210,573 @@ impl Sidebar {
     }
 }
 
+fn make_tabs_header_icon_button<'a, A: Clone + 'a>(
+    id: &'static str,
+    icon_text: &'static str,
+    tip_text: &'static str,
+    msg: SidebarMessage<A>,
+    palette: &AppPalette,
+) -> Element<'a, SidebarMessage<A>> {
+    let p = *palette;
+    let btn = container(
+        button(
+            container(
+                text(icon_text)
+                    .size(10)
+                    .wrapping(iced::widget::text::Wrapping::None),
+            )
+            .center_x(Length::Shrink)
+            .center_y(Length::Fill),
+        )
+        .padding([0, 5])
+        .height(Length::Fixed(TABS_HEADER_HEIGHT))
+        .style(move |_theme, status| {
+            let hovered = matches!(status, iced::widget::button::Status::Hovered);
+            iced::widget::button::Style {
+                background: Some(if hovered { p.bg_input } else { p.bg_card }.into()),
+                text_color: if hovered { p.text_primary } else { p.text_secondary },
+                border: iced::Border {
+                    color: if hovered { p.border_color } else { p.border_subtle },
+                    width: 1.0,
+                    radius: 3.0.into(),
+                },
+                ..Default::default()
+            }
+        })
+        .on_press(msg),
+    )
+    .id(Id::new(id));
+
+    let tip_box = container(text(tip_text).size(11).color(p.text_primary))
+        .padding([3, 7])
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(p.bg_card.into()),
+            border: iced::Border {
+                color: p.border_color,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        });
+
+    tooltip(btn, tip_box, tooltip::Position::Top)
+        .gap(4.0)
+        .boxed()
+}
+
+fn build_tab_context_menu_popup<'a, R, A: Clone + 'a>(
+    id: TabId,
+    has_children: bool,
+    has_dead_in_subtree: bool,
+    tab_tree: &TabTree<R>,
+    font_pt: f32,
+    palette: &AppPalette,
+) -> Element<'a, SidebarMessage<A>> {
+    let p = *palette;
+    let make_item = |label: &'static str,
+                     enabled: bool,
+                     danger: bool,
+                     msg: Option<SidebarMessage<A>>|
+     -> Element<'a, SidebarMessage<A>> {
+        let fg = if !enabled {
+            p.text_muted
+        } else if danger {
+            p.danger
+        } else {
+            p.text_primary
+        };
+        let b = button(
+            text(label)
+                .size(font_pt)
+                .wrapping(iced::widget::text::Wrapping::None)
+                .color(fg),
+        )
+        .width(Length::Fill)
+        .padding([5, 10])
+        .style(move |_theme, status| iced::widget::button::Style {
+            background: if enabled && matches!(status, iced::widget::button::Status::Hovered) {
+                Some(p.bg_input.into())
+            } else {
+                None
+            },
+            border: iced::Border {
+                radius: 3.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        if let Some(m) = msg.filter(|_| enabled) {
+            b.on_press(m).boxed()
+        } else {
+            b.boxed()
+        }
+    };
+
+    let make_sep = || -> Element<'a, SidebarMessage<A>> {
+        container(
+            Space::new()
+                .width(Length::Fill)
+                .height(Length::Fixed(1.0)),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(1.0))
+        .padding([0, 4])
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(p.border_subtle.into()),
+            ..Default::default()
+        })
+        .boxed()
+    };
+
+    let can_move_win = tab_tree.can_move_to_new_window(id);
+    let can_up = tab_tree.can_move_up(id);
+    let can_down = tab_tree.can_move_down(id);
+    let can_indent = tab_tree.can_increase_indent(id);
+    let can_outdent = tab_tree.can_decrease_indent(id);
+
+    let items = column![
+        make_item("New Child Tab", true, false, Some(SidebarMessage::NewTab(Some(id)))),
+        make_item(
+            "New Private Child Tab",
+            true,
+            false,
+            Some(SidebarMessage::NewPrivateTab(Some(id))),
+        ),
+        make_item(
+            "New Private Window",
+            true,
+            false,
+            Some(SidebarMessage::NewPrivateWindow),
+        ),
+        make_item("Rename Tab", true, false, Some(SidebarMessage::StartRename(id))),
+        make_item(
+            "Move Subtree to New Window",
+            can_move_win,
+            false,
+            Some(SidebarMessage::MoveTabToNewWindow(id)),
+        ),
+        make_sep(),
+        make_item("Move Up", can_up, false, Some(SidebarMessage::MoveTabUp(id))),
+        make_item("Move Down", can_down, false, Some(SidebarMessage::MoveTabDown(id))),
+        make_item(
+            "Indent (Make Child)",
+            can_indent,
+            false,
+            Some(SidebarMessage::IncreaseIndent(id)),
+        ),
+        make_item("Outdent", can_outdent, false, Some(SidebarMessage::DecreaseIndent(id))),
+        make_sep(),
+        make_item(
+            "Close Child Tabs",
+            has_children,
+            true,
+            Some(SidebarMessage::CloseChildTabs(id)),
+        ),
+        make_item(
+            "Close 404'd Threads",
+            has_dead_in_subtree,
+            true,
+            Some(SidebarMessage::CloseSubtreeDeadTabs(id)),
+        ),
+        make_item("Close Tab", true, true, Some(SidebarMessage::CloseTab(id))),
+    ]
+    .spacing(2)
+    .padding(4)
+    .width(Length::Fill);
+
+    container(items)
+        .id(Id::new(SIDEBAR_TAB_CONTEXT_MENU_ID))
+        .width(Length::Fixed(208.0))
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(p.bg_card.into()),
+            border: iced::Border {
+                color: p.border_color,
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            shadow: iced::Shadow {
+                color: iced::Color::from_rgba(0.0, 0.0, 0.0, 0.36),
+                offset: iced::Vector::new(0.0, 4.0),
+                blur_radius: 12.0,
+            },
+            text_color: Some(p.text_primary),
+            snap: true,
+        })
+        .boxed()
+}
+
+#[derive(Default)]
+struct TabRowMouseState {
+    click_offset: Option<iced::Vector>,
+}
+
+struct TabRowMouseArea<'a, Message> {
+    content: Element<'a, Message>,
+    context_menu: Option<Element<'a, Message>>,
+    on_press: Option<Message>,
+    on_release: Option<Message>,
+    on_right_press: Option<Message>,
+    on_middle_press: Option<Message>,
+    on_close_menu: Option<Message>,
+}
+
+fn ensure_diff_child<M>(
+    children: &mut Vec<iced::advanced::widget::Tree>,
+    idx: usize,
+    elem: &mut Element<'_, M>,
+) {
+    if let Some(slot) = children.get_mut(idx) {
+        slot.diff(elem);
+    } else {
+        let mut t = iced::advanced::widget::Tree::empty();
+        t.diff(elem);
+        children.push(t);
+    }
+}
+
+impl<Message> iced::advanced::widget::Meta for TabRowMouseArea<'_, Message> {}
+
+impl<Message: Clone> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
+    for TabRowMouseArea<'_, Message>
+{
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<TabRowMouseState>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(TabRowMouseState::default())
+    }
+
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        ensure_diff_child(&mut tree.children, 0, &mut self.content);
+        if let Some(menu) = &mut self.context_menu {
+            ensure_diff_child(&mut tree.children, 1, menu);
+            tree.children.truncate(2);
+        } else {
+            tree.children.truncate(1);
+        }
+    }
+
+    fn size(&self) -> iced::Size<Length> {
+        self.content.size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) {
+        if let Some(child_tree) = tree.children.first_mut() {
+            self.content.layout(child_tree, renderer, limits);
+            tree.size = child_tree.size;
+        }
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        if let Some(child_tree) = tree.children.first_mut() {
+            self.content
+                .operate(child_tree, layout, viewport, renderer, operation);
+        }
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        if let Some(child_tree) = tree.children.first_mut() {
+            self.content
+                .update(child_tree, event, layout, cursor, renderer, shell, viewport);
+        }
+
+        if shell.is_event_captured() || !cursor.is_over(layout.bounds()) {
+            return;
+        }
+
+        match event {
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left))
+            | iced::Event::Touch(iced::touch::Event::FingerPressed { .. }) => {
+                if let Some(msg) = self.on_press.as_ref() {
+                    shell.publish(msg.clone());
+                    shell.capture_event();
+                }
+            }
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left))
+            | iced::Event::Touch(iced::touch::Event::FingerLifted { .. }) => {
+                if let Some(msg) = self.on_release.as_ref() {
+                    shell.publish(msg.clone());
+                }
+            }
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Right)) => {
+                if let Some(pos) = cursor.position() {
+                    let state: &mut TabRowMouseState = tree.state.downcast_mut();
+                    state.click_offset = Some(pos - layout.bounds().position());
+                }
+                if let Some(msg) = self.on_right_press.as_ref() {
+                    shell.publish(msg.clone());
+                    shell.capture_event();
+                }
+            }
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Middle)) => {
+                if let Some(msg) = self.on_middle_press.as_ref() {
+                    shell.publish(msg.clone());
+                    shell.capture_event();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        let content_interaction = tree.children.first().map_or(
+            iced::advanced::mouse::Interaction::None,
+            |child_tree| {
+                self.content
+                    .mouse_interaction(child_tree, layout, cursor, viewport, renderer)
+            },
+        );
+        if content_interaction == iced::advanced::mouse::Interaction::None
+            && cursor.is_over(layout.bounds())
+        {
+            iced::advanced::mouse::Interaction::Pointer
+        } else {
+            content_interaction
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        if let Some(child_tree) = tree.children.first() {
+            self.content
+                .draw(child_tree, renderer, theme, style, layout, cursor, viewport);
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+        window: iced::Size,
+    ) -> Vec<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        let [content_tree, rest @ ..] = tree.children.as_mut_slice() else {
+            return Vec::new();
+        };
+        let mut overlays = self.content.overlay(
+            content_tree,
+            layout,
+            renderer,
+            viewport,
+            translation,
+            window,
+        );
+        if let (Some(menu), Some(menu_tree)) = (self.context_menu.as_mut(), rest.first_mut()) {
+            let state: &TabRowMouseState = tree.state.downcast_ref();
+            menu.layout(
+                menu_tree,
+                renderer,
+                &iced::advanced::layout::Limits::new(iced::Size::ZERO, window),
+            );
+            let menu_size = menu_tree.size;
+            let row_bounds = layout.bounds();
+            let row_window_pos = row_bounds.position() + translation;
+            let anchor = state.click_offset.map_or_else(
+                || {
+                    iced::Point::new(
+                        row_window_pos.x + 24.0,
+                        row_window_pos.y + row_bounds.height + 2.0,
+                    )
+                },
+                |off| row_window_pos + off,
+            );
+            let max_x = (window.width - menu_size.width - 4.0).max(4.0);
+            let max_y = (window.height - menu_size.height - 4.0).max(4.0);
+            let clamped_pos =
+                iced::Point::new(anchor.x.clamp(4.0, max_x), anchor.y.clamp(4.0, max_y));
+            let anchor_bounds = iced::Rectangle::new(row_window_pos, row_bounds.size());
+
+            overlays.push(iced::advanced::overlay::Element::new(Box::new(
+                TabContextMenuOverlay {
+                    layout: iced::advanced::Layout::new(menu_size).move_to(clamped_pos),
+                    anchor_bounds,
+                    menu,
+                    tree: menu_tree,
+                    close_msg: self.on_close_menu.clone(),
+                    window,
+                },
+            )));
+        }
+        overlays
+    }
+}
+
+struct TabContextMenuOverlay<'a, 'b, Message> {
+    layout: iced::advanced::Layout,
+    anchor_bounds: iced::Rectangle,
+    menu: &'b mut Element<'a, Message>,
+    tree: &'b mut iced::advanced::widget::Tree,
+    close_msg: Option<Message>,
+    window: iced::Size,
+}
+
+impl<Message: Clone> iced::advanced::Overlay<Message, iced::Theme, iced::Renderer>
+    for TabContextMenuOverlay<'_, '_, Message>
+{
+    fn index(&self) -> f32 {
+        10.0
+    }
+
+    fn operate(
+        &mut self,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        let viewport = iced::Rectangle::with_size(self.window);
+        operation.container(None, self.layout.bounds(), &viewport);
+        operation.traverse(&mut |op| {
+            self.menu
+                .operate(self.tree, self.layout, &viewport, renderer, op);
+        });
+    }
+
+    fn update(
+        &mut self,
+        event: &iced::Event,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+    ) {
+        let viewport = iced::Rectangle::with_size(self.window);
+        self.menu.update(
+            self.tree,
+            event,
+            self.layout,
+            cursor,
+            renderer,
+            shell,
+            &viewport,
+        );
+        if shell.is_event_captured() {
+            return;
+        }
+        let menu_bounds = self.layout.bounds();
+        match event {
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(btn)) => {
+                if cursor.is_over(menu_bounds) {
+                    shell.capture_event();
+                } else {
+                    if let Some(msg) = self.close_msg.as_ref() {
+                        shell.publish(msg.clone());
+                    }
+                    if !matches!(btn, iced::mouse::Button::Right)
+                        || cursor.is_over(self.anchor_bounds)
+                    {
+                        shell.capture_event();
+                    }
+                }
+            }
+            iced::Event::Touch(iced::touch::Event::FingerPressed { .. }) => {
+                if cursor.is_over(menu_bounds) {
+                    shell.capture_event();
+                } else {
+                    if let Some(msg) = self.close_msg.as_ref() {
+                        shell.publish(msg.clone());
+                    }
+                    shell.capture_event();
+                }
+            }
+            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                ..
+            }) => {
+                if let Some(msg) = self.close_msg.as_ref() {
+                    shell.publish(msg.clone());
+                    shell.capture_event();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        let viewport = iced::Rectangle::with_size(self.window);
+        let inner = self
+            .menu
+            .mouse_interaction(self.tree, self.layout, cursor, &viewport, renderer);
+        if inner != iced::advanced::mouse::Interaction::None {
+            inner
+        } else if cursor.is_over(self.layout.bounds()) {
+            iced::advanced::mouse::Interaction::Idle
+        } else {
+            iced::advanced::mouse::Interaction::None
+        }
+    }
+
+    fn draw(
+        &self,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        cursor: iced::advanced::mouse::Cursor,
+    ) {
+        let viewport = iced::Rectangle::with_size(self.window);
+        use iced::advanced::Renderer as _;
+        renderer.with_layer(viewport, |renderer| {
+            self.menu
+                .draw(self.tree, renderer, theme, style, self.layout, cursor, &viewport);
+        });
+    }
+
+    fn overlay<'c>(
+        &'c mut self,
+        renderer: &iced::Renderer,
+    ) -> Vec<iced::advanced::overlay::Element<'c, Message, iced::Theme, iced::Renderer>> {
+        let viewport = iced::Rectangle::with_size(self.window);
+        self.menu.overlay(
+            self.tree,
+            self.layout,
+            renderer,
+            &viewport,
+            iced::Vector::ZERO,
+            self.window,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1519,7 +1784,6 @@ mod tests {
     use iced::advanced::layout::Limits;
     use iced::advanced::renderer::Headless;
     use iced::advanced::widget::Tree;
-    use iced::advanced::Widget as _;
     use iced::Size;
 
     #[derive(Debug, Clone)]
@@ -1599,6 +1863,7 @@ mod tests {
                     smooth_wheel_scrolling: false,
                     ui_font_size: 13,
                     tab_font_size: 12,
+                    tab_style: SidebarTabStyle::Minimal,
                     palette: DARK_PALETTE,
                     tab_blink: None,
                 },
@@ -1673,6 +1938,263 @@ mod tests {
         assert!(
             max_y - min_y >= 20.0,
             "At 160px width, 4 sidebar header buttons must wrap across multiple rows! min_y={min_y:.1}, max_y={max_y:.1}"
+        );
+    }
+
+    #[test]
+    fn test_sidebar_tabs_header_creation_buttons_and_popout_context_menu_overlay() {
+        let mut renderer = iced::futures::executor::block_on(
+            <iced::Renderer as Headless>::new(
+                iced::advanced::renderer::Settings::default(),
+                Some("tiny-skia"),
+            ),
+        )
+        .expect("tiny-skia renderer");
+
+        let mut tab_tree: TabTree<DummyRoute> = TabTree::new();
+        let t1 = tab_tree.add_tab(
+            None,
+            "First Root Tab".to_string(),
+            bough_core::ShellTabKind::View(DummyRoute),
+        );
+        let t2 = tab_tree.add_tab(
+            None,
+            "Second Root Tab".to_string(),
+            bough_core::ShellTabKind::View(DummyRoute),
+        );
+        assert_ne!(t1, t2);
+        let closed_history = bough_core::ClosedHistorySlice {
+            tabs: &[],
+            windows: &[],
+            is_private_scope: false,
+        };
+
+        struct FindIdBounds {
+            target: Id,
+            found: Option<iced::Rectangle>,
+        }
+        impl iced::advanced::widget::Operation for FindIdBounds {
+            fn traverse(
+                &mut self,
+                operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+            ) {
+                if self.found.is_none() {
+                    operate(self);
+                }
+            }
+            fn container(
+                &mut self,
+                id: Option<&Id>,
+                bounds: iced::Rectangle,
+                _viewport: &iced::Rectangle,
+            ) {
+                if id == Some(&self.target) {
+                    self.found = Some(bounds);
+                }
+            }
+        }
+
+        let build_sidebar =
+            |ctx_tab: Option<TabId>, tab_style: SidebarTabStyle| -> Element<'_, SidebarMessage<()>> {
+                Sidebar::view_for_window(
+                    SidebarViewParams {
+                        window_id: None,
+                        tab_tree: &tab_tree,
+                        closed_history,
+                        url_input: "",
+                        url_placeholder: "Enter URL...",
+                        header_buttons: vec![SidebarHeaderButton::HistoryToggle],
+                        dragged_tab: None,
+                        drop_target: None,
+                        context_menu_tab: ctx_tab,
+                        renaming_tab: None,
+                        renaming_title: "",
+                        is_history_open: false,
+                        smooth_wheel_scrolling: false,
+                        ui_font_size: 13,
+                        tab_font_size: 12,
+                        tab_style,
+                        palette: DARK_PALETTE,
+                        tab_blink: None,
+                    },
+                    250.0,
+                )
+            };
+
+        let window_size = Size::new(800.0, 420.0);
+        let viewport = iced::Rectangle::with_size(window_size);
+
+        // 1. Measure idle tree (`context_menu_tab: None`) and verify header buttons + tab row y-coords
+        let mut idle_elem = build_sidebar(None, SidebarTabStyle::Minimal);
+        let mut tree = Tree::empty();
+        tree.diff(&mut idle_elem);
+        idle_elem.layout(
+            &mut tree,
+            &renderer,
+            &Limits::new(Size::ZERO, Size::new(250.0, window_size.height)),
+        );
+        let root_layout = iced::advanced::Layout::new(tree.size);
+
+        for expected_btn_id in [
+            SIDEBAR_NEW_TAB_BTN_ID,
+            SIDEBAR_NEW_CONTAINER_BTN_ID,
+            SIDEBAR_NEW_PRIVATE_TAB_BTN_ID,
+        ] {
+            let mut op = FindIdBounds {
+                target: Id::new(expected_btn_id),
+                found: None,
+            };
+            idle_elem.operate(&mut tree, root_layout, &viewport, &renderer, &mut op);
+            let bounds = op
+                .found
+                .unwrap_or_else(|| panic!("expected TABS header button `{expected_btn_id}`"));
+            assert!(bounds.width >= 14.0 && bounds.height >= 14.0);
+        }
+
+        // Container -> Column [nav_box(0), top_actions(1), space(2), tabs_header(3), scrollable(4)]
+        let measure_tab_row_ys = |t: &Tree| -> Vec<f32> {
+            let col_t = &t.children[0];
+            let scroller_t = &col_t.children[4];
+            let list_t = &scroller_t.children[0];
+            let base_y =
+                col_t.translation.y + scroller_t.translation.y + list_t.translation.y;
+            list_t
+                .children
+                .iter()
+                .map(|row_t| base_y + row_t.translation.y)
+                .collect()
+        };
+        let ys_idle = measure_tab_row_ys(&tree);
+        assert_eq!(ys_idle.len(), 2);
+
+        // 2. Simulate right-click near bottom of `t1` row and open pop-out context menu
+        let headless_win = iced::window::Headless;
+        let mut bus = iced::advanced::shell::Bus::new();
+        {
+            let mut shell = iced::advanced::Shell::new(
+                &headless_win,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus,
+            );
+            idle_elem.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                    iced::mouse::Button::Right,
+                )),
+                root_layout,
+                iced::advanced::mouse::Cursor::Available(iced::Point::new(
+                    190.0,
+                    ys_idle[0] + 12.0,
+                )),
+                &renderer,
+                &mut shell,
+                &viewport,
+            );
+        }
+        let messages: Vec<_> = bus.into_iter().collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m, SidebarMessage::TabContextMenu(id) if *id == t1))
+        );
+
+        let mut open_elem = build_sidebar(Some(t1), SidebarTabStyle::Filled);
+        tree.diff(&mut open_elem);
+        open_elem.layout(
+            &mut tree,
+            &renderer,
+            &Limits::new(Size::ZERO, Size::new(250.0, window_size.height)),
+        );
+        let ys_open = measure_tab_row_ys(&tree);
+        assert_eq!(
+            ys_open, ys_idle,
+            "Opening pop-out tab context menu must NOT shift sibling tab row y-positions in the tree!"
+        );
+
+        // 3. Verify floating overlay renders, clamps inside window bounds, and dismisses on outside click
+        open_elem.draw(
+            &tree,
+            &mut renderer,
+            &iced::Theme::Dark,
+            &iced::advanced::renderer::Style::default(),
+            root_layout,
+            iced::advanced::mouse::Cursor::Unavailable,
+            &viewport,
+        );
+        {
+            let small_win = Size::new(320.0, 420.0);
+            let mut overlays = open_elem.overlay(
+                &mut tree,
+                root_layout,
+                &renderer,
+                &iced::Rectangle::with_size(small_win),
+                iced::Vector::ZERO,
+                small_win,
+            );
+            assert!(
+                !overlays.is_empty(),
+                "Expected floating pop-out context menu overlay when context_menu_tab is Some(t1)"
+            );
+            let mut menu_bounds_op = FindIdBounds {
+                target: Id::new(SIDEBAR_TAB_CONTEXT_MENU_ID),
+                found: None,
+            };
+            for ov in &mut overlays {
+                ov.as_overlay_mut().operate(&renderer, &mut menu_bounds_op);
+            }
+            let menu_bounds = menu_bounds_op
+                .found
+                .expect("expected SIDEBAR_TAB_CONTEXT_MENU_ID inside floating overlay");
+            assert!(
+                menu_bounds.x >= 4.0
+                    && menu_bounds.x + menu_bounds.width <= small_win.width - 3.5
+                    && menu_bounds.y >= 4.0
+                    && menu_bounds.y + menu_bounds.height <= small_win.height - 3.5,
+                "Pop-out context menu must clamp inside window bounds! got {menu_bounds:?} in {small_win:?}"
+            );
+            for ov in &overlays {
+                ov.as_overlay().draw(
+                    &mut renderer,
+                    &iced::Theme::Dark,
+                    &iced::advanced::renderer::Style::default(),
+                    iced::advanced::mouse::Cursor::Unavailable,
+                );
+            }
+        }
+
+        // Click outside the menu (far bottom-right of 800x420 window) -> publishes CloseContextMenu
+        let mut full_overlays = open_elem.overlay(
+            &mut tree,
+            root_layout,
+            &renderer,
+            &viewport,
+            iced::Vector::ZERO,
+            window_size,
+        );
+        let mut close_bus = iced::advanced::shell::Bus::new();
+        {
+            let mut close_shell = iced::advanced::Shell::new(
+                &headless_win,
+                iced::advanced::shell::Waker::noop(),
+                &mut close_bus,
+            );
+            for ov in &mut full_overlays {
+                ov.as_overlay_mut().update(
+                    &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                        iced::mouse::Button::Left,
+                    )),
+                    iced::advanced::mouse::Cursor::Available(iced::Point::new(760.0, 390.0)),
+                    &renderer,
+                    &mut close_shell,
+                );
+            }
+        }
+        let close_msgs: Vec<_> = close_bus.into_iter().collect();
+        assert!(
+            close_msgs
+                .iter()
+                .any(|m| matches!(m, SidebarMessage::CloseContextMenu)),
+            "Outside click must dismiss the pop-out tab context menu"
         );
     }
 }

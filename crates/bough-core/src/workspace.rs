@@ -1199,10 +1199,10 @@ impl<W: Copy + Eq + Hash, R: Clone> WindowWorkspace<W, R> {
         index: Option<usize>,
     ) -> WorkspaceEffects<W, R> {
         let mut fx = WorkspaceEffects::default();
-        let Some(is_priv_ctx) = self
+        let Some((is_priv_win, is_priv_ctx)) = self
             .windows
             .get(&wid)
-            .map(|w| w.tab_tree.is_private_context(None))
+            .map(|w| (w.tab_tree.is_private_window, w.tab_tree.is_private_context(None)))
         else {
             return fx;
         };
@@ -1212,7 +1212,10 @@ impl<W: Copy + Eq + Hash, R: Clone> WindowWorkspace<W, R> {
                 Some(idx) if idx < self.private_closed_tabs.len() => {
                     Some(self.private_closed_tabs.remove(idx))
                 }
-                None => self.private_closed_tabs.pop(),
+                None => self
+                    .private_closed_tabs
+                    .pop()
+                    .or_else(|| (!is_priv_win).then(|| self.closed_tabs.pop()).flatten()),
                 _ => None,
             }
         } else {
@@ -1320,6 +1323,12 @@ impl<W: Copy + Eq + Hash, R: Clone> WindowWorkspace<W, R> {
             fx.session_dirty = true;
         }
         fx
+    }
+
+    pub fn place_sibling_after(&mut self, wid: W, tab_id: TabId, sibling_id: TabId) -> bool {
+        self.windows
+            .get_mut(&wid)
+            .is_some_and(|win| win.tab_tree.drop_after(tab_id, sibling_id))
     }
 
     pub fn move_subtree(
