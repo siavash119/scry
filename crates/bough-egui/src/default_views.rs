@@ -770,6 +770,7 @@ fn render_unified_feed(
                         Label::new(
                             RichText::new(&item.body_summary)
                                 .size(13.0)
+                                .line_height(Some(crate::theme::body_line_height(13.0)))
                                 .color(p.text_primary),
                         )
                         .selectable(true),
