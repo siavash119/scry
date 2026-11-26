@@ -55,14 +55,14 @@ pub enum ScreenshotStorageMode {
 /// Ergonomic alias re-exporting [`bough_core::CardWidthMode`] (`Tight`, `Fixed`, `Expand`).
 pub type PostCardWidthMode = bough_core::CardWidthMode;
 
-/// Controls how Gallery mode cards size their thumbnail slots (`Tight` vs `Fixed`).
+/// Controls how Gallery and Catalog mode cards size their media and text slots (`Tight` vs `Fixed`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GalleryLayoutMode {
-    /// Hug each thumbnail's aspect-fitted height without vertical letterboxing.
+    /// Hug each card's aspect-fitted thumbnail height and teaser text without vertical letterboxing.
     #[default]
     Tight,
-    /// Allocate a uniform `150x150` thumbnail slot so every gallery card has the exact same size.
+    /// Allocate uniform media (`150x150`) and text slots so every gallery or catalog card has the exact same size.
     Fixed,
 }
 
@@ -3427,9 +3427,9 @@ fn build_general_section_spec(
                 )),
             },
             SettingsControlSpec::SegmentedChoices {
-                label: Some("Gallery Card Layout".to_string()),
+                label: Some("Gallery & Catalog Card Layout".to_string()),
                 description: Some(
-                    "Tight hugs each thumbnail's height without vertical letterboxing; Fixed gives every gallery card a uniform square media slot.".to_string(),
+                    "Tight hugs each card's thumbnail aspect ratio and teaser text; Fixed Size gives every gallery and catalog card a uniform height and 150×150 media slot.".to_string(),
                 ),
                 options: vec![
                     SettingsChoiceOption::new(
