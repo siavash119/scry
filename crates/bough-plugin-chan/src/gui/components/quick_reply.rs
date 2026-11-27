@@ -1,7 +1,8 @@
 use iced::Widget;
+use iced::widget::text::Wrapping;
 use iced::widget::{
-    Space, button, checkbox, column, container, image as iced_image, pick_list, row, scrollable,
-    slider, stack, text, text_editor, text_input,
+    button, checkbox, column, container, image as iced_image, pick_list, rich_text, row,
+    scrollable, slider, stack, text, text_editor, text_input,
 };
 use iced::{Alignment, Border, Color, Element, Length, Padding};
 
@@ -11,7 +12,9 @@ use bough_iced::{
     toolbar_toggle_button,
 };
 
-use crate::gui::components::rich_comment::chan_body_highlighter;
+use crate::gui::components::rich_comment::{
+    build_highlighted_comment_spans, chan_body_highlighter,
+};
 use crate::gui::iced_view::{ChanIcedEvent, ChanViewMessage, quick_reply_event};
 use bough_iced::theme::{AppPalette, checkbox_style, text_editor_style, text_input_style};
 use bough_iced::{
@@ -19,6 +22,10 @@ use bough_iced::{
     compute_body_highlighter_fingerprint, format_body_highlight,
 };
 pub use crate::core::QuickReplyMessage;
+pub use crate::core::update::quick_reply::{
+    QUICK_REPLY_DEFAULT_HEIGHT, QUICK_REPLY_DEFAULT_WIDTH, QUICK_REPLY_MIN_HEIGHT,
+    QUICK_REPLY_MIN_WIDTH,
+};
 use crate::model::api::CaptchaChallenge;
 use crate::model::session::{
     DeleteConfirmationState, PostDestination, PostDestinationOption, PostDraft,
@@ -536,38 +543,21 @@ impl QuickReplyPanel {
             .on_input(move |s| qr(QuickReplyMessage::NameChanged(s)))
             .padding([5, 8])
             .size(12)
-            .width(Length::FillPortion(2))
+            .width(Length::FillPortion(1))
             .style(move |_t, status| text_input_style(&p, status));
 
         let options_input = text_input("Options", &draft.options)
             .on_input(move |s| qr(QuickReplyMessage::OptionsChanged(s)))
             .padding([5, 8])
             .size(12)
-            .width(Length::FillPortion(2))
+            .width(Length::FillPortion(1))
             .style(move |_t, status| text_input_style(&p, status));
 
-        let sage_btn = toolbar_toggle_button(
-            "Sage",
-            is_sage,
-            palette,
-            qr(QuickReplyMessage::ToggleSage),
-        );
-
-        let mut meta_row = row![name_input, options_input, sage_btn]
+        let meta_row = row![name_input, options_input]
             .spacing(6)
             .align_y(Alignment::Center);
 
-        if !is_new_thread {
-            let subj_toggle = toolbar_toggle_button(
-                "Subj",
-                draft.show_subject || !draft.subject.is_empty(),
-                palette,
-                qr(QuickReplyMessage::ToggleShowSubject),
-            );
-            meta_row = meta_row.push(subj_toggle);
-        }
-
-        let mut top_col = column![dest_picker.boxed(), meta_row.boxed()].spacing(8);
+        let mut top_col = column![dest_picker.boxed(), meta_row.boxed()].spacing(6);
 
         if is_new_thread || draft.show_subject || !draft.subject.is_empty() {
             let subj_input = text_input("Subject", &draft.subject)
@@ -579,10 +569,16 @@ impl QuickReplyPanel {
             top_col = top_col.push(subj_input.boxed());
         }
 
-        // Comment Section: Edit Post and Preview Post replace each other
+        // Comment Section: Edit Post and Preview Post replace each other (wrapping toolbar row)
         let line_count = draft.comment.lines().count().max(1);
         let char_count = draft.comment.chars().count();
 
+        let sage_btn = toolbar_toggle_button(
+            "Sage",
+            is_sage,
+            palette,
+            qr(QuickReplyMessage::ToggleSage),
+        );
         let edit_mode_btn = toolbar_toggle_button(
             "✏ Edit",
             !draft.preview_mode,
@@ -590,22 +586,41 @@ impl QuickReplyPanel {
             qr(QuickReplyMessage::SetPreviewMode(false)),
         );
         let preview_mode_btn = toolbar_toggle_button(
-            "👁 Preview",
+            "Preview",
             draft.preview_mode,
             palette,
             qr(QuickReplyMessage::SetPreviewMode(true)),
         );
 
-        let comment_header = row![
+        let mut comment_header = row![
             text(format!("Comment ({} chars, {} lines)", char_count, line_count))
                 .size(11)
-                .color(p.text_secondary),
-            Space::new().width(Length::Fill),
-            edit_mode_btn,
-            preview_mode_btn,
+                .color(p.text_secondary)
+                .wrapping(Wrapping::WordOrGlyph),
+            sage_btn,
         ]
-        .spacing(4)
+        .spacing(5)
         .align_y(Alignment::Center);
+
+        if !is_new_thread {
+            let subj_toggle = toolbar_toggle_button(
+                "Subj",
+                draft.show_subject || !draft.subject.is_empty(),
+                palette,
+                qr(QuickReplyMessage::ToggleShowSubject),
+            );
+            comment_header = comment_header.push(subj_toggle);
+        }
+        let comment_mode_btns = row![edit_mode_btn, preview_mode_btn]
+            .spacing(5)
+            .align_y(Alignment::Center);
+        let comment_header_bar = row![
+            container(comment_header.wrap().vertical_spacing(4)).width(Length::Fill),
+            comment_mode_btns,
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
 
         let comment_body: Element<'a, ChanIcedEvent> = if draft.preview_mode {
             let display_name = if draft.name.trim().is_empty() {
@@ -616,7 +631,7 @@ impl QuickReplyPanel {
             let mut preview_header = row![].spacing(6).align_y(Alignment::Center);
             if is_new_thread {
                 preview_header = preview_header.push(
-                    container(text("OP").size(10).color(p.accent))
+                    container(text("OP").size(10).color(p.accent).wrapping(Wrapping::None))
                         .padding([1, 5])
                         .style(move |_t| container::Style {
                             background: Some(p.bg_base.into()),
@@ -635,6 +650,7 @@ impl QuickReplyPanel {
                     text(draft.subject.trim())
                         .size(12)
                         .color(p.accent)
+                        .wrapping(Wrapping::WordOrGlyph)
                         .boxed(),
                 );
             }
@@ -642,27 +658,34 @@ impl QuickReplyPanel {
                 text(display_name)
                     .size(12)
                     .color(p.accent_green)
+                    .wrapping(Wrapping::WordOrGlyph)
                     .boxed(),
             );
             preview_header = preview_header.push(
-                container(text("(You)").size(10).color(p.accent_green))
-                    .padding([1, 5])
-                    .style(move |_t| container::Style {
-                        background: Some(p.bg_base.into()),
-                        border: Border {
-                            color: p.accent_green,
-                            width: 1.0,
-                            radius: 3.0.into(),
-                        },
-                        ..Default::default()
-                    })
-                    .boxed(),
+                container(
+                    text("(You)")
+                        .size(10)
+                        .color(p.accent_green)
+                        .wrapping(Wrapping::None),
+                )
+                .padding([1, 5])
+                .style(move |_t| container::Style {
+                    background: Some(p.bg_base.into()),
+                    border: Border {
+                        color: p.accent_green,
+                        width: 1.0,
+                        radius: 3.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .boxed(),
             );
             if is_sage {
                 preview_header = preview_header.push(
                     text("[sage]")
                         .size(11)
                         .color(p.danger)
+                        .wrapping(Wrapping::None)
                         .boxed(),
                 );
             }
@@ -670,10 +693,13 @@ impl QuickReplyPanel {
                 text("No. preview")
                     .size(11)
                     .color(p.text_muted)
+                    .wrapping(Wrapping::None)
                     .boxed(),
             );
 
-            let mut card_col = column![preview_header.wrap()].spacing(6);
+            let mut card_col = column![preview_header.wrap().vertical_spacing(4)]
+                .spacing(6)
+                .width(Length::Fill);
 
             let mut media_thumb: Option<Element<'a, ChanIcedEvent>> = None;
             if let Some(png_bytes) = &draft.clipboard_image_png {
@@ -682,6 +708,8 @@ impl QuickReplyPanel {
                     text(format!("📁 clipboard.png{}", spoiler_tag))
                         .size(11)
                         .color(p.text_muted)
+                        .width(Length::Fill)
+                        .wrapping(Wrapping::WordOrGlyph)
                         .boxed(),
                 );
                 media_thumb = Some(
@@ -712,6 +740,8 @@ impl QuickReplyPanel {
                     text(format!("📁 {}{}", fname, spoiler_tag))
                         .size(11)
                         .color(p.text_muted)
+                        .width(Length::Fill)
+                        .wrapping(Wrapping::WordOrGlyph)
                         .boxed(),
                 );
                 let ext_lower = path
@@ -743,70 +773,37 @@ impl QuickReplyPanel {
 
             let annotated =
                 crate::model::api::post::annotate_you_quotes(&draft.comment, you_posts);
-            let mut lines_col = column![].spacing(3);
-            if annotated.is_empty() {
-                lines_col = lines_col.push(
-                    text("(Empty comment)")
-                        .size(12)
-                        .color(p.text_muted)
-                        .boxed(),
-                );
+            let preview_text_el: Element<'a, ChanIcedEvent> = if annotated.trim().is_empty() {
+                text("(Empty comment)")
+                    .size(12)
+                    .color(p.text_muted)
+                    .width(Length::Fill)
+                    .wrapping(Wrapping::WordOrGlyph)
+                    .boxed()
             } else {
-                for l in annotated.split('\n') {
-                    if l.trim().is_empty() {
-                        lines_col = lines_col.push(Space::new().height(Length::Fixed(4.0)).boxed());
-                        continue;
-                    }
-                    let trimmed_l = l.trim_start();
-                    let is_greentext = trimmed_l.starts_with('>') && !trimmed_l.starts_with(">>");
-                    let line_text_color = if is_greentext {
-                        p.accent_green
-                    } else {
-                        p.text_primary
-                    };
-                    let tokens =
-                        crate::gui::components::rich_comment::tokenize_comment_line(l);
-                    let mut line_row = row![].spacing(0).align_y(Alignment::Center);
-                    for tok in tokens {
-                        match tok {
-                            crate::gui::components::rich_comment::CommentToken::Text(t) => {
-                                line_row = line_row.push(
-                                    text(t.to_string())
-                                        .size(12)
-                                        .color(line_text_color)
-                                        .boxed(),
-                                );
-                            }
-                            crate::gui::components::rich_comment::CommentToken::Quote {
-                                text: qt,
-                                ..
-                            }
-                            | crate::gui::components::rich_comment::CommentToken::Url {
-                                text: qt,
-                                ..
-                            } => {
-                                line_row = line_row.push(
-                                    text(qt.to_string())
-                                        .size(12)
-                                        .color(p.accent)
-                                        .boxed(),
-                                );
-                            }
-                        }
-                    }
-                    lines_col = lines_col.push(line_row.wrap().boxed());
-                }
-            }
+                let spans = build_highlighted_comment_spans::<std::convert::Infallible>(
+                    &annotated,
+                    p.text_primary,
+                    palette,
+                );
+                rich_text(spans)
+                    .on_link_click(iced::never)
+                    .size(12)
+                    .color(p.text_primary)
+                    .width(Length::Fill)
+                    .wrapping(Wrapping::WordOrGlyph)
+                    .boxed()
+            };
 
             if let Some(thumb) = media_thumb {
                 card_col = card_col.push(
-                    row![thumb, lines_col.width(Length::Fill)]
+                    row![thumb, preview_text_el]
                         .spacing(8)
                         .align_y(Alignment::Start)
                         .boxed(),
                 );
             } else {
-                card_col = card_col.push(lines_col.boxed());
+                card_col = card_col.push(preview_text_el);
             }
 
             container(
@@ -845,7 +842,7 @@ impl QuickReplyPanel {
                     })
                 })
                 .key_binding(move |kp| quick_reply_comment_key_binding(tab_id, kp))
-                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                .wrapping(Wrapping::WordOrGlyph)
                 .height(Length::Fill)
                 .padding([6, 8])
                 .size(12)
@@ -857,9 +854,9 @@ impl QuickReplyPanel {
                 .boxed()
         };
 
-        top_col = top_col.push(comment_header.boxed());
+        top_col = top_col.push(comment_header_bar.boxed());
 
-        // File Attachment Row
+        // File Attachment Section (full-width path input + wrapping controls & checkboxes)
         let file_display: &str = if draft.clipboard_image_png.is_some() {
             "📋 Clipboard PNG attached"
         } else if let Some(path) = &draft.file_path {
@@ -875,52 +872,58 @@ impl QuickReplyPanel {
             .width(Length::Fill)
             .style(move |_t, status| text_input_style(&p, status));
 
-        let browse_btn = toolbar_button("📁", palette, qr(QuickReplyMessage::BrowseFile));
+        let browse_btn = toolbar_button("📁 Browse", palette, qr(QuickReplyMessage::BrowseFile));
         let paste_img_btn = toolbar_button(
-            "📋 Img",
+            "📋 Paste Img",
             palette,
             qr(QuickReplyMessage::PasteClipboardImage),
         );
-        let mut file_row = row![file_input, browse_btn, paste_img_btn]
-            .spacing(4)
+        let mut attachment_controls = row![browse_btn, paste_img_btn]
+            .spacing(6)
             .align_y(Alignment::Center);
 
         if draft.file_path.is_some() || draft.clipboard_image_png.is_some() {
-            file_row = file_row.push(toolbar_button(
-                "✕",
+            attachment_controls = attachment_controls.push(toolbar_button(
+                "✕ Clear",
                 palette,
                 qr(QuickReplyMessage::ClearAttachment),
             ));
         }
 
-        let attachment_toggles = row![
-            checkbox(draft.spoiler)
-                .label("Spoiler")
-                .on_toggle(move |v| qr(QuickReplyMessage::ToggleSpoiler(v)))
-                .size(14)
-                .text_size(11)
-                .style(move |_t, status| checkbox_style(&p, status)),
-            checkbox(draft.randomize_filename)
-                .label("Randomize Filename")
-                .on_toggle(move |v| qr(QuickReplyMessage::ToggleRandomizeFilename(v)))
-                .size(14)
-                .text_size(11)
-                .style(move |_t, status| checkbox_style(&p, status)),
-        ]
-        .spacing(14)
-        .align_y(Alignment::Center);
+        attachment_controls = attachment_controls
+            .push(
+                checkbox(draft.spoiler)
+                    .label("Spoiler")
+                    .on_toggle(move |v| qr(QuickReplyMessage::ToggleSpoiler(v)))
+                    .size(14)
+                    .text_size(11)
+                    .style(move |_t, status| checkbox_style(&p, status))
+                    .boxed(),
+            )
+            .push(
+                checkbox(draft.randomize_filename)
+                    .label("Randomize Filename")
+                    .on_toggle(move |v| qr(QuickReplyMessage::ToggleRandomizeFilename(v)))
+                    .size(14)
+                    .text_size(11)
+                    .style(move |_t, status| checkbox_style(&p, status))
+                    .boxed(),
+            );
 
-        let mut bottom_col = column![file_row.boxed(), attachment_toggles.boxed()].spacing(8);
+        let mut bottom_col = column![
+            file_input.boxed(),
+            attachment_controls.wrap().vertical_spacing(4).boxed(),
+        ]
+        .spacing(6);
 
         // Captcha / 4chan Pass Section
         let auth_section: Element<'a, ChanIcedEvent> = if has_active_pass {
             container(
-                row![
-                    text("✓ 4chan Pass Active — No CAPTCHA required")
-                        .size(11)
-                        .color(p.accent_green),
-                ]
-                .align_y(Alignment::Center),
+                text("✓ 4chan Pass Active — No CAPTCHA required")
+                    .size(11)
+                    .color(p.accent_green)
+                    .width(Length::Fill)
+                    .wrapping(Wrapping::WordOrGlyph),
             )
             .padding([6, 10])
             .width(Length::Fill)
@@ -950,16 +953,6 @@ impl QuickReplyPanel {
                 "🔐 Load CAPTCHA".to_string()
             };
             let load_btn = toolbar_button(load_label, palette, qr(QuickReplyMessage::LoadCaptcha));
-            let verify_email_btn = toolbar_button(
-                "✉ Verify Email",
-                palette,
-                qr(QuickReplyMessage::OpenEmailVerificationSignIn),
-            );
-            let paste_verified_btn = toolbar_button(
-                "📋 Paste Cookie",
-                palette,
-                qr(QuickReplyMessage::PasteEmailVerificationFromClipboard),
-            );
 
             let mut top_cap_row = row![load_btn].spacing(6).align_y(Alignment::Center);
             if let Some(ttl) = ttl_rem {
@@ -970,7 +963,13 @@ impl QuickReplyPanel {
                 } else {
                     (format!("⏱ {}s", ttl), p.text_secondary)
                 };
-                top_cap_row = top_cap_row.push(text(ttl_text).size(11).color(ttl_col).boxed());
+                top_cap_row = top_cap_row.push(
+                    text(ttl_text)
+                        .size(11)
+                        .color(ttl_col)
+                        .wrapping(Wrapping::None)
+                        .boxed(),
+                );
             }
             if draft.captcha_challenge.is_some() {
                 let focus_toggle = toolbar_toggle_button(
@@ -985,9 +984,6 @@ impl QuickReplyPanel {
                 );
                 top_cap_row = top_cap_row.push(focus_toggle);
             }
-            top_cap_row = top_cap_row
-                .push(verify_email_btn)
-                .push(paste_verified_btn);
 
             let mut cap_col = column![top_cap_row.wrap().vertical_spacing(4)].spacing(6);
 
@@ -997,6 +993,8 @@ impl QuickReplyPanel {
                         text("✓ No CAPTCHA required for this post (noop)")
                             .size(11)
                             .color(p.accent_green)
+                            .width(Length::Fill)
+                            .wrapping(Wrapping::WordOrGlyph)
                             .boxed(),
                     );
                 } else if !challenge.tasks.is_empty() {
@@ -1009,7 +1007,8 @@ impl QuickReplyPanel {
                     let mut wizard_row = row![
                         text(format!("Step {}/{}", task_idx + 1, total_tasks))
                             .size(11)
-                            .color(p.accent),
+                            .color(p.accent)
+                            .wrapping(Wrapping::None),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center);
@@ -1035,9 +1034,9 @@ impl QuickReplyPanel {
                             } else {
                                 p.text_secondary
                             })
+                            .wrapping(Wrapping::WordOrGlyph)
                             .boxed(),
                     );
-                    wizard_row = wizard_row.push(Space::new().width(Length::Fill).boxed());
 
                     if task_idx > 0 {
                         wizard_row = wizard_row.push(toolbar_button(
@@ -1053,7 +1052,7 @@ impl QuickReplyPanel {
                             qr(QuickReplyMessage::CaptchaNextTask),
                         ));
                     }
-                    cap_col = cap_col.push(wizard_row.boxed());
+                    cap_col = cap_col.push(wizard_row.wrap().vertical_spacing(4).boxed());
 
                     if let Some(task) = challenge.tasks.get(task_idx) {
                         let task_handles = cached.tasks.get(task_idx);
@@ -1066,7 +1065,8 @@ impl QuickReplyPanel {
                         let mut task_header = row![
                             text(format!("#{}", task_idx + 1))
                                 .size(11)
-                                .color(p.accent),
+                                .color(p.accent)
+                                .wrapping(Wrapping::None),
                         ]
                         .spacing(6)
                         .align_y(Alignment::Center);
@@ -1076,6 +1076,7 @@ impl QuickReplyPanel {
                                 text(task.prompt_text.clone())
                                     .size(11)
                                     .color(p.text_primary)
+                                    .wrapping(Wrapping::WordOrGlyph)
                                     .boxed(),
                             );
                         }
@@ -1102,13 +1103,15 @@ impl QuickReplyPanel {
                             }
                         }
 
-                        let mut task_box_col = column![task_header.wrap()].spacing(6);
+                        let mut task_box_col =
+                            column![task_header.wrap().vertical_spacing(4)].spacing(6);
 
                         if let Some(th) = task_handles.and_then(|th_ref| th_ref.title_image.clone())
                         {
                             task_box_col = task_box_col.push(
                                 container(iced_image(th).height(Length::Fixed(48.0)))
                                     .padding(2)
+                                    .clip(true)
                                     .style(move |_t| container::Style {
                                         background: Some(Color::WHITE.into()),
                                         ..Default::default()
@@ -1129,7 +1132,8 @@ impl QuickReplyPanel {
                                 let key_badge = container(
                                     text(format!("{}", item_idx + 1))
                                         .size(10)
-                                        .color(p.text_primary),
+                                        .color(p.text_primary)
+                                        .wrapping(Wrapping::None),
                                 )
                                 .padding([1, 4])
                                 .style(move |_t| container::Style {
@@ -1228,7 +1232,7 @@ impl QuickReplyPanel {
                 } else {
                     let cached = composer_cache.get_or_build_captcha_handles(challenge);
                     let img_h = (challenge.img_height as f32).clamp(40.0, 120.0);
-                    let img_w = (challenge.img_width as f32).clamp(150.0, 340.0);
+                    let img_w = (challenge.img_width as f32).clamp(150.0, 310.0);
                     let max_slide = (challenge.bg_width.saturating_sub(challenge.img_width) as f32)
                         .max(50.0);
 
@@ -1259,7 +1263,10 @@ impl QuickReplyPanel {
                         };
 
                     let slider_row = row![
-                        text("Slide:").size(11).color(p.text_secondary),
+                        text("Slide:")
+                            .size(11)
+                            .color(p.text_secondary)
+                            .wrapping(Wrapping::None),
                         slider(
                             0.0..=max_slide,
                             draft.captcha_slider_offset,
@@ -1286,6 +1293,7 @@ impl QuickReplyPanel {
                                 .width(Length::Fill)
                                 .center_x(Length::Fill)
                                 .padding(4)
+                                .clip(true)
                                 .style(move |_t| container::Style {
                                     background: Some(Color::WHITE.into()),
                                     border: Border {
@@ -1327,20 +1335,25 @@ impl QuickReplyPanel {
                 || err_lower.contains("signin")
                 || err_lower.contains("blocked");
 
-            let mut err_col =
-                column![text(format!("⚠ {}", err)).size(11).color(p.danger)].spacing(6);
+            let dismiss_err_btn = toolbar_button(
+                "✕",
+                palette,
+                qr(QuickReplyMessage::DismissStatusError),
+            );
+            let err_header = row![
+                text(format!("⚠ {}", err))
+                    .size(11)
+                    .color(p.danger)
+                    .width(Length::Fill)
+                    .wrapping(Wrapping::WordOrGlyph),
+                dismiss_err_btn,
+            ]
+            .spacing(6)
+            .align_y(Alignment::Start);
+
+            let mut err_col = column![err_header.boxed()].spacing(6);
 
             if needs_email_verification {
-                let open_signin_btn = toolbar_button(
-                    "🌐 1. Open sys.4chan.org/signin",
-                    palette,
-                    qr(QuickReplyMessage::OpenEmailVerificationSignIn),
-                );
-                let paste_cookie_btn = toolbar_button(
-                    "📋 2. Paste 4chan_pass / Headers",
-                    palette,
-                    qr(QuickReplyMessage::PasteEmailVerificationFromClipboard),
-                );
                 let auth_settings_btn = toolbar_button(
                     "🔐 Auth Settings",
                     palette,
@@ -1354,27 +1367,19 @@ impl QuickReplyPanel {
 
                 err_col = err_col
                     .push(
-                        text("Email Verification (bypasses IP range blocks & cooldowns):")
+                        text("Verify your email or import posting cookies in Auth Settings to bypass IP range blocks & cooldowns.")
                             .size(11)
-                            .color(p.accent)
-                            .boxed(),
-                    )
-                    .push(
-                        text("1. Open sys.4chan.org/signin in Firefox, request the link, and open the email link until 'This session is now verified.'\n2. Copy the '4chan_pass' cookie (DevTools Storage Inspector → Cookies → sys.4chan.org) or Request Headers JSON, then click Paste:")
-                            .size(10)
                             .color(p.text_secondary)
-                            .boxed(),
-                    )
-                    .push(
-                        row![open_signin_btn, paste_cookie_btn]
-                            .spacing(6)
-                            .align_y(Alignment::Center)
+                            .width(Length::Fill)
+                            .wrapping(Wrapping::WordOrGlyph)
                             .boxed(),
                     )
                     .push(
                         row![auth_settings_btn, faq_btn]
                             .spacing(6)
                             .align_y(Alignment::Center)
+                            .wrap()
+                            .vertical_spacing(4)
                             .boxed(),
                     );
             }
@@ -1397,10 +1402,35 @@ impl QuickReplyPanel {
         }
 
         if let Some(info) = &draft.status_info {
-            bottom_col = bottom_col.push(
+            let dismiss_info_btn = toolbar_button(
+                "✕",
+                palette,
+                qr(QuickReplyMessage::DismissStatusInfo),
+            );
+            let info_row = row![
                 text(info.clone())
                     .size(11)
                     .color(p.accent_green)
+                    .width(Length::Fill)
+                    .wrapping(Wrapping::WordOrGlyph),
+                dismiss_info_btn,
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+
+            bottom_col = bottom_col.push(
+                container(info_row)
+                    .padding([6, 8])
+                    .width(Length::Fill)
+                    .style(move |_t| container::Style {
+                        background: Some(p.bg_input.into()),
+                        border: Border {
+                            color: p.accent_green,
+                            width: 1.0,
+                            radius: 4.0.into(),
+                        },
+                        ..Default::default()
+                    })
                     .boxed(),
             );
         }
@@ -1414,26 +1444,39 @@ impl QuickReplyPanel {
         };
 
         let submit_btn: Element<'a, ChanIcedEvent> = if draft.is_submitting {
-            button(text(submit_label).size(12))
+            button(text(submit_label).size(12).wrapping(Wrapping::None))
                 .padding([6, 14])
                 .style(move |_t, _s| toolbar_disabled_button_style(&p))
                 .boxed()
         } else {
-            button(text(submit_label).size(12).color(p.text_primary))
-                .padding([6, 14])
-                .style(move |_t, status| {
-                    let mut st = toolbar_button_style(&p, status);
-                    st.background = Some(p.accent.into());
-                    st.border.color = p.accent_hover;
-                    st
-                })
-                .on_press(qr(QuickReplyMessage::Submit))
-                .boxed()
+            button(
+                text(submit_label)
+                    .size(12)
+                    .color(p.text_primary)
+                    .wrapping(Wrapping::None),
+            )
+            .padding([6, 14])
+            .style(move |_t, status| {
+                let mut st = toolbar_button_style(&p, status);
+                st.background = Some(p.accent.into());
+                st.border.color = p.accent_hover;
+                st
+            })
+            .on_press(qr(QuickReplyMessage::Submit))
+            .boxed()
         };
 
-        let footer_row = row![submit_btn, Space::new().width(Length::Fill)]
-            .spacing(8)
-            .align_y(Alignment::Center);
+        let footer_row = row![
+            submit_btn,
+            text("Ctrl+Enter to submit")
+                .size(10)
+                .color(p.text_muted)
+                .wrapping(Wrapping::WordOrGlyph),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .wrap()
+        .vertical_spacing(4);
         bottom_col = bottom_col.push(footer_row.boxed());
 
         let can_comment_scroll = draft.preview_mode || line_count > 5;
@@ -1458,7 +1501,7 @@ impl QuickReplyPanel {
 
         DockablePanelContent::new(header_title, form_layout)
             .with_badge(keep_open_badge)
-            .with_min_size(320.0, 260.0)
+            .with_min_size(QUICK_REPLY_MIN_WIDTH, QUICK_REPLY_MIN_HEIGHT)
     }
 
     /// Renders the inline post/image deletion confirmation bar inside a `PostCard`.
@@ -1477,21 +1520,30 @@ impl QuickReplyPanel {
             .width(Length::Fixed(130.0))
             .style(move |_t, status| text_input_style(&p, status));
 
-        let del_post_btn = button(text("🗑 Delete Post").size(11).color(p.text_primary))
-            .padding([3, 8])
-            .style(move |_t, status| {
-                let mut st = toolbar_button_style(&p, status);
-                st.background = Some(p.danger.into());
-                st.border.color = p.danger_hover;
-                st
-            })
-            .on_press(qr(QuickReplyMessage::ConfirmDelete { image_only: false }));
+        let del_post_btn = button(
+            text("🗑 Delete Post")
+                .size(11)
+                .color(p.text_primary)
+                .wrapping(Wrapping::None),
+        )
+        .padding([3, 8])
+        .style(move |_t, status| {
+            let mut st = toolbar_button_style(&p, status);
+            st.background = Some(p.danger.into());
+            st.border.color = p.danger_hover;
+            st
+        })
+        .on_press(qr(QuickReplyMessage::ConfirmDelete { image_only: false }));
 
         let mut bar_row = row![
             text(format!("Delete #{}?", confirm.post_no))
                 .size(11)
-                .color(p.danger),
-            text("Pwd:").size(11).color(p.text_secondary),
+                .color(p.danger)
+                .wrapping(Wrapping::None),
+            text("Pwd:")
+                .size(11)
+                .color(p.text_secondary)
+                .wrapping(Wrapping::None),
             pwd_input,
             del_post_btn,
         ]
@@ -1511,10 +1563,16 @@ impl QuickReplyPanel {
         bar_row = bar_row.push(cancel_btn);
 
         if let Some(err) = &confirm.error {
-            bar_row = bar_row.push(text(format!("⚠ {}", err)).size(11).color(p.danger).boxed());
+            bar_row = bar_row.push(
+                text(format!("⚠ {}", err))
+                    .size(11)
+                    .color(p.danger)
+                    .wrapping(Wrapping::WordOrGlyph)
+                    .boxed(),
+            );
         }
 
-        let bar = container(bar_row)
+        let bar = container(bar_row.wrap().vertical_spacing(6))
             .padding([6, 10])
             .width(Length::Fill)
             .style(move |_t| container::Style {
@@ -1609,24 +1667,85 @@ mod tests {
             );
             assert_eq!(content.title, "✏ Reply — /g/ #110203754");
             assert_eq!(content.header_badges.len(), 1);
-            assert_eq!(content.min_width, 320.0);
-            assert_eq!(content.min_height, 260.0);
+            assert_eq!(content.min_width, QUICK_REPLY_MIN_WIDTH);
+            assert_eq!(content.min_height, QUICK_REPLY_MIN_HEIGHT);
 
-            // Direct layout under infinite vertical limits (as inside DockablePanel's scrollable)
-            let mut body = content.body;
-            let mut tree = iced::advanced::widget::Tree::empty();
-            tree.diff(&mut body);
-            let unbounded_limits = layout::Limits::new(
-                iced::Size::ZERO,
-                iced::Size::new(390.0, f32::INFINITY),
+            // Full `view_docked_panel` at default 450x480 must expand comment to fill body height (no bottom gap)
+            let mut docked_state = bough_iced::DockablePanelState::new(
+                QUICK_REPLY_DEFAULT_WIDTH,
+                QUICK_REPLY_DEFAULT_HEIGHT,
+                QUICK_REPLY_MIN_WIDTH,
+                QUICK_REPLY_MIN_HEIGHT,
             );
-            body.layout(&mut tree, &renderer, &unbounded_limits);
+            docked_state.is_open = true;
+            let mut docked_el = bough_iced::view_docked_panel(
+                &docked_state,
+                content,
+                false,
+                |_a| ViewEvent::Core(crate::core::Message::Noop),
+                &DARK_PALETTE,
+            );
+            let mut docked_tree = iced::advanced::widget::Tree::empty();
+            docked_tree.diff(&mut docked_el);
+            docked_el.layout(
+                &mut docked_tree,
+                &renderer,
+                &layout::Limits::new(iced::Size::ZERO, iced::Size::new(1280.0, 900.0)),
+            );
             assert!(
-                tree.size.height.is_finite() && tree.size.height >= QUICK_REPLY_COMMENT_MIN_HEIGHT,
-                "QuickReplyFormLayout height should be finite inside scrollable (got {:?})",
-                tree.size
+                composer_cache.comment_height() >= 180.0,
+                "Docked 450x480 Quick Reply comment height must expand to fill panel down to Post Reply (got {})",
+                composer_cache.comment_height()
             );
-            assert!(composer_cache.comment_height() >= QUICK_REPLY_COMMENT_MIN_HEIGHT);
+
+            // Direct layout under both 390px and narrow 360px minimum width (with notifications)
+            for test_w in [QUICK_REPLY_MIN_WIDTH, 390.0] {
+                let mut draft_with_banners = draft.clone();
+                draft_with_banners.status_info =
+                    Some("✓ Post #110203999 submitted!".to_string());
+                draft_with_banners.status_error = Some(
+                    "Verification required: please verify your email via sys.4chan.org/signin"
+                        .to_string(),
+                );
+                let reply_opt2 = PostDestinationOption {
+                    destination: PostDestination::Reply {
+                        board_code: "g".to_string(),
+                        thread_no: 110203754,
+                    },
+                    label: "Reply — /g/ #110203754".to_string(),
+                    is_dead: false,
+                };
+                let c2 = QuickReplyPanel::view_dockable(
+                    Some(1),
+                    &draft_with_banners,
+                    vec![reply_opt2.clone()],
+                    Some(reply_opt2),
+                    None,
+                    &you_posts,
+                    &tab_kind,
+                    &composer_cache,
+                    &media,
+                    false,
+                    false,
+                    &DARK_PALETTE,
+                );
+                let mut body = c2.body;
+                let mut tree = iced::advanced::widget::Tree::empty();
+                tree.diff(&mut body);
+                let unbounded_limits = layout::Limits::new(
+                    iced::Size::ZERO,
+                    iced::Size::new(test_w, f32::INFINITY),
+                );
+                body.layout(&mut tree, &renderer, &unbounded_limits);
+                assert!(
+                    tree.size.width <= test_w + 0.5
+                        && tree.size.height.is_finite()
+                        && tree.size.height >= QUICK_REPLY_COMMENT_MIN_HEIGHT,
+                    "QuickReplyFormLayout must wrap within width={test_w} and stay finite (got {:?})",
+                    tree.size
+                );
+                assert!(composer_cache.comment_height() >= QUICK_REPLY_COMMENT_MIN_HEIGHT);
+            }
         }
     }
 }

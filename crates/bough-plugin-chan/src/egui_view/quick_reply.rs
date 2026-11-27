@@ -16,6 +16,7 @@ use egui::{
 };
 
 use crate::core::message::QuickReplyMessage;
+use crate::core::update::quick_reply::{QUICK_REPLY_MIN_HEIGHT, QUICK_REPLY_MIN_WIDTH};
 use crate::core::{ChanCore, Message, TabSession};
 use crate::egui_view::rich_comment::build_comment_layout_job;
 use crate::egui_view::state::{
@@ -58,12 +59,12 @@ pub fn quick_reply_header_title(destination: Option<&PostDestination>, tab_kind:
     }
 }
 
-fn compute_quick_reply_min_height(
+fn compute_preferred_docked_height(
     draft: &crate::model::draft::PostDraft,
     is_new_thread: bool,
     has_active_pass: bool,
 ) -> f32 {
-    let mut h = 440.0_f32;
+    let mut h = QUICK_REPLY_MIN_HEIGHT;
     if is_new_thread || draft.show_subject || !draft.subject.is_empty() {
         h += 30.0;
     }
@@ -72,9 +73,9 @@ fn compute_quick_reply_min_height(
         && !ch.is_noop()
     {
         if !ch.tasks.is_empty() {
-            h += 250.0;
+            h += 255.0;
         } else {
-            h += 195.0;
+            h += 205.0;
         }
     }
     if let Some(ref err) = draft.status_error {
@@ -85,15 +86,15 @@ fn compute_quick_reply_min_height(
             || low.contains("signin")
             || low.contains("blocked")
         {
-            h += 120.0;
+            h += 95.0;
         } else {
-            h += 42.0;
+            h += 48.0;
         }
     }
     if draft.status_info.is_some() {
-        h += 24.0;
+        h += 40.0;
     }
-    h.min(780.0)
+    h.min(800.0)
 }
 
 /// Computes window metadata for the Quick Reply `DockablePanel` when `panel_key == QUICK_REPLY_PANEL_KEY`.
@@ -122,7 +123,7 @@ pub(crate) fn quick_reply_panel_meta(
                 TabKind::View(ChanRoute::Board { .. }) | TabKind::View(ChanRoute::Catalog { .. })
             )
         });
-    let min_h = compute_quick_reply_min_height(
+    let pref_h = compute_preferred_docked_height(
         session.draft(),
         is_new_thread,
         core.cookie_store.has_active_pass(),
@@ -130,7 +131,8 @@ pub(crate) fn quick_reply_panel_meta(
     let title = quick_reply_header_title(effective_dest, &tab_kind);
     Some(
         EguiPanelMeta::new(title)
-            .with_min_size(380.0, min_h)
+            .with_min_size(QUICK_REPLY_MIN_WIDTH, QUICK_REPLY_MIN_HEIGHT)
+            .with_preferred_docked_height(pref_h)
             .with_window_instance("post"),
     )
 }
@@ -147,14 +149,74 @@ fn qr_role_id(role: PluginInputRole, tab_id: TabId, is_active_tab: bool) -> Id {
     }
 }
 
+fn compute_bottom_layout_sig(
+    draft: &crate::model::draft::PostDraft,
+    has_active_pass: bool,
+    inner_w: f32,
+) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    has_active_pass.hash(&mut h);
+    draft.is_loading_captcha.hash(&mut h);
+    draft.is_submitting.hash(&mut h);
+    (draft.file_path.is_some() || draft.clipboard_image_png.is_some()).hash(&mut h);
+    if let Some(ref ch) = draft.captcha_challenge {
+        true.hash(&mut h);
+        ch.is_noop().hash(&mut h);
+        ch.tasks.len().hash(&mut h);
+        ch.img_height.hash(&mut h);
+    } else {
+        false.hash(&mut h);
+    }
+    draft.status_error.hash(&mut h);
+    draft.status_info.hash(&mut h);
+    ((inner_w as i32) / 8).hash(&mut h);
+    h.finish()
+}
+
+fn estimate_min_bottom_height(
+    draft: &crate::model::draft::PostDraft,
+    has_active_pass: bool,
+) -> f32 {
+    let mut h = 116.0_f32;
+    if !has_active_pass
+        && let Some(ref ch) = draft.captcha_challenge
+        && !ch.is_noop()
+    {
+        if !ch.tasks.is_empty() {
+            h += 240.0;
+        } else {
+            h += 190.0;
+        }
+    }
+    if let Some(ref err) = draft.status_error {
+        let low = err.to_ascii_lowercase();
+        if low.contains("verify")
+            || low.contains("e-mail")
+            || low.contains("email")
+            || low.contains("signin")
+            || low.contains("blocked")
+        {
+            h += 85.0;
+        } else {
+            h += 42.0;
+        }
+    }
+    if draft.status_info.is_some() {
+        h += 36.0;
+    }
+    h
+}
+
 /// Renders the Quick Reply / New Thread composer inside a docked (`egui::Window`) or detached
 /// (`AuxiliaryWindow` viewport) `DockablePanel`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_quick_reply_panel(
     ui: &mut Ui,
     tab_cache: &mut ChanEguiTabCache,
     core: &ChanCore,
     snap: PluginSnapshot<'_, ChanRoute, TabSession, MediaStore>,
     tid: TabId,
+    is_detached: bool,
     palette: &AppPalette,
     out_messages: &mut Vec<Message>,
 ) -> Option<EguiPanelMeta> {
@@ -240,31 +302,33 @@ pub(crate) fn render_quick_reply_panel(
             )
         });
     let is_dead_target = selected_destination.as_ref().is_some_and(|o| o.is_dead);
-    let min_h = compute_quick_reply_min_height(
+    let pref_h = compute_preferred_docked_height(
         draft,
         is_new_thread,
         core.cookie_store.has_active_pass(),
     );
-    if (tab_cache.qr_last_min_height - min_h).abs() > 1.0 {
-        tab_cache.qr_last_min_height = min_h;
-        ui.ctx().request_discard("quick_reply_min_height_changed");
+    if !is_detached && (tab_cache.qr_last_docked_pref_h - pref_h).abs() > 1.0 {
+        tab_cache.qr_last_docked_pref_h = pref_h;
+        ui.ctx().request_discard("quick_reply_docked_pref_height_changed");
     }
     let header_title = quick_reply_header_title(effective_dest, &tab_kind);
     let meta = EguiPanelMeta::new(header_title)
-        .with_min_size(380.0, min_h)
+        .with_min_size(QUICK_REPLY_MIN_WIDTH, QUICK_REPLY_MIN_HEIGHT)
+        .with_preferred_docked_height(pref_h)
         .with_window_instance("post");
 
     let panel_avail_h = ui.available_height().max(240.0);
+    let panel_avail_w = ui.available_width().max(240.0);
 
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 6.0;
-        let top_start_y = ui.cursor().min.y;
+    let mut render_form = |ui: &mut Ui| {
+        let inner_w = ui.available_width().min(panel_avail_w).max(200.0);
+        ui.set_max_width(inner_w);
+        ui.vertical(|ui| {
+                ui.set_max_width(inner_w);
+                ui.spacing_mut().item_spacing.y = 6.0;
+                let top_start_y = ui.cursor().min.y;
 
-            // Row 1: PostDestination ComboBox + Keep Open toggle
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let keep_w = 104.0;
-                let combo_w = (ui.available_width() - keep_w - 6.0).max(120.0);
+                // Row 1: PostDestination ComboBox + Keep Open toggle (wraps cleanly when narrow)
                 let sel_label = selected_destination
                     .as_ref()
                     .map(|o| o.label.as_str())
@@ -275,136 +339,311 @@ pub(crate) fn render_quick_reply_panel(
                     p.text_primary
                 };
 
-                ComboBox::from_id_salt(("chan_egui_qr_dest_combo", tid))
-                    .width(combo_w)
-                    .selected_text(RichText::new(sel_label).size(12.0).color(sel_color))
-                    .show_ui(ui, |ui| {
-                        for opt in &destination_options {
-                            let is_sel = selected_destination
-                                .as_ref()
-                                .is_some_and(|cur| cur.destination.same_target(&opt.destination));
-                            let fg = if opt.is_dead { p.danger } else { p.text_primary };
-                            if ui
-                                .selectable_label(
-                                    is_sel,
-                                    RichText::new(&opt.label).size(12.0).color(fg),
-                                )
+                if inner_w >= 340.0 {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(inner_w, 24.0),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            ui.set_max_width(inner_w);
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if ui_toolbar_toggle_button(ui, "📌 Keep Open", draft.keep_open, &p)
                                 .clicked()
-                                && !is_sel
+                            {
+                                emit_qr(out_messages, tid, QuickReplyMessage::ToggleKeepOpen);
+                            }
+                            let combo_w = ui.available_width().max(120.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(combo_w, 24.0),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ComboBox::from_id_salt(("chan_egui_qr_dest_combo", tid))
+                                        .width(combo_w)
+                                        .truncate()
+                                        .selected_text(
+                                            RichText::new(sel_label).size(12.0).color(sel_color),
+                                        )
+                                        .show_ui(ui, |ui| {
+                                            for opt in &destination_options {
+                                                let is_sel = selected_destination
+                                                    .as_ref()
+                                                    .is_some_and(|cur| {
+                                                        cur.destination
+                                                            .same_target(&opt.destination)
+                                                    });
+                                                let fg = if opt.is_dead {
+                                                    p.danger
+                                                } else {
+                                                    p.text_primary
+                                                };
+                                                if ui
+                                                    .selectable_label(
+                                                        is_sel,
+                                                        RichText::new(&opt.label)
+                                                            .size(12.0)
+                                                            .color(fg),
+                                                    )
+                                                    .clicked()
+                                                    && !is_sel
+                                                {
+                                                    emit_qr(
+                                                        out_messages,
+                                                        tid,
+                                                        QuickReplyMessage::DestinationChanged(
+                                                            opt.destination.clone(),
+                                                        ),
+                                                    );
+                                                }
+                                            }
+                                        });
+                                },
+                            );
+                        },
+                    );
+                } else {
+                    ComboBox::from_id_salt(("chan_egui_qr_dest_combo", tid))
+                        .width(inner_w)
+                        .truncate()
+                        .selected_text(RichText::new(sel_label).size(12.0).color(sel_color))
+                        .show_ui(ui, |ui| {
+                            for opt in &destination_options {
+                                let is_sel = selected_destination
+                                    .as_ref()
+                                    .is_some_and(|cur| cur.destination.same_target(&opt.destination));
+                                let fg = if opt.is_dead { p.danger } else { p.text_primary };
+                                if ui
+                                    .selectable_label(
+                                        is_sel,
+                                        RichText::new(&opt.label).size(12.0).color(fg),
+                                    )
+                                    .clicked()
+                                    && !is_sel
+                                {
+                                    emit_qr(
+                                        out_messages,
+                                        tid,
+                                        QuickReplyMessage::DestinationChanged(
+                                            opt.destination.clone(),
+                                        ),
+                                    );
+                                }
+                            }
+                        });
+                    ui.horizontal_wrapped(|ui| {
+                        if ui_toolbar_toggle_button(ui, "📌 Keep Open", draft.keep_open, &p)
+                            .clicked()
+                        {
+                            emit_qr(out_messages, tid, QuickReplyMessage::ToggleKeepOpen);
+                        }
+                    });
+                }
+
+                // Row 2: Roomy 50%/50% Name + Options inputs
+                let is_sage = draft
+                    .options
+                    .split_whitespace()
+                    .any(|w| w.eq_ignore_ascii_case("sage"));
+
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let half_w = ((ui.available_width() - 6.0) * 0.5).max(60.0);
+
+                    let mut name_val = draft.name.clone();
+                    ui.add(
+                        TextEdit::singleline(&mut name_val)
+                            .id(Id::unique(("chan_egui_qr_name_input", tid)))
+                            .hint_text("Name (Anonymous)")
+                            .clip_text(true)
+                            .desired_width(half_w)
+                            .text_color(p.text_primary),
+                    );
+                    if name_val != draft.name {
+                        emit_qr(out_messages, tid, QuickReplyMessage::NameChanged(name_val));
+                    }
+
+                    let mut opts_val = draft.options.clone();
+                    let rem_opts_w = ui.available_width().max(60.0);
+                    ui.add(
+                        TextEdit::singleline(&mut opts_val)
+                            .id(Id::unique(("chan_egui_qr_options_input", tid)))
+                            .hint_text("Options")
+                            .clip_text(true)
+                            .desired_width(rem_opts_w)
+                            .text_color(p.text_primary),
+                    );
+                    if opts_val != draft.options {
+                        emit_qr(
+                            out_messages,
+                            tid,
+                            QuickReplyMessage::OptionsChanged(opts_val),
+                        );
+                    }
+                });
+
+                // Row 3: Optional Subject input
+                if is_new_thread || draft.show_subject || !draft.subject.is_empty() {
+                    let mut subj_val = draft.subject.clone();
+                    ui.add(
+                        TextEdit::singleline(&mut subj_val)
+                            .id(Id::unique(("chan_egui_qr_subject_input", tid)))
+                            .hint_text("Subject")
+                            .clip_text(true)
+                            .desired_width(ui.available_width().max(120.0))
+                            .text_color(p.text_primary),
+                    );
+                    if subj_val != draft.subject {
+                        emit_qr(
+                            out_messages,
+                            tid,
+                            QuickReplyMessage::SubjectChanged(subj_val),
+                        );
+                    }
+                }
+
+                // Row 4: Comment header + Sage / Subj on the left, right-aligned Edit / Preview toggles
+                let line_count = draft.comment.lines().count().max(1);
+                let char_count = draft.comment.chars().count();
+                let (_, ctrl_pt, _, _) = bough_egui::ui_chrome_font_sizes(ui);
+                let btn_pad_x = ui.spacing().button_padding.x * 2.0;
+                let edit_w = ui.fonts_mut(|f| {
+                    f.layout_no_wrap(
+                        "✏ Edit".to_string(),
+                        egui::FontId::proportional(ctrl_pt),
+                        p.text_primary,
+                    )
+                    .size()
+                    .x
+                }) + btn_pad_x;
+                let prev_w = ui.fonts_mut(|f| {
+                    f.layout_no_wrap(
+                        "Preview".to_string(),
+                        egui::FontId::proportional(ctrl_pt),
+                        p.text_primary,
+                    )
+                    .size()
+                    .x
+                }) + btn_pad_x;
+                let right_group_w = edit_w + 5.0 + prev_w + 4.0;
+
+                if inner_w >= right_group_w + 140.0 {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let left_w = (inner_w - right_group_w - 6.0).max(80.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(left_w, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_min_width(left_w);
+                                ui.set_max_width(left_w);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Comment ({char_count} chars, {line_count} lines)"
+                                        ))
+                                        .size(11.0)
+                                        .color(p.text_secondary),
+                                    );
+                                    if ui_toolbar_toggle_button(ui, "Sage", is_sage, &p).clicked() {
+                                        emit_qr(out_messages, tid, QuickReplyMessage::ToggleSage);
+                                    }
+                                    if !is_new_thread {
+                                        let subj_active =
+                                            draft.show_subject || !draft.subject.is_empty();
+                                        if ui_toolbar_toggle_button(ui, "Subj", subj_active, &p)
+                                            .clicked()
+                                        {
+                                            emit_qr(
+                                                out_messages,
+                                                tid,
+                                                QuickReplyMessage::ToggleShowSubject,
+                                            );
+                                        }
+                                    }
+                                });
+                            },
+                        );
+                        let rem_w = ui.available_width().max(right_group_w - 4.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(rem_w, 22.0),
+                            Layout::right_to_left(Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                if ui_toolbar_toggle_button(ui, "Preview", draft.preview_mode, &p)
+                                    .clicked()
+                                {
+                                    emit_qr(
+                                        out_messages,
+                                        tid,
+                                        QuickReplyMessage::SetPreviewMode(true),
+                                    );
+                                }
+                                if ui_toolbar_toggle_button(ui, "✏ Edit", !draft.preview_mode, &p)
+                                    .clicked()
+                                {
+                                    emit_qr(
+                                        out_messages,
+                                        tid,
+                                        QuickReplyMessage::SetPreviewMode(false),
+                                    );
+                                }
+                            },
+                        );
+                    });
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Comment ({char_count} chars, {line_count} lines)"
+                            ))
+                            .size(11.0)
+                            .color(p.text_secondary),
+                        );
+                        if ui_toolbar_toggle_button(ui, "Sage", is_sage, &p).clicked() {
+                            emit_qr(out_messages, tid, QuickReplyMessage::ToggleSage);
+                        }
+                        if !is_new_thread {
+                            let subj_active = draft.show_subject || !draft.subject.is_empty();
+                            if ui_toolbar_toggle_button(ui, "Subj", subj_active, &p).clicked() {
+                                emit_qr(out_messages, tid, QuickReplyMessage::ToggleShowSubject);
+                            }
+                        }
+                    });
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(inner_w, 22.0),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            if ui_toolbar_toggle_button(ui, "Preview", draft.preview_mode, &p)
+                                .clicked()
+                            {
+                                emit_qr(out_messages, tid, QuickReplyMessage::SetPreviewMode(true));
+                            }
+                            if ui_toolbar_toggle_button(ui, "✏ Edit", !draft.preview_mode, &p)
+                                .clicked()
                             {
                                 emit_qr(
                                     out_messages,
                                     tid,
-                                    QuickReplyMessage::DestinationChanged(opt.destination.clone()),
+                                    QuickReplyMessage::SetPreviewMode(false),
                                 );
                             }
-                        }
-                    });
-
-                if ui_toolbar_toggle_button(ui, "📌 Keep Open", draft.keep_open, &p).clicked() {
-                    emit_qr(out_messages, tid, QuickReplyMessage::ToggleKeepOpen);
-                }
-            });
-
-            // Row 2: Name + Options + Sage + Subj toggle
-            let is_sage = draft
-                .options
-                .split_whitespace()
-                .any(|w| w.eq_ignore_ascii_case("sage"));
-
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let btn_budget = if is_new_thread { 56.0 } else { 108.0 };
-                let each_w = ((ui.available_width() - btn_budget) * 0.5).max(70.0);
-
-                let mut name_val = draft.name.clone();
-                ui.add(
-                    TextEdit::singleline(&mut name_val)
-                        .id(Id::unique(("chan_egui_qr_name_input", tid)))
-                        .hint_text("Name (Anonymous)")
-                        .desired_width(each_w)
-                        .text_color(p.text_primary),
-                );
-                if name_val != draft.name {
-                    emit_qr(out_messages, tid, QuickReplyMessage::NameChanged(name_val));
-                }
-
-                let mut opts_val = draft.options.clone();
-                ui.add(
-                    TextEdit::singleline(&mut opts_val)
-                        .id(Id::unique(("chan_egui_qr_options_input", tid)))
-                        .hint_text("Options")
-                        .desired_width(each_w)
-                        .text_color(p.text_primary),
-                );
-                if opts_val != draft.options {
-                    emit_qr(
-                        out_messages,
-                        tid,
-                        QuickReplyMessage::OptionsChanged(opts_val),
+                        },
                     );
                 }
-
-                if ui_toolbar_toggle_button(ui, "Sage", is_sage, &p).clicked() {
-                    emit_qr(out_messages, tid, QuickReplyMessage::ToggleSage);
-                }
-
-                if !is_new_thread {
-                    let subj_active = draft.show_subject || !draft.subject.is_empty();
-                    if ui_toolbar_toggle_button(ui, "Subj", subj_active, &p).clicked() {
-                        emit_qr(out_messages, tid, QuickReplyMessage::ToggleShowSubject);
-                    }
-                }
-            });
-
-            // Row 3: Optional Subject input
-            if is_new_thread || draft.show_subject || !draft.subject.is_empty() {
-                let mut subj_val = draft.subject.clone();
-                ui.add(
-                    TextEdit::singleline(&mut subj_val)
-                        .id(Id::unique(("chan_egui_qr_subject_input", tid)))
-                        .hint_text("Subject")
-                        .desired_width(ui.available_width().max(120.0))
-                        .text_color(p.text_primary),
-                );
-                if subj_val != draft.subject {
-                    emit_qr(
-                        out_messages,
-                        tid,
-                        QuickReplyMessage::SubjectChanged(subj_val),
-                    );
-                }
-            }
-
-            // Row 4: Comment header + Edit / Preview mode switch
-            let line_count = draft.comment.lines().count().max(1);
-            let char_count = draft.comment.chars().count();
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("Comment ({char_count} chars, {line_count} lines)"))
-                        .size(11.0)
-                        .color(p.text_secondary),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    if ui_toolbar_toggle_button(ui, "👁 Preview", draft.preview_mode, &p).clicked()
-                    {
-                        emit_qr(out_messages, tid, QuickReplyMessage::SetPreviewMode(true));
-                    }
-                    if ui_toolbar_toggle_button(ui, "✏ Edit", !draft.preview_mode, &p).clicked() {
-                        emit_qr(out_messages, tid, QuickReplyMessage::SetPreviewMode(false));
-                    }
-                });
-            });
 
             let top_h = (ui.cursor().min.y - top_start_y).max(0.0);
-            let bottom_est = if tab_cache.qr_last_bottom_height > 20.0 {
+            let has_pass = core.cookie_store.has_active_pass();
+            let bottom_sig = compute_bottom_layout_sig(draft, has_pass, inner_w);
+            let bottom_est = if tab_cache.qr_last_bottom_sig == bottom_sig
+                && tab_cache.qr_last_bottom_height > 0.0
+            {
                 tab_cache.qr_last_bottom_height
             } else {
-                156.0
+                estimate_min_bottom_height(draft, has_pass)
             };
             let target_comment_h =
-                (panel_avail_h - top_h - bottom_est - 12.0).max(QUICK_REPLY_COMMENT_MIN_HEIGHT);
+                (panel_avail_h - top_h - bottom_est - 8.0).max(QUICK_REPLY_COMMENT_MIN_HEIGHT);
 
             // Row 5: Comment Multi-line Editor OR Formatted Preview Card
             if draft.preview_mode {
@@ -582,7 +821,7 @@ pub(crate) fn render_quick_reply_panel(
                 }
             }
 
-            // Bottom Section: File Attachment, Checkboxes, Auth/CAPTCHA, Status, Submit
+            // Bottom Section: File Attachment, Checkboxes, Auth/CAPTCHA, Dismissible Notifications, Submit
             let bottom_start_y = ui.cursor().min.y;
 
             let file_display = if draft.clipboard_image_png.is_some() {
@@ -595,37 +834,33 @@ pub(crate) fn render_quick_reply_panel(
             let mut file_val = file_display.clone();
             let has_attachment = draft.file_path.is_some() || draft.clipboard_image_png.is_some();
 
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let btns_w = if has_attachment { 126.0 } else { 96.0 };
-                let input_w = (ui.available_width() - btns_w).max(80.0);
-                ui.add(
-                    TextEdit::singleline(&mut file_val)
-                        .id(Id::unique(("chan_egui_qr_file_input", tid)))
-                        .hint_text("File path (or drop file / paste image)...")
-                        .desired_width(input_w)
-                        .text_color(p.text_primary),
+            ui.add(
+                TextEdit::singleline(&mut file_val)
+                    .id(Id::unique(("chan_egui_qr_file_input", tid)))
+                    .hint_text("File path (or drop file / paste image)...")
+                    .clip_text(true)
+                    .desired_width(ui.available_width().max(80.0))
+                    .text_color(p.text_primary),
+            );
+            if file_val != file_display {
+                emit_qr(
+                    out_messages,
+                    tid,
+                    QuickReplyMessage::FilePathChanged(file_val),
                 );
-                if file_val != file_display {
-                    emit_qr(
-                        out_messages,
-                        tid,
-                        QuickReplyMessage::FilePathChanged(file_val),
-                    );
-                }
-                if ui_toolbar_button(ui, "📁", &p).clicked() {
+            }
+
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                if ui_toolbar_button(ui, "📁 Browse", &p).clicked() {
                     emit_qr(out_messages, tid, QuickReplyMessage::BrowseFile);
                 }
-                if ui_toolbar_button(ui, "📋 Img", &p).clicked() {
+                if ui_toolbar_button(ui, "📋 Paste Img", &p).clicked() {
                     emit_qr(out_messages, tid, QuickReplyMessage::PasteClipboardImage);
                 }
-                if has_attachment && ui_toolbar_button(ui, "✕", &p).clicked() {
+                if has_attachment && ui_toolbar_button(ui, "✕ Clear", &p).clicked() {
                     emit_qr(out_messages, tid, QuickReplyMessage::ClearAttachment);
                 }
-            });
-
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
                 let mut spoiler = draft.spoiler;
                 if ui.checkbox(&mut spoiler, "Spoiler").changed() {
                     emit_qr(out_messages, tid, QuickReplyMessage::ToggleSpoiler(spoiler));
@@ -665,49 +900,50 @@ pub(crate) fn render_quick_reply_panel(
                     .corner_radius(CornerRadius::same(4))
                     .inner_margin(Margin::symmetric(8, 6))
                     .show(ui, |ui| {
+                        let card_inner_w = (inner_w - 18.0).max(80.0);
+                        ui.set_max_width(card_inner_w);
                         ui.spacing_mut().item_spacing.y = 4.0;
-                        ui.label(RichText::new(format!("⚠ {err}")).size(11.0).color(p.danger));
-                        if needs_email_verification {
-                            ui.label(
-                                RichText::new(
-                                    "Email Verification (bypasses IP range blocks & cooldowns):",
-                                )
-                                .size(11.0)
-                                .color(p.accent),
+
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let txt_w = (card_inner_w - 28.0).max(60.0);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(txt_w, 0.0),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_max_width(txt_w);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!("⚠ {err}"))
+                                                .size(11.0)
+                                                .color(p.danger),
+                                        )
+                                        .wrap(),
+                                    );
+                                },
                             );
-                            let signin_url = core.settings.site.signin_url();
-                            let signin_display = signin_url
-                                .strip_prefix("https://")
-                                .or_else(|| signin_url.strip_prefix("http://"))
-                                .unwrap_or(&signin_url);
+                            if ui
+                                .small_button(RichText::new("✕").color(p.text_secondary))
+                                .on_hover_text("Dismiss notification")
+                                .clicked()
+                            {
+                                emit_qr(out_messages, tid, QuickReplyMessage::DismissStatusError);
+                            }
+                        });
+
+                        if needs_email_verification {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(
+                                        "Verify your email or import posting cookies in Auth Settings to bypass IP range blocks & cooldowns.",
+                                    )
+                                    .size(11.0)
+                                    .color(p.text_secondary),
+                                )
+                                .wrap(),
+                            );
                             ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                if ui_toolbar_button(
-                                    ui,
-                                    &format!("🌐 1. Open {signin_display}"),
-                                    &p,
-                                )
-                                .clicked()
-                                {
-                                    emit_qr(
-                                        out_messages,
-                                        tid,
-                                        QuickReplyMessage::OpenEmailVerificationSignIn,
-                                    );
-                                }
-                                if ui_toolbar_button(
-                                    ui,
-                                    "📋 2. Paste 4chan_pass / Headers",
-                                    &p,
-                                )
-                                .clicked()
-                                {
-                                    emit_qr(
-                                        out_messages,
-                                        tid,
-                                        QuickReplyMessage::PasteEmailVerificationFromClipboard,
-                                    );
-                                }
+                                ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                                 if ui_toolbar_button(ui, "🔐 Auth Settings", &p).clicked() {
                                     emit_qr(
                                         out_messages,
@@ -724,7 +960,39 @@ pub(crate) fn render_quick_reply_panel(
             }
 
             if let Some(ref info) = draft.status_info {
-                ui.label(RichText::new(info).size(11.0).color(p.accent_green));
+                Frame::NONE
+                    .fill(p.bg_input)
+                    .stroke(Stroke::new(1.0, p.accent_green))
+                    .corner_radius(CornerRadius::same(4))
+                    .inner_margin(Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        let card_inner_w = (inner_w - 18.0).max(80.0);
+                        ui.set_max_width(card_inner_w);
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let txt_w = (card_inner_w - 28.0).max(60.0);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(txt_w, 0.0),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_max_width(txt_w);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(info).size(11.0).color(p.accent_green),
+                                        )
+                                        .wrap(),
+                                    );
+                                },
+                            );
+                            if ui
+                                .small_button(RichText::new("✕").color(p.text_secondary))
+                                .on_hover_text("Dismiss notification")
+                                .clicked()
+                            {
+                                emit_qr(out_messages, tid, QuickReplyMessage::DismissStatusInfo);
+                            }
+                        });
+                    });
             }
 
             let submit_label = if draft.is_submitting {
@@ -735,7 +1003,8 @@ pub(crate) fn render_quick_reply_panel(
                 "Post Reply"
             };
 
-            ui.horizontal(|ui| {
+            let submit_row_resp = ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(10.0, 4.0);
                 if draft.is_submitting {
                     ui_toolbar_disabled_button(ui, submit_label, &p);
                 } else {
@@ -749,10 +1018,34 @@ pub(crate) fn render_quick_reply_panel(
                         emit_qr(out_messages, tid, QuickReplyMessage::Submit);
                     }
                 }
+                ui.label(
+                    RichText::new("Ctrl+Enter to submit")
+                        .size(10.0)
+                        .color(p.text_muted),
+                );
             });
 
-            tab_cache.qr_last_bottom_height = (ui.cursor().min.y - bottom_start_y).max(60.0);
-    });
+            let measured_bottom_h =
+                (submit_row_resp.response.rect.max.y - bottom_start_y).max(60.0);
+            if tab_cache.qr_last_bottom_sig != bottom_sig
+                || (tab_cache.qr_last_bottom_height - measured_bottom_h).abs() > 1.5
+            {
+                tab_cache.qr_last_bottom_sig = bottom_sig;
+                tab_cache.qr_last_bottom_height = measured_bottom_h;
+                ui.ctx().request_discard("quick_reply_bottom_height_settled");
+            }
+        });
+    };
+
+    if is_detached {
+        ScrollArea::vertical()
+            .id_salt(("chan_egui_qr_panel_scroll", tid))
+            .max_height(panel_avail_h)
+            .auto_shrink([false, false])
+            .show(ui, &mut render_form);
+    } else {
+        render_form(ui);
+    }
 
     Some(meta)
 }
@@ -1069,10 +1362,13 @@ fn render_auth_and_captcha_section(
             .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
                 ui.set_min_width((ui.available_width() - 2.0).max(80.0));
-                ui.label(
-                    RichText::new("✓ 4chan Pass Active — No CAPTCHA required")
-                        .size(11.0)
-                        .color(p.accent_green),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("✓ 4chan Pass Active — No CAPTCHA required")
+                            .size(11.0)
+                            .color(p.accent_green),
+                    )
+                    .wrap(),
                 );
             });
         return;
@@ -1127,20 +1423,6 @@ fn render_auth_and_captcha_section(
                         emit_qr(out_messages, tid, QuickReplyMessage::ToggleCaptchaFocus);
                     }
                 }
-                if ui_toolbar_button(ui, "✉ Verify Email", p).clicked() {
-                    emit_qr(
-                        out_messages,
-                        tid,
-                        QuickReplyMessage::OpenEmailVerificationSignIn,
-                    );
-                }
-                if ui_toolbar_button(ui, "📋 Paste Cookie", p).clicked() {
-                    emit_qr(
-                        out_messages,
-                        tid,
-                        QuickReplyMessage::PasteEmailVerificationFromClipboard,
-                    );
-                }
             });
 
             let Some(ref challenge) = draft.captcha_challenge else {
@@ -1148,10 +1430,13 @@ fn render_auth_and_captcha_section(
             };
 
             if challenge.is_noop() {
-                ui.label(
-                    RichText::new("✓ No CAPTCHA required for this post (noop)")
-                        .size(11.0)
-                        .color(p.accent_green),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("✓ No CAPTCHA required for this post (noop)")
+                            .size(11.0)
+                            .color(p.accent_green),
+                    )
+                    .wrap(),
                 );
                 return;
             }
@@ -1169,8 +1454,8 @@ fn render_auth_and_captcha_section(
                     .active_captcha_task_idx
                     .min(total_tasks.saturating_sub(1));
 
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                     ui.label(
                         RichText::new(format!("Step {}/{total_tasks}", task_idx + 1))
                             .size(11.0)
@@ -1197,17 +1482,14 @@ fn render_auth_and_captcha_section(
                         }),
                     );
 
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        if task_idx + 1 < total_tasks
-                            && ui_toolbar_button(ui, "Next →", p).clicked()
-                        {
-                            emit_qr(out_messages, tid, QuickReplyMessage::CaptchaNextTask);
-                        }
-                        if task_idx > 0 && ui_toolbar_button(ui, "← Prev", p).clicked() {
-                            emit_qr(out_messages, tid, QuickReplyMessage::CaptchaPrevTask);
-                        }
-                    });
+                    if task_idx > 0 && ui_toolbar_button(ui, "← Prev", p).clicked() {
+                        emit_qr(out_messages, tid, QuickReplyMessage::CaptchaPrevTask);
+                    }
+                    if task_idx + 1 < total_tasks
+                        && ui_toolbar_button(ui, "Next →", p).clicked()
+                    {
+                        emit_qr(out_messages, tid, QuickReplyMessage::CaptchaNextTask);
+                    }
                 });
 
                 if let Some(task) = challenge.tasks.get(task_idx) {
@@ -1401,7 +1683,8 @@ fn render_auth_and_captcha_section(
                 }
             } else {
                 // Two-layer (`bg + fg`) interactive CAPTCHA puzzle slider + answer input
-                let img_w = (challenge.img_width as f32).clamp(150.0, 340.0);
+                let max_puzzle_w = (ui.available_width() - 12.0).clamp(140.0, 340.0);
+                let img_w = (challenge.img_width as f32).clamp(140.0, max_puzzle_w);
                 let img_h = (challenge.img_height as f32).clamp(40.0, 120.0);
                 let max_slide =
                     (challenge.bg_width.saturating_sub(challenge.img_width) as f32).max(50.0);

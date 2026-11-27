@@ -2311,8 +2311,18 @@ fn test_kuroba_multi_task_captcha_ticket_and_firefox_headers_import() {
     )));
     let _ = app.send(Message::Settings(SettingsMessage::ImportRawCookies));
     assert_eq!(
-        app.chan().settings.user_agent,
+        app.chan()
+            .repo
+            .scoped(false)
+            .effective_user_agent_for_url("https://sys.4chan.org/g/post"),
         "Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0"
+    );
+    assert_eq!(
+        app.chan()
+            .repo
+            .scoped(false)
+            .effective_user_agent_for_url("https://desuarchive.org/g/"),
+        rschan::bough_core::DEFAULT_SHELL_USER_AGENT
     );
     assert_eq!(
         app.chan().cookie_store.chan_cookie_value("cf_clearance").as_deref(),
@@ -8688,6 +8698,115 @@ fn test_iced_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_wi
     assert!(
         app.chan().last_clipboard_payload.is_none(),
         "PrivateTab screenshot finishing after AllPrivateClosed must NOT leak into last_clipboard_payload"
+    );
+}
+
+#[test]
+fn test_iced_quick_reply_min_dimensions_and_dismissible_notifications() {
+    use rschan::bough_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
+    use rschan::gui::app::{CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY};
+    use rschan::gui::components::quick_reply::{
+        QUICK_REPLY_DEFAULT_HEIGHT, QUICK_REPLY_DEFAULT_WIDTH, QUICK_REPLY_MIN_HEIGHT,
+        QUICK_REPLY_MIN_WIDTH, QuickReplyMessage,
+    };
+    use rschan::model::api::PostSubmissionOutcome;
+
+    let mut app = create_test_app();
+    let t_id = app.add_tab(
+        None,
+        "/g/ - #3900".to_string(),
+        TabKind::thread(
+            "g".to_string(),
+            3900,
+            "QR Min Size & Notifications".to_string(),
+            "4chan".to_string(),
+        ),
+    );
+    let panel_id = DockablePanelId::for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id);
+    let _ = app.select_tab(t_id);
+
+    // 1. Open Quick Reply and verify default & minimum dimensions
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::Open));
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::ToggleKeepOpen));
+    {
+        let panel = app
+            .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
+            .expect("Quick Reply panel open");
+        assert_eq!(panel.min_width, QUICK_REPLY_MIN_WIDTH);
+        assert_eq!(panel.min_height, QUICK_REPLY_MIN_HEIGHT);
+        assert_eq!(panel.width, QUICK_REPLY_DEFAULT_WIDTH);
+        assert_eq!(panel.height, QUICK_REPLY_DEFAULT_HEIGHT);
+    }
+
+    // 2. Detach into native window and resize smaller than min_size -> must clamp to 360x420!
+    let _ = app.update(ShellMessage::DockablePanel {
+        window_id: None,
+        panel_id: panel_id.clone(),
+        action: DockablePanelAction::ToggleDetach,
+    });
+    let detached_wid = app
+        .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
+        .and_then(|p| p.detached_window_id)
+        .expect("detached window id");
+    let _ = app.update(ShellMessage::WindowResized {
+        window_id: detached_wid,
+        width: 210.0,
+        height: 190.0,
+    });
+    {
+        let panel = app
+            .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
+            .unwrap();
+        assert_eq!(panel.width, QUICK_REPLY_MIN_WIDTH);
+        assert_eq!(panel.height, QUICK_REPLY_MIN_HEIGHT);
+    }
+
+    // 3. Populate `status_info` ("✓ Post #3901 submitted!") and `status_error`, render view, and dismiss each!
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::PostSubmitted {
+        tab_id: t_id,
+        is_new_thread: false,
+        password: "pw".to_string(),
+        subject: String::new(),
+        comment: "Hello".to_string(),
+        result: Ok(PostSubmissionOutcome {
+            board: "g".to_string(),
+            post_no: 3901,
+            thread_no: 3900,
+            set_cookies: Vec::new(),
+        }),
+    }));
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::PostSubmitted {
+        tab_id: t_id,
+        is_new_thread: false,
+        password: "pw".to_string(),
+        subject: String::new(),
+        comment: "Err".to_string(),
+        result: Err("Captcha expired".to_string()),
+    }));
+    assert!(app.tab(t_id).draft().status_info.is_some());
+    assert!(app.tab(t_id).draft().status_error.is_some());
+
+    // Ensure both main and detached window views build cleanly
+    let _ = app.view();
+
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::DismissStatusInfo));
+    assert!(
+        app.tab(t_id).draft().status_info.is_none(),
+        "DismissStatusInfo must clear status_info"
+    );
+    assert!(
+        app.tab(t_id).draft().status_error.is_some(),
+        "DismissStatusInfo must keep status_error untouched"
+    );
+
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::DismissStatusError));
+    assert!(
+        app.tab(t_id).draft().status_error.is_none(),
+        "DismissStatusError must clear status_error"
+    );
+    assert!(
+        app.tab(t_id).draft().is_open,
+        "Dismissing notifications must leave Quick Reply open"
     );
 }
 

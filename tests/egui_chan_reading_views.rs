@@ -8084,6 +8084,31 @@ fn test_egui_catalog_tight_vs_fixed_layout_and_title_ratio_invariance() {
         },
     ];
 
+    {
+        let store = shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .repo
+            .maintenance()
+            .archive()
+            .clone();
+        let thumbs_dir = store.thread_thumbnails_dir("g", 1_715_200_000, 780_000);
+        let mut thumb_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            150,
+            84,
+            image::Rgba([40, 120, 220, 255]),
+        ))
+        .write_to(
+            &mut std::io::Cursor::new(&mut thumb_bytes),
+            image::ImageFormat::Png,
+        )
+        .expect("encode catalog thumb");
+        store
+            .write_media_file(&thumbs_dir.join("1715200000000s.jpg"), &thumb_bytes)
+            .expect("write catalog thumb");
+    }
+
     send_egui_catalog_loaded(&mut shell, cat_tab, Ok(vec![CatalogPage { page: 1, threads }]));
     for _ in 0..3 {
         let _ = shell.run_headless_frame(&ctx, raw());
@@ -8138,8 +8163,9 @@ fn test_egui_catalog_tight_vs_fixed_layout_and_title_ratio_invariance() {
             GalleryLayoutMode::Fixed,
         )),
     );
+    let mut out_fixed = shell.run_headless_frame(&ctx, raw());
     for _ in 0..3 {
-        let _ = shell.run_headless_frame(&ctx, raw());
+        out_fixed = shell.run_headless_frame(&ctx, raw());
     }
 
     let f0 = cat_rect(&ctx, 780_000);
@@ -8148,6 +8174,38 @@ fn test_egui_catalog_tight_vs_fixed_layout_and_title_ratio_invariance() {
     let f3 = cat_rect(&ctx, 780_003);
     let f4 = cat_rect(&ctx, 780_004);
     let f5 = cat_rect(&ctx, 780_005);
+
+    // Verify Fixed catalog mode paints NO background fill box (`bg_input`) in the 150x150 media
+    // slot / letterbox spacing of loaded thumbnail card #780000!
+    let bg_input = shell.content_palette().bg_input;
+    let slot_zone = egui::Rect::from_min_max(
+        egui::pos2(f0.min.x + 4.0, f0.min.y + 4.0),
+        egui::pos2(f0.max.x - 4.0, f0.min.y + 160.0),
+    );
+    fn has_untextured_bg_input_rect_in_slot(
+        shapes: &[egui::epaint::ClippedShape],
+        zone: egui::Rect,
+        bg_input: egui::Color32,
+    ) -> bool {
+        fn walk(
+            shape: &egui::epaint::Shape,
+            zone: egui::Rect,
+            bg_input: egui::Color32,
+        ) -> bool {
+            match shape {
+                egui::epaint::Shape::Rect(r) => {
+                    r.brush.is_none() && r.fill == bg_input && zone.contains_rect(r.rect)
+                }
+                egui::epaint::Shape::Vec(v) => v.iter().any(|s| walk(s, zone, bg_input)),
+                _ => false,
+            }
+        }
+        shapes.iter().any(|c| walk(&c.shape, zone, bg_input))
+    }
+    assert!(
+        !has_untextured_bg_input_rect_in_slot(&out_fixed.shapes, slot_zone, bg_input),
+        "Fixed catalog card with loaded thumbnail must NOT paint a background color in the 150x150 image slot/spacing!"
+    );
 
     for (no, fr) in [
         (780_001, f1),

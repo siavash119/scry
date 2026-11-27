@@ -430,7 +430,7 @@ impl PluginView<ChanCore> for ChanEguiView {
         target_tab: Option<TabId>,
         snap: PluginSnapshot<'_, ChanRoute, TabSession, MediaStore>,
         palette: &AppPalette,
-        _is_detached: bool,
+        is_detached: bool,
         emit: &mut dyn FnMut(Message),
     ) -> Option<EguiPanelMeta> {
         if panel_key != QUICK_REPLY_PANEL_KEY {
@@ -454,6 +454,7 @@ impl PluginView<ChanCore> for ChanEguiView {
             core,
             snap,
             tid,
+            is_detached,
             palette,
             &mut out_messages,
         );

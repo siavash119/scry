@@ -245,7 +245,7 @@ fn test_quick_reply_docked_and_detached_composer_quoting_destinations_and_previe
     assert!(contains_rendered_substr(&out_open, "Keep Open"));
     assert!(contains_rendered_substr(&out_open, "Sage"));
     assert!(contains_rendered_substr(&out_open, "✏ Edit"));
-    assert!(contains_rendered_substr(&out_open, "👁 Preview"));
+    assert!(contains_rendered_substr(&out_open, "Preview"));
     assert!(contains_rendered_substr(&out_open, "Spoiler"));
     assert!(contains_rendered_substr(&out_open, "Randomize Filename"));
     assert!(contains_rendered_substr(&out_open, "Post Reply"));
@@ -298,8 +298,8 @@ fn test_quick_reply_docked_and_detached_composer_quoting_destinations_and_previe
         Some("sage")
     );
 
-    // Switch to Preview mode by clicking "👁 Preview"
-    let preview_pos = find_text_center(&out_sage, "👁 Preview").expect("Preview button");
+    // Switch to Preview mode by clicking "Preview"
+    let preview_pos = find_text_center(&out_sage, "Preview").expect("Preview button");
     let out_preview = click_at(&mut shell, &ctx, screen, preview_pos);
     assert!(
         shell
@@ -1484,35 +1484,54 @@ fn test_quick_reply_trilinear_mipmap_textures_and_custom_site_signin_label() {
 
     let out = shell.run_headless_frame(&ctx, frame_input());
     assert!(
-        contains_rendered_substr(&out, "🌐 1. Open sys.customboard.example/signin"),
-        "Sign-in button must derive host from ChanSite::signin_url(), got texts: {:?}",
+        !contains_rendered_substr(&out, "Verify Email")
+            && !contains_rendered_substr(&out, "Paste Cookie")
+            && !contains_rendered_substr(&out, "Paste 4chan_pass"),
+        "Quick Reply must not render Verify Email or Paste Cookie buttons, got texts: {:?}",
         rendered_texts(&out)
     );
     assert!(
-        !contains_rendered_substr(&out, "sys.4chan.org/signin"),
-        "Sign-in button must not hardcode sys.4chan.org/signin when ChanSite is customized"
+        contains_rendered_substr(&out, "🔐 Auth Settings"),
+        "Quick Reply email verification error must direct the user to Auth Settings, got texts: {:?}",
+        rendered_texts(&out)
     );
 
     // Inspect allocated `chan_qr_` textures in `ctx.tex_manager()` for trilinear mipmapping
     let expected_opts = bough_egui::trilinear_mipmap_texture_options();
-    let tex_mgr = ctx.tex_manager();
-    let reader = tex_mgr.read();
-    let qr_textures: Vec<_> = reader
-        .allocated()
-        .filter(|(_, meta)| meta.name.starts_with("chan_qr_"))
-        .collect();
-    assert!(
-        qr_textures.len() >= 3,
-        "Expected clipboard preview + fg + bg CAPTCHA textures allocated (got {})",
-        qr_textures.len()
-    );
-    for (_, meta) in qr_textures {
-        assert_eq!(
-            meta.options, expected_opts,
-            "QuickReply texture '{}' must use trilinear_mipmap_texture_options()",
-            meta.name
+    {
+        let tex_mgr = ctx.tex_manager();
+        let reader = tex_mgr.read();
+        let qr_textures: Vec<_> = reader
+            .allocated()
+            .filter(|(_, meta)| meta.name.starts_with("chan_qr_"))
+            .collect();
+        assert!(
+            qr_textures.len() >= 3,
+            "Expected clipboard preview + fg + bg CAPTCHA textures allocated (got {})",
+            qr_textures.len()
         );
+        for (_, meta) in qr_textures {
+            assert_eq!(
+                meta.options, expected_opts,
+                "QuickReply texture '{}' must use trilinear_mipmap_texture_options()",
+                meta.name
+            );
+        }
     }
+
+    // Clicking `🔐 Auth Settings` opens the `chan:auth` Settings section where custom `signin_url()` is rendered
+    let auth_settings_pos =
+        find_text_center(&out, "🔐 Auth Settings").expect("🔐 Auth Settings button");
+    let out_settings = click_at(&mut shell, &ctx, screen, auth_settings_pos);
+    assert!(
+        contains_rendered_substr(&out_settings, "🌐 Open sys.customboard.example/signin"),
+        "Auth Settings sign-in button must derive host from ChanSite::signin_url(), got texts: {:?}",
+        rendered_texts(&out_settings)
+    );
+    assert!(
+        !contains_rendered_substr(&out_settings, "sys.4chan.org/signin"),
+        "Auth Settings sign-in button must not hardcode sys.4chan.org/signin when ChanSite is customized"
+    );
 }
 
 #[test]
@@ -2142,6 +2161,268 @@ fn test_egui_quoting_posts_inserts_at_cursor_position_not_at_end() {
         ">>7502\nFirst line\n>>7501\nMiddle reply\nSecond line",
         "Clicking #7502 with cursor at document start must insert at byte 0, not at end"
     );
+}
+
+#[test]
+fn test_egui_quick_reply_min_dimensions_narrow_wrapping_and_dismissible_notifications() {
+    use rschan::core::{QUICK_REPLY_MIN_HEIGHT, QUICK_REPLY_MIN_WIDTH};
+    use rschan::model::api::PostSubmissionOutcome;
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_qr_min_size_wrap_dismiss");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/7600");
+    send_thread_loaded(
+        &mut shell,
+        false,
+        tab_id,
+        "g",
+        7600,
+        Thread::new(vec![Post {
+            no: 7600,
+            resto: 0,
+            sub: Some("QR Layout Test".to_string()),
+            com: Some("OP".to_string()),
+            ..Default::default()
+        }]),
+    );
+    shell.run_headless_frame(&ctx, raw());
+
+    // Open Quick Reply with Keep Open ON, detach into standalone viewport, and verify min dimensions!
+    press_key(&mut shell, &ctx, screen, egui::Key::Q, egui::Modifiers::NONE);
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(tab_id, QuickReplyMessage::ToggleKeepOpen),
+    );
+    press_key(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::D,
+        egui::Modifiers {
+            alt: true,
+            ..Default::default()
+        },
+    );
+    shell.run_headless_frame(&ctx, raw());
+
+    let meta = shell
+        .panel_meta(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, Some(tab_id))
+        .expect("Quick Reply panel_meta");
+    assert_eq!(meta.min_width, QUICK_REPLY_MIN_WIDTH);
+    assert_eq!(meta.min_height, QUICK_REPLY_MIN_HEIGHT);
+
+    let panel_id = DockablePanelId::for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, tab_id);
+    let panel_vp = panel_id.viewport_id();
+
+    // Populate both `status_info` ("✓ Post #7699 submitted!") and an Email Verification `status_error`
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(
+            tab_id,
+            QuickReplyMessage::PostSubmitted {
+                tab_id,
+                is_new_thread: false,
+                password: "pw".to_string(),
+                subject: String::new(),
+                comment: "Test reply".to_string(),
+                result: Ok(PostSubmissionOutcome {
+                    board: "g".to_string(),
+                    post_no: 7699,
+                    thread_no: 7600,
+                    set_cookies: Vec::new(),
+                }),
+            },
+        ),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(
+            tab_id,
+            QuickReplyMessage::PostSubmitted {
+                tab_id,
+                is_new_thread: false,
+                password: "pw".to_string(),
+                subject: String::new(),
+                comment: "Blocked attempt".to_string(),
+                result: Err(
+                    "Verification required: please verify your email via sys.4chan.org/signin"
+                        .to_string(),
+                ),
+            },
+        ),
+    );
+
+    // Render detached Quick Reply at a tight 240x240 viewport inner_rect -> shell must clamp stored size to `>= 360x420`!
+    let cramped_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240.0, 240.0));
+    let mut cramped_in = raw();
+    cramped_in.viewports.insert(
+        panel_vp,
+        egui::ViewportInfo {
+            inner_rect: Some(cramped_rect),
+            ..Default::default()
+        },
+    );
+    shell.run_headless_frame(&ctx, cramped_in);
+    let saved_prefs = shell
+        .settings()
+        .dockable_panels
+        .get("chan:quick_reply")
+        .expect("saved chan:quick_reply prefs");
+    assert!(
+        saved_prefs.width >= QUICK_REPLY_MIN_WIDTH - 0.5
+            && saved_prefs.height >= QUICK_REPLY_MIN_HEIGHT - 0.5,
+        "Detached Quick Reply resize must clamp to min {}x{}, got {}x{}",
+        QUICK_REPLY_MIN_WIDTH,
+        QUICK_REPLY_MIN_HEIGHT,
+        saved_prefs.width,
+        saved_prefs.height
+    );
+
+    // Dock back into main window at exact 360x420 min size and verify both banners render & can be closed via `✕`!
+    press_key(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::D,
+        egui::Modifiers {
+            alt: true,
+            ..Default::default()
+        },
+    );
+    let mut out_banners = shell.run_headless_frame(&ctx, raw());
+    for _ in 0..2 {
+        out_banners = shell.run_headless_frame(&ctx, raw());
+    }
+    assert!(contains_rendered_substr(
+        &out_banners,
+        "Posted #7699"
+    ));
+    assert!(contains_rendered_substr(
+        &out_banners,
+        "Verification required"
+    ));
+    assert!(contains_rendered_substr(&out_banners, "🔐 Auth Settings"));
+    assert!(!contains_rendered_substr(&out_banners, "Verify Email"));
+    assert!(!contains_rendered_substr(&out_banners, "Paste Cookie"));
+
+    // Verify docked Quick Reply renders a single compact Iced-style header bar (not a double header)
+    let hdr_title_pos =
+        find_text_center(&out_banners, "✏ Reply — /g/ #7600").expect("docked header title");
+    let hdr_detach_pos =
+        find_text_center(&out_banners, "↗ Detach").expect("docked header detach button");
+    let keep_open_pos =
+        find_text_center(&out_banners, "📌 Keep Open").expect("Row 1 Keep Open button");
+    assert!(
+        (hdr_title_pos.y - hdr_detach_pos.y).abs() < 4.0,
+        "Docked header title ({:?}) and ↗ Detach ({:?}) must share a single compact header row",
+        hdr_title_pos,
+        hdr_detach_pos
+    );
+    assert!(
+        keep_open_pos.y - hdr_title_pos.y < 42.0,
+        "Docked header bar must stay compact (< 42px to first form row, got {:.1}px)",
+        keep_open_pos.y - hdr_title_pos.y
+    );
+
+    // Verify `✏ Edit` and `Preview` are right-aligned to the right of `Comment (...)` and `Subj`
+    let subj_pos = find_text_center(&out_banners, "Subj").expect("Subj toggle");
+    let edit_pos = find_text_center(&out_banners, "✏ Edit").expect("✏ Edit toggle");
+    let preview_pos = find_text_center(&out_banners, "Preview").expect("Preview toggle");
+    assert!(
+        edit_pos.x > subj_pos.x + 20.0 && preview_pos.x > edit_pos.x + 20.0,
+        "✏ Edit ({:?}) and Preview ({:?}) must be right-aligned after Subj ({:?})",
+        edit_pos,
+        preview_pos,
+        subj_pos
+    );
+    assert!(
+        (edit_pos.y - preview_pos.y).abs() < 4.0,
+        "✏ Edit ({:?}) and Preview ({:?}) must sit on the same row",
+        edit_pos,
+        preview_pos
+    );
+
+    // Find the `✕` button on the same y-band as `"Posted #7699"` and click it!
+    let info_pos =
+        find_text_center(&out_banners, "Posted #7699").expect("info banner text");
+    let err_pos =
+        find_text_center(&out_banners, "Verification required").expect("error banner text");
+
+    fn find_close_btn_near_y(output: &egui::FullOutput, target_y: f32) -> Option<egui::Pos2> {
+        let mut best: Option<(f32, egui::Pos2)> = None;
+        fn walk(
+            shape: &egui::epaint::Shape,
+            target_y: f32,
+            best: &mut Option<(f32, egui::Pos2)>,
+        ) {
+            match shape {
+                egui::epaint::Shape::Text(ts) if ts.galley.text().trim() == "✕" => {
+                    let center = ts.pos + ts.galley.size() * 0.5;
+                    let dy = (center.y - target_y).abs();
+                    if dy < 24.0 && best.is_none_or(|(b_dy, _)| dy < b_dy) {
+                        *best = Some((dy, center));
+                    }
+                }
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        walk(s, target_y, best);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for cs in &output.shapes {
+            walk(&cs.shape, target_y, &mut best);
+        }
+        best.map(|(_, p)| p)
+    }
+
+    let dismiss_info_pos =
+        find_close_btn_near_y(&out_banners, info_pos.y).expect("✕ button on status_info banner");
+    let out_after_info_close = click_at(&mut shell, &ctx, screen, dismiss_info_pos);
+    assert!(
+        !contains_rendered_substr(&out_after_info_close, "Posted #7699"),
+        "Clicking ✕ on status_info must dismiss 'Posted #7699'"
+    );
+    assert!(
+        contains_rendered_substr(&out_after_info_close, "Verification required"),
+        "Dismissing status_info must leave status_error intact until dismissed"
+    );
+
+    let err_pos2 = find_text_center(&out_after_info_close, "Verification required")
+        .expect("error banner still visible");
+    let dismiss_err_pos = find_close_btn_near_y(&out_after_info_close, err_pos2.y)
+        .expect("✕ button on status_error banner");
+    let out_after_err_close = click_at(&mut shell, &ctx, screen, dismiss_err_pos);
+    assert!(
+        !contains_rendered_substr(&out_after_err_close, "Verification required"),
+        "Clicking ✕ on status_error must dismiss error banner"
+    );
+
+    let out_settled = shell.run_headless_frame(&ctx, raw());
+    let post_reply_pos =
+        find_text_center(&out_settled, "Post Reply").expect("Post Reply button");
+    let prefs_settled = shell
+        .settings()
+        .dockable_panels
+        .get("chan:quick_reply")
+        .expect("settled chan:quick_reply prefs");
+    let panel_bottom_y = prefs_settled.y.unwrap_or(0.0) + prefs_settled.height;
+    assert!(
+        panel_bottom_y - post_reply_pos.y <= 26.0,
+        "Post Reply button ({:?}) must sit flush against bottom padding of Quick Reply panel (bottom_y={:.1}, gap={:.1}px)",
+        post_reply_pos,
+        panel_bottom_y,
+        panel_bottom_y - post_reply_pos.y
+    );
+    let _ = err_pos;
 }
 
 

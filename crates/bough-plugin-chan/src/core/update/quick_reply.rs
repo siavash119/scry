@@ -16,6 +16,10 @@ use crate::model::session::{
 use crate::model::tab::{ChanRoute, TabId, TabKind};
 
 pub const QUICK_REPLY_PANEL_KEY: &str = "quick_reply";
+pub const QUICK_REPLY_MIN_WIDTH: f32 = 360.0;
+pub const QUICK_REPLY_MIN_HEIGHT: f32 = 420.0;
+pub const QUICK_REPLY_DEFAULT_WIDTH: f32 = 450.0;
+pub const QUICK_REPLY_DEFAULT_HEIGHT: f32 = 480.0;
 
 fn clean_thread_label_suffix(board_code: &str, thread_no: u64, raw: &str) -> String {
     let b = board_code.trim_matches('/');
@@ -1312,30 +1316,13 @@ impl ChanCore {
                 }
 
                 let thread_no = thread_no_opt.unwrap_or(0);
-                let allow_acct = self.use_account_cookies_in_private_tabs;
-                let cookie_header = self.cookie_store.shared().cookie_header_for_url(
-                    &self.settings.site.captcha_url(&board_code, thread_no),
-                    is_priv,
-                    allow_acct,
-                );
-                let ticket = self.cookie_store.captcha_ticket_for_tab(is_priv, allow_acct);
-                let ua = self.cookie_store.shared().user_agent_for_url_in_context(
-                    &self.settings.site.captcha_url(&board_code, thread_no),
-                    &self.effective_default_user_agent(),
-                    is_priv,
-                );
+                let ticket = self.cookie_store.captcha_ticket_for_tab(is_priv);
                 let scoped_repo = self.repo.scoped(is_priv);
                 let tab_id = target_id;
                 PluginTask::perform(
                     async move {
                         scoped_repo
-                            .fetch_captcha_with_ticket(
-                                &board_code,
-                                thread_no,
-                                ticket.as_deref(),
-                                &ua,
-                                cookie_header.as_deref(),
-                            )
+                            .fetch_captcha_with_ticket(&board_code, thread_no, ticket.as_deref())
                             .await
                     },
                     move |result| {
@@ -1364,10 +1351,7 @@ impl ChanCore {
                     }
                     self.settings_state.sync_cookies(&self.cookie_store);
                 }
-                let has_ticket = self
-                    .cookie_store
-                    .captcha_ticket_for_tab(tab_priv, self.use_account_cookies_in_private_tabs)
-                    .is_some();
+                let has_ticket = self.cookie_store.captcha_ticket_for_tab(tab_priv).is_some();
                 let now = Instant::now();
                 let outcome = tabs
                     .entry_or_default(tab_id, tab_priv)
@@ -1418,28 +1402,10 @@ impl ChanCore {
                     return PluginTask::none();
                 };
 
-                let post_url = self.settings.site.post_url(&board_code);
-                let cookie_header = self.cookie_store.shared().cookie_header_for_url(
-                    &post_url,
-                    is_priv,
-                    self.use_account_cookies_in_private_tabs,
-                );
-                let ua = self
-                    .cookie_store
-                    .shared()
-                    .user_agent_for_url_in_context(
-                        &post_url,
-                        &self.effective_default_user_agent(),
-                        is_priv,
-                    );
                 let scoped_repo = self.repo.scoped(is_priv);
                 let tab_id = target_id;
                 PluginTask::perform(
-                    async move {
-                        scoped_repo
-                            .submit_post(&req, &ua, cookie_header.as_deref())
-                            .await
-                    },
+                    async move { scoped_repo.submit_post(&req).await },
                     move |result| {
                         Message::QuickReplyForTab(
                             tab_id,
@@ -1658,28 +1624,10 @@ impl ChanCore {
                 let post_no = req.post_no;
                 let board_code = req.board.clone();
                 let actual_img_only = req.image_only;
-                let del_url = self.settings.site.delete_url(&board_code);
-                let cookie_header = self.cookie_store.shared().cookie_header_for_url(
-                    &del_url,
-                    is_priv,
-                    self.use_account_cookies_in_private_tabs,
-                );
-                let ua = self
-                    .cookie_store
-                    .shared()
-                    .user_agent_for_url_in_context(
-                        &del_url,
-                        &self.effective_default_user_agent(),
-                        is_priv,
-                    );
                 let scoped_repo = self.repo.scoped(is_priv);
                 let tab_id = target_id;
                 PluginTask::perform(
-                    async move {
-                        scoped_repo
-                            .delete_post(&req, &ua, cookie_header.as_deref())
-                            .await
-                    },
+                    async move { scoped_repo.delete_post(&req).await },
                     move |result| {
                         Message::QuickReplyForTab(
                             tab_id,
@@ -1769,13 +1717,6 @@ impl ChanCore {
                     let _ = self.cookie_store.save();
                 }
                 self.settings_state.sync_cookies(&self.cookie_store);
-                if !is_priv
-                    && let Some(ua) = extracted_ua
-                {
-                    self.settings.user_agent = ua.clone();
-                    self.settings_state.user_agent_input = ua;
-                    out.save_settings = true;
-                }
                 let has_4chan_pass = self.cookie_store.has_posting_cookie();
                 tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
                     d.status_error = None;
@@ -1794,6 +1735,16 @@ impl ChanCore {
             QuickReplyMessage::OpenAuthSettings => {
                 self.settings_state.sync_cookies(&self.cookie_store);
                 out.open_settings_section = Some("chan:auth".to_string());
+                PluginTask::none()
+            }
+            QuickReplyMessage::DismissStatusInfo => {
+                tabs.entry_or_default(target_id, is_priv)
+                    .update_draft(|d| d.status_info = None);
+                PluginTask::none()
+            }
+            QuickReplyMessage::DismissStatusError => {
+                tabs.entry_or_default(target_id, is_priv)
+                    .update_draft(|d| d.status_error = None);
                 PluginTask::none()
             }
         }

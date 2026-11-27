@@ -291,11 +291,6 @@ fn render_catalog_card(
                 && media_store.is_media_available(key.clone())
             {
                 record_tab_private_media(cui.ctx(), tab_id, key);
-                if gallery_layout_mode == GalleryLayoutMode::Fixed {
-                    let frame_rect = Rect::from_center_size(slot_rect.center(), Vec2::new(150.0, 150.0));
-                    cui.painter_at(slot_rect)
-                        .rect_filled(frame_rect, CornerRadius::same(4), p.bg_input);
-                }
                 let img_rect = Rect::from_center_size(slot_rect.center(), Vec2::new(tw, th));
                 let mut img_ui = cui.new_child(
                     UiBuilder::new()
@@ -311,11 +306,12 @@ fn render_catalog_card(
                         .corner_radius(CornerRadius::same(4)),
                 );
             } else {
-                let ph_w = match gallery_layout_mode {
-                    GalleryLayoutMode::Tight => tw,
-                    GalleryLayoutMode::Fixed => 150.0,
+                let ph_h = if thread.has_file() {
+                    th.max(28.0)
+                } else {
+                    64.0
                 };
-                let ph_rect = Rect::from_center_size(slot_rect.center(), Vec2::new(ph_w, slot_h));
+                let ph_rect = Rect::from_center_size(slot_rect.center(), Vec2::new(tw, ph_h));
                 cui.painter_at(slot_rect).rect(
                     ph_rect,
                     CornerRadius::same(4),

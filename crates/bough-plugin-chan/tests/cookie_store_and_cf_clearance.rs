@@ -1333,4 +1333,156 @@ fn test_private_tab_inline_banner_imports_stay_in_ephemeral_overlay_and_purge_on
     );
 }
 
+#[tokio::test]
+async fn test_global_ua_two_tier_precedence_login_pass_reset_all_and_request_cookies_json() {
+    let sandbox = bough_core::TestSandbox::new("chan_two_tier_ua_pass_and_request_cookies");
+    let profile = ShellProfile::sandboxed("bough", "bough", false, sandbox.path());
+
+    let auth_server = LoopbackMockServer::spawn("127.0.0.1", |_req| {
+        (
+            200,
+            vec![(
+                "Set-Cookie".to_string(),
+                "pass_id=loopback_pass_tok; Path=/".to_string(),
+            )],
+            br#"{"status":"SUCCESS","message":"Your device is now authorized."}"#.to_vec(),
+        )
+    });
+
+    let mut settings = SettingsController::load(profile.clone());
+    let mut router = RuntimeRouter::new();
+    router.register_plugin(ChanCore::new_plugin());
+    let _ = router.init_all(settings.profile(), settings.shell_settings());
+
+    // 1. Import DevTools `"Request Cookies"` JSON for `4chan.org` via Session & Privacy domain targeting
+    let request_cookies_json = r#"{
+    "Request Cookies": {
+        "__cf_bm": "bm_tok",
+        "_cfuvid": "uvid_tok",
+        "_tcs": "tcs_tok",
+        "4chan_pass": "verified_pass_tok",
+        "cf_clearance": "cf_tok",
+        "csrf": "csrf_tok"
+    }
+}"#;
+    let _ = settings.handle(
+        SettingsEvent::ui(
+            ShellSettingsMessage::SetCookieImportDomain("4chan.org".to_string()),
+            false,
+        ),
+        &mut router,
+    );
+    let _ = settings.handle(
+        SettingsEvent::ui(
+            ShellSettingsMessage::SetCookieImportText(request_cookies_json.to_string()),
+            false,
+        ),
+        &mut router,
+    );
+    let _ = settings.handle(
+        SettingsEvent::ui(ShellSettingsMessage::ImportCookiesFromText, false),
+        &mut router,
+    );
+
+    // 2. Set custom Global Default User-Agent -> applies to BOTH 4chan.org and ExternalArchive
+    let _ = settings.handle(
+        SettingsEvent::ui(
+            ShellSettingsMessage::SetDefaultUserAgent("GlobalFirefox/140.0".to_string()),
+            false,
+        ),
+        &mut router,
+    );
+    {
+        let chan = router.plugin::<ChanCore>(CHAN_PLUGIN_ID).expect("chan");
+        assert_eq!(
+            chan.cookie_store
+                .chan_cookie_value("4chan_pass")
+                .as_deref(),
+            Some("verified_pass_tok")
+        );
+        assert_eq!(
+            chan.cookie_store
+                .chan_cookie_value("cf_clearance")
+                .as_deref(),
+            Some("cf_tok")
+        );
+        let pub_repo = chan.repo.scoped(false);
+        assert_eq!(
+            pub_repo.effective_user_agent_for_url("https://boards.4chan.org/g/"),
+            "GlobalFirefox/140.0"
+        );
+        assert_eq!(
+            pub_repo.effective_user_agent_for_url("https://desuarchive.org/g/"),
+            "GlobalFirefox/140.0"
+        );
+    }
+
+    // 3. Configure loopback ChanSite, bind a per-domain User-Agent override on `127.0.0.1`,
+    //    and verify `authenticate_pass` (`LoginPass`) sends the bound domain UA + cookies while
+    //    `desuarchive.org` stays on the global UA!
+    {
+        let chan_mut = router
+            .plugin_mut::<ChanCore>(CHAN_PLUGIN_ID)
+            .expect("chan_mut");
+        chan_mut.settings.site.api_base = auth_server.base_url();
+        chan_mut.settings.site.sys_base = auth_server.base_url();
+        chan_mut.settings.site.image_base = auth_server.base_url();
+        chan_mut.settings.site.static_base = auth_server.base_url();
+        chan_mut.settings.enforce_rate_limits = false;
+        chan_mut.rebuild_repo_transport();
+        chan_mut
+            .cookie_store
+            .import_for_domain("Cookie: cf_clearance=loopback_cf", Some("127.0.0.1"));
+    }
+    settings.set_cookie_domain_user_agent(
+        CHAN_PLUGIN_ID,
+        "127.0.0.1",
+        "BoundPassUA/9.9",
+        &mut router,
+    );
+    {
+        let chan = router.plugin::<ChanCore>(CHAN_PLUGIN_ID).expect("chan");
+        let scoped = chan.repo.scoped(false);
+        let pass_res = scoped
+            .authenticate_pass("TOK123", "4567")
+            .await
+            .expect("loopback authenticate_pass");
+        assert!(
+            pass_res
+                .set_cookies
+                .iter()
+                .any(|c| c.contains("pass_id=loopback_pass_tok"))
+        );
+        let reqs = auth_server.recorded();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(
+            reqs[0].headers.get("user-agent").map(String::as_str),
+            Some("BoundPassUA/9.9"),
+            "authenticate_pass must honor per-domain bound User-Agent from CookieStore"
+        );
+        assert_eq!(
+            reqs[0].headers.get("cookie").map(String::as_str),
+            Some("cf_clearance=loopback_cf"),
+            "authenticate_pass must send RFC 6265 domain-matched Cookie header"
+        );
+        assert_eq!(
+            scoped.effective_user_agent_for_url("https://desuarchive.org/g/"),
+            "GlobalFirefox/140.0",
+            "Per-domain override on 127.0.0.1 must not affect ExternalArchive domains"
+        );
+    }
+
+    // 4. `reset_all` resets global fallback User-Agent back to `DEFAULT_SHELL_USER_AGENT` immediately
+    let _ = settings.reset_all(&mut router);
+    {
+        let chan = router.plugin::<ChanCore>(CHAN_PLUGIN_ID).expect("chan");
+        assert_eq!(
+            chan.repo
+                .scoped(false)
+                .effective_user_agent_for_url("https://desuarchive.org/g/"),
+            DEFAULT_SHELL_USER_AGENT
+        );
+    }
+}
+
 

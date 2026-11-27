@@ -90,8 +90,6 @@ pub(crate) struct ChanClient {
     external_archives: Arc<RwLock<Vec<ExternalArchiveProvider>>>,
     auto_archive: Arc<AtomicBool>,
     cookie_store: bough_runtime::SharedCookieStore,
-    default_user_agent: Arc<RwLock<String>>,
-    use_account_cookies_in_private_tabs: Arc<AtomicBool>,
     is_sandboxed: Arc<AtomicBool>,
     is_private_scope: bool,
 }
@@ -205,10 +203,6 @@ impl ChanClient {
                 &fallback_dom,
                 &specs,
             ),
-            default_user_agent: Arc::new(RwLock::new(
-                bough_core::DEFAULT_SHELL_USER_AGENT.to_string(),
-            )),
-            use_account_cookies_in_private_tabs: Arc::new(AtomicBool::new(false)),
             is_sandboxed: Arc::new(AtomicBool::new(false)),
             is_private_scope: false,
         }
@@ -232,10 +226,6 @@ impl ChanClient {
                 &fallback_dom,
                 &specs,
             ),
-            default_user_agent: Arc::new(RwLock::new(
-                bough_core::DEFAULT_SHELL_USER_AGENT.to_string(),
-            )),
-            use_account_cookies_in_private_tabs: Arc::new(AtomicBool::new(false)),
             is_sandboxed: Arc::new(AtomicBool::new(true)),
             is_private_scope: false,
         }
@@ -262,39 +252,19 @@ impl ChanClient {
     }
 
     pub fn default_user_agent(&self) -> String {
-        self.default_user_agent
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.cookie_store.default_user_agent()
     }
 
     pub fn set_default_user_agent(&self, ua: impl Into<String>) {
-        let cleaned = ua
-            .into()
-            .chars()
-            .filter(|&c| c != '\r' && c != '\n')
-            .collect::<String>();
-        let trimmed = cleaned.trim();
-        let next = if trimmed.is_empty() {
-            bough_core::DEFAULT_SHELL_USER_AGENT.to_string()
-        } else {
-            trimmed.to_string()
-        };
-        let mut guard = self
-            .default_user_agent
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
-        *guard = next;
+        self.cookie_store.set_default_user_agent(ua);
     }
 
     pub fn use_account_cookies_in_private_tabs(&self) -> bool {
-        self.use_account_cookies_in_private_tabs
-            .load(Ordering::Acquire)
+        self.cookie_store.use_account_cookies_in_private_tabs()
     }
 
     pub fn set_use_account_cookies_in_private_tabs(&self, enabled: bool) {
-        self.use_account_cookies_in_private_tabs
-            .store(enabled, Ordering::Release);
+        self.cookie_store.set_use_account_cookies_in_private_tabs(enabled);
     }
 
     pub fn is_sandboxed(&self) -> bool {
@@ -306,21 +276,17 @@ impl ChanClient {
     }
 
     /// Resolves the outgoing `User-Agent` for `url`, preferring any per-domain bound `User-Agent`
-    /// in [`bough_runtime::SharedCookieStore`] over `default_user_agent`.
+    /// in [`bough_runtime::SharedCookieStore`] over the global `default_user_agent`.
     pub fn effective_user_agent_for_url(&self, url: &str) -> String {
-        let fallback = self.default_user_agent();
         self.cookie_store
-            .user_agent_for_url_in_context(url, &fallback, self.is_private_scope)
+            .effective_user_agent_for_url(url, self.is_private_scope)
     }
 
     /// Resolves the outgoing RFC 6265 domain-matched `Cookie` header for `url` under this handle's
     /// `(is_private_scope, use_account_cookies_in_private_tabs)` policy.
     pub fn effective_cookie_header_for_url(&self, url: &str) -> Option<String> {
-        self.cookie_store.cookie_header_for_url(
-            url,
-            self.is_private_scope,
-            self.use_account_cookies_in_private_tabs(),
-        )
+        self.cookie_store
+            .effective_cookie_header_for_url(url, self.is_private_scope)
     }
 
     fn cookie_domain_for_url(&self, url: &str) -> String {
@@ -424,9 +390,6 @@ impl ChanClient {
     pub fn share_session_state_from(&mut self, other: &ChanClient) {
         self.rate_limiter = Arc::clone(&other.rate_limiter);
         self.cookie_store = other.cookie_store.clone();
-        self.default_user_agent = Arc::clone(&other.default_user_agent);
-        self.use_account_cookies_in_private_tabs =
-            Arc::clone(&other.use_account_cookies_in_private_tabs);
         self.is_sandboxed = Arc::clone(&other.is_sandboxed);
     }
 
@@ -2576,8 +2539,6 @@ impl ChanClient {
         board: &str,
         thread_no: u64,
         ticket: Option<&str>,
-        user_agent: &str,
-        cookie_header: Option<&str>,
     ) -> Result<super::posting::CaptchaChallenge, String> {
         let url = self.site.captcha_url_with_ticket(board, thread_no, ticket);
         match &self.transport {
@@ -2594,14 +2555,8 @@ impl ChanClient {
                     .acquire_api_slot(&RateLimitOrigin::ChanSite, RequestPriority::Interactive)
                     .await;
                 log_web_request("GET", &url);
-                let eff_ua = if user_agent.trim().is_empty() {
-                    self.effective_user_agent_for_url(&url)
-                } else {
-                    user_agent.to_string()
-                };
-                let eff_cookies = cookie_header
-                    .map(str::to_string)
-                    .or_else(|| self.effective_cookie_header_for_url(&url));
+                let eff_ua = self.effective_user_agent_for_url(&url);
+                let eff_cookies = self.effective_cookie_header_for_url(&url);
                 let mut req = client
                     .get(&url)
                     .header("User-Agent", eff_ua)
@@ -2638,7 +2593,7 @@ impl ChanClient {
                         self.cookie_store.mark_cf_challenged(&domain);
                     }
                     return Err(format!(
-                        "HTTP {} (Cloudflare challenge) — copy your browser's requestHeaders / cf_clearance and matching User-Agent into Settings → Auth & Posting.",
+                        "HTTP {} (Cloudflare challenge) — import your browser's cf_clearance and matching User-Agent in Settings → Session & Privacy.",
                         status
                     ));
                 }
@@ -2654,8 +2609,6 @@ impl ChanClient {
     pub async fn submit_post(
         &self,
         post_req: &super::posting::PostSubmissionRequest,
-        user_agent: &str,
-        cookie_header: Option<&str>,
     ) -> Result<super::posting::PostSubmissionOutcome, String> {
         let url = self.site.post_url(&post_req.board);
         let (content_type, body_bytes) = super::posting::build_multipart_post_body(post_req)?;
@@ -2709,14 +2662,8 @@ impl ChanClient {
                     .acquire_api_slot(&RateLimitOrigin::ChanSite, RequestPriority::Interactive)
                     .await;
                 log_web_request("POST", &url);
-                let eff_ua = if user_agent.trim().is_empty() {
-                    self.effective_user_agent_for_url(&url)
-                } else {
-                    user_agent.to_string()
-                };
-                let eff_cookies = cookie_header
-                    .map(str::to_string)
-                    .or_else(|| self.effective_cookie_header_for_url(&url));
+                let eff_ua = self.effective_user_agent_for_url(&url);
+                let eff_cookies = self.effective_cookie_header_for_url(&url);
                 let mut req = client
                     .post(&url)
                     .header("User-Agent", eff_ua)
@@ -2776,8 +2723,6 @@ impl ChanClient {
         &self,
         token: &str,
         pin: &str,
-        user_agent: &str,
-        cookie_header: Option<&str>,
     ) -> Result<super::posting::PassAuthOutcome, String> {
         let url = self.site.auth_url();
         let form_body = format!(
@@ -2806,14 +2751,8 @@ impl ChanClient {
                     .acquire_api_slot(&RateLimitOrigin::ChanSite, RequestPriority::Interactive)
                     .await;
                 log_web_request("POST", &url);
-                let eff_ua = if user_agent.trim().is_empty() {
-                    self.effective_user_agent_for_url(&url)
-                } else {
-                    user_agent.to_string()
-                };
-                let eff_cookies = cookie_header
-                    .map(str::to_string)
-                    .or_else(|| self.effective_cookie_header_for_url(&url));
+                let eff_ua = self.effective_user_agent_for_url(&url);
+                let eff_cookies = self.effective_cookie_header_for_url(&url);
                 let mut req = client
                     .post(&url)
                     .header("User-Agent", eff_ua)
@@ -2860,8 +2799,6 @@ impl ChanClient {
     pub async fn delete_post(
         &self,
         del_req: &super::posting::DeletePostRequest,
-        user_agent: &str,
-        cookie_header: Option<&str>,
     ) -> Result<(), String> {
         let url = self.site.delete_url(&del_req.board);
         let form_body = super::posting::build_delete_form_body(del_req);
@@ -2879,14 +2816,8 @@ impl ChanClient {
                     .acquire_api_slot(&RateLimitOrigin::ChanSite, RequestPriority::Interactive)
                     .await;
                 log_web_request("POST", &url);
-                let eff_ua = if user_agent.trim().is_empty() {
-                    self.effective_user_agent_for_url(&url)
-                } else {
-                    user_agent.to_string()
-                };
-                let eff_cookies = cookie_header
-                    .map(str::to_string)
-                    .or_else(|| self.effective_cookie_header_for_url(&url));
+                let eff_ua = self.effective_user_agent_for_url(&url);
+                let eff_cookies = self.effective_cookie_header_for_url(&url);
                 let mut req = client
                     .post(&url)
                     .header("User-Agent", eff_ua)

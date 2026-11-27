@@ -4182,11 +4182,24 @@ where
             .dockable_panels
             .get(&panel_id.prefs_key())
             .cloned();
+        let (def_w, def_h, min_w, min_h) = self
+            .router
+            .as_ref()
+            .panel_default_geometry(&panel_id.plugin_id, &panel_id.panel_key);
+        let eff_min_w = min_w.max(160.0);
+        let eff_min_h = min_h.max(80.0);
         let can_detach = self.can_detach_panels();
-        self.dockable_panels
+        let st = self
+            .dockable_panels
             .entry(panel_id.clone())
             .or_insert_with(|| {
-                let mut st = LogicalPanelState::default();
+                let mut st = LogicalPanelState {
+                    width: def_w.max(eff_min_w),
+                    height: def_h.max(eff_min_h),
+                    min_width: eff_min_w,
+                    min_height: eff_min_h,
+                    ..LogicalPanelState::default()
+                };
                 if let Some(prefs) = saved {
                     st.docked_pos = prefs.x.zip(prefs.y);
                     st.detached_pos = prefs.detached_x.zip(prefs.detached_y);
@@ -4196,7 +4209,12 @@ where
                     st.always_on_top = prefs.always_on_top;
                 }
                 st
-            })
+            });
+        st.min_width = st.min_width.max(eff_min_w);
+        st.min_height = st.min_height.max(eff_min_h);
+        st.width = st.width.max(st.min_width);
+        st.height = st.height.max(st.min_height);
+        st
     }
 
     fn persist_panel_prefs(&mut self, panel_id: &LogicalPanelId) {

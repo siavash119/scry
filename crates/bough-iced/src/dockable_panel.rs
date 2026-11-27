@@ -3,10 +3,11 @@ use std::collections::HashSet;
 use bough_core::TabId;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
+use iced::advanced::widget::text::Ellipsis;
 use iced::advanced::widget::tree::Tree;
 use iced::advanced::{Shell, Widget as AdvancedWidget, mouse, overlay};
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, column, container, mouse_area, row, scrollable, text};
+use iced::widget::{column, container, mouse_area, row, scrollable, stack, text};
 use iced::{Alignment, Border, Element, Event, Length, Point, Rectangle, Size, Vector, Widget};
 
 use crate::input_capture::capture_focused_keyboard;
@@ -605,6 +606,184 @@ impl<M> AdvancedWidget<M, iced::Theme, iced::Renderer> for FloatingPanelOverlay<
     }
 }
 
+#[derive(Clone, Copy)]
+enum ViewportBridgeMode {
+    Record,
+    Inject { vertical_padding: f32 },
+}
+
+struct PanelViewportBridge<'a, M> {
+    child: Element<'a, M>,
+    shared_height: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    mode: ViewportBridgeMode,
+}
+
+impl<M> iced::advanced::widget::Meta for PanelViewportBridge<'_, M> {}
+
+impl<M> AdvancedWidget<M, iced::Theme, iced::Renderer> for PanelViewportBridge<'_, M> {
+    fn size(&self) -> Size<Length> {
+        match self.mode {
+            ViewportBridgeMode::Record => Size::new(Length::Fill, Length::Fill),
+            ViewportBridgeMode::Inject { .. } => self.child.size(),
+        }
+    }
+
+    fn diff(&mut self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.child));
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) {
+        match self.mode {
+            ViewportBridgeMode::Record => {
+                self.shared_height.store(
+                    limits.max.height.to_bits(),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                self.child.layout(&mut tree.children[0], renderer, limits);
+            }
+            ViewportBridgeMode::Inject { vertical_padding } => {
+                let vh =
+                    f32::from_bits(self.shared_height.load(std::sync::atomic::Ordering::Relaxed));
+                let child_limits = if vh.is_finite() && vh > 0.0 {
+                    layout::Limits::new(
+                        limits.min,
+                        Size::new(limits.max.width, (vh - vertical_padding).max(0.0)),
+                    )
+                } else {
+                    *limits
+                };
+                self.child
+                    .layout(&mut tree.children[0], renderer, &child_limits);
+            }
+        }
+        tree.size = tree.children[0].size;
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        operation.container(None, layout.bounds(), viewport);
+        operation.traverse(&mut |operation| {
+            if let Some((child_layout, child_tree)) = layout.iter_mut(&mut tree.children).next() {
+                self.child
+                    .operate(child_tree, child_layout, viewport, renderer, operation);
+            }
+        });
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        if let Some((child_layout, child_tree)) = layout.iter_mut(&mut tree.children).next() {
+            self.child.update(
+                child_tree,
+                event,
+                child_layout,
+                cursor,
+                renderer,
+                shell,
+                viewport,
+            );
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        let Some((child_layout, child_tree)) = layout.iter(&tree.children).next() else {
+            return mouse::Interaction::None;
+        };
+        self.child
+            .mouse_interaction(child_tree, child_layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        if let Some((child_layout, child_tree)) = layout.iter(&tree.children).next()
+            && child_layout.bounds().intersects(viewport)
+        {
+            self.child.draw(
+                child_tree,
+                renderer,
+                theme,
+                style,
+                child_layout,
+                cursor,
+                viewport,
+            );
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+        window: Size,
+    ) -> Vec<overlay::Element<'b, M, iced::Theme, iced::Renderer>> {
+        let Some((child_layout, child_tree)) = layout.iter_mut(&mut tree.children).next() else {
+            return Vec::new();
+        };
+        self.child
+            .overlay(child_tree, child_layout, renderer, viewport, translation, window)
+    }
+}
+
+fn wrap_panel_body_scroll<'a, M: 'a>(
+    body: Element<'a, M>,
+    smooth_wheel_scrolling: bool,
+) -> Element<'a, M> {
+    let shared_height =
+        std::sync::Arc::new(std::sync::atomic::AtomicU32::new(f32::INFINITY.to_bits()));
+    let injected = PanelViewportBridge {
+        child: body,
+        shared_height: shared_height.clone(),
+        mode: ViewportBridgeMode::Inject {
+            vertical_padding: 16.0,
+        },
+    }
+    .boxed();
+    let scroll_el = scrollable(container(injected).width(Length::Fill).padding([8, 10]))
+        .auto_scroll(true)
+        .smooth_scroll(smooth_wheel_scrolling)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .boxed();
+    PanelViewportBridge {
+        child: scroll_el,
+        shared_height,
+        mode: ViewportBridgeMode::Record,
+    }
+    .boxed()
+}
+
 /// Renders a docked floating panel overlay inside a [`BrowserShell`](crate::BrowserShell) window
 /// with consistent header chrome (`⠿` drag handle, title, badges, optional `📌` Pin toggle,
 /// `—`/`▢` Collapse toggle, `↗ Detach`, `✕` Close) and bottom-right `◢` resize grip.
@@ -630,7 +809,9 @@ pub fn view_docked_panel<'a, M: Clone + 'a>(
                 text("⠿").size(13).color(p.text_muted),
                 text(content.title)
                     .size(13)
+                    .width(Length::Fill)
                     .wrapping(Wrapping::None)
+                    .ellipsis(Ellipsis::End)
                     .color(p.text_primary),
             ]
             .spacing(6)
@@ -643,14 +824,14 @@ pub fn view_docked_panel<'a, M: Clone + 'a>(
     .interaction(iced::mouse::Interaction::Grab)
     .boxed();
 
-    let mut header_row = row![drag_handle_area].spacing(4).align_y(Alignment::Center);
+    let mut controls_row = row![].spacing(4).align_y(Alignment::Center);
     for badge in content.header_badges {
-        header_row = header_row.push(badge);
+        controls_row = controls_row.push(badge);
     }
 
     if allow_pin {
         let is_pinned = effective_state.pinned_tab_id.is_some();
-        header_row = header_row.push(toolbar_toggle_button(
+        controls_row = controls_row.push(toolbar_toggle_button(
             if is_pinned { "📌 Pinned" } else { "📌 Pin" },
             is_pinned,
             &p,
@@ -658,7 +839,7 @@ pub fn view_docked_panel<'a, M: Clone + 'a>(
         ));
     }
 
-    header_row = header_row.push(toolbar_button(
+    controls_row = controls_row.push(toolbar_button(
         if effective_state.is_collapsed {
             "▢"
         } else {
@@ -667,29 +848,43 @@ pub fn view_docked_panel<'a, M: Clone + 'a>(
         &p,
         on_action(DockablePanelAction::ToggleCollapse),
     ));
-    header_row = header_row.push(toolbar_button(
+    controls_row = controls_row.push(toolbar_button(
         "↗ Detach",
         &p,
         on_action(DockablePanelAction::ToggleDetach),
     ));
-    header_row = header_row.push(toolbar_button(
+    controls_row = controls_row.push(toolbar_button(
         "✕",
         &p,
         on_action(DockablePanelAction::Close),
     ));
 
-    let header_bar = container(header_row)
-        .padding([6, 10])
+    let header_inner: Element<'a, M> = if effective_state.width < 340.0 {
+        column![
+            drag_handle_area,
+            controls_row.wrap().vertical_spacing(4).boxed(),
+        ]
+        .spacing(4)
         .width(Length::Fill)
-        .style(move |_theme| container::Style {
-            background: Some(p.bg_card.into()),
-            border: Border {
-                color: p.border_color,
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            ..Default::default()
-        });
+        .boxed()
+    } else {
+        row![drag_handle_area, controls_row.boxed()]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .boxed()
+    };
+    let header_bar = container(header_inner)
+    .padding([6, 10])
+    .width(Length::Fill)
+    .style(move |_theme| container::Style {
+        background: Some(p.bg_card.into()),
+        border: Border {
+            color: p.border_color,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..Default::default()
+    });
 
     let card: Element<'a, M> = if effective_state.is_collapsed {
         container(header_bar)
@@ -705,30 +900,30 @@ pub fn view_docked_panel<'a, M: Clone + 'a>(
             })
             .boxed()
     } else {
-        let body_scroll = scrollable(container(content.body).width(Length::Fill).padding([8, 10]))
-            .auto_scroll(true)
-            .smooth_scroll(content.smooth_wheel_scrolling)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .boxed();
+        let body_scroll = wrap_panel_body_scroll(content.body, content.smooth_wheel_scrolling);
 
         let resize_grip: Element<'a, M> = mouse_area(
-            container(text("◢").size(12).color(p.text_muted)).padding([2, 6]),
+            container(text("◢").size(11).color(p.text_muted)).padding([1, 4]),
         )
         .on_press(on_action(DockablePanelAction::StartResize))
         .interaction(iced::mouse::Interaction::ResizingDiagonallyDown)
         .boxed();
 
-        let footer_bar = container(
-            row![Space::new().width(Length::Fill), resize_grip].align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([2, 6]);
+        let grip_overlay = container(resize_grip)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Right)
+            .align_y(iced::alignment::Vertical::Bottom);
 
         container(
-            column![header_bar.boxed(), body_scroll, footer_bar.boxed()]
-                .width(Length::Fill)
-                .height(Length::Fill),
+            stack![
+                column![header_bar.boxed(), body_scroll]
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+                grip_overlay,
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill),
         )
         .width(Length::Fixed(effective_state.width))
         .height(Length::Fixed(effective_state.height))
@@ -758,23 +953,23 @@ pub fn view_detached_panel<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let p = *palette;
 
-    let mut header_row = row![
-        text(content.title)
-            .size(13)
-            .wrapping(Wrapping::None)
-            .color(p.text_primary)
-            .width(Length::Fill),
-    ]
-    .spacing(4)
-    .align_y(Alignment::Center);
+    let title_el = text(content.title)
+        .size(13)
+        .wrapping(Wrapping::None)
+        .ellipsis(Ellipsis::End)
+        .color(p.text_primary)
+        .width(Length::Fill)
+        .boxed();
+
+    let mut controls_row = row![].spacing(4).align_y(Alignment::Center);
 
     for badge in content.header_badges {
-        header_row = header_row.push(badge);
+        controls_row = controls_row.push(badge);
     }
 
     if allow_pin {
         let is_pinned = state.pinned_tab_id.is_some();
-        header_row = header_row.push(toolbar_toggle_button(
+        controls_row = controls_row.push(toolbar_toggle_button(
             if is_pinned { "📌 Pinned" } else { "📌 Pin" },
             is_pinned,
             &p,
@@ -782,42 +977,51 @@ pub fn view_detached_panel<'a, M: Clone + 'a>(
         ));
     }
 
-    header_row = header_row.push(toolbar_toggle_button(
+    controls_row = controls_row.push(toolbar_toggle_button(
         "⬆ Top",
         state.always_on_top,
         &p,
         on_action(DockablePanelAction::ToggleAlwaysOnTop),
     ));
-    header_row = header_row.push(toolbar_button(
+    controls_row = controls_row.push(toolbar_button(
         "↙ Dock",
         &p,
         on_action(DockablePanelAction::ToggleDetach),
     ));
-    header_row = header_row.push(toolbar_button(
+    controls_row = controls_row.push(toolbar_button(
         "✕",
         &p,
         on_action(DockablePanelAction::Close),
     ));
 
-    let header_bar = container(header_row)
-        .padding([6, 10])
+    let header_inner: Element<'a, M> = if state.width < 340.0 {
+        column![
+            title_el,
+            controls_row.wrap().vertical_spacing(4).boxed(),
+        ]
+        .spacing(4)
         .width(Length::Fill)
-        .style(move |_theme| container::Style {
-            background: Some(p.bg_card.into()),
-            border: Border {
-                color: p.border_color,
-                width: 1.0,
-                radius: 0.0.into(),
-            },
-            ..Default::default()
-        });
+        .boxed()
+    } else {
+        row![title_el, controls_row.boxed()]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .boxed()
+    };
+    let header_bar = container(header_inner)
+    .padding([6, 10])
+    .width(Length::Fill)
+    .style(move |_theme| container::Style {
+        background: Some(p.bg_card.into()),
+        border: Border {
+            color: p.border_color,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        ..Default::default()
+    });
 
-    let body_scroll = scrollable(container(content.body).width(Length::Fill).padding([8, 10]))
-        .auto_scroll(true)
-        .smooth_scroll(content.smooth_wheel_scrolling)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .boxed();
+    let body_scroll = wrap_panel_body_scroll(content.body, content.smooth_wheel_scrolling);
 
     let root = container(
         column![header_bar.boxed(), body_scroll]
@@ -840,6 +1044,7 @@ mod tests {
     use super::*;
     use crate::theme::DARK_PALETTE;
     use iced::advanced::renderer::Headless;
+    use iced::widget::Space;
 
     #[test]
     fn test_dockable_panel_id_prefs_key_roundtrip() {

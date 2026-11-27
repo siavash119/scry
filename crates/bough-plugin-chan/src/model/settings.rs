@@ -81,7 +81,6 @@ pub struct AppSettings {
     pub post_card_max_width: f32,
     pub gallery_layout_mode: GalleryLayoutMode,
     pub post_filters: HashMap<String, String>,
-    pub user_agent: String,
     pub default_post_name: String,
     pub deletion_password: String,
     pub screenshot_save_to_archive: bool,
@@ -127,8 +126,6 @@ struct AppSettingsWire {
     gallery_layout_mode: GalleryLayoutMode,
     #[serde(default)]
     post_filters: HashMap<String, String>,
-    #[serde(default = "default_user_agent")]
-    user_agent: String,
     #[serde(default)]
     default_post_name: String,
     #[serde(default = "generate_default_password")]
@@ -189,7 +186,6 @@ impl From<AppSettings> for AppSettingsWire {
             post_card_max_width: s.post_card_max_width,
             gallery_layout_mode: s.gallery_layout_mode,
             post_filters: s.post_filters,
-            user_agent: s.user_agent,
             default_post_name: s.default_post_name,
             deletion_password: s.deletion_password,
             screenshot_save_to_archive: s.screenshot_save_to_archive,
@@ -253,9 +249,6 @@ impl From<AppSettingsWire> for AppSettings {
         if w.deletion_password.trim().is_empty() {
             w.deletion_password = generate_default_password();
         }
-        if w.user_agent.trim().is_empty() {
-            w.user_agent = default_user_agent();
-        }
         w.screenshot_filename_config.normalize();
 
         let post_font_size = match w.post_font_size {
@@ -280,7 +273,6 @@ impl From<AppSettingsWire> for AppSettings {
             post_card_max_width: w.post_card_max_width,
             gallery_layout_mode: w.gallery_layout_mode,
             post_filters: w.post_filters,
-            user_agent: w.user_agent,
             default_post_name: w.default_post_name,
             deletion_password: w.deletion_password,
             screenshot_save_to_archive: w.screenshot_save_to_archive,
@@ -410,7 +402,6 @@ impl Default for AppSettings {
             post_card_max_width: DEFAULT_POST_CARD_MAX_WIDTH,
             gallery_layout_mode: GalleryLayoutMode::Tight,
             post_filters: HashMap::new(),
-            user_agent: default_user_agent(),
             default_post_name: String::new(),
             deletion_password: generate_default_password(),
             screenshot_save_to_archive: true,
@@ -690,9 +681,6 @@ impl AppSettings {
         if settings.deletion_password.trim().is_empty() {
             settings.deletion_password = generate_default_password();
         }
-        if settings.user_agent.trim().is_empty() {
-            settings.user_agent = default_user_agent();
-        }
         if settings.screenshots_directory.as_os_str().is_empty() {
             settings.screenshots_directory = Self::default_screenshots_dir();
         }
@@ -781,7 +769,6 @@ pub struct ChanSettingsState<C = String> {
     pub pass_token_input: String,
     pub pass_pin_input: String,
     pub raw_cookie_input: String,
-    pub user_agent_input: String,
     pub default_name_input: String,
     pub deletion_password_input: String,
     pub auto_update_interval_input: String,
@@ -846,7 +833,6 @@ impl<C: CommentContent> ChanSettingsState<C> {
             pass_token_input: String::new(),
             pass_pin_input: String::new(),
             raw_cookie_input: String::new(),
-            user_agent_input: settings.user_agent.clone(),
             default_name_input: settings.default_post_name.clone(),
             deletion_password_input: settings.deletion_password.clone(),
             auto_update_interval_input: settings.effective_auto_update_interval_secs().to_string(),
@@ -942,7 +928,6 @@ impl<C: CommentContent> ChanSettingsState<C> {
         self.storage_input = settings.storage_directory.to_string_lossy().to_string();
         self.screenshots_input = settings.screenshots_directory.to_string_lossy().to_string();
         self.sync_site_inputs(settings);
-        self.user_agent_input = settings.user_agent.clone();
         self.default_name_input = settings.default_post_name.clone();
         self.deletion_password_input = settings.deletion_password.clone();
         self.auto_update_interval_input = settings.effective_auto_update_interval_secs().to_string();
@@ -1501,21 +1486,14 @@ impl<C: CommentContent> ChanSettingsState<C> {
         settings.post_filters.remove(category);
     }
 
-    /// Imports cookies/headers from `self.raw_cookie_input` into `cookie_store` and syncs any
-    /// extracted `User-Agent` into `settings`. Returns `true` if `settings.user_agent` was modified.
-    pub fn apply_imported_cookies(
-        &mut self,
-        settings: &mut AppSettings,
-        cookie_store: &mut ChanCookieStore,
-    ) -> bool {
+    /// Imports cookies/headers from `self.raw_cookie_input` into `cookie_store` (binding any
+    /// extracted `User-Agent` strictly per domain in `cookie_store`). Returns `true` if any cookie
+    /// or domain `User-Agent` was imported.
+    pub fn apply_imported_cookies(&mut self, cookie_store: &mut ChanCookieStore) -> bool {
         let (count, extracted_ua) = cookie_store.import_headers_or_cookies(&self.raw_cookie_input);
         self.sync_cookies(cookie_store);
         if count > 0 || extracted_ua.is_some() {
             self.raw_cookie_input.clear();
-        }
-        if let Some(ua) = extracted_ua {
-            settings.user_agent = ua.clone();
-            self.user_agent_input = ua;
             true
         } else {
             false
@@ -1565,18 +1543,6 @@ impl<C: CommentContent> ChanSettingsState<C> {
         }
     }
 
-    /// Updates `self.user_agent_input` and (if non-empty) `settings.user_agent`.
-    pub fn update_user_agent(&mut self, settings: &mut AppSettings, val: String) -> bool {
-        self.user_agent_input = val.clone();
-        let trimmed = val.trim();
-        if !trimmed.is_empty() {
-            settings.user_agent = trimmed.to_string();
-            true
-        } else {
-            false
-        }
-    }
-
     /// Updates `self.default_name_input` and `settings.default_post_name`.
     pub fn update_default_name(&mut self, settings: &mut AppSettings, val: String) {
         self.default_name_input = val.clone();
@@ -1589,12 +1555,8 @@ impl<C: CommentContent> ChanSettingsState<C> {
         settings.deletion_password = val.trim().to_string();
     }
 
-    /// Commits posting defaults (`user_agent`, `default_post_name`, `deletion_password`).
+    /// Commits posting defaults (`default_post_name`, `deletion_password`).
     pub fn save_posting_defaults(&mut self, settings: &mut AppSettings) {
-        let ua = self.user_agent_input.trim().to_string();
-        if !ua.is_empty() {
-            settings.user_agent = ua;
-        }
         settings.default_post_name = self.default_name_input.trim().to_string();
         settings.deletion_password = self.deletion_password_input.trim().to_string();
     }
@@ -1925,13 +1887,11 @@ impl<C: CommentContent> ChanSettingsState<C> {
             SettingsEdit::ImportRawCookies => {
                 if self.raw_cookie_input.trim().is_empty() {
                     return SettingsEffect::err(
-                        "Paste a Cookie header, 4chan_pass value, or Request Headers JSON first.",
+                        "Paste a Cookie header, 4chan_pass value, or Request Headers / Request Cookies JSON first.",
                     );
                 }
-                let ua_updated = self.apply_imported_cookies(settings, cookie_store);
-                if self.raw_cookie_input.is_empty() {
+                if self.apply_imported_cookies(cookie_store) {
                     SettingsEffect {
-                        save_settings: ua_updated,
                         save_cookies: true,
                         status: Some(Ok("Imported authentication cookies.".to_string())),
                         ..SettingsEffect::none()
@@ -1948,13 +1908,6 @@ impl<C: CommentContent> ChanSettingsState<C> {
                         "Cleared all stored authentication cookies.".to_string()
                     )),
                     ..SettingsEffect::none()
-                }
-            }
-            SettingsEdit::UserAgentChanged(val) => {
-                if self.update_user_agent(settings, val) {
-                    SettingsEffect::save()
-                } else {
-                    SettingsEffect::none()
                 }
             }
             SettingsEdit::DefaultNameChanged(val) => {
@@ -2523,7 +2476,6 @@ pub enum SettingsEdit {
     RawCookieInputChanged(String),
     ImportRawCookies,
     ClearCookies,
-    UserAgentChanged(String),
     DefaultNameChanged(String),
     DeletionPasswordChanged(String),
     SavePostingDefaults,
@@ -2641,7 +2593,6 @@ pub enum SettingsMessage {
     ImportRawCookies,
     OpenEmailVerificationSignIn,
     ClearCookies,
-    UserAgentChanged(String),
     DefaultNameChanged(String),
     DeletionPasswordChanged(String),
     SavePostingDefaults,
@@ -3828,46 +3779,31 @@ fn build_auth_section_spec(
     };
 
     let posting_card = SettingsCardSpec::new(
-        "Posting Defaults & User-Agent",
-        vec![
-            SettingsControlSpec::InputRow {
-                fields: vec![
-                    SettingsInputField::new(
-                        &state.default_name_input,
-                        "Anonymous",
-                        SettingsMessage::DefaultNameChanged,
-                    )
-                    .with_label("Default Name")
-                    .with_portion(1)
-                    .with_submit(SettingsMessage::SavePostingDefaults),
-                    SettingsInputField::new(
-                        &state.deletion_password_input,
-                        "Deletion password",
-                        SettingsMessage::DeletionPasswordChanged,
-                    )
-                    .with_label("Deletion Password")
-                    .with_portion(1)
-                    .with_submit(SettingsMessage::SavePostingDefaults),
-                ],
-                trailing_buttons: Vec::new(),
-            },
-            SettingsControlSpec::InputRow {
-                fields: vec![
-                    SettingsInputField::new(
-                        &state.user_agent_input,
-                        "Browser User-Agent...",
-                        SettingsMessage::UserAgentChanged,
-                    )
-                    .with_label("HTTP User-Agent")
-                    .with_portion(1)
-                    .with_submit(SettingsMessage::SavePostingDefaults),
-                ],
-                trailing_buttons: Vec::new(),
-            },
-        ],
+        "Posting Defaults",
+        vec![SettingsControlSpec::InputRow {
+            fields: vec![
+                SettingsInputField::new(
+                    &state.default_name_input,
+                    "Anonymous",
+                    SettingsMessage::DefaultNameChanged,
+                )
+                .with_label("Default Name")
+                .with_portion(1)
+                .with_submit(SettingsMessage::SavePostingDefaults),
+                SettingsInputField::new(
+                    &state.deletion_password_input,
+                    "Deletion password",
+                    SettingsMessage::DeletionPasswordChanged,
+                )
+                .with_label("Deletion Password")
+                .with_portion(1)
+                .with_submit(SettingsMessage::SavePostingDefaults),
+            ],
+            trailing_buttons: Vec::new(),
+        }],
     )
     .with_subtitle(
-        "Saved automatically as you type. User-Agent must match your browser when importing cf_clearance.",
+        "Saved automatically as you type. Global and per-domain HTTP User-Agents are configured in Session & Privacy.",
     );
 
     let cookie_list_str = if state.active_cookie_names.is_empty() {
@@ -3951,7 +3887,7 @@ fn build_auth_section_spec(
                 fields: vec![
                     SettingsInputField::new(
                         &state.raw_cookie_input,
-                        "Paste 4chan_pass value, Cookie header, or Firefox DevTools Request Headers JSON...",
+                        "Paste 4chan_pass value, Cookie header, or Request Headers / Request Cookies JSON...",
                         SettingsMessage::RawCookieInputChanged,
                     )
                     .with_portion(1)
@@ -4449,12 +4385,28 @@ mod tests {
         assert_eq!(settings.screenshots_directory, default_shots);
         assert_eq!(settings.screenshots_directory_override, None);
 
-        // 5. Cookie import, User-Agent sync, and Pass auth outcome
+        // 5. Cookie import binds User-Agent strictly per domain in CookieStore (legacy chan.json user_agent ignored)
+        let legacy_json = r#"{"user_agent":"LegacyPollutedUA/0.9","default_post_name":"AnonTest"}"#;
+        let parsed_legacy: AppSettings =
+            serde_json::from_str(legacy_json).expect("legacy chan.json with user_agent must parse");
+        assert_eq!(parsed_legacy.default_post_name, "AnonTest");
+
         modal.raw_cookie_input =
             "Cookie: 4chan_pass=tok123; cf_clearance=cf456\nUser-Agent: CustomBrowser/1.0"
                 .to_string();
-        assert!(modal.apply_imported_cookies(&mut settings, &mut cookie_store));
-        assert_eq!(settings.user_agent, "CustomBrowser/1.0");
+        assert!(modal.apply_imported_cookies(&mut cookie_store));
+        assert_eq!(
+            cookie_store
+                .shared()
+                .effective_user_agent_for_url("https://boards.4chan.org/g/", false),
+            "CustomBrowser/1.0"
+        );
+        assert_eq!(
+            cookie_store
+                .shared()
+                .effective_user_agent_for_url("https://desuarchive.org/g/", false),
+            bough_core::DEFAULT_SHELL_USER_AGENT
+        );
         assert!(modal.has_posting_cookie);
         assert!(modal.raw_cookie_input.is_empty());
 
