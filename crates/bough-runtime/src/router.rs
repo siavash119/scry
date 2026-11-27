@@ -396,6 +396,7 @@ trait ErasedPluginCore: Send + 'static {
     fn routes_match_erased(&self, a: &PluginRoute, b: &PluginRoute) -> bool;
     fn standalone_default_tabs_erased(&self) -> Vec<(String, PluginRoute)>;
     fn sidebar_header_actions(&self, active_route: Option<&PluginRoute>) -> Vec<PluginHeaderAction>;
+    fn panel_default_geometry(&self, panel_key: &str) -> (f32, f32, f32, f32);
     fn sync_open_panels_erased(&mut self, panels: Vec<OpenPanelInfo>);
     fn open_panels(&self) -> &[OpenPanelInfo];
     fn keybind_specs(&self) -> Vec<PluginKeybindSpec>;
@@ -754,6 +755,10 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         let filtered = active_route.filter(|r| r.plugin_id == self.core.id());
         self.core
             .sidebar_header_actions(PluginHeaderContext::new(&self.open_panels_cache, filtered))
+    }
+
+    fn panel_default_geometry(&self, panel_key: &str) -> (f32, f32, f32, f32) {
+        self.core.panel_default_geometry(panel_key)
     }
 
     fn sync_open_panels_erased(&mut self, panels: Vec<OpenPanelInfo>) {
@@ -1335,6 +1340,9 @@ impl RuntimeRouter {
         for entry in &mut self.entries {
             let ctx = profile.plugin_context_for(entry.plugin.id(), shell_settings);
             tasks.extend(entry.plugin.init_from_disk(&ctx));
+            if let Some(cs) = entry.plugin.cookie_store() {
+                cs.sync_shell_privacy_policy(shell_settings);
+            }
             entry.plugin.on_shell_settings_changed(shell_settings);
         }
         tasks
@@ -1342,6 +1350,9 @@ impl RuntimeRouter {
 
     pub fn sync_shell_settings(&mut self, shell_settings: &ShellSettings) {
         for entry in &mut self.entries {
+            if let Some(cs) = entry.plugin.cookie_store() {
+                cs.sync_shell_privacy_policy(shell_settings);
+            }
             entry.plugin.on_shell_settings_changed(shell_settings);
         }
     }
@@ -2579,6 +2590,14 @@ impl RuntimeRouter {
             .find(|e| e.plugin.id() == plugin_id)
             .map(|e| e.plugin.open_panels())
             .unwrap_or(&[])
+    }
+
+    pub fn panel_default_geometry(&self, plugin_id: &str, panel_key: &str) -> (f32, f32, f32, f32) {
+        self.entries
+            .iter()
+            .find(|e| e.plugin.id() == plugin_id)
+            .map(|e| e.plugin.panel_default_geometry(panel_key))
+            .unwrap_or((420.0, 380.0, 300.0, 180.0))
     }
 
     pub fn sidebar_header_actions(

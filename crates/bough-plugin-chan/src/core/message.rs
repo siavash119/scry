@@ -293,6 +293,8 @@ pub enum QuickReplyMessage {
     OpenBlockedFaq,
     PasteEmailVerificationFromClipboard,
     ImportEmailVerificationText(String),
+    DismissStatusInfo,
+    DismissStatusError,
     OpenAuthSettings,
 }
 

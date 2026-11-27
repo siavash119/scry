@@ -38,6 +38,7 @@ pub struct EguiPanelMeta {
     pub badge_text: Option<String>,
     pub min_width: f32,
     pub min_height: f32,
+    pub preferred_docked_height: Option<f32>,
     pub window_instance: Option<String>,
 }
 
@@ -48,6 +49,7 @@ impl EguiPanelMeta {
             badge_text: None,
             min_width: 300.0,
             min_height: 180.0,
+            preferred_docked_height: None,
             window_instance: None,
         }
     }
@@ -60,6 +62,11 @@ impl EguiPanelMeta {
     pub fn with_min_size(mut self, min_width: f32, min_height: f32) -> Self {
         self.min_width = min_width;
         self.min_height = min_height;
+        self
+    }
+
+    pub fn with_preferred_docked_height(mut self, height: f32) -> Self {
+        self.preferred_docked_height = Some(height);
         self
     }
 

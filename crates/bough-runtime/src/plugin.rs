@@ -1503,6 +1503,11 @@ pub trait PluginCore: Any + Send + 'static {
         Vec::new()
     }
 
+    /// Returns `(default_width, default_height, min_width, min_height)` for a plugin-owned `DockablePanel`.
+    fn panel_default_geometry(&self, _panel_key: &str) -> (f32, f32, f32, f32) {
+        (420.0, 380.0, 300.0, 180.0)
+    }
+
     fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
         Vec::new()
     }

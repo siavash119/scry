@@ -1155,11 +1155,6 @@ pub(crate) fn render_single_gallery_card(
                     bough_egui::record_tab_private_media(cui.ctx(), tid, key);
                 }
                 let uri = media_key_to_uri(key);
-                cui.painter_at(img_rect).rect_filled(
-                    img_rect,
-                    CornerRadius::same(4),
-                    p.bg_input,
-                );
                 Image::from_uri(uri)
                     .texture_options(trilinear_mipmap_texture_options())
                     .fit_to_exact_size(Vec2::new(t_w, t_h))

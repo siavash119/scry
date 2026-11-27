@@ -514,20 +514,15 @@ fn build_cli_repository(settings: &AppSettings, opts: &CliExecutionOptions) -> C
             cs
         }
     };
+    let eff_ua = opts
+        .shell_default_user_agent
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(bough_core::DEFAULT_SHELL_USER_AGENT)
+        .to_string();
+    cookies.shared().set_default_user_agent(eff_ua);
     let repo = ChanRepository::from_settings(settings, cookies.shared().clone(), false);
     repo.set_is_sandboxed(opts.is_sandboxed);
-    let eff_ua = if !settings.user_agent.trim().is_empty()
-        && settings.user_agent != bough_core::DEFAULT_SHELL_USER_AGENT
-    {
-        settings.user_agent.clone()
-    } else {
-        opts.shell_default_user_agent
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(bough_core::DEFAULT_SHELL_USER_AGENT)
-            .to_string()
-    };
-    repo.set_default_user_agent(eff_ua);
     repo
 }
 

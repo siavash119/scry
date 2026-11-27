@@ -103,42 +103,22 @@ impl CatalogView {
         };
 
         let media_inner: Element<'a, CatalogMessage> = if let Some(ref key) = thumb_key {
-            let img = image(ctx.media.resolve_handle(key))
+            image(ctx.media.resolve_handle(key))
                 .width(Length::Fixed(tw))
                 .height(Length::Fixed(th))
-                .content_fit(ContentFit::Contain);
-            match layout_mode {
-                GalleryLayoutMode::Tight => container(img)
-                    .width(Length::Fixed(tw))
-                    .height(Length::Fixed(slot_h))
-                    .center_x(Length::Fixed(tw))
-                    .center_y(Length::Fixed(slot_h))
-                    .boxed(),
-                GalleryLayoutMode::Fixed => container(img)
-                    .width(Length::Fixed(150.0))
-                    .height(Length::Fixed(150.0))
-                    .center_x(Length::Fixed(150.0))
-                    .center_y(Length::Fixed(150.0))
-                    .style(move |_theme| iced::widget::container::Style {
-                        background: Some(p.bg_input.into()),
-                        border: iced::Border {
-                            radius: 4.0.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    })
-                    .boxed(),
-            }
+                .content_fit(ContentFit::Contain)
+                .boxed()
         } else {
-            let box_w = match layout_mode {
-                GalleryLayoutMode::Tight => tw,
-                GalleryLayoutMode::Fixed => 150.0,
+            let ph_h = if thread.has_file() {
+                th.max(28.0)
+            } else {
+                64.0
             };
             container(text("🖼").size(22).color(p.text_muted).wrapping(Wrapping::None))
-                .width(Length::Fixed(box_w))
-                .height(Length::Fixed(slot_h))
-                .center_x(Length::Fixed(box_w))
-                .center_y(Length::Fixed(slot_h))
+                .width(Length::Fixed(tw))
+                .height(Length::Fixed(ph_h))
+                .center_x(Length::Fixed(tw))
+                .center_y(Length::Fixed(ph_h))
                 .style(move |_theme| iced::widget::container::Style {
                     background: Some(p.bg_input.into()),
                     border: iced::Border {

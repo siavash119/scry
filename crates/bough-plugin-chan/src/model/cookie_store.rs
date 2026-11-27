@@ -213,13 +213,10 @@ impl ChanCookieStore {
             .filter(|t| !t.trim().is_empty())
     }
 
-    /// Returns the persisted 4chan CAPTCHA `ticket` token if allowed for `(is_private, allow_account_in_private)`.
-    pub fn captcha_ticket_for_tab(
-        &self,
-        is_private: bool,
-        allow_account_in_private: bool,
-    ) -> Option<String> {
-        if is_private && !allow_account_in_private {
+    /// Returns the persisted 4chan CAPTCHA `ticket` token if allowed for `is_private` under
+    /// `SharedCookieStore`'s active `use_account_cookies_in_private_tabs` policy.
+    pub fn captcha_ticket_for_tab(&self, is_private: bool) -> Option<String> {
+        if is_private && !self.shared.use_account_cookies_in_private_tabs() {
             return None;
         }
         self.captcha_ticket()

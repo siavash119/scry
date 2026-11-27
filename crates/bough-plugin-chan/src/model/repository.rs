@@ -305,7 +305,6 @@ impl ChanRepository {
             ChanClient::new_with_rate_limits(settings.site.clone(), settings.rate_limit_config())
         };
         client.set_cookie_store(cookie_store);
-        client.set_default_user_agent(&settings.user_agent);
         settings.apply_to_client(&client);
         let archive = ArchiveStore::new(&settings.storage_directory);
         Self::new(client, archive)
@@ -2039,46 +2038,29 @@ impl ScopedChanRepo {
         board: &str,
         thread_no: u64,
         ticket: Option<&str>,
-        user_agent: &str,
-        cookie_header: Option<&str>,
     ) -> Result<CaptchaChallenge, String> {
         self.client
-            .fetch_captcha_with_ticket(board, thread_no, ticket, user_agent, cookie_header)
+            .fetch_captcha_with_ticket(board, thread_no, ticket)
             .await
     }
 
     pub async fn submit_post(
         &self,
         post_req: &PostSubmissionRequest,
-        user_agent: &str,
-        cookie_header: Option<&str>,
     ) -> Result<PostSubmissionOutcome, String> {
-        self.client
-            .submit_post(post_req, user_agent, cookie_header)
-            .await
+        self.client.submit_post(post_req).await
     }
 
     pub async fn authenticate_pass(
         &self,
         token: &str,
         pin: &str,
-        user_agent: &str,
-        cookie_header: Option<&str>,
     ) -> Result<PassAuthOutcome, String> {
-        self.client
-            .authenticate_pass(token, pin, user_agent, cookie_header)
-            .await
+        self.client.authenticate_pass(token, pin).await
     }
 
-    pub async fn delete_post(
-        &self,
-        del_req: &DeletePostRequest,
-        user_agent: &str,
-        cookie_header: Option<&str>,
-    ) -> Result<(), String> {
-        self.client
-            .delete_post(del_req, user_agent, cookie_header)
-            .await
+    pub async fn delete_post(&self, del_req: &DeletePostRequest) -> Result<(), String> {
+        self.client.delete_post(del_req).await
     }
 }
 

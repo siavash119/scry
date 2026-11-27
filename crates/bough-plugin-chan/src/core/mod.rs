@@ -49,7 +49,10 @@ pub use crate::model::session::{
 };
 pub use crate::model::settings::{ChanSettingsState as GenericChanSettingsState, SettingsMessage};
 pub use screenshot::{ChanScreenshotJob, RenderedScreenshot, resolve_screenshot_output_path};
-pub use update::quick_reply::QUICK_REPLY_PANEL_KEY;
+pub use update::quick_reply::{
+    QUICK_REPLY_DEFAULT_HEIGHT, QUICK_REPLY_DEFAULT_WIDTH, QUICK_REPLY_MIN_HEIGHT,
+    QUICK_REPLY_MIN_WIDTH, QUICK_REPLY_PANEL_KEY,
+};
 
 pub const CHAN_PLUGIN_ID: &str = "chan";
 
@@ -70,8 +73,6 @@ pub struct ChanCore {
     pub compiled_filters: Vec<FilterRule>,
     pub media_player: ExternalMediaPlayer,
     pub cookie_store: ChanCookieStore,
-    pub shell_default_user_agent: String,
-    pub use_account_cookies_in_private_tabs: bool,
     pub sandbox_browser_dirs: Vec<PathBuf>,
     pub last_clipboard_payload: Option<ClipboardPayload>,
     pub next_screenshot_seq: u64,
@@ -117,7 +118,6 @@ impl ChanCore {
             (1280.0_f32 - 250.0).max(400.0),
             (840.0_f32 - 80.0).max(300.0),
         );
-        let shell_default_user_agent = bough_core::DEFAULT_SHELL_USER_AGENT.to_string();
         Self {
             default_state,
             settings,
@@ -130,8 +130,6 @@ impl ChanCore {
             compiled_filters,
             media_player: ExternalMediaPlayer::new(),
             cookie_store,
-            shell_default_user_agent,
-            use_account_cookies_in_private_tabs: false,
             sandbox_browser_dirs: Vec::new(),
             last_clipboard_payload: None,
             next_screenshot_seq: 1,
@@ -230,22 +228,9 @@ impl ChanCore {
         }
     }
 
-    pub fn effective_default_user_agent(&self) -> String {
-        let chan_ua = self.settings.user_agent.trim();
-        if !chan_ua.is_empty() && chan_ua != bough_core::DEFAULT_SHELL_USER_AGENT {
-            chan_ua.to_string()
-        } else {
-            self.shell_default_user_agent.clone()
-        }
-    }
-
     pub fn sync_cookie_and_privacy_to_repo(&self) {
         self.cookie_store
             .sync_domain_specs(&self.settings.site, &self.settings.external_archives);
-        self.repo
-            .set_default_user_agent(self.effective_default_user_agent());
-        self.repo
-            .set_use_account_cookies_in_private_tabs(self.use_account_cookies_in_private_tabs);
         self.repo.set_is_sandboxed(self.is_sandboxed());
     }
 

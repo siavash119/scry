@@ -2129,6 +2129,7 @@ impl SettingsController {
         self.keybind_drafts.clear();
         self.recompile_shell_keybinds();
         host.recompile_plugin_keybinds(&self.settings);
+        host.sync_shell_settings(&self.settings);
         self.persist_shell_settings();
         self.pending_reset = None;
     }
@@ -2323,6 +2324,7 @@ impl SettingsController {
         }
         self.recompile_shell_keybinds();
         host.recompile_plugin_keybinds(&self.settings);
+        host.sync_shell_settings(&self.settings);
         self.persist_shell_settings();
         self.status = Some(SettingsBackupStatus::Success(
             "Reset all Browser Shell and plugin settings to factory defaults.".to_string(),
@@ -2352,6 +2354,7 @@ impl SettingsController {
                 &mut writer,
             );
         }
+        host.sync_shell_settings(&self.settings);
         self.clear_plugin_drafts(plugin_id);
         host.recompile_plugin_keybinds(&self.settings);
         self.persist_shell_settings();
@@ -3339,7 +3342,8 @@ impl SettingsController {
                 }
                 let filtered = parsed.filtered_to_specs(&eff_specs);
                 let count = target.store.apply_import_batch(&filtered);
-                if count > 0 {
+                let ua_count = filtered.user_agents.len();
+                if count > 0 || ua_count > 0 {
                     for dom in filtered.user_agents.keys() {
                         self.domain_user_agent_drafts
                             .remove(&(target.plugin_id.clone(), dom.clone()));
@@ -3354,7 +3358,7 @@ impl SettingsController {
                             .or_else(|| filtered.user_agents.keys().next().cloned());
                         first_hit = Some((target.plugin_id.clone(), first_dom));
                     }
-                    total_applied = total_applied.saturating_add(count);
+                    total_applied = total_applied.saturating_add(count.max(usize::from(ua_count > 0)));
                     plugin_hits = plugin_hits.saturating_add(1);
                 }
             }
@@ -3419,7 +3423,8 @@ impl SettingsController {
         };
 
         let count = store.apply_import_batch(&batch);
-        if count > 0 {
+        let ua_count = batch.user_agents.len();
+        if count > 0 || ua_count > 0 {
             for dom in batch.user_agents.keys() {
                 self.domain_user_agent_drafts
                     .remove(&(scope.to_string(), dom.clone()));
@@ -3435,8 +3440,9 @@ impl SettingsController {
             {
                 self.cookie_inspector_domain = Some(first_dom);
             }
+            let reported = count.max(usize::from(ua_count > 0));
             self.status = Some(SettingsStatus::Success(format!(
-                "Imported {count} cookie update(s) into {scope}{src_suffix}."
+                "Imported {reported} cookie update(s) into {scope}{src_suffix}."
             )));
         } else if let Some(first_warn) = parsed.warnings.first() {
             self.status = Some(SettingsStatus::Error(first_warn.clone()));
@@ -4829,7 +4835,9 @@ impl SettingsController {
                     },
                     SettingsControlSpec::SegmentedChoices {
                         label: Some("Optional Domain Scope".to_string()),
-                        description: Some("For hostless Cookie: strings.".to_string()),
+                        description: Some(
+                            "For hostless Cookie: strings or Request Cookies JSON.".to_string(),
+                        ),
                         options: dom_opts,
                         trailing_badges: Vec::new(),
                         reset: None,
@@ -4838,7 +4846,7 @@ impl SettingsController {
                         label: "Domain Override".to_string(),
                         description: None,
                         value: vm.import_domain_draft,
-                        placeholder: "e.g. desuarchive.org".to_string(),
+                        placeholder: "e.g. 4chan.org or desuarchive.org".to_string(),
                         is_password: false,
                         input_width: Some(220.0),
                         on_input: Arc::new(ShellSettingsMessage::SetCookieImportDomain),
@@ -4851,7 +4859,7 @@ impl SettingsController {
                         description: None,
                         value: vm.import_text_draft,
                         placeholder:
-                            "Paste Copy as cURL, Request Headers, Cookie-Editor JSON, or cookies.txt…"
+                            "Paste Copy as cURL, Request Headers / Request Cookies JSON, Cookie-Editor JSON, or cookies.txt…"
                                 .to_string(),
                         is_password: false,
                         input_width: Some(320.0),

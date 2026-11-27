@@ -83,6 +83,8 @@ struct SharedCookieStoreInner {
     legacy_fallback_domain: String,
     domain_specs: Vec<CookieDomainSpec>,
     cf_challenged_domains: HashSet<String>,
+    default_user_agent: String,
+    use_account_cookies_in_private_tabs: bool,
 }
 
 /// Thread-safe handle wrapping [`CookieStore`], per-plugin `cookies.json` persistence, and
@@ -123,6 +125,8 @@ impl SharedCookieStore {
                 legacy_fallback_domain: legacy_fallback_domain.to_string(),
                 domain_specs: domain_specs.to_vec(),
                 cf_challenged_domains: HashSet::new(),
+                default_user_agent: bough_core::DEFAULT_SHELL_USER_AGENT.to_string(),
+                use_account_cookies_in_private_tabs: false,
             })),
         }
     }
@@ -147,6 +151,8 @@ impl SharedCookieStore {
                 legacy_fallback_domain: legacy_fallback_domain.to_string(),
                 domain_specs: domain_specs.to_vec(),
                 cf_challenged_domains: HashSet::new(),
+                default_user_agent: bough_core::DEFAULT_SHELL_USER_AGENT.to_string(),
+                use_account_cookies_in_private_tabs: false,
             })),
         }
     }
@@ -174,6 +180,83 @@ impl SharedCookieStore {
     pub fn set_domain_specs(&self, domain_specs: Vec<CookieDomainSpec>) {
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
         guard.domain_specs = domain_specs;
+    }
+
+    pub fn default_user_agent(&self) -> String {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        guard.default_user_agent.clone()
+    }
+
+    pub fn set_default_user_agent(&self, ua: impl Into<String>) {
+        let cleaned: String = ua
+            .into()
+            .chars()
+            .filter(|&c| c != '\r' && c != '\n')
+            .collect();
+        let trimmed = cleaned.trim();
+        let next = if trimmed.is_empty() {
+            bough_core::DEFAULT_SHELL_USER_AGENT.to_string()
+        } else {
+            trimmed.to_string()
+        };
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        guard.default_user_agent = next;
+    }
+
+    pub fn use_account_cookies_in_private_tabs(&self) -> bool {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        guard.use_account_cookies_in_private_tabs
+    }
+
+    pub fn set_use_account_cookies_in_private_tabs(&self, enabled: bool) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        guard.use_account_cookies_in_private_tabs = enabled;
+    }
+
+    /// Synchronizes global fallback `default_user_agent` and `PrivateTab` `AccountCookie` policy
+    /// from [`bough_core::ShellSettings`].
+    pub fn sync_shell_privacy_policy(&self, settings: &bough_core::ShellSettings) {
+        let cleaned: String = settings
+            .default_user_agent
+            .chars()
+            .filter(|&c| c != '\r' && c != '\n')
+            .collect();
+        let trimmed = cleaned.trim();
+        let next_ua = if trimmed.is_empty() {
+            bough_core::DEFAULT_SHELL_USER_AGENT.to_string()
+        } else {
+            trimmed.to_string()
+        };
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        guard.default_user_agent = next_ua;
+        guard.use_account_cookies_in_private_tabs = settings.use_account_cookies_in_private_tabs;
+    }
+
+    /// Resolves the outgoing RFC 6265 `Cookie` header for `url` under `is_private` and the active
+    /// `use_account_cookies_in_private_tabs` policy stored on this handle.
+    pub fn effective_cookie_header_for_url(&self, url: &str, is_private: bool) -> Option<String> {
+        let now = current_unix_timestamp();
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        guard.store.cookie_header_for_url(
+            url,
+            now,
+            is_private,
+            guard.use_account_cookies_in_private_tabs,
+            &guard.domain_specs,
+        )
+    }
+
+    /// Resolves the outgoing `User-Agent` for `url`, preferring any per-domain override in
+    /// `CookieStore` (`PrivateTab` overlay first when `is_private == true`, then persisted domain
+    /// binding) and falling back to this handle's global `default_user_agent`.
+    pub fn effective_user_agent_for_url(&self, url: &str, is_private: bool) -> String {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        guard.store.user_agent_for_url_in_context(
+            url,
+            &guard.default_user_agent,
+            is_private,
+            &guard.domain_specs,
+        )
     }
 
     pub fn snapshot(&self) -> CookieStore {

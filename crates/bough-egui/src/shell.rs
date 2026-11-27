@@ -3142,25 +3142,40 @@ impl BrowserShell {
         let mut style = (*vp_ctx.global_style()).clone();
         style.visuals = palette_to_visuals(p);
         CentralPanel::default()
-            .frame(Frame::NONE.fill(p.bg_surface).inner_margin(Margin::same(10)))
+            .frame(Frame::NONE.fill(p.bg_surface).inner_margin(Margin::ZERO))
             .show(vp_ui, |ui| {
                 ui.set_style(style);
-                render_panel_chrome_bar(ui, panel_id, st, meta, p, &mut actions);
-                ui.separator();
-                let core_ref = &self.core;
-                let views_mut = &mut self.views;
-                let _ = views_mut.ui_plugin_panel(
-                    ui,
-                    core_ref.router(),
-                    core_ref.workspace(),
-                    core_ref.media_store(),
-                    &panel_id.plugin_id,
-                    &panel_id.panel_key,
-                    target_tab,
-                    p,
-                    true,
-                    &mut out_msgs,
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let hdr_resp = Frame::NONE
+                    .fill(p.bg_card)
+                    .inner_margin(Margin::symmetric(10, 5))
+                    .show(ui, |ui| {
+                        render_panel_chrome_bar(ui, panel_id, st, meta, p, &mut actions);
+                    });
+                let hr = hdr_resp.response.rect;
+                ui.painter().line_segment(
+                    [egui::pos2(hr.min.x, hr.max.y), egui::pos2(hr.max.x, hr.max.y)],
+                    egui::Stroke::new(1.0, p.border_color),
                 );
+                Frame::NONE
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        let core_ref = &self.core;
+                        let views_mut = &mut self.views;
+                        let _ = views_mut.ui_plugin_panel(
+                            ui,
+                            core_ref.router(),
+                            core_ref.workspace(),
+                            core_ref.media_store(),
+                            &panel_id.plugin_id,
+                            &panel_id.panel_key,
+                            target_tab,
+                            p,
+                            true,
+                            &mut out_msgs,
+                        );
+                    });
             });
 
         let logical_id = panel_id.to_logical();

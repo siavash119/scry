@@ -49,7 +49,7 @@ A browser window in which every tab is a `PrivateTab` and whose closed-tab and c
 _Avoid_: IncognitoWindow, StealthWindow
 
 **CookieStore**:
-An origin-scoped cookie and `User-Agent` store instantiated per `ViewPlugin` inside its isolated plugin data directory, classifying stored cookies into `AccessCookie`s and `AccountCookie`s, tracking expiry and per-domain `User-Agent` bindings, and holding `PrivateTab` `Set-Cookie` rotations in an ephemeral in-memory overlay.
+An origin-scoped cookie and `User-Agent` store instantiated per `ViewPlugin` inside its isolated plugin data directory, classifying stored cookies into `AccessCookie`s and `AccountCookie`s, tracking expiry and per-domain `User-Agent` overrides (falling back to Bough's global `User-Agent` when unset), and holding `PrivateTab` `Set-Cookie` rotations in an ephemeral in-memory overlay.
 _Avoid_: FlatCookieMap, GlobalCookieDB
 
 **AccessCookie**:

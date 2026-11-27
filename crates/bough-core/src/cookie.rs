@@ -214,6 +214,7 @@ pub enum CookieImportFormat {
     Empty,
     Curl,
     RequestHeadersJson,
+    RequestCookiesJson,
     RawHttpHeaders,
     CookieEditorJson,
     NetscapeCookiesTxt,
@@ -1562,12 +1563,16 @@ pub fn parse_cookie_import_input(
         return parse_curl_cookie_input(trimmed, fallback_domain, domain_specs);
     }
 
-    // 2a. JSON object -> Firefox DevTools `requestHeaders` JSON
+    // 2a. JSON object -> Firefox DevTools `requestHeaders` JSON or `Request Cookies` JSON
     if trimmed.starts_with('{')
         && let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
-        && let Some(batch) = parse_request_headers_json(&val, fallback_domain, domain_specs)
     {
-        return batch;
+        if let Some(batch) = parse_request_headers_json(&val, fallback_domain, domain_specs) {
+            return batch;
+        }
+        if let Some(batch) = parse_request_cookies_json(&val, fallback_domain, domain_specs) {
+            return batch;
+        }
     }
 
     // 3. JSON array -> Cookie-Editor / EditThisCookie JSON
@@ -2036,6 +2041,159 @@ fn parse_request_headers_json(
         &raw_cookies,
         domain_specs,
     );
+    Some(batch)
+}
+
+fn parse_request_cookies_json(
+    val: &serde_json::Value,
+    fallback_domain: Option<&str>,
+    domain_specs: &[CookieDomainSpec],
+) -> Option<CookieImportBatch> {
+    let root = val.as_object()?;
+    let cookies_obj = root
+        .iter()
+        .find(|(k, v)| {
+            v.is_object()
+                && matches!(
+                    k.trim().to_ascii_lowercase().as_str(),
+                    "request cookies" | "requestcookies" | "request_cookies"
+                )
+        })
+        .and_then(|(_, v)| v.as_object())?;
+
+    let mut batch = CookieImportBatch {
+        format: Some(CookieImportFormat::RequestCookiesJson),
+        ..CookieImportBatch::default()
+    };
+
+    let top_host = root
+        .get("domain")
+        .or_else(|| root.get("host"))
+        .and_then(|v| v.as_str())
+        .map(normalize_cookie_domain)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            root.get("url")
+                .and_then(|v| v.as_str())
+                .and_then(extract_url_host)
+        })
+        .or_else(|| fallback_domain.map(normalize_cookie_domain).filter(|s| !s.is_empty()))
+        .unwrap_or_default();
+
+    let mut missing_domain = false;
+    for (raw_name, raw_val) in cookies_obj {
+        let name = raw_name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let (value, entry_domain_raw, path, host_only_opt, secure_opt, expires_at) = match raw_val {
+            serde_json::Value::String(s) => (
+                s.trim().to_string(),
+                None,
+                "/".to_string(),
+                None,
+                None,
+                None,
+            ),
+            serde_json::Value::Number(n) => (
+                n.to_string(),
+                None,
+                "/".to_string(),
+                None,
+                None,
+                None,
+            ),
+            serde_json::Value::Bool(b) => (
+                b.to_string(),
+                None,
+                "/".to_string(),
+                None,
+                None,
+                None,
+            ),
+            serde_json::Value::Object(inner) => {
+                let v = inner
+                    .get("value")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let dom = inner
+                    .get("domain")
+                    .and_then(|x| x.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let p = inner
+                    .get("path")
+                    .and_then(|x| x.as_str())
+                    .filter(|p| p.starts_with('/'))
+                    .unwrap_or("/")
+                    .to_string();
+                let ho = inner.get("hostOnly").and_then(|x| x.as_bool());
+                let sec = inner.get("secure").and_then(|x| x.as_bool());
+                let exp = inner
+                    .get("expirationDate")
+                    .or_else(|| inner.get("expires"))
+                    .and_then(|x| {
+                        x.as_u64()
+                            .or_else(|| x.as_i64().filter(|&n| n > 0).map(|n| n as u64))
+                            .or_else(|| {
+                                x.as_f64()
+                                    .filter(|f| f.is_finite() && *f > 0.0)
+                                    .map(|f| f as u64)
+                            })
+                    })
+                    .filter(|&e| e > 0);
+                (v, dom, p, ho, sec, exp)
+            }
+            _ => continue,
+        };
+
+        let norm_domain = entry_domain_raw
+            .map(normalize_cookie_domain)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| top_host.clone());
+        if norm_domain.is_empty() {
+            missing_domain = true;
+            continue;
+        }
+        let domain_key = resolve_domain_key(&norm_domain, domain_specs);
+        let stored_domain = if entry_domain_raw.is_some() {
+            norm_domain.clone()
+        } else {
+            domain_key.clone()
+        };
+        let host_only = host_only_opt
+            .unwrap_or_else(|| entry_domain_raw.is_some_and(|raw_d| !raw_d.starts_with('.')));
+        let is_loopback = stored_domain == "localhost"
+            || stored_domain == "::1"
+            || stored_domain.starts_with("127.");
+        let secure = secure_opt.unwrap_or(!is_loopback);
+        let class = CookieClass::classify_default(name, &domain_key, domain_specs);
+
+        batch.entries.push(ImportedCookieEntry {
+            domain_key,
+            cookie: StoredCookie {
+                name: name.to_string(),
+                value,
+                domain: stored_domain,
+                host_only,
+                path,
+                secure,
+                expires_at,
+                class,
+                class_overridden: false,
+            },
+        });
+    }
+
+    if batch.entries.is_empty() && missing_domain {
+        batch.warnings.push(
+            "Could not determine target domain for Request Cookies JSON; select or enter a target domain."
+                .to_string(),
+        );
+    }
+
     Some(batch)
 }
 
@@ -3120,5 +3278,82 @@ primary-board.example\tFALSE\t/\tTRUE\t0\tpass_id\tnetscape_pass_val
                 .as_deref(),
             Some("cf_clearance=raw_cf; posting_pass=bare_token_xyz_987")
         );
+
+        // 6. DevTools `Request Cookies` JSON object (with and without explicit domain)
+        let req_cookies_json = r#"{
+    "Request Cookies": {
+        "__cf_bm": "bm_val_1",
+        "_cfuvid": "uvid_val_2",
+        "_tcs": "tcs_val_3",
+        "4chan_pass": "pass_val_4",
+        "cf_clearance": "cf_val_5",
+        "csrf": "csrf_val_6"
+    }
+}"#;
+        let mut no_dom_store = CookieStore::new();
+        let (cnt_no_dom, batch_no_dom) = no_dom_store.import_from_str(
+            req_cookies_json,
+            None,
+            "posting_pass",
+            &specs,
+            false,
+        );
+        assert_eq!(
+            batch_no_dom.format,
+            Some(CookieImportFormat::RequestCookiesJson)
+        );
+        assert_eq!(cnt_no_dom, 0);
+        assert!(!batch_no_dom.warnings.is_empty());
+
+        let mut req_cookies_store = CookieStore::new();
+        let (cnt_rc, batch_rc) = req_cookies_store.import_from_str(
+            req_cookies_json,
+            Some("primary-board.example"),
+            "posting_pass",
+            &specs,
+            false,
+        );
+        assert_eq!(
+            batch_rc.format,
+            Some(CookieImportFormat::RequestCookiesJson)
+        );
+        assert_eq!(cnt_rc, 6);
+        assert!(
+            batch_rc.user_agents.is_empty(),
+            "Request Cookies JSON must leave domain on global fallback User-Agent"
+        );
+        assert_eq!(
+            req_cookies_store.user_agent_for_url(
+                "https://boards.primary-board.example/g/",
+                "GlobalUA/1.0",
+                &specs
+            ),
+            "GlobalUA/1.0"
+        );
+        let pub_rc_hdr = req_cookies_store
+            .cookie_header_for_url(
+                "https://boards.primary-board.example/g/",
+                now,
+                false,
+                false,
+                &specs,
+            )
+            .expect("public request cookies header");
+        assert!(pub_rc_hdr.contains("4chan_pass=pass_val_4"));
+        assert!(pub_rc_hdr.contains("cf_clearance=cf_val_5"));
+        assert!(pub_rc_hdr.contains("csrf=csrf_val_6"));
+        let priv_rc_hdr = req_cookies_store
+            .cookie_header_for_url(
+                "https://boards.primary-board.example/g/",
+                now,
+                true,
+                false,
+                &specs,
+            )
+            .expect("private request cookies header");
+        assert!(priv_rc_hdr.contains("cf_clearance=cf_val_5"));
+        assert!(priv_rc_hdr.contains("__cf_bm=bm_val_1"));
+        assert!(!priv_rc_hdr.contains("4chan_pass="));
+        assert!(!priv_rc_hdr.contains("csrf="));
     }
 }

@@ -146,15 +146,9 @@ impl ChanCore {
                     return PluginTask::none();
                 }
                 self.settings_state.is_authenticating_pass = true;
-                let cookie_header = self.cookie_store.cookie_header_value();
-                let ua = self.settings.user_agent.clone();
                 let scoped_repo = self.repo.scoped(false);
                 return PluginTask::perform(
-                    async move {
-                        scoped_repo
-                            .authenticate_pass(&token, &pin, &ua, cookie_header.as_deref())
-                            .await
-                    },
+                    async move { scoped_repo.authenticate_pass(&token, &pin).await },
                     |res| Message::Settings(SettingsMessage::PassLoginCompleted(res)),
                 );
             }
@@ -282,7 +276,6 @@ impl ChanCore {
             SettingsMessage::RawCookieInputChanged(v) => SettingsEdit::RawCookieInputChanged(v),
             SettingsMessage::ImportRawCookies => SettingsEdit::ImportRawCookies,
             SettingsMessage::ClearCookies => SettingsEdit::ClearCookies,
-            SettingsMessage::UserAgentChanged(v) => SettingsEdit::UserAgentChanged(v),
             SettingsMessage::DefaultNameChanged(v) => SettingsEdit::DefaultNameChanged(v),
             SettingsMessage::DeletionPasswordChanged(v) => SettingsEdit::DeletionPasswordChanged(v),
             SettingsMessage::SavePostingDefaults => SettingsEdit::SavePostingDefaults,

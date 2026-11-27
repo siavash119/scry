@@ -58,16 +58,6 @@ impl ChanCore {
             if self.repo.auto_archive() != self.settings.auto_archive {
                 self.repo.set_auto_archive(self.settings.auto_archive);
             }
-            let desired_ua = self.effective_default_user_agent();
-            if self.repo.default_user_agent() != desired_ua {
-                self.repo.set_default_user_agent(desired_ua);
-            }
-            if self.repo.use_account_cookies_in_private_tabs()
-                != self.use_account_cookies_in_private_tabs
-            {
-                self.repo
-                    .set_use_account_cookies_in_private_tabs(self.use_account_cookies_in_private_tabs);
-            }
             if self.repo.is_sandboxed() != self.is_sandboxed() {
                 self.repo.set_is_sandboxed(self.is_sandboxed());
             }
@@ -101,8 +91,12 @@ impl ChanCore {
     fn handle_profile_paths_changed(&mut self, ctx: &PluginContext) {
         let prev_data_dir = self.plugin_ctx.as_ref().map(|c| c.plugin_data_dir.clone());
         self.plugin_ctx = Some(ctx.clone());
-        self.shell_default_user_agent = ctx.default_user_agent.clone();
-        self.use_account_cookies_in_private_tabs = ctx.use_account_cookies_in_private_tabs;
+        self.cookie_store
+            .shared()
+            .set_default_user_agent(&ctx.default_user_agent);
+        self.cookie_store
+            .shared()
+            .set_use_account_cookies_in_private_tabs(ctx.use_account_cookies_in_private_tabs);
         if let Some(ref prev_data) = prev_data_dir {
             self.settings.rebind_profile_data_dirs(
                 &prev_data.join("storage"),
@@ -426,8 +420,6 @@ impl PluginCore for ChanCore {
         tabs: &mut PluginTabStore<Self::TabState>,
     ) -> PluginTask<Self::Message> {
         self.plugin_ctx = Some(ctx.clone());
-        self.shell_default_user_agent = ctx.default_user_agent.clone();
-        self.use_account_cookies_in_private_tabs = ctx.use_account_cookies_in_private_tabs;
         settings.bind_default_dirs(
             ctx.default_data_subdir("storage"),
             ctx.default_data_subdir("screenshots"),
@@ -444,6 +436,12 @@ impl PluginCore for ChanCore {
             self.cookie_store
                 .sync_domain_specs(&settings.site, &settings.external_archives);
         }
+        self.cookie_store
+            .shared()
+            .set_default_user_agent(&ctx.default_user_agent);
+        self.cookie_store
+            .shared()
+            .set_use_account_cookies_in_private_tabs(ctx.use_account_cookies_in_private_tabs);
 
         self.apply_settings(settings, tabs);
         PluginTask::none()
@@ -638,6 +636,19 @@ impl PluginCore for ChanCore {
             label: "Archives".to_string(),
             is_active: is_archive_active,
         }]
+    }
+
+    fn panel_default_geometry(&self, panel_key: &str) -> (f32, f32, f32, f32) {
+        if panel_key == crate::core::QUICK_REPLY_PANEL_KEY {
+            (
+                crate::core::update::quick_reply::QUICK_REPLY_DEFAULT_WIDTH,
+                crate::core::update::quick_reply::QUICK_REPLY_DEFAULT_HEIGHT,
+                crate::core::update::quick_reply::QUICK_REPLY_MIN_WIDTH,
+                crate::core::update::quick_reply::QUICK_REPLY_MIN_HEIGHT,
+            )
+        } else {
+            (420.0, 380.0, 300.0, 180.0)
+        }
     }
 
     fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
@@ -993,15 +1004,9 @@ impl PluginCore for ChanCore {
     }
 
     fn on_shell_settings_changed(&mut self, settings: &bough_core::ShellSettings) {
-        let prev_shell_ua = self.shell_default_user_agent.clone();
-        self.shell_default_user_agent = settings.default_user_agent.clone();
-        self.use_account_cookies_in_private_tabs = settings.use_account_cookies_in_private_tabs;
-        if self.settings.user_agent == prev_shell_ua
-            || self.settings.user_agent == bough_core::DEFAULT_SHELL_USER_AGENT
-        {
-            self.settings.user_agent = settings.default_user_agent.clone();
-            self.settings_state.user_agent_input = settings.default_user_agent.clone();
-        }
+        self.cookie_store
+            .shared()
+            .sync_shell_privacy_policy(settings);
         self.sync_cookie_and_privacy_to_repo();
     }
 
