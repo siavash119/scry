@@ -1041,7 +1041,28 @@ impl ViewRouter {
                     }
                     prev_map.insert(*tid, route.clone());
                 }
-                ShellTabKind::Blank | ShellTabKind::Container => {
+                ShellTabKind::Container => {
+                    let keep_pid = workspace
+                        .window_ids()
+                        .iter()
+                        .filter_map(|w| workspace.window(*w))
+                        .find(|win| win.tab_tree().nodes.contains_key(tid))
+                        .and_then(|win| {
+                            self.runtime.homogeneous_container_plugin(
+                                win.tab_tree(),
+                                *tid,
+                                shell_settings,
+                                is_standalone,
+                            )
+                        })
+                        .map(|(pid, _)| pid.to_string());
+                    for (pid, v) in &mut self.views.views {
+                        if keep_pid.as_deref() != Some(pid.as_str()) {
+                            v.on_tab_closed(*tid);
+                        }
+                    }
+                }
+                ShellTabKind::Blank => {
                     for v in self.views.views.values_mut() {
                         v.on_tab_closed(*tid);
                     }

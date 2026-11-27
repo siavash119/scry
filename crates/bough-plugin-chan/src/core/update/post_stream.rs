@@ -245,8 +245,22 @@ impl ChanCore {
             if let Some(active_cid) = topo
                 .active_tab
                 .filter(|cid| affected_containers.contains(cid))
+                && !self.rebuild_container_merged_posts(tabs, topo, out, active_cid)
             {
-                let _ = self.rebuild_container_merged_posts(tabs, topo, out, active_cid);
+                let c_priv = self.is_tab_private(tabs, topo, active_cid);
+                let children = Self::collect_child_threads(topo, active_cid);
+                let mut in_ram = std::collections::HashMap::new();
+                for child in &children {
+                    if let Some(t) = tabs.get(child.tab_id).and_then(|s| s.thread_data().cloned()) {
+                        in_ram.insert(child.tab_id, t);
+                    }
+                }
+                out.push_task(crate::core::tasks::load_container_initial(
+                    self.repo.scoped(c_priv),
+                    active_cid,
+                    children,
+                    in_ram,
+                ));
             }
             self.sync_tab_unread_badges(tabs, topo, out, tab_id);
             self.ensure_focused_item_visible(tabs, topo, tab_id);
@@ -356,8 +370,24 @@ impl ChanCore {
                 if let Some(active_cid) = topo
                     .active_tab
                     .filter(|cid| affected_containers.contains(cid))
+                    && !self.rebuild_container_merged_posts(tabs, topo, out, active_cid)
                 {
-                    let _ = self.rebuild_container_merged_posts(tabs, topo, out, active_cid);
+                    let c_priv = self.is_tab_private(tabs, topo, active_cid);
+                    let children = Self::collect_child_threads(topo, active_cid);
+                    let mut in_ram = std::collections::HashMap::new();
+                    for child in &children {
+                        if let Some(t) =
+                            tabs.get(child.tab_id).and_then(|s| s.thread_data().cloned())
+                        {
+                            in_ram.insert(child.tab_id, t);
+                        }
+                    }
+                    out.push_task(crate::core::tasks::load_container_initial(
+                        self.repo.scoped(c_priv),
+                        active_cid,
+                        children,
+                        in_ram,
+                    ));
                 }
 
                 self.sync_tab_unread_badges(tabs, topo, out, tab_id);

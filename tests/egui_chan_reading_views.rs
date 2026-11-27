@@ -8339,6 +8339,353 @@ fn test_thread_toolbar_all_posts_filter_stays_on_single_row_when_room_exists() {
     );
 }
 
+#[test]
+fn test_egui_container_child_refresh_never_flashes_blank_or_loses_selected_post_and_scroll() {
+    use bough_egui::ShellCommand;
+    use rschan::egui_view::ChanEguiView;
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_container_child_refresh_stability");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let frame_input = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let wid = shell.workspace().focused_id().expect("wid");
+    shell.execute_shell_command(Some(wid), ShellCommand::NewContainer);
+    let container_id = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("container_id");
+    shell.execute_shell_command(Some(wid), ShellCommand::CloseOverlay);
+
+    // Create 2 interleaved child threads (700 + 700 = 1,400 merged posts > VirtualList's 1,000-row limit).
+    let child1_tab = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/810000");
+    let t1_posts: Vec<Post> = (0..700_u64)
+        .map(|i| {
+            let no = 810_000 + i;
+            Post {
+                no,
+                resto: if i == 0 { 0 } else { 810_000 },
+                time: 1_720_000_000 + i * 20,
+                name: "Anonymous".to_string(),
+                sub: (i == 0).then(|| "Child Thread Alpha".to_string()),
+                com: Some(format!(
+                    "container-alpha-marker-{no} discussion line one<br>second line of post {no}"
+                )),
+                ..Default::default()
+            }
+        })
+        .collect();
+    let t1 = Thread::new(t1_posts.clone());
+    {
+        let store = shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .repo
+            .maintenance()
+            .archive()
+            .clone();
+        store.save_thread("g", 810_000, &t1).expect("save t1");
+    }
+    send_egui_thread_loaded(&mut shell, child1_tab, Ok(t1.clone()));
+    shell.run_headless_frame(&ctx, frame_input());
+
+    shell.execute_shell_command(Some(wid), ShellCommand::SwitchParentTab);
+    let child2_tab = open_url_and_settle(&mut shell, &ctx, screen, "/a/thread/820000");
+    let t2_posts: Vec<Post> = (0..700_u64)
+        .map(|i| {
+            let no = 820_000 + i;
+            Post {
+                no,
+                resto: if i == 0 { 0 } else { 820_000 },
+                time: 1_720_000_010 + i * 20,
+                name: "Anonymous".to_string(),
+                sub: (i == 0).then(|| "Child Thread Beta".to_string()),
+                com: Some(format!(
+                    "container-beta-marker-{no} discussion line one<br>second line of post {no}"
+                )),
+                ..Default::default()
+            }
+        })
+        .collect();
+    let t2 = Thread::new(t2_posts.clone());
+    {
+        let store = shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .repo
+            .maintenance()
+            .archive()
+            .clone();
+        store.save_thread("a", 820_000, &t2).expect("save t2");
+    }
+    send_egui_thread_loaded(&mut shell, child2_tab, Ok(t2.clone()));
+    shell.run_headless_frame(&ctx, frame_input());
+
+    // Switch to `container_id` -> 1,400 merged posts!
+    shell.execute_shell_command(Some(wid), ShellCommand::SwitchParentTab);
+    assert_eq!(
+        shell.focused_tree().and_then(|t| t.active_tab_id),
+        Some(container_id)
+    );
+    for _ in 0..4 {
+        shell.run_headless_frame(&ctx, frame_input());
+    }
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(container_id))
+            .map(|s| s.merged_posts().len()),
+        Some(1400)
+    );
+
+    let press_key = |shell: &mut BrowserShell, key: egui::Key, shift: bool| {
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                predicted_dt: 0.016,
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers {
+                        shift,
+                        ..Default::default()
+                    },
+                }],
+                ..Default::default()
+            },
+        );
+    };
+
+    // Jump to bottom (`G`) past post #1,000, then step up 5 posts (`k`) so the selected post sits mid-viewport.
+    press_key(&mut shell, egui::Key::G, true);
+    for _ in 0..4 {
+        shell.run_headless_frame(&ctx, frame_input());
+    }
+    for _ in 0..5 {
+        press_key(&mut shell, egui::Key::K, false);
+        shell.run_headless_frame(&ctx, frame_input());
+    }
+    for _ in 0..3 {
+        shell.run_headless_frame(&ctx, frame_input());
+    }
+
+    let (focused_idx_before, scroll_y_before, selected_post_no, selected_marker) = {
+        let tabs = shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan tabs");
+        let sess = tabs.get(container_id).expect("container session");
+        let f_idx = sess.focused_idx();
+        assert!(
+            f_idx > 1300,
+            "Selected post index ({f_idx}) must be well past VirtualList's 1,000-row threshold"
+        );
+        let mp = &sess.merged_posts()[f_idx];
+        let marker = if mp.board_code == "g" {
+            format!("container-alpha-marker-{}", mp.post.no)
+        } else {
+            format!("container-beta-marker-{}", mp.post.no)
+        };
+        (f_idx, sess.scroll_y(), mp.post.no, marker)
+    };
+    assert!(
+        scroll_y_before > 50_000.0,
+        "Container scroll_y ({scroll_y_before}) must be deep in the 1,400-post stream"
+    );
+    let card_rect_before = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(container_id, selected_post_no),
+    )
+    .expect("selected post card rect before child refresh");
+
+    // --- Subtest A: Background/in-place child refresh with 0 new posts while viewing Container ---
+    send_egui_thread_loaded(&mut shell, child1_tab, Ok(t1.clone()));
+    // Run ONE single frame: must NEVER flash an empty/black viewport, lose scroll_y, or move focused_idx!
+    let out_unchanged = shell.run_headless_frame(&ctx, frame_input());
+    let mounted_after_unchanged = shell
+        .router()
+        .plugin_view::<ChanEguiView>(CHAN_PLUGIN_ID)
+        .and_then(|v| v.post_stream_mounted_range(container_id))
+        .expect("mounted range on immediate frame after unchanged child refresh");
+    assert!(
+        !mounted_after_unchanged.is_empty(),
+        "Immediate frame after 0-new-post child refresh flashed blank (mounted_range = {mounted_after_unchanged:?})"
+    );
+    assert!(
+        contains_rendered_substr(&out_unchanged, &selected_marker),
+        "Immediate frame after 0-new-post child refresh must render selected post ({selected_marker})"
+    );
+    let (focused_idx_a, scroll_y_a) = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(container_id))
+        .map(|s| (s.focused_idx(), s.scroll_y()))
+        .expect("container session after Subtest A");
+    assert_eq!(
+        focused_idx_a, focused_idx_before,
+        "0-new-post child refresh must not change container focused_idx"
+    );
+    assert!(
+        (scroll_y_a - scroll_y_before).abs() < 1.0,
+        "0-new-post child refresh shifted scroll_y from {scroll_y_before} to {scroll_y_a}"
+    );
+    let card_rect_a = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(container_id, selected_post_no),
+    )
+    .expect("selected post card rect after Subtest A");
+    assert!(
+        (card_rect_a.min.y - card_rect_before.min.y).abs() < 1.0,
+        "Selected post on-screen Y jumped from {} to {} on 0-new-post child refresh",
+        card_rect_before.min.y,
+        card_rect_a.min.y
+    );
+
+    // --- Subtest B: Switch to child tab -> refresh child with 0 new posts -> switch back to Container ---
+    let child1_row = bough_egui::sidebar_tab_row_rect(&ctx, wid, child1_tab)
+        .expect("child1 sidebar row rect");
+    let child1_click = egui::pos2(child1_row.min.x + 60.0, child1_row.center().y);
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![
+                egui::Event::PointerMoved(child1_click),
+                egui::Event::PointerButton {
+                    pos: child1_click,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: child1_click,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        shell.focused_tree().and_then(|t| t.active_tab_id),
+        Some(child1_tab)
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+    send_egui_thread_loaded(&mut shell, child1_tab, Ok(t1.clone()));
+    shell.run_headless_frame(&ctx, frame_input());
+
+    shell.execute_shell_command(Some(wid), ShellCommand::SwitchParentTab);
+    assert_eq!(
+        shell.focused_tree().and_then(|t| t.active_tab_id),
+        Some(container_id)
+    );
+    let out_return = shell.run_headless_frame(&ctx, frame_input());
+    assert!(
+        contains_rendered_substr(&out_return, &selected_marker),
+        "Immediate frame on returning to Container after child refresh flashed blank / missed {selected_marker}"
+    );
+    // Run one more frame to verify no delayed PostStreamMessage::Scrolled clobbers focus or scroll
+    let out_return_2 = shell.run_headless_frame(&ctx, frame_input());
+    assert!(contains_rendered_substr(&out_return_2, &selected_marker));
+    let (focused_idx_b, scroll_y_b) = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(container_id))
+        .map(|s| (s.focused_idx(), s.scroll_y()))
+        .expect("container session after Subtest B");
+    assert_eq!(
+        focused_idx_b, focused_idx_before,
+        "Switching to child, refreshing (0 new posts), and returning must preserve focused_idx"
+    );
+    assert!(
+        (scroll_y_b - scroll_y_before).abs() < 1.0,
+        "Switching to child, refreshing (0 new posts), and returning shifted scroll_y from {scroll_y_before} to {scroll_y_b}"
+    );
+
+    // --- Subtest C: Child refresh with an earlier-timestamp interleaved post + a new tail post ---
+    let mut t1_grown = t1_posts.clone();
+    // Insert a post whose timestamp places it ABOVE `selected_post_no` in the chronological merge,
+    // plus a brand-new post at the very bottom of the container.
+    t1_grown.push(Post {
+        no: 810_700,
+        resto: 810_000,
+        time: 1_720_005_005,
+        name: "Anonymous".to_string(),
+        com: Some("interleaved-above-selected-post".to_string()),
+        ..Default::default()
+    });
+    t1_grown.push(Post {
+        no: 810_701,
+        resto: 810_000,
+        time: 1_720_099_999,
+        name: "Anonymous".to_string(),
+        com: Some("new-tail-below-selected-post".to_string()),
+        ..Default::default()
+    });
+    let t1_updated = Thread::new(t1_grown);
+    send_egui_thread_loaded(&mut shell, child1_tab, Ok(t1_updated.clone()));
+    let out_grown = shell.run_headless_frame(&ctx, frame_input());
+    assert!(
+        contains_rendered_substr(&out_grown, &selected_marker),
+        "Immediate frame after child refresh with new interleaved + tail posts flashed blank / missed {selected_marker}"
+    );
+    let out_grown_2 = shell.run_headless_frame(&ctx, frame_input());
+    assert!(contains_rendered_substr(&out_grown_2, &selected_marker));
+
+    let (focused_idx_c, focused_no_c, total_merged_c) = {
+        let tabs = shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan tabs");
+        let sess = tabs.get(container_id).expect("container session");
+        let f_idx = sess.focused_idx();
+        (f_idx, sess.merged_posts()[f_idx].post.no, sess.merged_posts().len())
+    };
+    assert_eq!(total_merged_c, 1402);
+    assert_eq!(
+        focused_no_c, selected_post_no,
+        "Container focused post must stay locked on #{selected_post_no} when a child inserts chronological posts above it"
+    );
+    assert_eq!(focused_idx_c, focused_idx_before + 1);
+    let card_rect_c = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(container_id, selected_post_no),
+    )
+    .expect("selected post card rect after Subtest C");
+    assert!(
+        (card_rect_c.min.y - card_rect_before.min.y).abs() < 4.0,
+        "Selected post on-screen Y jumped from {} to {} after interleaved child refresh",
+        card_rect_before.min.y,
+        card_rect_c.min.y
+    );
+
+    // --- Subtest D: Child refresh mutating an existing post (`deleted = Some(1)`, bumping `comments_epoch`) ---
+    let mut t1_mutated_posts = t1_updated.posts.clone();
+    t1_mutated_posts[5].deleted = Some(1);
+    let t1_mutated = Thread::new(t1_mutated_posts);
+    send_egui_thread_loaded(&mut shell, child1_tab, Ok(t1_mutated));
+    let out_mutated = shell.run_headless_frame(&ctx, frame_input());
+    assert!(
+        contains_rendered_substr(&out_mutated, &selected_marker),
+        "Immediate frame after child post mutation (`comments_epoch` bump past row 1,000) flashed blank / missed {selected_marker}"
+    );
+    let (focused_idx_d, focused_no_d) = {
+        let tabs = shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan tabs");
+        let sess = tabs.get(container_id).expect("container session");
+        let f_idx = sess.focused_idx();
+        (f_idx, sess.merged_posts()[f_idx].post.no)
+    };
+    assert_eq!(focused_idx_d, focused_idx_c);
+    assert_eq!(focused_no_d, selected_post_no);
+}
+
 
 
 

@@ -2236,8 +2236,149 @@ impl TabSession {
     }
 
     pub fn set_merged_posts(&mut self, posts: Vec<MergedPostItem>) {
+        let (was_empty, prev_focused_key, same_keys, dirty_opt) = {
+            let prev = self.merged_posts();
+            if prev.is_empty() || posts.is_empty() {
+                (true, None, false, None)
+            } else {
+                let focused_identity = prev
+                    .get(self.stream.focused_idx)
+                    .map(|it| (it.board_code.clone(), it.thread_no, it.post.stream_key()));
+                let exact_same_keys = prev.len() == posts.len()
+                    && prev.iter().zip(&posts).all(|(a, b)| {
+                        a.board_code == b.board_code
+                            && a.thread_no == b.thread_no
+                            && a.post.stream_key() == b.post.stream_key()
+                    });
+                if exact_same_keys {
+                    let mut dirty = Vec::new();
+                    let mut overflow = false;
+                    for (old_it, new_it) in prev.iter().zip(&posts) {
+                        let old_p = &old_it.post;
+                        let new_p = &new_it.post;
+                        if old_p.deleted != new_p.deleted
+                            || old_p.filedeleted != new_p.filedeleted
+                            || old_p.closed != new_p.closed
+                            || old_p.archived != new_p.archived
+                            || old_p.sticky != new_p.sticky
+                            || old_p.com != new_p.com
+                        {
+                            let k = new_p.stream_key();
+                            if !dirty.contains(&k) {
+                                dirty.push(k);
+                            }
+                            if dirty.len() > DIRTY_POST_RING_CAPACITY {
+                                overflow = true;
+                                break;
+                            }
+                        }
+                    }
+                    (
+                        false,
+                        focused_identity,
+                        true,
+                        if overflow { None } else { Some(dirty) },
+                    )
+                } else {
+                    let prev_map: std::collections::HashMap<(&str, u64, u64), &Post> = prev
+                        .iter()
+                        .map(|it| {
+                            (
+                                (it.board_code.as_str(), it.thread_no, it.post.stream_key()),
+                                &it.post,
+                            )
+                        })
+                        .collect();
+                    let mut dirty = Vec::new();
+                    let mut overflow = false;
+                    for new_it in &posts {
+                        let key_tuple = (
+                            new_it.board_code.as_str(),
+                            new_it.thread_no,
+                            new_it.post.stream_key(),
+                        );
+                        let new_p = &new_it.post;
+                        match prev_map.get(&key_tuple) {
+                            Some(old_p) => {
+                                if old_p.deleted != new_p.deleted
+                                    || old_p.filedeleted != new_p.filedeleted
+                                    || old_p.closed != new_p.closed
+                                    || old_p.archived != new_p.archived
+                                    || old_p.sticky != new_p.sticky
+                                    || old_p.com != new_p.com
+                                {
+                                    let k = new_p.stream_key();
+                                    if !dirty.contains(&k) {
+                                        dirty.push(k);
+                                    }
+                                }
+                            }
+                            None => {
+                                let k = new_p.stream_key();
+                                if !dirty.contains(&k) {
+                                    dirty.push(k);
+                                }
+                                for q in new_p.extract_reply_quotes() {
+                                    if !dirty.contains(&q) {
+                                        dirty.push(q);
+                                    }
+                                }
+                            }
+                        }
+                        if dirty.len() > DIRTY_POST_RING_CAPACITY {
+                            overflow = true;
+                            break;
+                        }
+                    }
+                    (
+                        false,
+                        focused_identity,
+                        false,
+                        if overflow { None } else { Some(dirty) },
+                    )
+                }
+            }
+        };
+
+        let new_len = posts.len();
         self.merged_session_mut().posts = posts;
-        self.bump_route_epoch();
+
+        if was_empty {
+            self.bump_route_epoch();
+            return;
+        }
+
+        if let Some((ref fb, ft, fk)) = prev_focused_key {
+            if let Some(new_idx) = self.merged_posts().iter().position(|it| {
+                it.board_code == *fb && it.thread_no == ft && it.post.stream_key() == fk
+            }) {
+                if new_idx != self.stream.focused_idx {
+                    self.stream.focused_idx = new_idx;
+                    self.bump_focus_epoch();
+                }
+            } else if self.stream.focused_idx >= new_len {
+                self.stream.focused_idx = new_len.saturating_sub(1);
+                self.bump_focus_epoch();
+            }
+        } else if self.stream.focused_idx >= new_len {
+            self.stream.focused_idx = new_len.saturating_sub(1);
+            self.bump_focus_epoch();
+        }
+
+        if same_keys {
+            match dirty_opt {
+                Some(dirty_nos) if dirty_nos.is_empty() => {}
+                Some(dirty_nos) => self.bump_comments_for_posts(&dirty_nos),
+                None => self.bump_all_comments_and_layouts(),
+            }
+        } else {
+            self.bump_stream_items_epoch();
+            match dirty_opt {
+                Some(dirty_nos) if dirty_nos.is_empty() => {}
+                Some(dirty_nos) => self.bump_comments_for_posts(&dirty_nos),
+                None => self.bump_all_comments_and_layouts(),
+            }
+        }
     }
 
     pub fn set_merged_container_thread_ids(&mut self, thread_ids: Vec<u64>) {
