@@ -582,25 +582,105 @@ impl PostStreamView {
                 let stream_index = ctx.tab_state.stream_index();
 
                 if view_mode == ThreadViewMode::Gallery {
-                    let mut cards = Vec::new();
-                    if let Some(ref stream) = stream {
-                        for item in stream.iter() {
-                            if !item.post.has_file() {
-                                continue;
-                            }
-                            if !ctx.tab_state.is_post_visible_in_tab(
-                                item.post,
-                                item.board_code,
-                                ctx.filters,
-                            ) {
-                                continue;
-                            }
-                            cards.push(Self::view_gallery_card(variant, item, false, ctx));
-                        }
+                    let vis = ctx
+                        .tab_state
+                        .stream_visibility(variant.default_board(), ctx.filters);
+                    let gallery_items: Vec<StreamPostRef<'a>> = stream
+                        .as_ref()
+                        .map(|s| {
+                            vis.visible_indices
+                                .iter()
+                                .filter_map(|&idx| s.get(idx))
+                                .filter(|it| it.post.has_file())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+
+                    let cols = ((ctx.viewport_width - 32.0 + 12.0).max(190.0) / (190.0 + 12.0))
+                        .floor()
+                        .max(1.0) as usize;
+                    let row_count = gallery_items.len().div_ceil(cols);
+                    let vstream = ctx.tab_state.stream();
+                    let focused_row_idx = gallery_items
+                        .iter()
+                        .position(|it| it.index == vstream.focused_idx)
+                        .map(|pos| pos / cols);
+
+                    let gal_state_hash = ((cols as u64) << 8)
+                        | ((ctx.gallery_layout_mode as u64) << 1)
+                        | u64::from(variant.is_container());
+                    let gal_geom_key = bough_iced::compute_stream_geometry_key(
+                        ctx.viewport_width,
+                        ctx.viewport_height,
+                        ctx.font_scale,
+                        ctx.post_card_width_mode,
+                        0.0,
+                        gal_state_hash,
+                        false,
+                    );
+                    if let Ok(mut guard) = ctx.view_cache.gallery_layout_cache.write() {
+                        guard.ensure_key(gal_geom_key);
                     }
-                    let gallery_grid = row(cards).spacing(12).wrap().vertical_spacing(12);
-                    let scroll_filter = StreamScrollFilter::from_stream(ctx.tab_state.stream());
-                    scrollable(container(gallery_grid).padding(16))
+                    let mut gal_list = KeyedVirtualColumn::new(
+                        Arc::clone(&ctx.view_cache.gallery_layout_cache),
+                        gal_geom_key,
+                    )
+                    .spacing(12.0)
+                    .padding(16.0)
+                    .cache_item_layouts(false);
+
+                    mount_virtual_stream_slice(
+                        &mut gal_list,
+                        VirtualSliceMountSpec {
+                            stream: vstream,
+                            cache: &ctx.view_cache.gallery_layout_cache,
+                            geometry_key: gal_geom_key,
+                            len: row_count,
+                            focused_vis_idx: focused_row_idx,
+                            spacing: 12.0,
+                            unvirtualized: row_count <= 20,
+                            skip_premeasure_below_threshold: false,
+                            viewport_height_override: Some(ctx.viewport_height),
+                        },
+                        |row_i| {
+                            let first_item = &gallery_items[row_i * cols];
+                            stream_item_cache_key(
+                                variant.is_container(),
+                                first_item.board_code,
+                                first_item.post.stream_key(),
+                            ) ^ ((cols as u64) << 48)
+                        },
+                        |row_i, _| {
+                            let start = row_i * cols;
+                            let end = (start + cols).min(gallery_items.len());
+                            let row_w =
+                                (end - start) as f32 * 190.0 + ((end - start).saturating_sub(1) as f32) * 12.0;
+                            let row_h = gallery_items[start..end]
+                                .iter()
+                                .map(|it| {
+                                    crate::gui::components::gallery_card::GalleryCard::<ChanIcedEvent>::exact_card_height(
+                                        it.post,
+                                        ctx.font_scale,
+                                        ctx.gallery_layout_mode,
+                                    )
+                                })
+                                .fold(80.0_f32, f32::max);
+                            (row_w, row_h)
+                        },
+                        |row_i, _| {
+                            let start = row_i * cols;
+                            let end = (start + cols).min(gallery_items.len());
+                            let row_cards: Vec<Element<'a, ChanIcedEvent>> = gallery_items[start..end]
+                                .iter()
+                                .copied()
+                                .map(|it| Self::view_gallery_card(variant, it, false, ctx))
+                                .collect();
+                            row(row_cards).spacing(12).align_y(Alignment::Start).boxed()
+                        },
+                    );
+
+                    let scroll_filter = StreamScrollFilter::from_stream(vstream);
+                    scrollable(gal_list.into_element())
                         .id(variant.scroller_id())
                         .auto_scroll(true)
                         .smooth_scroll(ctx.smooth_wheel_scrolling)

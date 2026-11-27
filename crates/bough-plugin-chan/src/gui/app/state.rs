@@ -111,7 +111,9 @@ pub struct ChanTabViewCache {
     pub draft_comment_content: Option<iced::widget::text_editor::Content>,
     pub draft_comment_generation: ContentGeneration,
     pub measured_layout_cache: Arc<RwLock<MeasuredLayoutCache>>,
+    pub gallery_layout_cache: Arc<RwLock<MeasuredLayoutCache>>,
     synced_revisions: SessionRevisions,
+    body_pool_evicted: bool,
 }
 
 impl Default for ChanTabViewCache {
@@ -127,7 +129,18 @@ impl ChanTabViewCache {
             draft_comment_content: None,
             draft_comment_generation: ContentGeneration::next(),
             measured_layout_cache: Arc::new(RwLock::new(MeasuredLayoutCache::default())),
+            gallery_layout_cache: Arc::new(RwLock::new(MeasuredLayoutCache::default())),
             synced_revisions: SessionRevisions::default(),
+            body_pool_evicted: false,
+        }
+    }
+
+    /// Evicts heavy `cosmic_text` body buffers on long-inactive background tabs while preserving
+    /// lightweight `MeasuredLayoutCache` (`f32` card heights) and `draft_comment_content`.
+    pub fn evict_body_pool(&mut self) {
+        if !self.comment_contents.pool().is_empty() {
+            self.comment_contents = ChanBodyPool::new();
+            self.body_pool_evicted = true;
         }
     }
 
@@ -227,6 +240,11 @@ impl ChanTabViewCache {
         } else if rev.stream_items_epoch != prev.stream_items_epoch
             || rev.focus_epoch != prev.focus_epoch
         {
+            if rev.stream_items_epoch != prev.stream_items_epoch
+                && let Ok(mut guard) = self.measured_layout_cache.write()
+            {
+                guard.card_y_offsets.clear();
+            }
             let _ = self.sync_body_pool(session);
         }
 
@@ -238,6 +256,7 @@ impl ChanTabViewCache {
             }
         }
 
+        self.body_pool_evicted = false;
         self.synced_revisions = rev;
     }
 
@@ -247,9 +266,10 @@ impl ChanTabViewCache {
     }
 
     /// Reconciles revisions and ensures the active hydration window of [`Self::comment_contents`]
-    /// is populated (e.g. after tab restoration).
+    /// is populated (e.g. after tab activation or restoration).
     pub fn sync_with_session(&mut self, session: &TabSession) {
         self.reconcile(session);
+        self.body_pool_evicted = false;
         let _ = self.sync_body_pool(session);
         if session.draft().is_open && !session.draft().preview_mode {
             self.sync_draft_comment_editor(session);
@@ -323,7 +343,7 @@ impl ChanTabViewCache {
 
     fn sync_post_stream_body_pool(&mut self, session: &TabSession) -> bool {
         let is_container = !session.merged_posts().is_empty() && session.thread_data().is_none();
-        let vis = session.stream_visibility("", &[]);
+        let vis = session.cached_or_default_stream_visibility();
         let idx_cache = session.stream_index();
 
         let focused_vis_idx = vis
@@ -1029,12 +1049,15 @@ fn byte_offset_to_iced_position(text: &str, target_byte: usize) -> iced::widget:
     iced::widget::text::Position { line, index }
 }
 
+const MAX_HYDRATED_ICED_TABS: usize = 24;
+
 /// `TabId`-keyed Iced presentation cache store owning per-tab [`ChanTabViewCache`] instances and
 /// [`QuickReplyComposerCache`], pruned on tab close/stash/reset and purged on `PrivateTab` close / `AllPrivateClosed`.
 #[derive(Default)]
 pub struct ChanViewCaches {
     tabs: HashMap<TabId, ChanTabViewCache>,
     private_tabs: HashSet<TabId>,
+    active_lru: std::collections::VecDeque<TabId>,
     pub default_tab: ChanTabViewCache,
     pub quick_reply_cache: QuickReplyComposerCache,
 }
@@ -1046,6 +1069,10 @@ impl ChanViewCaches {
 
     pub fn contains_tab(&self, tab_id: TabId) -> bool {
         self.tabs.contains_key(&tab_id)
+    }
+
+    pub fn tabs_is_empty(&self) -> bool {
+        self.tabs.is_empty()
     }
 
     pub fn is_tab_tracked_private(&self, tab_id: TabId) -> bool {
@@ -1067,38 +1094,108 @@ impl ChanViewCaches {
         self.tabs.entry(tab_id).or_default()
     }
 
-    pub fn reconcile_live_tabs(&mut self, store: &PluginTabStore<TabSession>) {
-        for (tab_id, session) in store.iter_live() {
-            let rev = session.revisions();
-            let should_sync = self.tabs.contains_key(&tab_id)
-                || rev != SessionRevisions::default()
-                || !session.nested_quotes().is_empty()
-                || session.draft().is_open;
-            if should_sync {
-                let prev_draft_epoch = self
-                    .tabs
-                    .get(&tab_id)
-                    .map_or(0, |c| c.synced_revisions.draft_epoch);
-                let is_priv = store.is_tab_private(tab_id);
-                self.entry_mut(tab_id, is_priv).reconcile(session);
-                if rev.draft_epoch != prev_draft_epoch
-                    && let Some(ch) = session.draft().captcha_challenge.as_ref()
-                    && ch.cooldown_msg.is_none()
-                    && let Ok(mut guard) = self.quick_reply_cache.captcha_handle_cache.lock()
-                {
-                    let needs_decode = guard
-                        .as_ref()
-                        .is_none_or(|c| c.challenge_id != ch.challenge);
-                    if needs_decode {
-                        *guard = Some(
-                            crate::gui::components::quick_reply::CachedCaptchaHandles::from_challenge(
-                                ch,
-                            ),
-                        );
-                    }
-                }
+    pub(crate) fn touch_lru_and_evict_excess(&mut self, active_id: TabId) {
+        if self.active_lru.back() != Some(&active_id) {
+            self.active_lru.retain(|&id| id != active_id);
+            self.active_lru.push_back(active_id);
+        }
+        while self.active_lru.len() > MAX_HYDRATED_ICED_TABS {
+            if let Some(evict_id) = self.active_lru.pop_front()
+                && evict_id != active_id
+                && let Some(cache) = self.tabs.get_mut(&evict_id)
+            {
+                cache.evict_body_pool();
             }
         }
+    }
+
+    fn sync_captcha_if_changed(&mut self, prev_draft_epoch: u64, session: &TabSession) {
+        let rev = session.revisions();
+        if rev.draft_epoch != prev_draft_epoch
+            && let Some(ch) = session.draft().captcha_challenge.as_ref()
+            && ch.cooldown_msg.is_none()
+            && let Ok(mut guard) = self.quick_reply_cache.captcha_handle_cache.lock()
+        {
+            let needs_decode = guard
+                .as_ref()
+                .is_none_or(|c| c.challenge_id != ch.challenge);
+            if needs_decode {
+                *guard = Some(
+                    crate::gui::components::quick_reply::CachedCaptchaHandles::from_challenge(ch),
+                );
+            }
+        }
+    }
+
+    /// Reconciles the currently active tab (hydrating its visible `comment_contents` window and
+    /// enforcing [`MAX_HYDRATED_ICED_TABS`] LRU eviction) plus any already-visited warm tabs whose
+    /// revisions changed, without eagerly allocating `cosmic_text` buffers for unvisited background tabs.
+    pub fn reconcile_active_and_warm(
+        &mut self,
+        store: &PluginTabStore<TabSession>,
+        active_tab: Option<TabId>,
+    ) {
+        if let Some(act_id) = active_tab
+            && let Some(session) = store.get(act_id)
+        {
+            let prev_draft_epoch = self
+                .tabs
+                .get(&act_id)
+                .map_or(0, |c| c.synced_revisions.draft_epoch);
+            let is_priv = store.is_tab_private(act_id);
+            let cache = self.entry_mut(act_id, is_priv);
+            if cache.body_pool_evicted || cache.synced_revisions == SessionRevisions::default() {
+                cache.sync_with_session(session);
+            } else {
+                cache.reconcile(session);
+            }
+            self.sync_captcha_if_changed(prev_draft_epoch, session);
+            self.touch_lru_and_evict_excess(act_id);
+        }
+
+        let warm_ids: Vec<TabId> = self.tabs.keys().copied().collect();
+        for tid in warm_ids {
+            if Some(tid) == active_tab {
+                continue;
+            }
+            let Some(session) = store.get(tid) else {
+                continue;
+            };
+            let Some(cache) = self.tabs.get_mut(&tid) else {
+                continue;
+            };
+            if cache.body_pool_evicted {
+                // Keep draft composer synced if open on a background tab, otherwise stay evicted
+                if session.draft().is_open
+                    && session.revisions().draft_epoch != cache.synced_revisions.draft_epoch
+                {
+                    let prev_d = cache.synced_revisions.draft_epoch;
+                    cache.reconcile(session);
+                    self.sync_captcha_if_changed(prev_d, session);
+                }
+                continue;
+            }
+            let prev_d = cache.synced_revisions.draft_epoch;
+            cache.reconcile(session);
+            self.sync_captcha_if_changed(prev_d, session);
+        }
+    }
+
+    pub fn reconcile_live_tabs(&mut self, store: &PluginTabStore<TabSession>) {
+        if self.tabs.is_empty() {
+            for (tab_id, session) in store.iter_live().take(MAX_HYDRATED_ICED_TABS) {
+                if session.revisions() != SessionRevisions::default()
+                    || !session.nested_quotes().is_empty()
+                    || session.draft().is_open
+                {
+                    let is_priv = store.is_tab_private(tab_id);
+                    self.entry_mut(tab_id, is_priv).sync_with_session(session);
+                    self.touch_lru_and_evict_excess(tab_id);
+                }
+            }
+            return;
+        }
+        self.reconcile_active_and_warm(store, None);
     }
 
     pub fn sync_live_tabs(&mut self, store: &PluginTabStore<TabSession>) {
@@ -1114,6 +1211,7 @@ impl ChanViewCaches {
 
     pub fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
         self.tabs.remove(&tab_id);
+        self.active_lru.retain(|&id| id != tab_id);
         let was_priv = self.private_tabs.remove(&tab_id) || is_private;
         if was_priv {
             self.clear_quick_reply_captcha_cache();
@@ -1122,12 +1220,14 @@ impl ChanViewCaches {
 
     pub fn on_tab_closed(&mut self, tab_id: TabId) {
         self.tabs.remove(&tab_id);
+        self.active_lru.retain(|&id| id != tab_id);
         self.private_tabs.remove(&tab_id);
         self.clear_quick_reply_captcha_cache();
     }
 
     pub fn on_tab_reset(&mut self, tab_id: TabId) {
         self.tabs.remove(&tab_id);
+        self.active_lru.retain(|&id| id != tab_id);
         if self.private_tabs.contains(&tab_id) {
             self.clear_quick_reply_captcha_cache();
         }
@@ -1135,6 +1235,7 @@ impl ChanViewCaches {
 
     pub fn on_prune_closed(&mut self, retained_ids: &HashSet<TabId>) {
         self.tabs.retain(|id, _| retained_ids.contains(id));
+        self.active_lru.retain(|id| retained_ids.contains(id));
         self.private_tabs.retain(|id| retained_ids.contains(id));
     }
 
@@ -1142,6 +1243,7 @@ impl ChanViewCaches {
         let priv_ids: Vec<TabId> = self.private_tabs.drain().collect();
         for id in priv_ids {
             self.tabs.remove(&id);
+            self.active_lru.retain(|&lid| lid != id);
         }
         self.clear_quick_reply_captcha_cache();
     }

@@ -458,6 +458,7 @@ pub struct EguiVirtualStreamState<SubKey = ()> {
     smooth_target: Option<SmoothScrollTarget>,
     suppress_next_core_clamp: bool,
     catching_up_rows: bool,
+    pending_above_height_comp: f32,
     last_clamp_shift_y: f32,
     last_total_list_h: f32,
 }
@@ -491,6 +492,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
             smooth_target: None,
             suppress_next_core_clamp: false,
             catching_up_rows: false,
+            pending_above_height_comp: 0.0,
             last_clamp_shift_y: 0.0,
             last_total_list_h: f32::NAN,
         }
@@ -617,6 +619,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         self.slot_rects.clear();
         self.last_mounted_range = 0..0;
         self.last_rendered_range = 0..0;
+        self.pending_above_height_comp = 0.0;
         self.last_clamp_shift_y = 0.0;
         self.last_total_list_h = 0.0;
     }
@@ -626,6 +629,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         self.slot_rects.clear();
         self.last_mounted_range = 0..0;
         self.last_rendered_range = 0..0;
+        self.pending_above_height_comp = 0.0;
         self.last_clamp_shift_y = 0.0;
         self.last_total_list_h = 0.0;
     }
@@ -840,26 +844,59 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
 
         let pre_vp_rect = ui.available_rect_before_wrap();
         let vp_h = pre_vp_rect.height().max(200.0);
-        let est_total: f32 = (est_heights.iter().map(|h| h.max(24.0)).sum::<f32>()
-            + card_spacing.max(0.0) * (item_count.saturating_sub(1) as f32)
-            + vertical_padding.max(0.0) * 2.0)
-            .max(vp_h);
+        let eff_spacing = card_spacing.max(0.0);
+        let mut row_y: Vec<f32> = Vec::with_capacity(item_count);
+        let mut row_h: Vec<f32> = Vec::with_capacity(item_count);
+        let mut acc_y = 0.0_f32;
+        for idx in 0..item_count {
+            let safe_k = clamp_stream_item_key(key_at_index(idx));
+            let h = self
+                .measured_heights
+                .get(&safe_k)
+                .copied()
+                .or_else(|| est_heights.get(idx).copied())
+                .unwrap_or(80.0)
+                .max(24.0);
+            row_y.push(acc_y);
+            row_h.push(h);
+            acc_y += h + eff_spacing;
+        }
+        let est_list_h = if item_count == 0 {
+            0.0
+        } else {
+            (acc_y - eff_spacing).max(0.0)
+        };
+        let est_total: f32 = (est_list_h + vertical_padding.max(0.0) * 2.0).max(vp_h);
         let est_max_scroll = (est_total - vp_h).max(0.0);
         let mut override_scroll_y: Option<f32> = None;
         let mut target_suppresses_clamp = false;
 
         let physical_wheel_scrolled = has_physical_wheel_event(ui.ctx());
         let smooth_wheel_moved = ui.input(|i| i.smooth_scroll_delta.y.abs() > 0.1);
+        let primary_pointer_down = ui.input(|i| i.pointer.button_down(PointerButton::Primary));
         let user_interacted = physical_wheel_scrolled
-            || ui.input(|i| {
-                i.pointer.button_down(PointerButton::Primary)
-                    || i.pointer.button_pressed(PointerButton::Middle)
-            });
+            || primary_pointer_down
+            || ui.input(|i| i.pointer.button_pressed(PointerButton::Middle));
         if user_interacted {
             self.smooth_target = None;
         }
         if physical_wheel_scrolled || (smooth_wheel_moved && !self.is_stabilizing_scroll()) {
             self.suppress_next_core_clamp = false;
+        }
+
+        // Apply any above-viewport height refinement delta from the previous pass into
+        // `self.stream.scroll_y` up-front so `pending_ops` (`AlignItem`, `ScrollBy`, autoscroll)
+        // compute targets in the updated `row_y` coordinate space without losing compensation.
+        let pending_above_comp = std::mem::take(&mut self.pending_above_height_comp);
+        let mut need_above_comp_override = false;
+        if pending_above_comp.abs() > 0.5 && !primary_pointer_down {
+            self.stream.scroll_y = (self.stream.scroll_y + pending_above_comp).max(0.0);
+            if let Some(ref mut anim) = self.smooth_target {
+                anim.start_y = (anim.start_y + pending_above_comp).max(0.0);
+                anim.target_y = (anim.target_y + pending_above_comp).max(0.0);
+            } else {
+                need_above_comp_override = true;
+            }
         }
 
         if let Some(auto_y) = self
@@ -1015,7 +1052,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                                 requested_target_y = Some((
                                     Self::estimate_unmounted_scroll_y(
                                         idx,
-                                        est_heights,
+                                        &row_h,
                                         card_spacing,
                                         vertical_padding,
                                         vp_h,
@@ -1133,7 +1170,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                     {
                         let mut est_y = Self::estimate_unmounted_scroll_y(
                             idx,
-                            est_heights,
+                            &row_h,
                             card_spacing,
                             vertical_padding,
                             vp_h,
@@ -1154,6 +1191,19 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                 if align.remaining_passes > 0 {
                     self.pending_align = Some(align);
                 }
+            }
+        }
+
+        if need_above_comp_override && override_scroll_y.is_none() && self.smooth_target.is_none() {
+            let wheel_dy = if physical_wheel_scrolled || smooth_wheel_moved {
+                ui.input(|i| i.smooth_scroll_delta.y)
+            } else {
+                0.0
+            };
+            override_scroll_y = Some((self.stream.scroll_y - wheel_dy).max(0.0));
+            if !physical_wheel_scrolled && !smooth_wheel_moved {
+                self.stream.suppress_next_scroll_focus_clamp = true;
+                self.suppress_next_core_clamp = true;
             }
         }
 
@@ -1202,17 +1252,16 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
 
         let h_margin = horizontal_padding.round().clamp(0.0, 127.0) as i8;
         let v_margin = vertical_padding.round().clamp(0.0, 127.0) as i8;
+        let v_pad = vertical_padding.max(0.0);
         let mut mounted_slots: Vec<(u64, CardSlotRects)> = Vec::new();
-        let vlist = &mut self.virtual_list;
         let measured_heights = &mut self.measured_heights;
         let prev_total_h = &mut self.last_total_list_h;
         let mut mounted_range = 0..0;
         let mut rendered_bounds: Option<(usize, usize)> = None;
         let mut content_origin_y_opt: Option<f32> = None;
-        let mut last_rendered_screen_bottom_y: Option<f32> = None;
-        let eff_spacing = card_spacing.max(0.0);
+        let mut above_height_comp = 0.0_f32;
 
-        let sa_out = sa.show(ui, |ui| {
+        let sa_out = sa.show_viewport(ui, |ui, rel_viewport| {
             content_origin_y_opt = Some(ui.cursor().min.y);
             egui::Frame::NONE
                 .inner_margin(Margin::symmetric(h_margin, v_margin))
@@ -1222,9 +1271,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                         *prev_total_h = 0.0;
                         return;
                     }
-                    // Run `VirtualList` inside an isolated child `Ui` so its `set_min_height((len - end) * avg)`
-                    // (which ignores `pos_of_end` and shrinks by `-avg` whenever `end` advances by `+1`,
-                    // causing rapid 2-frame scrollbar oscillation!) never pollutes `ScrollArea` content height.
+
                     let list_top = ui.cursor().min;
                     let avail_w = ui.available_width();
                     let prev_h_safe = if prev_total_h.is_finite() {
@@ -1232,71 +1279,134 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                     } else {
                         0.0
                     };
-                    let list_max_h = prev_h_safe.max(est_total).max(ui.max_rect().height()) + 100_000.0;
-                    let mut list_ui = ui.new_child(
+                    let list_max_h =
+                        prev_h_safe.max(est_total).max(ui.max_rect().height()) + 100_000.0;
+
+                    // Stateless O(log N) viewport window selection with 300px vertical overscan:
+                    let vis_top = if rel_viewport.min.y.is_finite() {
+                        (rel_viewport.min.y - v_pad).max(0.0)
+                    } else {
+                        0.0
+                    };
+                    let max_vp_span = vp_h.max(200.0) + 64.0;
+                    let vp_span = if rel_viewport.height().is_finite() {
+                        rel_viewport.height().clamp(1.0, max_vp_span)
+                    } else {
+                        vp_h.max(200.0)
+                    };
+                    let vis_bottom = vis_top + vp_span;
+                    const OVERSCAN_PX: f32 = 300.0;
+                    let mount_top = (vis_top - OVERSCAN_PX).max(0.0);
+                    let mount_bottom = vis_bottom + OVERSCAN_PX;
+
+                    let mut first_vis_idx = row_y
+                        .partition_point(|&y| y <= vis_top)
+                        .saturating_sub(1)
+                        .min(item_count - 1);
+                    while first_vis_idx + 1 < item_count
+                        && row_y[first_vis_idx] + row_h[first_vis_idx] <= vis_top
+                    {
+                        first_vis_idx += 1;
+                    }
+
+                    let mut start_idx = row_y
+                        .partition_point(|&y| y <= mount_top)
+                        .saturating_sub(1)
+                        .min(first_vis_idx);
+                    while start_idx < first_vis_idx
+                        && row_y[start_idx] + row_h[start_idx] <= mount_top
+                    {
+                        start_idx += 1;
+                    }
+
+                    let end_idx = row_y
+                        .partition_point(|&y| y <= mount_bottom)
+                        .max(first_vis_idx + 1)
+                        .min(item_count);
+
+                    // 1. Anchor `first_vis_idx .. end_idx` at `list_top.y + row_y[first_vis_idx]` so
+                    // newly measured above-viewport overscan rows (`start_idx .. first_vis_idx`) never
+                    // push the visible viewport cards down on the current frame.
+                    let anchor_y = list_top.y + row_y[first_vis_idx];
+                    let mut vis_ui = ui.new_child(
                         egui::UiBuilder::new()
                             .max_rect(Rect::from_min_size(
-                                list_top,
+                                egui::pos2(list_top.x, anchor_y),
                                 Vec2::new(avail_w, list_max_h),
                             ))
                             .sense(egui::Sense::focusable_noninteractive())
                             .layout(*ui.layout()),
                     );
-                    list_ui.spacing_mut().item_spacing.y = eff_spacing;
+                    vis_ui.spacing_mut().item_spacing.y = eff_spacing;
 
-                    let mut last_rendered_bottom_y: Option<f32> = None;
-                    let vresp =
-                        vlist.ui_custom_layout(&mut list_ui, item_count, |row_ui, start_index| {
-                            rendered_bounds = Some(match rendered_bounds {
-                                Some((lo, hi)) => (lo.min(start_index), hi.max(start_index + 1)),
-                                None => (start_index, start_index + 1),
-                            });
-                            let row_avail_w = row_ui.available_width();
-                            row_ui.set_min_width(row_avail_w);
-                            let (ikey, slots) = render_row(row_ui, start_index);
-                            let safe_k = clamp_stream_item_key(ikey);
-                            if slots.card_rect.height() > 0.0 {
-                                measured_heights.insert(safe_k, slots.card_rect.height());
+                    let mut last_vis_bottom_y = anchor_y;
+                    for idx in first_vis_idx..end_idx {
+                        let (ikey, slots) = vis_ui
+                            .scope(|row_ui| {
+                                row_ui.set_min_width(avail_w);
+                                render_row(row_ui, idx)
+                            })
+                            .inner;
+                        let safe_k = clamp_stream_item_key(ikey);
+                        if slots.card_rect.height() > 0.0 {
+                            measured_heights.insert(safe_k, slots.card_rect.height());
+                        }
+                        last_vis_bottom_y = vis_ui.min_rect().max.y;
+                        mounted_slots.push((ikey, slots));
+                    }
+
+                    // 2. Lay out above-viewport overscan rows (`start_idx .. first_vis_idx`) bottom-up
+                    // above `anchor_y`, accumulating any height refinement delta for atomic scroll-offset
+                    // compensation at the end of this pass.
+                    let mut cur_above_bottom = anchor_y - eff_spacing;
+                    for idx in (start_idx..first_vis_idx).rev() {
+                        let assumed_h = row_h[idx];
+                        let est_row_top = cur_above_bottom - assumed_h;
+                        let mut above_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(Rect::from_min_size(
+                                    egui::pos2(list_top.x, est_row_top),
+                                    Vec2::new(avail_w, list_max_h),
+                                ))
+                                .sense(egui::Sense::focusable_noninteractive())
+                                .layout(*ui.layout()),
+                        );
+                        above_ui.set_min_width(avail_w);
+                        let (ikey, mut slots) = render_row(&mut above_ui, idx);
+                        let actual_h = slots.card_rect.height();
+                        let safe_k = clamp_stream_item_key(ikey);
+                        if actual_h > 0.0 {
+                            let dh = actual_h - assumed_h;
+                            if dh.abs() > 0.5 {
+                                above_height_comp += dh;
+                                // Shift recorded slot_rect so its bottom sits flush at `cur_above_bottom`
+                                let shift_up = Vec2::new(0.0, -dh);
+                                slots.card_rect = slots.card_rect.translate(shift_up);
+                                slots.body_rect = slots.body_rect.translate(shift_up);
+                                slots.media_rect = slots.media_rect.map(|r| r.translate(shift_up));
                             }
-                            last_rendered_bottom_y = Some(row_ui.min_rect().max.y);
-                            mounted_slots.push((ikey, slots));
-                            1
-                        });
-                    mounted_range = vresp.item_range;
-                    last_rendered_screen_bottom_y = last_rendered_bottom_y;
-
-                    let raw_total_h = if let Some(end_bottom_y) = last_rendered_bottom_y {
-                        let end_bottom_rel = (end_bottom_y - list_top.y).max(0.0);
-                        if mounted_range.end >= item_count {
-                            end_bottom_rel
+                            measured_heights.insert(safe_k, actual_h);
+                            cur_above_bottom -= actual_h + eff_spacing;
                         } else {
-                            let rem_count = item_count - mounted_range.end;
-                            let mut tail_h = eff_spacing * (rem_count as f32);
-                            for idx in mounted_range.end..item_count {
-                                let safe_k = clamp_stream_item_key(key_at_index(idx));
-                                let h = measured_heights
-                                    .get(&safe_k)
-                                    .copied()
-                                    .or_else(|| est_heights.get(idx).copied())
-                                    .unwrap_or(80.0)
-                                    .max(24.0);
-                                tail_h += h;
-                            }
-                            end_bottom_rel + tail_h
+                            cur_above_bottom -= assumed_h + eff_spacing;
                         }
+                        mounted_slots.push((ikey, slots));
+                    }
+
+                    mounted_range = start_idx..end_idx;
+                    rendered_bounds = Some((start_idx, end_idx));
+
+                    let end_bottom_rel =
+                        ((last_vis_bottom_y - list_top.y) + above_height_comp).max(0.0);
+                    let raw_total_h = if end_idx >= item_count {
+                        end_bottom_rel
                     } else {
-                        let mut sum_h = eff_spacing * (item_count.saturating_sub(1) as f32);
-                        for idx in 0..item_count {
-                            let safe_k = clamp_stream_item_key(key_at_index(idx));
-                            let h = measured_heights
-                                .get(&safe_k)
-                                .copied()
-                                .or_else(|| est_heights.get(idx).copied())
-                                .unwrap_or(80.0)
-                                .max(24.0);
-                            sum_h += h;
+                        let rem_count = item_count - end_idx;
+                        let mut tail_h = eff_spacing * (rem_count as f32);
+                        for &h in &row_h[end_idx..item_count] {
+                            tail_h += h;
                         }
-                        sum_h
+                        end_bottom_rel + tail_h
                     }
                     .round();
 
@@ -1315,23 +1425,16 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         });
 
         let actual_vp_rect = sa_out.inner_rect;
+        if above_height_comp.abs() > 0.5 && !primary_pointer_down {
+            self.pending_above_height_comp += above_height_comp;
+        }
         let actual_scroll_y = sa_out.state.clamped_offset().y.max(0.0);
         let actual_content_h = sa_out.content_size.y.max(actual_vp_rect.height());
         let used_scroll_y = content_origin_y_opt
             .map(|orig_y| (actual_vp_rect.min.y - orig_y).max(0.0))
             .unwrap_or(actual_scroll_y);
         self.last_clamp_shift_y = used_scroll_y - actual_scroll_y;
-
-        self.catching_up_rows = item_count > 0
-            && actual_scroll_y > 1.0
-            && mounted_range.end < item_count
-            && last_rendered_screen_bottom_y.is_some_and(|by| by < actual_vp_rect.min.y);
-        if self.catching_up_rows {
-            self.suppress_next_core_clamp = true;
-            self.stream.suppress_next_scroll_focus_clamp = true;
-            ui.ctx().request_discard("VirtualList row catch-up");
-            ui.ctx().request_repaint();
-        }
+        self.catching_up_rows = false;
 
         self.last_mounted_range = mounted_range.clone();
         self.last_rendered_range = rendered_bounds

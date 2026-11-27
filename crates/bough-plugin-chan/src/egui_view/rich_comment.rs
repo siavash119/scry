@@ -276,6 +276,10 @@ pub fn render_selectable_rich_comment(
         } else {
             let built = build_fresh();
             if let Ok(mut map) = cell.try_borrow_mut() {
+                const MAX_CACHED_RICH_COMMENTS_PER_TAB: usize = 512;
+                if map.len() >= MAX_CACHED_RICH_COMMENTS_PER_TAB {
+                    map.clear();
+                }
                 map.insert(cache_key, built.clone());
             }
             built

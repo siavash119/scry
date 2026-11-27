@@ -73,6 +73,8 @@ pub struct ChanEguiTabCache {
     pub est_heights: Vec<f32>,
     pub est_heights_key: u64,
     pub est_visible_post_nos: Vec<u64>,
+    pub cached_est_heights: HashMap<u64, f32>,
+    pub cached_est_width_key: u64,
     pub archive_est_heights: Vec<f32>,
     pub archive_est_heights_key: u64,
     pub rich_comments: RefCell<HashMap<RichCommentCacheKey, CachedRichComment>>,
@@ -112,12 +114,15 @@ impl ChanEguiTabCache {
         self.post_stream.reset_virtual_list();
         self.archive_stream.reset_virtual_list();
         self.est_heights_key = 0;
+        self.cached_est_heights.clear();
+        self.cached_est_width_key = 0;
         self.archive_est_heights_key = 0;
     }
 
     pub fn invalidate_post_layout(&mut self, post_no: u64) {
         self.invalidate_post_comments(post_no);
         self.post_stream.measured_heights.remove(&post_no);
+        self.cached_est_heights.remove(&post_no);
         self.archive_stream.measured_heights.remove(&post_no);
     }
 
@@ -171,6 +176,8 @@ impl ChanEguiTabCache {
                     self.clear_comments();
                 }
                 self.post_stream.measured_heights.clear();
+                self.cached_est_heights.clear();
+                self.cached_est_width_key = 0;
                 self.archive_stream.measured_heights.clear();
             } else if let DirtyPosts::Posts(post_nos) = dirty
                 && !post_nos.is_empty()
