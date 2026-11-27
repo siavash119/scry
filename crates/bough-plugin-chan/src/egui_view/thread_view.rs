@@ -18,7 +18,9 @@ use egui::{
     Stroke, Ui, Vec2,
 };
 
-use crate::core::geometry::estimate_stream_post_height_headless;
+use crate::core::geometry::{
+    StreamPostGeometryParams, compute_stream_post_card_geometry_with_measurer,
+};
 use crate::core::screenshot::ChanScreenshotJob;
 use crate::core::{ChanCore, Message, PostStreamMessage, StreamViewport, TabSession};
 use crate::egui_view::media::format_filesize;
@@ -599,16 +601,28 @@ pub fn ui_post_stream(
         .ensure_geometry_keys(width_geom_key, geom_key);
     let geom_reset = prev_geom_key != 0 && prev_geom_key != geom_key;
 
-    let mut est_hasher = std::collections::hash_map::DefaultHasher::new();
-    geom_key.hash(&mut est_hasher);
-    session.stream().expansion_state_hash().hash(&mut est_hasher);
-    session.nested_quotes().len().hash(&mut est_hasher);
-    session.revisions().stream_items_epoch.hash(&mut est_hasher);
-    session.you_posts().len().hash(&mut est_hasher);
+    let mut per_post_est_hasher = std::collections::hash_map::DefaultHasher::new();
+    width_geom_key.hash(&mut per_post_est_hasher);
+    session
+        .stream()
+        .expansion_state_hash()
+        .hash(&mut per_post_est_hasher);
+    session.nested_quotes().len().hash(&mut per_post_est_hasher);
+    session.you_posts().len().hash(&mut per_post_est_hasher);
     session
         .delete_confirm()
         .map(|d| d.post_no)
-        .hash(&mut est_hasher);
+        .hash(&mut per_post_est_hasher);
+    let per_post_est_key = per_post_est_hasher.finish();
+    if tab_cache.cached_est_width_key != per_post_est_key {
+        tab_cache.cached_est_heights.clear();
+        tab_cache.cached_est_width_key = per_post_est_key;
+    }
+
+    let mut est_hasher = std::collections::hash_map::DefaultHasher::new();
+    geom_key.hash(&mut est_hasher);
+    per_post_est_key.hash(&mut est_hasher);
+    session.revisions().stream_items_epoch.hash(&mut est_hasher);
     let est_state_key = est_hasher.finish();
 
     if tab_cache.est_heights_key != est_state_key
@@ -616,27 +630,37 @@ pub fn ui_post_stream(
     {
         let new_visible_post_nos: Vec<u64> =
             visible_items.iter().map(|it| it.post.stream_key()).collect();
-        let new_est_heights: Vec<f32> = visible_items
-            .iter()
-            .map(|item| {
-                tab_cache
-                    .post_stream
-                    .measured_heights
-                    .get(&item.post.stream_key())
-                    .copied()
-                    .unwrap_or_else(|| {
-                        estimate_stream_post_height_headless(
-                            session,
-                            item,
-                            variant.is_container(),
-                            &stream_index,
-                            font_scale,
-                            width_mode,
-                            max_card_width,
-                        )
-                    })
-            })
-            .collect();
+        let geom_params = StreamPostGeometryParams {
+            is_container: variant.is_container(),
+            font_scale,
+            viewport_width: vp_w,
+            viewport_height: vp_h,
+            width_mode,
+            max_card_width,
+        };
+        let mut new_est_heights: Vec<f32> = Vec::with_capacity(visible_items.len());
+        for item in &visible_items {
+            let sk = item.post.stream_key();
+            let h = if let Some(&mh) = tab_cache.post_stream.measured_heights.get(&sk) {
+                mh
+            } else if let Some(&eh) = tab_cache.cached_est_heights.get(&sk) {
+                eh
+            } else {
+                let (_, eh) = compute_stream_post_card_geometry_with_measurer(
+                    session,
+                    Some(stream),
+                    item,
+                    &stream_index,
+                    geom_params,
+                    false,
+                    false,
+                    None,
+                );
+                tab_cache.cached_est_heights.insert(sk, eh);
+                eh
+            };
+            new_est_heights.push(h);
+        }
 
         if !geom_reset
             && !tab_cache.est_visible_post_nos.is_empty()
@@ -916,16 +940,12 @@ fn render_gallery_mode_body(
                 return;
             };
 
-            let gallery_items: Vec<StreamPostRef<'_>> = stream
+            let vis = session.stream_visibility(variant.default_board(), &core.compiled_filters);
+            let gallery_items: Vec<StreamPostRef<'_>> = vis
+                .visible_indices
                 .iter()
-                .filter(|it| {
-                    it.post.has_file()
-                        && session.is_post_visible_in_tab(
-                            it.post,
-                            it.board_code,
-                            &core.compiled_filters,
-                        )
-                })
+                .filter_map(|&idx| stream.get(idx))
+                .filter(|it| it.post.has_file())
                 .collect();
 
             if gallery_items.is_empty() {

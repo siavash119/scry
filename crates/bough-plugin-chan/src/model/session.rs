@@ -2754,9 +2754,18 @@ impl TabSession {
         let mut visible_indices = Vec::with_capacity(stream.len());
         let mut visible_you_reply_indices = Vec::new();
         let check_you = !self.you_posts.is_empty();
+        let compiled_search = CompiledSearchFilter::new(&self.search_filter);
 
         for item in stream.iter() {
-            if !self.is_post_visible_in_tab(item.post, item.board_code, filters) {
+            let precleaned_com = idx_data.clean_comments.get(&item.post.no).map(String::as_str);
+            if !self.is_post_visible_with_compiled(
+                item.post,
+                item.board_code,
+                self.view_mode,
+                &compiled_search,
+                precleaned_com,
+                filters,
+            ) {
                 continue;
             }
             visible_indices.push(item.index);
@@ -2783,6 +2792,24 @@ impl TabSession {
         }
 
         built
+    }
+
+    /// Returns the currently cached `StreamVisibilityCache` if its stream fingerprint, view mode,
+    /// archive-subpost flag, and search filter match this session (avoiding `board_code`/`filters`
+    /// cache thrashing from view-layer body pool syncs), falling back to `stream_visibility("", &[])`.
+    pub fn cached_or_default_stream_visibility(&self) -> std::sync::Arc<StreamVisibilityCache> {
+        let fp = self.stream_index().fingerprint;
+        if fp.0 != 0
+            && let Ok(guard) = self.visibility_cache.read()
+            && let Some(ref cached) = *guard
+            && cached.fingerprint == fp
+            && cached.view_mode == self.view_mode
+            && cached.show_archive_subposts == self.show_archive_subposts
+            && cached.search_filter == self.search_filter
+        {
+            return std::sync::Arc::clone(cached);
+        }
+        self.stream_visibility("", &[])
     }
 
     /// Keeps `PostFocus` (`self.focused_idx`) clamped inside the active scroll viewport
@@ -3650,6 +3677,36 @@ impl TabSession {
             return false;
         }
         is_post_visible(post, board_code, mode, &self.search_filter, filters)
+    }
+
+    /// Fast variant of [`Self::is_post_visible_with_mode`] accepting a pre-compiled
+    /// [`CompiledSearchFilter`] and optional pre-cleaned comment from [`StreamIndexData`].
+    pub(crate) fn is_post_visible_with_compiled(
+        &self,
+        post: &Post,
+        board_code: &str,
+        mode: ThreadViewMode,
+        compiled_search: &CompiledSearchFilter,
+        precleaned_com: Option<&str>,
+        filters: &[FilterRule],
+    ) -> bool {
+        if !self.show_archive_subposts && post.is_archive_subpost() {
+            return false;
+        }
+        if mode == ThreadViewMode::SelectedOnly
+            && !self.selected_posts.contains(&post.stream_key())
+            && !self.selected_posts.contains(&post.no)
+        {
+            return false;
+        }
+        is_post_visible_compiled(
+            post,
+            board_code,
+            mode,
+            compiled_search,
+            precleaned_com,
+            filters,
+        )
     }
 
     /// Returns `true` if `post` is visible in this tab's active `view_mode`.
@@ -4943,6 +5000,7 @@ impl TabSession {
         let is_toggling_filtered_mode = mode != ThreadViewMode::All;
         self.view_mode = mode;
         let nested_focus_no = self.focused_nested_path().and_then(|p| p.last().copied());
+        let vis = self.stream_visibility(board_code, filters);
 
         let resolved = self.post_stream_with_board(board_code).and_then(|stream| {
             if stream.is_empty() {
@@ -4957,26 +5015,16 @@ impl TabSession {
                 })
                 .unwrap_or(self.stream.focused_idx)
                 .min(stream.len() - 1);
-            if is_toggling_filtered_mode {
-                let cur_vis = stream.get(next_idx).is_some_and(|item| {
-                    self.is_post_visible_with_mode(item.post, item.board_code, mode, filters)
-                });
-                if !cur_vis
-                    && let Some(first_vis) = (next_idx..stream.len())
-                        .chain(0..next_idx)
-                        .find(|&i| {
-                            stream.get(i).is_some_and(|item| {
-                                self.is_post_visible_with_mode(
-                                    item.post,
-                                    item.board_code,
-                                    mode,
-                                    filters,
-                                )
-                            })
-                        })
-                {
-                    next_idx = first_vis;
-                }
+            if is_toggling_filtered_mode
+                && vis.visible_indices.binary_search(&next_idx).is_err()
+                && !vis.visible_indices.is_empty()
+            {
+                let pos = vis.visible_indices.partition_point(|&i| i < next_idx);
+                next_idx = if pos < vis.visible_indices.len() {
+                    vis.visible_indices[pos]
+                } else {
+                    vis.visible_indices[0]
+                };
             }
             let clamped = next_idx.min(stream.len() - 1);
             let post_no = stream.get(clamped)?.post.stream_key();
@@ -4990,7 +5038,6 @@ impl TabSession {
         }
         self.bump_stream_items_epoch();
         self.bump_focus_epoch();
-        self.invalidate_all_layouts();
     }
 
     /// Updates `search_filter` and advances `focused_idx` to the next visible post if the current post is hidden.
@@ -5001,28 +5048,30 @@ impl TabSession {
         filters: &[FilterRule],
     ) {
         self.search_filter = query;
-        let next_vis = self.post_stream_with_board(board_code).and_then(|stream| {
-            let cur_vis = stream.get(self.stream.focused_idx).is_some_and(|item| {
-                self.is_post_visible_in_tab(item.post, item.board_code, filters)
-            });
-            if cur_vis {
+        let next_vis = if self.post_stream_with_board(board_code).is_some() {
+            let vis = self.stream_visibility(board_code, filters);
+            if vis.visible_indices.binary_search(&self.stream.focused_idx).is_ok()
+                || vis.visible_indices.is_empty()
+            {
                 None
             } else {
-                (self.stream.focused_idx..stream.len())
-                    .chain(0..self.stream.focused_idx)
-                    .find(|&i| {
-                        stream.get(i).is_some_and(|item| {
-                            self.is_post_visible_in_tab(item.post, item.board_code, filters)
-                        })
-                    })
+                let pos = vis
+                    .visible_indices
+                    .partition_point(|&i| i < self.stream.focused_idx);
+                Some(if pos < vis.visible_indices.len() {
+                    vis.visible_indices[pos]
+                } else {
+                    vis.visible_indices[0]
+                })
             }
-        });
+        } else {
+            None
+        };
         if let Some(first_vis) = next_vis {
             self.stream.focused_idx = first_vis;
             self.bump_focus_epoch();
         }
         self.bump_stream_items_epoch();
-        self.invalidate_all_layouts();
     }
 
     /// Records the current cursor position into `jump_list` and focuses `target_post_no` if found in the active stream.
@@ -5107,9 +5156,10 @@ impl TabSession {
         filters: &[FilterRule],
     ) -> Vec<&'a CatalogThread> {
         let mut list: Vec<&'a CatalogThread> = if let Some(threads) = self.catalog_data() {
+            let compiled = CompiledSearchFilter::new(&self.search_filter);
             threads
                 .iter()
-                .filter(|t| is_catalog_thread_visible(t, board_code, &self.search_filter, filters))
+                .filter(|t| is_catalog_thread_visible_compiled(t, board_code, &compiled, filters))
                 .collect()
         } else {
             Vec::new()
@@ -5158,17 +5208,31 @@ impl TabSession {
         };
 
         if let Some(stream) = self.post_stream_with_board(board_code) {
-            stream
+            let vis = self.stream_visibility(board_code, filters);
+            let idx_data = self.stream_index();
+            vis.visible_indices
                 .iter()
-                .filter(|item| {
+                .copied()
+                .filter(|&idx| {
+                    let Some(item) = stream.get(idx) else {
+                        return false;
+                    };
                     let p = item.post;
-                    self.is_post_visible_in_tab(p, item.board_code, filters)
-                        && (re.is_match(&p.clean_com().unwrap_or_default())
-                            || re.is_match(&p.clean_sub().unwrap_or_default())
-                            || re.is_match(&p.clean_name())
-                            || re.is_match(&p.no.to_string()))
+                    let mut no_buf = [0u8; 20];
+                    let no_str = format_u64_stack(p.no, &mut no_buf);
+                    if re.is_match(no_str) {
+                        return true;
+                    }
+                    if let Some(clean) = idx_data.clean_comments.get(&p.no) {
+                        if re.is_match(clean) {
+                            return true;
+                        }
+                    } else if p.clean_com().is_some_and(|c| re.is_match(&c)) {
+                        return true;
+                    }
+                    p.clean_sub().is_some_and(|s| re.is_match(&s))
+                        || re.is_match(&p.clean_name())
                 })
-                .map(|item| item.index)
                 .collect()
         } else if let Some(index) = self.board_data() {
             (0..index.threads.len())
@@ -6527,25 +6591,135 @@ pub fn is_archive_record_visible_with_options(
         && is_archive_record_visible(record, search_filter)
 }
 
-pub fn matches_filter(pattern: &str, fields: &[&str]) -> bool {
-    let trimmed = pattern.trim();
-    if trimmed.is_empty() {
+#[inline]
+fn format_u64_stack(mut n: u64, buf: &mut [u8; 20]) -> &str {
+    if n == 0 {
+        buf[19] = b'0';
+        return std::str::from_utf8(&buf[19..]).unwrap_or("0");
+    }
+    let mut pos = 20;
+    while n > 0 {
+        pos -= 1;
+        buf[pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+    std::str::from_utf8(&buf[pos..]).unwrap_or("")
+}
+
+#[inline]
+fn contains_ascii_case_insensitive(haystack: &str, needle_lower: &[u8]) -> bool {
+    let h = haystack.as_bytes();
+    let n_len = needle_lower.len();
+    if n_len == 0 {
         return true;
     }
+    if h.len() < n_len {
+        return false;
+    }
+    let first_lo = needle_lower[0];
+    let first_hi = first_lo.to_ascii_uppercase();
+    let limit = h.len() - n_len;
+    let mut i = 0;
+    while i <= limit {
+        let b = h[i];
+        if (b == first_lo || b == first_hi)
+            && h[i..i + n_len].eq_ignore_ascii_case(needle_lower)
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
 
-    if let Ok(re) = regex::RegexBuilder::new(trimmed).case_insensitive(true).build() {
-        fields.iter().any(|f| re.is_match(f))
-    } else {
-        let q = trimmed.to_lowercase();
-        fields.iter().any(|f| f.to_lowercase().contains(&q))
+/// Pre-compiled search filter avoiding per-post regex compilation and heap allocations across
+/// 10,000+ post streams.
+pub(crate) enum CompiledSearchFilter {
+    Empty,
+    AsciiLiteral(Vec<u8>),
+    UnicodeLiteral(String),
+    Regex(regex::Regex),
+}
+
+impl CompiledSearchFilter {
+    pub fn new(pattern: &str) -> Self {
+        let trimmed = pattern.trim();
+        if trimmed.is_empty() {
+            return Self::Empty;
+        }
+        let has_regex_meta = trimmed.bytes().any(|b| {
+            matches!(
+                b,
+                b'.' | b'*'
+                    | b'+'
+                    | b'?'
+                    | b'^'
+                    | b'$'
+                    | b'('
+                    | b')'
+                    | b'['
+                    | b']'
+                    | b'{'
+                    | b'}'
+                    | b'|'
+                    | b'\\'
+            )
+        });
+        if !has_regex_meta {
+            if trimmed.is_ascii() {
+                return Self::AsciiLiteral(trimmed.as_bytes().to_ascii_lowercase());
+            }
+            return Self::UnicodeLiteral(trimmed.to_lowercase());
+        }
+        match regex::RegexBuilder::new(trimmed)
+            .case_insensitive(true)
+            .build()
+        {
+            Ok(re) => Self::Regex(re),
+            Err(_) => {
+                if trimmed.is_ascii() {
+                    Self::AsciiLiteral(trimmed.as_bytes().to_ascii_lowercase())
+                } else {
+                    Self::UnicodeLiteral(trimmed.to_lowercase())
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
+    #[inline]
+    pub fn matches_str(&self, field: &str) -> bool {
+        match self {
+            Self::Empty => true,
+            Self::AsciiLiteral(needle_lower) => contains_ascii_case_insensitive(field, needle_lower),
+            Self::UnicodeLiteral(q) => field.to_lowercase().contains(q.as_str()),
+            Self::Regex(re) => re.is_match(field),
+        }
+    }
+
+    #[inline]
+    pub fn matches_any(&self, fields: &[&str]) -> bool {
+        match self {
+            Self::Empty => true,
+            _ => fields.iter().any(|f| !f.is_empty() && self.matches_str(f)),
+        }
     }
 }
 
-pub fn is_post_visible(
+pub fn matches_filter(pattern: &str, fields: &[&str]) -> bool {
+    CompiledSearchFilter::new(pattern).matches_any(fields)
+}
+
+pub(crate) fn is_post_visible_compiled(
     post: &Post,
     board_code: &str,
     view_mode: ThreadViewMode,
-    search_filter: &str,
+    compiled_search: &CompiledSearchFilter,
+    precleaned_com: Option<&str>,
     filters: &[FilterRule],
 ) -> bool {
     if (view_mode == ThreadViewMode::ImagesOnly || view_mode == ThreadViewMode::Gallery)
@@ -6560,16 +6734,50 @@ pub fn is_post_visible(
         }
     }
 
-    if search_filter.trim().is_empty() {
+    if compiled_search.is_empty() {
         return true;
     }
 
-    let sub = post.clean_sub().unwrap_or_default();
-    let com = post.clean_com().unwrap_or_default();
-    let name = post.clean_name();
-    let no_str = post.no.to_string();
+    let mut no_buf = [0u8; 20];
+    let no_str = format_u64_stack(post.no, &mut no_buf);
+    if compiled_search.matches_str(no_str) {
+        return true;
+    }
 
-    matches_filter(search_filter, &[&sub, &com, &name, &no_str])
+    if let Some(com) = precleaned_com {
+        if compiled_search.matches_str(com) {
+            return true;
+        }
+    } else if let Some(com) = post.clean_com()
+        && compiled_search.matches_str(&com)
+    {
+        return true;
+    }
+
+    if let Some(ref raw_sub) = post.sub
+        && !raw_sub.is_empty()
+        && let Some(sub) = post.clean_sub()
+        && compiled_search.matches_str(&sub)
+    {
+        return true;
+    }
+
+    if !post.name.contains('&') {
+        compiled_search.matches_str(post.name.trim())
+    } else {
+        compiled_search.matches_str(&post.clean_name())
+    }
+}
+
+pub fn is_post_visible(
+    post: &Post,
+    board_code: &str,
+    view_mode: ThreadViewMode,
+    search_filter: &str,
+    filters: &[FilterRule],
+) -> bool {
+    let compiled = CompiledSearchFilter::new(search_filter);
+    is_post_visible_compiled(post, board_code, view_mode, &compiled, None, filters)
 }
 
 pub fn is_thread_visible(
@@ -6609,10 +6817,10 @@ pub fn is_thread_visible(
     })
 }
 
-pub fn is_catalog_thread_visible(
+pub(crate) fn is_catalog_thread_visible_compiled(
     thread: &CatalogThread,
     board_code: &str,
-    search_filter: &str,
+    compiled_search: &CompiledSearchFilter,
     filters: &[FilterRule],
 ) -> bool {
     if !filters.is_empty() {
@@ -6666,18 +6874,29 @@ pub fn is_catalog_thread_visible(
         }
     }
 
-    if search_filter.trim().is_empty() {
+    if compiled_search.is_empty() {
         return true;
     }
 
+    let mut no_buf = [0u8; 20];
+    let no_str = format_u64_stack(thread.no, &mut no_buf);
     let sub = thread.clean_sub();
     let com = thread.clean_com();
     let name = &thread.name;
-    let no_str = thread.no.to_string();
     let fn_str = thread.filename.as_deref().unwrap_or_default();
     let tag_str = thread.tag.as_deref().unwrap_or_default();
 
-    matches_filter(search_filter, &[sub, com, name, &no_str, fn_str, tag_str])
+    compiled_search.matches_any(&[sub, com, name, no_str, fn_str, tag_str])
+}
+
+pub fn is_catalog_thread_visible(
+    thread: &CatalogThread,
+    board_code: &str,
+    search_filter: &str,
+    filters: &[FilterRule],
+) -> bool {
+    let compiled = CompiledSearchFilter::new(search_filter);
+    is_catalog_thread_visible_compiled(thread, board_code, &compiled, filters)
 }
 
 #[cfg(test)]

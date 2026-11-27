@@ -105,6 +105,24 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
         self
     }
 
+    /// Computes the exact outer pixel height of a [`GalleryCard`] without widget construction.
+    pub fn exact_card_height(
+        post: &Post,
+        font_scale: f32,
+        layout_mode: GalleryLayoutMode,
+    ) -> f32 {
+        let scale = font_scale.clamp(0.5, 3.0);
+        let header_h = (16.0 * scale).round().max(14.0);
+        let fname_h = (15.0 * scale).round().max(13.0);
+        let meta_h = (14.0 * scale).round().max(12.0);
+        let (_, t_h) = compute_thumbnail_pixel_dims(post.tn_w, post.tn_h, post.w, post.h, 150.0);
+        let slot_h = match layout_mode {
+            GalleryLayoutMode::Tight => t_h.max(28.0),
+            GalleryLayoutMode::Fixed => 150.0,
+        };
+        header_h + slot_h + fname_h + meta_h + 28.0
+    }
+
     pub fn view(self) -> Element<'a, Message> {
         let p = self.palette;
         let scale = self.font_scale.clamp(0.5, 3.0);

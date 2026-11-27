@@ -301,9 +301,10 @@ impl ChanIcedView {
     pub(crate) fn reconcile_with_core(
         &mut self,
         tabs: &PluginTabStore<TabSession>,
+        active_tab: Option<TabId>,
         media: Option<&mut MediaCache>,
     ) {
-        self.view_caches.reconcile_live_tabs(tabs);
+        self.view_caches.reconcile_active_and_warm(tabs, active_tab);
         if let Some(m) = media
             && m.store().has_gifs()
         {
@@ -325,6 +326,9 @@ impl ChanIcedView {
         let mut tasks = Vec::new();
         for intent in scroll_intents {
             let tab_id = intent.tab_id;
+            if topo.active_tab != Some(tab_id) {
+                continue;
+            }
             let scroller_id = Self::scroller_id_for_scroller_kind(&intent.scroller);
             let tab_kind = ChanCore::tab_kind(topo, tab_id).unwrap_or_else(|| match &intent.scroller
             {
@@ -353,6 +357,7 @@ impl ChanIcedView {
                 self.view_caches
                     .entry_mut(tab_id, is_priv)
                     .hydrate_scroll_op(state, &tab_kind, &intent.op);
+                self.view_caches.touch_lru_and_evict_excess(tab_id);
             }
             let view_mode = tabs
                 .get(tab_id)
@@ -951,11 +956,11 @@ impl PluginView<ChanCore> for ChanIcedView {
     }
 
     fn on_init(&mut self, _core: &ChanCore, tabs: &PluginTabStore<TabSession>) {
-        self.reconcile_with_core(tabs, None);
+        self.view_caches.reconcile_live_tabs(tabs);
     }
 
     fn on_settings_changed(&mut self, _core: &ChanCore, tabs: &PluginTabStore<TabSession>) {
-        self.reconcile_with_core(tabs, None);
+        self.reconcile_with_core(tabs, None, None);
     }
 
     fn on_shell_settings_changed(&mut self, settings: &bough_core::ShellSettings) {
@@ -969,28 +974,37 @@ impl PluginView<ChanCore> for ChanIcedView {
         tabs: &PluginTabStore<TabSession>,
         media: &mut MediaCache,
     ) {
-        self.reconcile_with_core(tabs, Some(media));
+        if self.view_caches.tabs_is_empty() {
+            self.view_caches.reconcile_live_tabs(tabs);
+        }
+        self.reconcile_with_core(tabs, None, Some(media));
     }
 
     fn on_core_outcome(
         &mut self,
         core: &ChanCore,
-        _ctx: CoreUpdateContext,
+        ctx: CoreUpdateContext,
         state: PluginStateRef<'_, ChanRoute, TabSession>,
         scroll_intents: &[ScrollIntent],
     ) -> Task<ChanIcedEvent> {
-        self.reconcile_with_core(state.tabs, Some(state.media));
+        self.reconcile_with_core(state.tabs, ctx.active_tab, Some(state.media));
         self.translate_scroll_intents(core, state.tabs, state.topology, scroll_intents)
     }
 
     fn on_core_event(
         &mut self,
         core: &ChanCore,
-        _ctx: CoreUpdateContext,
+        ctx: CoreUpdateContext,
         state: PluginStateRef<'_, ChanRoute, TabSession>,
         event: &PluginEvent<ChanRoute>,
         scroll_intents: &[ScrollIntent],
     ) -> Task<ChanIcedEvent> {
+        let activated_id = match event {
+            PluginEvent::TabActivated { tab_id, .. }
+            | PluginEvent::TabRestored { tab_id, .. } => Some(*tab_id),
+            PluginEvent::ContainerActivated { container_id, .. } => Some(*container_id),
+            _ => ctx.active_tab,
+        };
         if let PluginEvent::TabRestored {
             tab_id, is_private, ..
         } = event
@@ -1000,7 +1014,7 @@ impl PluginView<ChanCore> for ChanIcedView {
                 .entry_mut(*tab_id, *is_private)
                 .sync_with_session(session);
         }
-        self.reconcile_with_core(state.tabs, Some(state.media));
+        self.reconcile_with_core(state.tabs, activated_id, Some(state.media));
         self.translate_scroll_intents(core, state.tabs, state.topology, scroll_intents)
     }
 
