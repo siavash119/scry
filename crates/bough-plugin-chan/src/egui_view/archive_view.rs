@@ -87,56 +87,62 @@ pub fn ui_archive_view(
     let mut picker_btn_rect: Option<egui::Rect> = None;
 
     // 1. Top Toolbar
-    ui_chan_toolbar(ui, &p, |left_ui, right_ui| {
-        left_ui.label(
-            RichText::new(&title_text)
-                .size(14.0)
-                .strong()
-                .color(p.text_primary),
-        );
-        ui_toolbar_pill(left_ui, &format!("{visible_count} Threads"), &p);
+    ui_chan_toolbar(
+        ui,
+        &p,
+        out_messages,
+        |left_ui, out_messages| {
+            left_ui.label(
+                RichText::new(&title_text)
+                    .size(14.0)
+                    .strong()
+                    .color(p.text_primary),
+            );
+            ui_toolbar_pill(left_ui, &format!("{visible_count} Threads"), &p);
 
-        let picker_lbl = format!(
-            "{selected_board_display} {}",
-            if is_board_picker_open { "▲" } else { "▼" }
-        );
-        let p_resp = ui_toolbar_toggle_button(left_ui, &picker_lbl, is_board_picker_open, &p);
-        picker_btn_rect = Some(p_resp.rect);
-        if p_resp.clicked() {
-            out_messages.push(Message::Archive(ArchiveMessage::ToggleBoardPicker));
-        }
+            let picker_lbl = format!(
+                "{selected_board_display} {}",
+                if is_board_picker_open { "▲" } else { "▼" }
+            );
+            let p_resp = ui_toolbar_toggle_button(left_ui, &picker_lbl, is_board_picker_open, &p);
+            picker_btn_rect = Some(p_resp.rect);
+            if p_resp.clicked() {
+                out_messages.push(Message::Archive(ArchiveMessage::ToggleBoardPicker));
+            }
 
-        let fm_lbl = if full_media_only {
-            "✓ 💾 Full Media"
-        } else {
-            "💾 Full Media"
-        };
-        if ui_toolbar_toggle_button(left_ui, fm_lbl, full_media_only, &p).clicked() {
-            out_messages.push(Message::Archive(ArchiveMessage::ToggleFullMediaOnly));
-        }
+            let fm_lbl = if full_media_only {
+                "✓ 💾 Full Media"
+            } else {
+                "💾 Full Media"
+            };
+            if ui_toolbar_toggle_button(left_ui, fm_lbl, full_media_only, &p).clicked() {
+                out_messages.push(Message::Archive(ArchiveMessage::ToggleFullMediaOnly));
+            }
 
-        if let Some(status) = scan_status_message {
-            ui_toolbar_pill(left_ui, status, &p);
-        }
-
-        // Right-to-left controls
-        if ui_toolbar_button(right_ui, "↺ Rebuild DB", &p).clicked() {
-            out_messages.push(Message::Archive(ArchiveMessage::RebuildDatabase));
-        }
-        let rescan_lbl = if is_scanning {
-            "⏳ Scanning..."
-        } else {
-            "🔄 Rescan Archive"
-        };
-        if ui_toolbar_toggle_button(right_ui, rescan_lbl, is_scanning, &p).clicked() {
-            out_messages.push(Message::Archive(ArchiveMessage::RescanArchive));
-        }
-        if let Some(next_filter) =
-            ui_toolbar_filter_input(right_ui, tab_id, session.search_filter(), &p)
-        {
-            out_messages.push(Message::Archive(ArchiveMessage::FilterChanged(next_filter)));
-        }
-    });
+            if let Some(status) = scan_status_message {
+                ui_toolbar_pill(left_ui, status, &p);
+            }
+        },
+        |right_ui, out_messages| {
+            // Right-aligned controls in left-to-right visual order
+            if let Some(next_filter) =
+                ui_toolbar_filter_input(right_ui, tab_id, session.search_filter(), &p)
+            {
+                out_messages.push(Message::Archive(ArchiveMessage::FilterChanged(next_filter)));
+            }
+            let rescan_lbl = if is_scanning {
+                "⏳ Scanning..."
+            } else {
+                "🔄 Rescan Archive"
+            };
+            if ui_toolbar_toggle_button(right_ui, rescan_lbl, is_scanning, &p).clicked() {
+                out_messages.push(Message::Archive(ArchiveMessage::RescanArchive));
+            }
+            if ui_toolbar_button(right_ui, "↺ Rebuild DB", &p).clicked() {
+                out_messages.push(Message::Archive(ArchiveMessage::RebuildDatabase));
+            }
+        },
+    );
 
     let highlight_matches: BTreeSet<usize> = if session.in_page_search_highlight()
         && !session.in_page_search_query().trim().is_empty()

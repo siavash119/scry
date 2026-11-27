@@ -1,8 +1,8 @@
 use iced::advanced::Widget as _;
 use iced::advanced::widget::text::Ellipsis;
 use iced::widget::{
-    button, column, container, mouse_area, row, scrollable, text, text_input, tooltip, Container,
-    Id, Space,
+    Container, Id, Space, button, column, container, mouse_area, row, scrollable, stack, text,
+    text_input, tooltip,
 };
 use iced::{Alignment, Element, Length, Widget};
 
@@ -29,6 +29,10 @@ pub fn tab_rename_input_id(window_id: Option<iced::window::Id>) -> Id {
         Some(wid) => Id::from(format!("{TAB_RENAME_INPUT_ID}_{wid}")),
         None => Id::new(TAB_RENAME_INPUT_ID),
     }
+}
+
+pub fn tab_close_btn_id(tab_id: TabId) -> Id {
+    Id::from(format!("sidebar_close_tab_btn_{tab_id}"))
 }
 
 const NAV_BOX_HEIGHT: f32 = 28.0;
@@ -524,94 +528,205 @@ impl Sidebar {
                 p.text_secondary
             };
 
-            let tab_btn = button(
+            let show_close_btn = !is_dragging && !is_renaming;
+            let trailing_badge: Option<Element<'_, SidebarMessage<A>>> = if is_drag_root {
+                let desc_count = if is_targeting_own_descendant {
+                    0
+                } else {
+                    tab_tree.count_descendants(id)
+                };
+                Some(
+                    container(
+                        text(if desc_count > 0 {
+                            format!("+{} moving", desc_count)
+                        } else {
+                            "moving".to_string()
+                        })
+                        .size(9)
+                        .color(p.accent),
+                    )
+                    .padding([1, 4])
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.bg_input.into()),
+                        border: iced::Border {
+                            color: p.accent,
+                            width: 1.0,
+                            radius: 3.0.into(),
+                        },
+                        ..Default::default()
+                    })
+                    .boxed(),
+                )
+            } else if is_target_before || is_target_into || is_target_after {
+                let badge_text = if is_target_before {
+                    "▲ before"
+                } else if is_target_after {
+                    "▼ after"
+                } else {
+                    "📥 nest into"
+                };
+                Some(
+                    container(text(badge_text).size(9).color(p.accent))
+                        .padding([1, 4])
+                        .style(move |_theme| iced::widget::container::Style {
+                            background: Some(p.bg_input.into()),
+                            border: iced::Border {
+                                color: p.accent,
+                                width: 1.0,
+                                radius: 3.0.into(),
+                            },
+                            ..Default::default()
+                        })
+                        .boxed(),
+                )
+            } else if show_close_btn {
+                if let Some(alert) = &tab.badge.alert_label {
+                    Some(
+                        container(text(alert.clone()).size(9).color(p.text_primary))
+                            .padding([1, 5])
+                            .style(move |_theme| iced::widget::container::Style {
+                                background: Some(p.danger.into()),
+                                border: iced::Border {
+                                    radius: 10.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            })
+                            .boxed(),
+                    )
+                } else if tab.total_primary_count > 0 {
+                    let has_hl = tab.total_highlight_count > 0;
+                    let badge_label = if has_hl {
+                        let hl_lbl = tab.effective_highlight_label.as_deref().unwrap_or("You");
+                        format!(
+                            "+{} ({} {})",
+                            tab.total_primary_count, tab.total_highlight_count, hl_lbl
+                        )
+                    } else {
+                        format!("+{}", tab.total_primary_count)
+                    };
+                    let badge_bg = if has_hl { p.accent_orange } else { p.accent };
+                    Some(
+                        container(text(badge_label).size(10).color(p.text_primary))
+                            .padding([1, 5])
+                            .style(move |_theme| iced::widget::container::Style {
+                                background: Some(badge_bg.into()),
+                                border: iced::Border {
+                                    radius: 10.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            })
+                            .boxed(),
+                    )
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            let mut tab_inner_row = row![
                 text(label)
                     .size(tab_pt)
+                    .width(Length::Fill)
                     .wrapping(iced::widget::text::Wrapping::None)
                     .ellipsis(Ellipsis::End)
                     .color(tab_text_color),
-            )
-            .width(Length::Fill)
-            .padding([5, 6])
-            .style(move |_theme, status| {
-                let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
-                let bg = if is_blinking {
-                    Some(iced::Color { a: 0.22, ..p.accent }.into())
-                } else if is_drag_root {
-                    Some(p.bg_input.into())
-                } else if is_target_into {
-                    Some(p.bg_card.into())
-                } else if is_target_before || is_target_after {
-                    Some(iced::Color { a: 0.14, ..p.accent }.into())
-                } else {
-                    match tab_style {
-                        SidebarTabStyle::Minimal => {
-                            if is_active {
-                                Some(p.accent.into())
-                            } else if is_hovered {
-                                Some(p.bg_card.into())
-                            } else {
-                                None
-                            }
-                        }
-                        SidebarTabStyle::Filled => {
-                            if is_active || is_hovered {
-                                Some(p.bg_card_hover.into())
-                            } else {
-                                Some(p.bg_card.into())
-                            }
-                        }
-                    }
-                };
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center);
+            if let Some(b) = trailing_badge {
+                tab_inner_row = tab_inner_row.push(b);
+            }
 
-                let border = if is_blinking || is_target_before || is_target_after {
-                    iced::Border {
-                        color: p.accent,
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    }
-                } else if is_drag_root || is_target_into {
-                    iced::Border {
-                        color: p.accent,
-                        width: 2.0,
-                        radius: 4.0.into(),
-                    }
-                } else {
-                    match tab_style {
-                        SidebarTabStyle::Minimal => iced::Border {
+            let tab_btn = button(tab_inner_row)
+                .width(Length::Fill)
+                .padding(iced::Padding {
+                    top: 5.0,
+                    right: if show_close_btn { 22.0 } else { 6.0 },
+                    bottom: 5.0,
+                    left: 6.0,
+                })
+                .style(move |_theme, status| {
+                    let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
+                    let bg = if is_blinking {
+                        Some(iced::Color { a: 0.22, ..p.accent }.into())
+                    } else if is_drag_root {
+                        Some(p.bg_input.into())
+                    } else if is_target_into {
+                        Some(p.bg_card.into())
+                    } else if is_target_before || is_target_after {
+                        Some(iced::Color { a: 0.14, ..p.accent }.into())
+                    } else {
+                        match tab_style {
+                            SidebarTabStyle::Minimal => {
+                                if is_active {
+                                    Some(p.accent.into())
+                                } else if is_hovered {
+                                    Some(p.bg_card.into())
+                                } else {
+                                    None
+                                }
+                            }
+                            SidebarTabStyle::Filled => {
+                                if is_active || is_hovered {
+                                    Some(p.bg_card_hover.into())
+                                } else {
+                                    Some(p.bg_card.into())
+                                }
+                            }
+                        }
+                    };
+
+                    let border = if is_blinking || is_target_before || is_target_after {
+                        iced::Border {
+                            color: p.accent,
+                            width: 1.0,
                             radius: 4.0.into(),
-                            ..Default::default()
-                        },
-                        SidebarTabStyle::Filled => {
-                            if is_active {
-                                iced::Border {
-                                    color: p.accent,
-                                    width: 1.5,
-                                    radius: 4.0.into(),
-                                }
-                            } else if is_hovered {
-                                iced::Border {
-                                    color: p.border_color,
-                                    width: 1.0,
-                                    radius: 4.0.into(),
-                                }
-                            } else {
-                                iced::Border {
-                                    color: p.border_subtle,
-                                    width: 1.0,
-                                    radius: 4.0.into(),
+                        }
+                    } else if is_drag_root || is_target_into {
+                        iced::Border {
+                            color: p.accent,
+                            width: 2.0,
+                            radius: 4.0.into(),
+                        }
+                    } else {
+                        match tab_style {
+                            SidebarTabStyle::Minimal => iced::Border {
+                                radius: 4.0.into(),
+                                ..Default::default()
+                            },
+                            SidebarTabStyle::Filled => {
+                                if is_active {
+                                    iced::Border {
+                                        color: p.accent,
+                                        width: 1.5,
+                                        radius: 4.0.into(),
+                                    }
+                                } else if is_hovered {
+                                    iced::Border {
+                                        color: p.border_color,
+                                        width: 1.0,
+                                        radius: 4.0.into(),
+                                    }
+                                } else {
+                                    iced::Border {
+                                        color: p.border_subtle,
+                                        width: 1.0,
+                                        radius: 4.0.into(),
+                                    }
                                 }
                             }
                         }
-                    }
-                };
+                    };
 
-                iced::widget::button::Style {
-                    background: bg,
-                    border,
-                    ..Default::default()
-                }
-            });
+                    iced::widget::button::Style {
+                        background: bg,
+                        border,
+                        ..Default::default()
+                    }
+                });
 
             let mut tab_entry: iced::widget::Row<Element<'_, SidebarMessage<A>>> = row![]
                 .spacing(2)
@@ -663,120 +778,96 @@ impl Sidebar {
                     .width(Length::Fill);
 
                 tab_entry = tab_entry.push(rename_row.boxed());
-            } else if is_cut_off && !is_dragging {
-                let tooltip_box = container(
-                    text(tab.title.clone())
-                        .size(11)
-                        .color(p.text_primary),
-                )
-                .padding([4, 8])
-                .style(move |_theme| iced::widget::container::Style {
-                    background: Some(p.bg_card.into()),
-                    border: iced::Border {
-                        color: p.accent,
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    ..Default::default()
-                });
-
-                let tab_with_tooltip =
-                    tooltip(tab_btn, tooltip_box, tooltip::Position::Top).gap(4.0);
-                tab_entry = tab_entry.push(tab_with_tooltip.boxed());
             } else {
-                tab_entry = tab_entry.push(tab_btn.boxed());
-            }
-
-            if is_drag_root {
-                let desc_count = if is_targeting_own_descendant {
-                    0
-                } else {
-                    tab_tree.count_descendants(id)
-                };
-                let drag_badge = container(
-                    text(if desc_count > 0 {
-                        format!("+{} moving", desc_count)
-                    } else {
-                        "moving".to_string()
-                    })
-                    .size(9)
-                    .color(p.accent),
-                )
-                .padding([1, 4])
-                .style(move |_theme| iced::widget::container::Style {
-                    background: Some(p.bg_input.into()),
-                    border: iced::Border {
-                        color: p.accent,
-                        width: 1.0,
-                        radius: 3.0.into(),
-                    },
-                    ..Default::default()
-                });
-                tab_entry = tab_entry.push(drag_badge.boxed());
-            } else if is_target_before || is_target_into || is_target_after {
-                let badge_text = if is_target_before {
-                    "▲ before"
-                } else if is_target_after {
-                    "▼ after"
-                } else {
-                    "📥 nest into"
-                };
-                let placement_badge = container(text(badge_text).size(9).color(p.accent))
-                    .padding([1, 4])
+                let pill_el: Element<'_, SidebarMessage<A>> = if is_cut_off && !is_dragging {
+                    let tooltip_box = container(
+                        text(tab.title.clone())
+                            .size(11)
+                            .color(p.text_primary),
+                    )
+                    .padding([4, 8])
                     .style(move |_theme| iced::widget::container::Style {
-                        background: Some(p.bg_input.into()),
+                        background: Some(p.bg_card.into()),
                         border: iced::Border {
                             color: p.accent,
                             width: 1.0,
-                            radius: 3.0.into(),
+                            radius: 4.0.into(),
                         },
                         ..Default::default()
                     });
-                tab_entry = tab_entry.push(placement_badge.boxed());
-            } else if !is_dragging && !is_renaming {
-                if let Some(alert) = &tab.badge.alert_label {
-                    let alert_badge = container(
-                        text(alert.clone())
-                            .size(9)
-                            .color(p.text_primary),
-                    )
-                    .padding([2, 5])
-                    .style(move |_theme| iced::widget::container::Style {
-                        background: Some(p.danger.into()),
-                        border: iced::Border {
-                            radius: 10.0.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    });
-                    tab_entry = tab_entry.push(alert_badge.boxed());
-                } else if tab.total_primary_count > 0 {
-                    let has_hl = tab.total_highlight_count > 0;
-                    let badge_label = if has_hl {
-                        let hl_lbl = tab.effective_highlight_label.as_deref().unwrap_or("You");
-                        format!(
-                            "+{} ({} {})",
-                            tab.total_primary_count, tab.total_highlight_count, hl_lbl
-                        )
+
+                    tooltip(tab_btn, tooltip_box, tooltip::Position::Top)
+                        .gap(4.0)
+                        .boxed()
+                } else {
+                    tab_btn.boxed()
+                };
+
+                if show_close_btn {
+                    let close_idle_fg = if is_active && matches!(tab_style, SidebarTabStyle::Minimal)
+                    {
+                        iced::Color {
+                            a: 0.85,
+                            ..tab_text_color
+                        }
+                    } else if is_active {
+                        p.text_secondary
                     } else {
-                        format!("+{}", tab.total_primary_count)
+                        p.text_muted
                     };
-                    let badge_bg = if has_hl { p.accent_orange } else { p.accent };
-                    let badge = container(
-                        text(badge_label)
-                            .size(10)
-                            .color(p.text_primary),
+                    let close_hover_fg = contrast_text_on_color(&p, p.danger);
+                    let close_btn = container(
+                        button(
+                            container(text("✕").size(10).line_height(1.0))
+                                .center_x(Length::Fixed(16.0))
+                                .center_y(Length::Fixed(16.0)),
+                        )
+                        .padding(0)
+                        .width(Length::Fixed(16.0))
+                        .height(Length::Fixed(16.0))
+                        .style(move |_theme, status| {
+                            let hovered = matches!(
+                                status,
+                                iced::widget::button::Status::Hovered
+                                    | iced::widget::button::Status::Pressed
+                            );
+                            iced::widget::button::Style {
+                                background: if hovered {
+                                    Some(p.danger.into())
+                                } else {
+                                    None
+                                },
+                                text_color: if hovered {
+                                    close_hover_fg
+                                } else {
+                                    close_idle_fg
+                                },
+                                border: iced::Border {
+                                    radius: 3.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            }
+                        })
+                        .on_press(SidebarMessage::CloseTab(id)),
                     )
-                    .padding([2, 5])
-                    .style(move |_theme| iced::widget::container::Style {
-                        background: Some(badge_bg.into()),
-                        border: iced::Border {
-                            radius: 10.0.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    });
-                    tab_entry = tab_entry.push(badge.boxed());
+                    .id(tab_close_btn_id(id));
+
+                    let close_overlay = container(close_btn)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(iced::alignment::Horizontal::Right)
+                        .align_y(iced::alignment::Vertical::Center)
+                        .padding([0, 3]);
+
+                    tab_entry = tab_entry.push(
+                        stack![pill_el, close_overlay]
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .boxed(),
+                    );
+                } else {
+                    tab_entry = tab_entry.push(pill_el);
                 }
             }
 
@@ -1408,6 +1499,7 @@ fn build_tab_context_menu_popup<'a, R, A: Clone + 'a>(
 #[derive(Default)]
 struct TabRowMouseState {
     click_offset: Option<iced::Vector>,
+    pressed_row: bool,
 }
 
 struct TabRowMouseArea<'a, Message> {
@@ -1503,12 +1595,22 @@ impl<Message: Clone> iced::advanced::Widget<Message, iced::Theme, iced::Renderer
         }
 
         if shell.is_event_captured() || !cursor.is_over(layout.bounds()) {
+            if matches!(
+                event,
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left))
+                    | iced::Event::Touch(iced::touch::Event::FingerLifted { .. })
+            ) {
+                let state: &mut TabRowMouseState = tree.state.downcast_mut();
+                state.pressed_row = false;
+            }
             return;
         }
 
         match event {
             iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left))
             | iced::Event::Touch(iced::touch::Event::FingerPressed { .. }) => {
+                let state: &mut TabRowMouseState = tree.state.downcast_mut();
+                state.pressed_row = true;
                 if let Some(msg) = self.on_press.as_ref() {
                     shell.publish(msg.clone());
                     shell.capture_event();
@@ -1516,7 +1618,11 @@ impl<Message: Clone> iced::advanced::Widget<Message, iced::Theme, iced::Renderer
             }
             iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left))
             | iced::Event::Touch(iced::touch::Event::FingerLifted { .. }) => {
-                if let Some(msg) = self.on_release.as_ref() {
+                let state: &mut TabRowMouseState = tree.state.downcast_mut();
+                let was_pressed = std::mem::replace(&mut state.pressed_row, false);
+                if was_pressed
+                    && let Some(msg) = self.on_release.as_ref()
+                {
                     shell.publish(msg.clone());
                 }
             }
@@ -2195,6 +2301,67 @@ mod tests {
                 .iter()
                 .any(|m| matches!(m, SidebarMessage::CloseContextMenu)),
             "Outside click must dismiss the pop-out tab context menu"
+        );
+
+        // 4. Verify each tab row exposes an `'✕'` close button that emits `CloseTab(t2)` without `TabPressed`
+        let mut idle_for_close = build_sidebar(None, SidebarTabStyle::Minimal);
+        let mut close_tree = Tree::empty();
+        close_tree.diff(&mut idle_for_close);
+        idle_for_close.layout(
+            &mut close_tree,
+            &renderer,
+            &Limits::new(Size::ZERO, Size::new(250.0, window_size.height)),
+        );
+        let mut find_t2_close = FindIdBounds {
+            target: tab_close_btn_id(t2),
+            found: None,
+        };
+        idle_for_close.operate(
+            &mut close_tree,
+            root_layout,
+            &viewport,
+            &renderer,
+            &mut find_t2_close,
+        );
+        let t2_close_bounds = find_t2_close
+            .found
+            .expect("expected tab close '✕' button on row t2");
+        let t2_close_center = t2_close_bounds.center();
+
+        let mut close_tab_bus = iced::advanced::shell::Bus::new();
+        for ev in [
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Left,
+            )),
+        ] {
+            let mut close_tab_shell = iced::advanced::Shell::new(
+                &headless_win,
+                iced::advanced::shell::Waker::noop(),
+                &mut close_tab_bus,
+            );
+            idle_for_close.update(
+                &mut close_tree,
+                &ev,
+                root_layout,
+                iced::advanced::mouse::Cursor::Available(t2_close_center),
+                &renderer,
+                &mut close_tab_shell,
+                &viewport,
+            );
+        }
+        let close_tab_msgs: Vec<_> = close_tab_bus.into_iter().collect();
+        assert!(
+            close_tab_msgs
+                .iter()
+                .any(|m| matches!(m, SidebarMessage::CloseTab(id) if *id == t2)),
+            "Clicking tab '✕' button must emit CloseTab(t2), got: {close_tab_msgs:?}"
+        );
+        assert!(
+            !close_tab_msgs
+                .iter()
+                .any(|m| matches!(m, SidebarMessage::TabPressed(_))),
+            "Clicking tab '✕' button must NOT trigger TabPressed selection/drag, got: {close_tab_msgs:?}"
         );
     }
 }

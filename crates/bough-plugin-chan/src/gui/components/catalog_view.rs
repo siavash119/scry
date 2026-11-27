@@ -22,16 +22,26 @@ pub fn catalog_thread_card_id(thread_no: u64) -> iced::widget::Id {
     iced::widget::Id::from(format!("catalog_thread_{}", thread_no))
 }
 
+pub fn catalog_thread_subject_id(thread_no: u64) -> iced::widget::Id {
+    iced::widget::Id::from(format!("catalog_thread_subject_{}", thread_no))
+}
+
+pub fn catalog_thread_comment_id(thread_no: u64) -> iced::widget::Id {
+    iced::widget::Id::from(format!("catalog_thread_comment_{}", thread_no))
+}
+
 pub use crate::core::CatalogMessage;
 
-fn measure_wrapped_subject_rows(text_str: &str, font_size: f32, row_h: f32, max_width: f32) -> usize {
-    if text_str.is_empty() {
-        return 0;
-    }
+fn build_subject_paragraph(
+    content: &str,
+    font_size: f32,
+    row_h: f32,
+    max_width: f32,
+) -> <iced::Renderer as iced::advanced::text::Renderer>::Paragraph {
     use iced::advanced::text::Paragraph as _;
-    let paragraph = <iced::Renderer as iced::advanced::text::Renderer>::Paragraph::with_text(
+    <iced::Renderer as iced::advanced::text::Renderer>::Paragraph::with_text(
         iced::advanced::Text {
-            content: text_str,
+            content,
             bounds: iced::Size::new(max_width.max(1.0), f32::INFINITY),
             size: Pixels(font_size),
             line_height: LineHeight::Absolute(Pixels(row_h)),
@@ -43,9 +53,82 @@ fn measure_wrapped_subject_rows(text_str: &str, font_size: f32, row_h: f32, max_
             ellipsis: Ellipsis::None,
             hint_factor: None,
         },
-    );
-    let h = paragraph.min_bounds().height.max(row_h);
-    ((h / row_h.max(1.0)).round() as usize).clamp(1, MAX_SUBJECT_ROWS)
+    )
+}
+
+fn count_shaped_visual_lines(
+    paragraph: &<iced::Renderer as iced::advanced::text::Renderer>::Paragraph,
+) -> usize {
+    paragraph
+        .buffer()
+        .lines
+        .iter()
+        .map(|l| l.layout_opt().map_or(0, Vec::len))
+        .sum::<usize>()
+        .max(1)
+}
+
+/// Shapes and, when exceeding `MAX_SUBJECT_ROWS`, explicitly truncates the catalog subject with `'…'`
+/// so `cosmic-text` never shapes a 4th visual line past `sub_h` (`EllipsizeHeightLimit::Height`
+/// divides by `font_size` rather than `line_height` on plain paragraphs). Returns `(display_text, used_rows, sub_h)`.
+fn shape_catalog_subject(
+    raw_sub: &str,
+    font_size: f32,
+    row_h: f32,
+    max_width: f32,
+) -> Option<(String, usize, f32)> {
+    let normalized = raw_sub.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    let clean = normalized.trim();
+    if clean.is_empty() {
+        return None;
+    }
+
+    use iced::advanced::text::Paragraph as _;
+    let row_h = row_h.max(1.0);
+    let p_full = build_subject_paragraph(clean, font_size, row_h, max_width);
+    let full_lines = count_shaped_visual_lines(&p_full);
+
+    if full_lines <= MAX_SUBJECT_ROWS {
+        let h = p_full.min_bounds().height.max(row_h);
+        let used_rows = ((h / row_h).ceil() as usize)
+            .max(full_lines)
+            .clamp(1, MAX_TEASER_ROWS);
+        return Some((clean.to_string(), used_rows, (used_rows as f32) * row_h));
+    }
+
+    let char_ends: Vec<usize> = clean
+        .char_indices()
+        .map(|(i, c)| i + c.len_utf8())
+        .collect();
+    let max_sub_h = (MAX_SUBJECT_ROWS as f32) * row_h;
+    let make_candidate = |idx: usize| -> String {
+        let prefix = clean[..char_ends[idx]].trim_end();
+        format!("{prefix}…")
+    };
+
+    let mut lo = 0_usize;
+    let mut hi = char_ends.len().saturating_sub(1);
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        let cand = make_candidate(mid);
+        let p_cand = build_subject_paragraph(&cand, font_size, row_h, max_width);
+        let c_lines = count_shaped_visual_lines(&p_cand);
+        let c_h = p_cand.min_bounds().height;
+        if c_lines <= MAX_SUBJECT_ROWS && c_h <= max_sub_h + 0.5 {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+
+    let truncated = make_candidate(lo);
+    let p_final = build_subject_paragraph(&truncated, font_size, row_h, max_width);
+    let final_lines = count_shaped_visual_lines(&p_final);
+    let final_h = p_final.min_bounds().height.max(row_h);
+    let used_rows = ((final_h / row_h).ceil() as usize)
+        .max(final_lines)
+        .clamp(1, MAX_TEASER_ROWS);
+    Some((truncated, used_rows, (used_rows as f32) * row_h))
 }
 
 pub struct CatalogView;
@@ -191,29 +274,29 @@ impl CatalogView {
         // 3. Unified teaser text slot (Subject + Comment share `MAX_TEASER_ROWS * teaser_row_h`)
         let clean_sub = thread.clean_sub();
         let clean_com = thread.clean_com();
-        let sub_rows = measure_wrapped_subject_rows(
-            clean_sub,
-            s_title,
-            teaser_row_h,
-            CATALOG_CARD_INNER_W,
-        );
-        let sub_h = (sub_rows as f32) * teaser_row_h;
+        let shaped_sub =
+            shape_catalog_subject(clean_sub, s_title, teaser_row_h, CATALOG_CARD_INNER_W);
+        let sub_rows = shaped_sub.as_ref().map_or(0, |(_, rows, _)| *rows);
         let rem_com_rows = MAX_TEASER_ROWS.saturating_sub(sub_rows);
         let rem_com_h = (rem_com_rows as f32) * teaser_row_h;
 
         let mut teaser_children: Vec<Element<'a, CatalogMessage>> = Vec::with_capacity(2);
-        if !clean_sub.is_empty() && sub_h > 0.0 {
+        if let Some((sub_display, _, sub_h)) = shaped_sub {
             teaser_children.push(
-                text(clean_sub)
-                    .size(s_title)
-                    .line_height(LineHeight::Absolute(Pixels(teaser_row_h)))
-                    .color(p.accent)
-                    .width(Length::Fill)
-                    .height(Length::Fixed(sub_h))
-                    .align_x(iced::alignment::Horizontal::Center)
-                    .wrapping(Wrapping::WordOrGlyph)
-                    .ellipsis(Ellipsis::End)
-                    .boxed(),
+                container(
+                    text(sub_display)
+                        .size(s_title)
+                        .line_height(LineHeight::Absolute(Pixels(teaser_row_h)))
+                        .color(p.accent)
+                        .width(Length::Fill)
+                        .align_x(iced::alignment::Horizontal::Center)
+                        .wrapping(Wrapping::WordOrGlyph),
+                )
+                .id(catalog_thread_subject_id(thread.no))
+                .width(Length::Fill)
+                .height(Length::Fixed(sub_h))
+                .clip(true)
+                .boxed(),
             );
         }
         if !clean_com.is_empty() && rem_com_h > 0.0 {
@@ -223,17 +306,23 @@ impl CatalogView {
                 palette,
             );
             teaser_children.push(
-                rich_text(spans)
-                    .on_link_click(iced::never)
-                    .size(s_com)
-                    .line_height(LineHeight::Absolute(Pixels(teaser_row_h)))
-                    .color(p.text_secondary)
-                    .width(Length::Fill)
-                    .height(Length::Shrink.max(rem_com_h))
-                    .align_x(iced::alignment::Horizontal::Center)
-                    .wrapping(Wrapping::WordOrGlyph)
-                    .ellipsis(Ellipsis::End)
-                    .boxed(),
+                container(
+                    rich_text(spans)
+                        .on_link_click(iced::never)
+                        .size(s_com)
+                        .line_height(LineHeight::Absolute(Pixels(teaser_row_h)))
+                        .color(p.text_secondary)
+                        .width(Length::Fill)
+                        .height(Length::Shrink.max(rem_com_h))
+                        .align_x(iced::alignment::Horizontal::Center)
+                        .wrapping(Wrapping::WordOrGlyph)
+                        .ellipsis(Ellipsis::End),
+                )
+                .id(catalog_thread_comment_id(thread.no))
+                .width(Length::Fill)
+                .height(Length::Shrink.max(rem_com_h))
+                .clip(true)
+                .boxed(),
             );
         }
 
@@ -580,5 +669,215 @@ mod tests {
         assert_eq!(sz_f1, sz_f3);
         assert_eq!(sz_f1, sz_f4);
         assert_eq!(sz_f1, sz_f5);
+    }
+
+    #[tokio::test]
+    async fn test_iced_catalog_long_subject_never_overlaps_body_content_in_layout_or_pixels() {
+        struct CollectContainerBounds {
+            sub_id: iced::widget::Id,
+            com_id: iced::widget::Id,
+            sub_bounds: Option<iced::Rectangle>,
+            com_bounds: Option<iced::Rectangle>,
+        }
+        impl iced::advanced::widget::Operation for CollectContainerBounds {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+                operate(self);
+            }
+            fn container(
+                &mut self,
+                id: Option<&iced::widget::Id>,
+                bounds: iced::Rectangle,
+                _viewport: &iced::Rectangle,
+            ) {
+                if id == Some(&self.sub_id) {
+                    self.sub_bounds = Some(bounds);
+                } else if id == Some(&self.com_id) {
+                    self.com_bounds = Some(bounds);
+                }
+            }
+        }
+
+        fn count_color_pixels(
+            rgba: &[u8],
+            stride_w: u32,
+            rect: iced::Rectangle,
+            target: iced::Color,
+            tol: i16,
+        ) -> usize {
+            let [tr, tg, tb, _] = target.into_rgba8();
+            let x0 = rect.x.floor().max(0.0) as u32;
+            let y0 = rect.y.floor().max(0.0) as u32;
+            let x1 = (rect.x + rect.width).ceil().max(0.0) as u32;
+            let y1 = (rect.y + rect.height).ceil().max(0.0) as u32;
+            let mut n = 0usize;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let idx = ((y * stride_w + x) * 4) as usize;
+                    if idx + 3 < rgba.len() {
+                        let dr = (i16::from(rgba[idx]) - i16::from(tr)).abs();
+                        let dg = (i16::from(rgba[idx + 1]) - i16::from(tg)).abs();
+                        let db = (i16::from(rgba[idx + 2]) - i16::from(tb)).abs();
+                        if dr <= tol && dg <= tol && db <= tol {
+                            n += 1;
+                        }
+                    }
+                }
+            }
+            n
+        }
+
+        let sandbox = TestSandbox::new("iced_catalog_long_subject_no_overlap");
+        let store = crate::model::archive_store::ArchiveStore::new(sandbox.join("archives"));
+        let repo = crate::model::repository::ChanRepository::new(
+            crate::model::api::client::ChanClient::new(crate::model::api::ChanSite::four_chan()),
+            store,
+        );
+        let media = bough_iced::MediaCache::new();
+        let session = crate::model::session::TabSession::default();
+        let view_cache = crate::gui::app::state::ChanTabViewCache::new();
+
+        let mut renderer = <iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        .expect("tiny-skia");
+
+        let greentext_body = "&gt;greentext body line one right below subject<br>\
+            &gt;greentext body line two continues cleanly<br>\
+            &gt;greentext body line three stays distinct<br>\
+            &gt;greentext body line four overflows teaser";
+
+        let long_multiword = "/g/ - Official Daily Programming, Linux Desktop & Self-Hosted \
+            Homelab General Thread #14289 — Extra Long Five Row Subject Edition";
+        let long_unbroken = "https://example.org/super_long_unbroken_catalog_subject_identifier_\
+            without_any_spaces_at_all_that_wraps_across_many_glyph_rows_12345";
+
+        for (no, subject) in [(2001_u64, long_multiword), (2002_u64, long_unbroken)] {
+            for mode in [GalleryLayoutMode::Tight, GalleryLayoutMode::Fixed] {
+                for scale in [1.0_f32, 1.25_f32] {
+                    let thread = CatalogThread {
+                        no,
+                        time: 1_715_000_000,
+                        tim: Some(1_715_000_001_000),
+                        ext: Some(".jpg".to_string()),
+                        tn_w: Some(150),
+                        tn_h: Some(84),
+                        w: Some(1920),
+                        h: Some(1080),
+                        sub: Some(subject.to_string()),
+                        com: Some(greentext_body.to_string()),
+                        replies: Some(42),
+                        images: Some(11),
+                        ..Default::default()
+                    };
+
+                    let ctx = ViewContext {
+                        tab_id: 1,
+                        tab_state: &session,
+                        view_cache: &view_cache,
+                        repo: &repo,
+                        is_private: false,
+                        media: &media,
+                        viewport_width: 400.0,
+                        viewport_height: 500.0,
+                        max_thumbnail_size: 200.0,
+                        highlight_matches: None,
+                        font_scale: scale,
+                        op_comment_max_height: 0.0,
+                        post_card_width_mode: crate::model::settings::PostCardWidthMode::Tight,
+                        post_card_max_width: 0.0,
+                        gallery_layout_mode: mode,
+                        palette: &DARK_PALETTE,
+                        filters: &[],
+                        is_refreshing: false,
+                        image_scaling_mode: bough_core::ImageScalingMode::TiledCpu,
+                        smooth_wheel_scrolling: false,
+                        scale_factor: 1.0,
+                        modifiers: iced::keyboard::Modifiers::empty(),
+                    };
+
+                    let vp = iced::Rectangle::with_size(Size::new(300.0, 480.0));
+                    let mut el = CatalogView::card("g", &thread, false, false, &ctx);
+                    let mut tree = Tree::empty();
+                    tree.diff(&mut el);
+                    el.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, vp.size()));
+                    let sz = tree.size;
+
+                    let (shaped_txt, shaped_rows, _) = shape_catalog_subject(
+                        subject,
+                        (12.0 * scale).round(),
+                        (16.0 * scale).round().max(11.0),
+                        CATALOG_CARD_INNER_W,
+                    )
+                    .expect("shaped subject");
+                    assert_eq!(shaped_rows, MAX_SUBJECT_ROWS);
+                    assert!(
+                        shaped_txt.ends_with('…'),
+                        "Truncated >3-row subject must end with '…', got {shaped_txt:?}"
+                    );
+
+                    let mut op = CollectContainerBounds {
+                        sub_id: catalog_thread_subject_id(no),
+                        com_id: catalog_thread_comment_id(no),
+                        sub_bounds: None,
+                        com_bounds: None,
+                    };
+                    el.operate(
+                        &mut tree,
+                        iced::advanced::Layout::new(sz),
+                        &vp,
+                        &renderer,
+                        &mut op,
+                    );
+                    let sub_b = op.sub_bounds.expect("subject slot container bounds");
+                    let com_b = op.com_bounds.expect("comment slot container bounds");
+
+                    assert!(
+                        sub_b.y + sub_b.height <= com_b.y + 0.01,
+                        "Subject slot ({sub_b:?}) must never overlap comment slot ({com_b:?}) (no={no}, mode={mode:?}, scale={scale})"
+                    );
+
+                    el.draw(
+                        &tree,
+                        &mut renderer,
+                        &iced::Theme::Dark,
+                        &iced::advanced::renderer::Style {
+                            text_color: DARK_PALETTE.text_primary,
+                        },
+                        iced::advanced::Layout::new(sz),
+                        iced::mouse::Cursor::Unavailable,
+                        &vp,
+                    );
+                    let rgba = renderer.screenshot(Size::new(300, 480), 1.0, DARK_PALETTE.bg_base);
+
+                    let accent_in_sub =
+                        count_color_pixels(&rgba, 300, sub_b, DARK_PALETTE.accent, 45);
+                    let green_in_sub =
+                        count_color_pixels(&rgba, 300, sub_b, DARK_PALETTE.accent_green, 45);
+                    let accent_in_com =
+                        count_color_pixels(&rgba, 300, com_b, DARK_PALETTE.accent, 45);
+                    let green_in_com =
+                        count_color_pixels(&rgba, 300, com_b, DARK_PALETTE.accent_green, 45);
+
+                    assert!(
+                        accent_in_sub >= 15,
+                        "Subject slot must render accent title glyphs, got {accent_in_sub} px (no={no}, mode={mode:?}, scale={scale})"
+                    );
+                    assert!(
+                        green_in_com >= 15,
+                        "Comment slot must render greentext body glyphs, got {green_in_com} px (no={no}, mode={mode:?}, scale={scale})"
+                    );
+                    assert_eq!(
+                        accent_in_com, 0,
+                        "Long title accent glyphs bled into body comment slot! accent_in_com={accent_in_com} (sub={sub_b:?}, com={com_b:?}, no={no}, mode={mode:?}, scale={scale})"
+                    );
+                    assert_eq!(
+                        green_in_sub, 0,
+                        "Body comment glyphs bled into subject slot! green_in_sub={green_in_sub} (sub={sub_b:?}, com={com_b:?}, no={no}, mode={mode:?}, scale={scale})"
+                    );
+                }
+            }
+        }
     }
 }

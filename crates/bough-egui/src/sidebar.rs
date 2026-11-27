@@ -490,8 +490,41 @@ pub fn ui_sidebar_for_window(
                             );
                         }
 
-                        // Paint right-aligned rolled-up TabBadge pills without shifting title alignment
-                        let mut badges_left_x = row_rect.max.x - 6.0;
+                        // Right-aligned `'✕'` close button inside the tab pill
+                        let close_side = (row_outer_h - 6.0).clamp(15.0, 20.0);
+                        let close_rect = egui::Rect::from_center_size(
+                            egui::pos2(
+                                row_rect.max.x - 4.0 - close_side * 0.5,
+                                row_rect.center().y,
+                            ),
+                            egui::vec2(close_side, close_side),
+                        );
+                        let over_close = is_hovered
+                            && dragged_id.is_none()
+                            && pointer_pos.is_some_and(|pos| close_rect.contains(pos));
+                        if dragged_id.is_none() {
+                            let close_fg = if over_close {
+                                painter.rect_filled(close_rect, CornerRadius::same(3), p.danger);
+                                contrast_text_on_color(&p, p.danger)
+                            } else if item.is_active && matches!(tab_style, SidebarTabStyle::Minimal)
+                            {
+                                title_color.gamma_multiply(0.85)
+                            } else if item.is_active || is_hovered {
+                                p.text_secondary
+                            } else {
+                                p.text_muted
+                            };
+                            painter.text(
+                                close_rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "✕",
+                                egui::FontId::proportional(tab_small_pt),
+                                close_fg,
+                            );
+                        }
+
+                        // Paint right-aligned rolled-up TabBadge pills to the left of the `'✕'` close button
+                        let mut badges_left_x = close_rect.min.x - 3.0;
                         if let Some(ref alert) = item.badge.alert_label {
                             badges_left_x = paint_badge_pill_right(
                                 &painter,
@@ -553,22 +586,29 @@ pub fn ui_sidebar_for_window(
 
                         let chevron_hit_w = if item.is_container { 32.0 } else { 20.0 };
                         if row_resp.clicked() {
-                            let clicked_chevron = item.has_children
-                                && pointer_pos.is_some_and(|pos| {
-                                    pos.x <= row_rect.min.x + chevron_hit_w
-                                        && row_rect.width() > chevron_hit_w + 24.0
-                                });
-                            if clicked_chevron {
-                                ops.push(DeferredSidebarOp::ToggleCollapse(item.id));
+                            let clicked_close =
+                                pointer_pos.is_some_and(|pos| close_rect.contains(pos));
+                            if clicked_close {
+                                ops.push(DeferredSidebarOp::CloseTab(item.id));
                             } else {
-                                ops.push(DeferredSidebarOp::SelectTab(item.id));
+                                let clicked_chevron = item.has_children
+                                    && pointer_pos.is_some_and(|pos| {
+                                        pos.x <= row_rect.min.x + chevron_hit_w
+                                            && row_rect.width() > chevron_hit_w + 24.0
+                                    });
+                                if clicked_chevron {
+                                    ops.push(DeferredSidebarOp::ToggleCollapse(item.id));
+                                } else {
+                                    ops.push(DeferredSidebarOp::SelectTab(item.id));
+                                }
                             }
                         }
                         if row_resp.middle_clicked() {
                             ops.push(DeferredSidebarOp::CloseTab(item.id));
                         }
-                        if row_resp.drag_started()
-                            || (dragged_id.is_none() && row_resp.dragged())
+                        if !over_close
+                            && (row_resp.drag_started()
+                                || (dragged_id.is_none() && row_resp.dragged()))
                         {
                             dragged_id = Some(item.id);
                             shell.drag_state = Some(TabDragState {
@@ -589,7 +629,9 @@ pub fn ui_sidebar_for_window(
                             opened_ctx_menu_this_frame = true;
                         }
 
-                        if is_elided && dragged_id.is_none() {
+                        if over_close {
+                            row_resp.on_hover_text("Close tab");
+                        } else if is_elided && dragged_id.is_none() {
                             row_resp.on_hover_text(&item.title);
                         }
 
