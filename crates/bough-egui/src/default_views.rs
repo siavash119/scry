@@ -240,7 +240,7 @@ pub fn ui_container_tab(
     let p = view_ctx.palette;
     let is_standalone = shell.core.settings().profile().is_standalone;
 
-    let (can_plugin_merge, merge_pid, mut feed_items, unprojected_count, child_rows, folder_title) = {
+    let (can_plugin_merge, merge_pid, mut feed_items, mut unprojected_count, has_feed_items) = {
         let Some(win) = shell.core.workspace().window(wid) else {
             return;
         };
@@ -250,47 +250,51 @@ pub fn ui_container_tab(
             .homogeneous_container_plugin(tree, container_id)
             .map(|(pid, _)| pid.to_string());
         let can_merge = hom.is_some();
+        let needs_eager_feed = configured_mode == ContainerViewMode::UnifiedFeed
+            || (!can_merge && configured_mode == ContainerViewMode::Auto);
+        if needs_eager_feed {
+            let (items, unproj) = shell.core.router().collect_feed_items(
+                shell.core.workspace(),
+                tree,
+                container_id,
+                shell.core.media_store(),
+                shell.core.settings(),
+                is_standalone,
+            );
+            let non_empty = !items.is_empty();
+            (can_merge, hom, items, unproj, non_empty)
+        } else {
+            let any = shell.core.router().has_any_feed_items(
+                shell.core.workspace(),
+                tree,
+                container_id,
+                shell.core.media_store(),
+                shell.core.settings(),
+                is_standalone,
+            );
+            (can_merge, hom, Vec::new(), 0, any)
+        }
+    };
+
+    let resolved_mode =
+        resolve_container_view_mode(configured_mode, can_plugin_merge, has_feed_items);
+
+    if resolved_mode == ContainerViewMode::UnifiedFeed
+        && feed_items.is_empty()
+        && has_feed_items
+        && let Some(win) = shell.core.workspace().window(wid)
+    {
         let (items, unproj) = shell.core.router().collect_feed_items(
             shell.core.workspace(),
-            tree,
+            win.tab_tree(),
             container_id,
             shell.core.media_store(),
             shell.core.settings(),
             is_standalone,
         );
-        let folder_t = tree
-            .nodes
-            .get(&container_id)
-            .map(|n| n.title.clone())
-            .unwrap_or_else(|| "Container".to_string());
-        let children: Vec<(TabId, String, String, Option<String>)> = tree
-            .nodes
-            .get(&container_id)
-            .map(|n| {
-                n.children
-                    .iter()
-                    .filter_map(|cid| {
-                        let cnode = tree.nodes.get(cid)?;
-                        let icon = match &cnode.kind {
-                            ShellTabKind::Blank => "📄".to_string(),
-                            ShellTabKind::Container => "📁".to_string(),
-                            ShellTabKind::View(r) => r.default_icon().to_string(),
-                        };
-                        Some((
-                            *cid,
-                            icon,
-                            cnode.title.clone(),
-                            cnode.kind.canonical_uri(),
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        (can_merge, hom, items, unproj, children, folder_t)
-    };
-
-    let has_feed_items = !feed_items.is_empty();
-    let resolved_mode = resolve_container_view_mode(configured_mode, can_plugin_merge, has_feed_items);
+        feed_items = items;
+        unprojected_count = unproj;
+    }
 
     // Container View Mode Switcher Bar
     let mut new_mode: Option<ContainerViewMode> = None;
@@ -388,6 +392,8 @@ pub fn ui_container_tab(
                     return;
                 }
             }
+            let (folder_title, child_rows) =
+                collect_container_folder_overview_rows(shell, wid, container_id);
             render_folder_overview(
                 shell,
                 ui,
@@ -400,6 +406,13 @@ pub fn ui_container_tab(
             );
         }
         ContainerViewMode::UnifiedFeed => {
+            let folder_title = shell
+                .core
+                .workspace()
+                .window(wid)
+                .and_then(|win| win.tab_tree().nodes.get(&container_id))
+                .map(|n| n.title.clone())
+                .unwrap_or_else(|| "Container".to_string());
             let newest_first = shell.core.settings().unified_feed_newest_first;
             sort_feed_items_chronologically(&mut feed_items, newest_first);
             render_unified_feed(
@@ -414,6 +427,8 @@ pub fn ui_container_tab(
             );
         }
         ContainerViewMode::FolderOverview | ContainerViewMode::Auto => {
+            let (folder_title, child_rows) =
+                collect_container_folder_overview_rows(shell, wid, container_id);
             render_folder_overview(
                 shell,
                 ui,
@@ -426,6 +441,48 @@ pub fn ui_container_tab(
             );
         }
     }
+}
+
+type FolderChildRow = (TabId, String, String, Option<String>);
+
+fn collect_container_folder_overview_rows(
+    shell: &BrowserShell,
+    wid: RuntimeWindowId,
+    container_id: TabId,
+) -> (String, Vec<FolderChildRow>) {
+    let Some(win) = shell.core.workspace().window(wid) else {
+        return ("Container".to_string(), Vec::new());
+    };
+    let tree = win.tab_tree();
+    let folder_title = tree
+        .nodes
+        .get(&container_id)
+        .map(|n| n.title.clone())
+        .unwrap_or_else(|| "Container".to_string());
+    let child_rows = tree
+        .nodes
+        .get(&container_id)
+        .map(|n| {
+            n.children
+                .iter()
+                .filter_map(|cid| {
+                    let cnode = tree.nodes.get(cid)?;
+                    let icon = match &cnode.kind {
+                        ShellTabKind::Blank => "📄".to_string(),
+                        ShellTabKind::Container => "📁".to_string(),
+                        ShellTabKind::View(r) => r.default_icon().to_string(),
+                    };
+                    Some((
+                        *cid,
+                        icon,
+                        cnode.title.clone(),
+                        cnode.kind.canonical_uri(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (folder_title, child_rows)
 }
 
 pub use bough_runtime::resolve_container_view_mode;

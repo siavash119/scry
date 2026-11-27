@@ -337,17 +337,55 @@ pub fn ui_sidebar_for_window(
     ScrollArea::vertical()
         .id_salt(("bough_sidebar_tabs", wid))
         .auto_shrink([false, false])
-        .show(ui, |ui| {
+        .show_viewport(ui, |ui, rel_viewport| {
             tabs_area_rect = ui.max_rect();
             ui.spacing_mut().item_spacing.y = 3.0;
-            last_row_bottom = ui.min_rect().min.y;
+            let list_top = ui.cursor().min;
+            let avail_w = ui.available_width().max(48.0);
+            last_row_bottom = list_top.y;
 
-            for item in &visible_items {
+            let total_tabs = visible_items.len();
+            let virtualize_rows =
+                total_tabs > 64 && renaming_tab.is_none() && dragged_id.is_none();
+            let stride = row_outer_h + 3.0;
+            let total_list_h = if total_tabs == 0 {
+                0.0
+            } else {
+                (total_tabs as f32) * stride - 3.0
+            };
+            let (start_idx, end_idx) = if virtualize_rows {
+                let s = ((rel_viewport.min.y - 120.0).max(0.0) / stride).floor() as usize;
+                let e = (((rel_viewport.max.y + 120.0).max(0.0) / stride).ceil() as usize + 1)
+                    .min(total_tabs);
+                let s_clamped = s.min(e);
+                (s_clamped, e)
+            } else {
+                (0, total_tabs)
+            };
+
+            let mut slice_ui = if virtualize_rows && start_idx > 0 {
+                let slice_top = egui::pos2(list_top.x, list_top.y + (start_idx as f32) * stride);
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(egui::Rect::from_min_size(
+                            slice_top,
+                            egui::vec2(avail_w, total_list_h),
+                        ))
+                        .layout(*ui.layout()),
+                );
+                child.spacing_mut().item_spacing.y = 3.0;
+                Some(child)
+            } else {
+                None
+            };
+            let target_ui: &mut egui::Ui = slice_ui.as_mut().unwrap_or(ui);
+
+            for item in &visible_items[start_idx..end_idx] {
                 let indent_px = (item.depth as f32) * 12.0;
 
                 let rect = if renaming_tab == Some(item.id) {
-                    let row_avail_w = ui.available_width().max(48.0);
-                    ui.allocate_ui_with_layout(
+                    let row_avail_w = target_ui.available_width().max(48.0);
+                    target_ui.allocate_ui_with_layout(
                         egui::vec2(row_avail_w, row_outer_h),
                         Layout::right_to_left(Align::Center),
                         |ui| {
@@ -425,7 +463,8 @@ pub fn ui_sidebar_for_window(
                     };
                     let display_label = format!("{prefix}{}", item.title);
 
-                    ui.horizontal(|ui| {
+                    target_ui
+                        .horizontal(|ui| {
                         if indent_px > 0.0 {
                             ui.add_space(indent_px);
                         }
@@ -642,9 +681,17 @@ pub fn ui_sidebar_for_window(
 
                 last_row_bottom = rect.max.y;
                 row_rects.push((item.id, rect));
-                ui.ctx().data_mut(|d| {
+                target_ui.ctx().data_mut(|d| {
                     d.insert_temp(Id::unique(("bough_tab_row_rect", wid, item.id)), rect);
                 });
+            }
+
+            if virtualize_rows {
+                last_row_bottom = list_top.y + total_list_h;
+                ui.advance_cursor_after_rect(egui::Rect::from_min_size(
+                    list_top,
+                    egui::vec2(avail_w, total_list_h),
+                ));
             }
         });
 
