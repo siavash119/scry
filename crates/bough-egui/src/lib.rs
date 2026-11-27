@@ -468,6 +468,53 @@ mod tests {
         shell.run_headless_frame(&ctx, base_input());
         assert!(shell.focused_tree().expect("tree").get_node(alpha_tid).is_some());
         assert!(shell.focused_tree().expect("tree").get_node(beta_tid).is_some());
+
+        // 5. Expand alpha_tid and click beta_tid's right-aligned `'✕'` close button in the tab tree!
+        let fx_expand = shell
+            .workspace_mut()
+            .modify_tab(wid, bough_core::TabModifyOp::ToggleCollapse(alpha_tid));
+        shell.commit(fx_expand);
+        shell.run_headless_frame(&ctx, base_input());
+        let beta_row_rect = crate::sidebar::sidebar_tab_row_rect(&ctx, wid, beta_tid)
+            .expect("expanded beta_tid row rect");
+        let close_btn_pos = egui::pos2(beta_row_rect.max.x - 10.0, beta_row_rect.center().y);
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(close_btn_pos),
+                    egui::Event::PointerButton {
+                        pos: close_btn_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::PointerButton {
+                    pos: close_btn_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+        );
+        assert!(
+            shell.focused_tree().expect("tree").get_node(beta_tid).is_none(),
+            "clicking '✕' button on tab row must close beta_tid"
+        );
+        assert!(
+            shell.focused_tree().expect("tree").get_node(alpha_tid).is_some(),
+            "closing beta_tid via '✕' must leave parent alpha_tid open"
+        );
     }
 
     #[test]

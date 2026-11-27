@@ -54,43 +54,51 @@ pub fn ui_catalog_view(
     let total_count = threads.len();
 
     // 1. Top Toolbar
-    ui_chan_toolbar(ui, &p, |left_ui, right_ui| {
-        left_ui.label(
-            RichText::new(format!("/{board_code}/ - Catalog"))
-                .size(14.0)
-                .strong()
-                .color(p.text_primary),
-        );
-        ui_toolbar_pill(left_ui, &format!("{total_count} threads"), &p);
+    ui_chan_toolbar(
+        ui,
+        &p,
+        out_messages,
+        |left_ui, out_messages| {
+            left_ui.label(
+                RichText::new(format!("/{board_code}/ - Catalog"))
+                    .size(14.0)
+                    .strong()
+                    .color(p.text_primary),
+            );
+            ui_toolbar_pill(left_ui, &format!("{total_count} threads"), &p);
 
-        if ui_toolbar_button(left_ui, "📌 Index", &p).clicked() {
-            out_messages.push(Message::Catalog(CatalogMessage::BackToBoard));
-        }
-        if ui_toolbar_toggle_button(left_ui, "✏ New Thread", session.draft().is_open, &p).clicked()
-        {
-            out_messages.push(Message::Catalog(CatalogMessage::ToggleQuickReply));
-        }
-
-        // Right-to-left controls
-        if ui_toolbar_refresh_button(right_ui, core.is_refreshing, &p).clicked() {
-            out_messages.push(Message::Catalog(CatalogMessage::Refresh));
-        }
-        if let Some(next_filter) =
-            ui_toolbar_filter_input(right_ui, tab_id, session.search_filter(), &p)
-        {
-            out_messages.push(Message::Catalog(CatalogMessage::FilterChanged(next_filter)));
-        }
-        for (sort_val, label) in [
-            (CatalogSort::Images, "Image Count"),
-            (CatalogSort::Replies, "Reply Count"),
-            (CatalogSort::Date, "Creation Date"),
-            (CatalogSort::BumpOrder, "Bump Order"),
-        ] {
-            if ui_toolbar_toggle_button(right_ui, label, active_sort == sort_val, &p).clicked() {
-                out_messages.push(Message::Catalog(CatalogMessage::SortChanged(sort_val)));
+            if ui_toolbar_button(left_ui, "📌 Index", &p).clicked() {
+                out_messages.push(Message::Catalog(CatalogMessage::BackToBoard));
             }
-        }
-    });
+            if ui_toolbar_toggle_button(left_ui, "✏ New Thread", session.draft().is_open, &p)
+                .clicked()
+            {
+                out_messages.push(Message::Catalog(CatalogMessage::ToggleQuickReply));
+            }
+        },
+        |right_ui, out_messages| {
+            // Right-aligned controls in left-to-right visual order
+            for (sort_val, label) in [
+                (CatalogSort::BumpOrder, "Bump Order"),
+                (CatalogSort::Date, "Creation Date"),
+                (CatalogSort::Replies, "Reply Count"),
+                (CatalogSort::Images, "Image Count"),
+            ] {
+                if ui_toolbar_toggle_button(right_ui, label, active_sort == sort_val, &p).clicked()
+                {
+                    out_messages.push(Message::Catalog(CatalogMessage::SortChanged(sort_val)));
+                }
+            }
+            if let Some(next_filter) =
+                ui_toolbar_filter_input(right_ui, tab_id, session.search_filter(), &p)
+            {
+                out_messages.push(Message::Catalog(CatalogMessage::FilterChanged(next_filter)));
+            }
+            if ui_toolbar_refresh_button(right_ui, core.is_refreshing, &p).clicked() {
+                out_messages.push(Message::Catalog(CatalogMessage::Refresh));
+            }
+        },
+    );
 
     let highlight_matches: BTreeSet<usize> = if session.in_page_search_highlight()
         && !session.in_page_search_query().trim().is_empty()

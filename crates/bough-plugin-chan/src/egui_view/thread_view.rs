@@ -213,214 +213,222 @@ pub fn ui_post_stream(
     let total_images = stream_index.total_images;
 
     // 1. Top Toolbar
-    ui_chan_toolbar(ui, &p, |left_ui, right_ui| {
-        match variant {
-            EguiPostStreamVariant::Thread {
-                board_code,
-                thread_no,
-                unread_count,
+    let selected_count = session.selected_posts().len();
+    ui_chan_toolbar(
+        ui,
+        &p,
+        out_messages,
+        |left_ui, out_messages| {
+            match variant {
+                EguiPostStreamVariant::Thread {
+                    board_code,
+                    thread_no,
+                    unread_count,
+                    is_dead,
+                    ..
+                } => {
+                    if ui_toolbar_button(left_ui, &format!("← /{board_code}/"), &p).clicked() {
+                        out_messages.push(Message::PostStream(PostStreamMessage::BackToBoard));
+                    }
+                    left_ui.label(
+                        RichText::new(format!("Thread #{thread_no}"))
+                            .size(14.0)
+                            .strong()
+                            .color(p.text_primary),
+                    );
+                    ui_toolbar_pill(left_ui, &format!("{total_posts} posts"), &p);
+                    ui_toolbar_pill(left_ui, &format!("{total_images} images"), &p);
+
+                    if is_dead {
+                        let _ = bough_egui::universal_card_colored_pill(
+                            left_ui,
+                            "404",
+                            11.0,
+                            egui::vec2(7.0, 2.0),
+                            4,
+                            p.danger,
+                            Stroke::NONE,
+                            p.text_primary,
+                        );
+                    }
+                    if let Some(domain) = session
+                        .thread_data()
+                        .and_then(|t| t.external_archive_source.as_deref())
+                    {
+                        ui_toolbar_pill(left_ui, &format!("🏛 {domain}"), &p);
+                    }
+
+                    if unread_count > 0 {
+                        let unread_you = session.unread_you_count();
+                        let badge_lbl = if unread_you > 0 {
+                            format!("▼ +{unread_count} new ({unread_you} You)")
+                        } else {
+                            format!("▼ +{unread_count} new")
+                        };
+                        let badge_bg = if unread_you > 0 {
+                            p.accent_orange
+                        } else {
+                            p.accent_green
+                        };
+                        let btn = egui::Button::new(
+                            RichText::new(badge_lbl).size(12.0).color(p.text_primary),
+                        )
+                        .fill(badge_bg)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(4));
+                        if left_ui.add(btn).clicked() {
+                            out_messages
+                                .push(Message::PostStream(PostStreamMessage::JumpToNewPosts));
+                        }
+                    }
+                }
+                EguiPostStreamVariant::Container {
+                    container_title,
+                    child_thread_count,
+                } => {
+                    left_ui.label(
+                        RichText::new(format!("📁 {container_title}"))
+                            .size(14.0)
+                            .strong()
+                            .color(p.text_primary),
+                    );
+                    ui_toolbar_pill(left_ui, &format!("{child_thread_count} threads"), &p);
+                    ui_toolbar_pill(left_ui, &format!("{total_posts} posts"), &p);
+                    ui_toolbar_pill(left_ui, &format!("{total_images} images"), &p);
+                }
+            }
+
+            let you_reply_count = session
+                .visible_you_reply_indices(&tab_kind, &core.compiled_filters)
+                .len();
+            if you_reply_count > 0
+                && ui_toolbar_button(left_ui, &format!("↩ {you_reply_count} (You)"), &p).clicked()
+            {
+                out_messages.push(Message::PostStream(PostStreamMessage::JumpToNextYouReply));
+            }
+
+            if ui_toolbar_toggle_button(left_ui, "✏ Reply", session.draft().is_open, &p).clicked() {
+                out_messages.push(Message::PostStream(PostStreamMessage::ToggleQuickReply));
+            }
+
+            let shot_lbl = if selected_count > 0 {
+                format!("📸 Selected ({selected_count})")
+            } else {
+                "📸 Post".to_string()
+            };
+            if ui_toolbar_button(left_ui, &shot_lbl, &p).clicked() {
+                out_messages.push(Message::PostStream(
+                    PostStreamMessage::ScreenshotSelectedPosts,
+                ));
+            }
+            if ui_toolbar_button(left_ui, "📸 Thread", &p).clicked() {
+                out_messages.push(Message::PostStream(PostStreamMessage::ScreenshotThread));
+            }
+            if selected_count > 0
+                && ui_toolbar_button(left_ui, &format!("✕ Clear ({selected_count})"), &p).clicked()
+            {
+                out_messages.push(Message::PostStream(PostStreamMessage::ClearSelectedPosts));
+            }
+            if let Some(status) = session.screenshot_status() {
+                ui_toolbar_pill(left_ui, status, &p);
+            }
+        },
+        |right_ui, out_messages| {
+            // Right-aligned controls in left-to-right visual order
+            if ui_toolbar_toggle_button(
+                right_ui,
+                "All Posts",
+                view_mode == ThreadViewMode::All,
+                &p,
+            )
+            .clicked()
+            {
+                out_messages.push(Message::PostStream(PostStreamMessage::ViewModeChanged(
+                    ThreadViewMode::All,
+                )));
+            }
+            if ui_toolbar_toggle_button(
+                right_ui,
+                "📷 Images",
+                view_mode == ThreadViewMode::ImagesOnly,
+                &p,
+            )
+            .clicked()
+            {
+                out_messages.push(Message::PostStream(PostStreamMessage::ViewModeChanged(
+                    ThreadViewMode::ImagesOnly,
+                )));
+            }
+            if ui_toolbar_toggle_button(
+                right_ui,
+                "🖼 Gallery",
+                view_mode == ThreadViewMode::Gallery,
+                &p,
+            )
+            .clicked()
+            {
+                out_messages.push(Message::PostStream(PostStreamMessage::ViewModeChanged(
+                    ThreadViewMode::Gallery,
+                )));
+            }
+
+            let sel_lbl = if selected_count > 0 {
+                format!("✓ Selected ({selected_count})")
+            } else {
+                "✓ Selected".to_string()
+            };
+            let sel_target = if view_mode == ThreadViewMode::SelectedOnly {
+                ThreadViewMode::All
+            } else {
+                ThreadViewMode::SelectedOnly
+            };
+            if ui_toolbar_toggle_button(
+                right_ui,
+                &sel_lbl,
+                view_mode == ThreadViewMode::SelectedOnly,
+                &p,
+            )
+            .clicked()
+            {
+                out_messages.push(Message::PostStream(PostStreamMessage::ViewModeChanged(
+                    sel_target,
+                )));
+            }
+
+            if let Some(next_filter) =
+                ui_toolbar_filter_input(right_ui, tab_id, session.search_filter(), &p)
+            {
+                out_messages.push(Message::PostStream(PostStreamMessage::FilterChanged(
+                    next_filter,
+                )));
+            }
+
+            if ui_toolbar_refresh_button(right_ui, core.is_refreshing, &p).clicked() {
+                out_messages.push(Message::PostStream(PostStreamMessage::Refresh));
+            }
+
+            if let EguiPostStreamVariant::Thread {
+                auto_update,
+                auto_update_secs,
                 is_dead,
                 ..
-            } => {
-                if ui_toolbar_button(left_ui, &format!("← /{board_code}/"), &p).clicked() {
-                    out_messages.push(Message::PostStream(PostStreamMessage::BackToBoard));
-                }
-                left_ui.label(
-                    RichText::new(format!("Thread #{thread_no}"))
-                        .size(14.0)
-                        .strong()
-                        .color(p.text_primary),
-                );
-                ui_toolbar_pill(left_ui, &format!("{total_posts} posts"), &p);
-                ui_toolbar_pill(left_ui, &format!("{total_images} images"), &p);
-
+            } = variant
+            {
                 if is_dead {
-                    let _ = bough_egui::universal_card_colored_pill(
-                        left_ui,
-                        "404",
-                        11.0,
-                        egui::vec2(7.0, 2.0),
-                        4,
-                        p.danger,
-                        Stroke::NONE,
-                        p.text_primary,
-                    );
-                }
-                if let Some(domain) = session
-                    .thread_data()
-                    .and_then(|t| t.external_archive_source.as_deref())
-                {
-                    ui_toolbar_pill(left_ui, &format!("🏛 {domain}"), &p);
-                }
-
-                if unread_count > 0 {
-                    let unread_you = session.unread_you_count();
-                    let badge_lbl = if unread_you > 0 {
-                        format!("▼ +{unread_count} new ({unread_you} You)")
+                    ui_toolbar_disabled_button(right_ui, "⏱ Auto: OFF (Dead)", &p);
+                } else {
+                    let lbl = if auto_update {
+                        format!("⏱ Auto ({auto_update_secs}s): ON")
                     } else {
-                        format!("▼ +{unread_count} new")
+                        format!("⏱ Auto ({auto_update_secs}s): OFF")
                     };
-                    let badge_bg = if unread_you > 0 {
-                        p.accent_orange
-                    } else {
-                        p.accent_green
-                    };
-                    let btn = egui::Button::new(
-                        RichText::new(badge_lbl).size(12.0).color(p.text_primary),
-                    )
-                    .fill(badge_bg)
-                    .stroke(Stroke::NONE)
-                    .corner_radius(CornerRadius::same(4));
-                    if left_ui.add(btn).clicked() {
-                        out_messages.push(Message::PostStream(PostStreamMessage::JumpToNewPosts));
+                    if ui_toolbar_toggle_button(right_ui, &lbl, auto_update, &p).clicked() {
+                        out_messages.push(Message::PostStream(PostStreamMessage::ToggleAutoUpdate));
                     }
                 }
             }
-            EguiPostStreamVariant::Container {
-                container_title,
-                child_thread_count,
-            } => {
-                left_ui.label(
-                    RichText::new(format!("📁 {container_title}"))
-                        .size(14.0)
-                        .strong()
-                        .color(p.text_primary),
-                );
-                ui_toolbar_pill(left_ui, &format!("{child_thread_count} threads"), &p);
-                ui_toolbar_pill(left_ui, &format!("{total_posts} posts"), &p);
-                ui_toolbar_pill(left_ui, &format!("{total_images} images"), &p);
-            }
-        }
-
-        let you_reply_count = session
-            .visible_you_reply_indices(&tab_kind, &core.compiled_filters)
-            .len();
-        if you_reply_count > 0
-            && ui_toolbar_button(left_ui, &format!("↩ {you_reply_count} (You)"), &p).clicked()
-        {
-            out_messages.push(Message::PostStream(PostStreamMessage::JumpToNextYouReply));
-        }
-
-        if ui_toolbar_toggle_button(left_ui, "✏ Reply", session.draft().is_open, &p).clicked() {
-            out_messages.push(Message::PostStream(PostStreamMessage::ToggleQuickReply));
-        }
-
-        let selected_count = session.selected_posts().len();
-        let shot_lbl = if selected_count > 0 {
-            format!("📸 Selected ({selected_count})")
-        } else {
-            "📸 Post".to_string()
-        };
-        if ui_toolbar_button(left_ui, &shot_lbl, &p).clicked() {
-            out_messages.push(Message::PostStream(
-                PostStreamMessage::ScreenshotSelectedPosts,
-            ));
-        }
-        if ui_toolbar_button(left_ui, "📸 Thread", &p).clicked() {
-            out_messages.push(Message::PostStream(PostStreamMessage::ScreenshotThread));
-        }
-        if selected_count > 0
-            && ui_toolbar_button(left_ui, &format!("✕ Clear ({selected_count})"), &p).clicked()
-        {
-            out_messages.push(Message::PostStream(PostStreamMessage::ClearSelectedPosts));
-        }
-        if let Some(status) = session.screenshot_status() {
-            ui_toolbar_pill(left_ui, status, &p);
-        }
-
-        // Right-to-left controls
-        if let EguiPostStreamVariant::Thread {
-            auto_update,
-            auto_update_secs,
-            is_dead,
-            ..
-        } = variant
-        {
-            if is_dead {
-                ui_toolbar_disabled_button(right_ui, "⏱ Auto: OFF (Dead)", &p);
-            } else {
-                let lbl = if auto_update {
-                    format!("⏱ Auto ({auto_update_secs}s): ON")
-                } else {
-                    format!("⏱ Auto ({auto_update_secs}s): OFF")
-                };
-                if ui_toolbar_toggle_button(right_ui, &lbl, auto_update, &p).clicked() {
-                    out_messages.push(Message::PostStream(PostStreamMessage::ToggleAutoUpdate));
-                }
-            }
-        }
-
-        if ui_toolbar_refresh_button(right_ui, core.is_refreshing, &p).clicked() {
-            out_messages.push(Message::PostStream(PostStreamMessage::Refresh));
-        }
-
-        if let Some(next_filter) =
-            ui_toolbar_filter_input(right_ui, tab_id, session.search_filter(), &p)
-        {
-            out_messages.push(Message::PostStream(PostStreamMessage::FilterChanged(
-                next_filter,
-            )));
-        }
-
-        let sel_lbl = if selected_count > 0 {
-            format!("✓ Selected ({selected_count})")
-        } else {
-            "✓ Selected".to_string()
-        };
-        let sel_target = if view_mode == ThreadViewMode::SelectedOnly {
-            ThreadViewMode::All
-        } else {
-            ThreadViewMode::SelectedOnly
-        };
-        if ui_toolbar_toggle_button(
-            right_ui,
-            &sel_lbl,
-            view_mode == ThreadViewMode::SelectedOnly,
-            &p,
-        )
-        .clicked()
-        {
-            out_messages.push(Message::PostStream(PostStreamMessage::ViewModeChanged(
-                sel_target,
-            )));
-        }
-        if ui_toolbar_toggle_button(
-            right_ui,
-            "🖼 Gallery",
-            view_mode == ThreadViewMode::Gallery,
-            &p,
-        )
-        .clicked()
-        {
-            out_messages.push(Message::PostStream(PostStreamMessage::ViewModeChanged(
-                ThreadViewMode::Gallery,
-            )));
-        }
-        if ui_toolbar_toggle_button(
-            right_ui,
-            "📷 Images",
-            view_mode == ThreadViewMode::ImagesOnly,
-            &p,
-        )
-        .clicked()
-        {
-            out_messages.push(Message::PostStream(PostStreamMessage::ViewModeChanged(
-                ThreadViewMode::ImagesOnly,
-            )));
-        }
-        if ui_toolbar_toggle_button(
-            right_ui,
-            "All Posts",
-            view_mode == ThreadViewMode::All,
-            &p,
-        )
-        .clicked()
-        {
-            out_messages.push(Message::PostStream(PostStreamMessage::ViewModeChanged(
-                ThreadViewMode::All,
-            )));
-        }
-    });
+        },
+    );
 
     // Compute in-page search match indices if active
     let highlight_matches: BTreeSet<usize> = if session.in_page_search_highlight()

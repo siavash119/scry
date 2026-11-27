@@ -58,50 +58,57 @@ pub fn ui_board_view(
     tab_cache.sync_session_frame_checks(session, &tab_kind, &core.compiled_filters);
 
     // 1. Top Toolbar
-    ui_chan_toolbar(ui, &p, |left_ui, right_ui| {
-        left_ui.label(
-            RichText::new(format!("/{board_code}/ - Board Index"))
-                .size(14.0)
-                .strong()
-                .color(p.text_primary),
-        );
-        ui_toolbar_pill(left_ui, &format!("Page {page}"), &p);
+    ui_chan_toolbar(
+        ui,
+        &p,
+        out_messages,
+        |left_ui, out_messages| {
+            left_ui.label(
+                RichText::new(format!("/{board_code}/ - Board Index"))
+                    .size(14.0)
+                    .strong()
+                    .color(p.text_primary),
+            );
+            ui_toolbar_pill(left_ui, &format!("Page {page}"), &p);
 
-        if ui_toolbar_button(left_ui, "📋 Catalog", &p).clicked() {
-            out_messages.push(Message::Board(BoardMessage::OpenCatalog(
-                board_code.to_string(),
-            )));
-        }
-        if ui_toolbar_button(left_ui, "💾 Archive", &p).clicked() {
-            out_messages.push(Message::Board(BoardMessage::OpenArchive(
-                board_code.to_string(),
-            )));
-        }
-        if ui_toolbar_toggle_button(left_ui, "✏ New Thread", session.draft().is_open, &p).clicked()
-        {
-            out_messages.push(Message::Board(BoardMessage::ToggleQuickReply));
-        }
-
-        // Right controls (right-to-left)
-        if ui_toolbar_refresh_button(right_ui, core.is_refreshing, &p).clicked() {
-            out_messages.push(Message::Board(BoardMessage::Refresh));
-        }
-        if ui_toolbar_button(right_ui, "Next ▶", &p).clicked() {
-            out_messages.push(Message::Board(BoardMessage::NextPage));
-        }
-        if page > 1 {
-            if ui_toolbar_button(right_ui, "◀ Prev", &p).clicked() {
-                out_messages.push(Message::Board(BoardMessage::PrevPage));
+            if ui_toolbar_button(left_ui, "📋 Catalog", &p).clicked() {
+                out_messages.push(Message::Board(BoardMessage::OpenCatalog(
+                    board_code.to_string(),
+                )));
             }
-        } else {
-            ui_toolbar_disabled_button(right_ui, "◀ Prev", &p);
-        }
-        if let Some(next_filter) =
-            ui_toolbar_filter_input(right_ui, tab_id, session.search_filter(), &p)
-        {
-            out_messages.push(Message::Board(BoardMessage::FilterChanged(next_filter)));
-        }
-    });
+            if ui_toolbar_button(left_ui, "💾 Archive", &p).clicked() {
+                out_messages.push(Message::Board(BoardMessage::OpenArchive(
+                    board_code.to_string(),
+                )));
+            }
+            if ui_toolbar_toggle_button(left_ui, "✏ New Thread", session.draft().is_open, &p)
+                .clicked()
+            {
+                out_messages.push(Message::Board(BoardMessage::ToggleQuickReply));
+            }
+        },
+        |right_ui, out_messages| {
+            // Right-aligned controls in left-to-right visual order
+            if let Some(next_filter) =
+                ui_toolbar_filter_input(right_ui, tab_id, session.search_filter(), &p)
+            {
+                out_messages.push(Message::Board(BoardMessage::FilterChanged(next_filter)));
+            }
+            if page > 1 {
+                if ui_toolbar_button(right_ui, "◀ Prev", &p).clicked() {
+                    out_messages.push(Message::Board(BoardMessage::PrevPage));
+                }
+            } else {
+                ui_toolbar_disabled_button(right_ui, "◀ Prev", &p);
+            }
+            if ui_toolbar_button(right_ui, "Next ▶", &p).clicked() {
+                out_messages.push(Message::Board(BoardMessage::NextPage));
+            }
+            if ui_toolbar_refresh_button(right_ui, core.is_refreshing, &p).clicked() {
+                out_messages.push(Message::Board(BoardMessage::Refresh));
+            }
+        },
+    );
 
     let highlight_matches: BTreeSet<usize> = if session.in_page_search_highlight()
         && !session.in_page_search_query().trim().is_empty()
