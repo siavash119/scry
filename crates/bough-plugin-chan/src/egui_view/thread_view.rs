@@ -748,9 +748,9 @@ pub fn ui_post_stream(
     };
 
     let mut nested_slots: Vec<(u64, Option<Vec<u64>>, CardSlotRects)> = Vec::new();
-    let est_heights_snapshot: Vec<f32> = tab_cache.est_heights.clone();
     let ChanEguiTabCache {
         post_stream,
+        est_heights,
         rich_comments,
         ..
     } = tab_cache;
@@ -765,7 +765,7 @@ pub fn ui_post_stream(
             view_mode as u8,
         ),
         visible_items.len(),
-        &est_heights_snapshot,
+        est_heights.as_slice(),
         |vis_i| visible_items[vis_i].post.stream_key(),
         12.0,
         12.0,
@@ -866,6 +866,27 @@ pub fn ui_post_stream(
     }
 }
 
+fn exact_egui_gallery_card_height(
+    post: &crate::model::api::post::Post,
+    font_scale: f32,
+    gallery_layout_mode: crate::model::settings::GalleryLayoutMode,
+) -> f32 {
+    let scale = font_scale.clamp(0.5, 3.0);
+    let header_h = (16.0 * scale).round().max(14.0);
+    let fname_h = (15.0 * scale).round().max(13.0);
+    let meta_h = (14.0 * scale).round().max(12.0);
+    let slot_h = match gallery_layout_mode {
+        crate::model::settings::GalleryLayoutMode::Tight => {
+            let (_, t_h) =
+                compute_thumbnail_pixel_dims(post.tn_w, post.tn_h, post.w, post.h, 150.0);
+            t_h.max(28.0)
+        }
+        crate::model::settings::GalleryLayoutMode::Fixed => 150.0,
+    };
+    // 4 rows separated by 3 * 4px item_spacing (12px) + 8px inner_margin * 2 (16px) + 1px stroke * 2 (2px) = 30px
+    header_h + slot_h + fname_h + meta_h + 30.0
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_gallery_mode_body(
     ui: &mut Ui,
@@ -927,7 +948,7 @@ fn render_gallery_mode_body(
     let mut content_origin_y = 0.0_f32;
     let mut deferred_scroll_issued = false;
     let stream_opt = session.post_stream_with_board(variant.default_board());
-    let sa_out = sa.show(ui, |ui| {
+    let sa_out = sa.show_viewport(ui, |ui, rel_viewport| {
         content_origin_y = ui.min_rect().min.y;
         scroll_plan.begin_content(ui);
         Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
@@ -957,36 +978,156 @@ fn render_gallery_mode_body(
                 return;
             };
 
-            let cols = ((ui.available_width() - 4.0 + 12.0) / (190.0 + 12.0))
+            let avail_w = ui.available_width();
+            let cols = ((avail_w - 4.0 + 12.0) / (190.0 + 12.0))
                 .floor()
                 .max(1.0) as usize;
             let gallery_layout_mode = core.settings.gallery_layout_mode;
             ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
-            for chunk in gallery_items.chunks(cols) {
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    for &item in chunk {
-                        let rect = render_single_gallery_card(
-                            ui,
-                            Some(tab_id),
-                            variant.is_container(),
-                            &core.repo,
-                            is_private,
-                            media_store,
-                            session,
-                            item,
+            let row_count = gallery_items.len().div_ceil(cols);
+
+            if row_count <= 12 {
+                for chunk in gallery_items.chunks(cols) {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        for &item in chunk {
+                            let rect = render_single_gallery_card(
+                                ui,
+                                Some(tab_id),
+                                variant.is_container(),
+                                &core.repo,
+                                is_private,
+                                media_store,
+                                session,
+                                item,
+                                font_scale,
+                                gallery_layout_mode,
+                                &p,
+                                false,
+                                out_messages,
+                            );
+                            rendered_gallery_cards.push((item.index, rect));
+                            if scroll_plan.target_sub_path(item.post.no).is_some() {
+                                scroll_plan.record_aligned_rect(rect);
+                            }
+                        }
+                    });
+                }
+            } else {
+                let list_top = ui.cursor().min;
+                let mut row_y: Vec<f32> = Vec::with_capacity(row_count);
+                let mut row_h: Vec<f32> = Vec::with_capacity(row_count);
+                let mut acc_y = 0.0_f32;
+                for chunk in gallery_items.chunks(cols) {
+                    let rh = chunk
+                        .iter()
+                        .map(|&it| {
+                            exact_egui_gallery_card_height(it.post, font_scale, gallery_layout_mode)
+                        })
+                        .fold(0.0_f32, f32::max);
+                    row_y.push(acc_y);
+                    row_h.push(rh);
+                    acc_y += rh + 12.0;
+                }
+                let total_rows_h = (acc_y - 12.0).max(0.0);
+
+                let vis_top = if rel_viewport.min.y.is_finite() {
+                    (rel_viewport.min.y - 16.0).max(0.0)
+                } else {
+                    0.0
+                };
+                let vis_bottom = if rel_viewport.max.y.is_finite() {
+                    (rel_viewport.max.y - 16.0).max(vis_top + 1.0)
+                } else {
+                    vis_top + vp_h
+                };
+                const GALLERY_OVERSCAN_PX: f32 = 300.0;
+                let mount_top = (vis_top - GALLERY_OVERSCAN_PX).max(0.0);
+                let mount_bottom = vis_bottom + GALLERY_OVERSCAN_PX;
+
+                let mut start_row = row_y
+                    .partition_point(|&y| y <= mount_top)
+                    .saturating_sub(1)
+                    .min(row_count - 1);
+                while start_row + 1 < row_count && row_y[start_row] + row_h[start_row] <= mount_top
+                {
+                    start_row += 1;
+                }
+                let end_row = row_y
+                    .partition_point(|&y| y <= mount_bottom)
+                    .max(start_row + 1)
+                    .min(row_count);
+
+                let slice_top = egui::pos2(list_top.x, list_top.y + row_y[start_row]);
+                let mut slice_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(egui::Rect::from_min_size(
+                            slice_top,
+                            Vec2::new(avail_w, total_rows_h + 10_000.0),
+                        ))
+                        .layout(*ui.layout()),
+                );
+                slice_ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
+
+                for row_idx in start_row..end_row {
+                    let c_start = row_idx * cols;
+                    let c_end = (c_start + cols).min(gallery_items.len());
+                    let chunk = &gallery_items[c_start..c_end];
+                    slice_ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        for &item in chunk {
+                            let rect = render_single_gallery_card(
+                                ui,
+                                Some(tab_id),
+                                variant.is_container(),
+                                &core.repo,
+                                is_private,
+                                media_store,
+                                session,
+                                item,
+                                font_scale,
+                                gallery_layout_mode,
+                                &p,
+                                false,
+                                out_messages,
+                            );
+                            rendered_gallery_cards.push((item.index, rect));
+                            if scroll_plan.target_sub_path(item.post.no).is_some() {
+                                scroll_plan.record_aligned_rect(rect);
+                            }
+                        }
+                    });
+                }
+
+                // Synthesize exact screen-space rect for any unmounted `AlignItem` target so
+                // `j`/`k`/`G` in Gallery mode jumps directly to the destination row in 1 pass.
+                for (flat_idx, &item) in gallery_items.iter().enumerate() {
+                    let r = flat_idx / cols;
+                    if (r < start_row || r >= end_row)
+                        && scroll_plan.target_sub_path(item.post.no).is_some()
+                    {
+                        let col = flat_idx % cols;
+                        let ch = exact_egui_gallery_card_height(
+                            item.post,
                             font_scale,
                             gallery_layout_mode,
-                            &p,
-                            false,
-                            out_messages,
                         );
-                        rendered_gallery_cards.push((item.index, rect));
-                        if scroll_plan.target_sub_path(item.post.no).is_some() {
-                            scroll_plan.record_aligned_rect(rect);
-                        }
+                        let synth_rect = egui::Rect::from_min_size(
+                            egui::pos2(
+                                list_top.x + (col as f32) * (190.0 + 12.0),
+                                list_top.y + row_y[r],
+                            ),
+                            Vec2::new(190.0, ch),
+                        );
+                        scroll_plan.record_aligned_rect(synth_rect);
+                        break;
                     }
-                });
+                }
+
+                ui.advance_cursor_after_rect(egui::Rect::from_min_size(
+                    list_top,
+                    Vec2::new(avail_w, total_rows_h),
+                ));
             }
         });
         deferred_scroll_issued = scroll_plan.end_content(ui, smooth_keyboard_scrolling);

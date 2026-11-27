@@ -461,6 +461,12 @@ pub struct EguiVirtualStreamState<SubKey = ()> {
     pending_above_height_comp: f32,
     last_clamp_shift_y: f32,
     last_total_list_h: f32,
+    cached_row_y: Vec<f32>,
+    cached_row_h: Vec<f32>,
+    cached_est_heights: Vec<f32>,
+    cached_spacing: f32,
+    cached_measured_len: usize,
+    prefix_dirty: bool,
 }
 
 impl<SubKey> Default for EguiVirtualStreamState<SubKey> {
@@ -495,6 +501,12 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
             pending_above_height_comp: 0.0,
             last_clamp_shift_y: 0.0,
             last_total_list_h: f32::NAN,
+            cached_row_y: Vec::new(),
+            cached_row_h: Vec::new(),
+            cached_est_heights: Vec::new(),
+            cached_spacing: f32::NAN,
+            cached_measured_len: 0,
+            prefix_dirty: true,
         }
     }
 
@@ -613,6 +625,20 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         self.stream.focused_idx
     }
 
+    pub fn invalidate_measured_height(&mut self, item_key: u64) {
+        let safe_key = clamp_stream_item_key(item_key);
+        if self.measured_heights.remove(&safe_key).is_some() {
+            self.prefix_dirty = true;
+        }
+    }
+
+    pub fn clear_measured_heights(&mut self) {
+        if !self.measured_heights.is_empty() {
+            self.measured_heights.clear();
+            self.prefix_dirty = true;
+        }
+    }
+
     pub fn reset_virtual_list(&mut self) {
         self.virtual_list.reset();
         self.measured_heights.clear();
@@ -622,6 +648,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         self.pending_above_height_comp = 0.0;
         self.last_clamp_shift_y = 0.0;
         self.last_total_list_h = 0.0;
+        self.prefix_dirty = true;
     }
 
     pub fn reset_list_preserving_heights(&mut self) {
@@ -632,6 +659,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         self.pending_above_height_comp = 0.0;
         self.last_clamp_shift_y = 0.0;
         self.last_total_list_h = 0.0;
+        self.prefix_dirty = true;
     }
 
     pub fn ensure_geometry_key(&mut self, expected_key: u64) {
@@ -744,8 +772,15 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
             rects.media_rect = rects.media_rect.map(|r| r.translate(shift));
         }
         if sub_path.is_none() && rects.card_rect.height() > 0.0 {
-            self.measured_heights
-                .insert(safe_key, rects.card_rect.height());
+            let h = rects.card_rect.height();
+            if self
+                .measured_heights
+                .get(&safe_key)
+                .is_none_or(|&prev| (prev - h).abs() > 0.05)
+            {
+                self.measured_heights.insert(safe_key, h);
+                self.prefix_dirty = true;
+            }
         }
         self.slot_rects.insert((safe_key, sub_path), rects);
     }
@@ -797,19 +832,16 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
 
     fn estimate_unmounted_scroll_y(
         target_index: usize,
-        est_heights: &[f32],
-        card_spacing: f32,
+        row_y: &[f32],
+        row_h: &[f32],
+        est_list_h: f32,
         vertical_padding: f32,
         viewport_height: f32,
         mode: ScrollAlignMode,
     ) -> f32 {
-        let spacing = card_spacing.max(0.0);
         let pad = vertical_padding.max(0.0);
-        let mut top = pad;
-        for &h in est_heights.iter().take(target_index) {
-            top += h.max(24.0) + spacing;
-        }
-        let item_h = est_heights.get(target_index).copied().unwrap_or(80.0).max(24.0);
+        let top = pad + row_y.get(target_index).copied().unwrap_or(est_list_h);
+        let item_h = row_h.get(target_index).copied().unwrap_or(80.0).max(24.0);
         let vp_h = viewport_height.max(200.0);
 
         match mode {
@@ -845,26 +877,40 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         let pre_vp_rect = ui.available_rect_before_wrap();
         let vp_h = pre_vp_rect.height().max(200.0);
         let eff_spacing = card_spacing.max(0.0);
-        let mut row_y: Vec<f32> = Vec::with_capacity(item_count);
-        let mut row_h: Vec<f32> = Vec::with_capacity(item_count);
-        let mut acc_y = 0.0_f32;
-        for idx in 0..item_count {
-            let safe_k = clamp_stream_item_key(key_at_index(idx));
-            let h = self
-                .measured_heights
-                .get(&safe_k)
-                .copied()
-                .or_else(|| est_heights.get(idx).copied())
-                .unwrap_or(80.0)
-                .max(24.0);
-            row_y.push(acc_y);
-            row_h.push(h);
-            acc_y += h + eff_spacing;
+        let needs_prefix_rebuild = self.prefix_dirty
+            || self.cached_row_y.len() != item_count
+            || self.cached_row_h.len() != item_count
+            || (self.cached_spacing - eff_spacing).abs() > 1e-4
+            || self.cached_measured_len != self.measured_heights.len()
+            || self.cached_est_heights.as_slice() != est_heights;
+        if needs_prefix_rebuild {
+            self.cached_row_y.clear();
+            self.cached_row_h.clear();
+            self.cached_row_y.reserve(item_count);
+            self.cached_row_h.reserve(item_count);
+            let mut acc_y = 0.0_f32;
+            for idx in 0..item_count {
+                let safe_k = clamp_stream_item_key(key_at_index(idx));
+                let h = self
+                    .measured_heights
+                    .get(&safe_k)
+                    .copied()
+                    .or_else(|| est_heights.get(idx).copied())
+                    .unwrap_or(80.0)
+                    .max(24.0);
+                self.cached_row_y.push(acc_y);
+                self.cached_row_h.push(h);
+                acc_y += h + eff_spacing;
+            }
+            self.cached_est_heights.clear();
+            self.cached_est_heights.extend_from_slice(est_heights);
+            self.cached_spacing = eff_spacing;
+            self.cached_measured_len = self.measured_heights.len();
+            self.prefix_dirty = false;
         }
-        let est_list_h = if item_count == 0 {
-            0.0
-        } else {
-            (acc_y - eff_spacing).max(0.0)
+        let est_list_h = match (self.cached_row_y.last(), self.cached_row_h.last()) {
+            (Some(&last_y), Some(&last_h)) => (last_y + last_h).max(0.0),
+            _ => 0.0,
         };
         let est_total: f32 = (est_list_h + vertical_padding.max(0.0) * 2.0).max(vp_h);
         let est_max_scroll = (est_total - vp_h).max(0.0);
@@ -1052,8 +1098,9 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                                 requested_target_y = Some((
                                     Self::estimate_unmounted_scroll_y(
                                         idx,
-                                        &row_h,
-                                        card_spacing,
+                                        &self.cached_row_y,
+                                        &self.cached_row_h,
+                                        est_list_h,
                                         vertical_padding,
                                         vp_h,
                                         align.mode,
@@ -1170,8 +1217,9 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                     {
                         let mut est_y = Self::estimate_unmounted_scroll_y(
                             idx,
-                            &row_h,
-                            card_spacing,
+                            &self.cached_row_y,
+                            &self.cached_row_h,
+                            est_list_h,
                             vertical_padding,
                             vp_h,
                             align.mode,
@@ -1253,8 +1301,11 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         let h_margin = horizontal_padding.round().clamp(0.0, 127.0) as i8;
         let v_margin = vertical_padding.round().clamp(0.0, 127.0) as i8;
         let v_pad = vertical_padding.max(0.0);
-        let mut mounted_slots: Vec<(u64, CardSlotRects)> = Vec::new();
+        let mut mounted_slots: Vec<(u64, CardSlotRects)> = Vec::with_capacity(24);
+        let row_y = &self.cached_row_y;
+        let row_h = &self.cached_row_h;
         let measured_heights = &mut self.measured_heights;
+        let prefix_dirty = &mut self.prefix_dirty;
         let prev_total_h = &mut self.last_total_list_h;
         let mut mounted_range = 0..0;
         let mut rendered_bounds: Option<(usize, usize)> = None;
@@ -1348,8 +1399,12 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                             })
                             .inner;
                         let safe_k = clamp_stream_item_key(ikey);
-                        if slots.card_rect.height() > 0.0 {
-                            measured_heights.insert(safe_k, slots.card_rect.height());
+                        let actual_h = slots.card_rect.height();
+                        if actual_h > 0.0 {
+                            let prev = measured_heights.insert(safe_k, actual_h);
+                            if prev.is_none_or(|p| (p - actual_h).abs() > 0.05) {
+                                *prefix_dirty = true;
+                            }
                         }
                         last_vis_bottom_y = vis_ui.min_rect().max.y;
                         mounted_slots.push((ikey, slots));
@@ -1385,7 +1440,10 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                                 slots.body_rect = slots.body_rect.translate(shift_up);
                                 slots.media_rect = slots.media_rect.map(|r| r.translate(shift_up));
                             }
-                            measured_heights.insert(safe_k, actual_h);
+                            let prev = measured_heights.insert(safe_k, actual_h);
+                            if prev.is_none_or(|p| (p - actual_h).abs() > 0.05) {
+                                *prefix_dirty = true;
+                            }
                             cur_above_bottom -= actual_h + eff_spacing;
                         } else {
                             cur_above_bottom -= assumed_h + eff_spacing;
@@ -1401,11 +1459,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                     let raw_total_h = if end_idx >= item_count {
                         end_bottom_rel
                     } else {
-                        let rem_count = item_count - end_idx;
-                        let mut tail_h = eff_spacing * (rem_count as f32);
-                        for &h in &row_h[end_idx..item_count] {
-                            tail_h += h;
-                        }
+                        let tail_h = (est_list_h - row_y[end_idx]).max(0.0) + eff_spacing;
                         end_bottom_rel + tail_h
                     }
                     .round();

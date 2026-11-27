@@ -121,9 +121,9 @@ impl ChanEguiTabCache {
 
     pub fn invalidate_post_layout(&mut self, post_no: u64) {
         self.invalidate_post_comments(post_no);
-        self.post_stream.measured_heights.remove(&post_no);
+        self.post_stream.invalidate_measured_height(post_no);
         self.cached_est_heights.remove(&post_no);
-        self.archive_stream.measured_heights.remove(&post_no);
+        self.archive_stream.invalidate_measured_height(post_no);
     }
 
     pub fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
@@ -175,10 +175,10 @@ impl ChanEguiTabCache {
                 if rev.comments_epoch != prev.comments_epoch {
                     self.clear_comments();
                 }
-                self.post_stream.measured_heights.clear();
+                self.post_stream.clear_measured_heights();
                 self.cached_est_heights.clear();
                 self.cached_est_width_key = 0;
-                self.archive_stream.measured_heights.clear();
+                self.archive_stream.clear_measured_heights();
             } else if let DirtyPosts::Posts(post_nos) = dirty
                 && !post_nos.is_empty()
             {
@@ -257,8 +257,8 @@ impl ChanEguiTabCache {
                         is_expanded,
                         ..
                     } => {
-                        self.post_stream.measured_heights.remove(item_key);
-                        self.archive_stream.measured_heights.remove(item_key);
+                        self.post_stream.invalidate_measured_height(*item_key);
+                        self.archive_stream.invalidate_measured_height(*item_key);
                         let full_path = sub_key.clone().unwrap_or_else(|| vec![*item_key]);
                         let is_selected =
                             session.is_focused_media_path(tab_kind, &full_path, compiled_filters);
@@ -275,8 +275,8 @@ impl ChanEguiTabCache {
                     StreamPostLayoutCheck::ExpandedCard {
                         item_key, sub_key, ..
                     } => {
-                        self.post_stream.measured_heights.remove(item_key);
-                        self.archive_stream.measured_heights.remove(item_key);
+                        self.post_stream.invalidate_measured_height(*item_key);
+                        self.archive_stream.invalidate_measured_height(*item_key);
                         ScrollOp::AlignItem {
                             item_key: *item_key,
                             sub_path: sub_key.clone(),
@@ -287,8 +287,8 @@ impl ChanEguiTabCache {
                     StreamPostLayoutCheck::CollapsedCard {
                         item_key, sub_key, ..
                     } => {
-                        self.post_stream.measured_heights.remove(item_key);
-                        self.archive_stream.measured_heights.remove(item_key);
+                        self.post_stream.invalidate_measured_height(*item_key);
+                        self.archive_stream.invalidate_measured_height(*item_key);
                         ScrollOp::AlignItem {
                             item_key: *item_key,
                             sub_path: sub_key.clone(),
