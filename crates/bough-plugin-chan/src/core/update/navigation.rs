@@ -161,10 +161,20 @@ impl ChanCore {
         let mut cached_threads = Vec::with_capacity(current_child_threads.len());
         let mut all_loaded_in_memory = true;
         for child in &current_child_threads {
-            if let Some(t) = tabs
+            let child_priv = is_private || self.is_tab_private(tabs, topo, child.tab_id);
+            let thread_opt = tabs
                 .get(child.tab_id)
                 .and_then(|s| s.thread_data().cloned())
-            {
+                .or_else(|| {
+                    (!child_priv)
+                        .then(|| {
+                            self.repo
+                                .get_public_cross_thread(&child.board_code, child.thread_no)
+                                .map(|arc_t| (*arc_t).clone())
+                        })
+                        .flatten()
+                });
+            if let Some(t) = thread_opt {
                 cached_threads.push((child.board_code.clone(), child.thread_no, t));
             } else {
                 all_loaded_in_memory = false;

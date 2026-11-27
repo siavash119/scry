@@ -591,12 +591,13 @@ pub fn ui_post_stream(
     (view_mode as u8).hash(&mut filter_hasher);
     session.search_filter().hash(&mut filter_hasher);
     session.show_archive_subposts().hash(&mut filter_hasher);
-    session.revisions().stream_items_epoch.hash(&mut filter_hasher);
     let geom_key = filter_hasher.finish();
 
+    let prev_geom_key = tab_cache.post_stream.geometry_key;
     tab_cache
         .post_stream
         .ensure_geometry_keys(width_geom_key, geom_key);
+    let geom_reset = prev_geom_key != 0 && prev_geom_key != geom_key;
 
     let mut est_hasher = std::collections::hash_map::DefaultHasher::new();
     geom_key.hash(&mut est_hasher);
@@ -613,10 +614,9 @@ pub fn ui_post_stream(
     if tab_cache.est_heights_key != est_state_key
         || tab_cache.est_heights.len() != visible_items.len()
     {
-        tab_cache.est_heights_key = est_state_key;
-        tab_cache.est_visible_post_nos =
+        let new_visible_post_nos: Vec<u64> =
             visible_items.iter().map(|it| it.post.stream_key()).collect();
-        tab_cache.est_heights = visible_items
+        let new_est_heights: Vec<f32> = visible_items
             .iter()
             .map(|item| {
                 tab_cache
@@ -637,6 +637,61 @@ pub fn ui_post_stream(
                     })
             })
             .collect();
+
+        if !geom_reset
+            && !tab_cache.est_visible_post_nos.is_empty()
+            && !new_visible_post_nos.starts_with(&tab_cache.est_visible_post_nos)
+        {
+            // Visible items changed mid-stream (e.g. chronological child-thread post insertion in a Container):
+            // keep the currently focused post anchored in place and only reset VirtualList when rows
+            // at or above the mounted viewport actually shifted!
+            if let Some(cur_vis_i) = vis.visible_indices.binary_search(&session.focused_idx()).ok()
+                && let Some(&focused_key) = new_visible_post_nos.get(cur_vis_i)
+                && let Some(old_vis_i) = tab_cache
+                    .est_visible_post_nos
+                    .iter()
+                    .position(|&k| k == focused_key)
+                && old_vis_i != cur_vis_i
+                && tab_cache.post_stream.stream.scroll_y > 1.0
+            {
+                let old_above: f32 = tab_cache.est_heights[..old_vis_i]
+                    .iter()
+                    .map(|h| h.max(24.0) + 12.0)
+                    .sum();
+                let new_above: f32 = new_est_heights[..cur_vis_i]
+                    .iter()
+                    .map(|h| h.max(24.0) + 12.0)
+                    .sum();
+                let delta_y = new_above - old_above;
+                if delta_y.abs() > 1.0 {
+                    tab_cache.post_stream.queue_scroll_op(ScrollOp::ScrollToY(
+                        (tab_cache.post_stream.stream.scroll_y + delta_y).max(0.0),
+                    ));
+                }
+            }
+
+            let first_diff = tab_cache
+                .est_visible_post_nos
+                .iter()
+                .zip(&new_visible_post_nos)
+                .position(|(a, b)| a != b)
+                .unwrap_or_else(|| {
+                    tab_cache
+                        .est_visible_post_nos
+                        .len()
+                        .min(new_visible_post_nos.len())
+                });
+            if first_diff <= tab_cache.post_stream.last_mounted_range.end {
+                tab_cache.post_stream.reset_list_preserving_heights();
+                tab_cache.post_stream.suppress_core_focus_clamp();
+            }
+        } else if geom_reset {
+            tab_cache.post_stream.suppress_core_focus_clamp();
+        }
+
+        tab_cache.est_heights_key = est_state_key;
+        tab_cache.est_visible_post_nos = new_visible_post_nos;
+        tab_cache.est_heights = new_est_heights;
     } else {
         // Refine any recently measured heights in O(rendered_range.len()) instead of O(1,200)!
         let prev_range = tab_cache.post_stream.last_rendered_range.clone();
@@ -746,6 +801,7 @@ pub fn ui_post_stream(
     let actual_scroll_y = tab_cache.post_stream.stream.scroll_y;
     let actual_content_h = tab_cache.post_stream.stream.content_height;
     if !tab_cache.post_stream.is_stabilizing_scroll()
+        && !tab_cache.post_stream.is_catching_up_rows()
         && (!session.stream().is_within_scroll_deadband(
             actual_scroll_y,
             actual_vp_rect.width(),

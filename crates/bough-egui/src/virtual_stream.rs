@@ -457,6 +457,7 @@ pub struct EguiVirtualStreamState<SubKey = ()> {
     pending_snap_bottom_passes: u8,
     smooth_target: Option<SmoothScrollTarget>,
     suppress_next_core_clamp: bool,
+    catching_up_rows: bool,
     last_clamp_shift_y: f32,
     last_total_list_h: f32,
 }
@@ -489,8 +490,9 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
             pending_snap_bottom_passes: 0,
             smooth_target: None,
             suppress_next_core_clamp: false,
+            catching_up_rows: false,
             last_clamp_shift_y: 0.0,
-            last_total_list_h: 0.0,
+            last_total_list_h: f32::NAN,
         }
     }
 
@@ -516,6 +518,19 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         self.is_animating_focus_jump()
             || self.pending_snap_bottom_passes > 0
             || self.pending_align.is_some()
+    }
+
+    /// Marks that the next `Scrolled` viewport sync should preserve the domain's `focused_idx`
+    /// rather than clamping focus to estimated or reorganizing row bounds.
+    pub fn suppress_core_focus_clamp(&mut self) {
+        self.suppress_next_core_clamp = true;
+        self.stream.suppress_next_scroll_focus_clamp = true;
+    }
+
+    /// Returns `true` when `VirtualList` hit its per-pass 1,000-row cap while walking down from
+    /// row 0 after a reset and has not yet reached the visible viewport.
+    pub fn is_catching_up_rows(&self) -> bool {
+        self.catching_up_rows
     }
 
     /// Consumes the sticky programmatic-scroll flag indicating that the most recent scroll
@@ -912,8 +927,13 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                     requested_target_y = Some(((base + dy).clamp(0.0, max_s), false, false));
                 }
                 ScrollOp::ScrollToY(y) => {
+                    self.pending_align = None;
+                    self.pending_snap_bottom_passes = 0;
+                    deferred_post_layout_this_frame = false;
+                    self.stream.suppress_next_scroll_focus_clamp = true;
+                    self.suppress_next_core_clamp = true;
                     let max_s = (self.stream.content_height.max(est_total) - vp_h).max(0.0);
-                    requested_target_y = Some((y.clamp(0.0, max_s), false, false));
+                    requested_target_y = Some((y.clamp(0.0, max_s), true, true));
                 }
                 ScrollOp::AlignItem {
                     item_key,
@@ -1189,6 +1209,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         let mut mounted_range = 0..0;
         let mut rendered_bounds: Option<(usize, usize)> = None;
         let mut content_origin_y_opt: Option<f32> = None;
+        let mut last_rendered_screen_bottom_y: Option<f32> = None;
         let eff_spacing = card_spacing.max(0.0);
 
         let sa_out = sa.show(ui, |ui| {
@@ -1206,7 +1227,12 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                     // causing rapid 2-frame scrollbar oscillation!) never pollutes `ScrollArea` content height.
                     let list_top = ui.cursor().min;
                     let avail_w = ui.available_width();
-                    let list_max_h = (*prev_total_h).max(est_total).max(ui.max_rect().height()) + 100_000.0;
+                    let prev_h_safe = if prev_total_h.is_finite() {
+                        *prev_total_h
+                    } else {
+                        0.0
+                    };
+                    let list_max_h = prev_h_safe.max(est_total).max(ui.max_rect().height()) + 100_000.0;
                     let mut list_ui = ui.new_child(
                         egui::UiBuilder::new()
                             .max_rect(Rect::from_min_size(
@@ -1237,6 +1263,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                             1
                         });
                     mounted_range = vresp.item_range;
+                    last_rendered_screen_bottom_y = last_rendered_bottom_y;
 
                     let raw_total_h = if let Some(end_bottom_y) = last_rendered_bottom_y {
                         let end_bottom_rel = (end_bottom_y - list_top.y).max(0.0);
@@ -1274,8 +1301,8 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                     .round();
 
                     let total_list_h =
-                        if *prev_total_h > 0.0 && (*prev_total_h - raw_total_h).abs() <= 1.5 {
-                            *prev_total_h
+                        if prev_h_safe > 0.0 && (prev_h_safe - raw_total_h).abs() <= 1.5 {
+                            prev_h_safe
                         } else {
                             *prev_total_h = raw_total_h;
                             raw_total_h
@@ -1294,6 +1321,17 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
             .map(|orig_y| (actual_vp_rect.min.y - orig_y).max(0.0))
             .unwrap_or(actual_scroll_y);
         self.last_clamp_shift_y = used_scroll_y - actual_scroll_y;
+
+        self.catching_up_rows = item_count > 0
+            && actual_scroll_y > 1.0
+            && mounted_range.end < item_count
+            && last_rendered_screen_bottom_y.is_some_and(|by| by < actual_vp_rect.min.y);
+        if self.catching_up_rows {
+            self.suppress_next_core_clamp = true;
+            self.stream.suppress_next_scroll_focus_clamp = true;
+            ui.ctx().request_discard("VirtualList row catch-up");
+            ui.ctx().request_repaint();
+        }
 
         self.last_mounted_range = mounted_range.clone();
         self.last_rendered_range = rendered_bounds
