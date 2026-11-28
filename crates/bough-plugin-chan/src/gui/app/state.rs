@@ -17,7 +17,7 @@ use crate::gui::components::rich_comment::chan_body_highlighter;
 use crate::model::api::post::QuoteTarget;
 use crate::model::filter::FilterRule;
 pub use crate::model::session::{
-    ArchiveSession, BoardSession, CatalogSession, CatalogSort, CommentContent,
+    ArchiveSession, BoardSession, CatalogSession, CatalogSort,
     ContainerMergedSession, DirtyPosts, ExternalAction, JumpList, JumpPosition, MediaToggleOutcome,
     MergedPostItem, NestedReplyPath, PendingFrameRequest, PostStream, RouteSession, ScreenshotPlan,
     ScreenshotScope, SelectionAction, SessionRevisions, SessionTransition, StreamIndexData,

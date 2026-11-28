@@ -1191,7 +1191,7 @@ fn test_expanded_media_pushes_down_text_only_below_min_text_width() {
     use iced::advanced::widget::Operation;
     use rschan::gui::app::state::ScreenshotScope;
     use rschan::gui::components::post_card::post_media_id;
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::{SettingsMessage, SettingsNumericField};
     use rschan::gui::components::thread_view::post_body_card_id;
     use rschan::bough_iced::scroll_ops::find_expanded_media_bounds;
     use rschan::gui::screenshot::capture_tab_screenshot;
@@ -1323,9 +1323,10 @@ fn test_expanded_media_pushes_down_text_only_below_min_text_width() {
         let _ = app.send(Message::Settings(
             SettingsMessage::PostCardWidthModeSelected(mode),
         ));
-        let _ = app.send(Message::Settings(
-            SettingsMessage::PostCardMaxWidthInputChanged(max_w_str.to_string()),
-        ));
+        let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+            field: SettingsNumericField::PostCardMaxWidthPx,
+            value: max_w_str.to_string(),
+        }));
         let (media_600, post_600) = measure_post(&app, 600);
         assert!(
             (media_600.width - 436.0).abs() < 1.5 && (media_600.height - 458.0).abs() < 1.5,
@@ -1375,9 +1376,10 @@ fn test_expanded_media_pushes_down_text_only_below_min_text_width() {
     let _ = app.send(Message::Settings(
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Fixed),
     ));
-    let _ = app.send(Message::Settings(
-        SettingsMessage::PostCardMaxWidthInputChanged("600".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: SettingsNumericField::PostCardMaxWidthPx,
+        value: "600".to_string(),
+    }));
     let (_, post_600_narrow) = measure_post(&app, 600);
     assert!(
         post_600_narrow.height > 600.0,
@@ -1388,9 +1390,10 @@ fn test_expanded_media_pushes_down_text_only_below_min_text_width() {
     // 3. Side-by-side threshold & font-scale domain math (`min_side_by_side_text_width`):
     // In Fixed(820) (`max_card_inner_w = 804`, `804 - 436 - 8 = 360px >= 300px`), text stays side-by-side (`height < 545px`),
     // while `should_push_down_expanded_media` pushes down when `font_scale = 1.5` (`360 < 450`).
-    let _ = app.send(Message::Settings(
-        SettingsMessage::PostCardMaxWidthInputChanged("820".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: SettingsNumericField::PostCardMaxWidthPx,
+        value: "820".to_string(),
+    }));
     let (_, post_600_scale_1_0) = measure_post(&app, 600);
     assert!(
         post_600_scale_1_0.height < 545.0,

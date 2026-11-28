@@ -5,7 +5,7 @@ use bough_core::{CookieClass, CookieDomainSpec, StoredCookie};
 use bough_runtime::SharedCookieStore;
 
 use crate::model::api::ExternalArchiveProvider;
-use crate::model::api::endpoint::{ChanSite, DEFAULT_CHAN_COOKIE_DOMAIN};
+use crate::model::api::endpoint::{ChanSite, DEFAULT_CHAN_COOKIE_DOMAIN, SiteRegistry};
 
 const CAPTCHA_TICKET_METADATA_KEY: &str = "captcha_ticket";
 
@@ -34,7 +34,7 @@ impl Eq for ChanCookieStore {}
 
 impl ChanCookieStore {
     pub fn default_domain_specs() -> Vec<CookieDomainSpec> {
-        ChanSite::four_chan().all_cookie_domain_specs(
+        SiteRegistry::default().all_cookie_domain_specs(
             &crate::model::api::default_external_archive_providers(),
         )
     }
@@ -98,6 +98,19 @@ impl ChanCookieStore {
         }
     }
 
+    /// Loads [`ChanCookieStore`] from `path` with all [`SiteRegistry`] sites and `ExternalArchive` domain specs.
+    pub fn load_from_path_with_registry(
+        path: &Path,
+        registry: &SiteRegistry,
+        external_archives: &[ExternalArchiveProvider],
+    ) -> Self {
+        let specs = registry.all_cookie_domain_specs(external_archives);
+        let fallback = registry.default_chan_site().primary_cookie_domain();
+        Self {
+            shared: SharedCookieStore::load_from_path(path, &fallback, &specs),
+        }
+    }
+
     pub fn cookie_path(&self) -> Option<PathBuf> {
         self.shared.cookie_path()
     }
@@ -120,6 +133,15 @@ impl ChanCookieStore {
     ) {
         self.shared
             .set_domain_specs(site.all_cookie_domain_specs(external_archives));
+    }
+
+    pub fn sync_registry_domain_specs(
+        &self,
+        registry: &SiteRegistry,
+        external_archives: &[ExternalArchiveProvider],
+    ) {
+        self.shared
+            .set_domain_specs(registry.all_cookie_domain_specs(external_archives));
     }
 
     pub fn primary_chan_domain(&self) -> String {

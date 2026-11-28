@@ -17,7 +17,6 @@ pub use crate::model::screenshot_filename::{
     DEFAULT_SCREENSHOT_THREAD_TEMPLATE, ScreenshotFilenameConfig, ScreenshotPlan,
     ScreenshotScope, sanitize_filename_slug,
 };
-pub use crate::model::settings::CommentContent;
 use crate::model::tab::{ChanRoute, TabKind};
 
 /// View mode for thread and merged container post streams.

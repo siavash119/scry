@@ -698,7 +698,7 @@ impl ChanCore {
                             let same = cur_b.eq_ignore_ascii_case(&clean_board);
                             (site, same)
                         }
-                        _ => (self.settings.site.name.clone(), false),
+                        _ => (self.settings.default_site_config().name.clone(), false),
                     };
                     let new_title = format!("/{}/ - Catalog", clean_board);
                     let new_route = ChanRoute::Catalog {
@@ -724,7 +724,7 @@ impl ChanCore {
                         NavAction::OpenNew {
                             route: ChanRoute::Catalog {
                                 board_code: clean_board,
-                                site: self.settings.site.name.clone(),
+                                site: self.settings.default_site_config().name.clone(),
                             },
                             title: new_title,
                         },
@@ -1470,7 +1470,7 @@ impl ChanCore {
                     board_code: clean_b.clone(),
                     thread_no: resolved_thread_no,
                     title: String::new(),
-                    site: self.settings.site.name.clone(),
+                    site: self.settings.default_site_config().name.clone(),
                 },
                 new_title: Some(new_title),
                 record_history: false,

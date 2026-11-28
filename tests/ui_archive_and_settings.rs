@@ -11,7 +11,7 @@ use rschan::bough_iced::{
 use rschan::gui::app::{CHAN_PLUGIN_ID, Message};
 use rschan::gui::components::PostStreamMessage;
 use rschan::gui::components::board_view::BoardMessage;
-use rschan::gui::components::chan_settings::SettingsMessage;
+use rschan::model::settings::{SettingsMessage, SettingsNumericField};
 use rschan::gui::components::thread_view::ThreadViewMode;
 use rschan::model::command::{AppCommand, parse_key_command};
 use rschan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
@@ -3028,15 +3028,23 @@ fn test_board_and_archive_op_comment_max_height_and_expansion() {
     assert!(app.tab(archive_id).is_comment_expanded(6001));
 
     // 4. Verify Settings OP Post Max Height configuration
-    let _ = app.send(Message::Settings(SettingsMessage::IncreaseOpCommentMaxHeight));
+    let op_h_field = SettingsNumericField::OpCommentMaxHeightPx;
+    let _ = app.send(Message::Settings(SettingsMessage::StepNumeric {
+        field: op_h_field,
+        steps: 1,
+    }));
     assert_eq!(app.chan().settings.effective_op_comment_max_height(), 200.0);
-    let _ = app.send(Message::Settings(SettingsMessage::DecreaseOpCommentMaxHeight));
+    let _ = app.send(Message::Settings(SettingsMessage::StepNumeric {
+        field: op_h_field,
+        steps: -1,
+    }));
     assert_eq!(app.chan().settings.effective_op_comment_max_height(), 180.0);
-    let _ = app.send(Message::Settings(
-        SettingsMessage::OpCommentMaxHeightInputChanged("240".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: op_h_field,
+        value: "240".to_string(),
+    }));
     assert_eq!(app.chan().settings.effective_op_comment_max_height(), 240.0);
-    let _ = app.send(Message::Settings(SettingsMessage::ResetOpCommentMaxHeight));
+    let _ = app.send(Message::Settings(SettingsMessage::ResetNumeric(op_h_field)));
     assert_eq!(app.chan().settings.effective_op_comment_max_height(), 180.0);
 }
 
@@ -3742,7 +3750,7 @@ fn test_archive_view_large_thread_list_virtualization_and_fast_jk_navigation() {
 fn test_chan_post_card_width_mode_uses_bough_core_card_width_mode_and_roundtrips_settings_bundle() {
     use rschan::bough_core::{CardWidthMode, SettingsBundle};
     use rschan::gui::app::CHAN_PLUGIN_ID;
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::{SettingsMessage, SettingsNumericField};
     use rschan::model::settings::{AppSettings, PostCardWidthMode, TestSandbox};
 
     // 1. Existing JSON config files ("tight", "fixed", "expand") deserialize directly into bough_core::CardWidthMode
@@ -3766,9 +3774,10 @@ fn test_chan_post_card_width_mode_uses_bough_core_card_width_mode_and_roundtrips
     let _ = app.send(Message::Settings(
         SettingsMessage::PostCardWidthModeSelected(CardWidthMode::Fixed),
     ));
-    let _ = app.send(Message::Settings(
-        SettingsMessage::PostCardMaxWidthInputChanged("680".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: SettingsNumericField::PostCardMaxWidthPx,
+        value: "680".to_string(),
+    }));
     let active_mode: CardWidthMode = app.chan().settings.post_card_width_mode;
     assert_eq!(active_mode, PostCardWidthMode::Fixed);
     assert_eq!(app.chan().settings.post_card_max_width, 680.0);
@@ -4201,8 +4210,8 @@ async fn test_chan_declarative_settings_sections_text_area_and_sandboxed_browse_
 
     let mut app = create_test_app();
 
-    // 1. Verify ChanSettingsState uses plain String buffers (`ChanSettingsState<String>`)
-    let _: &rschan::model::settings::ChanSettingsState<String> = &app.chan().settings_state;
+    // 1. Verify ChanSettingsState is concrete (`ChanSettingsState`, no CommentContent generic)
+    let _: &rschan::model::settings::ChanSettingsState = &app.chan().settings_state;
 
     // 2. Open both SettingsWindow and `bough://settings` across all 5 chan sections and verify identical non-empty layout
     let _ = app.open_settings(Some("chan:filters"));
@@ -4340,18 +4349,22 @@ async fn test_iced_external_archives_and_network_settings_section_renders_and_mu
     }
 
     let _ = app.send(Message::Settings(SettingsMessage::ToggleEnforceRateLimits));
-    let _ = app.send(Message::Settings(
-        SettingsMessage::ChanApiMinIntervalInputChanged("750".to_string()),
-    ));
-    let _ = app.send(Message::Settings(
-        SettingsMessage::ChanMediaMaxConcurrentInputChanged("9".to_string()),
-    ));
-    let _ = app.send(Message::Settings(
-        SettingsMessage::ArchiveApiMinIntervalInputChanged("1800".to_string()),
-    ));
-    let _ = app.send(Message::Settings(
-        SettingsMessage::ArchiveMediaMaxConcurrentInputChanged("5".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: SettingsNumericField::ChanApiMinIntervalMs,
+        value: "750".to_string(),
+    }));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: SettingsNumericField::ChanMediaMaxConcurrent,
+        value: "9".to_string(),
+    }));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: SettingsNumericField::ArchiveApiMinIntervalMs,
+        value: "1800".to_string(),
+    }));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: SettingsNumericField::ArchiveMediaMaxConcurrent,
+        value: "5".to_string(),
+    }));
 
     assert!(!app.chan().settings.enforce_rate_limits);
     assert_eq!(app.chan().settings.chan_api_min_interval_ms, 750);
@@ -4377,6 +4390,137 @@ async fn test_iced_external_archives_and_network_settings_section_renders_and_mu
         );
         assert!(tab_tree.size.width > 400.0 && tab_tree.size.height > 200.0);
     }
+}
+
+#[tokio::test]
+async fn test_iced_multi_site_registry_responsive_layout_and_crud_workflow() {
+    use std::collections::HashMap;
+
+    use iced::Size;
+    use iced::advanced::Widget as _;
+    use iced::advanced::layout;
+    use iced::advanced::renderer::{self, Headless};
+    use iced::advanced::widget::tree::Tree;
+    use rschan::bough_iced::DARK_PALETTE;
+    use rschan::bough_iced::settings_form::render_settings_section_spec;
+    use rschan::model::api::{ChanDialect, SiteId};
+    use rschan::model::settings::{
+        AppSettings, ChanSettingsState, ScreenshotStorageMode, chan_settings_section_spec,
+    };
+
+    let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+        .await
+        .expect("headless renderer");
+
+    // 1. Responsive layout pass at 380px & 760px across all 6 ChanSettingsSections
+    let default_storage = std::path::PathBuf::from("/tmp/rschan-test-default/archives");
+    let default_screenshots = std::path::PathBuf::from("/tmp/rschan-test-default/screenshots");
+    let mut settings = AppSettings::default();
+    let state = ChanSettingsState::new(&settings);
+    let text_areas: HashMap<String, (String, iced::widget::text_editor::Content)> = HashMap::new();
+    let fallback_editor = iced::widget::text_editor::Content::new();
+
+    for storage_mode in [
+        ScreenshotStorageMode::HardPath,
+        ScreenshotStorageMode::RelativeToData,
+    ] {
+        settings.screenshot_storage_mode = storage_mode;
+        for detail_w in [380.0_f32, 760.0_f32] {
+            for section_id in [
+                "general",
+                "auth",
+                "storage",
+                "external_archives",
+                "screenshots",
+                "filters",
+            ] {
+                let spec = chan_settings_section_spec(
+                    section_id,
+                    &state,
+                    &settings,
+                    &default_storage,
+                    &default_screenshots,
+                );
+                let mut root = render_settings_section_spec(
+                    spec,
+                    &text_areas,
+                    &fallback_editor,
+                    Size::new(detail_w, 640.0),
+                    &DARK_PALETTE,
+                );
+                let mut tree = Tree::empty();
+                tree.diff(&mut root);
+                let limits = layout::Limits::new(Size::ZERO, Size::new(detail_w, f32::INFINITY));
+                root.layout(&mut tree, &renderer, &limits);
+                assert!(
+                    tree.size.width <= detail_w + 0.5
+                        && tree.size.height.is_finite()
+                        && tree.size.height > 0.0,
+                    "Plugin section '{section_id}' ({storage_mode:?}) at width {detail_w} overflowed: {:?}",
+                    tree.size
+                );
+            }
+        }
+    }
+
+    // 2. End-to-end Iced shell multi-site inspection, default_site switch, endpoint edit/reset, and custom site add/delete
+    let mut app = create_test_app();
+    let _ = app.open_settings(Some("chan:general"));
+    let settings_wid = app.settings_window_id().expect("settings wid");
+
+    // Inspect 8chan.moe, edit API base, save, then reset back to https://8chan.moe
+    for msg in [
+        SettingsMessage::SelectSite(SiteId::eight_chan_moe()),
+        SettingsMessage::SiteApiBaseChanged("http://127.0.0.1:9".to_string()),
+        SettingsMessage::SaveSiteConfig,
+        SettingsMessage::SetDefaultSite(SiteId::eight_chan_moe()),
+    ] {
+        let _ = app.send(Message::Settings(msg));
+    }
+    assert_eq!(
+        app.chan().settings.site_registry.default_site,
+        SiteId::eight_chan_moe()
+    );
+    assert_eq!(app.chan().settings.default_site_config().api_base, "http://127.0.0.1:9");
+    assert_eq!(app.chan().repo.site().api_base, "http://127.0.0.1:9");
+
+    let _ = app.send(Message::Settings(SettingsMessage::ResetSiteConfig));
+    assert_eq!(
+        app.chan().settings.default_site_config().api_base,
+        "https://8chan.moe"
+    );
+
+    // Add custom site, set as default, lay out SettingsWindow + bough://settings, then delete -> falls back to 4chan
+    for msg in [
+        SettingsMessage::NewSiteIdChanged("iced-custom".to_string()),
+        SettingsMessage::NewSiteNameChanged("Iced Custom".to_string()),
+        SettingsMessage::NewSiteDialectSelected(ChanDialect::LynxChan),
+        SettingsMessage::NewSiteApiBaseChanged("http://127.0.0.1:9".to_string()),
+        SettingsMessage::AddCustomSite,
+        SettingsMessage::SetDefaultSite(SiteId::parse("iced-custom").unwrap()),
+    ] {
+        let _ = app.send(Message::Settings(msg));
+    }
+    assert_eq!(app.chan().settings.site_registry.default_site, "iced-custom");
+
+    let _ = app.open_settings_tab(Some("chan:general"));
+    for mut el in [app.view_window(settings_wid), app.view()] {
+        let mut tree = Tree::empty();
+        tree.diff(&mut el);
+        el.layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(960.0, 720.0)),
+        );
+        assert!(tree.size.width > 400.0 && tree.size.height > 200.0);
+    }
+
+    let _ = app.send(Message::Settings(SettingsMessage::DeleteSelectedCustomSite));
+    assert!(app.chan().settings.site_registry.get("iced-custom").is_none());
+    assert_eq!(
+        app.chan().settings.site_registry.default_site,
+        SiteId::four_chan()
+    );
 }
 
 

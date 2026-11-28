@@ -10,7 +10,6 @@ pub mod rich_comment;
 pub mod gallery_card;
 pub mod nested_replies;
 pub mod quick_reply;
-pub mod chan_settings;
 
 use bough_iced::AppPalette;
 pub use post_stream_view::{

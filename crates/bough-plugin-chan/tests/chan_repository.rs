@@ -175,7 +175,9 @@ async fn test_chan_repository_scoped_privacy_isolation_peek_media_and_cookie_pol
 
     let mut settings = AppSettings {
         storage_directory: storage_dir.clone(),
-        site: ChanSite::custom("loopback", &base_url, &base_url, &base_url),
+        site_registry: bough_plugin_chan::model::api::SiteRegistry::with_default_site(
+            ChanSite::custom("loopback", &base_url, &base_url, &base_url),
+        ),
         enforce_rate_limits: false,
         chan_api_min_interval_ms: 0,
         archive_api_min_interval_ms: 0,
@@ -194,7 +196,7 @@ async fn test_chan_repository_scoped_privacy_isolation_peek_media_and_cookie_pol
     }];
 
     let cookies = ChanCookieStore::in_memory();
-    cookies.sync_domain_specs(&settings.site, &settings.external_archives);
+    cookies.sync_registry_domain_specs(&settings.site_registry, &settings.external_archives);
     cookies.import_for_domain("cf_clearance=cf_tok; 4chan_pass=acct_tok", Some(&host_key));
 
     let repo = ChanRepository::from_settings(&settings, cookies.shared().clone(), false);
@@ -363,7 +365,9 @@ async fn test_chan_repository_unified_thread_and_cross_quote_pipeline_with_404_a
 
     let settings = AppSettings {
         storage_directory: storage_dir.clone(),
-        site: ChanSite::custom("loopback", &base_url, &base_url, &base_url),
+        site_registry: bough_plugin_chan::model::api::SiteRegistry::with_default_site(
+            ChanSite::custom("loopback", &base_url, &base_url, &base_url),
+        ),
         enforce_rate_limits: false,
         chan_api_min_interval_ms: 0,
         archive_api_min_interval_ms: 0,
@@ -382,7 +386,7 @@ async fn test_chan_repository_unified_thread_and_cross_quote_pipeline_with_404_a
     };
 
     let cookies = ChanCookieStore::in_memory();
-    cookies.sync_domain_specs(&settings.site, &settings.external_archives);
+    cookies.sync_registry_domain_specs(&settings.site_registry, &settings.external_archives);
     let repo = ChanRepository::from_settings(&settings, cookies.shared().clone(), false);
     let pub_scope = repo.scoped(false);
 
@@ -560,7 +564,9 @@ async fn test_chan_core_two_phase_offthread_cached_disk_then_remote_synced_acros
     let profile = ShellProfile::sandboxed("rschan-test", "rschan", true, &sandbox);
     let shell_settings = ShellSettings::default();
     let chan_settings = AppSettings {
-        site: ChanSite::custom("loopback", &base_url, &base_url, &base_url),
+        site_registry: bough_plugin_chan::model::api::SiteRegistry::with_default_site(
+            ChanSite::custom("loopback", &base_url, &base_url, &base_url),
+        ),
         enforce_rate_limits: false,
         chan_api_min_interval_ms: 0,
         archive_api_min_interval_ms: 0,
@@ -1068,7 +1074,8 @@ async fn test_restored_background_thread_tabs_detect_404_and_auto_update_without
         plugin_ctx.default_data_subdir("storage"),
         plugin_ctx.default_data_subdir("screenshots"),
     );
-    chan_settings.site = ChanSite::custom("loopback", &base_url, &base_url, &base_url);
+    chan_settings
+        .set_default_site_config(ChanSite::custom("loopback", &base_url, &base_url, &base_url));
     chan_settings.external_archives.clear();
     chan_settings.enforce_rate_limits = false;
     chan_settings.auto_update_threads = true;

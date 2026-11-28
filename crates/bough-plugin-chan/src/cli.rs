@@ -503,14 +503,14 @@ pub fn run_cli_rescan_with_fallback(
 
 fn build_cli_repository(settings: &AppSettings, opts: &CliExecutionOptions) -> ChanRepository {
     let cookies = match &opts.cookie_file {
-        Some(path) => ChanCookieStore::load_from_path_with_site(
+        Some(path) => ChanCookieStore::load_from_path_with_registry(
             path,
-            &settings.site,
+            &settings.site_registry,
             &settings.external_archives,
         ),
         None => {
             let cs = ChanCookieStore::in_memory();
-            cs.sync_domain_specs(&settings.site, &settings.external_archives);
+            cs.sync_registry_domain_specs(&settings.site_registry, &settings.external_archives);
             cs
         }
     };
@@ -553,9 +553,9 @@ pub fn run_cli_import_cookies(
         .cookie_file
         .clone()
         .unwrap_or_else(ChanCookieStore::os_default_cookie_file_path);
-    let cookies = ChanCookieStore::load_from_path_with_site(
+    let cookies = ChanCookieStore::load_from_path_with_registry(
         &cookie_file,
-        &settings.site,
+        &settings.site_registry,
         &settings.external_archives,
     );
 

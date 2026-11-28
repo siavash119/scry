@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 pub use bough_core::{CardWidthMode, CustomColors, TestSandbox};
 use serde::{Deserialize, Serialize};
 
-use crate::model::api::endpoint::ChanSite;
+pub use crate::model::api::endpoint::{
+    ChanDialect, ChanSite, EIGHT_CHAN_MOE_SITE_ID, FOUR_CHAN_SITE_ID, SiteId, SiteRegistry,
+};
 pub use crate::model::api::external_archive::{
     ArchivesImportReport, ExternalArchiveKind, ExternalArchiveProvider,
     default_external_archive_providers, extract_domain_from_url, format_board_csv,
@@ -21,22 +23,6 @@ pub use crate::model::screenshot_filename::{
     DEFAULT_SCREENSHOT_TARGET_SELECTED_POSTS, DEFAULT_SCREENSHOT_TARGET_SINGLE_POST,
     DEFAULT_SCREENSHOT_THREAD_TEMPLATE, ScreenshotFilenameConfig, ScreenshotPlan,
 };
-
-/// Abstraction over a multi-line text editor buffer hydrated from plain text (`()` / `String` in
-/// toolkit-free domain code, `iced::widget::text_editor::Content` in the GUI layer).
-pub trait CommentContent {
-    fn from_plain_text(text: &str) -> Self;
-}
-
-impl CommentContent for () {
-    fn from_plain_text(_text: &str) -> Self {}
-}
-
-impl CommentContent for String {
-    fn from_plain_text(text: &str) -> Self {
-        text.to_string()
-    }
-}
 
 /// Configures where rendered screenshots are saved on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -71,7 +57,7 @@ pub enum GalleryLayoutMode {
 pub struct AppSettings {
     pub storage_directory: PathBuf,
     pub storage_directory_override: Option<PathBuf>,
-    pub site: ChanSite,
+    pub site_registry: SiteRegistry,
     pub auto_archive: bool,
     pub auto_update_threads: bool,
     pub auto_update_interval_secs: u64,
@@ -104,6 +90,8 @@ pub struct AppSettings {
 struct AppSettingsWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     storage_directory: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    site_registry: Option<SiteRegistry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     site: Option<ChanSite>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -164,7 +152,7 @@ struct AppSettingsWire {
 
 impl From<AppSettings> for AppSettingsWire {
     fn from(mut s: AppSettings) -> Self {
-        s.site.normalize();
+        s.site_registry.normalize();
         let os_storage = dirs_storage_dir();
         let storage_directory = s.storage_directory_override.or_else(|| {
             (!s.storage_directory.as_os_str().is_empty() && s.storage_directory != os_storage)
@@ -180,7 +168,8 @@ impl From<AppSettings> for AppSettingsWire {
 
         Self {
             storage_directory,
-            site: Some(s.site),
+            site_registry: Some(s.site_registry),
+            site: None,
             api_base_url: None,
             auto_archive: s.auto_archive,
             auto_update_threads: s.auto_update_threads,
@@ -245,14 +234,36 @@ impl From<AppSettingsWire> for AppSettings {
             .clone()
             .unwrap_or(os_screenshots);
 
-        let had_explicit_site = w.site.is_some();
-        let mut site = w.site.unwrap_or_else(ChanSite::four_chan);
-        if !had_explicit_site
-            && let Some(legacy_api) = w.api_base_url.filter(|u| !u.trim().is_empty())
-        {
+        let site_registry = if let Some(mut reg) = w.site_registry {
+            reg.normalize();
+            reg
+        } else if let Some(mut legacy_site) = w.site {
+            let trimmed_name = legacy_site.name.trim();
+            if trimmed_name.is_empty() || trimmed_name.eq_ignore_ascii_case(FOUR_CHAN_SITE_ID) {
+                legacy_site.id = SiteId::four_chan();
+                legacy_site.dialect = ChanDialect::FourChan;
+            } else if trimmed_name.eq_ignore_ascii_case(EIGHT_CHAN_MOE_SITE_ID) {
+                legacy_site.id = SiteId::eight_chan_moe();
+                legacy_site.dialect = ChanDialect::LynxChan;
+            } else if legacy_site.id == FOUR_CHAN_SITE_ID {
+                legacy_site.id = SiteId::parse(trimmed_name)
+                    .or_else(|| SiteId::slugify(trimmed_name))
+                    .unwrap_or_else(SiteId::four_chan);
+            }
+            legacy_site.normalize();
+            let mut reg = SiteRegistry::with_default_site(legacy_site);
+            reg.normalize();
+            reg
+        } else if let Some(legacy_api) = w.api_base_url.filter(|u| !u.trim().is_empty()) {
+            let mut site = ChanSite::four_chan();
             site.api_base = legacy_api;
-        }
-        site.normalize();
+            site.normalize();
+            let mut reg = SiteRegistry::with_default_site(site);
+            reg.normalize();
+            reg
+        } else {
+            SiteRegistry::default()
+        };
 
         if w.deletion_password.trim().is_empty() {
             w.deletion_password = generate_default_password();
@@ -271,7 +282,7 @@ impl From<AppSettingsWire> for AppSettings {
         Self {
             storage_directory,
             storage_directory_override,
-            site,
+            site_registry,
             auto_archive: w.auto_archive,
             auto_update_threads: w.auto_update_threads,
             auto_update_interval_secs: w.auto_update_interval_secs,
@@ -402,7 +413,7 @@ impl Default for AppSettings {
         Self {
             storage_directory: dirs_storage_dir(),
             storage_directory_override: None,
-            site: ChanSite::four_chan(),
+            site_registry: SiteRegistry::default(),
             auto_archive: true,
             auto_update_threads: true,
             auto_update_interval_secs: DEFAULT_AUTO_UPDATE_INTERVAL_SECS,
@@ -441,6 +452,44 @@ pub fn get_user_home_dir() -> Option<PathBuf> {
 impl AppSettings {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Returns the active default [`ChanSite`] from [`Self::site_registry`].
+    pub fn default_site_config(&self) -> &ChanSite {
+        self.site_registry.default_chan_site()
+    }
+
+    /// Returns a mutable reference to the active default [`ChanSite`] in [`Self::site_registry`].
+    pub fn default_site_config_mut(&mut self) -> &mut ChanSite {
+        self.site_registry.default_chan_site_mut()
+    }
+
+    /// Upserts `site` into [`Self::site_registry`] and selects it as `default_site`.
+    pub fn set_default_site_config(&mut self, mut site: ChanSite) {
+        let trimmed_name = site.name.trim();
+        if site.id == FOUR_CHAN_SITE_ID
+            && !trimmed_name.is_empty()
+            && !trimmed_name.eq_ignore_ascii_case(FOUR_CHAN_SITE_ID)
+            && let Some(slug) = SiteId::parse(trimmed_name).or_else(|| SiteId::slugify(trimmed_name))
+        {
+            site.id = slug;
+        }
+        let id = self.site_registry.upsert_site(site);
+        self.site_registry.default_site = id;
+    }
+
+    /// Resolves a [`ChanSite`] by ID, falling back to [`Self::default_site_config`].
+    pub fn site_for(&self, site_id: &str) -> &ChanSite {
+        self.site_registry
+            .get(site_id)
+            .unwrap_or_else(|| self.site_registry.default_chan_site())
+    }
+
+    /// Builds the deduplicated list of [`bough_core::CookieDomainSpec`]s across all registered
+    /// [`ChanSite`]s in [`Self::site_registry`] plus [`Self::external_archives`].
+    pub fn all_cookie_domain_specs(&self) -> Vec<bough_core::CookieDomainSpec> {
+        self.site_registry
+            .all_cookie_domain_specs(&self.external_archives)
     }
 
     /// Clamps a thread auto-update interval (in seconds) to `[10, 3600]`.
@@ -690,6 +739,7 @@ impl AppSettings {
     pub fn load_from(path: &Path) -> Option<Self> {
         let content = std::fs::read_to_string(path).ok()?;
         let mut settings: Self = serde_json::from_str(&content).ok()?;
+        settings.site_registry.normalize();
         if settings.deletion_password.trim().is_empty() {
             settings.deletion_password = generate_default_password();
         }
@@ -701,23 +751,17 @@ impl AppSettings {
     }
 
     /// Returns the OS-level default storage directory: `dirs::data_dir()/rschan/archives/`.
-    /// Runtime plugin instances bind their active `PluginContext` directory via [`Self::bind_default_dirs`].
     pub fn default_storage_dir() -> PathBuf {
         dirs_storage_dir()
     }
 
     /// Returns the OS-level default screenshots directory: `dirs::data_dir()/rschan/screenshots/`.
-    /// Runtime plugin instances bind their active `PluginContext` directory via [`Self::bind_default_dirs`].
     pub fn default_screenshots_dir() -> PathBuf {
         dirs_screenshots_dir()
     }
 
     /// Resolves the canonical destination path for saving a [`ScreenshotPlan`] according to
-    /// `self.screenshot_storage_mode`:
-    /// - [`ScreenshotStorageMode::HardPath`] — `{screenshots_directory}/{filename}`
-    /// - [`ScreenshotStorageMode::RelativeToData`] —
-    ///   - Single thread: `{thread_folder}/screenshots/{filename}`
-    ///   - Mixed threads (container): `{archives_folder}/screenshots/{filename}`
+    /// `self.screenshot_storage_mode`.
     pub fn resolve_screenshot_output_path(
         &self,
         plan: &ScreenshotPlan,
@@ -755,6 +799,324 @@ impl AppSettings {
     }
 }
 
+/// Deterministic state-diff summary between two [`AppSettings`] snapshots used to reconcile
+/// `ChanRepository`, `SharedCookieStore`, and live `TabSession`s across UI edits, profile rebinds,
+/// and `SettingsBundle` imports without manual dirty flags.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SettingsReconciliation {
+    pub settings_changed: bool,
+    pub storage_dir_changed: bool,
+    pub screenshots_dir_changed: bool,
+    pub sites_changed: bool,
+    pub rate_limits_changed: bool,
+    pub external_archives_changed: bool,
+    pub auto_archive_changed: bool,
+    pub filters_changed: bool,
+    pub show_archive_subposts_changed: bool,
+}
+
+/// Computes the deterministic [`SettingsReconciliation`] diff between `prev` and `next`.
+pub fn reconcile_settings_change(
+    prev: &AppSettings,
+    next: &AppSettings,
+) -> SettingsReconciliation {
+    let external_archives_changed = prev.external_archives != next.external_archives;
+    let rate_limits_changed = prev.enforce_rate_limits != next.enforce_rate_limits
+        || prev.chan_api_min_interval_ms != next.chan_api_min_interval_ms
+        || prev.chan_media_max_concurrent != next.chan_media_max_concurrent
+        || prev.archive_api_min_interval_ms != next.archive_api_min_interval_ms
+        || prev.archive_media_max_concurrent != next.archive_media_max_concurrent
+        || (external_archives_changed && prev.rate_limit_config() != next.rate_limit_config());
+    SettingsReconciliation {
+        settings_changed: prev != next,
+        storage_dir_changed: prev.storage_directory != next.storage_directory,
+        screenshots_dir_changed: prev.screenshots_directory != next.screenshots_directory,
+        sites_changed: prev.site_registry != next.site_registry,
+        rate_limits_changed,
+        external_archives_changed,
+        auto_archive_changed: prev.auto_archive != next.auto_archive,
+        filters_changed: prev.post_filters != next.post_filters,
+        show_archive_subposts_changed: prev.show_archive_subposts != next.show_archive_subposts,
+    }
+}
+
+/// Parameterized numeric stepper fields across [`ChanSettingsSection`]s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SettingsNumericField {
+    AutoUpdateIntervalSecs,
+    PostFontSizePt,
+    OpCommentMaxHeightPx,
+    PostCardMaxWidthPx,
+    ChanApiMinIntervalMs,
+    ChanMediaMaxConcurrent,
+    ArchiveApiMinIntervalMs,
+    ArchiveMediaMaxConcurrent,
+}
+
+impl SettingsNumericField {
+    pub const ALL: [Self; 8] = [
+        Self::AutoUpdateIntervalSecs,
+        Self::PostFontSizePt,
+        Self::OpCommentMaxHeightPx,
+        Self::PostCardMaxWidthPx,
+        Self::ChanApiMinIntervalMs,
+        Self::ChanMediaMaxConcurrent,
+        Self::ArchiveApiMinIntervalMs,
+        Self::ArchiveMediaMaxConcurrent,
+    ];
+
+    pub fn format_effective(self, settings: &AppSettings) -> String {
+        match self {
+            Self::AutoUpdateIntervalSecs => {
+                settings.effective_auto_update_interval_secs().to_string()
+            }
+            Self::PostFontSizePt => settings.effective_post_font_size().to_string(),
+            Self::OpCommentMaxHeightPx => {
+                (settings.effective_op_comment_max_height().round() as u32).to_string()
+            }
+            Self::PostCardMaxWidthPx => {
+                (settings.effective_post_card_max_width().round() as u32).to_string()
+            }
+            Self::ChanApiMinIntervalMs => settings.effective_chan_api_min_interval_ms().to_string(),
+            Self::ChanMediaMaxConcurrent => {
+                settings.effective_chan_media_max_concurrent().to_string()
+            }
+            Self::ArchiveApiMinIntervalMs => {
+                settings.effective_archive_api_min_interval_ms().to_string()
+            }
+            Self::ArchiveMediaMaxConcurrent => settings
+                .effective_archive_media_max_concurrent()
+                .to_string(),
+        }
+    }
+
+    fn apply_raw_input(self, settings: &mut AppSettings, raw: &str) -> bool {
+        let trimmed = raw.trim();
+        match self {
+            Self::AutoUpdateIntervalSecs => {
+                if let Ok(parsed) = trimmed.parse::<u64>() {
+                    settings.auto_update_interval_secs =
+                        AppSettings::clamp_auto_update_interval_secs(parsed);
+                    true
+                } else {
+                    false
+                }
+            }
+            Self::PostFontSizePt => {
+                if let Ok(parsed) = trimmed.parse::<u16>()
+                    && parsed > 0
+                {
+                    settings.post_font_size = AppSettings::clamp_post_font_size(parsed);
+                    true
+                } else {
+                    false
+                }
+            }
+            Self::OpCommentMaxHeightPx => {
+                if let Ok(parsed) = trimmed.parse::<f32>() {
+                    settings.op_comment_max_height = AppSettings::clamp_op_comment_max_height(parsed);
+                    true
+                } else {
+                    false
+                }
+            }
+            Self::PostCardMaxWidthPx => {
+                if let Ok(parsed) = trimmed.parse::<f32>() {
+                    settings.post_card_max_width = AppSettings::clamp_post_card_max_width(parsed);
+                    true
+                } else {
+                    false
+                }
+            }
+            Self::ChanApiMinIntervalMs => {
+                if let Ok(parsed) = trimmed.parse::<u64>() {
+                    settings.chan_api_min_interval_ms = AppSettings::clamp_api_min_interval_ms(parsed);
+                    true
+                } else {
+                    false
+                }
+            }
+            Self::ChanMediaMaxConcurrent => {
+                if let Ok(parsed) = trimmed.parse::<usize>()
+                    && parsed > 0
+                {
+                    settings.chan_media_max_concurrent =
+                        AppSettings::clamp_media_max_concurrent(parsed);
+                    true
+                } else {
+                    false
+                }
+            }
+            Self::ArchiveApiMinIntervalMs => {
+                if let Ok(parsed) = trimmed.parse::<u64>() {
+                    settings.archive_api_min_interval_ms =
+                        AppSettings::clamp_api_min_interval_ms(parsed);
+                    true
+                } else {
+                    false
+                }
+            }
+            Self::ArchiveMediaMaxConcurrent => {
+                if let Ok(parsed) = trimmed.parse::<usize>()
+                    && parsed > 0
+                {
+                    settings.archive_media_max_concurrent =
+                        AppSettings::clamp_media_max_concurrent(parsed);
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    fn apply_step(self, settings: &mut AppSettings, steps: i32) {
+        if steps == 0 {
+            return;
+        }
+        match self {
+            Self::AutoUpdateIntervalSecs => {
+                let delta = i64::from(steps).saturating_mul(5);
+                let cur = settings.effective_auto_update_interval_secs();
+                let raw = if delta >= 0 {
+                    cur.saturating_add(delta as u64)
+                } else {
+                    cur.saturating_sub(delta.unsigned_abs())
+                };
+                settings.auto_update_interval_secs =
+                    AppSettings::clamp_auto_update_interval_secs(raw);
+            }
+            Self::PostFontSizePt => {
+                let cur = i32::from(settings.effective_post_font_size());
+                settings.post_font_size = cur
+                    .saturating_add(steps)
+                    .clamp(
+                        i32::from(MIN_POST_FONT_SIZE_PT),
+                        i32::from(MAX_POST_FONT_SIZE_PT),
+                    ) as u16;
+            }
+            Self::OpCommentMaxHeightPx => {
+                let delta = (steps as f32) * 20.0;
+                let cur = settings.effective_op_comment_max_height();
+                let next = if delta > 0.0 {
+                    if cur <= 0.0 {
+                        DEFAULT_OP_COMMENT_MAX_HEIGHT
+                    } else {
+                        AppSettings::clamp_op_comment_max_height(cur + delta)
+                    }
+                } else if cur <= MIN_OP_COMMENT_MAX_HEIGHT {
+                    MIN_OP_COMMENT_MAX_HEIGHT
+                } else {
+                    AppSettings::clamp_op_comment_max_height(cur + delta)
+                };
+                settings.op_comment_max_height = next;
+            }
+            Self::PostCardMaxWidthPx => {
+                let delta = (steps as f32) * 40.0;
+                let cur = settings.effective_post_card_max_width();
+                let next = if delta > 0.0 {
+                    if cur <= 0.0 {
+                        STEP_START_POST_CARD_MAX_WIDTH
+                    } else {
+                        AppSettings::clamp_post_card_max_width(cur + delta)
+                    }
+                } else if cur <= 0.0 {
+                    0.0
+                } else if cur <= MIN_POST_CARD_MAX_WIDTH {
+                    MIN_POST_CARD_MAX_WIDTH
+                } else {
+                    AppSettings::clamp_post_card_max_width(cur + delta)
+                };
+                settings.post_card_max_width = next;
+            }
+            Self::ChanApiMinIntervalMs => {
+                let delta = i64::from(steps).saturating_mul(50);
+                let cur = settings.effective_chan_api_min_interval_ms();
+                let raw = if delta >= 0 {
+                    cur.saturating_add(delta as u64)
+                } else {
+                    cur.saturating_sub(delta.unsigned_abs())
+                };
+                settings.chan_api_min_interval_ms = AppSettings::clamp_api_min_interval_ms(raw);
+            }
+            Self::ChanMediaMaxConcurrent => {
+                let cur = settings.effective_chan_media_max_concurrent();
+                let raw = if steps >= 0 {
+                    cur.saturating_add(steps as usize)
+                } else {
+                    cur.saturating_sub(steps.unsigned_abs() as usize)
+                };
+                settings.chan_media_max_concurrent = AppSettings::clamp_media_max_concurrent(raw);
+            }
+            Self::ArchiveApiMinIntervalMs => {
+                let delta = i64::from(steps).saturating_mul(100);
+                let cur = settings.effective_archive_api_min_interval_ms();
+                let raw = if delta >= 0 {
+                    cur.saturating_add(delta as u64)
+                } else {
+                    cur.saturating_sub(delta.unsigned_abs())
+                };
+                settings.archive_api_min_interval_ms = AppSettings::clamp_api_min_interval_ms(raw);
+            }
+            Self::ArchiveMediaMaxConcurrent => {
+                let cur = settings.effective_archive_media_max_concurrent();
+                let raw = if steps >= 0 {
+                    cur.saturating_add(steps as usize)
+                } else {
+                    cur.saturating_sub(steps.unsigned_abs() as usize)
+                };
+                settings.archive_media_max_concurrent =
+                    AppSettings::clamp_media_max_concurrent(raw);
+            }
+        }
+    }
+
+    fn apply_zero(self, settings: &mut AppSettings) {
+        match self {
+            Self::OpCommentMaxHeightPx => settings.op_comment_max_height = 0.0,
+            Self::PostCardMaxWidthPx => settings.post_card_max_width = 0.0,
+            _ => {}
+        }
+    }
+
+    fn apply_reset(self, settings: &mut AppSettings) -> &'static str {
+        match self {
+            Self::AutoUpdateIntervalSecs => {
+                settings.auto_update_interval_secs = DEFAULT_AUTO_UPDATE_INTERVAL_SECS;
+                "Reset auto-update interval to default."
+            }
+            Self::PostFontSizePt => {
+                settings.post_font_size = DEFAULT_POST_FONT_SIZE_PT;
+                "Reset post font size to default (13pt)."
+            }
+            Self::OpCommentMaxHeightPx => {
+                settings.op_comment_max_height = DEFAULT_OP_COMMENT_MAX_HEIGHT;
+                "Reset OP comment max height to default."
+            }
+            Self::PostCardMaxWidthPx => {
+                settings.post_card_max_width = DEFAULT_POST_CARD_MAX_WIDTH;
+                "Reset post card max width to default."
+            }
+            Self::ChanApiMinIntervalMs => {
+                settings.chan_api_min_interval_ms = DEFAULT_CHAN_API_MIN_INTERVAL_MS;
+                "Reset ChanSite API min interval to 1050ms."
+            }
+            Self::ChanMediaMaxConcurrent => {
+                settings.chan_media_max_concurrent = DEFAULT_CHAN_MEDIA_MAX_CONCURRENT;
+                "Reset ChanSite media concurrency to 6."
+            }
+            Self::ArchiveApiMinIntervalMs => {
+                settings.archive_api_min_interval_ms = DEFAULT_ARCHIVE_API_MIN_INTERVAL_MS;
+                "Reset ExternalArchive API min interval to 1500ms."
+            }
+            Self::ArchiveMediaMaxConcurrent => {
+                settings.archive_media_max_concurrent = DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT;
+                "Reset ExternalArchive media concurrency to 3."
+            }
+        }
+    }
+}
+
 /// Per-domain cookie, Cloudflare challenge, and verified `User-Agent` status summary for settings badges.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DomainCookieStatus {
@@ -764,38 +1126,82 @@ pub struct DomainCookieStatus {
     pub cookie_count: usize,
 }
 
-/// Pure domain state machine for `ChanPlugin` settings form inputs, generic over the comment/filter
-/// editor buffer `C` (`String` by default, `()` in minimal unit tests).
+/// Persistence and status feedback outcome returned by [`ChanSettingsState::apply_message`].
+/// Repository, cookie-domain, and tab state synchronization is driven deterministically via
+/// [`reconcile_settings_change`] rather than manual dirty flags.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SettingsApplyOutcome {
+    pub force_save_settings: bool,
+    pub save_cookies: bool,
+    pub status: Option<Result<String, String>>,
+}
+
+impl SettingsApplyOutcome {
+    pub const fn none() -> Self {
+        Self {
+            force_save_settings: false,
+            save_cookies: false,
+            status: None,
+        }
+    }
+
+    pub fn ok(msg: impl Into<String>) -> Self {
+        Self {
+            force_save_settings: false,
+            save_cookies: false,
+            status: Some(Ok(msg.into())),
+        }
+    }
+
+    pub fn force_save_ok(msg: impl Into<String>) -> Self {
+        Self {
+            force_save_settings: true,
+            save_cookies: false,
+            status: Some(Ok(msg.into())),
+        }
+    }
+
+    pub fn err(msg: impl Into<String>) -> Self {
+        Self {
+            force_save_settings: false,
+            save_cookies: false,
+            status: Some(Err(msg.into())),
+        }
+    }
+}
+
+/// Concrete toolkit-free state machine for `ChanPlugin` settings form inputs.
 #[derive(Debug, Clone)]
-pub struct ChanSettingsState<C = String> {
+pub struct ChanSettingsState {
     pub active_filter_category: String,
     pub storage_input: String,
     pub screenshots_input: String,
+    pub selected_site_id: SiteId,
     pub site_name_input: String,
+    pub site_dialect_input: ChanDialect,
     pub site_api_base_input: String,
     pub site_image_base_input: String,
     pub site_static_base_input: String,
     pub site_sys_base_input: String,
-    pub filter_inputs: HashMap<String, C>,
-    pub default_editor_content: C,
+    pub new_site_id_input: String,
+    pub new_site_name_input: String,
+    pub new_site_dialect: ChanDialect,
+    pub new_site_api_base_input: String,
+    pub new_site_image_base_input: String,
+    pub new_site_static_base_input: String,
+    pub new_site_sys_base_input: String,
+    pub filter_inputs: HashMap<String, String>,
+    pub numeric_inputs: HashMap<SettingsNumericField, String>,
     pub pass_token_input: String,
     pub pass_pin_input: String,
     pub raw_cookie_input: String,
     pub default_name_input: String,
     pub deletion_password_input: String,
-    pub auto_update_interval_input: String,
-    pub post_font_size_input: String,
-    pub op_comment_max_height_input: String,
-    pub post_card_max_width_input: String,
     pub screenshot_thread_template_input: String,
     pub screenshot_container_template_input: String,
     pub screenshot_target_single_input: String,
     pub screenshot_target_selected_input: String,
     pub screenshot_target_full_input: String,
-    pub chan_api_min_interval_input: String,
-    pub chan_media_max_concurrent_input: String,
-    pub archive_api_min_interval_input: String,
-    pub archive_media_max_concurrent_input: String,
     pub selected_archive_provider_id: String,
     pub selected_archive_name_input: String,
     pub selected_archive_base_url_input: String,
@@ -816,104 +1222,60 @@ pub struct ChanSettingsState<C = String> {
     pub domain_cookie_status: HashMap<String, DomainCookieStatus>,
 }
 
-impl<C: CommentContent> Default for ChanSettingsState<C> {
+impl Default for ChanSettingsState {
     fn default() -> Self {
         Self::new(&AppSettings::default())
     }
 }
 
-impl<C: CommentContent> ChanSettingsState<C> {
+impl ChanSettingsState {
     pub fn new(settings: &AppSettings) -> Self {
-        let storage_input = settings.storage_directory.to_string_lossy().to_string();
-        let screenshots_input = settings.screenshots_directory.to_string_lossy().to_string();
-        let mut filter_inputs = HashMap::new();
-        for (cat, text) in &settings.post_filters {
-            filter_inputs.insert(cat.clone(), C::from_plain_text(text));
+        let selected_site = settings.default_site_config();
+        let mut numeric_inputs = HashMap::with_capacity(SettingsNumericField::ALL.len());
+        for field in SettingsNumericField::ALL {
+            numeric_inputs.insert(field, field.format_effective(settings));
         }
 
-        Self {
+        let mut state = Self {
             active_filter_category: "comment".to_string(),
-            storage_input,
-            screenshots_input,
-            site_name_input: settings.site.name.clone(),
-            site_api_base_input: settings.site.api_base.clone(),
-            site_image_base_input: settings.site.image_base.clone(),
-            site_static_base_input: settings.site.static_base.clone(),
-            site_sys_base_input: settings.site.sys_base.clone(),
-            filter_inputs,
-            default_editor_content: C::from_plain_text(""),
+            storage_input: settings.storage_directory.to_string_lossy().to_string(),
+            screenshots_input: settings.screenshots_directory.to_string_lossy().to_string(),
+            selected_site_id: selected_site.id.clone(),
+            site_name_input: selected_site.name.clone(),
+            site_dialect_input: selected_site.dialect,
+            site_api_base_input: selected_site.api_base.clone(),
+            site_image_base_input: selected_site.image_base.clone(),
+            site_static_base_input: selected_site.static_base.clone(),
+            site_sys_base_input: selected_site.sys_base.clone(),
+            new_site_id_input: String::new(),
+            new_site_name_input: String::new(),
+            new_site_dialect: ChanDialect::LynxChan,
+            new_site_api_base_input: String::new(),
+            new_site_image_base_input: String::new(),
+            new_site_static_base_input: String::new(),
+            new_site_sys_base_input: String::new(),
+            filter_inputs: settings.post_filters.clone(),
+            numeric_inputs,
             pass_token_input: String::new(),
             pass_pin_input: String::new(),
             raw_cookie_input: String::new(),
             default_name_input: settings.default_post_name.clone(),
             deletion_password_input: settings.deletion_password.clone(),
-            auto_update_interval_input: settings.effective_auto_update_interval_secs().to_string(),
-            post_font_size_input: settings.effective_post_font_size().to_string(),
-            op_comment_max_height_input: (settings.effective_op_comment_max_height().round() as u32)
-                .to_string(),
-            post_card_max_width_input: (settings.effective_post_card_max_width().round() as u32)
-                .to_string(),
-            screenshot_thread_template_input: settings
-                .screenshot_filename_config
-                .effective_thread_template()
-                .to_string(),
-            screenshot_container_template_input: settings
-                .screenshot_filename_config
-                .effective_container_template()
-                .to_string(),
-            screenshot_target_single_input: settings
-                .screenshot_filename_config
-                .effective_target_single_post()
-                .to_string(),
-            screenshot_target_selected_input: settings
-                .screenshot_filename_config
-                .effective_target_selected_posts()
-                .to_string(),
-            screenshot_target_full_input: settings
-                .screenshot_filename_config
-                .effective_target_full_stream()
-                .to_string(),
-            chan_api_min_interval_input: settings.effective_chan_api_min_interval_ms().to_string(),
-            chan_media_max_concurrent_input: settings
-                .effective_chan_media_max_concurrent()
-                .to_string(),
-            archive_api_min_interval_input: settings
-                .effective_archive_api_min_interval_ms()
-                .to_string(),
-            archive_media_max_concurrent_input: settings
-                .effective_archive_media_max_concurrent()
-                .to_string(),
+            screenshot_thread_template_input: String::new(),
+            screenshot_container_template_input: String::new(),
+            screenshot_target_single_input: String::new(),
+            screenshot_target_selected_input: String::new(),
+            screenshot_target_full_input: String::new(),
             selected_archive_provider_id: settings
                 .external_archives
                 .first()
                 .map(|p| p.id.clone())
                 .unwrap_or_default(),
-            selected_archive_name_input: settings
-                .external_archives
-                .first()
-                .map(|p| p.name.clone())
-                .unwrap_or_default(),
-            selected_archive_base_url_input: settings
-                .external_archives
-                .first()
-                .map(|p| p.base_url.clone())
-                .unwrap_or_default(),
-            selected_archive_boards_input: settings
-                .external_archives
-                .first()
-                .map(|p| format_board_csv(&p.boards))
-                .unwrap_or_default(),
-            selected_archive_files_input: settings
-                .external_archives
-                .first()
-                .map(|p| format_board_csv(&p.files))
-                .unwrap_or_default(),
-            selected_archive_interval_override_input: settings
-                .external_archives
-                .first()
-                .and_then(|p| p.min_interval_ms_override)
-                .map(|ms| ms.to_string())
-                .unwrap_or_default(),
+            selected_archive_name_input: String::new(),
+            selected_archive_base_url_input: String::new(),
+            selected_archive_boards_input: String::new(),
+            selected_archive_files_input: String::new(),
+            selected_archive_interval_override_input: String::new(),
             new_archive_name_input: String::new(),
             new_archive_base_url_input: String::new(),
             new_archive_boards_input: String::new(),
@@ -926,13 +1288,30 @@ impl<C: CommentContent> ChanSettingsState<C> {
             has_posting_cookie: false,
             has_captcha_ticket: false,
             domain_cookie_status: HashMap::new(),
-        }
+        };
+        state.sync_external_archive_inputs(settings);
+        state.sync_screenshot_filename_inputs(settings);
+        state
     }
 
     pub fn new_with(settings: &AppSettings, cookie_store: &ChanCookieStore) -> Self {
         let mut state = Self::new(settings);
         state.sync_cookies(cookie_store);
         state
+    }
+
+    pub fn numeric_input(&self, field: SettingsNumericField) -> &str {
+        self.numeric_inputs
+            .get(&field)
+            .map(String::as_str)
+            .unwrap_or("")
+    }
+
+    pub fn sync_numeric_inputs(&mut self, settings: &AppSettings) {
+        for field in SettingsNumericField::ALL {
+            self.numeric_inputs
+                .insert(field, field.format_effective(settings));
+        }
     }
 
     /// Synchronizes all transient text/editor buffers from `settings`.
@@ -942,127 +1321,49 @@ impl<C: CommentContent> ChanSettingsState<C> {
         self.sync_site_inputs(settings);
         self.default_name_input = settings.default_post_name.clone();
         self.deletion_password_input = settings.deletion_password.clone();
-        self.auto_update_interval_input = settings.effective_auto_update_interval_secs().to_string();
-        self.post_font_size_input = settings.effective_post_font_size().to_string();
-        self.op_comment_max_height_input =
-            (settings.effective_op_comment_max_height().round() as u32).to_string();
-        self.post_card_max_width_input =
-            (settings.effective_post_card_max_width().round() as u32).to_string();
-        self.sync_rate_limit_inputs(settings);
+        self.sync_numeric_inputs(settings);
         self.sync_external_archive_inputs(settings);
         self.sync_screenshot_filename_inputs(settings);
-        self.filter_inputs.clear();
-        for (cat, text) in &settings.post_filters {
-            self.filter_inputs
-                .insert(cat.clone(), C::from_plain_text(text));
-        }
+        self.filter_inputs = settings.post_filters.clone();
     }
 
-    pub fn sync_rate_limit_inputs(&mut self, settings: &AppSettings) {
-        self.chan_api_min_interval_input =
-            settings.effective_chan_api_min_interval_ms().to_string();
-        self.chan_media_max_concurrent_input = settings
-            .effective_chan_media_max_concurrent()
-            .to_string();
-        self.archive_api_min_interval_input =
-            settings.effective_archive_api_min_interval_ms().to_string();
-        self.archive_media_max_concurrent_input = settings
-            .effective_archive_media_max_concurrent()
-            .to_string();
-    }
-
-    pub fn step_chan_api_min_interval(&mut self, settings: &mut AppSettings, delta: i64) {
-        let cur = settings.effective_chan_api_min_interval_ms();
-        let raw = if delta >= 0 {
-            cur.saturating_add(delta as u64)
-        } else {
-            cur.saturating_sub(delta.unsigned_abs())
-        };
-        let next = AppSettings::clamp_api_min_interval_ms(raw);
-        settings.chan_api_min_interval_ms = next;
-        self.chan_api_min_interval_input = next.to_string();
-    }
-
-    pub fn apply_chan_api_min_interval_input(&mut self, settings: &mut AppSettings) -> bool {
-        if let Ok(parsed) = self.chan_api_min_interval_input.trim().parse::<u64>() {
-            settings.chan_api_min_interval_ms = AppSettings::clamp_api_min_interval_ms(parsed);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn step_chan_media_max_concurrent(&mut self, settings: &mut AppSettings, delta: isize) {
-        let cur = settings.effective_chan_media_max_concurrent();
-        let raw = if delta >= 0 {
-            cur.saturating_add(delta as usize)
-        } else {
-            cur.saturating_sub(delta.unsigned_abs())
-        };
-        let next = AppSettings::clamp_media_max_concurrent(raw);
-        settings.chan_media_max_concurrent = next;
-        self.chan_media_max_concurrent_input = next.to_string();
-    }
-
-    pub fn apply_chan_media_max_concurrent_input(&mut self, settings: &mut AppSettings) -> bool {
-        if let Ok(parsed) = self.chan_media_max_concurrent_input.trim().parse::<usize>()
-            && parsed > 0
-        {
-            settings.chan_media_max_concurrent = AppSettings::clamp_media_max_concurrent(parsed);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn step_archive_api_min_interval(&mut self, settings: &mut AppSettings, delta: i64) {
-        let cur = settings.effective_archive_api_min_interval_ms();
-        let raw = if delta >= 0 {
-            cur.saturating_add(delta as u64)
-        } else {
-            cur.saturating_sub(delta.unsigned_abs())
-        };
-        let next = AppSettings::clamp_api_min_interval_ms(raw);
-        settings.archive_api_min_interval_ms = next;
-        self.archive_api_min_interval_input = next.to_string();
-    }
-
-    pub fn apply_archive_api_min_interval_input(&mut self, settings: &mut AppSettings) -> bool {
-        if let Ok(parsed) = self.archive_api_min_interval_input.trim().parse::<u64>() {
-            settings.archive_api_min_interval_ms = AppSettings::clamp_api_min_interval_ms(parsed);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn step_archive_media_max_concurrent(&mut self, settings: &mut AppSettings, delta: isize) {
-        let cur = settings.effective_archive_media_max_concurrent();
-        let raw = if delta >= 0 {
-            cur.saturating_add(delta as usize)
-        } else {
-            cur.saturating_sub(delta.unsigned_abs())
-        };
-        let next = AppSettings::clamp_media_max_concurrent(raw);
-        settings.archive_media_max_concurrent = next;
-        self.archive_media_max_concurrent_input = next.to_string();
-    }
-
-    pub fn apply_archive_media_max_concurrent_input(
+    pub fn step_numeric(
         &mut self,
         settings: &mut AppSettings,
+        field: SettingsNumericField,
+        steps: i32,
+    ) {
+        field.apply_step(settings, steps);
+        self.numeric_inputs
+            .insert(field, field.format_effective(settings));
+    }
+
+    pub fn apply_numeric_input(
+        &mut self,
+        settings: &mut AppSettings,
+        field: SettingsNumericField,
+        value: String,
     ) -> bool {
-        if let Ok(parsed) = self
-            .archive_media_max_concurrent_input
-            .trim()
-            .parse::<usize>()
-            && parsed > 0
-        {
-            settings.archive_media_max_concurrent = AppSettings::clamp_media_max_concurrent(parsed);
-            true
-        } else {
-            false
-        }
+        let updated = field.apply_raw_input(settings, &value);
+        self.numeric_inputs.insert(field, value);
+        updated
+    }
+
+    pub fn set_numeric_zero(&mut self, settings: &mut AppSettings, field: SettingsNumericField) {
+        field.apply_zero(settings);
+        self.numeric_inputs
+            .insert(field, field.format_effective(settings));
+    }
+
+    pub fn reset_numeric(
+        &mut self,
+        settings: &mut AppSettings,
+        field: SettingsNumericField,
+    ) -> &'static str {
+        let msg = field.apply_reset(settings);
+        self.numeric_inputs
+            .insert(field, field.format_effective(settings));
+        msg
     }
 
     pub fn reset_rate_limits(&mut self, settings: &mut AppSettings) {
@@ -1071,7 +1372,7 @@ impl<C: CommentContent> ChanSettingsState<C> {
         settings.chan_media_max_concurrent = DEFAULT_CHAN_MEDIA_MAX_CONCURRENT;
         settings.archive_api_min_interval_ms = DEFAULT_ARCHIVE_API_MIN_INTERVAL_MS;
         settings.archive_media_max_concurrent = DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT;
-        self.sync_rate_limit_inputs(settings);
+        self.sync_numeric_inputs(settings);
     }
 
     pub fn sync_external_archive_inputs(&mut self, settings: &AppSettings) {
@@ -1100,17 +1401,35 @@ impl<C: CommentContent> ChanSettingsState<C> {
         }
     }
 
-    pub fn sync_site_inputs(&mut self, settings: &AppSettings) {
-        self.site_name_input = settings.site.name.clone();
-        self.site_api_base_input = settings.site.api_base.clone();
-        self.site_image_base_input = settings.site.image_base.clone();
-        self.site_static_base_input = settings.site.static_base.clone();
-        self.site_sys_base_input = settings.site.sys_base.clone();
+    pub fn selected_site<'a>(&self, settings: &'a AppSettings) -> &'a ChanSite {
+        settings
+            .site_registry
+            .get_by_id(&self.selected_site_id)
+            .unwrap_or_else(|| settings.default_site_config())
     }
 
-    pub fn staged_site_config(&self) -> ChanSite {
+    pub fn sync_site_inputs(&mut self, settings: &AppSettings) {
+        let site = self.selected_site(settings).clone();
+        self.selected_site_id = site.id;
+        self.site_name_input = site.name;
+        self.site_dialect_input = site.dialect;
+        self.site_api_base_input = site.api_base;
+        self.site_image_base_input = site.image_base;
+        self.site_static_base_input = site.static_base;
+        self.site_sys_base_input = site.sys_base;
+    }
+
+    pub fn staged_site_config(&self, settings: &AppSettings) -> ChanSite {
+        let current = self.selected_site(settings);
+        let dialect = if current.id.is_builtin() {
+            current.dialect
+        } else {
+            self.site_dialect_input
+        };
         let mut site = ChanSite {
+            id: current.id.clone(),
             name: self.site_name_input.clone(),
+            dialect,
             api_base: self.site_api_base_input.clone(),
             image_base: self.site_image_base_input.clone(),
             static_base: self.site_static_base_input.clone(),
@@ -1121,19 +1440,13 @@ impl<C: CommentContent> ChanSettingsState<C> {
     }
 
     pub fn is_site_config_dirty(&self, settings: &AppSettings) -> bool {
-        self.staged_site_config() != settings.site
+        &self.staged_site_config(settings) != self.selected_site(settings)
     }
 
     pub fn apply_site_config(&mut self, settings: &mut AppSettings) -> ChanSite {
-        let site = self.staged_site_config();
-        settings.site = site.clone();
-        self.sync_site_inputs(settings);
-        site
-    }
-
-    pub fn reset_site_config(&mut self, settings: &mut AppSettings) -> ChanSite {
-        let site = ChanSite::four_chan();
-        settings.site = site.clone();
+        let site = self.staged_site_config(settings);
+        let id = settings.site_registry.upsert_site(site.clone());
+        self.selected_site_id = id;
         self.sync_site_inputs(settings);
         site
     }
@@ -1213,158 +1526,6 @@ impl<C: CommentContent> ChanSettingsState<C> {
             .screenshot_filename_config
             .effective_target_full_stream()
             .to_string();
-    }
-
-    /// Steps `settings.auto_update_interval_secs` by `delta` seconds (e.g. `+5` or `-5`),
-    /// clamping to `[10, 3600]` and syncing `self.auto_update_interval_input`.
-    pub fn step_auto_update_interval(&mut self, settings: &mut AppSettings, delta: i64) {
-        let cur = settings.effective_auto_update_interval_secs();
-        let raw = if delta >= 0 {
-            cur.saturating_add(delta as u64)
-        } else {
-            cur.saturating_sub(delta.unsigned_abs())
-        };
-        let next = AppSettings::clamp_auto_update_interval_secs(raw);
-        settings.auto_update_interval_secs = next;
-        self.auto_update_interval_input = next.to_string();
-    }
-
-    /// Resets `settings.auto_update_interval_secs` to `DEFAULT_AUTO_UPDATE_INTERVAL_SECS` (`30`)
-    /// and syncs `self.auto_update_interval_input`.
-    pub fn reset_auto_update_interval(&mut self, settings: &mut AppSettings) {
-        let next = DEFAULT_AUTO_UPDATE_INTERVAL_SECS;
-        settings.auto_update_interval_secs = next;
-        self.auto_update_interval_input = next.to_string();
-    }
-
-    /// Parses `self.auto_update_interval_input` and updates `settings.auto_update_interval_secs`
-    /// if valid, returning `true` when `settings` was updated.
-    pub fn apply_auto_update_interval_input(&mut self, settings: &mut AppSettings) -> bool {
-        if let Ok(parsed) = self.auto_update_interval_input.trim().parse::<u64>() {
-            settings.auto_update_interval_secs =
-                AppSettings::clamp_auto_update_interval_secs(parsed);
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Steps `settings.op_comment_max_height` by `delta` pixels (e.g. `+20.0` or `-20.0`),
-    /// clamping to `[60.0, 2000.0]` and syncing `self.op_comment_max_height_input`.
-    pub fn step_op_comment_max_height(&mut self, settings: &mut AppSettings, delta: f32) {
-        let cur = settings.effective_op_comment_max_height();
-        let next = if delta > 0.0 {
-            if cur <= 0.0 {
-                DEFAULT_OP_COMMENT_MAX_HEIGHT
-            } else {
-                AppSettings::clamp_op_comment_max_height(cur + delta)
-            }
-        } else if cur <= MIN_OP_COMMENT_MAX_HEIGHT {
-            MIN_OP_COMMENT_MAX_HEIGHT
-        } else {
-            AppSettings::clamp_op_comment_max_height(cur + delta)
-        };
-        settings.op_comment_max_height = next;
-        self.op_comment_max_height_input = (next.round() as u32).to_string();
-    }
-
-    /// Resets `settings.op_comment_max_height` to `DEFAULT_OP_COMMENT_MAX_HEIGHT` (`180.0`)
-    /// and syncs `self.op_comment_max_height_input`.
-    pub fn reset_op_comment_max_height(&mut self, settings: &mut AppSettings) {
-        let next = DEFAULT_OP_COMMENT_MAX_HEIGHT;
-        settings.op_comment_max_height = next;
-        self.op_comment_max_height_input = (next.round() as u32).to_string();
-    }
-
-    /// Parses `self.op_comment_max_height_input` and updates `settings.op_comment_max_height`
-    /// if valid, returning `true` when `settings` was updated.
-    pub fn apply_op_comment_max_height_input(&mut self, settings: &mut AppSettings) -> bool {
-        if let Ok(parsed) = self.op_comment_max_height_input.trim().parse::<f32>() {
-            settings.op_comment_max_height = AppSettings::clamp_op_comment_max_height(parsed);
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Steps `settings.post_font_size` by `delta` points (e.g. `+1` or `-1`), clamping to
-    /// `[MIN_POST_FONT_SIZE_PT, MAX_POST_FONT_SIZE_PT]` and syncing `self.post_font_size_input`.
-    pub fn step_post_font_size(&mut self, settings: &mut AppSettings, delta: i16) {
-        let cur = i32::from(settings.effective_post_font_size());
-        let next = (cur + i32::from(delta))
-            .clamp(
-                i32::from(MIN_POST_FONT_SIZE_PT),
-                i32::from(MAX_POST_FONT_SIZE_PT),
-            ) as u16;
-        settings.post_font_size = next;
-        self.post_font_size_input = next.to_string();
-    }
-
-    /// Resets `settings.post_font_size` to [`DEFAULT_POST_FONT_SIZE_PT`] (`13`) and syncs
-    /// `self.post_font_size_input`.
-    pub fn reset_post_font_size(&mut self, settings: &mut AppSettings) {
-        settings.post_font_size = DEFAULT_POST_FONT_SIZE_PT;
-        self.post_font_size_input = DEFAULT_POST_FONT_SIZE_PT.to_string();
-    }
-
-    /// Parses `self.post_font_size_input` and updates `settings.post_font_size` if valid,
-    /// returning `true` when `settings` was updated.
-    pub fn apply_post_font_size_input(&mut self, settings: &mut AppSettings) -> bool {
-        if let Ok(parsed) = self.post_font_size_input.trim().parse::<u16>()
-            && parsed > 0
-        {
-            settings.post_font_size = AppSettings::clamp_post_font_size(parsed);
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Steps `settings.post_card_max_width` by `delta` pixels (e.g. `+40.0` or `-40.0`),
-    /// clamping to `>= 240.0` (with no upper limit) and syncing `self.post_card_max_width_input`.
-    pub fn step_post_card_max_width(&mut self, settings: &mut AppSettings, delta: f32) {
-        let cur = settings.effective_post_card_max_width();
-        let next = if delta > 0.0 {
-            if cur <= 0.0 {
-                STEP_START_POST_CARD_MAX_WIDTH
-            } else {
-                AppSettings::clamp_post_card_max_width(cur + delta)
-            }
-        } else if cur <= 0.0 {
-            0.0
-        } else if cur <= MIN_POST_CARD_MAX_WIDTH {
-            MIN_POST_CARD_MAX_WIDTH
-        } else {
-            AppSettings::clamp_post_card_max_width(cur + delta)
-        };
-        settings.post_card_max_width = next;
-        self.post_card_max_width_input = (next.round() as u32).to_string();
-    }
-
-    /// Resets `settings.post_card_max_width` to `DEFAULT_POST_CARD_MAX_WIDTH` (`0.0`)
-    /// and syncs `self.post_card_max_width_input`.
-    pub fn reset_post_card_max_width(&mut self, settings: &mut AppSettings) {
-        let next = DEFAULT_POST_CARD_MAX_WIDTH;
-        settings.post_card_max_width = next;
-        self.post_card_max_width_input = (next.round() as u32).to_string();
-    }
-
-    /// Sets `settings.post_card_max_width` to `0.0` (unlimited / viewport width)
-    /// and syncs `self.post_card_max_width_input`.
-    pub fn set_zero_post_card_max_width(&mut self, settings: &mut AppSettings) {
-        settings.post_card_max_width = 0.0;
-        self.post_card_max_width_input = "0".to_string();
-    }
-
-    /// Parses `self.post_card_max_width_input` and updates `settings.post_card_max_width`
-    /// if valid, returning `true` when `settings` was updated.
-    pub fn apply_post_card_max_width_input(&mut self, settings: &mut AppSettings) -> bool {
-        if let Ok(parsed) = self.post_card_max_width_input.trim().parse::<f32>() {
-            settings.post_card_max_width = AppSettings::clamp_post_card_max_width(parsed);
-            true
-        } else {
-            false
-        }
     }
 
     /// Applies the staged `storage_input` directory path to `settings.storage_directory`.
@@ -1487,20 +1648,18 @@ impl<C: CommentContent> ChanSettingsState<C> {
         filter_text: String,
     ) {
         self.filter_inputs
-            .insert(category.clone(), C::from_plain_text(&filter_text));
+            .insert(category.clone(), filter_text.clone());
         settings.post_filters.insert(category, filter_text);
     }
 
     /// Clears all filter rules for `category`.
     pub fn clear_filter_category(&mut self, settings: &mut AppSettings, category: &str) {
         self.filter_inputs
-            .insert(category.to_string(), C::from_plain_text(""));
+            .insert(category.to_string(), String::new());
         settings.post_filters.remove(category);
     }
 
-    /// Imports cookies/headers from `self.raw_cookie_input` into `cookie_store` (binding any
-    /// extracted `User-Agent` strictly per domain in `cookie_store`). Returns `true` if any cookie
-    /// or domain `User-Agent` was imported.
+    /// Imports cookies/headers from `self.raw_cookie_input` into `cookie_store`.
     pub fn apply_imported_cookies(&mut self, cookie_store: &mut ChanCookieStore) -> bool {
         let (count, extracted_ua) = cookie_store.import_headers_or_cookies(&self.raw_cookie_input);
         self.sync_cookies(cookie_store);
@@ -1536,7 +1695,6 @@ impl<C: CommentContent> ChanSettingsState<C> {
     }
 
     /// Applies the outcome of a 4chan Pass authentication attempt to `cookie_store` and `self`.
-    /// Returns `true` if `cookie_store` was updated and should be saved.
     pub fn apply_pass_auth_outcome(
         &mut self,
         cookie_store: &mut ChanCookieStore,
@@ -1573,539 +1731,496 @@ impl<C: CommentContent> ChanSettingsState<C> {
         settings.deletion_password = self.deletion_password_input.trim().to_string();
     }
 
-    /// Applies a synchronous [`SettingsEdit`] transition to `self`, `settings`, and `cookie_store`,
-    /// returning a unified [`SettingsEffect`] describing required persistence and UI status updates.
-    pub fn apply_edit(
+    fn import_archives_json_raw(
+        &mut self,
+        settings: &mut AppSettings,
+        raw_json: &str,
+        clear_paste_input: bool,
+    ) -> SettingsApplyOutcome {
+        match import_4chan_x_archives_json(
+            &mut settings.external_archives,
+            raw_json,
+            MIN_API_MIN_INTERVAL_MS,
+            MAX_API_MIN_INTERVAL_MS,
+        ) {
+            Ok(report) => {
+                if clear_paste_input {
+                    self.archives_json_paste_input.clear();
+                }
+                self.sync_external_archive_inputs(settings);
+                SettingsApplyOutcome::force_save_ok(report.summary_message())
+            }
+            Err(e) => SettingsApplyOutcome::err(e),
+        }
+    }
+
+    /// Applies a [`SettingsMessage`] directly to `self`, `settings`, and `cookie_store` without
+    /// intermediate pass-through enums or manual repo-sync flags.
+    pub fn apply_message(
         &mut self,
         settings: &mut AppSettings,
         cookie_store: &mut ChanCookieStore,
         default_storage: &Path,
         default_screenshots: &Path,
-        edit: SettingsEdit,
-    ) -> SettingsEffect {
-        match edit {
-            SettingsEdit::StorageInputChanged(val) => {
+        msg: SettingsMessage,
+    ) -> SettingsApplyOutcome {
+        match msg {
+            SettingsMessage::StorageInputChanged(val) => {
                 self.storage_input = val;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::StorageDirectoryPicked(path_opt) => {
+            SettingsMessage::StorageDirectoryPicked(path_opt) => {
                 let Some(path) = path_opt else {
-                    return SettingsEffect::none();
+                    return SettingsApplyOutcome::none();
                 };
                 self.storage_input = path.to_string_lossy().to_string();
                 let Some(new_dir) = self.apply_storage_path(settings) else {
-                    return SettingsEffect::none();
+                    return SettingsApplyOutcome::none();
                 };
                 if new_dir == default_storage {
                     settings.storage_directory_override = None;
                 }
-                SettingsEffect {
-                    save_settings: true,
-                    rebind_archive: true,
-                    ensure_dirs: vec![new_dir.clone()],
-                    status: Some(Ok(format!(
-                        "Saved storage directory: {}",
-                        new_dir.display()
-                    ))),
-                    ..SettingsEffect::none()
-                }
+                SettingsApplyOutcome::force_save_ok(format!(
+                    "Saved storage directory: {}",
+                    new_dir.display()
+                ))
             }
-            SettingsEdit::SaveStorageDirectory => {
+            SettingsMessage::SaveStorageDirectory => {
                 if let Some(new_dir) = self.apply_storage_path(settings) {
                     if new_dir == default_storage {
                         settings.storage_directory_override = None;
                     }
-                    SettingsEffect {
-                        save_settings: true,
-                        rebind_archive: true,
-                        ensure_dirs: vec![new_dir.clone()],
-                        status: Some(Ok(format!(
-                            "Saved storage directory: {}",
-                            new_dir.display()
-                        ))),
-                        ..SettingsEffect::none()
-                    }
+                    SettingsApplyOutcome::force_save_ok(format!(
+                        "Saved storage directory: {}",
+                        new_dir.display()
+                    ))
                 } else {
-                    SettingsEffect::err("Storage directory path cannot be empty.")
+                    SettingsApplyOutcome::err("Storage directory path cannot be empty.")
                 }
             }
-            SettingsEdit::ResetStorageDirectoryToDefault => {
-                let default_dir = self.reset_storage_path_to(settings, default_storage.to_path_buf());
-                SettingsEffect {
-                    save_settings: true,
-                    rebind_archive: true,
-                    ensure_dirs: vec![default_dir.clone()],
-                    status: Some(Ok(format!(
-                        "Reset storage directory to default: {}",
-                        default_dir.display()
-                    ))),
-                    ..SettingsEffect::none()
-                }
+            SettingsMessage::ResetStorageDirectoryToDefault => {
+                let default_dir =
+                    self.reset_storage_path_to(settings, default_storage.to_path_buf());
+                SettingsApplyOutcome::force_save_ok(format!(
+                    "Reset storage directory to default: {}",
+                    default_dir.display()
+                ))
             }
-            SettingsEdit::ToggleAutoArchive => {
+            SettingsMessage::ToggleAutoArchive => {
                 settings.auto_archive = !settings.auto_archive;
-                SettingsEffect::save()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::ToggleAutoUpdate => {
+            SettingsMessage::ToggleAutoUpdate => {
                 settings.auto_update_threads = !settings.auto_update_threads;
-                SettingsEffect::save()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::ToggleAutoScrollAtBottom => {
+            SettingsMessage::ToggleAutoScrollAtBottom => {
                 settings.auto_scroll_at_bottom = !settings.auto_scroll_at_bottom;
-                SettingsEffect::save()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::ToggleAutoScrollBackgroundAtBottom => {
+            SettingsMessage::ToggleAutoScrollBackgroundAtBottom => {
                 if settings.auto_scroll_at_bottom {
                     settings.auto_scroll_background_at_bottom =
                         !settings.auto_scroll_background_at_bottom;
-                    SettingsEffect::save()
-                } else {
-                    SettingsEffect::none()
                 }
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::ToggleScreenshotSaveToArchive => {
+            SettingsMessage::ToggleScreenshotSaveToArchive => {
                 settings.screenshot_save_to_archive = !settings.screenshot_save_to_archive;
-                SettingsEffect::save()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::ToggleScreenshotCopyToClipboard => {
+            SettingsMessage::ToggleScreenshotCopyToClipboard => {
                 settings.screenshot_copy_to_clipboard = !settings.screenshot_copy_to_clipboard;
-                SettingsEffect::save()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::ScreenshotStorageModeSelected(mode) => {
+            SettingsMessage::ScreenshotStorageModeSelected(mode) => {
                 self.select_screenshot_storage_mode(settings, mode);
-                SettingsEffect::save()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::ScreenshotsInputChanged(val) => {
+            SettingsMessage::ScreenshotsInputChanged(val) => {
                 self.screenshots_input = val;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::ScreenshotsDirectoryPicked(path_opt) => {
+            SettingsMessage::ScreenshotsDirectoryPicked(path_opt) => {
                 let Some(path) = path_opt else {
-                    return SettingsEffect::none();
+                    return SettingsApplyOutcome::none();
                 };
                 self.screenshots_input = path.to_string_lossy().to_string();
                 let Some(new_dir) = self.apply_screenshots_path(settings) else {
-                    return SettingsEffect::none();
+                    return SettingsApplyOutcome::none();
                 };
                 if new_dir == default_screenshots {
                     settings.screenshots_directory_override = None;
                 }
-                SettingsEffect {
-                    save_settings: true,
-                    ensure_dirs: vec![new_dir.clone()],
-                    status: Some(Ok(format!(
-                        "Saved screenshots directory: {}",
-                        new_dir.display()
-                    ))),
-                    ..SettingsEffect::none()
-                }
+                SettingsApplyOutcome::force_save_ok(format!(
+                    "Saved screenshots directory: {}",
+                    new_dir.display()
+                ))
             }
-            SettingsEdit::SaveScreenshotsDirectory => {
+            SettingsMessage::SaveScreenshotsDirectory => {
                 if let Some(new_dir) = self.apply_screenshots_path(settings) {
                     if new_dir == default_screenshots {
                         settings.screenshots_directory_override = None;
                     }
-                    SettingsEffect {
-                        save_settings: true,
-                        ensure_dirs: vec![new_dir.clone()],
-                        status: Some(Ok(format!(
-                            "Saved screenshots directory: {}",
-                            new_dir.display()
-                        ))),
-                        ..SettingsEffect::none()
-                    }
+                    SettingsApplyOutcome::force_save_ok(format!(
+                        "Saved screenshots directory: {}",
+                        new_dir.display()
+                    ))
                 } else {
-                    SettingsEffect::err("Screenshots directory path cannot be empty.")
+                    SettingsApplyOutcome::err("Screenshots directory path cannot be empty.")
                 }
             }
-            SettingsEdit::ResetScreenshotsDirectoryToDefault => {
+            SettingsMessage::ResetScreenshotsDirectoryToDefault => {
                 let default_dir =
                     self.reset_screenshots_path_to(settings, default_screenshots.to_path_buf());
-                SettingsEffect {
-                    save_settings: true,
-                    ensure_dirs: vec![default_dir.clone()],
-                    status: Some(Ok(format!(
-                        "Reset screenshots directory to default: {}",
-                        default_dir.display()
-                    ))),
-                    ..SettingsEffect::none()
-                }
+                SettingsApplyOutcome::force_save_ok(format!(
+                    "Reset screenshots directory to default: {}",
+                    default_dir.display()
+                ))
             }
-            SettingsEdit::ScreenshotThreadTemplateChanged(val) => {
+            SettingsMessage::ScreenshotThreadTemplateChanged(val) => {
                 self.screenshot_thread_template_input = val;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::ScreenshotContainerTemplateChanged(val) => {
+            SettingsMessage::ScreenshotContainerTemplateChanged(val) => {
                 self.screenshot_container_template_input = val;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::ScreenshotTargetSingleChanged(val) => {
+            SettingsMessage::ScreenshotTargetSingleChanged(val) => {
                 self.screenshot_target_single_input = val;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::ScreenshotTargetSelectedChanged(val) => {
+            SettingsMessage::ScreenshotTargetSelectedChanged(val) => {
                 self.screenshot_target_selected_input = val;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::ScreenshotTargetFullChanged(val) => {
+            SettingsMessage::ScreenshotTargetFullChanged(val) => {
                 self.screenshot_target_full_input = val;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::SaveScreenshotFilenameConfig => {
+            SettingsMessage::SaveScreenshotFilenameConfig => {
                 self.apply_screenshot_filename_config(settings);
-                SettingsEffect::save_ok("Saved screenshot filename templates.")
+                SettingsApplyOutcome::force_save_ok("Saved screenshot filename templates.")
             }
-            SettingsEdit::ResetScreenshotFilenameConfig => {
+            SettingsMessage::ResetScreenshotFilenameConfig => {
                 self.reset_screenshot_filename_config(settings);
-                SettingsEffect::save_ok("Reset screenshot filename templates to defaults.")
+                SettingsApplyOutcome::force_save_ok(
+                    "Reset screenshot filename templates to defaults.",
+                )
             }
-            SettingsEdit::AutoUpdateIntervalInputChanged(val) => {
-                self.auto_update_interval_input = val;
-                if self.apply_auto_update_interval_input(settings) {
-                    SettingsEffect::save()
-                } else {
-                    SettingsEffect::none()
-                }
+            SettingsMessage::NumericInputChanged { field, value } => {
+                let _ = self.apply_numeric_input(settings, field, value);
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::IncreaseAutoUpdateInterval => {
-                self.step_auto_update_interval(settings, 5);
-                SettingsEffect::save()
+            SettingsMessage::StepNumeric { field, steps } => {
+                self.step_numeric(settings, field, steps);
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::DecreaseAutoUpdateInterval => {
-                self.step_auto_update_interval(settings, -5);
-                SettingsEffect::save()
+            SettingsMessage::SetNumericZero(field) => {
+                self.set_numeric_zero(settings, field);
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::ResetAutoUpdateInterval => {
-                self.reset_auto_update_interval(settings);
-                SettingsEffect::save_ok("Reset auto-update interval to default.")
+            SettingsMessage::ResetNumeric(field) => {
+                let status_msg = self.reset_numeric(settings, field);
+                SettingsApplyOutcome::force_save_ok(status_msg)
             }
-            SettingsEdit::PostFontSizeInputChanged(val) => {
-                self.post_font_size_input = val;
-                if self.apply_post_font_size_input(settings) {
-                    SettingsEffect::save()
-                } else {
-                    SettingsEffect::none()
-                }
-            }
-            SettingsEdit::IncreasePostFontSize => {
-                self.step_post_font_size(settings, 1);
-                SettingsEffect::save()
-            }
-            SettingsEdit::DecreasePostFontSize => {
-                self.step_post_font_size(settings, -1);
-                SettingsEffect::save()
-            }
-            SettingsEdit::ResetPostFontSize => {
-                self.reset_post_font_size(settings);
-                SettingsEffect::save_ok("Reset post font size to default (13pt).")
-            }
-            SettingsEdit::OpCommentMaxHeightInputChanged(val) => {
-                self.op_comment_max_height_input = val;
-                if self.apply_op_comment_max_height_input(settings) {
-                    SettingsEffect::save()
-                } else {
-                    SettingsEffect::none()
-                }
-            }
-            SettingsEdit::IncreaseOpCommentMaxHeight => {
-                self.step_op_comment_max_height(settings, 20.0);
-                SettingsEffect::save()
-            }
-            SettingsEdit::DecreaseOpCommentMaxHeight => {
-                self.step_op_comment_max_height(settings, -20.0);
-                SettingsEffect::save()
-            }
-            SettingsEdit::ResetOpCommentMaxHeight => {
-                self.reset_op_comment_max_height(settings);
-                SettingsEffect::save_ok("Reset OP comment max height to default.")
-            }
-            SettingsEdit::PostCardWidthModeSelected(mode) => {
+            SettingsMessage::PostCardWidthModeSelected(mode) => {
                 settings.post_card_width_mode = mode;
-                SettingsEffect::save()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::GalleryLayoutModeSelected(mode) => {
+            SettingsMessage::GalleryLayoutModeSelected(mode) => {
                 settings.gallery_layout_mode = mode;
-                SettingsEffect::save()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::PostCardMaxWidthInputChanged(val) => {
-                self.post_card_max_width_input = val;
-                if self.apply_post_card_max_width_input(settings) {
-                    SettingsEffect::save()
-                } else {
-                    SettingsEffect::none()
-                }
-            }
-            SettingsEdit::IncreasePostCardMaxWidth => {
-                self.step_post_card_max_width(settings, 40.0);
-                SettingsEffect::save()
-            }
-            SettingsEdit::DecreasePostCardMaxWidth => {
-                self.step_post_card_max_width(settings, -40.0);
-                SettingsEffect::save()
-            }
-            SettingsEdit::ZeroPostCardMaxWidth => {
-                self.set_zero_post_card_max_width(settings);
-                SettingsEffect::save()
-            }
-            SettingsEdit::ResetPostCardMaxWidth => {
-                self.reset_post_card_max_width(settings);
-                SettingsEffect::save_ok("Reset post card max width to default.")
-            }
-            SettingsEdit::FilterCategorySelected(category) => {
+            SettingsMessage::FilterCategorySelected(category) => {
                 self.active_filter_category = category;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::UpdatePostFilter {
+            SettingsMessage::UpdatePostFilter {
                 category,
                 filter_text,
             } => {
                 self.update_post_filter(settings, category, filter_text);
-                SettingsEffect {
-                    save_settings: true,
-                    recompile_filters: true,
-                    ..SettingsEffect::none()
-                }
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::ClearFilterCategory(category) => {
+            SettingsMessage::ClearFilterCategory(category) => {
                 self.clear_filter_category(settings, &category);
-                SettingsEffect {
-                    save_settings: true,
-                    recompile_filters: true,
-                    status: Some(Ok(format!("Cleared '{}' filter rules.", category))),
-                    ..SettingsEffect::none()
-                }
+                SettingsApplyOutcome::force_save_ok(format!(
+                    "Cleared '{}' filter rules.",
+                    category
+                ))
             }
-            SettingsEdit::SavePostFilters => SettingsEffect {
-                save_settings: true,
-                recompile_filters: true,
-                status: Some(Ok("Saved post filters.".to_string())),
-                ..SettingsEffect::none()
-            },
-            SettingsEdit::PassTokenChanged(val) => {
+            SettingsMessage::SavePostFilters => {
+                SettingsApplyOutcome::force_save_ok("Saved post filters.")
+            }
+            SettingsMessage::PassTokenChanged(val) => {
                 self.pass_token_input = val;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::PassPinChanged(val) => {
+            SettingsMessage::PassPinChanged(val) => {
                 self.pass_pin_input = val;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::PassLoginCompleted(result) => {
+            SettingsMessage::PassLoginCompleted(result) => {
                 let err_msg = result.as_ref().err().cloned();
                 if self.apply_pass_auth_outcome(cookie_store, result) {
-                    SettingsEffect {
+                    SettingsApplyOutcome {
+                        force_save_settings: false,
                         save_cookies: true,
                         status: Some(Ok(
-                            "Authenticated 4chan Pass and saved session cookies.".to_string(),
+                            "Authenticated 4chan Pass and saved session cookies.".to_string()
                         )),
-                        ..SettingsEffect::none()
                     }
                 } else if let Some(err) = err_msg {
-                    SettingsEffect::err(err)
+                    SettingsApplyOutcome::err(err)
                 } else {
-                    SettingsEffect::none()
+                    SettingsApplyOutcome::none()
                 }
             }
-            SettingsEdit::RawCookieInputChanged(val) => {
+            SettingsMessage::RawCookieInputChanged(val) => {
                 self.raw_cookie_input = val;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::ImportRawCookies => {
+            SettingsMessage::ImportRawCookies => {
                 if self.raw_cookie_input.trim().is_empty() {
-                    return SettingsEffect::err(
+                    return SettingsApplyOutcome::err(
                         "Paste a Cookie header, 4chan_pass value, or Request Headers / Request Cookies JSON first.",
                     );
                 }
                 if self.apply_imported_cookies(cookie_store) {
-                    SettingsEffect {
+                    SettingsApplyOutcome {
+                        force_save_settings: false,
                         save_cookies: true,
                         status: Some(Ok("Imported authentication cookies.".to_string())),
-                        ..SettingsEffect::none()
                     }
                 } else {
-                    SettingsEffect::err("No valid cookies or headers found in input.")
+                    SettingsApplyOutcome::err("No valid cookies or headers found in input.")
                 }
             }
-            SettingsEdit::ClearCookies => {
+            SettingsMessage::ClearCookies => {
                 self.clear_all_cookies(cookie_store);
-                SettingsEffect {
+                SettingsApplyOutcome {
+                    force_save_settings: false,
                     save_cookies: true,
                     status: Some(Ok(
                         "Cleared all stored authentication cookies.".to_string()
                     )),
-                    ..SettingsEffect::none()
                 }
             }
-            SettingsEdit::DefaultNameChanged(val) => {
+            SettingsMessage::DefaultNameChanged(val) => {
                 self.update_default_name(settings, val);
-                SettingsEffect::save()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::DeletionPasswordChanged(val) => {
+            SettingsMessage::DeletionPasswordChanged(val) => {
                 self.update_deletion_password(settings, val);
-                SettingsEffect::save()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::SavePostingDefaults => {
+            SettingsMessage::SavePostingDefaults => {
                 self.save_posting_defaults(settings);
-                SettingsEffect::save_ok("Saved posting defaults.")
+                SettingsApplyOutcome::force_save_ok("Saved posting defaults.")
             }
-            SettingsEdit::SiteNameChanged(val) => {
+            SettingsMessage::SelectSite(site_id) => {
+                if settings.site_registry.get_by_id(&site_id).is_some() {
+                    self.selected_site_id = site_id;
+                    self.sync_site_inputs(settings);
+                }
+                SettingsApplyOutcome::none()
+            }
+            SettingsMessage::SetDefaultSite(site_id) => {
+                if settings.site_registry.set_default_site(&site_id) {
+                    self.selected_site_id = site_id.clone();
+                    self.sync_site_inputs(settings);
+                    let name = settings.default_site_config().name.clone();
+                    SettingsApplyOutcome::force_save_ok(format!(
+                        "Set default ChanSite to '{name}' ({site_id})."
+                    ))
+                } else {
+                    SettingsApplyOutcome::err(format!("Unknown ChanSite '{site_id}'."))
+                }
+            }
+            SettingsMessage::SelectedSiteDialectChanged(dialect) => {
+                if !self.selected_site_id.is_builtin() {
+                    self.site_dialect_input = dialect;
+                }
+                SettingsApplyOutcome::none()
+            }
+            SettingsMessage::SiteNameChanged(val) => {
                 self.site_name_input = val;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::SiteApiBaseChanged(val) => {
+            SettingsMessage::SiteApiBaseChanged(val) => {
                 self.site_api_base_input = val;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::SiteImageBaseChanged(val) => {
+            SettingsMessage::SiteImageBaseChanged(val) => {
                 self.site_image_base_input = val;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::SiteStaticBaseChanged(val) => {
+            SettingsMessage::SiteStaticBaseChanged(val) => {
                 self.site_static_base_input = val;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::SiteSysBaseChanged(val) => {
+            SettingsMessage::SiteSysBaseChanged(val) => {
                 self.site_sys_base_input = val;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::SaveSiteConfig => {
+            SettingsMessage::SaveSiteConfig => {
                 let site = self.apply_site_config(settings);
-                SettingsEffect {
-                    save_settings: true,
-                    rebind_client: true,
-                    status: Some(Ok(format!(
-                        "Saved ChanSite '{}' ({}).",
-                        site.name, site.api_base
-                    ))),
-                    ..SettingsEffect::none()
-                }
+                SettingsApplyOutcome::force_save_ok(format!(
+                    "Saved ChanSite '{}' ({}).",
+                    site.name, site.api_base
+                ))
             }
-            SettingsEdit::ResetSiteConfig => {
-                let site = self.reset_site_config(settings);
-                SettingsEffect {
-                    save_settings: true,
-                    rebind_client: true,
-                    status: Some(Ok(format!(
+            SettingsMessage::ResetSiteConfig => {
+                if let Some(preset) = settings.site_registry.reset_site(&self.selected_site_id) {
+                    self.sync_site_inputs(settings);
+                    SettingsApplyOutcome::force_save_ok(format!(
                         "Reset ChanSite endpoints to default ({}).",
-                        site.name
-                    ))),
-                    ..SettingsEffect::none()
+                        preset.name
+                    ))
+                } else {
+                    self.sync_site_inputs(settings);
+                    SettingsApplyOutcome::ok("Reverted unsaved endpoint edits.")
                 }
             }
-            SettingsEdit::ToggleEnforceRateLimits => {
+            SettingsMessage::DeleteSelectedCustomSite => {
+                let target_id = self.selected_site_id.clone();
+                match settings.site_registry.remove_custom_site(&target_id) {
+                    Ok(removed) => {
+                        self.selected_site_id = settings.site_registry.default_site.clone();
+                        self.sync_site_inputs(settings);
+                        SettingsApplyOutcome::force_save_ok(format!(
+                            "Deleted custom ChanSite '{}'.",
+                            removed.name
+                        ))
+                    }
+                    Err(e) => SettingsApplyOutcome::err(e),
+                }
+            }
+            SettingsMessage::ResetSiteRegistry => {
+                settings.site_registry = SiteRegistry::default();
+                self.selected_site_id = settings.site_registry.default_site.clone();
+                self.sync_site_inputs(settings);
+                SettingsApplyOutcome::force_save_ok(
+                    "Reset ChanSite registry to built-in 4chan and 8chan.moe presets.",
+                )
+            }
+            SettingsMessage::NewSiteIdChanged(v) => {
+                self.new_site_id_input = v;
+                SettingsApplyOutcome::none()
+            }
+            SettingsMessage::NewSiteNameChanged(v) => {
+                self.new_site_name_input = v;
+                SettingsApplyOutcome::none()
+            }
+            SettingsMessage::NewSiteDialectSelected(d) => {
+                self.new_site_dialect = d;
+                SettingsApplyOutcome::none()
+            }
+            SettingsMessage::NewSiteApiBaseChanged(v) => {
+                self.new_site_api_base_input = v;
+                SettingsApplyOutcome::none()
+            }
+            SettingsMessage::NewSiteImageBaseChanged(v) => {
+                self.new_site_image_base_input = v;
+                SettingsApplyOutcome::none()
+            }
+            SettingsMessage::NewSiteStaticBaseChanged(v) => {
+                self.new_site_static_base_input = v;
+                SettingsApplyOutcome::none()
+            }
+            SettingsMessage::NewSiteSysBaseChanged(v) => {
+                self.new_site_sys_base_input = v;
+                SettingsApplyOutcome::none()
+            }
+            SettingsMessage::AddCustomSite => {
+                let raw_api = self.new_site_api_base_input.trim().to_string();
+                let derived_host = extract_domain_from_url(&raw_api);
+                if derived_host.is_empty() {
+                    return SettingsApplyOutcome::err(
+                        "Enter a valid API Base URL (e.g. https://boards.example.org) to add a custom ChanSite.",
+                    );
+                }
+                let site_id = if !self.new_site_id_input.trim().is_empty() {
+                    let Some(parsed) = SiteId::parse(&self.new_site_id_input) else {
+                        return SettingsApplyOutcome::err(
+                            "Site ID must use lowercase letters, digits, '.', '_', or '-' (e.g. my-chan).",
+                        );
+                    };
+                    parsed
+                } else {
+                    let seed = if !self.new_site_name_input.trim().is_empty() {
+                        self.new_site_name_input.trim()
+                    } else {
+                        derived_host.as_str()
+                    };
+                    let Some(slug) = SiteId::slugify(seed) else {
+                        return SettingsApplyOutcome::err(
+                            "Could not derive a valid Site ID — enter an explicit Site ID slug.",
+                        );
+                    };
+                    slug
+                };
+                let name = if self.new_site_name_input.trim().is_empty() {
+                    site_id.as_str().to_string()
+                } else {
+                    self.new_site_name_input.trim().to_string()
+                };
+                let fallback_origin = raw_api.trim_end_matches('/').to_string();
+                let opt_origin = |raw: &str| {
+                    let t = raw.trim().trim_end_matches('/');
+                    if t.is_empty() {
+                        fallback_origin.clone()
+                    } else {
+                        t.to_string()
+                    }
+                };
+                let site = ChanSite {
+                    id: site_id,
+                    name: name.clone(),
+                    dialect: self.new_site_dialect,
+                    api_base: fallback_origin.clone(),
+                    image_base: opt_origin(&self.new_site_image_base_input),
+                    static_base: opt_origin(&self.new_site_static_base_input),
+                    sys_base: opt_origin(&self.new_site_sys_base_input),
+                };
+                match settings.site_registry.add_custom_site(site) {
+                    Ok(added_id) => {
+                        self.selected_site_id = added_id.clone();
+                        self.new_site_id_input.clear();
+                        self.new_site_name_input.clear();
+                        self.new_site_api_base_input.clear();
+                        self.new_site_image_base_input.clear();
+                        self.new_site_static_base_input.clear();
+                        self.new_site_sys_base_input.clear();
+                        self.sync_site_inputs(settings);
+                        SettingsApplyOutcome::force_save_ok(format!(
+                            "Added custom ChanSite '{name}' ({added_id})."
+                        ))
+                    }
+                    Err(e) => SettingsApplyOutcome::err(e),
+                }
+            }
+            SettingsMessage::ToggleEnforceRateLimits => {
                 settings.enforce_rate_limits = !settings.enforce_rate_limits;
-                SettingsEffect::save_rate_limits()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::ChanApiMinIntervalInputChanged(val) => {
-                self.chan_api_min_interval_input = val;
-                if self.apply_chan_api_min_interval_input(settings) {
-                    SettingsEffect::save_rate_limits()
-                } else {
-                    SettingsEffect::none()
-                }
-            }
-            SettingsEdit::IncreaseChanApiMinInterval => {
-                self.step_chan_api_min_interval(settings, 50);
-                SettingsEffect::save_rate_limits()
-            }
-            SettingsEdit::DecreaseChanApiMinInterval => {
-                self.step_chan_api_min_interval(settings, -50);
-                SettingsEffect::save_rate_limits()
-            }
-            SettingsEdit::ResetChanApiMinInterval => {
-                settings.chan_api_min_interval_ms = DEFAULT_CHAN_API_MIN_INTERVAL_MS;
-                self.chan_api_min_interval_input = DEFAULT_CHAN_API_MIN_INTERVAL_MS.to_string();
-                SettingsEffect::save_rate_limits_ok("Reset ChanSite API min interval to 1050ms.")
-            }
-            SettingsEdit::ChanMediaMaxConcurrentInputChanged(val) => {
-                self.chan_media_max_concurrent_input = val;
-                if self.apply_chan_media_max_concurrent_input(settings) {
-                    SettingsEffect::save_rate_limits()
-                } else {
-                    SettingsEffect::none()
-                }
-            }
-            SettingsEdit::IncreaseChanMediaMaxConcurrent => {
-                self.step_chan_media_max_concurrent(settings, 1);
-                SettingsEffect::save_rate_limits()
-            }
-            SettingsEdit::DecreaseChanMediaMaxConcurrent => {
-                self.step_chan_media_max_concurrent(settings, -1);
-                SettingsEffect::save_rate_limits()
-            }
-            SettingsEdit::ResetChanMediaMaxConcurrent => {
-                settings.chan_media_max_concurrent = DEFAULT_CHAN_MEDIA_MAX_CONCURRENT;
-                self.chan_media_max_concurrent_input =
-                    DEFAULT_CHAN_MEDIA_MAX_CONCURRENT.to_string();
-                SettingsEffect::save_rate_limits_ok("Reset ChanSite media concurrency to 6.")
-            }
-            SettingsEdit::ArchiveApiMinIntervalInputChanged(val) => {
-                self.archive_api_min_interval_input = val;
-                if self.apply_archive_api_min_interval_input(settings) {
-                    SettingsEffect::save_rate_limits()
-                } else {
-                    SettingsEffect::none()
-                }
-            }
-            SettingsEdit::IncreaseArchiveApiMinInterval => {
-                self.step_archive_api_min_interval(settings, 100);
-                SettingsEffect::save_rate_limits()
-            }
-            SettingsEdit::DecreaseArchiveApiMinInterval => {
-                self.step_archive_api_min_interval(settings, -100);
-                SettingsEffect::save_rate_limits()
-            }
-            SettingsEdit::ResetArchiveApiMinInterval => {
-                settings.archive_api_min_interval_ms = DEFAULT_ARCHIVE_API_MIN_INTERVAL_MS;
-                self.archive_api_min_interval_input =
-                    DEFAULT_ARCHIVE_API_MIN_INTERVAL_MS.to_string();
-                SettingsEffect::save_rate_limits_ok(
-                    "Reset ExternalArchive API min interval to 1500ms.",
-                )
-            }
-            SettingsEdit::ArchiveMediaMaxConcurrentInputChanged(val) => {
-                self.archive_media_max_concurrent_input = val;
-                if self.apply_archive_media_max_concurrent_input(settings) {
-                    SettingsEffect::save_rate_limits()
-                } else {
-                    SettingsEffect::none()
-                }
-            }
-            SettingsEdit::IncreaseArchiveMediaMaxConcurrent => {
-                self.step_archive_media_max_concurrent(settings, 1);
-                SettingsEffect::save_rate_limits()
-            }
-            SettingsEdit::DecreaseArchiveMediaMaxConcurrent => {
-                self.step_archive_media_max_concurrent(settings, -1);
-                SettingsEffect::save_rate_limits()
-            }
-            SettingsEdit::ResetArchiveMediaMaxConcurrent => {
-                settings.archive_media_max_concurrent = DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT;
-                self.archive_media_max_concurrent_input =
-                    DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT.to_string();
-                SettingsEffect::save_rate_limits_ok(
-                    "Reset ExternalArchive media concurrency to 3.",
-                )
-            }
-            SettingsEdit::ResetRateLimits => {
+            SettingsMessage::ResetRateLimits => {
                 self.reset_rate_limits(settings);
-                SettingsEffect::save_rate_limits_ok(
+                SettingsApplyOutcome::force_save_ok(
                     "Reset network rate limits and concurrency to defaults.",
                 )
             }
-            SettingsEdit::ToggleShowArchiveSubposts => {
+            SettingsMessage::ToggleShowArchiveSubposts => {
                 settings.show_archive_subposts = !settings.show_archive_subposts;
-                SettingsEffect {
-                    save_settings: true,
-                    sync_archive_subpost_visibility: true,
-                    ..SettingsEffect::none()
-                }
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::SelectExternalArchiveProvider(id) => {
+            SettingsMessage::SelectExternalArchiveProvider(id) => {
                 self.selected_archive_provider_id = id;
                 self.sync_external_archive_inputs(settings);
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::ToggleSelectedArchiveProviderEnabled => {
+            SettingsMessage::ToggleSelectedArchiveProviderEnabled => {
                 if let Some(p) = settings
                     .external_archives
                     .iter_mut()
@@ -2117,12 +2232,12 @@ impl<C: CommentContent> ChanSettingsState<C> {
                         if p.enabled { "Enabled" } else { "Disabled" },
                         p.name
                     );
-                    SettingsEffect::save_archives_ok(msg)
+                    SettingsApplyOutcome::force_save_ok(msg)
                 } else {
-                    SettingsEffect::none()
+                    SettingsApplyOutcome::none()
                 }
             }
-            SettingsEdit::MoveSelectedArchiveProviderUp => {
+            SettingsMessage::MoveSelectedArchiveProviderUp => {
                 if let Some(idx) = settings
                     .external_archives
                     .iter()
@@ -2130,16 +2245,16 @@ impl<C: CommentContent> ChanSettingsState<C> {
                     && idx > 0
                 {
                     settings.external_archives.swap(idx, idx - 1);
-                    SettingsEffect::save_archives_ok(format!(
+                    SettingsApplyOutcome::force_save_ok(format!(
                         "Moved '{}' to priority #{}.",
                         settings.external_archives[idx - 1].name,
                         idx
                     ))
                 } else {
-                    SettingsEffect::none()
+                    SettingsApplyOutcome::none()
                 }
             }
-            SettingsEdit::MoveSelectedArchiveProviderDown => {
+            SettingsMessage::MoveSelectedArchiveProviderDown => {
                 if let Some(idx) = settings
                     .external_archives
                     .iter()
@@ -2147,40 +2262,40 @@ impl<C: CommentContent> ChanSettingsState<C> {
                     && idx + 1 < settings.external_archives.len()
                 {
                     settings.external_archives.swap(idx, idx + 1);
-                    SettingsEffect::save_archives_ok(format!(
+                    SettingsApplyOutcome::force_save_ok(format!(
                         "Moved '{}' to priority #{}.",
                         settings.external_archives[idx + 1].name,
                         idx + 2
                     ))
                 } else {
-                    SettingsEffect::none()
+                    SettingsApplyOutcome::none()
                 }
             }
-            SettingsEdit::SelectedArchiveNameChanged(v) => {
+            SettingsMessage::SelectedArchiveNameChanged(v) => {
                 self.selected_archive_name_input = v;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::SelectedArchiveBaseUrlChanged(v) => {
+            SettingsMessage::SelectedArchiveBaseUrlChanged(v) => {
                 self.selected_archive_base_url_input = v;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::SelectedArchiveBoardsChanged(v) => {
+            SettingsMessage::SelectedArchiveBoardsChanged(v) => {
                 self.selected_archive_boards_input = v;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::SelectedArchiveFilesChanged(v) => {
+            SettingsMessage::SelectedArchiveFilesChanged(v) => {
                 self.selected_archive_files_input = v;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::SelectedArchiveIntervalOverrideChanged(v) => {
+            SettingsMessage::SelectedArchiveIntervalOverrideChanged(v) => {
                 self.selected_archive_interval_override_input = v;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::SaveSelectedArchiveProvider => {
+            SettingsMessage::SaveSelectedArchiveProvider => {
                 let raw_base = self.selected_archive_base_url_input.trim().to_string();
                 let derived_dom = extract_domain_from_url(&raw_base);
                 if derived_dom.is_empty() {
-                    return SettingsEffect::err(
+                    return SettingsApplyOutcome::err(
                         "Please enter a valid Base URL or domain for the ExternalArchive provider.",
                     );
                 }
@@ -2198,7 +2313,7 @@ impl<C: CommentContent> ChanSettingsState<C> {
                     {
                         Ok(ms) => Some(AppSettings::clamp_api_min_interval_ms(ms)),
                         Err(_) => {
-                            return SettingsEffect::err(
+                            return SettingsApplyOutcome::err(
                                 "Interval override must be an integer in milliseconds (or blank for default).",
                             );
                         }
@@ -2222,14 +2337,14 @@ impl<C: CommentContent> ChanSettingsState<C> {
                     let saved_name = p.name.clone();
                     let saved_domain = p.domain.clone();
                     self.sync_external_archive_inputs(settings);
-                    SettingsEffect::save_archives_ok(format!(
+                    SettingsApplyOutcome::force_save_ok(format!(
                         "Saved ExternalArchive '{saved_name}' ({saved_domain})."
                     ))
                 } else {
-                    SettingsEffect::err("Select an ExternalArchive provider to save.")
+                    SettingsApplyOutcome::err("Select an ExternalArchive provider to save.")
                 }
             }
-            SettingsEdit::DeleteSelectedArchiveProvider => {
+            SettingsMessage::DeleteSelectedArchiveProvider => {
                 if let Some(idx) = settings
                     .external_archives
                     .iter()
@@ -2237,35 +2352,35 @@ impl<C: CommentContent> ChanSettingsState<C> {
                 {
                     let removed = settings.external_archives.remove(idx);
                     self.sync_external_archive_inputs(settings);
-                    SettingsEffect::save_archives_ok(format!(
+                    SettingsApplyOutcome::force_save_ok(format!(
                         "Deleted ExternalArchive '{}'.",
                         removed.name
                     ))
                 } else {
-                    SettingsEffect::none()
+                    SettingsApplyOutcome::none()
                 }
             }
-            SettingsEdit::NewArchiveNameChanged(v) => {
+            SettingsMessage::NewArchiveNameChanged(v) => {
                 self.new_archive_name_input = v;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::NewArchiveBaseUrlChanged(v) => {
+            SettingsMessage::NewArchiveBaseUrlChanged(v) => {
                 self.new_archive_base_url_input = v;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::NewArchiveBoardsChanged(v) => {
+            SettingsMessage::NewArchiveBoardsChanged(v) => {
                 self.new_archive_boards_input = v;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::NewArchiveFilesChanged(v) => {
+            SettingsMessage::NewArchiveFilesChanged(v) => {
                 self.new_archive_files_input = v;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::AddCustomArchiveProvider => {
+            SettingsMessage::AddCustomArchiveProvider => {
                 let raw_base = self.new_archive_base_url_input.trim().to_string();
                 let domain = extract_domain_from_url(&raw_base);
                 if domain.is_empty() {
-                    return SettingsEffect::err(
+                    return SettingsApplyOutcome::err(
                         "Enter a Base URL (e.g. https://archive.example.org) to add a custom FoolFuuka archive.",
                     );
                 }
@@ -2300,11 +2415,11 @@ impl<C: CommentContent> ChanSettingsState<C> {
                 self.new_archive_boards_input.clear();
                 self.new_archive_files_input.clear();
                 self.sync_external_archive_inputs(settings);
-                SettingsEffect::save_archives_ok(format!(
+                SettingsApplyOutcome::force_save_ok(format!(
                     "Added custom FoolFuuka ExternalArchive '{name}' ({domain})."
                 ))
             }
-            SettingsEdit::ResetExternalArchiveProviders => {
+            SettingsMessage::ResetExternalArchiveProviders => {
                 settings.external_archives = default_external_archive_providers();
                 self.selected_archive_provider_id = settings
                     .external_archives
@@ -2312,251 +2427,45 @@ impl<C: CommentContent> ChanSettingsState<C> {
                     .map(|p| p.id.clone())
                     .unwrap_or_default();
                 self.sync_external_archive_inputs(settings);
-                SettingsEffect::save_archives_ok(
+                SettingsApplyOutcome::force_save_ok(
                     "Reset ExternalArchive providers to built-in FoolFuuka defaults.",
                 )
             }
-            SettingsEdit::ArchivesJsonPathChanged(v) => {
+            SettingsMessage::ArchivesJsonPathChanged(v) => {
                 self.archives_json_path_input = v;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::ImportArchivesJsonRaw {
-                raw_json,
-                clear_paste_input,
-            } => match import_4chan_x_archives_json(
-                &mut settings.external_archives,
-                &raw_json,
-                MIN_API_MIN_INTERVAL_MS,
-                MAX_API_MIN_INTERVAL_MS,
-            ) {
-                Ok(report) => {
-                    if clear_paste_input {
-                        self.archives_json_paste_input.clear();
-                    }
-                    self.sync_external_archive_inputs(settings);
-                    SettingsEffect::save_archives_ok(report.summary_message())
+            SettingsMessage::ArchivesJsonFileLoaded { path, result } => match result {
+                Ok(raw_json) => self.import_archives_json_raw(settings, &raw_json, false),
+                Err(e) => {
+                    SettingsApplyOutcome::err(format!("Failed to read {}: {e}", path.display()))
                 }
-                Err(e) => SettingsEffect::err(e),
             },
-            SettingsEdit::ArchivesJsonPasteChanged(v) => {
+            SettingsMessage::ArchivesJsonPasteChanged(v) => {
                 self.archives_json_paste_input = v;
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
-            SettingsEdit::ImportArchivesJsonPasted => {
+            SettingsMessage::ImportArchivesJsonPasted => {
                 let raw_json = self.archives_json_paste_input.clone();
-                self.apply_edit(
-                    settings,
-                    cookie_store,
-                    default_storage,
-                    default_screenshots,
-                    SettingsEdit::ImportArchivesJsonRaw {
-                        raw_json,
-                        clear_paste_input: true,
-                    },
-                )
+                self.import_archives_json_raw(settings, &raw_json, true)
             }
-            SettingsEdit::ClearArchivesJsonPaste => {
+            SettingsMessage::ClearArchivesJsonPaste => {
                 self.archives_json_paste_input.clear();
-                SettingsEffect::none()
+                SettingsApplyOutcome::none()
             }
+            SettingsMessage::BrowseStorageDirectory
+            | SettingsMessage::OpenStorageDirectoryInFileManager
+            | SettingsMessage::BrowseScreenshotsDirectory
+            | SettingsMessage::OpenScreenshotsDirectoryInFileManager
+            | SettingsMessage::LoginPass
+            | SettingsMessage::OpenEmailVerificationSignIn
+            | SettingsMessage::ArchivesJsonFilePicked(_)
+            | SettingsMessage::ImportArchivesJsonFromFile
+            | SettingsMessage::PasteDomainCookiesFromClipboard { .. }
+            | SettingsMessage::ImportDomainCookiesFromBrowser { .. }
+            | SettingsMessage::OpenPrivacySettings => SettingsApplyOutcome::none(),
         }
     }
-}
-
-/// Side-effect summary returned by [`ChanSettingsState::apply_edit`] so the GUI layer can
-/// persist settings/cookies, rebind `ArchiveStore`/`ChanClient`, recompile filters, and publish
-/// status feedback through one funnel.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SettingsEffect {
-    pub save_settings: bool,
-    pub save_cookies: bool,
-    pub recompile_filters: bool,
-    pub rebind_archive: bool,
-    pub rebind_client: bool,
-    pub update_rate_limits: bool,
-    pub sync_external_archives: bool,
-    pub sync_archive_subpost_visibility: bool,
-    pub ensure_dirs: Vec<PathBuf>,
-    pub status: Option<Result<String, String>>,
-}
-
-impl SettingsEffect {
-    pub const fn none() -> Self {
-        Self {
-            save_settings: false,
-            save_cookies: false,
-            recompile_filters: false,
-            rebind_archive: false,
-            rebind_client: false,
-            update_rate_limits: false,
-            sync_external_archives: false,
-            sync_archive_subpost_visibility: false,
-            ensure_dirs: Vec::new(),
-            status: None,
-        }
-    }
-
-    pub fn save_rate_limits() -> Self {
-        Self {
-            save_settings: true,
-            update_rate_limits: true,
-            ..Self::none()
-        }
-    }
-
-    pub fn save_rate_limits_ok(msg: impl Into<String>) -> Self {
-        Self {
-            save_settings: true,
-            update_rate_limits: true,
-            status: Some(Ok(msg.into())),
-            ..Self::none()
-        }
-    }
-
-    pub fn save_archives_ok(msg: impl Into<String>) -> Self {
-        Self {
-            save_settings: true,
-            update_rate_limits: true,
-            sync_external_archives: true,
-            status: Some(Ok(msg.into())),
-            ..Self::none()
-        }
-    }
-
-    pub fn save() -> Self {
-        Self {
-            save_settings: true,
-            ..Self::none()
-        }
-    }
-
-    pub fn save_ok(msg: impl Into<String>) -> Self {
-        Self {
-            save_settings: true,
-            status: Some(Ok(msg.into())),
-            ..Self::none()
-        }
-    }
-
-    pub fn err(msg: impl Into<String>) -> Self {
-        Self {
-            status: Some(Err(msg.into())),
-            ..Self::none()
-        }
-    }
-}
-
-/// Toolkit-free synchronous settings transition handled by [`ChanSettingsState::apply_edit`].
-#[derive(Debug, Clone)]
-pub enum SettingsEdit {
-    StorageInputChanged(String),
-    StorageDirectoryPicked(Option<PathBuf>),
-    SaveStorageDirectory,
-    ResetStorageDirectoryToDefault,
-    ToggleAutoArchive,
-    ToggleAutoUpdate,
-    ToggleAutoScrollAtBottom,
-    ToggleAutoScrollBackgroundAtBottom,
-    ToggleScreenshotSaveToArchive,
-    ToggleScreenshotCopyToClipboard,
-    ScreenshotStorageModeSelected(ScreenshotStorageMode),
-    ScreenshotsInputChanged(String),
-    ScreenshotsDirectoryPicked(Option<PathBuf>),
-    SaveScreenshotsDirectory,
-    ResetScreenshotsDirectoryToDefault,
-    ScreenshotThreadTemplateChanged(String),
-    ScreenshotContainerTemplateChanged(String),
-    ScreenshotTargetSingleChanged(String),
-    ScreenshotTargetSelectedChanged(String),
-    ScreenshotTargetFullChanged(String),
-    SaveScreenshotFilenameConfig,
-    ResetScreenshotFilenameConfig,
-    AutoUpdateIntervalInputChanged(String),
-    IncreaseAutoUpdateInterval,
-    DecreaseAutoUpdateInterval,
-    ResetAutoUpdateInterval,
-    PostFontSizeInputChanged(String),
-    IncreasePostFontSize,
-    DecreasePostFontSize,
-    ResetPostFontSize,
-    OpCommentMaxHeightInputChanged(String),
-    IncreaseOpCommentMaxHeight,
-    DecreaseOpCommentMaxHeight,
-    ResetOpCommentMaxHeight,
-    PostCardWidthModeSelected(PostCardWidthMode),
-    GalleryLayoutModeSelected(GalleryLayoutMode),
-    PostCardMaxWidthInputChanged(String),
-    IncreasePostCardMaxWidth,
-    DecreasePostCardMaxWidth,
-    ZeroPostCardMaxWidth,
-    ResetPostCardMaxWidth,
-    FilterCategorySelected(String),
-    UpdatePostFilter {
-        category: String,
-        filter_text: String,
-    },
-    ClearFilterCategory(String),
-    SavePostFilters,
-    PassTokenChanged(String),
-    PassPinChanged(String),
-    PassLoginCompleted(Result<crate::model::api::PassAuthOutcome, String>),
-    RawCookieInputChanged(String),
-    ImportRawCookies,
-    ClearCookies,
-    DefaultNameChanged(String),
-    DeletionPasswordChanged(String),
-    SavePostingDefaults,
-    SiteNameChanged(String),
-    SiteApiBaseChanged(String),
-    SiteImageBaseChanged(String),
-    SiteStaticBaseChanged(String),
-    SiteSysBaseChanged(String),
-    SaveSiteConfig,
-    ResetSiteConfig,
-    ToggleEnforceRateLimits,
-    ChanApiMinIntervalInputChanged(String),
-    IncreaseChanApiMinInterval,
-    DecreaseChanApiMinInterval,
-    ResetChanApiMinInterval,
-    ChanMediaMaxConcurrentInputChanged(String),
-    IncreaseChanMediaMaxConcurrent,
-    DecreaseChanMediaMaxConcurrent,
-    ResetChanMediaMaxConcurrent,
-    ArchiveApiMinIntervalInputChanged(String),
-    IncreaseArchiveApiMinInterval,
-    DecreaseArchiveApiMinInterval,
-    ResetArchiveApiMinInterval,
-    ArchiveMediaMaxConcurrentInputChanged(String),
-    IncreaseArchiveMediaMaxConcurrent,
-    DecreaseArchiveMediaMaxConcurrent,
-    ResetArchiveMediaMaxConcurrent,
-    ResetRateLimits,
-    ToggleShowArchiveSubposts,
-    SelectExternalArchiveProvider(String),
-    ToggleSelectedArchiveProviderEnabled,
-    MoveSelectedArchiveProviderUp,
-    MoveSelectedArchiveProviderDown,
-    SelectedArchiveNameChanged(String),
-    SelectedArchiveBaseUrlChanged(String),
-    SelectedArchiveBoardsChanged(String),
-    SelectedArchiveFilesChanged(String),
-    SelectedArchiveIntervalOverrideChanged(String),
-    SaveSelectedArchiveProvider,
-    DeleteSelectedArchiveProvider,
-    NewArchiveNameChanged(String),
-    NewArchiveBaseUrlChanged(String),
-    NewArchiveBoardsChanged(String),
-    NewArchiveFilesChanged(String),
-    AddCustomArchiveProvider,
-    ResetExternalArchiveProviders,
-    ArchivesJsonPathChanged(String),
-    ImportArchivesJsonRaw {
-        raw_json: String,
-        clear_paste_input: bool,
-    },
-    ArchivesJsonPasteChanged(String),
-    ImportArchivesJsonPasted,
-    ClearArchivesJsonPaste,
 }
 
 /// Toolkit-free settings message emitted by [`chan_settings_section_spec`] and handled by `ChanPlugin`.
@@ -2588,25 +2497,18 @@ pub enum SettingsMessage {
     ScreenshotTargetFullChanged(String),
     SaveScreenshotFilenameConfig,
     ResetScreenshotFilenameConfig,
-    AutoUpdateIntervalInputChanged(String),
-    IncreaseAutoUpdateInterval,
-    DecreaseAutoUpdateInterval,
-    ResetAutoUpdateInterval,
-    PostFontSizeInputChanged(String),
-    IncreasePostFontSize,
-    DecreasePostFontSize,
-    ResetPostFontSize,
-    OpCommentMaxHeightInputChanged(String),
-    IncreaseOpCommentMaxHeight,
-    DecreaseOpCommentMaxHeight,
-    ResetOpCommentMaxHeight,
+    NumericInputChanged {
+        field: SettingsNumericField,
+        value: String,
+    },
+    StepNumeric {
+        field: SettingsNumericField,
+        steps: i32,
+    },
+    SetNumericZero(SettingsNumericField),
+    ResetNumeric(SettingsNumericField),
     PostCardWidthModeSelected(PostCardWidthMode),
     GalleryLayoutModeSelected(GalleryLayoutMode),
-    PostCardMaxWidthInputChanged(String),
-    IncreasePostCardMaxWidth,
-    DecreasePostCardMaxWidth,
-    ZeroPostCardMaxWidth,
-    ResetPostCardMaxWidth,
     FilterCategorySelected(String),
     UpdatePostFilter {
         category: String,
@@ -2625,6 +2527,9 @@ pub enum SettingsMessage {
     DefaultNameChanged(String),
     DeletionPasswordChanged(String),
     SavePostingDefaults,
+    SelectSite(SiteId),
+    SetDefaultSite(SiteId),
+    SelectedSiteDialectChanged(ChanDialect),
     SiteNameChanged(String),
     SiteApiBaseChanged(String),
     SiteImageBaseChanged(String),
@@ -2632,23 +2537,17 @@ pub enum SettingsMessage {
     SiteSysBaseChanged(String),
     SaveSiteConfig,
     ResetSiteConfig,
+    DeleteSelectedCustomSite,
+    ResetSiteRegistry,
+    NewSiteIdChanged(String),
+    NewSiteNameChanged(String),
+    NewSiteDialectSelected(ChanDialect),
+    NewSiteApiBaseChanged(String),
+    NewSiteImageBaseChanged(String),
+    NewSiteStaticBaseChanged(String),
+    NewSiteSysBaseChanged(String),
+    AddCustomSite,
     ToggleEnforceRateLimits,
-    ChanApiMinIntervalInputChanged(String),
-    IncreaseChanApiMinInterval,
-    DecreaseChanApiMinInterval,
-    ResetChanApiMinInterval,
-    ChanMediaMaxConcurrentInputChanged(String),
-    IncreaseChanMediaMaxConcurrent,
-    DecreaseChanMediaMaxConcurrent,
-    ResetChanMediaMaxConcurrent,
-    ArchiveApiMinIntervalInputChanged(String),
-    IncreaseArchiveApiMinInterval,
-    DecreaseArchiveApiMinInterval,
-    ResetArchiveApiMinInterval,
-    ArchiveMediaMaxConcurrentInputChanged(String),
-    IncreaseArchiveMediaMaxConcurrent,
-    DecreaseArchiveMediaMaxConcurrent,
-    ResetArchiveMediaMaxConcurrent,
     ResetRateLimits,
     ToggleShowArchiveSubposts,
     SelectExternalArchiveProvider(String),
@@ -2723,11 +2622,58 @@ fn domain_cookie_status_badge(
     }
 }
 
+struct NumericStepperUiSpec<'a> {
+    field: SettingsNumericField,
+    label: &'a str,
+    description: &'a str,
+    value_display: String,
+    placeholder: &'a str,
+    input_width_px: f32,
+    decrement_label: &'a str,
+    can_decrement: bool,
+    increment_label: &'a str,
+    can_increment: bool,
+    extra_chips: Vec<bough_runtime::SettingsButtonSpec<SettingsMessage>>,
+    show_reset: bool,
+}
+
+fn numeric_stepper_control(
+    state: &ChanSettingsState,
+    spec: NumericStepperUiSpec<'_>,
+) -> bough_runtime::SettingsControlSpec<SettingsMessage> {
+    use bough_runtime::{SettingsButtonSpec, SettingsControlSpec, SettingsInlineInput};
+
+    let field = spec.field;
+    SettingsControlSpec::Stepper {
+        label: spec.label.to_string(),
+        description: Some(spec.description.to_string()),
+        value_display: spec.value_display,
+        inline_input: Some(SettingsInlineInput::new(
+            state.numeric_input(field),
+            spec.placeholder,
+            spec.input_width_px,
+            move |value| SettingsMessage::NumericInputChanged { field, value },
+        )),
+        decrement_label: spec.decrement_label.to_string(),
+        on_decrement: spec
+            .can_decrement
+            .then_some(SettingsMessage::StepNumeric { field, steps: -1 }),
+        increment_label: spec.increment_label.to_string(),
+        on_increment: spec
+            .can_increment
+            .then_some(SettingsMessage::StepNumeric { field, steps: 1 }),
+        extra_chips: spec.extra_chips,
+        reset: spec
+            .show_reset
+            .then(|| SettingsButtonSpec::chip("Reset", SettingsMessage::ResetNumeric(field))),
+    }
+}
+
 /// Builds the 100% declarative [`bough_runtime::SettingsSectionSpec`] for any of the six
 /// `ChanPlugin` settings sections (`general`, `auth`, `storage`, `external_archives`, `screenshots`, `filters`).
 pub fn chan_settings_section_spec(
     section_id: &str,
-    state: &ChanSettingsState<String>,
+    state: &ChanSettingsState,
     settings: &AppSettings,
     default_storage_dir: &Path,
     default_screenshots_dir: &Path,
@@ -2743,12 +2689,12 @@ pub fn chan_settings_section_spec(
 }
 
 fn build_external_archives_section_spec(
-    state: &ChanSettingsState<String>,
+    state: &ChanSettingsState,
     settings: &AppSettings,
 ) -> bough_runtime::SettingsSectionSpec<SettingsMessage> {
     use bough_runtime::{
         SettingsBadgeSpec, SettingsButtonSpec, SettingsCardSpec, SettingsControlSpec,
-        SettingsInlineInput, SettingsSectionSpec, SettingsTone,
+        SettingsSectionSpec, SettingsTone,
     };
 
     let eff_chan_ms = settings.effective_chan_api_min_interval_ms();
@@ -2763,10 +2709,7 @@ fn build_external_archives_section_spec(
         || eff_arch_conc != DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT;
 
     let status_badge = if settings.enforce_rate_limits {
-        SettingsBadgeSpec::new(
-            "✓ Enforcing Per-Origin Pacing",
-            SettingsTone::Success,
-        )
+        SettingsBadgeSpec::new("✓ Enforcing Per-Origin Pacing", SettingsTone::Success)
     } else {
         SettingsBadgeSpec::new(
             "⚡ Bypassing Client Spacing (429 Retry-After Active)",
@@ -2793,105 +2736,74 @@ fn build_external_archives_section_spec(
                 settings.enforce_rate_limits,
                 |_| SettingsMessage::ToggleEnforceRateLimits,
             ),
-            SettingsControlSpec::Stepper {
-                label: "ChanSite API Min Interval".to_string(),
-                description: Some(
-                    "Minimum spacing in milliseconds between live imageboard JSON API requests (default 1050ms; repeated background polls of the same thread also enforce >= 10s)."
-                        .to_string(),
-                ),
-                value_display: format!("{eff_chan_ms}ms"),
-                inline_input: Some(SettingsInlineInput::new(
-                    &state.chan_api_min_interval_input,
-                    "1050",
-                    64.0,
-                    SettingsMessage::ChanApiMinIntervalInputChanged,
-                )),
-                decrement_label: "−50ms".to_string(),
-                on_decrement: (eff_chan_ms > MIN_API_MIN_INTERVAL_MS)
-                    .then_some(SettingsMessage::DecreaseChanApiMinInterval),
-                increment_label: "+50ms".to_string(),
-                on_increment: (eff_chan_ms < MAX_API_MIN_INTERVAL_MS)
-                    .then_some(SettingsMessage::IncreaseChanApiMinInterval),
-                extra_chips: Vec::new(),
-                reset: (eff_chan_ms != DEFAULT_CHAN_API_MIN_INTERVAL_MS).then(|| {
-                    SettingsButtonSpec::chip("Reset", SettingsMessage::ResetChanApiMinInterval)
-                }),
-            },
-            SettingsControlSpec::Stepper {
-                label: "ChanSite Media Max Concurrent".to_string(),
-                description: Some(
-                    "Maximum simultaneous thumbnail and original media downloads from the primary imageboard CDN (default 6)."
-                        .to_string(),
-                ),
-                value_display: format!("{eff_chan_conc}"),
-                inline_input: Some(SettingsInlineInput::new(
-                    &state.chan_media_max_concurrent_input,
-                    "6",
-                    48.0,
-                    SettingsMessage::ChanMediaMaxConcurrentInputChanged,
-                )),
-                decrement_label: "−1".to_string(),
-                on_decrement: (eff_chan_conc > MIN_MEDIA_MAX_CONCURRENT)
-                    .then_some(SettingsMessage::DecreaseChanMediaMaxConcurrent),
-                increment_label: "+1".to_string(),
-                on_increment: (eff_chan_conc < MAX_MEDIA_MAX_CONCURRENT)
-                    .then_some(SettingsMessage::IncreaseChanMediaMaxConcurrent),
-                extra_chips: Vec::new(),
-                reset: (eff_chan_conc != DEFAULT_CHAN_MEDIA_MAX_CONCURRENT).then(|| {
-                    SettingsButtonSpec::chip("Reset", SettingsMessage::ResetChanMediaMaxConcurrent)
-                }),
-            },
-            SettingsControlSpec::Stepper {
-                label: "ExternalArchive API Min Interval".to_string(),
-                description: Some(
-                    "Default minimum spacing in milliseconds per third-party ExternalArchive JSON API domain (default 1500ms, burst 2)."
-                        .to_string(),
-                ),
-                value_display: format!("{eff_arch_ms}ms"),
-                inline_input: Some(SettingsInlineInput::new(
-                    &state.archive_api_min_interval_input,
-                    "1500",
-                    64.0,
-                    SettingsMessage::ArchiveApiMinIntervalInputChanged,
-                )),
-                decrement_label: "−100ms".to_string(),
-                on_decrement: (eff_arch_ms > MIN_API_MIN_INTERVAL_MS)
-                    .then_some(SettingsMessage::DecreaseArchiveApiMinInterval),
-                increment_label: "+100ms".to_string(),
-                on_increment: (eff_arch_ms < MAX_API_MIN_INTERVAL_MS)
-                    .then_some(SettingsMessage::IncreaseArchiveApiMinInterval),
-                extra_chips: Vec::new(),
-                reset: (eff_arch_ms != DEFAULT_ARCHIVE_API_MIN_INTERVAL_MS).then(|| {
-                    SettingsButtonSpec::chip("Reset", SettingsMessage::ResetArchiveApiMinInterval)
-                }),
-            },
-            SettingsControlSpec::Stepper {
-                label: "ExternalArchive Media Max Concurrent".to_string(),
-                description: Some(
-                    "Maximum simultaneous thumbnail and media downloads per ExternalArchive host (default 3)."
-                        .to_string(),
-                ),
-                value_display: format!("{eff_arch_conc}"),
-                inline_input: Some(SettingsInlineInput::new(
-                    &state.archive_media_max_concurrent_input,
-                    "3",
-                    48.0,
-                    SettingsMessage::ArchiveMediaMaxConcurrentInputChanged,
-                )),
-                decrement_label: "−1".to_string(),
-                on_decrement: (eff_arch_conc > MIN_MEDIA_MAX_CONCURRENT)
-                    .then_some(SettingsMessage::DecreaseArchiveMediaMaxConcurrent),
-                increment_label: "+1".to_string(),
-                on_increment: (eff_arch_conc < MAX_MEDIA_MAX_CONCURRENT)
-                    .then_some(SettingsMessage::IncreaseArchiveMediaMaxConcurrent),
-                extra_chips: Vec::new(),
-                reset: (eff_arch_conc != DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT).then(|| {
-                    SettingsButtonSpec::chip(
-                        "Reset",
-                        SettingsMessage::ResetArchiveMediaMaxConcurrent,
-                    )
-                }),
-            },
+            numeric_stepper_control(
+                state,
+                NumericStepperUiSpec {
+                    field: SettingsNumericField::ChanApiMinIntervalMs,
+                    label: "ChanSite API Min Interval",
+                    description: "Minimum spacing in milliseconds between live imageboard JSON API requests (default 1050ms; repeated background polls of the same thread also enforce >= 10s).",
+                    value_display: format!("{eff_chan_ms}ms"),
+                    placeholder: "1050",
+                    input_width_px: 64.0,
+                    decrement_label: "−50ms",
+                    can_decrement: eff_chan_ms > MIN_API_MIN_INTERVAL_MS,
+                    increment_label: "+50ms",
+                    can_increment: eff_chan_ms < MAX_API_MIN_INTERVAL_MS,
+                    extra_chips: Vec::new(),
+                    show_reset: eff_chan_ms != DEFAULT_CHAN_API_MIN_INTERVAL_MS,
+                },
+            ),
+            numeric_stepper_control(
+                state,
+                NumericStepperUiSpec {
+                    field: SettingsNumericField::ChanMediaMaxConcurrent,
+                    label: "ChanSite Media Max Concurrent",
+                    description: "Maximum simultaneous thumbnail and original media downloads from the primary imageboard CDN (default 6).",
+                    value_display: format!("{eff_chan_conc}"),
+                    placeholder: "6",
+                    input_width_px: 48.0,
+                    decrement_label: "−1",
+                    can_decrement: eff_chan_conc > MIN_MEDIA_MAX_CONCURRENT,
+                    increment_label: "+1",
+                    can_increment: eff_chan_conc < MAX_MEDIA_MAX_CONCURRENT,
+                    extra_chips: Vec::new(),
+                    show_reset: eff_chan_conc != DEFAULT_CHAN_MEDIA_MAX_CONCURRENT,
+                },
+            ),
+            numeric_stepper_control(
+                state,
+                NumericStepperUiSpec {
+                    field: SettingsNumericField::ArchiveApiMinIntervalMs,
+                    label: "ExternalArchive API Min Interval",
+                    description: "Default minimum spacing in milliseconds per third-party ExternalArchive JSON API domain (default 1500ms, burst 2).",
+                    value_display: format!("{eff_arch_ms}ms"),
+                    placeholder: "1500",
+                    input_width_px: 64.0,
+                    decrement_label: "−100ms",
+                    can_decrement: eff_arch_ms > MIN_API_MIN_INTERVAL_MS,
+                    increment_label: "+100ms",
+                    can_increment: eff_arch_ms < MAX_API_MIN_INTERVAL_MS,
+                    extra_chips: Vec::new(),
+                    show_reset: eff_arch_ms != DEFAULT_ARCHIVE_API_MIN_INTERVAL_MS,
+                },
+            ),
+            numeric_stepper_control(
+                state,
+                NumericStepperUiSpec {
+                    field: SettingsNumericField::ArchiveMediaMaxConcurrent,
+                    label: "ExternalArchive Media Max Concurrent",
+                    description: "Maximum simultaneous thumbnail and media downloads per ExternalArchive host (default 3).",
+                    value_display: format!("{eff_arch_conc}"),
+                    placeholder: "3",
+                    input_width_px: 48.0,
+                    decrement_label: "−1",
+                    can_decrement: eff_arch_conc > MIN_MEDIA_MAX_CONCURRENT,
+                    increment_label: "+1",
+                    can_increment: eff_arch_conc < MAX_MEDIA_MAX_CONCURRENT,
+                    extra_chips: Vec::new(),
+                    show_reset: eff_arch_conc != DEFAULT_ARCHIVE_MEDIA_MAX_CONCURRENT,
+                },
+            ),
         ],
     )
     .with_subtitle(
@@ -2970,7 +2882,7 @@ fn build_external_archives_section_spec(
 
     let cookie_target_domain = selected_provider
         .and_then(|p| p.cookie_domain_spec().map(|s| s.primary_domain))
-        .unwrap_or_else(|| settings.site.primary_cookie_domain());
+        .unwrap_or_else(|| settings.default_site_config().primary_cookie_domain());
     registry_controls.push(SettingsControlSpec::ButtonRow {
         label: Some("Cloudflare Clearance & Origin Cookies".to_string()),
         description: Some(
@@ -3124,10 +3036,11 @@ fn build_external_archives_section_spec(
     }
 
     let providers_modified = settings.external_archives != default_external_archive_providers();
-    let mut registry_card = SettingsCardSpec::new("ExternalArchive Registry (FoolFuuka)", registry_controls)
-        .with_subtitle(
-            "Ordered fallback registry queried for cold-404 recovery, warm-404 tail catch-up, and cross-thread deadlinks.",
-        );
+    let mut registry_card =
+        SettingsCardSpec::new("ExternalArchive Registry (FoolFuuka)", registry_controls)
+            .with_subtitle(
+                "Ordered fallback registry queried for cold-404 recovery, warm-404 tail catch-up, and cross-thread deadlinks.",
+            );
     if providers_modified {
         registry_card = registry_card.with_reset(
             "Reset Built-In Providers",
@@ -3259,20 +3172,21 @@ fn build_external_archives_section_spec(
 
 fn site_text_input(
     label: &str,
-    description: &str,
+    description: Option<&str>,
     value: &str,
     placeholder: &str,
+    on_submit: SettingsMessage,
     on_input: impl Fn(String) -> SettingsMessage + Send + Sync + 'static,
 ) -> bough_runtime::SettingsControlSpec<SettingsMessage> {
     bough_runtime::SettingsControlSpec::TextInput {
         label: label.to_string(),
-        description: Some(description.to_string()),
+        description: description.map(str::to_string),
         value: value.to_string(),
         placeholder: placeholder.to_string(),
         is_password: false,
         input_width: Some(280.0),
         on_input: std::sync::Arc::new(on_input),
-        on_submit: Some(SettingsMessage::SaveSiteConfig),
+        on_submit: Some(on_submit),
         trailing_button: None,
         reset: None,
     }
@@ -3300,12 +3214,12 @@ fn screenshot_template_input(
 }
 
 fn build_general_section_spec(
-    state: &ChanSettingsState<String>,
+    state: &ChanSettingsState,
     settings: &AppSettings,
 ) -> bough_runtime::SettingsSectionSpec<SettingsMessage> {
     use bough_runtime::{
-        SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec,
-        SettingsInlineInput, SettingsSectionSpec,
+        SettingsBadgeSpec, SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption,
+        SettingsControlSpec, SettingsSectionSpec, SettingsTone,
     };
 
     let width_mode = settings.post_card_width_mode;
@@ -3319,9 +3233,6 @@ fn build_general_section_spec(
     };
 
     let effective_post_pt = settings.effective_post_font_size();
-    let can_dec_post_pt = effective_post_pt > MIN_POST_FONT_SIZE_PT;
-    let can_inc_post_pt = effective_post_pt < MAX_POST_FONT_SIZE_PT;
-
     let effective_op_max_h = settings.effective_op_comment_max_height();
     let op_max_h_status = if effective_op_max_h > 0.0 {
         format!("{:.0}px", effective_op_max_h)
@@ -3332,27 +3243,23 @@ fn build_general_section_spec(
     let appearance_card = SettingsCardSpec::new(
         "Browsing & Appearance",
         vec![
-            SettingsControlSpec::Stepper {
-                label: "Post Font Size".to_string(),
-                description: Some(
-                    "Base point size (9pt – 28pt, default 13pt) for post comments, headers, and catalog/archive cards (scales alongside global UI & Font Scale).".to_string(),
-                ),
-                value_display: format!("{effective_post_pt}pt"),
-                inline_input: Some(SettingsInlineInput::new(
-                    &state.post_font_size_input,
-                    "13",
-                    48.0,
-                    SettingsMessage::PostFontSizeInputChanged,
-                )),
-                decrement_label: "−1pt".to_string(),
-                on_decrement: can_dec_post_pt.then_some(SettingsMessage::DecreasePostFontSize),
-                increment_label: "+1pt".to_string(),
-                on_increment: can_inc_post_pt.then_some(SettingsMessage::IncreasePostFontSize),
-                extra_chips: Vec::new(),
-                reset: (effective_post_pt != DEFAULT_POST_FONT_SIZE_PT).then(|| {
-                    SettingsButtonSpec::chip("Reset", SettingsMessage::ResetPostFontSize)
-                }),
-            },
+            numeric_stepper_control(
+                state,
+                NumericStepperUiSpec {
+                    field: SettingsNumericField::PostFontSizePt,
+                    label: "Post Font Size",
+                    description: "Base point size (9pt – 28pt, default 13pt) for post comments, headers, and catalog/archive cards (scales alongside global UI & Font Scale).",
+                    value_display: format!("{effective_post_pt}pt"),
+                    placeholder: "13",
+                    input_width_px: 48.0,
+                    decrement_label: "−1pt",
+                    can_decrement: effective_post_pt > MIN_POST_FONT_SIZE_PT,
+                    increment_label: "+1pt",
+                    can_increment: effective_post_pt < MAX_POST_FONT_SIZE_PT,
+                    extra_chips: Vec::new(),
+                    show_reset: effective_post_pt != DEFAULT_POST_FONT_SIZE_PT,
+                },
+            ),
             SettingsControlSpec::SegmentedChoices {
                 label: Some("Post Card Width Mode".to_string()),
                 description: Some(
@@ -3381,31 +3288,26 @@ fn build_general_section_spec(
                 trailing_badges: Vec::new(),
                 reset: None,
             },
-            SettingsControlSpec::Stepper {
-                label: "Post Card Max / Fixed Width".to_string(),
-                description: Some(
-                    "Width in px for Tight max width or Fixed width (0 = unlimited / expand, or >= 240px with no upper limit).".to_string(),
-                ),
-                value_display: card_w_status,
-                inline_input: Some(SettingsInlineInput::new(
-                    &state.post_card_max_width_input,
-                    "0",
-                    68.0,
-                    SettingsMessage::PostCardMaxWidthInputChanged,
-                )),
-                decrement_label: "−40px".to_string(),
-                on_decrement: Some(SettingsMessage::DecreasePostCardMaxWidth),
-                increment_label: "+40px".to_string(),
-                on_increment: Some(SettingsMessage::IncreasePostCardMaxWidth),
-                extra_chips: vec![SettingsButtonSpec::chip(
-                    "0 (No Cap)",
-                    SettingsMessage::ZeroPostCardMaxWidth,
-                )],
-                reset: Some(SettingsButtonSpec::chip(
-                    "Reset",
-                    SettingsMessage::ResetPostCardMaxWidth,
-                )),
-            },
+            numeric_stepper_control(
+                state,
+                NumericStepperUiSpec {
+                    field: SettingsNumericField::PostCardMaxWidthPx,
+                    label: "Post Card Max / Fixed Width",
+                    description: "Width in px for Tight max width or Fixed width (0 = unlimited / expand, or >= 240px with no upper limit).",
+                    value_display: card_w_status,
+                    placeholder: "0",
+                    input_width_px: 68.0,
+                    decrement_label: "−40px",
+                    can_decrement: true,
+                    increment_label: "+40px",
+                    can_increment: true,
+                    extra_chips: vec![SettingsButtonSpec::chip(
+                        "0 (No Cap)",
+                        SettingsMessage::SetNumericZero(SettingsNumericField::PostCardMaxWidthPx),
+                    )],
+                    show_reset: true,
+                },
+            ),
             SettingsControlSpec::SegmentedChoices {
                 label: Some("Gallery & Catalog Card Layout".to_string()),
                 description: Some(
@@ -3433,28 +3335,23 @@ fn build_general_section_spec(
                     )
                 }),
             },
-            SettingsControlSpec::Stepper {
-                label: "OP Post Max Height".to_string(),
-                description: Some(
-                    "Caps long OP comments in Index & Archive views (0 = unlimited).".to_string(),
-                ),
-                value_display: op_max_h_status,
-                inline_input: Some(SettingsInlineInput::new(
-                    &state.op_comment_max_height_input,
-                    "180",
-                    56.0,
-                    SettingsMessage::OpCommentMaxHeightInputChanged,
-                )),
-                decrement_label: "−20px".to_string(),
-                on_decrement: Some(SettingsMessage::DecreaseOpCommentMaxHeight),
-                increment_label: "+20px".to_string(),
-                on_increment: Some(SettingsMessage::IncreaseOpCommentMaxHeight),
-                extra_chips: Vec::new(),
-                reset: Some(SettingsButtonSpec::chip(
-                    "Reset",
-                    SettingsMessage::ResetOpCommentMaxHeight,
-                )),
-            },
+            numeric_stepper_control(
+                state,
+                NumericStepperUiSpec {
+                    field: SettingsNumericField::OpCommentMaxHeightPx,
+                    label: "OP Post Max Height",
+                    description: "Caps long OP comments in Index & Archive views (0 = unlimited).",
+                    value_display: op_max_h_status,
+                    placeholder: "180",
+                    input_width_px: 56.0,
+                    decrement_label: "−20px",
+                    can_decrement: true,
+                    increment_label: "+20px",
+                    can_increment: true,
+                    extra_chips: Vec::new(),
+                    show_reset: true,
+                },
+            ),
         ],
     )
     .with_subtitle("Typography scale, post card horizontal width layout, and OP post preview height.");
@@ -3468,28 +3365,23 @@ fn build_general_section_spec(
                 settings.auto_update_threads,
                 |_| SettingsMessage::ToggleAutoUpdate,
             ),
-            SettingsControlSpec::Stepper {
-                label: "Auto-Update Interval".to_string(),
-                description: Some(
-                    "Polling interval in seconds for active thread auto-refresh (10s – 3600s).".to_string(),
-                ),
-                value_display: format!("{}s", settings.effective_auto_update_interval_secs()),
-                inline_input: Some(SettingsInlineInput::new(
-                    &state.auto_update_interval_input,
-                    "30",
-                    54.0,
-                    SettingsMessage::AutoUpdateIntervalInputChanged,
-                )),
-                decrement_label: "−5s".to_string(),
-                on_decrement: Some(SettingsMessage::DecreaseAutoUpdateInterval),
-                increment_label: "+5s".to_string(),
-                on_increment: Some(SettingsMessage::IncreaseAutoUpdateInterval),
-                extra_chips: Vec::new(),
-                reset: Some(SettingsButtonSpec::chip(
-                    "Reset",
-                    SettingsMessage::ResetAutoUpdateInterval,
-                )),
-            },
+            numeric_stepper_control(
+                state,
+                NumericStepperUiSpec {
+                    field: SettingsNumericField::AutoUpdateIntervalSecs,
+                    label: "Auto-Update Interval",
+                    description: "Polling interval in seconds for active thread auto-refresh (10s – 3600s).",
+                    value_display: format!("{}s", settings.effective_auto_update_interval_secs()),
+                    placeholder: "30",
+                    input_width_px: 54.0,
+                    decrement_label: "−5s",
+                    can_decrement: true,
+                    increment_label: "+5s",
+                    can_increment: true,
+                    extra_chips: Vec::new(),
+                    show_reset: true,
+                },
+            ),
             SettingsControlSpec::toggle_with_id(
                 "auto_scroll_at_bottom",
                 "Auto-Scroll at Bottom",
@@ -3517,68 +3409,305 @@ fn build_general_section_spec(
         "Background polling behavior, refresh interval, and bottom auto-follow options.",
     );
 
-    let default_site = ChanSite::four_chan();
+    let selected_site = state.selected_site(settings);
+    let preset_site = ChanSite::builtin_preset(&selected_site.id).unwrap_or_else(|| match selected_site.dialect {
+        ChanDialect::FourChan => ChanSite::four_chan(),
+        ChanDialect::LynxChan => ChanSite::eight_chan_moe(),
+    });
     let site_dirty = state.is_site_config_dirty(settings);
-    let site_modified = settings.site != default_site;
-    let mut site_card = SettingsCardSpec::new(
-        "Imageboard Endpoints (ChanSite)",
+    let site_modified = ChanSite::builtin_preset(&selected_site.id)
+        .as_ref()
+        .is_some_and(|preset| preset != selected_site);
+    let registry_modified = settings.site_registry != SiteRegistry::default();
+
+    let default_site_choices: Vec<SettingsChoiceOption<SettingsMessage>> = settings
+        .site_registry
+        .sites
+        .iter()
+        .map(|s| {
+            SettingsChoiceOption::new(
+                format!("default_site_{}", s.id),
+                s.name.clone(),
+                s.id == settings.site_registry.default_site,
+                SettingsMessage::SetDefaultSite(s.id.clone()),
+            )
+            .with_badge(s.dialect.label())
+        })
+        .collect();
+
+    let inspect_site_choices: Vec<SettingsChoiceOption<SettingsMessage>> = settings
+        .site_registry
+        .sites
+        .iter()
+        .map(|s| {
+            let label = if s.id == settings.site_registry.default_site {
+                format!("★ {}", s.name)
+            } else {
+                s.name.clone()
+            };
+            SettingsChoiceOption::new(
+                format!("select_site_{}", s.id),
+                label,
+                s.id == selected_site.id,
+                SettingsMessage::SelectSite(s.id.clone()),
+            )
+            .with_badge(if s.id.is_builtin() { "built-in" } else { "custom" })
+        })
+        .collect();
+
+    let mut site_controls = vec![
+        SettingsControlSpec::SegmentedChoices {
+            label: Some("Default Site (Bare /board/ Shorthands)".to_string()),
+            description: Some(
+                "Active default ChanSite used when opening bare board or thread shorthands (e.g. /g/ or /v/12345)."
+                    .to_string(),
+            ),
+            options: default_site_choices,
+            trailing_badges: Vec::new(),
+            reset: (settings.site_registry.default_site != SiteId::four_chan()).then(|| {
+                SettingsButtonSpec::chip(
+                    "Reset",
+                    SettingsMessage::SetDefaultSite(SiteId::four_chan()),
+                )
+            }),
+        },
+        SettingsControlSpec::SegmentedChoices {
+            label: Some("Inspect / Edit Registered Site".to_string()),
+            description: Some(
+                "Select a built-in or custom ChanSite to inspect or customize its endpoints."
+                    .to_string(),
+            ),
+            options: inspect_site_choices,
+            trailing_badges: Vec::new(),
+            reset: None,
+        },
+        SettingsControlSpec::StatusBadges {
+            badges: vec![
+                SettingsBadgeSpec::new(
+                    format!("ID: {}", selected_site.id),
+                    if selected_site.id == settings.site_registry.default_site {
+                        SettingsTone::Success
+                    } else {
+                        SettingsTone::Info
+                    },
+                ),
+                SettingsBadgeSpec::muted(format!("Dialect: {}", selected_site.dialect.label())),
+                SettingsBadgeSpec::muted(format!(
+                    "Cookie Origin: {}",
+                    selected_site.primary_cookie_domain()
+                )),
+            ],
+        },
+    ];
+
+    if !selected_site.id.is_builtin() {
+        site_controls.push(SettingsControlSpec::SegmentedChoices {
+            label: Some("Wire Dialect".to_string()),
+            description: Some(
+                "Protocol schema used for JSON feeds, media URLs, and multipart post submission."
+                    .to_string(),
+            ),
+            options: vec![
+                SettingsChoiceOption::new(
+                    "selected_dialect_four_chan",
+                    "4chan",
+                    state.site_dialect_input == ChanDialect::FourChan,
+                    SettingsMessage::SelectedSiteDialectChanged(ChanDialect::FourChan),
+                ),
+                SettingsChoiceOption::new(
+                    "selected_dialect_lynx_chan",
+                    "LynxChan",
+                    state.site_dialect_input == ChanDialect::LynxChan,
+                    SettingsMessage::SelectedSiteDialectChanged(ChanDialect::LynxChan),
+                ),
+            ],
+            trailing_badges: Vec::new(),
+            reset: None,
+        });
+    }
+
+    site_controls.extend([
+        site_text_input(
+            "Site Name",
+            Some("Display label for the selected imageboard."),
+            &state.site_name_input,
+            &preset_site.name,
+            SettingsMessage::SaveSiteConfig,
+            SettingsMessage::SiteNameChanged,
+        ),
+        site_text_input(
+            "API Base URL",
+            Some("JSON read API base endpoint (boards, catalog, index pages, and threads)."),
+            &state.site_api_base_input,
+            &preset_site.api_base,
+            SettingsMessage::SaveSiteConfig,
+            SettingsMessage::SiteApiBaseChanged,
+        ),
+        site_text_input(
+            "Image CDN Base URL",
+            Some("Full-size media and thumbnail CDN base URL."),
+            &state.site_image_base_input,
+            &preset_site.image_base,
+            SettingsMessage::SaveSiteConfig,
+            SettingsMessage::SiteImageBaseChanged,
+        ),
+        site_text_input(
+            "Static Assets Base URL",
+            Some("Spoiler placeholders and country/board flag assets base URL."),
+            &state.site_static_base_input,
+            &preset_site.static_base,
+            SettingsMessage::SaveSiteConfig,
+            SettingsMessage::SiteStaticBaseChanged,
+        ),
+        site_text_input(
+            "System / Posting Base URL",
+            Some("Post submission, deletion, authentication, and CAPTCHA base URL."),
+            &state.site_sys_base_input,
+            &preset_site.sys_base,
+            SettingsMessage::SaveSiteConfig,
+            SettingsMessage::SiteSysBaseChanged,
+        ),
+    ]);
+
+    let mut site_action_buttons = vec![SettingsButtonSpec::primary_active(
+        "Save Endpoints",
+        site_dirty,
+        SettingsMessage::SaveSiteConfig,
+    )];
+    if selected_site.id != settings.site_registry.default_site {
+        site_action_buttons.push(SettingsButtonSpec::secondary(
+            "★ Set Default",
+            SettingsMessage::SetDefaultSite(selected_site.id.clone()),
+        ));
+    }
+    if site_modified || site_dirty {
+        site_action_buttons.push(SettingsButtonSpec::secondary(
+            if selected_site.id.is_builtin() {
+                "Reset Site"
+            } else {
+                "Revert Edits"
+            },
+            SettingsMessage::ResetSiteConfig,
+        ));
+    }
+    if !selected_site.id.is_builtin() {
+        site_action_buttons.push(SettingsButtonSpec::danger(
+            "Delete Site",
+            SettingsMessage::DeleteSelectedCustomSite,
+        ));
+    }
+    site_controls.push(SettingsControlSpec::ButtonRow {
+        label: None,
+        description: None,
+        buttons: site_action_buttons,
+    });
+
+    let mut site_card = SettingsCardSpec::new("Imageboard Endpoints (ChanSite)", site_controls)
+        .with_subtitle(
+            "Multi-site registry pre-seeded with 4chan and 8chan.moe, selectable default site, and per-site endpoint overrides.",
+        );
+    if registry_modified || site_dirty {
+        site_card = site_card.with_reset("Reset Registry", SettingsMessage::ResetSiteRegistry);
+    }
+
+    let new_placeholder_base = match state.new_site_dialect {
+        ChanDialect::FourChan => ChanSite::four_chan().api_base,
+        ChanDialect::LynxChan => ChanSite::eight_chan_moe().api_base,
+    };
+    let add_site_card = SettingsCardSpec::new(
+        "Add Custom ChanSite",
         vec![
+            SettingsControlSpec::SegmentedChoices {
+                label: Some("Wire Dialect".to_string()),
+                description: Some("Select the imageboard engine dialect for the custom site.".to_string()),
+                options: vec![
+                    SettingsChoiceOption::new(
+                        "new_dialect_four_chan",
+                        "4chan",
+                        state.new_site_dialect == ChanDialect::FourChan,
+                        SettingsMessage::NewSiteDialectSelected(ChanDialect::FourChan),
+                    ),
+                    SettingsChoiceOption::new(
+                        "new_dialect_lynx_chan",
+                        "LynxChan",
+                        state.new_site_dialect == ChanDialect::LynxChan,
+                        SettingsMessage::NewSiteDialectSelected(ChanDialect::LynxChan),
+                    ),
+                ],
+                trailing_badges: Vec::new(),
+                reset: None,
+            },
             site_text_input(
-                "Site Name",
-                "Display label for the configured imageboard.",
-                &state.site_name_input,
-                &default_site.name,
-                SettingsMessage::SiteNameChanged,
+                "Site ID (optional slug)",
+                Some("Lowercase slug used in <site>:/board/ shorthands and archive folders."),
+                &state.new_site_id_input,
+                "my-chan",
+                SettingsMessage::AddCustomSite,
+                SettingsMessage::NewSiteIdChanged,
+            ),
+            site_text_input(
+                "Display Name",
+                None,
+                &state.new_site_name_input,
+                "My Imageboard",
+                SettingsMessage::AddCustomSite,
+                SettingsMessage::NewSiteNameChanged,
             ),
             site_text_input(
                 "API Base URL",
-                "JSON read API base endpoint (boards, catalog, index pages, and threads).",
-                &state.site_api_base_input,
-                &default_site.api_base,
-                SettingsMessage::SiteApiBaseChanged,
+                None,
+                &state.new_site_api_base_input,
+                &new_placeholder_base,
+                SettingsMessage::AddCustomSite,
+                SettingsMessage::NewSiteApiBaseChanged,
             ),
             site_text_input(
-                "Image CDN Base URL",
-                "Full-size media and thumbnail CDN base URL.",
-                &state.site_image_base_input,
-                &default_site.image_base,
-                SettingsMessage::SiteImageBaseChanged,
+                "Image CDN Base URL (optional)",
+                None,
+                &state.new_site_image_base_input,
+                "Defaults to API Base URL",
+                SettingsMessage::AddCustomSite,
+                SettingsMessage::NewSiteImageBaseChanged,
             ),
             site_text_input(
-                "Static Assets Base URL",
-                "Spoiler placeholders and country flag assets base URL.",
-                &state.site_static_base_input,
-                &default_site.static_base,
-                SettingsMessage::SiteStaticBaseChanged,
+                "Static Assets Base URL (optional)",
+                None,
+                &state.new_site_static_base_input,
+                "Defaults to API Base URL",
+                SettingsMessage::AddCustomSite,
+                SettingsMessage::NewSiteStaticBaseChanged,
             ),
             site_text_input(
-                "System / Posting Base URL",
-                "Post submission, deletion, Pass authentication, and captcha base URL.",
-                &state.site_sys_base_input,
-                &default_site.sys_base,
-                SettingsMessage::SiteSysBaseChanged,
+                "System / Posting Base URL (optional)",
+                None,
+                &state.new_site_sys_base_input,
+                "Defaults to API Base URL",
+                SettingsMessage::AddCustomSite,
+                SettingsMessage::NewSiteSysBaseChanged,
             ),
             SettingsControlSpec::ButtonRow {
                 label: None,
                 description: None,
                 buttons: vec![SettingsButtonSpec::primary_active(
-                    "Save Endpoints",
-                    site_dirty,
-                    SettingsMessage::SaveSiteConfig,
+                    "+ Add Custom Site",
+                    !state.new_site_api_base_input.trim().is_empty(),
+                    SettingsMessage::AddCustomSite,
                 )],
             },
         ],
     )
-    .with_subtitle("Base URLs for JSON API, uploaded media, static assets, and post/captcha submission.");
-    if site_modified || site_dirty {
-        site_card = site_card.with_reset("Reset", SettingsMessage::ResetSiteConfig);
-    }
+    .with_subtitle("Register an additional 4chan- or LynxChan-compatible imageboard instance.");
 
-    SettingsSectionSpec::new(vec![appearance_card, updates_card, site_card])
+    SettingsSectionSpec::new(vec![
+        appearance_card,
+        updates_card,
+        site_card,
+        add_site_card,
+    ])
 }
 
 fn build_storage_section_spec(
-    state: &ChanSettingsState<String>,
+    state: &ChanSettingsState,
     settings: &AppSettings,
     default_storage_dir: &Path,
 ) -> bough_runtime::SettingsSectionSpec<SettingsMessage> {
@@ -3630,7 +3759,7 @@ fn build_storage_section_spec(
 }
 
 fn build_screenshots_section_spec(
-    state: &ChanSettingsState<String>,
+    state: &ChanSettingsState,
     settings: &AppSettings,
     default_screenshots_dir: &Path,
 ) -> bough_runtime::SettingsSectionSpec<SettingsMessage> {
@@ -3735,9 +3864,8 @@ fn build_screenshots_section_spec(
         });
     }
 
-    let destination_card =
-        SettingsCardSpec::new("Screenshot Destinations", destination_controls)
-            .with_subtitle("Offscreen PNG rendering outputs and directory routing.");
+    let destination_card = SettingsCardSpec::new("Screenshot Destinations", destination_controls)
+        .with_subtitle("Offscreen PNG rendering outputs and directory routing.");
 
     let staged_fn_cfg = state.staged_screenshot_filename_config();
     let fn_dirty = state.is_screenshot_filename_config_dirty(settings);
@@ -3822,7 +3950,7 @@ fn build_screenshots_section_spec(
 }
 
 fn build_auth_section_spec(
-    state: &ChanSettingsState<String>,
+    state: &ChanSettingsState,
     settings: &AppSettings,
 ) -> bough_runtime::SettingsSectionSpec<SettingsMessage> {
     use bough_runtime::{
@@ -3867,21 +3995,26 @@ fn build_auth_section_spec(
         )
     };
 
-    let signin_url = settings.site.signin_url();
+    let active_site = settings.default_site_config();
+    let signin_url = active_site.signin_url();
     let signin_display = signin_url
         .strip_prefix("https://")
         .or_else(|| signin_url.strip_prefix("http://"))
         .unwrap_or(&signin_url);
     let cookies_subtitle = format!(
-        "To bypass IP range blocks, verify your email at {signin_display}, paste your '4chan_pass' cookie or Request Headers JSON below, and click Import Cookies."
+        "To bypass IP range blocks or gateway gates, verify in your browser ({signin_display}), paste cookies or Request Headers JSON below, and click Import Cookies."
     );
 
-    let site_domain = settings.site.primary_cookie_domain();
-    let site_cookie_badge = domain_cookie_status_badge(
-        &settings.site.name,
-        &site_domain,
-        state.domain_cookie_status.get(&site_domain),
-    );
+    let site_domain = active_site.primary_cookie_domain();
+    let site_cookie_badges: Vec<SettingsBadgeSpec> = settings
+        .site_registry
+        .sites
+        .iter()
+        .map(|s| {
+            let dom = s.primary_cookie_domain();
+            domain_cookie_status_badge(&s.name, &dom, state.domain_cookie_status.get(&dom))
+        })
+        .collect();
 
     let cookies_card = SettingsCardSpec::new(
         "Email Verification & Cookie Jar",
@@ -3927,7 +4060,7 @@ fn build_auth_section_spec(
                 ],
             },
             SettingsControlSpec::StatusBadges {
-                badges: vec![site_cookie_badge],
+                badges: site_cookie_badges,
             },
             SettingsControlSpec::InfoCallout {
                 id: None,
@@ -4019,7 +4152,7 @@ fn build_auth_section_spec(
 }
 
 fn build_filters_section_spec(
-    state: &ChanSettingsState<String>,
+    state: &ChanSettingsState,
     settings: &AppSettings,
 ) -> bough_runtime::SettingsSectionSpec<SettingsMessage> {
     use bough_runtime::{
@@ -4191,7 +4324,11 @@ mod tests {
             loaded.storage_directory,
             PathBuf::from("/tmp/rschan-legacy-archives")
         );
-        assert_eq!(loaded.site.api_base, "https://api.example.invalid");
+        assert_eq!(
+            loaded.default_site_config().api_base,
+            "https://api.example.invalid"
+        );
+        assert!(loaded.site_registry.get("8chan.moe").is_some());
         assert!(!loaded.auto_archive);
         assert!(loaded.auto_update_threads);
         assert_eq!(loaded.post_font_size, 17);
@@ -4208,6 +4345,74 @@ mod tests {
 
         let shots = AppSettings::default_screenshots_dir();
         assert!(shots.ends_with(std::path::Path::new("rschan").join("screenshots")));
+    }
+
+    #[test]
+    fn test_app_settings_site_registry_numeric_fields_and_reconcile_diff() {
+        let sandbox = TestSandbox::new("site_registry_and_reconcile");
+        let mut settings = AppSettings::default();
+        assert_eq!(settings.site_registry.default_site, SiteId::four_chan());
+        assert_eq!(settings.default_site_config().id, SiteId::four_chan());
+        assert!(settings.site_registry.get("8chan.moe").is_some());
+
+        let mut cookies = ChanCookieStore::in_memory();
+        cookies.sync_registry_domain_specs(&settings.site_registry, &settings.external_archives);
+        let mut state = ChanSettingsState::new_with(&settings, &cookies);
+        let def_storage = sandbox.join("storage");
+        let def_shots = sandbox.join("shots");
+
+        // 1. Parameterized SettingsNumericField stepping, input parsing, zeroing, and reset
+        let prev = settings.clone();
+        let _ = state.apply_message(
+            &mut settings,
+            &mut cookies,
+            &def_storage,
+            &def_shots,
+            SettingsMessage::StepNumeric {
+                field: SettingsNumericField::AutoUpdateIntervalSecs,
+                steps: 2,
+            },
+        );
+        assert_eq!(settings.auto_update_interval_secs, 40);
+        assert!(reconcile_settings_change(&prev, &settings).settings_changed);
+
+        let _ = state.apply_message(
+            &mut settings,
+            &mut cookies,
+            &def_storage,
+            &def_shots,
+            SettingsMessage::NumericInputChanged {
+                field: SettingsNumericField::ChanApiMinIntervalMs,
+                value: "750".to_string(),
+            },
+        );
+        assert_eq!(settings.chan_api_min_interval_ms, 750);
+        assert!(reconcile_settings_change(&prev, &settings).rate_limits_changed);
+
+        // 2. Multi-site selection, custom site creation, default_site switch, and JSON roundtrip
+        for msg in [
+            SettingsMessage::NewSiteIdChanged("lynx-local".to_string()),
+            SettingsMessage::NewSiteNameChanged("Lynx Local".to_string()),
+            SettingsMessage::NewSiteDialectSelected(ChanDialect::LynxChan),
+            SettingsMessage::NewSiteApiBaseChanged("https://lynx.example.org/".to_string()),
+            SettingsMessage::AddCustomSite,
+            SettingsMessage::SetDefaultSite(SiteId::eight_chan_moe()),
+        ] {
+            let _ = state.apply_message(&mut settings, &mut cookies, &def_storage, &def_shots, msg);
+        }
+        assert_eq!(settings.site_registry.default_site, SiteId::eight_chan_moe());
+        assert_eq!(settings.default_site_config().dialect, ChanDialect::LynxChan);
+        assert_eq!(
+            settings.site_registry.get("lynx-local").unwrap().api_base,
+            "https://lynx.example.org"
+        );
+        assert!(reconcile_settings_change(&prev, &settings).sites_changed);
+
+        let json_path = sandbox.join("chan.json");
+        settings.save_to(&json_path).expect("save chan.json");
+        let reloaded = AppSettings::load_from(&json_path).expect("reload chan.json");
+        assert_eq!(reloaded.site_registry, settings.site_registry);
+        assert_eq!(reloaded.default_site_config().id, SiteId::eight_chan_moe());
     }
 
     #[test]
@@ -4228,10 +4433,7 @@ mod tests {
         settings.storage_directory_override = Some(custom_storage.clone());
         settings.bind_default_dirs(profile_storage, profile_shots.clone());
         assert_eq!(settings.storage_directory, custom_storage);
-        assert_eq!(
-            settings.storage_directory_override,
-            Some(custom_storage)
-        );
+        assert_eq!(settings.storage_directory_override, Some(custom_storage));
         assert_eq!(settings.screenshots_directory, profile_shots);
     }
 
@@ -4339,105 +4541,118 @@ mod tests {
         assert!(!default_json.contains("\"screenshots_directory\""));
 
         let mut cookie_store = ChanCookieStore::load_from_path(&sandbox.join("cookies.json"));
-        let mut modal: ChanSettingsState<()> =
-            ChanSettingsState::new_with(&settings, &cookie_store);
+        let mut modal = ChanSettingsState::new_with(&settings, &cookie_store);
 
-        // 1. Auto-update interval stepping, input parsing, and reset
-        modal.step_auto_update_interval(&mut settings, 5);
+        // 1. Auto-update interval stepping, input parsing, and reset via SettingsNumericField
+        modal.step_numeric(&mut settings, SettingsNumericField::AutoUpdateIntervalSecs, 1);
         assert_eq!(settings.auto_update_interval_secs, 35);
-        assert_eq!(modal.auto_update_interval_input, "35");
-        modal.step_auto_update_interval(&mut settings, -100);
+        assert_eq!(
+            modal.numeric_input(SettingsNumericField::AutoUpdateIntervalSecs),
+            "35"
+        );
+        modal.step_numeric(
+            &mut settings,
+            SettingsNumericField::AutoUpdateIntervalSecs,
+            -20,
+        );
         assert_eq!(
             settings.auto_update_interval_secs,
             MIN_AUTO_UPDATE_INTERVAL_SECS
         );
-        modal.auto_update_interval_input = "120".to_string();
-        assert!(modal.apply_auto_update_interval_input(&mut settings));
+        assert!(modal.apply_numeric_input(
+            &mut settings,
+            SettingsNumericField::AutoUpdateIntervalSecs,
+            "120".to_string()
+        ));
         assert_eq!(settings.auto_update_interval_secs, 120);
-        modal.reset_auto_update_interval(&mut settings);
+        let _ = modal.reset_numeric(&mut settings, SettingsNumericField::AutoUpdateIntervalSecs);
         assert_eq!(
             settings.auto_update_interval_secs,
             DEFAULT_AUTO_UPDATE_INTERVAL_SECS
         );
 
-        // 3. OP comment max height stepping, unlimited (0), and reset
-        modal.step_op_comment_max_height(&mut settings, 20.0);
+        // 2. OP comment max height stepping, unlimited (0), and reset
+        modal.step_numeric(&mut settings, SettingsNumericField::OpCommentMaxHeightPx, 1);
         assert_eq!(settings.op_comment_max_height, 200.0);
-        assert_eq!(modal.op_comment_max_height_input, "200");
-        modal.op_comment_max_height_input = "0".to_string();
-        assert!(modal.apply_op_comment_max_height_input(&mut settings));
+        assert_eq!(
+            modal.numeric_input(SettingsNumericField::OpCommentMaxHeightPx),
+            "200"
+        );
+        assert!(modal.apply_numeric_input(
+            &mut settings,
+            SettingsNumericField::OpCommentMaxHeightPx,
+            "0".to_string()
+        ));
         assert_eq!(settings.op_comment_max_height, 0.0);
-        modal.step_op_comment_max_height(&mut settings, 20.0);
+        modal.step_numeric(&mut settings, SettingsNumericField::OpCommentMaxHeightPx, 1);
         assert_eq!(
             settings.op_comment_max_height,
             DEFAULT_OP_COMMENT_MAX_HEIGHT
         );
-        modal.reset_op_comment_max_height(&mut settings);
+        let _ = modal.reset_numeric(&mut settings, SettingsNumericField::OpCommentMaxHeightPx);
         assert_eq!(
             settings.op_comment_max_height,
             DEFAULT_OP_COMMENT_MAX_HEIGHT
         );
 
-        // 4. Staged paths apply & reset via apply_edit funnel
+        // 3. Staged paths apply & reset via direct apply_message + reconcile_settings_change
         let default_storage = sandbox.join("default_archives");
         let default_shots = sandbox.join("default_shots");
         let custom_storage = sandbox.join("custom_archives");
-        let _ = modal.apply_edit(
+        let prev_before_storage = settings.clone();
+        let _ = modal.apply_message(
             &mut settings,
             &mut cookie_store,
             &default_storage,
             &default_shots,
-            SettingsEdit::StorageInputChanged(custom_storage.to_string_lossy().to_string()),
+            SettingsMessage::StorageInputChanged(custom_storage.to_string_lossy().to_string()),
         );
-        let save_storage_eff = modal.apply_edit(
+        let _ = modal.apply_message(
             &mut settings,
             &mut cookie_store,
             &default_storage,
             &default_shots,
-            SettingsEdit::SaveStorageDirectory,
+            SettingsMessage::SaveStorageDirectory,
         );
-        assert!(save_storage_eff.save_settings);
+        assert!(reconcile_settings_change(&prev_before_storage, &settings).storage_dir_changed);
         assert_eq!(settings.storage_directory, custom_storage);
-        let reset_storage_eff = modal.apply_edit(
+        let _ = modal.apply_message(
             &mut settings,
             &mut cookie_store,
             &default_storage,
             &default_shots,
-            SettingsEdit::ResetStorageDirectoryToDefault,
+            SettingsMessage::ResetStorageDirectoryToDefault,
         );
-        assert!(reset_storage_eff.save_settings);
         assert_eq!(settings.storage_directory, default_storage);
         assert_eq!(settings.storage_directory_override, None);
 
         let custom_shots = sandbox.join("custom_shots");
-        let _ = modal.apply_edit(
+        let _ = modal.apply_message(
             &mut settings,
             &mut cookie_store,
             &default_storage,
             &default_shots,
-            SettingsEdit::ScreenshotsInputChanged(custom_shots.to_string_lossy().to_string()),
+            SettingsMessage::ScreenshotsInputChanged(custom_shots.to_string_lossy().to_string()),
         );
-        let save_shots_eff = modal.apply_edit(
+        let _ = modal.apply_message(
             &mut settings,
             &mut cookie_store,
             &default_storage,
             &default_shots,
-            SettingsEdit::SaveScreenshotsDirectory,
+            SettingsMessage::SaveScreenshotsDirectory,
         );
-        assert!(save_shots_eff.save_settings);
         assert_eq!(settings.screenshots_directory, custom_shots);
-        let reset_shots_eff = modal.apply_edit(
+        let _ = modal.apply_message(
             &mut settings,
             &mut cookie_store,
             &default_storage,
             &default_shots,
-            SettingsEdit::ResetScreenshotsDirectoryToDefault,
+            SettingsMessage::ResetScreenshotsDirectoryToDefault,
         );
-        assert!(reset_shots_eff.save_settings);
         assert_eq!(settings.screenshots_directory, default_shots);
         assert_eq!(settings.screenshots_directory_override, None);
 
-        // 5. Cookie import binds User-Agent strictly per domain in CookieStore (legacy chan.json user_agent ignored)
+        // 4. Cookie import binds User-Agent strictly per domain in CookieStore
         let legacy_json = r#"{"user_agent":"LegacyPollutedUA/0.9","default_post_name":"AnonTest"}"#;
         let parsed_legacy: AppSettings =
             serde_json::from_str(legacy_json).expect("legacy chan.json with user_agent must parse");
@@ -4472,7 +4687,7 @@ mod tests {
     }
 
     #[test]
-    fn test_declarative_chan_settings_section_specs_cover_all_five_sections() {
+    fn test_declarative_chan_settings_section_specs_cover_all_sections_and_multi_site_registry() {
         use bough_runtime::SettingsControlSpec;
 
         let sandbox = TestSandbox::new("declarative_chan_settings_specs");
@@ -4491,11 +4706,10 @@ mod tests {
 
         let mut cookie_store = ChanCookieStore::default();
         cookie_store.set("4chan_pass", "verified_tok");
-        let mut state: ChanSettingsState<String> =
-            ChanSettingsState::new_with(&settings, &cookie_store);
+        let mut state = ChanSettingsState::new_with(&settings, &cookie_store);
         state.active_filter_category = "subject".to_string();
 
-        // 1. General section: Browsing & Appearance, Thread Auto-Updates, Imageboard Endpoints (ChanSite)
+        // 1. General section: Browsing & Appearance, Thread Auto-Updates, Imageboard Endpoints (ChanSite), Add Custom ChanSite
         let general = chan_settings_section_spec(
             "general",
             &state,
@@ -4503,25 +4717,27 @@ mod tests {
             &default_storage,
             &default_shots,
         );
-        assert_eq!(general.cards.len(), 3);
+        assert_eq!(general.cards.len(), 4);
         assert_eq!(general.cards[0].title, "Browsing & Appearance");
         assert_eq!(general.cards[1].title, "Thread Auto-Updates");
         assert_eq!(general.cards[2].title, "Imageboard Endpoints (ChanSite)");
+        assert_eq!(general.cards[3].title, "Add Custom ChanSite");
 
-        // DispatchCardWidthMode via SegmentedChoices
-        let width_msg = general.cards[0]
+        // Default site choices expose both 4chan and 8chan.moe
+        let set_moe_msg = general.cards[2]
             .controls
             .iter()
             .find_map(|c| match c {
-                SettingsControlSpec::SegmentedChoices { options, .. } => {
-                    options.iter().find(|o| o.id == "tight").map(|o| o.on_select.clone())
-                }
+                SettingsControlSpec::SegmentedChoices { options, .. } => options
+                    .iter()
+                    .find(|o| o.id == "default_site_8chan.moe")
+                    .map(|o| o.on_select.clone()),
                 _ => None,
             })
-            .expect("PostCardWidthMode Tight choice");
+            .expect("8chan.moe default site choice");
         assert!(matches!(
-            width_msg,
-            SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight)
+            set_moe_msg,
+            SettingsMessage::SetDefaultSite(ref id) if id == "8chan.moe"
         ));
 
         // 5 ChanSite text inputs on card 2
@@ -4596,7 +4812,7 @@ mod tests {
             matches!(c, SettingsControlSpec::InfoCallout { text, .. } if text.contains("Active (Relative):"))
         }));
 
-        // 4. Auth section: Posting defaults, Cookie status badges + raw import, and 4chan Pass login (password PIN)
+        // 4. Auth section: Posting defaults, multi-site Cookie status badges + raw import, and 4chan Pass login
         let auth = chan_settings_section_spec(
             "auth",
             &state,
@@ -4606,7 +4822,7 @@ mod tests {
         );
         assert_eq!(auth.cards.len(), 3);
         assert!(auth.cards[1].controls.iter().any(|c| {
-            matches!(c, SettingsControlSpec::StatusBadges { badges } if badges.len() == 3 && badges[0].label.contains("Email Verified"))
+            matches!(c, SettingsControlSpec::StatusBadges { badges } if badges.iter().any(|b| b.label.contains("8chan.moe")))
         }));
         let has_secure_pin = auth.cards[2].controls.iter().any(|c| match c {
             SettingsControlSpec::InputRow { fields, .. } => {

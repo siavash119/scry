@@ -1662,7 +1662,7 @@ impl ChanCore {
                 self.toggle_post_you_on_tab(tabs, topo, out, target_id, post_no)
             }
             QuickReplyMessage::OpenEmailVerificationSignIn => {
-                let signin_url = self.settings.site.signin_url();
+                let signin_url = self.settings.default_site_config().signin_url();
                 out.cross_url_actions.push(CrossUrlRequest {
                     source_tab: Some(target_id),
                     url: signin_url.clone(),

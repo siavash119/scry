@@ -172,7 +172,12 @@ impl LoopbackChanHarness {
             let chan = router
                 .plugin_mut::<ChanCore>(CHAN_PLUGIN_ID)
                 .expect("chan plugin");
-            chan.settings.site = ChanSite::custom("loopback", &base_url, &base_url, &base_url);
+            chan.settings.set_default_site_config(ChanSite::custom(
+                "loopback",
+                &base_url,
+                &base_url,
+                &base_url,
+            ));
             chan.settings.enforce_rate_limits = false;
             chan.settings.chan_api_min_interval_ms = 0;
             chan.settings.archive_api_min_interval_ms = 0;
@@ -981,7 +986,12 @@ async fn test_offthread_ingestion_warms_indices_thumbnails_and_merges_you_and_gh
         let chan = priv_router
             .plugin_mut::<ChanCore>(CHAN_PLUGIN_ID)
             .expect("chan");
-        chan.settings.site = ChanSite::custom("loopback", &h.base_url, &h.base_url, &h.base_url);
+        chan.settings.set_default_site_config(ChanSite::custom(
+            "loopback",
+            &h.base_url,
+            &h.base_url,
+            &h.base_url,
+        ));
         chan.settings.enforce_rate_limits = false;
         chan.settings.chan_api_min_interval_ms = 0;
         chan.rebuild_repo_transport();

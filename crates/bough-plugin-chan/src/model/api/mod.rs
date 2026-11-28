@@ -16,7 +16,9 @@ pub(crate) use client::ChanClient;
 pub use client::{
     EphemeralMediaBytes, TransportOutcome, log_web_error, log_web_request, log_web_response,
 };
-pub use endpoint::ChanSite;
+pub use endpoint::{
+    ChanDialect, ChanSite, EIGHT_CHAN_MOE_SITE_ID, FOUR_CHAN_SITE_ID, SiteId, SiteRegistry,
+};
 pub use external_archive::{
     ArchivesImportReport, ExternalArchiveKind, ExternalArchiveProvider,
     default_external_archive_providers, extract_domain_from_url, format_board_csv,
