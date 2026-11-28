@@ -16,7 +16,10 @@ use crate::model::timeline::{
 use super::graphql_ops::GraphQlOpsRegistry;
 use super::timelines::{parse_urt_timeline_response, percent_decode_component};
 use super::transaction_id::is_cloudflare_challenge_html;
-use super::{PUBLIC_WEB_BEARER_TOKEN, XClient, XClientError, XEndpoints};
+use super::{
+    PUBLIC_WEB_BEARER_TOKEN, XClient, XClientError, XEndpoints, log_x_network_error, log_x_request,
+    log_x_response,
+};
 
 const SEVEN_DAYS_SECS: i64 = 7 * 86_400;
 
@@ -216,6 +219,7 @@ pub async fn fetch_available_trend_locations_with_priority(
 
     let url = client.endpoints.trends_available_url();
     client.limiter.acquire("TrendsAvailable", priority).await;
+    log_x_request("GET", &url);
 
     // Strictly send ONLY the public web Bearer token — NEVER `x-guest-token`!
     let resp = client
@@ -224,8 +228,12 @@ pub async fn fetch_available_trend_locations_with_priority(
         .header("Authorization", format!("Bearer {PUBLIC_WEB_BEARER_TOKEN}"))
         .send()
         .await
-        .map_err(|e| XClientError::Network(e.to_string()))?;
+        .map_err(|e| {
+            log_x_network_error("GET", &url, &e);
+            XClientError::Network(e.to_string())
+        })?;
 
+    log_x_response("GET", &url, resp.status());
     let status = resp.status().as_u16();
     let retry_after = resp
         .headers()
@@ -299,6 +307,7 @@ pub async fn fetch_place_trends_with_priority(
 
     let url = client.endpoints.trends_place_url(woeid.max(1));
     client.limiter.acquire("TrendsPlace", priority).await;
+    log_x_request("GET", &url);
 
     let resp = client
         .http
@@ -306,8 +315,12 @@ pub async fn fetch_place_trends_with_priority(
         .header("Authorization", format!("Bearer {PUBLIC_WEB_BEARER_TOKEN}"))
         .send()
         .await
-        .map_err(|e| XClientError::Network(e.to_string()))?;
+        .map_err(|e| {
+            log_x_network_error("GET", &url, &e);
+            XClientError::Network(e.to_string())
+        })?;
 
+    log_x_response("GET", &url, resp.status());
     let status = resp.status().as_u16();
     let header_pairs: Vec<(String, String)> = resp
         .headers()

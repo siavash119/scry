@@ -513,6 +513,10 @@ impl XTransactionSigner {
                     if extract_key_indices_from_js(&js_text).is_some()
                         && let Ok(boot) = TransactionBootstrap::from_html_and_script(&html, &js_text)
                     {
+                        tracing::info!(
+                            bundle = %bundle_url,
+                            "bootstrapped x-client-transaction-id signer"
+                        );
                         return Ok(boot);
                     }
                     if hop < 2 {
@@ -533,6 +537,7 @@ impl XTransactionSigner {
             last_err = format!("no signing indices found in bundles linked from {page_url}");
         }
 
+        tracing::warn!(error = %last_err, "x-client-transaction-id bootstrap failed");
         Err(SignerError::BootstrapFailed(last_err))
     }
 }

@@ -34,3 +34,4 @@ url = "2.5"
 egui.workspace = true
 image.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
+tracing-subscriber.workspace = true

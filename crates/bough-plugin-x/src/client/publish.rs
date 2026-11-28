@@ -6,7 +6,10 @@ use serde_json::Value;
 
 use crate::client::conversation::parse_graphql_tweet_node;
 use crate::client::transaction_id::is_cloudflare_challenge_html;
-use crate::client::{PUBLIC_WEB_BEARER_TOKEN, SignerError, XClient, XClientError};
+use crate::client::{
+    PUBLIC_WEB_BEARER_TOKEN, SignerError, XClient, XClientError, log_x_network_error,
+    log_x_request, log_x_response,
+};
 use crate::model::draft::{
     XDraft, XDraftAttachment, XDraftTarget, validate_draft_attachments,
     validate_draft_for_submission,
@@ -160,10 +163,15 @@ pub async fn upload_media_chunked(
         init_req = init_req.header("x-csrf-token", csrf);
     }
 
+    log_x_request("POST", &upload_base);
     let init_resp = init_req
         .send()
         .await
-        .map_err(|e| XClientError::Network(e.to_string()))?;
+        .map_err(|e| {
+            log_x_network_error("POST", &upload_base, &e);
+            XClientError::Network(e.to_string())
+        })?;
+    log_x_response("POST", &upload_base, init_resp.status());
     let init_status = init_resp.status().as_u16();
     let init_headers: Vec<(String, String)> = init_resp
         .headers()
@@ -284,10 +292,15 @@ pub async fn upload_media_chunked(
         fin_req = fin_req.header("x-csrf-token", csrf);
     }
 
+    log_x_request("POST", &upload_base);
     let fin_resp = fin_req
         .send()
         .await
-        .map_err(|e| XClientError::Network(e.to_string()))?;
+        .map_err(|e| {
+            log_x_network_error("POST", &upload_base, &e);
+            XClientError::Network(e.to_string())
+        })?;
+    log_x_response("POST", &upload_base, fin_resp.status());
     let fin_status = fin_resp.status().as_u16();
     let fin_headers: Vec<(String, String)> = fin_resp
         .headers()
@@ -471,10 +484,15 @@ pub async fn set_media_alt_text(
         req = req.header("x-csrf-token", csrf);
     }
 
+    log_x_request("POST", &meta_url);
     let resp = req
         .send()
         .await
-        .map_err(|e| XClientError::Network(e.to_string()))?;
+        .map_err(|e| {
+            log_x_network_error("POST", &meta_url, &e);
+            XClientError::Network(e.to_string())
+        })?;
+    log_x_response("POST", &meta_url, resp.status());
     let status = resp.status().as_u16();
     let headers: Vec<(String, String)> = resp
         .headers()

@@ -26,6 +26,45 @@ pub use self::transaction_id::{
 /// X Responsive Web OAuth2 public client bearer token.
 pub const PUBLIC_WEB_BEARER_TOKEN: &str = "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA";
 
+pub(crate) fn log_x_request(method: &str, url: &str) {
+    tracing::info!(method, url, "HTTP REQ");
+}
+
+pub(crate) fn log_x_response(method: &str, url: &str, status: reqwest::StatusCode) {
+    if status.is_success() || status == reqwest::StatusCode::NOT_MODIFIED {
+        tracing::info!(method, url, status = %status, "HTTP RES");
+    } else {
+        let reason = match status.as_u16() {
+            401 => "401 Unauthorized (Missing or expired X session)",
+            403 => "403 Forbidden (Cloudflare challenge or X access restriction)",
+            404 => "404 Not Found (Post / GraphQL queryId missing)",
+            429 => "429 Too Many Requests (Rate limited by X)",
+            500 => "500 Internal Server Error",
+            502 => "502 Bad Gateway",
+            503 => "503 Service Unavailable (Backoff or gateway challenge)",
+            _ => status.canonical_reason().unwrap_or("HTTP error"),
+        };
+        tracing::warn!(
+            method,
+            url,
+            status = %status,
+            reason,
+            "HTTP response error"
+        );
+    }
+}
+
+pub(crate) fn log_x_network_error(method: &str, url: &str, err: &reqwest::Error) {
+    tracing::error!(
+        method,
+        url,
+        error = %err,
+        timeout = err.is_timeout(),
+        connect = err.is_connect(),
+        "HTTP request error"
+    );
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum XClientError {
     MissingSession,
@@ -177,6 +216,7 @@ impl XClient {
         }
         let url = self.endpoints.guest_activate_url();
         self.limiter.acquire("GuestActivate", priority).await;
+        log_x_request("POST", &url);
         let resp = self
             .http
             .post(&url)
@@ -184,7 +224,11 @@ impl XClient {
             .header("Content-Length", "0")
             .send()
             .await
-            .map_err(|e| XClientError::Network(e.to_string()))?;
+            .map_err(|e| {
+                log_x_network_error("POST", &url, &e);
+                XClientError::Network(e.to_string())
+            })?;
+        log_x_response("POST", &url, resp.status());
         let status = resp.status().as_u16();
         let retry_after = resp
             .headers()
@@ -270,6 +314,7 @@ impl XClient {
 
             let bucket = format!("Guest:{operation_name}");
             self.limiter.acquire(&bucket, priority).await;
+            log_x_request("GET", &base_url);
 
             let resp = self
                 .http
@@ -281,8 +326,12 @@ impl XClient {
                 .header("Referer", self.endpoints.web_referer())
                 .send()
                 .await
-                .map_err(|e| XClientError::Network(e.to_string()))?;
+                .map_err(|e| {
+                    log_x_network_error("GET", &base_url, &e);
+                    XClientError::Network(e.to_string())
+                })?;
 
+            log_x_response("GET", &base_url, resp.status());
             let status = resp.status().as_u16();
             let retry_after = resp
                 .headers()
@@ -317,6 +366,12 @@ impl XClient {
                     .await
                     .unwrap_or(0);
                 if patched || refreshed > 0 {
+                    tracing::info!(
+                        operation = operation_name,
+                        patched,
+                        refreshed,
+                        "self-healed X GraphQL operation metadata; retrying"
+                    );
                     continue;
                 }
             }
@@ -355,6 +410,7 @@ impl XClient {
     }
 
     fn trip_breaker(&self, kind: AuthRecoveryKind) {
+        tracing::warn!(?kind, "X auth/challenge circuit breaker tripped");
         if let Ok(mut g) = self.tripped_breaker.write() {
             *g = Some(kind);
         }
@@ -513,11 +569,16 @@ impl XClient {
                 req = req.header("x-csrf-token", csrf);
             }
 
+            log_x_request(method, &base_url);
             let resp = req
                 .send()
                 .await
-                .map_err(|e| XClientError::Network(e.to_string()))?;
+                .map_err(|e| {
+                    log_x_network_error(method, &base_url, &e);
+                    XClientError::Network(e.to_string())
+                })?;
 
+            log_x_response(method, &base_url, resp.status());
             let status = resp.status().as_u16();
             let header_pairs: Vec<(String, String)> = resp
                 .headers()
@@ -593,6 +654,12 @@ impl XClient {
                     .await
                     .unwrap_or(0);
                 if patched || refreshed > 0 {
+                    tracing::info!(
+                        operation = operation_name,
+                        patched,
+                        refreshed,
+                        "self-healed X GraphQL operation metadata; retrying"
+                    );
                     continue;
                 }
             }
@@ -635,12 +702,17 @@ impl XClient {
         priority: RequestPriority,
     ) -> Result<Vec<u8>, XClientError> {
         let _permit = self.limiter.acquire_media_permit("twimg", priority).await;
+        log_x_request("GET", media_url);
         let resp = self
             .http
             .get(media_url)
             .send()
             .await
-            .map_err(|e| XClientError::Network(e.to_string()))?;
+            .map_err(|e| {
+                log_x_network_error("GET", media_url, &e);
+                XClientError::Network(e.to_string())
+            })?;
+        log_x_response("GET", media_url, resp.status());
         let status = resp.status().as_u16();
         if matches!(status, 429 | 503) {
             let retry_after = resp

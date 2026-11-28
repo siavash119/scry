@@ -13,7 +13,7 @@ use crate::model::post::{
 use crate::model::route::XRoute;
 
 use super::transaction_id::is_cloudflare_challenge_html;
-use super::{XClient, XClientError, XEndpoints};
+use super::{XClient, XClientError, XEndpoints, log_x_network_error, log_x_request, log_x_response};
 
 #[derive(Debug, Clone)]
 pub struct ConversationFetchOutcome {
@@ -1271,10 +1271,16 @@ async fn fetch_guest_conversation_thread(
             .limiter
             .acquire("SyndicationTweetResult", priority)
             .await;
+        log_x_request("GET", &url);
 
-        let Ok(resp) = client.http.get(&url).send().await else {
-            break;
+        let resp = match client.http.get(&url).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                log_x_network_error("GET", &url, &e);
+                break;
+            }
         };
+        log_x_response("GET", &url, resp.status());
         let status_code = resp.status().as_u16();
         if !resp.status().is_success() {
             if target_id == focal_status_id && matches!(status_code, 401 | 403) {
@@ -1325,11 +1331,12 @@ async fn fetch_guest_conversation_thread(
         .limiter
         .acquire("AnonymousStatusSsr", priority)
         .await;
+    log_x_request("GET", &ssr_url);
 
     let mut replies: Vec<(XPost, u8)> = Vec::new();
     let mut auth_recovery = AuthRecoveryState::guest_partial_replies("x.com", &canonical_url);
 
-    if let Ok(resp) = client
+    match client
         .http
         .get(&ssr_url)
         .header(
@@ -1341,51 +1348,57 @@ async fn fetch_guest_conversation_thread(
         .send()
         .await
     {
-        let status = resp.status().as_u16();
-        if let Ok(html) = resp.text().await {
-            if is_cloudflare_challenge_html(status, &html) {
-                // Never attempt to solve or retry a challenge; degrade cleanly to Syndication data.
-                auth_recovery = AuthRecoveryState::guest_partial_replies("x.com", &canonical_url)
-                    .with_detail(
-                        "Status page security verification prevented loading preview replies; showing public Syndication post chain only. Open in your browser or import cookies to load the full conversation.",
-                    );
-            } else {
-                if matches!(status, 401 | 403) || html_indicates_guest_session_required(&html) {
-                    guest_session_required = true;
-                }
-                if (200..300).contains(&status) {
-                    let (focal_ssr, ssr_replies) =
-                        parse_ssr_status_html(focal_status_id, &html, &client.endpoints);
-                    if let Some(ssr_fp) = focal_ssr {
-                        if let Some(ref mut fp) = focal_post {
-                            if ssr_fp.bookmark_count > 0 {
-                                fp.bookmark_count = ssr_fp.bookmark_count;
-                            }
-                            if ssr_fp.view_count.is_some() {
-                                fp.view_count = ssr_fp.view_count;
-                            }
-                            if ssr_fp.repost_count > fp.repost_count {
-                                fp.repost_count = ssr_fp.repost_count;
-                            }
-                            if ssr_fp.like_count > fp.like_count {
-                                fp.like_count = ssr_fp.like_count;
-                            }
-                            if ssr_fp.text.len() > fp.text.len() {
-                                fp.text = ssr_fp.text;
-                            }
-                        } else {
-                            focal_post = Some(ssr_fp);
-                        }
+        Ok(resp) => {
+            log_x_response("GET", &ssr_url, resp.status());
+            let status = resp.status().as_u16();
+            if let Ok(html) = resp.text().await {
+                if is_cloudflare_challenge_html(status, &html) {
+                    // Never attempt to solve or retry a challenge; degrade cleanly to Syndication data.
+                    auth_recovery = AuthRecoveryState::guest_partial_replies("x.com", &canonical_url)
+                        .with_detail(
+                            "Status page security verification prevented loading preview replies; showing public Syndication post chain only. Open in your browser or import cookies to load the full conversation.",
+                        );
+                } else {
+                    if matches!(status, 401 | 403) || html_indicates_guest_session_required(&html) {
+                        guest_session_required = true;
                     }
-                    for r in ssr_replies {
-                        if r.status_id != focal_status_id
-                            && !ancestors.iter().any(|a| a.status_id == r.status_id)
-                        {
-                            replies.push((r, 1));
+                    if (200..300).contains(&status) {
+                        let (focal_ssr, ssr_replies) =
+                            parse_ssr_status_html(focal_status_id, &html, &client.endpoints);
+                        if let Some(ssr_fp) = focal_ssr {
+                            if let Some(ref mut fp) = focal_post {
+                                if ssr_fp.bookmark_count > 0 {
+                                    fp.bookmark_count = ssr_fp.bookmark_count;
+                                }
+                                if ssr_fp.view_count.is_some() {
+                                    fp.view_count = ssr_fp.view_count;
+                                }
+                                if ssr_fp.repost_count > fp.repost_count {
+                                    fp.repost_count = ssr_fp.repost_count;
+                                }
+                                if ssr_fp.like_count > fp.like_count {
+                                    fp.like_count = ssr_fp.like_count;
+                                }
+                                if ssr_fp.text.len() > fp.text.len() {
+                                    fp.text = ssr_fp.text;
+                                }
+                            } else {
+                                focal_post = Some(ssr_fp);
+                            }
+                        }
+                        for r in ssr_replies {
+                            if r.status_id != focal_status_id
+                                && !ancestors.iter().any(|a| a.status_id == r.status_id)
+                            {
+                                replies.push((r, 1));
+                            }
                         }
                     }
                 }
             }
+        }
+        Err(e) => {
+            log_x_network_error("GET", &ssr_url, &e);
         }
     }
 

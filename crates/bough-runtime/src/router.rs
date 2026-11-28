@@ -1410,6 +1410,7 @@ impl RuntimeRouter {
     /// Unified headless entry point for binaries compiled with `--no-default-features` (zero UI
     /// toolkit features enabled).
     pub fn run_headless(profile: ShellProfile, build_router: impl FnOnce() -> Self) {
+        crate::init_shell_tracing(&profile, &[]);
         let raw_args: Vec<String> = std::env::args().skip(1).collect();
         let router = build_router();
         match router.dispatch_headless_cli_args(profile, &raw_args) {
