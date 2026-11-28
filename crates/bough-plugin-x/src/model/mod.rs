@@ -1,4 +1,5 @@
 pub mod cookie_store;
+pub mod draft;
 pub mod post;
 pub mod route;
 pub mod settings;

@@ -187,6 +187,24 @@ impl ConversationThreadData {
             .map(|(p, _)| p)
     }
 
+    pub fn remove_post(&mut self, status_id: u64) -> bool {
+        let before_anc = self.ancestors.len();
+        self.ancestors.retain(|p| p.status_id != status_id);
+        let before_rep = self.replies.len();
+        self.replies.retain(|(p, _)| p.status_id != status_id);
+        let removed_focal = if self
+            .focal_post
+            .as_ref()
+            .is_some_and(|fp| fp.status_id == status_id)
+        {
+            self.focal_post = None;
+            true
+        } else {
+            false
+        };
+        removed_focal || self.ancestors.len() != before_anc || self.replies.len() != before_rep
+    }
+
     pub fn project_stream_items(&self, mode: ConversationDisplayMode) -> Vec<XStreamItem> {
         match mode {
             ConversationDisplayMode::ThreadedTree => {

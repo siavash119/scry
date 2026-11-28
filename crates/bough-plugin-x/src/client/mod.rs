@@ -1,6 +1,7 @@
 pub mod conversation;
 pub mod endpoints;
 pub mod graphql_ops;
+pub mod publish;
 pub mod transaction_id;
 
 use std::sync::{Arc, RwLock};
@@ -30,6 +31,7 @@ pub enum XClientError {
     RateLimited,
     NotFound,
     Http { status: u16, body: String },
+    Validation(String),
     Network(String),
     Parse(String),
 }
@@ -115,6 +117,194 @@ impl XClient {
         if let Ok(mut g) = self.tripped_breaker.write() {
             *g = Some(kind);
         }
+    }
+
+    pub(crate) fn trip_breaker_internal(&self, kind: AuthRecoveryKind) {
+        self.trip_breaker(kind);
+    }
+
+    pub(crate) fn check_graphql_or_rest_errors(
+        &self,
+        json: &serde_json::Value,
+    ) -> Option<XClientError> {
+        self.inspect_graphql_errors(json)
+    }
+
+    pub async fn graphql_post(
+        &self,
+        operation_name: &str,
+        variables: serde_json::Value,
+        is_private: bool,
+        is_sandboxed: bool,
+    ) -> Result<serde_json::Value, XClientError> {
+        if let Some(kind) = self.tripped_recovery_kind() {
+            return Err(XClientError::CircuitBreakerHalted { kind });
+        }
+
+        for attempt in 0..2 {
+            let spec = self.ops.get(operation_name).ok_or_else(|| {
+                XClientError::Parse(format!("Unknown GraphQL operation: {operation_name}"))
+            })?;
+
+            let base_url = self.endpoints.graphql_url(&spec.query_id, operation_name);
+            let sign_path = XEndpoints::graphql_path(&spec.query_id, operation_name);
+
+            let session = self
+                .cookies
+                .session_headers_for_url(&base_url, &self.endpoints, is_private)
+                .ok_or(XClientError::MissingSession)?;
+
+            let tx_id = match self
+                .signer
+                .sign_request(&self.http, &self.endpoints, "POST", &sign_path)
+                .await
+            {
+                Ok(tok) => tok,
+                Err(SignerError::CloudflareChallenge(u)) => {
+                    self.trip_breaker(AuthRecoveryKind::CloudflareChallenge);
+                    return Err(XClientError::CloudflareChallenge { url: u });
+                }
+                Err(SignerError::BootstrapFailed(msg)) => {
+                    return Err(XClientError::Network(msg));
+                }
+            };
+
+            let body_payload = serde_json::json!({
+                "variables": variables,
+                "features": spec.features,
+                "queryId": spec.query_id,
+            });
+            let body_bytes = serde_json::to_vec(&body_payload)
+                .map_err(|e| XClientError::Parse(e.to_string()))?;
+
+            self.limiter
+                .acquire(operation_name, RequestPriority::Interactive)
+                .await;
+
+            let mut req = self
+                .http
+                .post(&base_url)
+                .header("Authorization", format!("Bearer {PUBLIC_WEB_BEARER_TOKEN}"))
+                .header("Cookie", &session.cookie_header)
+                .header("Content-Type", "application/json")
+                .header("x-twitter-auth-type", "OAuth2Session")
+                .header("x-twitter-active-user", "yes")
+                .header("x-twitter-client-language", "en")
+                .header("x-client-transaction-id", &tx_id)
+                .header("Referer", "https://x.com/")
+                .header("User-Agent", &session.user_agent)
+                .body(body_bytes);
+
+            if let Some(ref csrf) = session.csrf_token {
+                req = req.header("x-csrf-token", csrf);
+            }
+
+            let resp = req
+                .send()
+                .await
+                .map_err(|e| XClientError::Network(e.to_string()))?;
+
+            let status = resp.status().as_u16();
+            let header_pairs: Vec<(String, String)> = resp
+                .headers()
+                .iter()
+                .filter_map(|(k, v)| v.to_str().ok().map(|s| (k.as_str().to_string(), s.to_string())))
+                .collect();
+            self.limiter.record_response_headers(
+                operation_name,
+                header_pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+            );
+
+            let set_cookies: Vec<String> = header_pairs
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+                .map(|(_, v)| v.clone())
+                .collect();
+            let retry_after = header_pairs
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
+                .map(|(_, v)| v.as_str());
+
+            let body_text = resp
+                .text()
+                .await
+                .map_err(|e| XClientError::Network(e.to_string()))?;
+
+            if is_cloudflare_challenge_html(status, &body_text) {
+                self.trip_breaker(AuthRecoveryKind::CloudflareChallenge);
+                return Err(XClientError::CloudflareChallenge { url: base_url });
+            }
+
+            if !set_cookies.is_empty() {
+                self.cookies.ingest_response_set_cookies(
+                    &base_url,
+                    &set_cookies,
+                    (200..300).contains(&status),
+                    is_private,
+                    is_sandboxed,
+                );
+            }
+
+            if matches!(status, 429 | 503) {
+                self.limiter.record_backoff(operation_name, retry_after);
+                return Err(XClientError::RateLimited);
+            }
+
+            if status == 401 {
+                self.trip_breaker(AuthRecoveryKind::MissingSession);
+                return Err(XClientError::MissingSession);
+            }
+
+            // Check JSON error codes even on 4xx before attempting bundle refresh, so 226/326/32 halt immediately!
+            if let Ok(err_json) = serde_json::from_str::<serde_json::Value>(&body_text)
+                && let Some(api_err) = self.inspect_graphql_errors(&err_json)
+                && matches!(
+                    api_err,
+                    XClientError::MissingSession
+                        | XClientError::AutomatedRequestRejected { .. }
+                        | XClientError::AccountLocked { .. }
+                        | XClientError::RateLimited
+                )
+            {
+                return Err(api_err);
+            }
+
+            if matches!(status, 400 | 404) && attempt == 0 {
+                let patched =
+                    self.ops
+                        .apply_missing_features_error(operation_name, &body_text, is_private);
+                let refreshed = self
+                    .ops
+                    .refresh_from_web_bundles(&self.http, &self.endpoints, is_private)
+                    .await
+                    .unwrap_or(0);
+                if patched || refreshed > 0 {
+                    continue;
+                }
+            }
+
+            if status >= 400 {
+                return Err(XClientError::Http {
+                    status,
+                    body: body_text,
+                });
+            }
+
+            self.limiter.record_success(operation_name);
+            let parsed: serde_json::Value = serde_json::from_str(&body_text)
+                .map_err(|e| XClientError::Parse(format!("Invalid GraphQL JSON: {e}")))?;
+
+            if let Some(err) = self.inspect_graphql_errors(&parsed) {
+                return Err(err);
+            }
+
+            return Ok(parsed);
+        }
+
+        Err(XClientError::Http {
+            status: 400,
+            body: "GraphQL self-healing exhausted".to_string(),
+        })
     }
 
     pub async fn graphql_get(

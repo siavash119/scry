@@ -1,15 +1,29 @@
 use std::path::PathBuf;
 
 use bough_core::PluginCliSubcommand;
-use bough_runtime::PluginContext;
+use bough_runtime::{EndpointRateLimiter, PluginContext};
 
+use crate::client::graphql_ops::GraphQlOpsRegistry;
+use crate::client::publish::publish_draft;
+use crate::client::{XClient, XEndpoints};
 use crate::model::cookie_store::XCookieStore;
+use crate::model::draft::{
+    XDraft, XDraftAttachment, XDraftTarget, validate_draft_for_submission,
+};
+use crate::model::route::XRoute;
 
-pub const X_CLI_SUBCOMMAND_SPECS: &[PluginCliSubcommand] = &[PluginCliSubcommand {
-    name: "import-cookies",
-    args_synopsis: "[--from-browser [DIR]] [--file <FILE>] [--raw <INPUT>] [<INPUT>]",
-    summary: "Import personal .x.com browser session cookies into XPlugin's isolated cookies.json",
-}];
+pub const X_CLI_SUBCOMMAND_SPECS: &[PluginCliSubcommand] = &[
+    PluginCliSubcommand {
+        name: "import-cookies",
+        args_synopsis: "[--from-browser [DIR]] [--file <FILE>] [--raw <INPUT>] [<INPUT>]",
+        summary: "Import personal .x.com browser session cookies into XPlugin's isolated cookies.json",
+    },
+    PluginCliSubcommand {
+        name: "post",
+        args_synopsis: "[--reply-to <URL|ID>] [--quote <URL|ID>] [--media <FILE>...] [--alt <TEXT>...] [--long-form] [<TEXT>]",
+        summary: "Publish a new X post, reply, or quote post with optional chunked media uploads",
+    },
+];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportCookiesCliArgs {
@@ -75,10 +89,228 @@ pub fn parse_import_cookies_args(args: &[String]) -> Result<ImportCookiesCliArgs
 }
 
 pub fn execute_x_cli(ctx: &PluginContext, subcommand: &str, args: &[String]) -> Result<(), i32> {
+    let default_endpoints = XEndpoints::default();
+    execute_x_cli_with_endpoints(ctx, &default_endpoints, subcommand, args)
+}
+
+pub fn execute_x_cli_with_endpoints(
+    ctx: &PluginContext,
+    endpoints: &XEndpoints,
+    subcommand: &str,
+    args: &[String],
+) -> Result<(), i32> {
     match subcommand {
         "import-cookies" => execute_import_cookies(ctx, args),
+        "post" => execute_post(ctx, endpoints, args),
         _ => {
             eprintln!("Unknown X CLI subcommand: {subcommand}");
+            Err(1)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PostCliArgs {
+    pub text: String,
+    pub reply_to: Option<(u64, String)>,
+    pub quote: Option<(u64, String)>,
+    pub media_files: Vec<PathBuf>,
+    pub alt_texts: Vec<String>,
+    pub long_form: bool,
+}
+
+fn parse_status_ref(raw: &str) -> Result<(u64, String), String> {
+    let trimmed = raw.trim();
+    if let Ok(id) = trimmed.parse::<u64>() {
+        return Ok((id, String::new()));
+    }
+    if let Some(XRoute::ConversationThread {
+        status_id,
+        author_hint,
+    }) = XRoute::parse_claimed_url(trimmed)
+    {
+        return Ok((status_id, author_hint.unwrap_or_default()));
+    }
+    Err(format!(
+        "Invalid status reference '{trimmed}' (expected numeric status ID or X post URL)"
+    ))
+}
+
+pub fn parse_post_cli_args(args: &[String]) -> Result<PostCliArgs, String> {
+    let mut parsed = PostCliArgs::default();
+    let mut text_parts: Vec<String> = Vec::new();
+    let mut i = 0usize;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "--reply-to" | "-r" => {
+                let Some(next) = args.get(i + 1) else {
+                    return Err("Missing status URL or ID after --reply-to".to_string());
+                };
+                parsed.reply_to = Some(parse_status_ref(next)?);
+                i += 1;
+            }
+            "--quote" | "-q" => {
+                let Some(next) = args.get(i + 1) else {
+                    return Err("Missing status URL or ID after --quote".to_string());
+                };
+                parsed.quote = Some(parse_status_ref(next)?);
+                i += 1;
+            }
+            "--media" | "-m" => {
+                let Some(next) = args.get(i + 1) else {
+                    return Err("Missing file path after --media".to_string());
+                };
+                parsed.media_files.push(PathBuf::from(next));
+                i += 1;
+            }
+            "--alt" => {
+                let Some(next) = args.get(i + 1) else {
+                    return Err("Missing alt-text string after --alt".to_string());
+                };
+                parsed.alt_texts.push(next.clone());
+                i += 1;
+            }
+            "--text" | "-t" => {
+                let Some(next) = args.get(i + 1) else {
+                    return Err("Missing post text after --text".to_string());
+                };
+                text_parts.push(next.clone());
+                i += 1;
+            }
+            "--long-form" => {
+                parsed.long_form = true;
+            }
+            "-h" | "--help" => {
+                return Err(
+                    "Usage: bough x post [--reply-to <URL|ID>] [--quote <URL|ID>] [--media <FILE>...] [--alt <TEXT>...] [--long-form] [<TEXT>]"
+                        .to_string(),
+                );
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("Unknown flag for post: {other}"));
+            }
+            positional => {
+                text_parts.push(positional.to_string());
+            }
+        }
+        i += 1;
+    }
+
+    if parsed.reply_to.is_some() && parsed.quote.is_some() {
+        return Err("Cannot combine --reply-to and --quote in the same command".to_string());
+    }
+    parsed.text = text_parts.join(" ");
+    Ok(parsed)
+}
+
+fn execute_post(ctx: &PluginContext, endpoints: &XEndpoints, args: &[String]) -> Result<(), i32> {
+    let parsed = match parse_post_cli_args(args) {
+        Ok(p) => p,
+        Err(msg) => {
+            eprintln!("{msg}");
+            return Err(1);
+        }
+    };
+
+    let target = if let Some((status_id, author_handle)) = parsed.reply_to {
+        XDraftTarget::Reply {
+            status_id,
+            author_handle,
+        }
+    } else if let Some((status_id, author_handle)) = parsed.quote {
+        XDraftTarget::QuotePost {
+            status_id,
+            author_handle,
+        }
+    } else {
+        XDraftTarget::NewPost
+    };
+
+    let mut attachments = Vec::with_capacity(parsed.media_files.len());
+    for (idx, path) in parsed.media_files.iter().enumerate() {
+        let mut att = match XDraftAttachment::from_file(path) {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("{e}");
+                return Err(1);
+            }
+        };
+        if let Some(alt) = parsed.alt_texts.get(idx) {
+            att.alt_text = alt.clone();
+        }
+        attachments.push(att);
+    }
+
+    let draft = XDraft {
+        target,
+        text: parsed.text,
+        long_form: parsed.long_form,
+        attachments,
+    };
+
+    if let Err(e) = validate_draft_for_submission(&draft) {
+        eprintln!("Validation error: {e}");
+        return Err(1);
+    }
+
+    let cookie_path = ctx.plugin_data_dir.join("cookies.json");
+    let store = XCookieStore::load_from_path(&cookie_path);
+    store
+        .shared()
+        .set_default_user_agent(ctx.default_user_agent.clone());
+    if !store.has_authenticated_session(false) {
+        eprintln!(
+            "No active .x.com session cookies found in {}. Run `bough x import-cookies --from-browser` first.",
+            cookie_path.display()
+        );
+        return Err(1);
+    }
+
+    let ops =
+        GraphQlOpsRegistry::load_or_default(Some(ctx.plugin_data_dir.join("graphql_ops_cache.json")));
+    let client = XClient::new(
+        endpoints.clone(),
+        store,
+        ops,
+        EndpointRateLimiter::default(),
+    );
+    let is_sandboxed = ctx.is_sandboxed;
+
+    let run_res = if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        tokio::task::block_in_place(|| {
+            handle.block_on(publish_draft(&client, &draft, false, is_sandboxed))
+        })
+    } else {
+        let rt = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("Failed to initialize async runtime: {e}");
+                return Err(1);
+            }
+        };
+        rt.block_on(publish_draft(&client, &draft, false, is_sandboxed))
+    };
+
+    match run_res {
+        Ok(post) => {
+            let handle = if post.author.handle.is_empty() || post.author.handle == "unknown" {
+                "i"
+            } else {
+                post.author.handle.as_str()
+            };
+            println!(
+                "Published X post: https://x.com/{handle}/status/{}",
+                post.status_id
+            );
+            Ok(())
+        }
+        Err(err) => {
+            eprintln!("Failed to publish X post: {err:?}");
             Err(1)
         }
     }

@@ -1,30 +1,41 @@
+pub mod composer;
+
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use bough_core::{PluginTabStore, TabId, clamp_stream_item_key};
 use bough_iced::{
-    AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, IntoRegisteredPlugin,
-    MediaCache, PageLayout, PluginSnapshot, PluginStateRef, PluginView, PluginViewContext,
-    PluginViewUpdateResult, RegisteredPluginBundle, Toolbar, UniversalCard, ViewEvent,
-    VirtualStreamConfig, VirtualStreamController, VirtualStreamMessage, VirtualStreamOutcome,
-    VirtualStreamUpdateParams, execute_scroll_intents_with_animation, scan_url_spans,
-    stream_media_tile_id, universal_card_pill,
+    AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, DockablePanelContent,
+    IntoRegisteredPlugin, MediaCache, PageLayout, PluginInputRole, PluginSnapshot, PluginStateRef,
+    PluginView, PluginViewContext, PluginViewUpdateResult, RegisteredPluginBundle, Toolbar,
+    UniversalCard, ViewEvent, VirtualStreamConfig, VirtualStreamController, VirtualStreamMessage,
+    VirtualStreamOutcome, VirtualStreamUpdateParams, execute_scroll_intents_with_animation,
+    scan_url_spans, stream_media_tile_id, universal_card_pill,
 };
 use bough_runtime::{PluginUpdateContext, ScrollIntent};
-use iced::widget::{Id, Space, button, column, container, row, text};
+use iced::widget::{Id, Space, button, column, container, row, text, text_editor};
 use iced::{Alignment, Element, Length, Padding, Task, Widget};
 
 use crate::core::card_spec::{
     build_stream_item_card_spec, card_padding_for_depth, format_compact_count,
     format_poll_option_line, to_core_tile_kind,
 };
-use crate::core::{XCore, XMessage, XTabState};
+use crate::core::{X_COMPOSER_PANEL_KEY, XCore, XMessage, XTabState};
 use crate::model::post::{ConversationDisplayMode, XPoll, XPost, XStreamItem, XSubKey};
 use crate::model::route::XRoute;
+
+use self::composer::{
+    X_COMPOSER_BODY_INPUT_ID, XIcedComposerBuffers, render_iced_inline_confirmations,
+    render_iced_post_footer, view_composer_panel,
+};
 
 #[derive(Debug, Clone)]
 pub enum XIcedViewMsg {
     Stream(TabId, VirtualStreamMessage<XSubKey>),
+    ComposerEditorAction {
+        is_private: bool,
+        action: text_editor::Action,
+    },
 }
 
 fn x_scroller_id(tab_id: TabId) -> Id {
@@ -43,6 +54,7 @@ fn x_card_id(tab_id: TabId, item_key: u64) -> Id {
 pub struct XIcedView {
     controllers: HashMap<TabId, VirtualStreamController<XSubKey>>,
     stashed_controllers: HashMap<TabId, VirtualStreamController<XSubKey>>,
+    composer_buffers: XIcedComposerBuffers,
     smooth_wheel_scrolling: bool,
     smooth_keyboard_scrolling: bool,
 }
@@ -58,11 +70,16 @@ impl XIcedView {
         tab.revealed_sensitive_tiles.len().hash(&mut h);
         tab.media_thumbs.len().hash(&mut h);
         tab.media_origs.len().hash(&mut h);
+        tab.pending_repost_confirm.hash(&mut h);
+        tab.pending_delete_confirm.hash(&mut h);
         if let Some(ref th) = tab.thread {
             th.ancestors.len().hash(&mut h);
             th.focal_post.is_some().hash(&mut h);
             th.replies.len().hash(&mut h);
             th.reply_cursors.len().hash(&mut h);
+            if let Some(ref fp) = th.focal_post {
+                (fp.liked, fp.reposted, fp.bookmarked).hash(&mut h);
+            }
         }
         h.finish()
     }
@@ -257,10 +274,11 @@ impl PluginView<XCore> for XIcedView {
 
     fn sync_before_view(
         &mut self,
-        _core: &XCore,
+        core: &XCore,
         tabs: &PluginTabStore<XTabState>,
         _media: &mut MediaCache,
     ) {
+        self.composer_buffers.sync_from_core(core);
         for (tid, tstate) in tabs.iter_live() {
             let ctrl = self.controllers.entry(tid).or_default();
             ctrl.set_smooth_scrolling(self.smooth_wheel_scrolling, self.smooth_keyboard_scrolling);
@@ -308,10 +326,16 @@ impl PluginView<XCore> for XIcedView {
                     ViewEvent::Core(XMessage::ToggleConversationMode(tab_id)),
                 );
         }
-        toolbar = toolbar.refresh(
-            tab_opt.is_some_and(|t| t.loading),
-            ViewEvent::Core(XMessage::RefreshTab(tab_id)),
-        );
+        toolbar = toolbar
+            .push_toggle_button(
+                "✍ Compose",
+                snap.is_panel_open(X_COMPOSER_PANEL_KEY),
+                ViewEvent::Core(XMessage::ToggleComposerPanel),
+            )
+            .refresh(
+                tab_opt.is_some_and(|t| t.loading),
+                ViewEvent::Core(XMessage::RefreshTab(tab_id)),
+            );
 
         let mut outer_col: Vec<Element<'a, ViewEvent<XMessage, Self::ViewMessage>>> = Vec::new();
 
@@ -607,30 +631,14 @@ impl PluginView<XCore> for XIcedView {
                                 &p,
                             ));
                         }
-
-                        let mut metrics = vec![
-                            format!("💬 {}", format_compact_count(post.reply_count)),
-                            format!("🔁 {}", format_compact_count(post.repost_count)),
-                            format!("♥ {}", format_compact_count(post.like_count)),
-                            format!("🔖 {}", format_compact_count(post.bookmark_count)),
-                        ];
-                        if let Some(views) = post.view_count {
-                            metrics.push(format!("👁 {}", format_compact_count(views)));
+                        if let Some(confirm_bar) =
+                            render_iced_inline_confirmations(tab_id, post, tab, &p)
+                        {
+                            card = card.push_extra_child(confirm_bar);
                         }
-                        let footer_row = row(metrics
-                            .into_iter()
-                            .map(|m| {
-                                text(m)
-                                    .size((11.5 * scale).round())
-                                    .color(p.text_muted)
-                                    .boxed()
-                            })
-                            .collect::<Vec<_>>())
-                        .spacing(14)
-                        .align_y(Alignment::Center)
-                        .boxed();
 
-                        card = card.footer(footer_row);
+                        let is_own = core.is_own_post(post, ctx.is_private);
+                        card = card.footer(render_iced_post_footer(tab_id, post, is_own, scale, &p));
                         card.into_element()
                     }
                 }
@@ -651,6 +659,26 @@ impl PluginView<XCore> for XIcedView {
         }
     }
 
+    fn view_panel<'a>(
+        &'a self,
+        core: &'a XCore,
+        panel_key: &str,
+        target_tab: Option<TabId>,
+        snap: PluginSnapshot<'a, XRoute, XTabState>,
+        _window_size: iced::Size,
+        _is_detached: bool,
+        palette: AppPalette,
+    ) -> Option<DockablePanelContent<'a, ViewEvent<XMessage, Self::ViewMessage>>> {
+        view_composer_panel(&self.composer_buffers, core, panel_key, target_tab, snap, palette)
+    }
+
+    fn resolve_input_widget_id(&self, role: &PluginInputRole) -> Option<Id> {
+        match role {
+            PluginInputRole::ComposerBody => Some(Id::new(X_COMPOSER_BODY_INPUT_ID)),
+            _ => None,
+        }
+    }
+
     fn handle_view_message(
         &mut self,
         core: &mut XCore,
@@ -659,6 +687,15 @@ impl PluginView<XCore> for XIcedView {
         msg: Self::ViewMessage,
     ) -> PluginViewUpdateResult<XCore, Self::ViewMessage> {
         match msg {
+            XIcedViewMsg::ComposerEditorAction { is_private, action } => {
+                if let Some(new_text) = self.composer_buffers.apply_action(is_private, action) {
+                    let lane = core.composer_lane_mut(is_private);
+                    lane.draft.text = new_text;
+                    lane.status_error = None;
+                    core.persist_normal_draft_if_allowed(is_private);
+                }
+                (None, Task::none())
+            }
             XIcedViewMsg::Stream(tab_id, vs_msg) => {
                 let Some(tab) = state.tab(tab_id) else {
                     return (None, Task::none());
@@ -792,5 +829,7 @@ impl PluginView<XCore> for XIcedView {
 
     fn on_all_private_closed(&mut self) {
         self.stashed_controllers.clear();
+        self.composer_buffers.private_content = text_editor::Content::new();
+        self.composer_buffers.private_synced.clear();
     }
 }

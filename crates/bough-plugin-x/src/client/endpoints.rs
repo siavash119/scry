@@ -120,4 +120,18 @@ impl XEndpoints {
             trim_trailing_slash(&self.syndication_origin)
         )
     }
+
+    pub fn media_upload_url(&self) -> String {
+        format!(
+            "{}/i/media/upload.json",
+            trim_trailing_slash(&self.upload_origin)
+        )
+    }
+
+    pub fn media_metadata_create_url(&self) -> String {
+        format!(
+            "{}/i/api/1.1/media/metadata/create.json",
+            trim_trailing_slash(&self.web_origin)
+        )
+    }
 }
