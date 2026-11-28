@@ -2,7 +2,8 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use crate::model::post::{XEntityUrl, unescape_x_html_entities, unwrap_tco_urls};
+use crate::model::post::{parse_entity_urls, unescape_x_html_entities, unwrap_tco_urls};
+pub use crate::model::route::percent_decode_component;
 use crate::model::route::{HomeTimelineMode, SearchTab, UserProfileTab};
 use crate::model::timeline::{TimelinePage, UserProfileFetchOutcome, XTrendItem, XUserProfile};
 
@@ -29,36 +30,6 @@ pub fn extract_urt_instructions(json: &Value) -> Vec<Value> {
         }
     }
     Vec::new()
-}
-
-pub fn percent_decode_component(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b'%' if i + 2 < bytes.len() => {
-                let hi = (bytes[i + 1] as char).to_digit(16);
-                let lo = (bytes[i + 2] as char).to_digit(16);
-                if let (Some(h), Some(l)) = (hi, lo) {
-                    out.push(((h << 4) | l) as u8);
-                    i += 3;
-                } else {
-                    out.push(bytes[i]);
-                    i += 1;
-                }
-            }
-            b => {
-                out.push(b);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8(out).unwrap_or_else(|_| raw.to_string())
 }
 
 fn extract_query_from_trend_url(raw_url: &str) -> Option<String> {
@@ -486,42 +457,6 @@ pub async fn fetch_list_timeline_with_priority(
     Ok(parse_urt_timeline_response(&json, &client.endpoints))
 }
 
-fn rewrite_profile_cdn_url(raw_url: &str, endpoints: &XEndpoints) -> String {
-    let trimmed = raw_url.trim();
-    for prefix in ["https://pbs.twimg.com", "http://pbs.twimg.com"] {
-        if let Some(rest) = trimmed.strip_prefix(prefix) {
-            return format!("{}{rest}", endpoints.pbs_origin.trim_end_matches('/'));
-        }
-    }
-    trimmed.to_string()
-}
-
-fn parse_entity_url_slice(urls_val: Option<&Value>) -> Vec<XEntityUrl> {
-    let Some(arr) = urls_val.and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    arr.iter()
-        .filter_map(|u| {
-            let short = u.get("url")?.as_str()?.to_string();
-            let expanded = u
-                .get("expanded_url")
-                .and_then(Value::as_str)
-                .unwrap_or(&short)
-                .to_string();
-            let display = u
-                .get("display_url")
-                .and_then(Value::as_str)
-                .unwrap_or(&expanded)
-                .to_string();
-            Some(XEntityUrl {
-                short_url: short,
-                expanded_url: expanded,
-                display_url: display,
-            })
-        })
-        .collect()
-}
-
 pub fn parse_user_profile_response(json: &Value, endpoints: &XEndpoints) -> Option<XUserProfile> {
     let mut u = json.pointer("/data/user/result")?;
     if u.get("__typename").and_then(Value::as_str) == Some("UserUnavailable") {
@@ -552,11 +487,10 @@ pub fn parse_user_profile_response(json: &Value, endpoints: &XEndpoints) -> Opti
         .and_then(|l| l.get("description"))
         .and_then(Value::as_str)
         .unwrap_or("");
-    let bio_urls =
-        parse_entity_url_slice(legacy.and_then(|l| l.pointer("/entities/description/urls")));
+    let bio_urls = parse_entity_urls(legacy.and_then(|l| l.pointer("/entities/description/urls")));
     let bio = unwrap_tco_urls(raw_bio, &bio_urls);
 
-    let site_urls = parse_entity_url_slice(legacy.and_then(|l| l.pointer("/entities/url/urls")));
+    let site_urls = parse_entity_urls(legacy.and_then(|l| l.pointer("/entities/url/urls")));
     let website_url = site_urls
         .first()
         .map(|e| e.expanded_url.clone())
@@ -573,7 +507,7 @@ pub fn parse_user_profile_response(json: &Value, endpoints: &XEndpoints) -> Opti
         .or_else(|| legacy.and_then(|l| l.get("profile_image_url_https")))
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
-        .map(|raw| rewrite_profile_cdn_url(raw, endpoints));
+        .map(|raw| endpoints.rewrite_cdn_url(raw));
 
     let verified = u
         .get("is_blue_verified")
@@ -671,7 +605,29 @@ async fn fetch_syndication_profile_fallback(
             posts,
             ..Default::default()
         },
+        auth_recovery: None,
     })
+}
+
+fn user_json_indicates_guest_session_required(json: &Value) -> bool {
+    let Some(u) = json.pointer("/data/user/result") else {
+        return false;
+    };
+    if u.get("__typename").and_then(Value::as_str) == Some("UserUnavailable") {
+        if let Some(reason) = u.get("reason").and_then(Value::as_str) {
+            let r = reason.to_ascii_lowercase();
+            if r.contains("protected") || r.contains("nsfw") || r.contains("age") {
+                return true;
+            }
+        }
+        if let Some(msg) = u.get("message").and_then(Value::as_str) {
+            let m = msg.to_ascii_lowercase();
+            if m.contains("protected") || m.contains("age") || m.contains("log in") {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -751,10 +707,31 @@ pub async fn fetch_user_profile_and_timeline_with_priority(
                     Err(e) => return Err(e),
                 }
             };
-            parse_user_profile_response(&user_json, &client.endpoints)
-                .ok_or(XClientError::NotFound)?
+            match parse_user_profile_response(&user_json, &client.endpoints) {
+                Some(prof) => prof,
+                None if !has_session && user_json_indicates_guest_session_required(&user_json) => {
+                    return Err(XClientError::MissingSession);
+                }
+                None => return Err(XClientError::NotFound),
+            }
         }
     };
+
+    if !has_session && profile.protected {
+        let canonical = crate::model::route::XRoute::UserProfile {
+            handle: profile.handle.clone(),
+            tab,
+        }
+        .canonical_url();
+        return Ok(UserProfileFetchOutcome {
+            profile,
+            page: TimelinePage::default(),
+            auth_recovery: Some(bough_core::AuthRecoveryState::missing_session(
+                "x.com",
+                &canonical,
+            )),
+        });
+    }
 
     let op_name = match tab {
         UserProfileTab::Posts => "UserTweets",
@@ -793,5 +770,9 @@ pub async fn fetch_user_profile_and_timeline_with_priority(
     };
 
     let page = parse_urt_timeline_response(&tl_json, &client.endpoints);
-    Ok(UserProfileFetchOutcome { profile, page })
+    Ok(UserProfileFetchOutcome {
+        profile,
+        page,
+        auth_recovery: None,
+    })
 }

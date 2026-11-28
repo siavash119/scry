@@ -8,7 +8,7 @@ use iced::{Alignment, Element, Length, Widget};
 
 use crate::core::card_spec::format_compact_count;
 use crate::core::{X_COMPOSER_PANEL_KEY, XCore, XMessage, XTabState};
-use crate::model::draft::XDraftTarget;
+use crate::model::draft::{XDraftTarget, format_byte_size};
 use crate::model::post::{XMediaKind, XPost};
 use crate::model::route::XRoute;
 
@@ -80,16 +80,6 @@ pub fn is_iced_panel_private(
         .focused_id()
         .and_then(|wid| snap.workspace.window(wid))
         .is_some_and(|w| w.tab_tree().is_private_window)
-}
-
-fn format_byte_size(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 {
-        format!("{:.1} MiB", (bytes as f64) / (1024.0 * 1024.0))
-    } else if bytes >= 1024 {
-        format!("{:.1} KiB", (bytes as f64) / 1024.0)
-    } else {
-        format!("{bytes} B")
-    }
 }
 
 pub fn view_composer_panel<'a>(
@@ -171,15 +161,6 @@ pub fn view_composer_panel<'a>(
                     is_private: is_priv,
                 },
             ))
-            .on_paste_clipboard(ViewEvent::Core(
-                XMessage::ComposerPasteCookiesFromClipboard {
-                    is_private: is_priv,
-                },
-            ))
-            .on_retry(ViewEvent::Core(XMessage::SubmitComposerDraft {
-                is_private: is_priv,
-                active_tab,
-            }))
             .into_element();
         col_items.push(banner);
     } else if let Some(ref err_msg) = lane.status_error {
@@ -423,6 +404,8 @@ pub fn render_iced_post_footer<'a>(
     tab_id: TabId,
     post: &XPost,
     is_own: bool,
+    is_private: bool,
+    is_post_pinned: bool,
     scale: f32,
     p: &AppPalette,
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
@@ -465,6 +448,22 @@ pub fn render_iced_post_footer<'a>(
             },
         ),
     ];
+    if !is_private {
+        let pin_lbl = if is_post_pinned {
+            "📌 Pinned"
+        } else {
+            "📌 Archive"
+        };
+        items.push(compact_action_chip(
+            pin_lbl.to_string(),
+            is_post_pinned.then_some(p.accent_green),
+            p,
+            XMessage::TogglePinPost {
+                tab_id,
+                status_id: post.status_id,
+            },
+        ));
+    }
     if is_own {
         items.push(compact_action_chip(
             "🗑 Delete".to_string(),

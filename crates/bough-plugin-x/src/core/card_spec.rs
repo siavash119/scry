@@ -64,7 +64,7 @@ pub fn build_post_media_grid_spec(
             tab.stream.media_expansion_mode(post.status_id, Some(&sub_key));
         let blurred = post.possibly_sensitive
             && settings.blur_sensitive_media
-            && !tab.revealed_sensitive_tiles.contains(&(post.status_id, tile_u8));
+            && !tab.stream.is_sensitive_revealed(post.status_id, Some(&sub_key));
         let dims = att.width.zip(att.height).filter(|&(w, h)| w > 0 && h > 0);
         let full_ready = matches!(att.kind, XMediaKind::Image)
             && tab.media_origs.contains_key(&att.media_id)
@@ -127,7 +127,7 @@ pub fn build_stream_item_card_spec(
             padding: card_padding_for_depth(*depth),
             header_items: vec![HeaderItemSpec {
                 label: Cow::Owned(format!(
-                    "🔇 Filtered post by @{} ({}) — click or press Enter to expand",
+                    "🔇 Filtered post by @{} ({}) — activate to expand",
                     post.author.handle, matched_rule_label
                 )),
                 font_size: 12.0 * scale,

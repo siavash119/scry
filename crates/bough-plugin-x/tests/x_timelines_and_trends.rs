@@ -1314,3 +1314,116 @@ async fn trends_467_locations_bearer_only_per_tab_and_default_woeid_cli_and_logg
         assert!(matches!(&cat_items[1], XStreamItem::Post { post, .. } if post.text == expected_post_text));
     }
 }
+
+#[tokio::test]
+async fn logged_out_and_private_protected_user_profile_surfaces_missing_session_banner_without_usertweets() {
+    let sandbox = TestSandbox::new("x_protected_profile_missing_session");
+    let profile = ShellProfile::sandboxed("bough", "Bough", false, &sandbox);
+
+    let (base_url, req_log) = spawn_mock_server(|method, path, _headers| {
+        let p = path.split('?').next().unwrap_or(path);
+        match (method, p) {
+            ("POST", "/1.1/guest/activate.json") => (
+                200,
+                vec![("Content-Type".into(), "application/json".into())],
+                br#"{"guest_token":"guest_prot_123"}"#.to_vec(),
+            ),
+            ("GET", _) if p.ends_with("/UserByScreenName") => {
+                if path.contains("locked_alice") {
+                    let body = serde_json::json!({
+                        "data": {
+                            "user": {
+                                "result": {
+                                    "__typename": "User",
+                                    "rest_id": "8801",
+                                    "privacy": { "protected": true },
+                                    "legacy": {
+                                        "name": "Locked Alice",
+                                        "screen_name": "locked_alice",
+                                        "description": "Protected bio",
+                                        "protected": true,
+                                        "followers_count": 42,
+                                        "friends_count": 19,
+                                        "statuses_count": 500
+                                    }
+                                }
+                            }
+                        }
+                    });
+                    (200, vec![("Content-Type".into(), "application/json".into())], body.to_string().into_bytes())
+                } else if path.contains("unavailable_prot") {
+                    let body = serde_json::json!({
+                        "data": {
+                            "user": {
+                                "result": {
+                                    "__typename": "UserUnavailable",
+                                    "reason": "Protected"
+                                }
+                            }
+                        }
+                    });
+                    (200, vec![("Content-Type".into(), "application/json".into())], body.to_string().into_bytes())
+                } else {
+                    let body = serde_json::json!({ "data": {} });
+                    (200, vec![("Content-Type".into(), "application/json".into())], body.to_string().into_bytes())
+                }
+            }
+            ("GET", _) if p.ends_with("/UserTweets") => (
+                200,
+                vec![("Content-Type".into(), "application/json".into())],
+                br#"{"data":{"user":{"result":{"timeline_v2":{"timeline":{"instructions":[]}}}}}}"#.to_vec(),
+            ),
+            _ => (404, vec![], b"not found".to_vec()),
+        }
+    })
+    .await;
+
+    let mut h = CoreHarness::new(&profile, &base_url);
+
+    // 1. Logged-out protected user `locked_alice` -> populates profile header AND surfaces AuthRecoveryBanner::MissingSession without calling UserTweets!
+    let tid_locked = h
+        .open_tab(
+            XRoute::UserProfile {
+                handle: "locked_alice".into(),
+                tab: UserProfileTab::Posts,
+            },
+            false,
+        )
+        .await;
+    let tab_locked = h.tabs.get(tid_locked).expect("locked_alice tab");
+    assert_eq!(
+        tab_locked.user_profile.as_ref().map(|p| (p.handle.as_str(), p.protected)),
+        Some(("locked_alice", true))
+    );
+    assert_eq!(
+        tab_locked.auth_recovery.as_ref().map(|r| r.kind),
+        Some(AuthRecoveryKind::MissingSession),
+        "Protected UserProfile in guest mode must surface AuthRecoveryBanner::MissingSession"
+    );
+    assert!(
+        !req_log
+            .lock()
+            .expect("lock")
+            .iter()
+            .any(|(_, p, _)| p.contains("/UserTweets")),
+        "Guest protected UserProfile must NOT fire doomed /UserTweets request"
+    );
+
+    // 2. UserUnavailable with reason Protected (or Nsfw*) in guest mode -> MissingSession (NOT NotFound!)
+    let tid_unavail = h
+        .open_tab(
+            XRoute::UserProfile {
+                handle: "unavailable_prot".into(),
+                tab: UserProfileTab::Posts,
+            },
+            false,
+        )
+        .await;
+    assert_eq!(
+        h.tabs
+            .get(tid_unavail)
+            .and_then(|t| t.auth_recovery.as_ref().map(|r| r.kind)),
+        Some(AuthRecoveryKind::MissingSession),
+        "Guest UserUnavailable Protected must surface MissingSession"
+    );
+}

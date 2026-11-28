@@ -749,6 +749,40 @@ fn paint_unexpanded_thumbnail_cell(
     }
 }
 
+const BLUR_COLS: u32 = 8;
+const BLUR_ROWS: u32 = 6;
+
+/// Samples `buf` into an `8×6` RGBA coarse box-blurred grid blended 50/50 against `bg_surface_rgb`.
+pub fn blur_rgba_box(
+    buf: &bough_runtime::DecodedRgbaBuffer,
+    bg_surface_rgb: [u8; 3],
+) -> Vec<u8> {
+    let sw = buf.width.max(1);
+    let sh = buf.height.max(1);
+    let src = buf.rgba.as_slice();
+    let expected = (sw as usize).saturating_mul(sh as usize).saturating_mul(4);
+    if src.len() < expected {
+        return Vec::new();
+    }
+    let [sr, sg, sb] = bg_surface_rgb;
+    let mut out = vec![0u8; (BLUR_COLS as usize) * (BLUR_ROWS as usize) * 4];
+    for ry in 0..BLUR_ROWS {
+        let sy = (((ry * 2 + 1) * sh) / (BLUR_ROWS * 2)).min(sh - 1);
+        for cx in 0..BLUR_COLS {
+            let sx = (((cx * 2 + 1) * sw) / (BLUR_COLS * 2)).min(sw - 1);
+            let idx = ((sy as usize) * (sw as usize) + (sx as usize)) * 4;
+            let dst = ((ry * BLUR_COLS + cx) as usize) * 4;
+            if idx + 3 < src.len() {
+                out[dst] = (src[idx] / 2).saturating_add(sr / 2);
+                out[dst + 1] = (src[idx + 1] / 2).saturating_add(sg / 2);
+                out[dst + 2] = (src[idx + 2] / 2).saturating_add(sb / 2);
+                out[dst + 3] = 255;
+            }
+        }
+    }
+    out
+}
+
 fn paint_sensitive_blurred_cell(
     ui: &mut Ui,
     tile: &CardMediaGridTile,
@@ -760,27 +794,23 @@ fn paint_sensitive_blurred_cell(
     let painter = ui.painter_at(tile_rect);
     painter.rect_filled(tile_rect, CornerRadius::same(4), p.bg_input);
 
+    let [r, g, b, _] = p.bg_surface.to_srgba_unmultiplied();
+
     // Paint a coarse 8x6 blurred color grid sampled from the preview buffer when present
     if let Some(ref tk) = tile.thumbnail_key
         && let Some(buf) = store.resolve_preview_buffer(tk)
     {
-        const COLS: u32 = 8;
-        const ROWS: u32 = 6;
-        let sw = buf.width.max(1);
-        let sh = buf.height.max(1);
-        let src = buf.rgba.as_slice();
-        let cell_w = tile_rect.width() / (COLS as f32);
-        let cell_h = tile_rect.height() / (ROWS as f32);
-        for ry in 0..ROWS {
-            let sy = (((ry * 2 + 1) * sh) / (ROWS * 2)).min(sh - 1);
-            for cx in 0..COLS {
-                let sx = (((cx * 2 + 1) * sw) / (COLS * 2)).min(sw - 1);
-                let idx = ((sy as usize) * (sw as usize) + (sx as usize)) * 4;
-                if idx + 3 < src.len() {
+        let grid_rgba = blur_rgba_box(&buf, [r, g, b]);
+        if grid_rgba.len() == (BLUR_COLS as usize) * (BLUR_ROWS as usize) * 4 {
+            let cell_w = tile_rect.width() / (BLUR_COLS as f32);
+            let cell_h = tile_rect.height() / (BLUR_ROWS as f32);
+            for ry in 0..BLUR_ROWS {
+                for cx in 0..BLUR_COLS {
+                    let dst = ((ry * BLUR_COLS + cx) as usize) * 4;
                     let c = Color32::from_rgb(
-                        src[idx] / 2 + 24,
-                        src[idx + 1] / 2 + 24,
-                        src[idx + 2] / 2 + 28,
+                        grid_rgba[dst],
+                        grid_rgba[dst + 1],
+                        grid_rgba[dst + 2],
                     );
                     let sub_rect = Rect::from_min_size(
                         Pos2::new(
@@ -795,7 +825,6 @@ fn paint_sensitive_blurred_cell(
         }
     }
 
-    let [r, g, b, _] = p.bg_surface.to_srgba_unmultiplied();
     let scrim_bg = Color32::from_rgba_unmultiplied(r, g, b, 218);
     let border_col = if tile.is_sub_focused && !for_screenshot {
         p.accent

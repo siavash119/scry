@@ -4913,6 +4913,23 @@ mod tests {
             (card_rect, grid_resp, texts)
         };
 
+        let [lr, lg, lb, _] = crate::theme::LIGHT_PALETTE
+            .bg_surface
+            .to_srgba_unmultiplied();
+        let light_blurred = crate::media_grid::blur_rgba_box(
+            &bough_runtime::DecodedRgbaBuffer {
+                width: 4,
+                height: 4,
+                rgba: std::sync::Arc::new(vec![0u8; 4 * 4 * 4]),
+            },
+            [lr, lg, lb],
+        );
+        assert_eq!(
+            &light_blurred[0..4],
+            &[lr / 2, lg / 2, lb / 2, 255],
+            "egui blur_rgba_box must blend with AppPalette::bg_surface rather than hardcoded (24, 24, 28)"
+        );
+
         let (_, initial_resp, blurred_texts) = render_grid_frame(
             egui::RawInput {
                 screen_rect: Some(screen),

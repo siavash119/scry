@@ -210,6 +210,10 @@ pub async fn fetch_available_trend_locations_with_priority(
         }
     }
 
+    if let Some(kind) = client.tripped_recovery_kind() {
+        return Err(XClientError::CircuitBreakerHalted { kind });
+    }
+
     let url = client.endpoints.trends_available_url();
     client.limiter.acquire("TrendsAvailable", priority).await;
 
@@ -234,6 +238,7 @@ pub async fn fetch_available_trend_locations_with_priority(
         .map_err(|e| XClientError::Network(e.to_string()))?;
 
     if is_cloudflare_challenge_html(status, &body) {
+        client.trip_breaker_internal(bough_core::AuthRecoveryKind::CloudflareChallenge);
         return Err(XClientError::CloudflareChallenge { url });
     }
     if matches!(status, 429 | 503) {
@@ -241,6 +246,11 @@ pub async fn fetch_available_trend_locations_with_priority(
             .limiter
             .record_backoff("TrendsAvailable", retry_after.as_deref());
         return Err(XClientError::RateLimited);
+    }
+    if let Ok(err_json) = serde_json::from_str::<Value>(&body)
+        && let Some(api_err) = client.check_graphql_or_rest_errors(&err_json)
+    {
+        return Err(api_err);
     }
     if status >= 400 {
         return Err(XClientError::Http { status, body });
@@ -283,6 +293,10 @@ pub async fn fetch_place_trends_with_priority(
     woeid: u32,
     priority: bough_runtime::RequestPriority,
 ) -> Result<TimelinePage, XClientError> {
+    if let Some(kind) = client.tripped_recovery_kind() {
+        return Err(XClientError::CircuitBreakerHalted { kind });
+    }
+
     let url = client.endpoints.trends_place_url(woeid.max(1));
     client.limiter.acquire("TrendsPlace", priority).await;
 
@@ -315,11 +329,17 @@ pub async fn fetch_place_trends_with_priority(
         .map_err(|e| XClientError::Network(e.to_string()))?;
 
     if is_cloudflare_challenge_html(status, &body) {
+        client.trip_breaker_internal(bough_core::AuthRecoveryKind::CloudflareChallenge);
         return Err(XClientError::CloudflareChallenge { url });
     }
     if matches!(status, 429 | 503) {
         client.limiter.record_backoff("TrendsPlace", retry_after);
         return Err(XClientError::RateLimited);
+    }
+    if let Ok(err_json) = serde_json::from_str::<Value>(&body)
+        && let Some(api_err) = client.check_graphql_or_rest_errors(&err_json)
+    {
+        return Err(api_err);
     }
     if status >= 400 {
         return Err(XClientError::Http { status, body });

@@ -59,7 +59,7 @@ fn x_card_id(tab_id: TabId, item_key: u64) -> Id {
 #[derive(Debug, Default)]
 pub struct XIcedView {
     controllers: HashMap<TabId, VirtualStreamController<XSubKey>>,
-    stashed_controllers: HashMap<TabId, VirtualStreamController<XSubKey>>,
+    stashed_controllers: HashMap<TabId, (VirtualStreamController<XSubKey>, bool)>,
     composer_buffers: XIcedComposerBuffers,
     smooth_wheel_scrolling: bool,
     smooth_keyboard_scrolling: bool,
@@ -68,6 +68,21 @@ pub struct XIcedView {
 impl XIcedView {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn has_stashed_tab(&self, tab_id: TabId) -> bool {
+        self.stashed_controllers.contains_key(&tab_id)
+    }
+
+    pub fn has_live_tab(&self, tab_id: TabId) -> bool {
+        self.controllers.contains_key(&tab_id)
+    }
+
+    fn ensure_controller_mut(&mut self, tab_id: TabId) -> &mut VirtualStreamController<XSubKey> {
+        let stashed = &mut self.stashed_controllers;
+        self.controllers
+            .entry(tab_id)
+            .or_insert_with(|| stashed.remove(&tab_id).map(|(c, _)| c).unwrap_or_default())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -92,8 +107,6 @@ impl XIcedView {
                 .font_scale(scale)
                 .on_open_browser(ViewEvent::Core(XMessage::OpenAuthRecoveryBrowser(tab_id)))
                 .on_import_cookies(ViewEvent::Core(XMessage::ImportCookiesFromBrowser(tab_id)))
-                .on_paste_clipboard(ViewEvent::Core(XMessage::PasteCookiesFromClipboard(tab_id)))
-                .on_retry(ViewEvent::Core(XMessage::RefreshTab(tab_id)))
                 .into_element();
             outer_col.push(
                 container(banner)
@@ -196,7 +209,7 @@ impl XIcedView {
                     } => {
                         let pad = card_padding_for_depth(*depth);
                         let lbl = format!(
-                            "🔇 Filtered post by @{} ({}) — click or press Enter to expand",
+                            "🔇 Filtered post by @{} ({}) — activate to expand",
                             post.author.handle, matched_rule_label
                         );
                         UniversalCard::new(idx, &p)
@@ -434,8 +447,8 @@ impl XIcedView {
                                 let blurred = post.possibly_sensitive
                                     && core.settings.blur_sensitive_media
                                     && !tab
-                                        .revealed_sensitive_tiles
-                                        .contains(&(post.status_id, tile_u8));
+                                        .stream
+                                        .is_sensitive_revealed(post.status_id, Some(&sub));
                                 let is_sub =
                                     is_focused && tab.stream.sub_focus == Some(sub);
                                 let dims =
@@ -493,7 +506,17 @@ impl XIcedView {
                         }
 
                         let is_own = core.is_own_post(post, ctx.is_private);
-                        card = card.footer(render_iced_post_footer(tab_id, post, is_own, scale, &p));
+                        let is_post_pinned =
+                            tab.is_pinned || tab.pinned_post_ids.contains(&post.status_id);
+                        card = card.footer(render_iced_post_footer(
+                            tab_id,
+                            post,
+                            is_own,
+                            ctx.is_private,
+                            is_post_pinned,
+                            scale,
+                            &p,
+                        ));
                         card.into_element()
                     }
                 }
@@ -520,13 +543,19 @@ impl XIcedView {
         tab.loading_more.hash(&mut h);
         tab.location_picker_open.hash(&mut h);
         tab.is_pinned.hash(&mut h);
+        tab.pinned_post_ids.len().hash(&mut h);
+        let mut pin_xor = 0u64;
+        for &pid in &tab.pinned_post_ids {
+            pin_xor ^= pid.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+        pin_xor.hash(&mut h);
         tab.hide_reposts.hash(&mut h);
         tab.media_only.hash(&mut h);
         tab.auto_refresh.hash(&mut h);
         tab.expanded_filter_stubs.len().hash(&mut h);
         core.settings.blur_sensitive_media.hash(&mut h);
         core.settings.filter_rules.hash(&mut h);
-        tab.revealed_sensitive_tiles.len().hash(&mut h);
+        tab.stream.expansion_state_hash().hash(&mut h);
         tab.media_thumbs.len().hash(&mut h);
         tab.media_origs.len().hash(&mut h);
         tab.user_profile.is_some().hash(&mut h);
@@ -975,14 +1004,17 @@ impl PluginView<XCore> for XIcedView {
         _media: &mut MediaCache,
     ) {
         self.composer_buffers.sync_from_core(core);
+        let sw = self.smooth_wheel_scrolling;
+        let sk = self.smooth_keyboard_scrolling;
         for (tid, tstate) in tabs.iter_live() {
-            let ctrl = self.controllers.entry(tid).or_default();
-            ctrl.set_smooth_scrolling(self.smooth_wheel_scrolling, self.smooth_keyboard_scrolling);
+            let ctrl = self.ensure_controller_mut(tid);
+            ctrl.set_smooth_scrolling(sw, sk);
             ctrl.stream.focused_idx = tstate.stream.focused_idx;
             ctrl.stream.sub_focus = tstate.stream.sub_focus;
             ctrl.stream.expanded_media = tstate.stream.expanded_media.clone();
             ctrl.stream.zoomed_media = tstate.stream.zoomed_media.clone();
             ctrl.stream.expanded_bodies = tstate.stream.expanded_bodies.clone();
+            ctrl.stream.revealed_sensitive_media = tstate.stream.revealed_sensitive_media.clone();
         }
     }
 
@@ -1305,10 +1337,12 @@ impl PluginView<XCore> for XIcedView {
                 }
                 let item_keys: Vec<u64> = items.iter().map(XStreamItem::stream_key).collect();
                 let scroller_id = x_scroller_id(tab_id);
-                let ctrl = self.controllers.entry(tab_id).or_default();
+                let width_mode = core.settings.card_width_mode;
+                let max_card_width = core.settings.max_card_width as f32;
+                let ctrl = self.ensure_controller_mut(tab_id);
                 let mut cfg = VirtualStreamConfig::new(scroller_id.clone());
-                cfg.width_mode = core.settings.card_width_mode;
-                cfg.max_card_width = core.settings.max_card_width as f32;
+                cfg.width_mode = width_mode;
+                cfg.max_card_width = max_card_width;
                 let est_heights = ctrl.estimate_card_heights(items.len(), &cfg, |idx| {
                     (
                         item_keys[idx],
@@ -1382,11 +1416,17 @@ impl PluginView<XCore> for XIcedView {
     ) -> Task<ViewEvent<XMessage, Self::ViewMessage>> {
         for intent in scroll_intents {
             if let Some(tab) = state.tab(intent.tab_id) {
-                let ctrl = self.controllers.entry(intent.tab_id).or_default();
+                let ctrl = self.ensure_controller_mut(intent.tab_id);
                 ctrl.stream.focused_idx = tab.stream.focused_idx;
                 ctrl.stream.sub_focus = tab.stream.sub_focus;
                 ctrl.stream.expanded_media = tab.stream.expanded_media.clone();
                 ctrl.stream.zoomed_media = tab.stream.zoomed_media.clone();
+                ctrl.stream.revealed_sensitive_media =
+                    tab.stream.revealed_sensitive_media.clone();
+                if let bough_runtime::ScrollOp::ScrollToY(y) = intent.op {
+                    ctrl.stream.scroll_y = y.max(0.0);
+                    ctrl.stream.pending_scroll_realign = None;
+                }
                 ctrl.stream.suppress_next_scroll_focus_clamp = true;
             }
         }
@@ -1406,9 +1446,33 @@ impl PluginView<XCore> for XIcedView {
         )
     }
 
-    fn on_tab_stashed(&mut self, tab_id: TabId, _is_private: bool) {
+    fn on_core_event(
+        &mut self,
+        _core: &XCore,
+        _ctx: PluginUpdateContext,
+        state: PluginStateRef<'_, XRoute, XTabState>,
+        event: &bough_iced::PluginEvent<XRoute>,
+        _scroll_intents: &[ScrollIntent],
+    ) -> Task<ViewEvent<XMessage, Self::ViewMessage>> {
+        if let bough_iced::PluginEvent::TabRestored { tab_id, .. } = event {
+            let ctrl = self.ensure_controller_mut(*tab_id);
+            if let Some(tab) = state.tab(*tab_id) {
+                ctrl.stream.focused_idx = tab.stream.focused_idx;
+                ctrl.stream.sub_focus = tab.stream.sub_focus;
+                ctrl.stream.expanded_media = tab.stream.expanded_media.clone();
+                ctrl.stream.zoomed_media = tab.stream.zoomed_media.clone();
+                ctrl.stream.revealed_sensitive_media =
+                    tab.stream.revealed_sensitive_media.clone();
+            }
+        }
+        Task::none()
+    }
+
+    fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
         if let Some(ctrl) = self.controllers.remove(&tab_id) {
-            self.stashed_controllers.insert(tab_id, ctrl);
+            self.stashed_controllers.insert(tab_id, (ctrl, is_private));
+        } else if let Some(entry) = self.stashed_controllers.get_mut(&tab_id) {
+            entry.1 |= is_private;
         }
     }
 
@@ -1427,7 +1491,7 @@ impl PluginView<XCore> for XIcedView {
     }
 
     fn on_all_private_closed(&mut self) {
-        self.stashed_controllers.clear();
+        self.stashed_controllers.retain(|_, (_, is_priv)| !*is_priv);
         self.composer_buffers.private_content = text_editor::Content::new();
         self.composer_buffers.private_synced.clear();
     }

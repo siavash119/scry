@@ -103,21 +103,44 @@ fn x_plugin_zero_unwrap_zero_cross_toolkit_contamination_and_zero_keybind_collis
         }
     }
 
-    // 4. Zero hardcoded keybinding reminder strings in UI view files
-    let mut view_files = Vec::new();
-    for rel in ["iced_view", "egui_view"] {
-        collect_rs_files(&src_dir.join(rel), &mut view_files);
+    // 4. Zero hardcoded keybinding reminder strings in UI & core copy files
+    let mut copy_files = Vec::new();
+    for rel in ["core", "iced_view", "egui_view"] {
+        collect_rs_files(&src_dir.join(rel), &mut copy_files);
     }
-    for file in &view_files {
-        let raw = std::fs::read_to_string(file).expect("read view rs");
+    for file in &copy_files {
+        let raw = std::fs::read_to_string(file).expect("read copy rs");
         let prod = strip_cfg_test_module(&raw);
-        for banned_hint in ["(Ctrl+", "(Alt+", "(Shift+", "[Ctrl+", "[Alt+"] {
+        for banned_hint in [
+            "(Ctrl+",
+            "(Alt+",
+            "(Shift+",
+            "[Ctrl+",
+            "[Alt+",
+            "press Enter",
+            "or Enter",
+        ] {
             assert!(
                 !prod.contains(banned_hint),
                 "{} must not hardcode keybind reminder '{banned_hint}' in UI labels",
                 file.display()
             );
         }
+    }
+
+    // 4b. Zero hardcoded `https://x.com` URLs outside `endpoints.rs` and `route.rs`
+    for file in &all_rs {
+        let fname = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if matches!(fname, "endpoints.rs" | "route.rs") {
+            continue;
+        }
+        let raw = std::fs::read_to_string(file).expect("read rs");
+        let prod = strip_cfg_test_module(&raw);
+        assert!(
+            !prod.contains("https://x.com"),
+            "{} must route all X URLs/Referers through XEndpoints instead of hardcoding 'https://x.com'",
+            file.display()
+        );
     }
 
     // 5. Complete mouseless keybind registry + zero ShellCommand collisions + zero intra-plugin conflicts

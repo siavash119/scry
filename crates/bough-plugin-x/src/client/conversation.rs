@@ -7,8 +7,8 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::model::post::{
-    ConversationReplyCursor, ConversationThreadData, XAuthor, XEntityUrl, XMediaAttachment,
-    XMediaKind, XPoll, XPollOption, XPost, unescape_x_html_entities, unwrap_tco_urls,
+    ConversationReplyCursor, ConversationThreadData, XAuthor, XMediaAttachment, XMediaKind, XPoll,
+    XPollOption, XPost, parse_entity_urls, unescape_x_html_entities, unwrap_tco_urls,
 };
 use crate::model::route::XRoute;
 
@@ -88,23 +88,8 @@ pub fn parse_x_timestamp(raw: &str) -> (i64, String) {
     (0, trimmed.to_string())
 }
 
-fn rewrite_cdn_url(raw_url: &str, endpoints: &XEndpoints) -> String {
-    let trimmed = raw_url.trim();
-    for prefix in ["https://pbs.twimg.com", "http://pbs.twimg.com"] {
-        if let Some(rest) = trimmed.strip_prefix(prefix) {
-            return format!("{}{rest}", endpoints.pbs_origin.trim_end_matches('/'));
-        }
-    }
-    for prefix in ["https://video.twimg.com", "http://video.twimg.com"] {
-        if let Some(rest) = trimmed.strip_prefix(prefix) {
-            return format!("{}{rest}", endpoints.video_origin.trim_end_matches('/'));
-        }
-    }
-    trimmed.to_string()
-}
-
 fn build_photo_urls(raw_media_url: &str, endpoints: &XEndpoints) -> (String, Vec<String>) {
-    let rewritten = rewrite_cdn_url(raw_media_url, endpoints);
+    let rewritten = endpoints.rewrite_cdn_url(raw_media_url);
     let without_query = rewritten.split('?').next().unwrap_or(&rewritten);
     if let Some((stem, ext)) = without_query.rsplit_once('.')
         && matches!(
@@ -121,32 +106,6 @@ fn build_photo_urls(raw_media_url: &str, endpoints: &XEndpoints) -> (String, Vec
         return (thumb, full);
     }
     (rewritten.clone(), vec![rewritten])
-}
-
-fn parse_entity_urls(urls_val: Option<&Value>) -> Vec<XEntityUrl> {
-    let Some(arr) = urls_val.and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    arr.iter()
-        .filter_map(|u| {
-            let short = u.get("url")?.as_str()?.to_string();
-            let expanded = u
-                .get("expanded_url")
-                .and_then(Value::as_str)
-                .unwrap_or(&short)
-                .to_string();
-            let display = u
-                .get("display_url")
-                .and_then(Value::as_str)
-                .unwrap_or(&expanded)
-                .to_string();
-            Some(XEntityUrl {
-                short_url: short,
-                expanded_url: expanded,
-                display_url: display,
-            })
-        })
-        .collect()
 }
 
 fn parse_media_entities(media_arr: Option<&Value>, endpoints: &XEndpoints) -> Vec<XMediaAttachment> {
@@ -204,7 +163,7 @@ fn parse_media_entities(media_arr: Option<&Value>, endpoints: &XEndpoints) -> Ve
                     })
                     .max_by_key(|v| v.get("bitrate").and_then(Value::as_u64).unwrap_or(0))
                     .and_then(|v| v.get("url").and_then(Value::as_str))
-                    .map(|u| rewrite_cdn_url(u, endpoints))
+                    .map(|u| endpoints.rewrite_cdn_url(u))
             });
 
         match mtype.as_str() {
@@ -348,7 +307,7 @@ fn parse_graphql_author(user_res: Option<&Value>, endpoints: &XEndpoints) -> XAu
         .pointer("/avatar/image_url")
         .or_else(|| legacy.and_then(|l| l.get("profile_image_url_https")))
         .and_then(Value::as_str)
-        .map(|url| rewrite_cdn_url(url, endpoints));
+        .map(|url| endpoints.rewrite_cdn_url(url));
     let verified = u
         .get("is_blue_verified")
         .and_then(Value::as_bool)
@@ -958,7 +917,7 @@ fn parse_syndication_tweet(val: &Value, endpoints: &XEndpoints, quote_depth: u8)
         avatar_url: u
             .and_then(|x| x.get("profile_image_url_https"))
             .and_then(Value::as_str)
-            .map(|a| rewrite_cdn_url(a, endpoints)),
+            .map(|a| endpoints.rewrite_cdn_url(a)),
         bio: String::new(),
         verified: u
             .and_then(|x| x.get("is_blue_verified").or_else(|| x.get("verified")))
@@ -1217,6 +1176,70 @@ fn parse_ssr_status_html(
     (focal_ssr, replies)
 }
 
+fn json_indicates_guest_session_required(val: &Value) -> bool {
+    match val {
+        Value::Object(map) => {
+            if let Some(typename) = map.get("__typename").and_then(Value::as_str)
+                && matches!(
+                    typename,
+                    "TweetUnavailable" | "TweetTombstone" | "UserUnavailable"
+                )
+            {
+                if let Some(reason) = map.get("reason").and_then(Value::as_str) {
+                    let r = reason.to_ascii_lowercase();
+                    if r.contains("nsfw") || r.contains("age") || r.contains("protected") {
+                        return true;
+                    }
+                }
+                if let Some(tomb_txt) = val
+                    .pointer("/tombstone/text/text")
+                    .and_then(Value::as_str)
+                {
+                    let t = tomb_txt.to_ascii_lowercase();
+                    if t.contains("age-restricted")
+                        || t.contains("log in")
+                        || t.contains("protected")
+                        || t.contains("approved followers")
+                    {
+                        return true;
+                    }
+                }
+            }
+            if val
+                .pointer("/user/protected")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                return true;
+            }
+            map.values().any(json_indicates_guest_session_required)
+        }
+        Value::Array(arr) => arr.iter().any(json_indicates_guest_session_required),
+        _ => false,
+    }
+}
+
+fn html_indicates_guest_session_required(html: &str) -> bool {
+    if let Ok(script_re) = Regex::new(r#"(?s)<script[^>]*>(.*?)</script>"#) {
+        for cap in script_re.captures_iter(html) {
+            if let Some(m) = cap.get(1) {
+                let raw = m.as_str().trim();
+                if (raw.contains("TweetUnavailable")
+                    || raw.contains("TweetTombstone")
+                    || raw.contains("UserUnavailable")
+                    || raw.contains("NsfwLoggedOut")
+                    || raw.contains("NsfwViewerHasNoStatedAge"))
+                    && let Ok(val) = serde_json::from_str::<Value>(raw)
+                    && json_indicates_guest_session_required(&val)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 async fn fetch_guest_conversation_thread(
     client: &XClient,
     focal_status_id: u64,
@@ -1233,6 +1256,7 @@ async fn fetch_guest_conversation_thread(
     let mut chain_desc: Vec<XPost> = Vec::new();
     let mut visited: HashSet<u64> = HashSet::new();
     let mut cursor_id = Some(focal_status_id);
+    let mut guest_session_required = false;
 
     for _hop in 0..32 {
         let Some(target_id) = cursor_id else {
@@ -1251,7 +1275,11 @@ async fn fetch_guest_conversation_thread(
         let Ok(resp) = client.http.get(&url).send().await else {
             break;
         };
+        let status_code = resp.status().as_u16();
         if !resp.status().is_success() {
+            if target_id == focal_status_id && matches!(status_code, 401 | 403) {
+                guest_session_required = true;
+            }
             break;
         }
         let Ok(body) = resp.text().await else {
@@ -1260,6 +1288,9 @@ async fn fetch_guest_conversation_thread(
         let Ok(val) = serde_json::from_str::<Value>(&body) else {
             break;
         };
+        if target_id == focal_status_id && json_indicates_guest_session_required(&val) {
+            guest_session_required = true;
+        }
 
         let Some(post) = parse_syndication_tweet(&val, &client.endpoints, 0) else {
             break;
@@ -1318,35 +1349,40 @@ async fn fetch_guest_conversation_thread(
                     .with_detail(
                         "Status page security verification prevented loading preview replies; showing public Syndication post chain only. Open in your browser or import cookies to load the full conversation.",
                     );
-            } else if (200..300).contains(&status) {
-                let (focal_ssr, ssr_replies) =
-                    parse_ssr_status_html(focal_status_id, &html, &client.endpoints);
-                if let Some(ssr_fp) = focal_ssr {
-                    if let Some(ref mut fp) = focal_post {
-                        if ssr_fp.bookmark_count > 0 {
-                            fp.bookmark_count = ssr_fp.bookmark_count;
-                        }
-                        if ssr_fp.view_count.is_some() {
-                            fp.view_count = ssr_fp.view_count;
-                        }
-                        if ssr_fp.repost_count > fp.repost_count {
-                            fp.repost_count = ssr_fp.repost_count;
-                        }
-                        if ssr_fp.like_count > fp.like_count {
-                            fp.like_count = ssr_fp.like_count;
-                        }
-                        if ssr_fp.text.len() > fp.text.len() {
-                            fp.text = ssr_fp.text;
-                        }
-                    } else {
-                        focal_post = Some(ssr_fp);
-                    }
+            } else {
+                if matches!(status, 401 | 403) || html_indicates_guest_session_required(&html) {
+                    guest_session_required = true;
                 }
-                for r in ssr_replies {
-                    if r.status_id != focal_status_id
-                        && !ancestors.iter().any(|a| a.status_id == r.status_id)
-                    {
-                        replies.push((r, 1));
+                if (200..300).contains(&status) {
+                    let (focal_ssr, ssr_replies) =
+                        parse_ssr_status_html(focal_status_id, &html, &client.endpoints);
+                    if let Some(ssr_fp) = focal_ssr {
+                        if let Some(ref mut fp) = focal_post {
+                            if ssr_fp.bookmark_count > 0 {
+                                fp.bookmark_count = ssr_fp.bookmark_count;
+                            }
+                            if ssr_fp.view_count.is_some() {
+                                fp.view_count = ssr_fp.view_count;
+                            }
+                            if ssr_fp.repost_count > fp.repost_count {
+                                fp.repost_count = ssr_fp.repost_count;
+                            }
+                            if ssr_fp.like_count > fp.like_count {
+                                fp.like_count = ssr_fp.like_count;
+                            }
+                            if ssr_fp.text.len() > fp.text.len() {
+                                fp.text = ssr_fp.text;
+                            }
+                        } else {
+                            focal_post = Some(ssr_fp);
+                        }
+                    }
+                    for r in ssr_replies {
+                        if r.status_id != focal_status_id
+                            && !ancestors.iter().any(|a| a.status_id == r.status_id)
+                        {
+                            replies.push((r, 1));
+                        }
                     }
                 }
             }
@@ -1354,7 +1390,14 @@ async fn fetch_guest_conversation_thread(
     }
 
     if focal_post.is_none() && ancestors.is_empty() && replies.is_empty() {
+        if guest_session_required {
+            return Err(XClientError::MissingSession);
+        }
         return Err(XClientError::NotFound);
+    }
+
+    if focal_post.is_none() && guest_session_required {
+        auth_recovery = AuthRecoveryState::missing_session("x.com", &canonical_url);
     }
 
     Ok(ConversationFetchOutcome {

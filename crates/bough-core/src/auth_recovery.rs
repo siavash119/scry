@@ -140,12 +140,4 @@ impl AuthRecoveryState {
     pub fn import_cookies_label(&self) -> &'static str {
         "📥 Import Cookies from Browser"
     }
-
-    pub fn paste_clipboard_label(&self) -> &'static str {
-        "📋 Paste from Clipboard"
-    }
-
-    pub fn retry_label(&self) -> &'static str {
-        "↻ Retry"
-    }
 }

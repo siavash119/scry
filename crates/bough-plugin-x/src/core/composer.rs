@@ -594,8 +594,8 @@ impl XCore {
                 Some(PluginOutcome::none().with_file_dialog(FileDialogRequest::open_file(
                     "Attach Media to X Post",
                     None,
-                    "Images, GIF, or Video",
-                    ["jpg", "jpeg", "png", "webp", "gif", "mp4", "mov"],
+                    "Images, GIF, or MP4 Video",
+                    ["jpg", "jpeg", "png", "webp", "gif", "mp4"],
                     move |picked| XMessage::DraftFilePicked {
                         is_private,
                         path: picked,
@@ -707,8 +707,9 @@ impl XCore {
                     Err(err) => {
                         let fallback_url = active_tab
                             .and_then(|tid| state.route(tid).map(XRoute::canonical_url))
-                            .unwrap_or_else(|| "https://x.com/".to_string());
-                        let recovery = err.to_auth_recovery(&fallback_url);
+                            .unwrap_or_else(|| self.endpoints.web_home_url());
+                        let recovery =
+                            err.to_auth_recovery_with_endpoints(&self.endpoints, &fallback_url);
                         let lane = self.composer_lane_mut(is_private);
                         lane.submitting = false;
                         lane.status_error = Some(format!("{err:?}"));
@@ -728,7 +729,7 @@ impl XCore {
                     .auth_recovery
                     .as_ref()
                     .map(|r| r.browser_url.clone())
-                    .unwrap_or_else(|| "https://x.com/".to_string());
+                    .unwrap_or_else(|| self.endpoints.web_home_url());
                 Some(PluginOutcome::none().with_cross_url(
                     None,
                     target_url,
@@ -750,30 +751,6 @@ impl XCore {
                 }
                 Some(PluginOutcome::none())
             }
-            XMessage::ComposerPasteCookiesFromClipboard { is_private } => {
-                Some(PluginOutcome::none().with_clipboard_read(ClipboardReadRequest::new(
-                    ClipboardReadKind::Text,
-                    move |data| XMessage::ComposerClipboardCookiesRead {
-                        is_private,
-                        raw: data.text,
-                    },
-                )))
-            }
-            XMessage::ComposerClipboardCookiesRead { is_private, raw } => {
-                if let Some(s) = raw.filter(|t| !t.trim().is_empty()) {
-                    let (cnt, _) = self.cookie_store.import_from_raw_str(&s, is_private);
-                    if !is_private && cnt > 0 {
-                        self.cookie_store.save_nonblocking(self.is_sandboxed);
-                    }
-                    self.client.reset_circuit_breaker();
-                    if cnt > 0 {
-                        let lane = self.composer_lane_mut(is_private);
-                        lane.auth_recovery = None;
-                        lane.status_error = None;
-                    }
-                }
-                Some(PluginOutcome::none())
-            }
             XMessage::ToggleLikePost { tab_id, status_id } => {
                 Some(self.handle_toggle_like(tab_id, status_id, state))
             }
@@ -788,13 +765,15 @@ impl XCore {
                     let canonical = state
                         .route(tab_id)
                         .map(XRoute::canonical_url)
-                        .unwrap_or_else(|| "https://x.com/".to_string());
+                        .unwrap_or_else(|| self.endpoints.web_home_url());
                     if let Some(tab) = state.tab_mut(tab_id) {
                         if let Some(p) = tab.find_post_mut(status_id) {
                             p.liked = prev_liked;
                             p.like_count = prev_count;
                         }
-                        if let Some(rec) = err.to_auth_recovery(&canonical) {
+                        if let Some(rec) =
+                            err.to_auth_recovery_with_endpoints(&self.endpoints, &canonical)
+                        {
                             tab.auth_recovery = Some(rec);
                         }
                     }
@@ -815,13 +794,15 @@ impl XCore {
                     let canonical = state
                         .route(tab_id)
                         .map(XRoute::canonical_url)
-                        .unwrap_or_else(|| "https://x.com/".to_string());
+                        .unwrap_or_else(|| self.endpoints.web_home_url());
                     if let Some(tab) = state.tab_mut(tab_id) {
                         if let Some(p) = tab.find_post_mut(status_id) {
                             p.bookmarked = prev_bookmarked;
                             p.bookmark_count = prev_count;
                         }
-                        if let Some(rec) = err.to_auth_recovery(&canonical) {
+                        if let Some(rec) =
+                            err.to_auth_recovery_with_endpoints(&self.endpoints, &canonical)
+                        {
                             tab.auth_recovery = Some(rec);
                         }
                     }
@@ -901,13 +882,15 @@ impl XCore {
                     let canonical = state
                         .route(tab_id)
                         .map(XRoute::canonical_url)
-                        .unwrap_or_else(|| "https://x.com/".to_string());
+                        .unwrap_or_else(|| self.endpoints.web_home_url());
                     if let Some(tab) = state.tab_mut(tab_id) {
                         if let Some(p) = tab.find_post_mut(status_id) {
                             p.reposted = prev_reposted;
                             p.repost_count = prev_count;
                         }
-                        if let Some(rec) = err.to_auth_recovery(&canonical) {
+                        if let Some(rec) =
+                            err.to_auth_recovery_with_endpoints(&self.endpoints, &canonical)
+                        {
                             tab.auth_recovery = Some(rec);
                         }
                     }
@@ -963,7 +946,7 @@ impl XCore {
                 let canonical = state
                     .route(tab_id)
                     .map(XRoute::canonical_url)
-                    .unwrap_or_else(|| "https://x.com/".to_string());
+                    .unwrap_or_else(|| self.endpoints.web_home_url());
                 match result {
                     Ok(()) => {
                         if let Some(tab) = state.tab_mut(tab_id) {
@@ -978,7 +961,9 @@ impl XCore {
                     }
                     Err(err) => {
                         if let Some(tab) = state.tab_mut(tab_id) {
-                            if let Some(rec) = err.to_auth_recovery(&canonical) {
+                            if let Some(rec) =
+                                err.to_auth_recovery_with_endpoints(&self.endpoints, &canonical)
+                            {
                                 tab.auth_recovery = Some(rec);
                             }
                             tab.error_message = Some(format!("Failed to delete post: {err:?}"));

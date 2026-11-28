@@ -125,6 +125,16 @@ impl XDraftAttachment {
     }
 }
 
+pub fn format_byte_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MiB", (bytes as f64) / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.1} KiB", (bytes as f64) / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 pub fn classify_media_path(path: &Path) -> Result<(XMediaKind, &'static str), DraftValidationError> {
     let ext = path
         .extension()
@@ -137,7 +147,6 @@ pub fn classify_media_path(path: &Path) -> Result<(XMediaKind, &'static str), Dr
         "webp" => Ok((XMediaKind::Image, "image/webp")),
         "gif" => Ok((XMediaKind::Gif, "image/gif")),
         "mp4" => Ok((XMediaKind::Video, "video/mp4")),
-        "mov" => Ok((XMediaKind::Video, "video/quicktime")),
         other => Err(DraftValidationError::UnsupportedMediaFormat {
             extension: other.to_string(),
         }),
@@ -260,7 +269,7 @@ impl std::fmt::Display for DraftValidationError {
             }
             Self::UnsupportedMediaFormat { extension } => write!(
                 f,
-                "Unsupported media format '.{extension}' (supported: jpg, png, webp, gif, mp4, mov)."
+                "Unsupported media format '.{extension}' (supported: jpg, png, webp, gif, mp4)."
             ),
             Self::UnreadableFile { path, reason } => {
                 write!(f, "Cannot read media file {}: {reason}", path.display())

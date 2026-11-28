@@ -474,7 +474,10 @@ async fn x_filter_rules_hide_and_collapse_stub_view_toggles_and_sensitive_blur_w
             .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
             .and_then(|t| t.get(tab_id))
             .expect("tab");
-        assert!(tab.revealed_sensitive_tiles.contains(&(507, 0)));
+        assert!(
+            tab.stream
+                .is_sensitive_revealed(507, Some(&XSubKey::MediaTile(0)))
+        );
         assert_eq!(
             tab.stream.media_expansion_mode(507, Some(&XSubKey::MediaTile(0))),
             MediaExpansionMode::Thumbnail,

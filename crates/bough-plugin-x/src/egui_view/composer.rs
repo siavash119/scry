@@ -8,7 +8,7 @@ use egui::{CornerRadius, Frame, Id, Margin, RichText, Stroke, TextEdit};
 
 use crate::core::card_spec::format_compact_count;
 use crate::core::{X_COMPOSER_PANEL_KEY, XCore, XMessage, XTabState};
-use crate::model::draft::XDraftTarget;
+use crate::model::draft::{XDraftTarget, format_byte_size};
 use crate::model::post::{XMediaKind, XPost};
 use crate::model::route::XRoute;
 
@@ -41,16 +41,6 @@ pub fn apply_egui_composer_focus(target: &FocusTarget, ctx: &egui::Context) {
         } else {
             ctx.memory_mut(|m| m.request_focus(id));
         }
-    }
-}
-
-fn format_byte_size(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 {
-        format!("{:.1} MiB", (bytes as f64) / (1024.0 * 1024.0))
-    } else if bytes >= 1024 {
-        format!("{:.1} KiB", (bytes as f64) / 1024.0)
-    } else {
-        format!("{bytes} B")
     }
 }
 
@@ -138,8 +128,6 @@ pub fn ui_composer_panel(
     if let Some(ref rec) = lane.auth_recovery {
         let resp = AuthRecoveryBanner::new(rec, &p)
             .id_salt("x_egui_composer_recovery")
-            .show_paste_clipboard(true)
-            .show_retry(true)
             .show(ui);
         if resp.open_browser_clicked {
             emit(XMessage::ComposerOpenAuthRecoveryBrowser {
@@ -149,17 +137,6 @@ pub fn ui_composer_panel(
         if resp.import_cookies_clicked {
             emit(XMessage::ComposerImportCookiesFromBrowser {
                 is_private: is_priv,
-            });
-        }
-        if resp.paste_clipboard_clicked {
-            emit(XMessage::ComposerPasteCookiesFromClipboard {
-                is_private: is_priv,
-            });
-        }
-        if resp.retry_clicked {
-            emit(XMessage::SubmitComposerDraft {
-                is_private: is_priv,
-                active_tab,
             });
         }
     } else if let Some(ref err_msg) = lane.status_error {
@@ -314,11 +291,14 @@ pub fn ui_composer_panel(
     Some(meta)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_egui_post_footer(
     ui: &mut egui::Ui,
     tab_id: TabId,
     post: &XPost,
     is_own: bool,
+    is_private: bool,
+    is_post_pinned: bool,
     scale: f32,
     p: &AppPalette,
     out_msgs: &mut Vec<XMessage>,
@@ -392,6 +372,26 @@ pub fn render_egui_post_footer(
                 tab_id,
                 status_id: post.status_id,
             });
+        }
+
+        if !is_private {
+            let (pin_lbl, pin_fg) = if is_post_pinned {
+                ("📌 Pinned", p.accent_green)
+            } else {
+                ("📌 Archive", p.text_secondary)
+            };
+            let pin_btn = ui.small_button(
+                RichText::new(pin_lbl)
+                    .size((11.5 * scale).round())
+                    .color(pin_fg),
+            );
+            note_inner_response_consumption(ui.ctx(), &pin_btn);
+            if pin_btn.clicked() {
+                out_msgs.push(XMessage::TogglePinPost {
+                    tab_id,
+                    status_id: post.status_id,
+                });
+            }
         }
 
         if is_own {

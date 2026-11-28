@@ -3280,6 +3280,45 @@ where
             }
         }
 
+        let active_pid_has_open_panel = active_pid.as_ref().is_some_and(|apid| {
+            !self
+                .docked_panel_plugin_ids_in_window(eff_wid, None)
+                .into_iter()
+                .filter(|p| p == apid)
+                .collect::<Vec<_>>()
+                .is_empty()
+        });
+        let prioritize_open_panels =
+            is_input_focused && !open_panel_pids.is_empty() && !active_pid_has_open_panel;
+
+        if prioritize_open_panels {
+            for panel_pid in &open_panel_pids {
+                if let Some(compiled) = self.router.as_ref().compiled_keybinds_for(panel_pid) {
+                    match compiled.match_input(
+                        panel_pid,
+                        &input,
+                        is_input_focused,
+                        &mut self.key_seq_state,
+                    ) {
+                        SequenceMatchOutcome::Matched(action_id) => {
+                            fx.merge(self.dispatch_plugin_event_and_record(
+                                panel_pid,
+                                ctx,
+                                PluginEvent::KeybindAction(action_id),
+                            ));
+                            fx.key_consumed = true;
+                            return fx;
+                        }
+                        SequenceMatchOutcome::PendingPrefix => {
+                            fx.key_consumed = true;
+                            return fx;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
         if let Some(ref pid) = active_pid
             && let Some(compiled) = self.router.as_ref().compiled_keybinds_for(pid)
         {
@@ -3301,28 +3340,30 @@ where
             }
         }
 
-        for panel_pid in &open_panel_pids {
-            if let Some(compiled) = self.router.as_ref().compiled_keybinds_for(panel_pid) {
-                match compiled.match_input(
-                    panel_pid,
-                    &input,
-                    is_input_focused,
-                    &mut self.key_seq_state,
-                ) {
-                    SequenceMatchOutcome::Matched(action_id) => {
-                        fx.merge(self.dispatch_plugin_event_and_record(
-                            panel_pid,
-                            ctx,
-                            PluginEvent::KeybindAction(action_id),
-                        ));
-                        fx.key_consumed = true;
-                        return fx;
+        if !prioritize_open_panels {
+            for panel_pid in &open_panel_pids {
+                if let Some(compiled) = self.router.as_ref().compiled_keybinds_for(panel_pid) {
+                    match compiled.match_input(
+                        panel_pid,
+                        &input,
+                        is_input_focused,
+                        &mut self.key_seq_state,
+                    ) {
+                        SequenceMatchOutcome::Matched(action_id) => {
+                            fx.merge(self.dispatch_plugin_event_and_record(
+                                panel_pid,
+                                ctx,
+                                PluginEvent::KeybindAction(action_id),
+                            ));
+                            fx.key_consumed = true;
+                            return fx;
+                        }
+                        SequenceMatchOutcome::PendingPrefix => {
+                            fx.key_consumed = true;
+                            return fx;
+                        }
+                        _ => {}
                     }
-                    SequenceMatchOutcome::PendingPrefix => {
-                        fx.key_consumed = true;
-                        return fx;
-                    }
-                    _ => {}
                 }
             }
         }

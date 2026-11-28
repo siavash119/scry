@@ -129,6 +129,18 @@ fn x_draft_target_chips_weighted_counter_and_local_media_validation_rules() {
         validate_draft_attachments(&[video_att.clone(), img("1.png", 1024)]),
         Err(DraftValidationError::MixedMediaCategories)
     );
+
+    // 5. Video upload classification is strictly restricted to .mp4 (not .mov) per spec!
+    assert_eq!(
+        bough_plugin_x::model::draft::classify_media_path(std::path::Path::new("clip.mp4")),
+        Ok((XMediaKind::Video, "video/mp4"))
+    );
+    assert_eq!(
+        bough_plugin_x::model::draft::classify_media_path(std::path::Path::new("clip.mov")),
+        Err(DraftValidationError::UnsupportedMediaFormat {
+            extension: "mov".to_string(),
+        })
+    );
 }
 
 use std::sync::{Arc, Mutex};
@@ -578,7 +590,7 @@ async fn chunked_upload_alt_text_create_tweet_note_tweet_and_post_mutations_roun
     let note_json: serde_json::Value = serde_json::from_slice(&note_req.body).expect("note json");
     assert_eq!(
         note_json["variables"]["attachment_url"],
-        "https://x.com/i/status/200"
+        format!("{web_base}/i/status/200")
     );
 }
 
@@ -1356,4 +1368,114 @@ async fn x_core_persists_normal_draft_keeps_private_ram_only_preserves_draft_on_
             .contains_status(201),
         "Confirmed DeleteTweet must remove own post 201 from local thread"
     );
+}
+
+#[tokio::test]
+async fn publish_draft_never_fabricates_status_id_1_when_rest_id_missing_and_preserves_draft_in_core() {
+    use bough_core::{PluginTabStore, TabId};
+    use bough_plugin_x::client::publish::publish_draft;
+    use bough_plugin_x::{X_PLUGIN_ID, XCore, XMessage};
+    use bough_runtime::{
+        MediaStore, OpenPanelInfo, PluginCore, PluginStateRef, PluginTopology, PluginUpdateContext,
+        ShellWorkspace,
+    };
+
+    let sandbox = TestSandbox::new("x_publish_no_fake_status_id_1");
+    let base = spawn_full_body_mock_server(move |req| {
+        let p = req.path.split('?').next().unwrap_or(&req.path);
+        match p {
+            "/" | "/i/embed" => (
+                200,
+                vec![("Content-Type".into(), "text/html".into())],
+                mock_signing_html().into_bytes(),
+            ),
+            "/responsive-web/client-web/ondemand.s.abcdef0123456789a.js" => (
+                200,
+                vec![("Content-Type".into(), "application/javascript".into())],
+                br#"function f(x){return [parseInt(x[2], 16), parseInt(x[3], 16), parseInt(x[4], 16), parseInt(x[6], 16)];}"#.to_vec(),
+            ),
+            _ if p.ends_with("/CreateTweet") => (
+                200,
+                vec![("Content-Type".into(), "application/json".into())],
+                br#"{"data":{"create_tweet":{"tweet_results":{}}}}"#.to_vec(),
+            ),
+            _ => (404, Vec::new(), b"not found".to_vec()),
+        }
+    })
+    .await;
+
+    let cookies = XCookieStore::in_memory();
+    cookies.import_from_raw_str("Cookie: auth_token=tok_no_fake; ct0=csrf_no_fake", false);
+    let client = XClient::new(
+        XEndpoints::with_loopback_base(&base),
+        cookies,
+        GraphQlOpsRegistry::default(),
+        EndpointRateLimiter::default(),
+    );
+
+    let draft = XDraft {
+        target: XDraftTarget::NewPost,
+        text: "Important unsubmitted thought that must never be wiped!".to_string(),
+        long_form: false,
+        attachments: Vec::new(),
+    };
+    let res = publish_draft(&client, &draft, false, true).await;
+    assert!(
+        res.is_err(),
+        "publish_draft must return Err (never fabricate status_id = 1) when rest_id is missing, got {res:?}"
+    );
+
+    // Also verify XCore::SubmitComposerDraft preserves the user's draft text intact on missing rest_id!
+    let profile = bough_runtime::ShellProfile::sandboxed("bough", "Bough", false, &sandbox);
+    let pctx = profile.plugin_context(X_PLUGIN_ID);
+    let mut core = XCore::new().with_endpoints(XEndpoints::with_loopback_base(&base));
+    let mut tabs = PluginTabStore::default();
+    let mut media = MediaStore::new();
+    let ws = ShellWorkspace::new();
+    let open_panels: Vec<OpenPanelInfo> = Vec::new();
+    let _ = core.init(&pctx, Default::default(), &mut tabs);
+    core.cookie_store
+        .import_from_raw_str("Cookie: auth_token=tok_no_fake; ct0=csrf_no_fake", false);
+
+    let _ = core.update(
+        PluginUpdateContext::default(),
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&ws, X_PLUGIN_ID, None, &open_panels),
+            media: &mut media,
+        },
+        XMessage::ComposerTextChanged {
+            is_private: false,
+            text: "Preserved draft when CreateTweet lacks rest_id".to_string(),
+        },
+    );
+    let submit_out = core.update(
+        PluginUpdateContext::default(),
+        PluginStateRef {
+            tabs: &mut tabs,
+            topology: PluginTopology::new(&ws, X_PLUGIN_ID, None, &open_panels),
+            media: &mut media,
+        },
+        XMessage::SubmitComposerDraft {
+            is_private: false,
+            active_tab: None::<TabId>,
+        },
+    );
+    for m in submit_out.tasks.collect_all().await {
+        let _ = core.update(
+            PluginUpdateContext::default(),
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, None, &open_panels),
+                media: &mut media,
+            },
+            m,
+        );
+    }
+    assert_eq!(
+        core.composer_lane(false).draft.text,
+        "Preserved draft when CreateTweet lacks rest_id",
+        "XDraft must be preserved intact when CreateTweet returns 200 without rest_id"
+    );
+    assert!(core.composer_lane(false).status_error.is_some());
 }

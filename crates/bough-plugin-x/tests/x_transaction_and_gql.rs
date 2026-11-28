@@ -313,3 +313,154 @@ async fn x_signer_extracts_both_ondemand_16hex_and_x_web_vite_sign_o_bundles_and
     assert!(calls[1].0.starts_with("/i/api/graphql/HealedTweetDetail999/TweetDetail"));
     assert!(calls[1].1.as_deref().is_some_and(|t| !t.is_empty()), "retry call must carry x-client-transaction-id");
 }
+
+#[tokio::test]
+async fn graphql_get_400_with_error_226_326_32_trips_circuit_breaker_without_bundle_refresh_and_trends_cloudflare_trips_breaker() {
+    use bough_core::AuthRecoveryKind;
+    use bough_plugin_x::client::XClientError;
+    use bough_plugin_x::client::trends::{fetch_available_trend_locations, fetch_place_trends};
+
+    let mut key_bytes = [0x11u8; 48];
+    key_bytes[2] = 0;
+    key_bytes[3] = 8;
+    key_bytes[4] = 8;
+    key_bytes[5] = 1;
+    key_bytes[6] = 10;
+    let key_b64 = base64::engine::general_purpose::STANDARD.encode(key_bytes);
+    let svgs = r#"<svg id="loading-x-anim-0"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-1"><path d="M0 0"/><path d="M 10 20 C 0 100 200 100 200 100 141 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-2"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-3"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>"#
+        .to_string();
+
+    for (code, expected_kind) in [
+        (226_i64, AuthRecoveryKind::AccountLocked),
+        (326_i64, AuthRecoveryKind::AccountLocked),
+        (32_i64, AuthRecoveryKind::MissingSession),
+    ] {
+        let bundle_refresh_hits = Arc::new(Mutex::new(0usize));
+        let gql_hits = Arc::new(Mutex::new(0usize));
+        let bundle_c = Arc::clone(&bundle_refresh_hits);
+        let gql_c = Arc::clone(&gql_hits);
+        let key_c = key_b64.clone();
+        let svgs_c = svgs.clone();
+
+        let base = spawn_loopback_http(move |_method, path, _headers| {
+            let p = path.split('?').next().unwrap_or(path);
+            match p {
+                "/" | "/i/embed" => (
+                    200,
+                    vec![("Content-Type".into(), "text/html".into())],
+                    format!(
+                        r#"<html><head><meta name="twitter-site-verification" content="{key_c}">
+                        <script>"ondemand.s":"0123456789abcdef"</script>
+                        <script src="/responsive-web/client-web/main.deadbeef.js"></script>
+                        </head><body>{svgs_c}</body></html>"#
+                    ),
+                ),
+                "/responsive-web/client-web/ondemand.s.0123456789abcdefa.js" => (
+                    200,
+                    vec![("Content-Type".into(), "application/javascript".into())],
+                    r#"function s(x){return [parseInt(x[2], 16), parseInt(x[3], 16), parseInt(x[4], 16), parseInt(x[6], 16)];}"#.to_string(),
+                ),
+                "/responsive-web/client-web/main.deadbeef.js" => {
+                    *bundle_c.lock().expect("lock") += 1;
+                    (
+                        200,
+                        vec![("Content-Type".into(), "application/javascript".into())],
+                        r#"e.exports={queryId:"ShouldNotFetch",operationName:"HomeLatestTimeline",operationType:"query",metadata:{featureSwitches:[],fieldToggles:[]}}"#.to_string(),
+                    )
+                }
+                _ if p.starts_with("/i/api/graphql/") => {
+                    *gql_c.lock().expect("lock") += 1;
+                    (
+                        400,
+                        vec![("Content-Type".into(), "application/json".into())],
+                        serde_json::json!({"errors":[{"code": code, "message": "Auth/Automated block"}]}).to_string(),
+                    )
+                }
+                _ => (404, vec![], "not found".to_string()),
+            }
+        })
+        .await;
+
+        let cookies = XCookieStore::in_memory();
+        cookies.import_from_raw_str("Cookie: auth_token=tok_get; ct0=csrf_get", false);
+        let client = XClient::new(
+            XEndpoints::with_loopback_base(&base),
+            cookies,
+            GraphQlOpsRegistry::default(),
+            EndpointRateLimiter::default(),
+        );
+
+        let err = client
+            .graphql_get("HomeLatestTimeline", serde_json::json!({"count": 20}), false, true)
+            .await
+            .expect_err("HTTP 400 with error code must fail");
+        assert_eq!(
+            client.tripped_recovery_kind(),
+            Some(expected_kind),
+            "graphql_get HTTP 400 with code {code} must trip circuit breaker, got err={err:?}"
+        );
+        assert_eq!(
+            *bundle_refresh_hits.lock().expect("lock"),
+            0,
+            "graphql_get HTTP 400 with code {code} must NOT trigger web bundle refresh"
+        );
+        assert_eq!(
+            *gql_hits.lock().expect("lock"),
+            1,
+            "graphql_get HTTP 400 with code {code} must NOT retry"
+        );
+    }
+
+    // Trends Cloudflare challenge must also trip the circuit breaker and halt subsequent trends calls!
+    let trends_hits = Arc::new(Mutex::new(0usize));
+    let trends_c = Arc::clone(&trends_hits);
+    let cf_base = spawn_loopback_http(move |_method, path, _headers| {
+        let p = path.split('?').next().unwrap_or(path);
+        if p.starts_with("/1.1/trends/") {
+            *trends_c.lock().expect("lock") += 1;
+            return (
+                403,
+                vec![("Content-Type".into(), "text/html".into())],
+                r#"<html><head><title>Just a moment...</title></head><body>/cdn-cgi/challenge-platform/</body></html>"#.to_string(),
+            );
+        }
+        (404, vec![], "not found".to_string())
+    })
+    .await;
+
+    let cf_client = XClient::new(
+        XEndpoints::with_loopback_base(&cf_base),
+        XCookieStore::in_memory(),
+        GraphQlOpsRegistry::default(),
+        EndpointRateLimiter::default(),
+    );
+    let place_err = fetch_place_trends(&cf_client, 1)
+        .await
+        .expect_err("Cloudflare challenge on trends/place.json must error");
+    assert!(matches!(place_err, XClientError::CloudflareChallenge { .. }));
+    assert_eq!(
+        cf_client.tripped_recovery_kind(),
+        Some(AuthRecoveryKind::CloudflareChallenge),
+        "Cloudflare challenge in trends.rs must trip circuit breaker"
+    );
+    let second_err = fetch_available_trend_locations(&cf_client, None, true)
+        .await
+        .expect_err("subsequent trends call must halt on tripped circuit breaker");
+    assert!(
+        matches!(
+            second_err,
+            XClientError::CircuitBreakerHalted {
+                kind: AuthRecoveryKind::CloudflareChallenge
+            }
+        ),
+        "expected CircuitBreakerHalted, got {second_err:?}"
+    );
+    assert_eq!(
+        *trends_hits.lock().expect("lock"),
+        1,
+        "tripped circuit breaker must prevent subsequent trends HTTP requests"
+    );
+}

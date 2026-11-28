@@ -11,6 +11,7 @@ use crate::client::conversation::{fetch_conversation_thread, fetch_expand_reply_
 use crate::client::{XClient, XClientError};
 
 use super::post::{ConversationThreadData, XMediaAttachment, XMediaKind, XPost};
+use super::timeline::{TimelineData, TimelinePage, XUserProfile};
 
 pub const DEFAULT_ROLLING_MAX_AGE_DAYS: u32 = 30;
 pub const DEFAULT_ROLLING_MAX_SIZE_MIB: u32 = 2048;
@@ -43,6 +44,11 @@ impl RetentionPolicy {
 }
 
 type MediaKeyMaps = (HashMap<String, MediaKey>, HashMap<String, MediaKey>);
+pub type PostMediaAndPins = (
+    HashMap<String, MediaKey>,
+    HashMap<String, MediaKey>,
+    HashSet<u64>,
+);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CachedThreadRecord {
@@ -51,6 +57,15 @@ pub struct CachedThreadRecord {
     pub deleted: bool,
     pub media_thumbs: HashMap<String, MediaKey>,
     pub media_origs: HashMap<String, MediaKey>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedFeedRecord {
+    pub profile: Option<XUserProfile>,
+    pub page: TimelinePage,
+    pub media_thumbs: HashMap<String, MediaKey>,
+    pub media_origs: HashMap<String, MediaKey>,
+    pub pinned_post_ids: HashSet<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -581,6 +596,15 @@ impl XStore {
                 ON media_assets(status_id);
             CREATE INDEX IF NOT EXISTS idx_media_assets_pinned_updated
                 ON media_assets(pinned, updated_at_unix ASC);
+
+            CREATE TABLE IF NOT EXISTS feed_views (
+                route_key TEXT PRIMARY KEY,
+                updated_at_unix INTEGER NOT NULL,
+                profile_json TEXT,
+                page_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_feed_views_updated
+                ON feed_views(updated_at_unix ASC);
             "#,
         )
         .map_err(|e| format!("Failed to initialize x_store.db schema: {e}"))
@@ -616,6 +640,297 @@ impl XStore {
             .optional()
             .map_err(|e| format!("Failed to query post pin state: {e}"))?;
         Ok(post_flag.unwrap_or(0) != 0)
+    }
+
+    pub fn is_post_pinned(&self, status_id: u64) -> Result<bool, String> {
+        let Some(conn) = self.open_if_exists()? else {
+            return Ok(false);
+        };
+        let post_flag: Option<i64> = conn
+            .query_row(
+                "SELECT pinned FROM posts WHERE status_id = ?1",
+                params![status_id as i64],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("Failed to query post pin state: {e}"))?;
+        Ok(post_flag.unwrap_or(0) != 0)
+    }
+
+    pub fn set_post_pinned(
+        &self,
+        post: &XPost,
+        pinned: bool,
+        now_unix: i64,
+    ) -> Result<bool, String> {
+        let mut conn = self.open_rw()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Failed to begin set_post_pinned transaction: {e}"))?;
+        if pinned {
+            Self::upsert_post_row(&tx, post, true, now_unix)?;
+            if let Some(ref qp) = post.quoted_post {
+                Self::upsert_post_row(&tx, qp, true, now_unix)?;
+            }
+            tx.execute(
+                "UPDATE posts SET pinned = 1 WHERE status_id = ?1",
+                params![post.status_id as i64],
+            )
+            .map_err(|e| format!("Failed to pin post {}: {e}", post.status_id))?;
+            tx.execute(
+                "UPDATE media_assets SET pinned = 1 WHERE status_id = ?1",
+                params![post.status_id as i64],
+            )
+            .map_err(|e| format!("Failed to pin post media {}: {e}", post.status_id))?;
+            if let Some(ref qp) = post.quoted_post {
+                tx.execute(
+                    "UPDATE media_assets SET pinned = 1 WHERE status_id = ?1",
+                    params![qp.status_id as i64],
+                )
+                .map_err(|e| format!("Failed to pin quoted media {}: {e}", qp.status_id))?;
+            }
+        } else {
+            tx.execute(
+                r#"
+                UPDATE posts SET pinned = 0
+                WHERE status_id = ?1
+                  AND status_id NOT IN (
+                      SELECT tp.status_id
+                      FROM thread_posts tp
+                      JOIN threads t ON t.focal_status_id = tp.focal_status_id
+                      WHERE t.pinned = 1
+                  )
+                "#,
+                params![post.status_id as i64],
+            )
+            .map_err(|e| format!("Failed to unpin post {}: {e}", post.status_id))?;
+            tx.execute(
+                r#"
+                UPDATE media_assets SET pinned = 0
+                WHERE status_id = ?1
+                  AND status_id NOT IN (SELECT status_id FROM posts WHERE pinned = 1)
+                "#,
+                params![post.status_id as i64],
+            )
+            .map_err(|e| format!("Failed to unpin post media {}: {e}", post.status_id))?;
+        }
+        tx.commit()
+            .map_err(|e| format!("Failed to commit set_post_pinned: {e}"))?;
+        self.is_post_pinned(post.status_id)
+    }
+
+    pub fn ingest_feed_view(
+        &self,
+        route_key: &str,
+        profile: Option<&XUserProfile>,
+        page: &TimelinePage,
+        append: bool,
+        policy: RetentionPolicy,
+        now_unix: i64,
+    ) -> Result<TimelinePage, String> {
+        self.ingest_posts(&page.posts, policy, false, now_unix)?;
+        if !policy.persists_unpinned() {
+            return Ok(page.clone());
+        }
+
+        let mut conn = self.open_rw()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Failed to begin ingest_feed_view transaction: {e}"))?;
+
+        let mut hydrated_posts = Vec::with_capacity(page.posts.len());
+        for p in &page.posts {
+            let stored_opt: Option<String> = tx
+                .query_row(
+                    "SELECT post_json FROM posts WHERE status_id = ?1",
+                    params![p.status_id as i64],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("Failed to read ingested post {}: {e}", p.status_id))?;
+            if let Some(raw_j) = stored_opt
+                && let Ok(parsed) = serde_json::from_str::<XPost>(&raw_j)
+            {
+                hydrated_posts.push(parsed);
+            } else {
+                hydrated_posts.push(p.clone());
+            }
+        }
+        let mut effective_page = page.clone();
+        effective_page.posts = hydrated_posts;
+
+        let merged_page = if append {
+            let existing_opt: Option<String> = tx
+                .query_row(
+                    "SELECT page_json FROM feed_views WHERE route_key = ?1",
+                    params![route_key],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("Failed to read existing feed_view {route_key}: {e}"))?;
+            if let Some(raw_prev) = existing_opt
+                && let Ok(prev_page) = serde_json::from_str::<TimelinePage>(&raw_prev)
+            {
+                let mut tl = TimelineData::from_page(prev_page);
+                tl.append_page(effective_page.clone());
+                TimelinePage {
+                    posts: tl.posts,
+                    trends: tl.trends,
+                    top_cursor: tl.top_cursor,
+                    bottom_cursor: tl.bottom_cursor,
+                    resolved_location_name: tl.resolved_location_name,
+                }
+            } else {
+                effective_page.clone()
+            }
+        } else {
+            effective_page.clone()
+        };
+
+        let profile_json = match profile {
+            Some(prof) => Some(
+                serde_json::to_string(prof)
+                    .map_err(|e| format!("Failed to serialize feed profile: {e}"))?,
+            ),
+            None => None,
+        };
+        let page_json = serde_json::to_string(&merged_page)
+            .map_err(|e| format!("Failed to serialize feed page: {e}"))?;
+
+        tx.execute(
+            r#"
+            INSERT INTO feed_views (route_key, updated_at_unix, profile_json, page_json)
+            VALUES (?1, ?2, COALESCE(?3, (SELECT profile_json FROM feed_views WHERE route_key = ?1)), ?4)
+            ON CONFLICT(route_key) DO UPDATE SET
+                updated_at_unix = excluded.updated_at_unix,
+                profile_json = COALESCE(excluded.profile_json, feed_views.profile_json),
+                page_json = excluded.page_json
+            "#,
+            params![route_key, now_unix, profile_json, page_json],
+        )
+        .map_err(|e| format!("Failed to upsert feed_view {route_key}: {e}"))?;
+
+        tx.commit()
+            .map_err(|e| format!("Failed to commit ingest_feed_view: {e}"))?;
+        Ok(effective_page)
+    }
+
+    pub fn collect_media_and_pins_for_posts(
+        &self,
+        posts: &[XPost],
+        avatar_media_id: Option<&str>,
+    ) -> Result<PostMediaAndPins, String> {
+        let Some(conn) = self.open_if_exists()? else {
+            return Ok((HashMap::new(), HashMap::new(), HashSet::new()));
+        };
+        let mut media_ids: Vec<String> = Vec::new();
+        if let Some(av_id) = avatar_media_id {
+            media_ids.push(av_id.to_string());
+        }
+        let mut pinned_post_ids = HashSet::new();
+        for p in posts {
+            let pflag: Option<i64> = conn
+                .query_row(
+                    "SELECT pinned FROM posts WHERE status_id = ?1",
+                    params![p.status_id as i64],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("Failed to query post pin {}: {e}", p.status_id))?;
+            if pflag.unwrap_or(0) != 0 {
+                pinned_post_ids.insert(p.status_id);
+            }
+            for m in &p.media {
+                media_ids.push(m.media_id.clone());
+            }
+            if let Some(ref qp) = p.quoted_post {
+                for m in &qp.media {
+                    media_ids.push(m.media_id.clone());
+                }
+            }
+        }
+
+        let mut thumbs = HashMap::new();
+        let mut origs = HashMap::new();
+        for mid in media_ids {
+            let row_opt: Option<(Option<String>, Option<String>)> = conn
+                .query_row(
+                    "SELECT thumb_rel_path, orig_rel_path FROM media_assets WHERE media_id = ?1",
+                    params![mid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| format!("Failed to query media_assets for {mid}: {e}"))?;
+            if let Some((thumb_rel, orig_rel)) = row_opt {
+                if let Some(rel) = thumb_rel {
+                    let full_p = self.media_dir.join(rel);
+                    if full_p.is_file() {
+                        thumbs.insert(mid.clone(), MediaKey::disk(full_p));
+                    }
+                }
+                if let Some(rel) = orig_rel {
+                    let full_p = self.media_dir.join(rel);
+                    if full_p.is_file() {
+                        origs.insert(mid, MediaKey::disk(full_p));
+                    }
+                }
+            }
+        }
+        Ok((thumbs, origs, pinned_post_ids))
+    }
+
+    pub fn load_feed_view(&self, route_key: &str) -> Result<Option<CachedFeedRecord>, String> {
+        let Some(conn) = self.open_if_exists()? else {
+            return Ok(None);
+        };
+        let row_opt: Option<(Option<String>, String)> = conn
+            .query_row(
+                "SELECT profile_json, page_json FROM feed_views WHERE route_key = ?1",
+                params![route_key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("Failed to query feed_view {route_key}: {e}"))?;
+        let Some((prof_json_opt, page_json)) = row_opt else {
+            return Ok(None);
+        };
+        let profile: Option<XUserProfile> = prof_json_opt
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<XUserProfile>(s).ok());
+        let mut page: TimelinePage = serde_json::from_str(&page_json)
+            .map_err(|e| format!("Failed to decode cached feed_view {route_key}: {e}"))?;
+
+        let mut live_posts = Vec::with_capacity(page.posts.len());
+        for cached_p in &page.posts {
+            let db_row: Option<String> = conn
+                .query_row(
+                    "SELECT post_json FROM posts WHERE status_id = ?1",
+                    params![cached_p.status_id as i64],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| format!("Failed to check cached feed post {}: {e}", cached_p.status_id))?;
+            if let Some(pj) = db_row
+                && let Ok(fresh_p) = serde_json::from_str::<XPost>(&pj)
+            {
+                live_posts.push(fresh_p);
+            }
+        }
+        page.posts = live_posts;
+        if page.posts.is_empty() && page.trends.is_empty() && profile.is_none() {
+            return Ok(None);
+        }
+
+        let av_id = profile.as_ref().map(XUserProfile::avatar_media_id);
+        let (media_thumbs, media_origs, pinned_post_ids) =
+            self.collect_media_and_pins_for_posts(&page.posts, av_id.as_deref())?;
+        Ok(Some(CachedFeedRecord {
+            profile,
+            page,
+            media_thumbs,
+            media_origs,
+            pinned_post_ids,
+        }))
     }
 
     pub fn ingest_thread(
@@ -1215,7 +1530,12 @@ impl XStore {
                 .transaction()
                 .map_err(|e| format!("Failed to begin prune transaction: {e}"))?;
 
-            // 1. Prune expired unpinned threads (`pinned = 0 AND ingested_at_unix < cutoff`)
+            // 1. Prune expired unpinned threads (`pinned = 0 AND ingested_at_unix < cutoff`) & stale feed_views
+            tx.execute(
+                "DELETE FROM feed_views WHERE updated_at_unix < ?1",
+                params![cutoff_unix],
+            )
+            .map_err(|e| format!("Failed to delete expired feed_views: {e}"))?;
             tx.execute(
                 "DELETE FROM thread_posts WHERE focal_status_id IN (SELECT focal_status_id FROM threads WHERE pinned = 0 AND ingested_at_unix < ?1)",
                 params![cutoff_unix],
@@ -1254,7 +1574,7 @@ impl XStore {
                         WHERE pinned = 0
                           AND (
                               updated_at_unix < ?1
-                              OR status_id NOT IN (SELECT status_id FROM posts)
+                              OR (status_id != 0 AND status_id NOT IN (SELECT status_id FROM posts))
                           )
                           AND status_id NOT IN (SELECT status_id FROM posts WHERE pinned = 1)
                         "#,
@@ -1310,6 +1630,17 @@ impl XStore {
                     .map_err(|e| format!("Failed to query oldest rolling thread: {e}"))?;
 
                 if let Some(fid) = oldest_thread {
+                    // Delete ONLY unpinned posts belonging exclusively to this evicted thread (preserving feed posts!)
+                    tx.execute(
+                        r#"
+                        DELETE FROM posts
+                        WHERE pinned = 0
+                          AND status_id IN (SELECT status_id FROM thread_posts WHERE focal_status_id = ?1)
+                          AND status_id NOT IN (SELECT status_id FROM thread_posts WHERE focal_status_id != ?1)
+                        "#,
+                        params![fid],
+                    )
+                    .map_err(|e| format!("Failed to delete evicted thread rolling posts: {e}"))?;
                     tx.execute(
                         "DELETE FROM thread_posts WHERE focal_status_id = ?1",
                         params![fid],
@@ -1320,16 +1651,6 @@ impl XStore {
                         params![fid],
                     )
                     .map_err(|e| format!("Failed to delete evicted thread: {e}"))?;
-                    // Delete unpinned posts that no longer belong to any remaining thread
-                    tx.execute(
-                        r#"
-                        DELETE FROM posts
-                        WHERE pinned = 0
-                          AND status_id NOT IN (SELECT status_id FROM thread_posts)
-                        "#,
-                        [],
-                    )
-                    .map_err(|e| format!("Failed to delete orphaned rolling posts: {e}"))?;
                 } else {
                     let oldest_post: Option<i64> = tx
                         .query_row(
@@ -1377,6 +1698,7 @@ impl XStore {
                         SELECT media_id, thumb_rel_path, orig_rel_path
                         FROM media_assets
                         WHERE pinned = 0
+                          AND status_id != 0
                           AND status_id NOT IN (SELECT status_id FROM posts)
                         "#,
                     )
