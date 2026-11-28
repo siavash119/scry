@@ -1,167 +1,177 @@
 # Keybindings & Post Filter Engines Specification
 
-This document specifies the two-layer shell + plugin keyboard command registry, multi-key chord sequence rules (`KeybindSequence`), navigation state machines, the 4chan X-compatible post filter engine (`ChanPlugin`), and the local `XFilterRule` engine (`XPlugin`) in `bough` and `rschan`.
+This document specifies the four-stage scoped keyboard command engine (`Browser Shell` → `PanelKeybind`s → Plugin `Tab` → `SharedKeybind`s), multi-key chord sequence rules (`KeybindSequence`), `StreamJumpList` & viewport scroll state machines, the 4chan X-compatible post filter engine (`ChanPlugin`), and the local `XFilterRule` engine (`XPlugin`) in `bough` and `rschan`.
 
 ---
 
-## 1. Two-Layer Keybinding Engine (`bough-core`, `bough-runtime` & Plugins)
+## 1. Four-Stage Scoped Keybinding Engine (`bough-core`, `bough-runtime` & Plugins)
 
 ### Dispatch Priority
-1. **Standalone `SettingsWindow` Layer (when `SettingsWindow` has OS focus):** Isolated from background browser windows: `Ctrl+Tab` / `Ctrl+PageDown` and `Ctrl+Shift+Tab` / `Ctrl+PageUp` cycle sections; `Escape` cancels any active reset confirmation (`PendingSettingsReset`) first, else unfocuses an active text input, else closes `SettingsWindow`; `Ctrl+w` closes `SettingsWindow`.
-2. **Global Shell Layer (`ShellCommand` in `ShellSettings::shell_keybinds`, compiled onto `CompiledSequenceMap<ShellCommand>`):** Evaluated across all browser windows (`Ctrl+t` `NewTab`, `Ctrl+w` `CloseActiveTab`, `Ctrl+,` `OpenSettings`, `Escape` `CloseOverlay`, `Alt+[`/`Alt+]` `NavigateBack`/`NavigateForward`, etc.).
-3. **Open `DockablePanel` & Active-Tab Plugin Layers (`CompiledPluginKeybinds` & `default_stream_keybind_specs()`):**
-   - `ShellCore` prioritizes `CompiledPluginKeybinds` for any `PluginCore` owning an open `DockablePanel` in the focused window (`allow_while_input_focused: true` chords such as `Ctrl+Enter`, `Ctrl+s`, `Alt+m`, `Alt+v`, `Alt+a` fire even when the composer editor holds focus), followed by the active tab's `PluginCore` (or `ShellSettings::stream_keybinds` when viewing a `Container` in `ContainerViewMode::UnifiedFeed`).
-   - Plugins declare all shortcuts exclusively through `PluginCore::keybind_specs()` (zero shadow keybind tables inside `on_input(RawKeyPress)`), supporting multi-key sequences (`"g g"`, canceled by `Escape`) with **zero** factory-default collisions against `ShellCommand`.
+1. **Standalone `SettingsWindow` Layer (when `SettingsWindow` holds OS focus):** Isolated from background browser windows: `Ctrl+Tab` / `Ctrl+PageDown` and `Ctrl+Shift+Tab` / `Ctrl+PageUp` cycle sections; `Escape` cancels an active `PendingSettingsReset` confirmation, live keybind recording, or uncommitted text draft first, else unfocuses an active text input, else closes `SettingsWindow`; `Ctrl+w` closes `SettingsWindow`.
+2. **Browser Window Four-Stage `ShellCore` Dispatcher** *(preceded only by targeted modal/focus-cycle arbitration in `PluginCore::on_input(RawKeyPress)` for `QuickReply` `Tab`/`Shift+Tab` widget cycling, inline post-delete `Enter` confirmation, and mouseless CAPTCHA grid navigation — never intercepting `ShellCommand` or remappable plugin shortcuts)*:
+   - **Stage 1 — `Browser Shell` (`ShellCommand` in `ShellSettings::shell_keybinds`, compiled onto `CompiledKeybinds<ShellCommand>`):** Global window, `TabTree`, `RouteHistory` (`Alt+[` / `Alt+]`), search, and UI-scale shortcuts across all browser windows. Never preempted by plugin keybinds.
+   - **Stage 2 — Open `DockablePanel` `PanelKeybind`s (`KeybindScope::Panel(panel_key)` → `KeybindScope::AnyOpenPanel`):** Evaluates `CompiledScopedKeybinds::panel_maps[panel_key]` for plugins with that `panel_key` open in the focused window (prioritizing the active tab's plugin when multiple panels are open), followed by `SharedKeybind` `KeybindScope::AnyOpenPanel` bindings (`submit_composer`, `paste_composer_clipboard`, `attach_composer_file`) routed to the open composer panel's plugin. Detached `AuxiliaryWindow` panels evaluate their own `Panel(panel_key)` and `AnyOpenPanel` maps directly. **Never** evaluates `KeybindScope::Tab` shortcuts of non-active plugins.
+   - **Stage 3 — Active Plugin's `KeybindScope::Tab` Bindings (`CompiledScopedKeybinds::tab_map`):** Evaluates domain-unique shortcuts (`v`, `s`, `Q`, `R`, `p`, `f`, `1`–`4`, `[` / `]`, etc.) declared by the focused tab's `PluginCore`.
+   - **Stage 4 — `SharedKeybind` `KeybindScope::Tab` Bindings (`ShellSettings::stream_keybinds`):** Routed to `ShellCore`'s `UnifiedFeed` controller when viewing a `Container` in `ContainerViewMode::UnifiedFeed`, or delivered as `PluginEvent::KeybindAction(action_id)` to the active `PluginCore` when `PluginCore::supports_shared_stream_keybinds()` returns `true` (`ChanPlugin`, `XPlugin`, `NotesPlugin`).
 
-### Chord & Sequence Format (`KeybindChord` & `KeybindSequence`)
-- Stored in `shell.json` (`shell_keybinds`, `stream_keybinds`, `plugin_keybinds`).
-- Space-separated chords form a multi-key sequence (`"g g"`); comma-separated entries bind multiple alternatives (`"j, ArrowDown"`).
+### Chord & Sequence Format, Deduplication & Legacy Migration (`KeybindChord` & `KeybindSequence`)
+- Persisted in `shell.json` (`shell_keybinds`, `stream_keybinds`, `plugin_keybinds`); canonically deduplicated via `deduplicate_keybind_sequences` (`KeybindSequence::parse` equality).
+- Space-separated chords form a multi-key sequence (`"g g"`, canceled by `Escape`); comma-separated entries bind multiple alternatives (`"g, Home"`).
 - Single uppercase ASCII letters (`"G"`, `"J"`, `"Q"`, `"R"`, `"D"`, `"H"`, `"L"`) or shifted punctuation (`"{"`, `"}"`) automatically normalize with `shift = true`.
-- When a text input or editor has focus (`is_input_focused == true`), unmodified printable/navigation keys and standard clipboard/editing chords (`Ctrl+a/c/x/v/z/y`) are never intercepted (`is_editing_chord_blocked_in_input`).
+- When a text input or editor has focus (`is_input_focused == true`), unmodified printable/navigation keys and standard clipboard/editing chords (`Ctrl+a/c/x/v/z/y`) are never intercepted (`is_editing_chord_blocked_in_input`), whereas `allow_while_input_focused: true` modifier chords (`Ctrl+Enter`, `Ctrl+s`, `Alt+v`, `Alt+a`, `Alt+m`, `Alt+g`, `Alt+u`, etc.) fire cleanly inside composer inputs.
+- Exclusive conflict stripping (`assign_keybind_exclusive`) runs strictly within the edited scope (`shell_keybinds`, `stream_keybinds`, or `plugin_keybinds[plugin_id]`); cross-scope overlaps surface non-destructively as compact inline `⚠` pills with hover tooltips in `Settings → Keybindings`.
+- `ShellSettings::migrate_legacy_keybinds()` automatically migrates legacy `plugin_keybinds["chan" | "x" | "notes"]` overrides (`navigate_next` → `stream_next`, `scroll_selected_to_top` → `stream_align_top`, `submit_post` → `submit_composer`, `new_note` → `open_composer`, etc.) into `stream_keybinds` on `shell.json` load and `SettingsBundle` import.
 
 ---
 
-## 2. Reusable `VirtualStream` & `UnifiedFeed` Keybind Pack (`bough_core::default_stream_keybind_specs()`)
+## 2. Canonical 36-Action `SharedKeybind` Registry (`bough_core::default_stream_keybind_specs()`)
 
-Shared by `ContainerViewMode::UnifiedFeed` (`ShellSettings::stream_keybinds`) and stream-based plugins (`XPlugin`, `NotesPlugin`):
-- `stream_next` (`["j", "ArrowDown"]`) — Next Item
-- `stream_prev` (`["k", "ArrowUp"]`) — Previous Item
-- `stream_top` (`["g g", "Home"]`) — Jump to Top
-- `stream_bottom` (`["G", "End"]`) — Jump to Bottom
-- `stream_activate` (`["Enter", "o"]`) — Open Focused Item
-- `stream_zoom_media` (`["z"]`) — Toggle Full-Resolution Media Zoom (`Fit ↔ 1:1`)
-- `stream_jump_back` (`["Ctrl+o"]`) — Jump Backward in `StreamJumpList` (restoring `(item_key, sub_focus, scroll_y)`)
-- `stream_jump_forward` (`["Ctrl+i"]`) — Jump Forward in `StreamJumpList`
+Single-binding universal registry (`ShellSettings::stream_keybinds`) shared across `ContainerViewMode::UnifiedFeed`, `ChanPlugin`, `XPlugin`, and `NotesPlugin` (always visible in `Settings → Keybindings` under **Shared Stream & Composer**, including in standalone `rschan`):
 
----
-
-## 3. `ChanPlugin` Registry (`AppCommand` in `bough-plugin-chan::model::command`)
-
-### Post, Attachment & Grid Navigation
-| Action Key | Enum Variant | Default Chords | Behavior |
-| :--- | :--- | :--- | :--- |
-| `navigate_next` | `NavigateNext` | `["j"]` | Selects next visible post/card and scrolls into view |
-| `navigate_prev` | `NavigatePrev` | `["k"]` | Selects previous visible post/card and scrolls into view |
-| `navigate_top` | `NavigateTop` | `["g"]` | Selects first visible post/card and snaps to top |
-| `navigate_bottom` | `NavigateBottom` | `["G", "Shift+g"]` | Selects last visible post/card and snaps to bottom |
-| `navigate_next_nested` | `NavigateNextNested` | `["J", "Shift+j", "Shift+Down"]` | Steps forward through inline nested or preview replies (`stream.sub_focus`) |
-| `navigate_prev_nested` | `NavigatePrevNested` | `["K", "Shift+k", "Shift+Up"]` | Steps backward through inline nested or preview replies (`stream.sub_focus`) |
-| `navigate_next_attachment` | `NavigateNextAttachment` | `["}", "Shift+]", "Shift+Right"]` | Cycles focus to the next attachment on a multi-file post |
-| `navigate_prev_attachment` | `NavigatePrevAttachment` | `["{", "Shift+[", "Shift+Left"]` | Cycles focus to the previous attachment on a multi-file post |
-| `jump_to_new_posts` | `JumpToNewPosts` | `[]` | Jumps to the first unread post in the active thread |
-| `jump_backward` | `JumpBackward` | `["Ctrl+o"]` (+ Mouse Back) | Pops previous post/scroll position from the per-tab Jump List |
-| `jump_forward` | `JumpForward` | `["Ctrl+i"]` (+ Mouse Forward) | Moves forward in the per-tab Jump List |
-| `navigate_next_you_reply` | `NavigateNextYouReply` | `["]"]` | Jumps to the next `(You)` post or reply quoting `(You)` |
-| `navigate_prev_you_reply` | `NavigatePrevYouReply` | `["["]` | Jumps to the previous `(You)` post or reply quoting `(You)` |
-
-### Viewport Scrolling, Media, Nesting, Posting & Screenshots
-| Action Key | Enum Variant | Default Chords | Behavior |
-| :--- | :--- | :--- | :--- |
-| `scroll_selected_to_top` | `ScrollSelectedToTop` | `["t"]` | Aligns top edge of focused card/reply with top of viewport |
-| `scroll_selected_to_bottom` | `ScrollSelectedToBottom` | `["b"]` | Aligns bottom edge of focused card/reply with bottom of viewport |
-| `scroll_view_up` / `down` | `ScrollViewUp` / `Down` | `["ArrowUp"]` / `["ArrowDown"]` | Scrolls by `80px` and clamps `focused_idx` inside viewport |
-| `scroll_view_page_up` / `down` | `ScrollViewPageUp` / `Down` | `["Ctrl+u", "PageUp"]` / `["Ctrl+d", "PageDown"]` | Scrolls by `0.8 * viewport_height` with viewport focus clamping |
-| `open_selected` | `OpenSelected` | `["o", "Enter"]` | Opens selected thread (Board/Catalog/Archive) or expands focused media / plays video |
-| `open_thread_background` | `OpenThreadBackground` | `["Alt+o"]` | Opens selected thread in a background child tab |
-| `toggle_inline_expand` | `ToggleInlineExpand` | `["e"]` | Expands/collapses focused image/GIF attachment |
-| `toggle_post_attachments_expand` | `TogglePostAttachmentsExpand` | `["Alt+e"]` | Expands or collapses all attachments on the focused multi-file post |
-| `toggle_all_inline_expand` | `ToggleAllInlineExpand` | `["E", "Shift+e"]` | Expands or collapses all images across the thread/container |
-| `toggle_media_zoom` | `ToggleMediaZoom` | `["z"]` | Toggles `Fit ↔ 1:1` (`FullResolution`) media zoom |
-| `open_image_external` | `OpenImageExternal` | `["O", "Shift+o"]` | Opens original media in external viewer (or jumps to root post from nested reply) |
-| `open_file_explorer` | `OpenFileExplorer` | `["Ctrl+e"]` | Opens local archive folder in OS file manager |
-| `toggle_post_nesting` | `TogglePostNesting` | `["c"]` | Nests/collapses direct replies & outgoing quotes (or expands truncated OP comment) |
-| `toggle_sub_nesting` | `ToggleSubNesting` | `["C", "Shift+c"]` | Nests/collapses focused sub-reply (or expands all OP comments on Board/Archive) |
-| `close_focused_nested_post` | `CloseFocusedNestedPost` | `["d"]` | Unnests the focused inline nested reply |
-| `toggle_video_playback` / `mute` | `ToggleVideoPlayback` / `Mute` | `["Space"]` / `["m"]` | Launches/toggles video playback / mute |
-| `copy_post_text` / `media` | `CopyPostText` / `Media` | `["y"]` / `["p"]` | Copies cleaned comment text or original media to clipboard |
-| `quote_selected_post` | `QuoteSelectedPost` | `["q"]` | Opens Quick Reply and quotes focused post |
-| `toggle_quick_reply` | `ToggleQuickReply` | `["Q", "Shift+q", "a"]` | Opens/closes tab-scoped Quick Reply / New Thread composer |
-| `toggle_post_preview` | `TogglePostPreview` | `["Ctrl+p"]` | Toggles Edit/Preview in Quick Reply |
-| `load_captcha` / `toggle_captcha_focus` | `LoadCaptcha` / `ToggleCaptchaFocus` | `["Ctrl+r"]` / `["Ctrl+k"]` | Loads CAPTCHA / cycles editor ↔ CAPTCHA focus |
-| `submit_post` | `SubmitPost` | `["Ctrl+Enter", "Ctrl+s"]` | Submits active Quick Reply / New Thread draft |
-| `delete_selected_post` | `DeleteSelectedPost` | `["D", "Shift+d", "Delete"]` | Opens inline post/file deletion bar (`(You)`) or deletes archived thread |
-| `toggle_post_you` | `TogglePostYou` | `["Y", "Shift+y"]` | Toggles `(You)` tracking in `archive.db` (`user_posts`) |
-| `toggle_post_selection` | `TogglePostSelection` | `["Alt+s"]` | Marks/unmarks focused post for screenshot capture |
-| `toggle_selected_only` | `ToggleSelectedOnly` | `["Alt+v"]` | Toggles `Selected Posts Only` stream filter mode |
-| `screenshot_selected_posts` | `ScreenshotSelectedPosts` | `["S", "Shift+s"]` | Captures PNG screenshot of selected/focused post(s) |
-| `screenshot_thread` | `ScreenshotThread` | `["Ctrl+Shift+s"]` | Captures full-height PNG screenshot of visible stream |
-| `toggle_images_only` / `gallery` / `catalog` | `ToggleImagesOnly` / `Gallery` / `Catalog` | `["i"]` / `["v"]` / `["V"]` | Switches Thread/Board/Catalog view modes |
-| `cycle_catalog_sort` | `CycleCatalogSort` | `["s"]` | Cycles `Bump -> Date -> Replies -> Images` |
-| `refresh_view` / `refresh_all_threads` | `RefreshView` / `RefreshAllThreads` | `["r"]` / `["R"]` | Refreshes active view or all live open Thread tabs |
-| `toggle_auto_update` | `ToggleAutoUpdate` | `["u"]` | Toggles periodic thread auto-updating |
-| `next_page` / `prev_page` | `NextPage` / `PrevPage` | `["L"]` / `["H"]` | Steps Board Index pages |
-| `focus_filter_input` | `FocusFilterInput` | `["f", "Ctrl+f"]` | Focuses top toolbar `Filter` input |
-| `open_archive` / `archive_cycle_board` / `archive_rescan` / `archive_toggle_full_media` | Archive actions | `["Ctrl+Shift+a"]` / `["B"]` / `["Alt+r"]` / `["F"]` | Opens/controls Local Archive Explorer |
-
----
-
-## 4. `XPlugin` Scoped Keybindings (`bough-plugin-x::core`)
-
-Includes all 8 `default_stream_keybind_specs()` actions (`j`/`k`, `g g`/`G`, `Enter`/`o`, `z`, `Ctrl+o`/`Ctrl+i`) plus:
-
-### X Stream & Media (`category: "X Stream & Media"`, blocked while input focused)
-| Action ID | Default Sequence | Behavior |
+### Stream Navigation (`category: "Stream Navigation"`, `KeybindScope::Tab` — 12 actions)
+| Action ID (`STREAM_ACTION_*`) | Default Sequences | Behavior |
 | :--- | :--- | :--- |
-| `media_tile_1` .. `media_tile_4` | `["1"]` .. `["4"]` | Focuses and expands/collapses media grid tile `1`–`4` on the focused `XCard` or focused inline nested post (or launches `.mp4`/GIF in configured external player) |
-| `media_tile_prev` / `media_tile_next` | `["{"]` / `["}"]` | Cycles intra-card tile focus backward / forward across `1`–`4` media attachments |
-| `toggle_inline_expand` | `["e"]` | Expands/collapses the focused media tile, collapsed filter stub, or `[Show more replies]` cursor |
-| `toggle_post_nesting` | `["c"]` | Expands/collapses all direct reply backlinks (and parent target) inline beneath the focused root `XCard` (fetches missing thread replies on demand) |
-| `toggle_sub_nesting` | `["C"]` | Expands/collapses sub-replies inline beneath the currently focused inline nested post (`XSubKey::NestedPost`, up to depth 8) |
-| `navigate_next_nested` / `navigate_prev_nested` | `["J", "Shift+Down"]` / `["K", "Shift+Up"]` | Steps `sub_focus` DFS forward / backward through open inline nested cards (`J` falls back to activating `quoted_post` when no nested cards are open) |
-| `close_focused_nested_post` | `["d"]` | Collapses the currently focused inline nested card (`XNestedPath`) and advances focus to the next sibling or parent |
-| `activate_quoted_post` | `["Alt+q"]` | Jumps inline to the quoted post (recording `StreamJumpList` entry) if present in the stream, else opens a child `ConversationThread` tab |
-| `open_external_player` | `["O"]` | In `DownloadArchiveThenPlay` mode (default), downloads & muxes the post's media via `yt-dlp` (with HTTP `.mp4` fallback), archives it into `XStore` (`orig/`, or `0700` `tmpfs` RAM in `PrivateTab`s), and opens the local file in the native media player; in `OpenLinkInPlayer` mode, opens the link directly in the native media player |
-| `open_in_browser` | `["w"]` | Opens the focused post's canonical URL in the external web browser (`CrossUrlMode::ForceExternal`) |
-| `toggle_hide_reposts` | `["H"]` | Toggles hiding pure reposts (`reposted_by.is_some()`) on the active tab |
-| `toggle_media_only` | `["i"]` | Toggles filtering the active tab to posts with media attachments |
-| `toggle_hide_before_op` | `["B"]` | Toggles hiding conversation replies written strictly before the OP (`hide_posts_before_op`, filtering injected platform ads) |
-| `toggle_thread_mode` | `["t"]` | Toggles `ConversationThread` between unindented `Nested` (`ChanPlugin`-style) mode and `Flat` chronological mode |
-| `load_more_focal` | `["m"]` | Loads more replies/posts for the focal thread (`bottom_cursor` / `reply_cursors`) or active timeline |
-| `load_more_selected` | `["M"]` | Loads more replies for the currently focused root or nested post (expanding its `ShowMore` cursor or fetching its conversation replies inline) |
-| `toggle_auto_refresh` | `["u"]` | Toggles background periodic auto-refresh on the active tab |
-| `prev_subtab` / `next_subtab` | `["["]` / `["]"]` | Cycles route sub-tabs (`For You`/`Following`, `Posts`/`Replies`/`Media`/`Likes`, `Top`/`Latest`/`Media`, `Regional Trends`/`Explore` categories) |
-| `toggle_location_picker` | `["L"]` | Opens/closes the searchable 467-WOEID location picker on `Trends` tabs |
-| `refresh_stream` | `["r"]` | Refreshes the active X tab (or all child tabs of a merged X `Container`) |
-| `toggle_pin_thread` | `["p"]` | Pins/unpins the active `ConversationThread` (or focused post) into `PinnedArchive` |
+| `stream_next` | `["j"]` | Focuses next visible item/card and scrolls into view |
+| `stream_prev` | `["k"]` | Focuses previous visible item/card and scrolls into view |
+| `stream_top` | `["g", "Home"]` | Jumps to first visible item (`SnapTop`, recording `StreamJumpList` entry) |
+| `stream_bottom` | `["G", "End"]` | Jumps to last visible item (`SnapBottom`, recording `StreamJumpList` entry) |
+| `stream_align_top` | `["t"]` | Aligns top edge of focused card/reply with top of viewport (`AlignEdge { align_top: true }`) |
+| `stream_align_bottom` | `["b"]` | Aligns bottom edge of focused card/reply with bottom of viewport (`AlignEdge { align_top: false }`) |
+| `stream_scroll_up` | `["ArrowUp"]` | Scrolls viewport up by `80px` with viewport focus clamping |
+| `stream_scroll_down` | `["ArrowDown"]` | Scrolls viewport down by `80px` with viewport focus clamping |
+| `stream_page_up` | `["Ctrl+u", "PageUp"]` | Scrolls viewport up by `0.8 × viewport_height` with viewport focus clamping |
+| `stream_page_down` | `["Ctrl+d", "PageDown"]` | Scrolls viewport down by `0.8 × viewport_height` with viewport focus clamping |
+| `stream_jump_back` | `["Ctrl+o"]` (+ Mouse Back) | Steps backward in per-tab / per-container `StreamJumpList` (`(item_key, sub_focus, scroll_y)`) |
+| `stream_jump_forward` | `["Ctrl+i"]` (+ Mouse Forward) | Steps forward in per-tab / per-container `StreamJumpList` |
 
-### X Composer & Post Actions (`category: "X Composer & Actions"`)
-| Action ID | Default Sequences | Active in Input? | Behavior |
-| :--- | :--- | :--- | :--- |
-| `open_composer` | `["a"]` | No | Opens `"x_composer"` `DockablePanel` (`NewPost` target) and focuses body editor |
-| `reply_focused_post` | `["q"]` | No | Opens `"x_composer"` targeting `Reply { status_id, author_handle }` |
-| `quote_focused_post` | `["Q"]` | No | Opens `"x_composer"` targeting `Quote { status_id, author_handle }` |
-| `like_focused_post` | `["f"]` | No | Optimistically likes/unlikes the focused post (`FavoriteTweet` / `UnfavoriteTweet`) |
-| `bookmark_focused_post` | `["b"]` | No | Optimistically bookmarks/unbookmarks the focused post (`CreateBookmark` / `DeleteBookmark`) |
-| `repost_focused_post` | `["R"]` | No | Opens inline `[Repost]` / `[Quote]` confirmation bar (or unreposts) on the focused post |
-| `delete_focused_post` | `["D"]` | No | Opens inline delete confirmation bar on own focused post (`DeleteTweet`) |
-| `submit_composer` | `["Ctrl+Enter", "Ctrl+s"]` | **Yes** | Uploads draft attachments and publishes the active composer draft |
-| `toggle_composer_long_form` | `["Alt+m"]` | **Yes** | Toggles `280`-char standard mode vs `25,000`-char `CreateNoteTweet` long-form mode |
-| `paste_composer_clipboard` | `["Alt+v"]` | **Yes** | Pastes clipboard image/file attachment or text into the active composer draft |
-| `attach_composer_file` | `["Alt+a"]` | **Yes** | Opens file picker to attach an image/GIF/MP4 to the active composer draft |
+### Inline Reply Nesting (`category: "Inline Reply Nesting"`, `KeybindScope::Tab` — 5 actions)
+| Action ID (`STREAM_ACTION_*`) | Default Sequences | Behavior |
+| :--- | :--- | :--- |
+| `toggle_post_nesting` | `["c"]` | Nests/collapses direct replies inline beneath focused root card (or expands truncated OP comment on `ChanPlugin` Board/Archive) |
+| `toggle_sub_nesting` | `["C"]` | Nests/collapses sub-replies inline beneath focused nested reply (or expands all OP comments on `ChanPlugin` Board/Archive) |
+| `navigate_next_nested` | `["J", "Shift+ArrowDown"]` | Steps `sub_focus` DFS forward through open inline nested replies (`XPlugin` falls back to `quoted_post` when unnested) |
+| `navigate_prev_nested` | `["K", "Shift+ArrowUp"]` | Steps `sub_focus` DFS backward through open inline nested replies |
+| `close_focused_nested_post` | `["d"]` | Collapses the currently focused inline nested reply and advances focus to next sibling or parent |
+
+### Media & Stream Actions (`category: "Media & Stream Actions"`, `KeybindScope::Tab` — 14 actions)
+| Action ID (`STREAM_ACTION_*`) | Default Sequences | Behavior |
+| :--- | :--- | :--- |
+| `stream_activate` | `["Enter", "o"]` | Opens focused item/thread, expands collapsed filter/more-replies stub, or activates focused media |
+| `toggle_inline_expand` | `["e"]` | Expands/collapses focused media attachment or tile (`Thumbnail ↔ Fit`) |
+| `toggle_post_attachments_expand` | `["Alt+e"]` | Expands/collapses all media attachments/tiles on the focused card |
+| `toggle_all_inline_expand` | `["E"]` | Expands/collapses all inline media across the active stream (`UnifiedFeed`, `ChanPlugin`, `XPlugin`) |
+| `stream_zoom_media` | `["z"]` | Toggles `Fit ↔ 1:1` (`FullResolution`) media zoom |
+| `navigate_prev_attachment` | `["{", "Shift+ArrowLeft"]` | Cycles intra-card attachment/tile focus backward |
+| `navigate_next_attachment` | `["}", "Shift+ArrowRight"]` | Cycles intra-card attachment/tile focus forward |
+| `open_external_media` | `["O"]` | Opens media in external viewer / native media player (`yt-dlp` download+archive+play or direct link on `XPlugin`) |
+| `open_in_browser` | `["w"]` | Opens canonical thread/post/item URL in external web browser (`CrossUrlMode::ForceExternal`) |
+| `refresh_stream` | `["r"]` | Refreshes active stream tab (or all child tabs of a `Container`) |
+| `toggle_auto_refresh` | `["u"]` | Toggles periodic background auto-refresh on the active tab |
+| `toggle_media_only` | `["i"]` | Toggles filtering the active stream to items with media attachments |
+| `copy_post_text` | `["y"]` | Copies focused card's cleaned text (or `target_url` fallback in `UnifiedFeed`) to clipboard |
+| `delete_focused_post` | `["D", "Delete"]` | Opens inline post deletion confirmation (`(You)` / own `twid` post) or deletes archived thread |
+
+### Composer & Replies (`category: "Composer & Replies"` — 2 `Tab` + 3 `AnyOpenPanel` actions)
+| Action ID (`STREAM_ACTION_*`) | Scope | Active in Input? | Default Sequences | Behavior |
+| :--- | :--- | :--- | :--- | :--- |
+| `open_composer` | `Tab` | No | `["a"]` | Opens `QuickReply` (`ChanPlugin`), `XComposer` `NewPost` (`XPlugin`), or creates a new note child tab (`NotesPlugin`) |
+| `reply_focused_post` | `Tab` | No | `["q"]` | Quotes focused post in `QuickReply` (`ChanPlugin`), replies in `XComposer` (`XPlugin`), or toggles `"quick_note"` scratchpad (`NotesPlugin`) |
+| `submit_composer` | `AnyOpenPanel` | **Yes** | `["Ctrl+Enter", "Ctrl+s"]` | Submits active `QuickReply` draft, publishes `XComposer` draft, or appends `"quick_note"` scratchpad to active note |
+| `paste_composer_clipboard` | `AnyOpenPanel` | **Yes** | `["Alt+v"]` | Pastes clipboard image/file attachment or text into open `QuickReply` or `XComposer` |
+| `attach_composer_file` | `AnyOpenPanel` | **Yes** | `["Alt+a"]` | Opens file picker to attach media to open `QuickReply` or `XComposer` |
+
+---
+
+## 3. `ChanPlugin`-Unique Keybindings (`bough-plugin-chan::model::command`)
+
+`ChanPlugin` opts into all 36 `SharedKeybind`s above and declares **33 imageboard-specific actions** across 6 Title-Case sections:
+
+| Section | Action ID | Scope | Default Sequences | Behavior |
+| :--- | :--- | :--- | :--- | :--- |
+| **Post & Thread Navigation** | `jump_to_new_posts` | `Tab` | `["Alt+n"]` | Jumps to first unread post in active thread |
+| | `open_thread_background` | `Tab` | `["Alt+o"]` | Opens selected thread in a background child tab |
+| | `next_page` / `prev_page` | `Tab` | `["L"]` / `["H"]` | Steps Board Index pages forward / backward |
+| | `navigate_next_you_reply` / `prev` | `Tab` | `["]"]` / `["["]` | Jumps to next / previous `(You)` post or reply quoting `(You)` |
+| **View Modes, Media & Appearance** | `toggle_catalog` | `Tab` | `["V"]` | Toggles Board Index ↔ Catalog grid |
+| | `cycle_catalog_sort` | `Tab` | `["s"]` | Cycles `Bump → Date → Replies → Images` |
+| | `toggle_gallery` | `Tab` | `["v"]` | Toggles Thread / Container Gallery mode |
+| | `toggle_selected_only` | `Tab` | `["Alt+Shift+v"]` | Toggles `Selected Posts Only` stream filter mode |
+| | `toggle_video_playback` / `mute` | `Tab` | `["Space"]` / `["m"]` | Launches/toggles video playback / mute |
+| | `copy_post_media` | `Tab` | `["p"]` | Copies focused original media to clipboard |
+| **Posting & (You)** | `toggle_quick_reply` | `Tab` | `["Q"]` | Opens/closes tab-scoped `QuickReply` / `NewThread` composer |
+| | `toggle_post_you` | `Tab` | `["Y"]` | Toggles `(You)` ownership tracking in `archive.db` (`user_posts`) |
+| **Quick Reply Panel** | `toggle_post_preview` | `Panel("quick_reply")` | `["Ctrl+p"]` | Toggles Edit / Preview in `QuickReply` (`allow_while_input_focused: true`) |
+| | `load_captcha` | `Panel("quick_reply")` | `["Ctrl+r"]` | Loads / reloads CAPTCHA (`allow_while_input_focused: true`) |
+| | `toggle_captcha_focus` | `Panel("quick_reply")` | `["Ctrl+k"]` | Cycles editor ↔ CAPTCHA challenge focus (`allow_while_input_focused: true`) |
+| | `qr_toggle_sage` | `Panel("quick_reply")` | `["Alt+g"]` | Toggles `sage` option on `QuickReply` draft (`allow_while_input_focused: true`) |
+| | `qr_toggle_spoiler` | `Panel("quick_reply")` | `["Alt+u"]` | Toggles spoiler attachment flag (`allow_while_input_focused: true`) |
+| | `qr_toggle_randomize_filename` | `Panel("quick_reply")` | `["Alt+f"]` | Toggles randomized upload filename (`allow_while_input_focused: true`) |
+| | `qr_toggle_pin` | `Panel("quick_reply")` | `["Alt+i"]` | Toggles keeping `QuickReply` open after submitting (`keep_open`, `allow_while_input_focused: true`) |
+| | `qr_toggle_detach` | `Panel("quick_reply")` | `["Alt+d"]` | Detaches / docks `QuickReply` window (`allow_while_input_focused: true`) |
+| **Screenshots** | `toggle_post_selection` | `Tab` | `["Alt+s"]` | Marks/unmarks focused post for screenshot capture |
+| | `screenshot_selected_posts` | `Tab` | `["S"]` | Captures PNG screenshot of selected/focused post(s) |
+| | `screenshot_thread` | `Tab` | `["Ctrl+Shift+s"]` | Captures full-height PNG screenshot of visible stream |
+| **Filter, Archive & Refresh** | `focus_filter_input` | `Tab` | `["f", "Ctrl+f"]` | Focuses top toolbar `Filter` input |
+| | `refresh_all_threads` | `Tab` | `["R"]` | Refreshes all live open Thread tabs |
+| | `open_archive` | `Tab` | `["Ctrl+Shift+a"]` | Opens Local Archive Explorer |
+| | `archive_cycle_board` | `Tab` | `["B"]` | Cycles board filter in Archive Explorer |
+| | `archive_rescan` / `archive_toggle_full_media` | `Tab` | `["Alt+r"]` / `["F"]` | Rescans local archive / toggles `Full Media` archive filter |
+| | `open_file_explorer` | `Tab` | `["Ctrl+e"]` | Opens local archive folder in OS file manager |
+
+---
+
+## 4. `XPlugin`-Unique & `NotesPlugin`-Unique Scoped Keybindings
+
+### 4.1 `XPlugin` (`bough-plugin-x::core` — opts into all 36 `SharedKeybind`s + 19 unique actions)
+| Section | Action ID | Scope | Default Sequences | Behavior |
+| :--- | :--- | :--- | :--- | :--- |
+| **X Stream & Media** | `media_tile_1` .. `media_tile_4` | `Tab` | `["1"]` .. `["4"]` | Focuses and expands/collapses media grid tile `1`–`4` on focused root or nested `XCard` (revealing sensitive blur first if blurred) |
+| | `activate_quoted_post` | `Tab` | `["Alt+q"]` | Jumps inline to quoted post (recording `StreamJumpList` entry) if present in stream, else opens child `ConversationThread` tab |
+| | `toggle_hide_reposts` | `Tab` | `["H"]` | Toggles hiding pure reposts (`reposted_by.is_some()`) on active tab |
+| | `toggle_hide_before_op` | `Tab` | `["B"]` | Toggles hiding conversation replies written strictly before OP (`hide_posts_before_op`, filtering injected platform ads) |
+| | `toggle_thread_mode` | `Tab` | `["v"]` | Toggles `ConversationThread` between unindented `Nested` (`ChanPlugin`-style) mode and `Flat` chronological mode |
+| | `load_more_focal` / `load_more_selected` | `Tab` | `["m"]` / `["M"]` | Loads more posts for focal thread/timeline (`m`) or selected root/nested post (`M`) |
+| | `prev_subtab` / `next_subtab` | `Tab` | `["["]` / `["]"]` | Cycles route sub-tabs (`For You`/`Following`, `Posts`/`Replies`/`Media`/`Likes`, `Top`/`Latest`/`Media`, `Regional Trends`/`Explore`) |
+| | `toggle_location_picker` | `Tab` | `["L"]` | Opens/closes searchable 467-WOEID location picker on `Trends` tabs |
+| | `toggle_pin_thread` | `Tab` | `["p"]` | Pins/unpins active `ConversationThread` (or focused post) into `PinnedArchive` |
+| **X Post Actions** | `quote_focused_post` | `Tab` | `["Q"]` | Opens `"x_composer"` targeting `Quote { status_id, author_handle }` |
+| | `like_focused_post` | `Tab` | `["f"]` | Optimistically likes/unlikes focused post (`FavoriteTweet` / `UnfavoriteTweet`) |
+| | `bookmark_focused_post` | `Tab` | `["s"]` | Optimistically bookmarks/unbookmarks focused post (`CreateBookmark` / `DeleteBookmark`) |
+| | `repost_focused_post` | `Tab` | `["R"]` | Opens inline `[Repost]` / `[Quote]` confirmation bar (or unreposts) on focused post |
+| **X Composer Panel** | `toggle_composer_long_form` | `Panel("x_composer")` | `["Alt+m"]` | Toggles `280`-char standard mode vs `25,000`-char `CreateNoteTweet` long-form mode (`allow_while_input_focused: true`) |
+
+### 4.2 `NotesPlugin` (`bough-plugin-notes` — opts into `SharedKeybind` + 1 unique panel action)
+- Uses `SharedKeybind` `stream_top` (`g, Home`), `stream_bottom` (`G, End`), `open_composer` (`a`, opens new note child tab), `reply_focused_post` (`q`, toggles `"quick_note"` scratchpad panel), and `submit_composer` (`Ctrl+Enter, Ctrl+s`, appends `"quick_note"` draft to active note).
+- Unique `Panel("quick_note")` action (`category: "Quick Note Panel"`): `toggle_scratchpad` (`["Alt+n"]`, `allow_while_input_focused: true`) — toggles the `"quick_note"` `DockablePanel`.
 
 ---
 
 ## 5. Global Browser Shell Shortcuts (`bough_core::ShellCommand`)
 
-| Action Key (`shell.json`) | Default Chords | Behavior |
-| :--- | :--- | :--- |
-| `navigate_back` / `navigate_forward` | `["Alt+["]` / `["Alt+]"]` | Per-tab `RouteHistory` Back / Forward |
-| `select_next_tab` / `select_prev_tab` | `["Ctrl+Tab", "Ctrl+PageDown"]` / `["Ctrl+Shift+Tab", "Ctrl+PageUp"]` | Next / previous visible tab |
-| `new_tab` / `new_private_tab` | `["Ctrl+t"]` / `["Ctrl+Alt+t"]` | New Blank tab / Private Tab (`🕶️`) + focus URL bar |
-| `new_window` / `new_private_window` | `["Ctrl+n"]` / `["Ctrl+Alt+n"]` | New Window / Private Window |
-| `move_tab_to_new_window` | `["Ctrl+Shift+w", "Alt+w"]` | Tears active tab subtree into a new window |
-| `reopen_closed_tab` / `reopen_closed_window` | `["Ctrl+Shift+t"]` / `["Ctrl+Shift+n"]` | Reopens closed tab subtree / window |
-| `new_container` | `["Alt+t", "Ctrl+Shift+g"]` | Creates Container folder tab + inline rename |
-| `close_active_tab` / `close_child_tabs` | `["Ctrl+w", "x"]` / `["X", "Shift+x", "Ctrl+Alt+w"]` | Closes active tab subtree / child tabs |
-| `close_subtree_dead_tabs` / `close_window_dead_tabs` | `["Alt+x"]` / `[]` | Closes 404'd tabs, promoting live children |
-| `toggle_sidebar` / `rename_active_tab` / `focus_url_input` | `["Ctrl+b"]` / `["F2"]` / `["Ctrl+l"]` | Sidebar visibility / inline tab rename / URL bar focus |
-| `collapse_active_tab` / `expand_active_tab` | `["h", "ArrowLeft"]` / `["l", "ArrowRight"]` | Collapses / expands tree branch |
-| `increase_indent` / `decrease_indent` | `["Alt+L", "Ctrl+]", "Alt+Right"]` / `["Alt+H", "Ctrl+[", "Alt+Left"]` | Indents / outdents active tab |
-| `move_tab_up` / `move_tab_down` | `["Alt+K", "Ctrl+Shift+Up", "Alt+Up"]` / `["Alt+J", "Ctrl+Shift+Down", "Alt+Down"]` | Reorders sibling tabs |
-| `switch_parent_tab` / `child` / `prev_sibling` / `next_sibling` | `["Alt+p", "Alt+h", "Ctrl+1"]` / `["Alt+c", "Alt+l", "Ctrl+4"]` / `["Alt+k", "Ctrl+2"]` / `["Alt+j", "Ctrl+3"]` | Tree-relative tab jumps |
-| `open_search` / `find_next` / `find_prev` | `["/", "Ctrl+Shift+f"]` / `["n"]` / `["N"]` | Bottom regex search bar & match stepping |
-| `increase_ui_scale` / `decrease` / `reset` | `["Ctrl+=", "Ctrl++"]` / `["Ctrl+-", "Ctrl+_"]` / `["Ctrl+0"]` | Adjusts global `ui_scale` (`0.5x–2.5x`) |
-| `open_settings` / `close_overlay` | `["Ctrl+,"]` / `["Escape"]` | Opens `SettingsWindow` / dismisses active overlay or panel |
+Grouped under 4 Title-Case `SectionHeader` categories (`bough_core::shell_command_category`):
+
+| Category | Action Key (`shell.json`) | Default Chords | Behavior |
+| :--- | :--- | :--- | :--- |
+| **Navigation & History** | `focus_url_input` | `["Ctrl+l"]` | Focuses sidebar URL bar and selects text |
+| | `navigate_back` / `navigate_forward` | `["Alt+["]` / `["Alt+]"]` | Per-tab `RouteHistory` Back / Forward |
+| | `select_next_tab` / `select_prev_tab` | `["Ctrl+Tab", "Ctrl+PageDown"]` / `["Ctrl+Shift+Tab", "Ctrl+PageUp"]` | Next / previous visible tab |
+| | `reopen_closed_tab` / `reopen_closed_window` | `["Ctrl+Shift+t"]` / `["Ctrl+Shift+n"]` | Reopens closed tab subtree / window |
+| | `clear_closed_history` | `[]` | Clears closed tabs & windows undo stacks |
+| **Tabs & Windows** | `new_tab` / `new_private_tab` | `["Ctrl+t"]` / `["Ctrl+Alt+t"]` | New Blank tab / Private Tab (`🕶️`) + focus URL bar |
+| | `new_window` / `new_private_window` | `["Ctrl+n"]` / `["Ctrl+Alt+n"]` | New Window / Private Window |
+| | `new_container` | `["Alt+t", "Ctrl+Shift+g"]` | Creates Container folder tab + inline rename |
+| | `close_active_tab` / `close_child_tabs` | `["Ctrl+w", "x"]` / `["X", "Ctrl+Alt+w"]` | Closes active tab subtree / child tabs |
+| | `close_subtree_dead_tabs` / `close_window_dead_tabs` | `["Alt+x"]` / `[]` | Closes 404'd tabs, promoting live children |
+| | `move_tab_to_new_window` / `rename_active_tab` | `["Ctrl+Shift+w", "Alt+w"]` / `["F2"]` | Tears active tab subtree into new window / inline tab rename |
+| **Tree Structure** | `switch_parent_tab` / `switch_child_tab` | `["Alt+p", "Alt+h", "Ctrl+1"]` / `["Alt+c", "Alt+l", "Ctrl+4"]` | Jumps to parent / first child tab |
+| | `switch_prev_sibling_tab` / `switch_next_sibling_tab` | `["Alt+k", "Ctrl+2"]` / `["Alt+j", "Ctrl+3"]` | Jumps to previous / next sibling tab |
+| | `move_tab_up` / `move_tab_down` | `["Alt+K", "Ctrl+Shift+ArrowUp", "Alt+ArrowUp"]` / `["Alt+J", "Ctrl+Shift+ArrowDown", "Alt+ArrowDown"]` | Reorders sibling tabs |
+| | `increase_indent` / `decrease_indent` | `["Alt+L", "Ctrl+]", "Ctrl+ArrowRight", "Alt+ArrowRight"]` / `["Alt+H", "Ctrl+[", "Ctrl+ArrowLeft", "Alt+ArrowLeft"]` | Indents / outdents active tab |
+| | `collapse_active_tab` / `expand_active_tab` | `["h", "ArrowLeft"]` / `["l", "ArrowRight"]` | Collapses / expands tree branch |
+| **Search & Appearance** | `open_search` / `find_next` / `find_prev` | `["/", "Ctrl+Shift+f"]` / `["n"]` / `["N"]` | Bottom regex search bar & match stepping |
+| | `toggle_sidebar` | `["Ctrl+b"]` | Toggles left Tree Style Tab sidebar |
+| | `increase_ui_scale` / `decrease` / `reset` | `["Ctrl+=", "Ctrl++"]` / `["Ctrl+-", "Ctrl+_"]` / `["Ctrl+0"]` | Adjusts global `ui_scale` (`0.5x–2.5x`) |
+| | `open_settings` / `close_overlay` | `["Ctrl+,"]` / `["Escape"]` | Opens `SettingsWindow` / dismisses active overlay or panel |
 
 ---
 

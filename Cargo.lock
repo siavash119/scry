@@ -668,6 +668,8 @@ dependencies = [
  "bough-plugin-x",
  "bough-runtime",
  "iced",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

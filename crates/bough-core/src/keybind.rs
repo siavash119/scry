@@ -2008,42 +2008,6 @@ pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
     ]
 }
 
-/// Legacy 8-action subset retained solely for plugins that have not yet opted into
-/// `PluginCore::supports_shared_stream_keybinds()`.
-pub fn legacy_core_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
-    const NAV: Option<&str> = Some("Stream Navigation");
-    vec![
-        PluginKeybindSpec::tab(STREAM_ACTION_NEXT, "Next Item", ["j", "ArrowDown"], NAV),
-        PluginKeybindSpec::tab(STREAM_ACTION_PREV, "Previous Item", ["k", "ArrowUp"], NAV),
-        PluginKeybindSpec::tab(STREAM_ACTION_TOP, "Jump to Top", ["g g", "Home"], NAV),
-        PluginKeybindSpec::tab(STREAM_ACTION_BOTTOM, "Jump to Bottom", ["G", "End"], NAV),
-        PluginKeybindSpec::tab(
-            STREAM_ACTION_ACTIVATE,
-            "Open Focused Item",
-            ["Enter", "o"],
-            NAV,
-        ),
-        PluginKeybindSpec::tab(
-            STREAM_ACTION_ZOOM_MEDIA,
-            "Toggle Full-Resolution Media Zoom",
-            ["z"],
-            NAV,
-        ),
-        PluginKeybindSpec::tab(
-            STREAM_ACTION_JUMP_BACK,
-            "Jump Backward in Stream",
-            ["Ctrl+o"],
-            NAV,
-        ),
-        PluginKeybindSpec::tab(
-            STREAM_ACTION_JUMP_FORWARD,
-            "Jump Forward in Stream",
-            ["Ctrl+i"],
-            NAV,
-        ),
-    ]
-}
-
 /// Assigns `new_sequences` to `action_id` in `overrides`, stripping any newly claimed
 /// [`KeybindSequence`]s (and conflicting prefixes) from all other actions in the same scope.
 pub fn assign_keybind_exclusive(

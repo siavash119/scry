@@ -7,7 +7,7 @@
 //! - Declarative `SettingsSectionSpec` (`settings_section_spec("general")`)
 //! - Shell-managed pure per-tab state (`NoteTabState` via `PluginTabStore`) with closed-tab undo restore
 //! - Isolated `<data_dir>/plugins/notes/` storage with strict private-browsing RAM isolation
-//! - Scoped single-key (`a`, `q`, `G`) and multi-key (`g g`) shortcuts emitting `ScrollIntent`s
+//! - Shared `SharedKeybind` (`g`, `G`, `a`, `q`, `Ctrl+Enter`) and `Panel("quick_note")` (`Alt+n`) shortcuts emitting `ScrollIntent`s
 //! - Dockable & detachable `"quick_note"` scratchpad panel
 //! - Cross-plugin clickable URLs (`with_cross_url`)
 //! - In-page search (`SearchStatus` + `ScrollIntent`) and chronological `FeedItem` projection

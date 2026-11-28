@@ -336,7 +336,28 @@ async fn test_cross_plugin_url_routing_and_gg_chord_sequences() {
     );
     assert_shell_renders_headlessly(&shell).await;
 
-    // 2. Multi-key sequence `g g` dispatches only after second `g`
+    // 2. Factory SharedKeybind single-stroke `g` dispatches `stream_top` to NotesPlugin;
+    //    rebinding `stream_top` to multi-chord `"g g"` waits on prefix `'g'` and fires on second `'g'`,
+    //    and `Alt+n` toggles `Panel("quick_note")` (`"toggle_scratchpad"`).
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("g", DomainKeyCode::KeyG),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        shell
+            .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+            .and_then(|n| n.last_action_log.as_deref()),
+        Some("stream_top"),
+        "Factory single-stroke 'g' must dispatch SharedKeybind 'stream_top' to NotesPlugin"
+    );
+
+    if let Some(n) = shell.plugin_mut::<NotesPlugin>(NOTES_PLUGIN_ID) {
+        n.last_action_log = None;
+    }
+    shell
+        .settings_mut()
+        .set_stream_keybind("stream_top", "g g");
     let _ = shell.update(ShellMessage::KeyPressed {
         window_id: None,
         input: KeyPressInput::char("g", DomainKeyCode::KeyG),
@@ -347,7 +368,7 @@ async fn test_cross_plugin_url_routing_and_gg_chord_sequences() {
             .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
             .and_then(|n| n.last_action_log.as_deref())
             .is_none(),
-        "First 'g' is a sequence prefix and must wait for second chord"
+        "First 'g' of rebound 'g g' is a sequence prefix and must wait for second chord"
     );
     let _ = shell.update(ShellMessage::KeyPressed {
         window_id: None,
@@ -358,7 +379,38 @@ async fn test_cross_plugin_url_routing_and_gg_chord_sequences() {
         shell
             .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
             .and_then(|n| n.last_action_log.as_deref()),
-        Some("scroll_top")
+        Some("stream_top")
+    );
+    shell.settings_mut().reset_stream_keybind("stream_top");
+
+    // Open Quick Note panel via Reply/Scratchpad (`q`) and verify `Panel("quick_note")` `"toggle_scratchpad"` (`Alt+n`) closes it
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("q", DomainKeyCode::KeyQ),
+        is_input_focused: false,
+    });
+    assert!(
+        shell
+            .dockable_panel(NOTES_PLUGIN_ID, "quick_note")
+            .is_some_and(|s| s.is_open),
+        "SharedKeybind 'q' must toggle open NotesPlugin's quick_note panel"
+    );
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("n", DomainKeyCode::KeyN).with_alt(),
+        is_input_focused: true,
+    });
+    assert_eq!(
+        shell
+            .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+            .and_then(|n| n.last_action_log.as_deref()),
+        Some("toggle_scratchpad"),
+        "Panel('quick_note') Alt+n must fire 'toggle_scratchpad' even while input is focused"
+    );
+    assert!(
+        !shell
+            .dockable_panel(NOTES_PLUGIN_ID, "quick_note")
+            .is_some_and(|s| s.is_open)
     );
 
     // 3. Clicking cross-plugin 4chan URL inside NotesPlugin opens a child tab in ChanPlugin!
@@ -1383,7 +1435,7 @@ async fn test_code_review_regressions_ipc_socket_storage_dir_window_dims_keybind
         920.0
     );
 
-    // 5. Exclusive keybind conflict removal within shell & plugin scopes
+    // 5. Exclusive keybind conflict removal within shell, shared stream, & plugin scopes
     shell
         .settings_mut()
         .set_shell_keybind("toggle_sidebar", "Ctrl+l");
@@ -1395,18 +1447,47 @@ async fn test_code_review_regressions_ipc_socket_storage_dir_window_dims_keybind
         Some(&Vec::<String>::new()),
         "Claiming Ctrl+l on toggle_sidebar must strip Ctrl+l from focus_url_input"
     );
+    shell
+        .settings_mut()
+        .set_stream_keybind("open_composer", "g");
+    assert_eq!(
+        shell
+            .shell_settings()
+            .stream_keybinds
+            .get("stream_top"),
+        Some(&vec!["Home".to_string()]),
+        "Claiming 'g' on open_composer in shared stream scope must strip 'g' from stream_top while preserving 'Home'"
+    );
     let _ = shell.apply_settings(|ctrl, router| {
-        ctrl.set_plugin_keybind(NOTES_PLUGIN_ID, "new_linked_note", "g g", router);
+        ctrl.set_plugin_keybind(CHAN_PLUGIN_ID, "cycle_catalog_sort", "v", router);
+        ctrl.set_plugin_keybind(NOTES_PLUGIN_ID, "toggle_scratchpad", "Alt+n", router);
         SettingsOutcome::none()
     });
     assert_eq!(
         shell
             .shell_settings()
             .plugin_keybinds
-            .get(NOTES_PLUGIN_ID)
-            .and_then(|m| m.get("scroll_top")),
+            .get(CHAN_PLUGIN_ID)
+            .and_then(|m| m.get("toggle_gallery")),
         Some(&Vec::<String>::new()),
-        "Claiming 'g g' on new_linked_note must strip 'g g' from scroll_top in notes scope"
+        "Claiming 'v' on cycle_catalog_sort must strip 'v' from toggle_gallery in chan scope"
+    );
+    assert_eq!(
+        shell
+            .shell_settings()
+            .plugin_keybinds
+            .get(NOTES_PLUGIN_ID)
+            .and_then(|m| m.get("toggle_scratchpad")),
+        Some(&vec!["Alt+n".to_string()]),
+        "NotesPlugin Panel('quick_note') toggle_scratchpad override persists in notes scope without mutating chan's jump_to_new_posts"
+    );
+    assert!(
+        !shell
+            .shell_settings()
+            .plugin_keybinds
+            .get(CHAN_PLUGIN_ID)
+            .is_some_and(|m| m.contains_key("jump_to_new_posts")),
+        "Cross-plugin assignment in notes scope must never strip Alt+n from chan scope"
     );
 
     // 6. Non-blocking ChanPlugin::feed_items + Container Auto button + FeedItem thumbnail preview

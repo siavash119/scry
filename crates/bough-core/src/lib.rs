@@ -71,9 +71,8 @@ pub use keybind::{
     SequenceMatchOutcome, ShellCommand, assign_keybind_exclusive, assign_plugin_keybind_exclusive,
     assign_shell_keybind_exclusive, compile_action_map, deduplicate_keybind_sequences,
     default_shell_keybinds, default_stream_keybind_specs, extract_candidate_chords,
-    is_editing_chord_blocked_in_input, legacy_core_stream_keybind_specs, parse_action_with_compiled,
-    parse_keybind_sequence_csv, parse_plugin_sequence_csv, parse_shell_chord_csv,
-    shell_command_category,
+    is_editing_chord_blocked_in_input, parse_action_with_compiled, parse_keybind_sequence_csv,
+    parse_plugin_sequence_csv, parse_shell_chord_csv, shell_command_category,
 };
 pub use palette::{
     CustomColors, PluginThemeOverride, ThemePreset, parse_hex_rgba, resolve_theme_colors,
