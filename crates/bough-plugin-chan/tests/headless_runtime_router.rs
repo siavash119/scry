@@ -2595,3 +2595,876 @@ async fn test_seam_2_reconcile_settings_across_ui_profile_rebind_and_settings_bu
     );
     assert_eq!(target_chan.compiled_filters.len(), 1);
 }
+
+#[tokio::test]
+async fn test_chan_shared_stream_keybinds_opt_in_specs_and_live_rebind_propagation() {
+    use bough_core::{
+        KeybindScope, STREAM_ACTION_NEXT, STREAM_ACTION_SUBMIT_COMPOSER,
+        STREAM_ACTION_TOGGLE_POST_NESTING, STREAM_ACTION_TOP, TestSandbox,
+        deduplicate_keybind_sequences, default_stream_keybind_specs,
+    };
+    use bough_plugin_chan::QUICK_REPLY_PANEL_KEY;
+    use bough_plugin_chan::core::QuickReplyMessage;
+    use bough_plugin_chan::model::api::CaptchaChallenge;
+    use bough_runtime::{KeybindDraftKey, PluginCore, SettingsEvent, ShellSettingsMessage};
+    use std::collections::HashSet;
+
+    let sandbox = TestSandbox::new("chan_shared_stream_keybinds_opt_in");
+    let profile = ShellProfile::sandboxed("rschan", "rschan", true, sandbox.path());
+    let router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
+    let (mut core, _fx) = ShellCore::boot(ShellBoot::new(profile, router));
+    core.set_settle_capture(true);
+    core.settle().await;
+
+    // 1. ChanCore opts into SharedKeybind
+    assert!(
+        core.router()
+            .plugin_supports_shared_stream_keybinds(CHAN_PLUGIN_ID),
+        "ChanCore must opt into supports_shared_stream_keybinds()"
+    );
+
+    let chan_specs = core
+        .router()
+        .plugin::<ChanCore>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .keybind_specs();
+
+    // 2. Zero shared stream actions or legacy shadow duplicates in ChanCore::keybind_specs()
+    let shared_ids: HashSet<String> = default_stream_keybind_specs()
+        .into_iter()
+        .map(|s| s.action_id)
+        .collect();
+    let legacy_shared_ids = [
+        "navigate_next",
+        "navigate_prev",
+        "navigate_top",
+        "navigate_bottom",
+        "scroll_selected_to_top",
+        "scroll_selected_to_bottom",
+        "scroll_view_up",
+        "scroll_view_down",
+        "scroll_view_page_up",
+        "scroll_view_page_down",
+        "jump_backward",
+        "jump_forward",
+        "open_selected",
+        "toggle_media_zoom",
+        "open_image_external",
+        "refresh_view",
+        "toggle_auto_update",
+        "toggle_images_only",
+        "quote_selected_post",
+        "delete_selected_post",
+        "submit_post",
+    ];
+    for spec in &chan_specs {
+        assert!(
+            !shared_ids.contains(&spec.action_id)
+                && !legacy_shared_ids.contains(&spec.action_id.as_str()),
+            "ChanCore::keybind_specs() must omit shared action '{}'",
+            spec.action_id
+        );
+        let cat = spec
+            .category
+            .as_deref()
+            .expect("every ChanPlugin keybind spec must have a category");
+        assert!(
+            !cat.is_empty() && cat != cat.to_ascii_uppercase(),
+            "Category '{cat}' on '{}' must be Title Case (not ALL CAPS)",
+            spec.action_id
+        );
+        assert_eq!(
+            spec.default_sequences,
+            deduplicate_keybind_sequences(&spec.default_sequences),
+            "Default sequences on '{}' must be deduplicated",
+            spec.action_id
+        );
+    }
+
+    // ToggleQuickReply is strictly ["Q"] since "a" is STREAM_ACTION_OPEN_COMPOSER
+    let tqr = chan_specs
+        .iter()
+        .find(|s| s.action_id == "toggle_quick_reply")
+        .expect("toggle_quick_reply spec");
+    assert_eq!(tqr.default_sequences, vec!["Q".to_string()]);
+    assert_eq!(tqr.scope, KeybindScope::Tab);
+
+    // Quick Reply Panel actions are scoped to Panel(QUICK_REPLY_PANEL_KEY) with allow_while_input_focused: true
+    for (act_id, expected_def) in [
+        ("toggle_post_preview", &["Ctrl+p"][..]),
+        ("load_captcha", &["Ctrl+r"][..]),
+        ("toggle_captcha_focus", &["Ctrl+k"][..]),
+        ("qr_toggle_sage", &["Alt+g"][..]),
+        ("qr_toggle_spoiler", &["Alt+u"][..]),
+        ("qr_toggle_randomize_filename", &["Alt+f"][..]),
+        ("qr_toggle_pin", &["Alt+i"][..]),
+        ("qr_toggle_detach", &["Alt+d"][..]),
+    ] {
+        let spec = chan_specs
+            .iter()
+            .find(|s| s.action_id == act_id)
+            .unwrap_or_else(|| panic!("expected Quick Reply Panel spec '{act_id}'"));
+        assert_eq!(
+            spec.scope,
+            KeybindScope::Panel(QUICK_REPLY_PANEL_KEY.to_string()),
+            "{act_id} must be scoped to Panel(quick_reply)"
+        );
+        assert!(
+            spec.allow_while_input_focused,
+            "{act_id} must allow firing while input is focused"
+        );
+        assert_eq!(spec.category.as_deref(), Some("Quick Reply Panel"));
+        assert_eq!(spec.default_sequences, expected_def);
+    }
+
+    // 3. Rebinding SharedKeybind in ShellSettings::stream_keybinds governs ChanPlugin tabs & QuickReply
+    let win_id = primary_window(&core);
+    let (NavAction::FocusOrOpen { route, .. }, _) =
+        parse_url_in_core(&mut core, "https://boards.4chan.org/g/thread/9100", false)
+            .expect("thread url")
+    else {
+        panic!("expected FocusOrOpen");
+    };
+    let tid = add_tab_and_get_id(&mut core, win_id, None, "/g/ - #9100", route, false, true);
+    core.settle().await;
+    let repo = chan_repo(&core);
+    core.dispatch(ShellAction::PluginMessage(chan_msg(Message::prepared_thread(
+        &repo,
+        false,
+        tid,
+        "g",
+        9100,
+        false,
+        Ok(Thread::new(vec![
+            Post {
+                no: 9100,
+                resto: 0,
+                com: Some("OP post".to_string()),
+                time: 1_700_000_000,
+                ..Default::default()
+            },
+            Post {
+                no: 9101,
+                resto: 9100,
+                com: Some(
+                    r##"<a href="#p9100" class="quotelink">&gt;&gt;9100</a> Reply one"##
+                        .to_string(),
+                ),
+                time: 1_700_000_010,
+                ..Default::default()
+            },
+            Post {
+                no: 9102,
+                resto: 9100,
+                com: Some("Reply two".to_string()),
+                time: 1_700_000_020,
+                ..Default::default()
+            },
+        ])),
+    ))));
+    core.settle().await;
+
+    let record_stream_bind = |core: &mut ShellCore, action_id: &str, keys: Vec<KeyPressInput>| {
+        core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::StartRecordingKeybind(KeybindDraftKey::Stream(
+                action_id.to_string(),
+            )),
+            false,
+        )));
+        for k in keys {
+            core.dispatch(ShellAction::KeyPressed {
+                window_id: Some(win_id),
+                input: k,
+                is_input_focused: false,
+            });
+        }
+        core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::CommitRecordingKeybind,
+            false,
+        )));
+    };
+
+    record_stream_bind(
+        &mut core,
+        STREAM_ACTION_NEXT,
+        vec![KeyPressInput::char("]", DomainKeyCode::BracketRight).with_ctrl()],
+    );
+    record_stream_bind(
+        &mut core,
+        STREAM_ACTION_TOP,
+        vec![
+            KeyPressInput::char("z", DomainKeyCode::KeyZ),
+            KeyPressInput::char("t", DomainKeyCode::KeyT),
+        ],
+    );
+    record_stream_bind(
+        &mut core,
+        STREAM_ACTION_TOGGLE_POST_NESTING,
+        vec![KeyPressInput::char(";", DomainKeyCode::Other)],
+    );
+
+    // Old 'j' no longer steps focused_idx; rebound stream_next moves 0 -> 1
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .map(|s| s.focused_idx()),
+        Some(0),
+        "Old 'j' must not step ChanPlugin after rebinding stream_next"
+    );
+
+    // Rebind stream_next to 'f2'-free single key '9' for crisp verification
+    record_stream_bind(
+        &mut core,
+        STREAM_ACTION_NEXT,
+        vec![KeyPressInput::char("9", DomainKeyCode::Digit9)],
+    );
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("9", DomainKeyCode::Digit9),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .map(|s| s.focused_idx()),
+        Some(1),
+        "Rebound stream_next ('9') must step ChanPlugin focused_idx 0 -> 1"
+    );
+
+    // Multi-chord 'z t' jumps back to top (0)
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("z", DomainKeyCode::KeyZ),
+        is_input_focused: false,
+    });
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("t", DomainKeyCode::KeyT),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .map(|s| s.focused_idx()),
+        Some(0),
+        "Rebound multi-chord stream_top ('z t') must jump ChanPlugin to top"
+    );
+
+    // Rebind toggle_post_nesting to '8' and verify inline reply nesting expands on post 9100
+    record_stream_bind(
+        &mut core,
+        STREAM_ACTION_TOGGLE_POST_NESTING,
+        vec![KeyPressInput::char("8", DomainKeyCode::Digit8)],
+    );
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("8", DomainKeyCode::Digit8),
+        is_input_focused: false,
+    });
+    assert!(
+        !core
+            .router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .expect("tab")
+            .nested_quotes()
+            .is_empty(),
+        "Rebound toggle_post_nesting ('8') must expand inline replies on post 9100"
+    );
+
+    // Open QuickReply via SharedKeybind 'a' (open_composer), rebind submit_composer to 'Ctrl+m', and verify submit while input-focused
+    record_stream_bind(
+        &mut core,
+        STREAM_ACTION_SUBMIT_COMPOSER,
+        vec![KeyPressInput::char("m", DomainKeyCode::KeyM).with_ctrl()],
+    );
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("a", DomainKeyCode::KeyA),
+        is_input_focused: false,
+    });
+    assert!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .is_some_and(|s| s.draft().is_open),
+        "'a' (open_composer) must open QuickReply"
+    );
+    core.dispatch(ShellAction::PluginMessage(chan_msg(Message::QuickReplyForTab(
+        tid,
+        QuickReplyMessage::CommentChanged("Shared submit test".to_string()),
+    ))));
+    core.dispatch(ShellAction::PluginMessage(chan_msg(Message::QuickReplyForTab(
+        tid,
+        QuickReplyMessage::CaptchaLoaded {
+            tab_id: tid,
+            result: Ok(CaptchaChallenge {
+                challenge: "noop".to_string(),
+                ..Default::default()
+            }),
+        },
+    ))));
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("m", DomainKeyCode::KeyM).with_ctrl(),
+        is_input_focused: true,
+    });
+    core.settle().await;
+    assert!(
+        !core
+            .router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .is_some_and(|s| s.draft().is_open),
+        "Rebound submit_composer ('Ctrl+m') must submit and close unpinned QuickReply while input is focused"
+    );
+}
+
+#[tokio::test]
+async fn test_chan_open_in_browser_w_and_composer_alt_v_paste_alt_a_attach() {
+    use bough_core::TestSandbox;
+    use bough_plugin_chan::model::api::{CatalogPage, CatalogThread, IndexPage, PageThread};
+    use bough_runtime::ClipboardReadData;
+
+    let sandbox = TestSandbox::new("chan_w_browser_alt_v_alt_a");
+    let profile = ShellProfile::sandboxed("rschan", "rschan", true, sandbox.path());
+    let router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
+    let (mut core, _fx) = ShellCore::boot(ShellBoot::new(profile, router));
+    core.set_settle_capture(true);
+    core.settle().await;
+
+    let win_id = primary_window(&core);
+
+    // 1. Thread tab: 'w' on OP opens canonical thread URL; 'j' then 'w' on reply opens #p{no} URL
+    let (NavAction::FocusOrOpen { route: th_route, .. }, _) =
+        parse_url_in_core(&mut core, "https://boards.4chan.org/g/thread/9200", false)
+            .expect("thread url")
+    else {
+        panic!("expected FocusOrOpen");
+    };
+    let th_tid = add_tab_and_get_id(&mut core, win_id, None, "/g/ - #9200", th_route, false, true);
+    core.settle().await;
+    let repo = chan_repo(&core);
+    core.dispatch(ShellAction::PluginMessage(chan_msg(Message::prepared_thread(
+        &repo,
+        false,
+        th_tid,
+        "g",
+        9200,
+        false,
+        Ok(Thread::new(vec![
+            Post {
+                no: 9200,
+                resto: 0,
+                com: Some("Copied OP comment".to_string()),
+                time: 1_700_000_000,
+                ..Default::default()
+            },
+            Post {
+                no: 9205,
+                resto: 9200,
+                com: Some("Reply 9205".to_string()),
+                time: 1_700_000_010,
+                ..Default::default()
+            },
+        ])),
+    ))));
+    core.settle().await;
+
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("w", DomainKeyCode::KeyW),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.recorded_external_urls(),
+        &["https://boards.4chan.org/g/thread/9200".to_string()]
+    );
+
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        is_input_focused: false,
+    });
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("w", DomainKeyCode::KeyW),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.recorded_external_urls().last().map(String::as_str),
+        Some("https://boards.4chan.org/g/thread/9200#p9205")
+    );
+
+    // 2. Board tab: 'w' opens focused board thread URL
+    let (NavAction::OpenNew { route: bd_route, .. }, _) =
+        parse_url_in_core(&mut core, "https://boards.4chan.org/g/", false).expect("board url")
+    else {
+        panic!("expected OpenNew");
+    };
+    let bd_tid = add_tab_and_get_id(&mut core, win_id, None, "/g/ - Board", bd_route, false, true);
+    core.settle().await;
+    core.dispatch(ShellAction::PluginMessage(chan_msg(Message::prepared_board(
+        &repo,
+        false,
+        bd_tid,
+        "g",
+        1,
+        Ok(IndexPage {
+            threads: vec![PageThread {
+                posts: vec![Post {
+                    no: 88000,
+                    resto: 0,
+                    com: Some("Board OP".to_string()),
+                    time: 1_700_000_100,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        }),
+    ))));
+    core.settle().await;
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("w", DomainKeyCode::KeyW),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.recorded_external_urls().last().map(String::as_str),
+        Some("https://boards.4chan.org/g/thread/88000")
+    );
+
+    // 3. 8chan.moe Catalog tab: 'w' opens canonical 8chan.moe thread URL
+    let (NavAction::OpenNew { route: cat_route, .. }, _) =
+        parse_url_in_core(&mut core, "https://8chan.moe/tech/catalog.html", false)
+            .expect("catalog url")
+    else {
+        panic!("expected OpenNew");
+    };
+    let cat_tid =
+        add_tab_and_get_id(&mut core, win_id, None, "/tech/ - Catalog", cat_route, false, true);
+    core.settle().await;
+    core.dispatch(ShellAction::PluginMessage(chan_msg(Message::prepared_catalog(
+        &repo,
+        false,
+        cat_tid,
+        "tech",
+        Ok(vec![CatalogPage {
+            page: 1,
+            threads: vec![CatalogThread {
+                no: 77000,
+                sub: Some("Lynx Thread".to_string()),
+                com: Some("Hello Lynx".to_string()),
+                time: 1_700_000_200,
+                ..Default::default()
+            }],
+        }]),
+    ))));
+    core.settle().await;
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("w", DomainKeyCode::KeyW),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.recorded_external_urls().last().map(String::as_str),
+        Some("https://8chan.moe/tech/res/77000.html")
+    );
+
+    // 4. Switch back to th_tid, open QuickReply ('a'), test Alt+v (paste text + attach PNG) and Alt+a (attach file picker)
+    core.dispatch(ShellAction::SelectTab {
+        window_id: Some(win_id),
+        tab_id: th_tid,
+    });
+    core.settle().await;
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("a", DomainKeyCode::KeyA),
+        is_input_focused: false,
+    });
+    core.settle().await;
+
+    // Disable settle_capture so we can inspect clipboard_reads & file_dialogs directly on HostEffects
+    core.set_settle_capture(false);
+
+    // Alt+v with text on clipboard inserts text into draft.comment while input is focused
+    let paste_fx = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("v", DomainKeyCode::KeyV).with_alt(),
+        is_input_focused: true,
+    });
+    assert_eq!(
+        paste_fx.clipboard_reads.len(),
+        1,
+        "Alt+v inside QuickReply must issue a ClipboardReadRequest"
+    );
+    let read_req = paste_fx.clipboard_reads.into_iter().next().unwrap();
+    let _ = core.dispatch(ShellAction::PluginMessage((read_req.on_read)(
+        ClipboardReadData {
+            text: Some("Pasted via Alt+v".to_string()),
+            image_png: None,
+        },
+    )));
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(th_tid))
+            .map(|s| s.draft().comment.as_str()),
+        Some("Pasted via Alt+v"),
+        "Alt+v must insert clipboard text into QuickReply draft comment"
+    );
+
+    // Alt+v when clipboard has no text falls back to reading clipboard PNG image and attaches it
+    let paste_img_fx = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("v", DomainKeyCode::KeyV).with_alt(),
+        is_input_focused: true,
+    });
+    let text_check_req = paste_img_fx
+        .clipboard_reads
+        .into_iter()
+        .next()
+        .expect("clipboard text check");
+    let img_read_fx = core.dispatch(ShellAction::PluginMessage((text_check_req.on_read)(
+        ClipboardReadData {
+            text: None,
+            image_png: None,
+        },
+    )));
+    let img_req = img_read_fx
+        .clipboard_reads
+        .into_iter()
+        .next()
+        .expect("clipboard image read fallback");
+    let _ = core.dispatch(ShellAction::PluginMessage((img_req.on_read)(
+        ClipboardReadData {
+            text: None,
+            image_png: Some(vec![137, 80, 78, 71, 13, 10, 26, 10]),
+        },
+    )));
+    assert!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(th_tid))
+            .is_some_and(|s| s.draft().clipboard_image_png.is_some()),
+        "Alt+v must attach clipboard PNG image when clipboard holds image data"
+    );
+
+    // Alt+a inside QuickReply opens the attachment file picker while input is focused
+    let attach_fx = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("a", DomainKeyCode::KeyA).with_alt(),
+        is_input_focused: true,
+    });
+    assert_eq!(
+        attach_fx.file_dialogs.len(),
+        1,
+        "Alt+a inside QuickReply must emit FileDialogRequest for attachment selection"
+    );
+    let dialog_req = attach_fx.file_dialogs.into_iter().next().unwrap();
+    let sample_file = sandbox.join("picked_image.png");
+    std::fs::write(&sample_file, b"png").expect("write sample file");
+    // On 4chan max_attachments_per_post == 1 so clear clipboard attachment first, then deliver picked file
+    let _ = core.dispatch(ShellAction::PluginMessage(chan_msg(
+        Message::QuickReplyForTab(
+            th_tid,
+            bough_plugin_chan::core::QuickReplyMessage::ClearAttachment,
+        ),
+    )));
+    let _ = core.dispatch(ShellAction::PluginMessage((dialog_req.on_picked)(Some(
+        sample_file.clone(),
+    ))));
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(th_tid))
+            .and_then(|s| s.draft().file_path.as_ref()),
+        Some(&sample_file),
+        "Alt+a file dialog callback must attach picked file onto QuickReply draft"
+    );
+}
+
+#[tokio::test]
+async fn test_chan_quick_reply_panel_keybinds_remappable_and_zero_alt_p_alt_s_hijack() {
+    use bough_core::TestSandbox;
+    use bough_plugin_chan::QUICK_REPLY_PANEL_KEY;
+    use bough_runtime::{KeybindDraftKey, LogicalPanelId, SettingsEvent, ShellSettingsMessage};
+
+    let sandbox = TestSandbox::new("chan_qr_panel_keybinds_no_hijack");
+    let profile = ShellProfile::sandboxed("rschan", "rschan", true, sandbox.path());
+    let router = RuntimeRouter::new().with_plugin(ChanCore::new_plugin());
+    let (mut core, _fx) = ShellCore::boot(ShellBoot::new(profile, router));
+    core.set_settle_capture(true);
+    core.settle().await;
+
+    let win_id = primary_window(&core);
+
+    // Parent board tab + child thread tab
+    let (NavAction::OpenNew { route: bd_route, .. }, _) =
+        parse_url_in_core(&mut core, "https://boards.4chan.org/g/", false).expect("board url")
+    else {
+        panic!("expected OpenNew");
+    };
+    let parent_tid =
+        add_tab_and_get_id(&mut core, win_id, None, "/g/ - Board", bd_route, false, true);
+    core.settle().await;
+
+    let (NavAction::FocusOrOpen { route: th_route, .. }, _) =
+        parse_url_in_core(&mut core, "https://boards.4chan.org/g/thread/9300", false)
+            .expect("thread url")
+    else {
+        panic!("expected FocusOrOpen");
+    };
+    let child_tid = add_tab_and_get_id(
+        &mut core,
+        win_id,
+        Some(parent_tid),
+        "/g/ - #9300",
+        th_route,
+        false,
+        true,
+    );
+    core.settle().await;
+
+    let repo = chan_repo(&core);
+    core.dispatch(ShellAction::PluginMessage(chan_msg(Message::prepared_thread(
+        &repo,
+        false,
+        child_tid,
+        "g",
+        9300,
+        false,
+        Ok(Thread::new(vec![
+            Post {
+                no: 9300,
+                resto: 0,
+                com: Some("OP 9300".to_string()),
+                time: 1_700_000_000,
+                ..Default::default()
+            },
+            Post {
+                no: 9301,
+                resto: 9300,
+                com: Some("Reply 9301".to_string()),
+                time: 1_700_000_010,
+                ..Default::default()
+            },
+        ])),
+    ))));
+    core.settle().await;
+
+    // Open QuickReply on child_tid via 'a'
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("a", DomainKeyCode::KeyA),
+        is_input_focused: false,
+    });
+    core.settle().await;
+
+    // 1. With QuickReply open & input focused, Alt+s marks post 9300 for screenshot (NOT Sage!)
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("s", DomainKeyCode::KeyS).with_alt(),
+        is_input_focused: true,
+    });
+    {
+        let st = core
+            .router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(child_tid))
+            .expect("child tab");
+        assert!(
+            st.selected_posts().contains(&9300),
+            "Alt+s with QuickReply open must execute TogglePostSelection on post 9300"
+        );
+        assert!(
+            !st.draft().options.contains("sage"),
+            "Alt+s must NOT hijack Sage when QuickReply is open"
+        );
+    }
+
+    // 2. With QuickReply open & input focused, Alt+p executes ShellCommand::SwitchParentTab (NOT Spoiler!)
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("p", DomainKeyCode::KeyP).with_alt(),
+        is_input_focused: true,
+    });
+    core.settle().await;
+    assert_eq!(
+        core.workspace()
+            .window(win_id)
+            .and_then(|w| w.active_tab_id()),
+        Some(parent_tid),
+        "Alt+p with QuickReply open must execute ShellCommand::SwitchParentTab"
+    );
+    assert!(
+        !core
+            .router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(child_tid))
+            .expect("child tab")
+            .draft()
+            .spoiler,
+        "Alt+p must NOT hijack Spoiler when QuickReply is open"
+    );
+
+    // Switch back to child_tid (QuickReply reopens)
+    core.dispatch(ShellAction::SelectTab {
+        window_id: Some(win_id),
+        tab_id: child_tid,
+    });
+    core.settle().await;
+
+    // 3. Collision-free QuickReply PanelKeybind defaults: Alt+g, Alt+u, Alt+f, Alt+i, Alt+d
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("g", DomainKeyCode::KeyG).with_alt(),
+        is_input_focused: true,
+    });
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("u", DomainKeyCode::KeyU).with_alt(),
+        is_input_focused: true,
+    });
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("f", DomainKeyCode::KeyF).with_alt(),
+        is_input_focused: true,
+    });
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("i", DomainKeyCode::KeyI).with_alt(),
+        is_input_focused: true,
+    });
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("d", DomainKeyCode::KeyD).with_alt(),
+        is_input_focused: true,
+    });
+    {
+        let st = core
+            .router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(child_tid))
+            .expect("child tab");
+        assert!(st.draft().options.contains("sage"), "Alt+g must toggle Sage");
+        assert!(st.draft().spoiler, "Alt+u must toggle Spoiler");
+        assert!(
+            st.draft().randomize_filename,
+            "Alt+f must toggle Randomize Filename"
+        );
+        assert!(st.draft().keep_open, "Alt+i must toggle Pin (Keep Open)");
+    }
+    let qr_pid = LogicalPanelId::tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, child_tid);
+    assert!(
+        core.dockable_panels()
+            .get(&qr_pid)
+            .is_some_and(|p| p.is_open && p.is_detached),
+        "Alt+d must detach QuickReply panel"
+    );
+
+    // Dock back with Alt+d inside the detached QuickReply window
+    core.dispatch(ShellAction::DetachedPanelKeyPressed {
+        panel_id: qr_pid.clone(),
+        input: KeyPressInput::char("d", DomainKeyCode::KeyD).with_alt(),
+        is_input_focused: true,
+    });
+    assert!(
+        core.dockable_panels()
+            .get(&qr_pid)
+            .is_some_and(|p| p.is_open && !p.is_detached)
+    );
+
+    // 4. Rebind qr_toggle_sage to Alt+m -> remapped PanelKeybind works when open, and NEVER fires when closed!
+    core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+        ShellSettingsMessage::StartRecordingKeybind(KeybindDraftKey::Plugin {
+            plugin_id: CHAN_PLUGIN_ID.to_string(),
+            action_id: "qr_toggle_sage".to_string(),
+        }),
+        false,
+    )));
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("m", DomainKeyCode::KeyM).with_alt(),
+        is_input_focused: false,
+    });
+    core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+        ShellSettingsMessage::CommitRecordingKeybind,
+        false,
+    )));
+
+    // Old Alt+g no longer toggles sage off; rebound Alt+m toggles sage off
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("g", DomainKeyCode::KeyG).with_alt(),
+        is_input_focused: true,
+    });
+    assert!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(child_tid))
+            .expect("child tab")
+            .draft()
+            .options
+            .contains("sage")
+    );
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("m", DomainKeyCode::KeyM).with_alt(),
+        is_input_focused: true,
+    });
+    assert!(
+        !core
+            .router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(child_tid))
+            .expect("child tab")
+            .draft()
+            .options
+            .contains("sage"),
+        "Rebound qr_toggle_sage ('Alt+m') must toggle Sage off"
+    );
+
+    // Close QuickReply via Escape -> pressing Alt+m while closed does nothing!
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::named(DomainNamedKey::Escape, DomainKeyCode::Escape),
+        is_input_focused: false,
+    });
+    assert!(
+        !core
+            .router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(child_tid))
+            .expect("child tab")
+            .draft()
+            .is_open
+    );
+    core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(win_id),
+        input: KeyPressInput::char("m", DomainKeyCode::KeyM).with_alt(),
+        is_input_focused: false,
+    });
+    assert!(
+        !core
+            .router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(child_tid))
+            .expect("child tab")
+            .draft()
+            .options
+            .contains("sage"),
+        "PanelKeybind qr_toggle_sage must not fire when QuickReply is closed"
+    );
+}
+
+
+

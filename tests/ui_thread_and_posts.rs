@@ -7,6 +7,38 @@ use rschan::gui::app::Message;
 use rschan::gui::components::board_view::BoardMessage;
 use rschan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
 
+fn parse_chan_key_command(
+    input: &rschan::bough_core::KeyPressInput,
+    is_input_focused: bool,
+) -> Option<rschan::model::command::AppCommand> {
+    use rschan::bough_core::{
+        CompiledPluginKeybinds, KeySequenceState, SequenceMatchOutcome,
+        default_stream_keybind_specs,
+    };
+    use rschan::bough_runtime::PluginCore;
+    use rschan::model::command::AppCommand;
+    use std::collections::HashMap;
+
+    let empty = HashMap::new();
+    let chan_specs = rschan::ChanCore::new_plugin().keybind_specs();
+    let chan_compiled = CompiledPluginKeybinds::compile(&chan_specs, &empty);
+    let mut seq = KeySequenceState::default();
+    if let SequenceMatchOutcome::Matched(act) =
+        chan_compiled.match_input("chan", input, is_input_focused, &mut seq)
+    {
+        return AppCommand::from_action_name(&act);
+    }
+    let shared_specs = default_stream_keybind_specs();
+    let shared_compiled = CompiledPluginKeybinds::compile(&shared_specs, &empty);
+    let mut s_seq = KeySequenceState::default();
+    if let SequenceMatchOutcome::Matched(act) =
+        shared_compiled.match_input("shared", input, is_input_focused, &mut s_seq)
+    {
+        return AppCommand::from_action_name(&act);
+    }
+    None
+}
+
 #[test]
 fn test_iced_app_message_open_thread_and_select() {
     let mut app = create_test_app();
@@ -1369,7 +1401,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
     // 13. Keybind configuration parsing checks
     use rschan::bough_iced::key_press_input_from_iced;
     assert_eq!(
-        rschan::model::command::parse_key_command(
+        parse_chan_key_command(
             &key_press_input_from_iced(
                 &iced::keyboard::Key::Character("d".into()),
                 &iced::keyboard::key::Code::KeyD,
@@ -1380,7 +1412,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
         Some(rschan::model::command::AppCommand::CloseFocusedNestedPost)
     );
     assert_eq!(
-        rschan::model::command::parse_key_command(
+        parse_chan_key_command(
             &key_press_input_from_iced(
                 &iced::keyboard::Key::Character("J".into()),
                 &iced::keyboard::key::Code::KeyJ,
@@ -1391,7 +1423,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
         Some(rschan::model::command::AppCommand::NavigateNextNested)
     );
     assert_eq!(
-        rschan::model::command::parse_key_command(
+        parse_chan_key_command(
             &key_press_input_from_iced(
                 &iced::keyboard::Key::Character("K".into()),
                 &iced::keyboard::key::Code::KeyK,
@@ -1402,7 +1434,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
         Some(rschan::model::command::AppCommand::NavigatePrevNested)
     );
     assert_eq!(
-        rschan::model::command::parse_key_command(
+        parse_chan_key_command(
             &key_press_input_from_iced(
                 &iced::keyboard::Key::Character("C".into()),
                 &iced::keyboard::key::Code::KeyC,
@@ -1413,7 +1445,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
         Some(rschan::model::command::AppCommand::ToggleSubNesting)
     );
     assert_eq!(
-        rschan::model::command::parse_key_command(
+        parse_chan_key_command(
             &key_press_input_from_iced(
                 &iced::keyboard::Key::Character("c".into()),
                 &iced::keyboard::key::Code::KeyC,
@@ -1531,7 +1563,7 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
     // 3. Keybinding chord parsing checks
     use rschan::bough_iced::key_press_input_from_iced;
     assert_eq!(
-        rschan::model::command::parse_key_command(
+        parse_chan_key_command(
             &key_press_input_from_iced(
                 &iced::keyboard::Key::Character("o".into()),
                 &iced::keyboard::key::Code::KeyO,
@@ -1542,7 +1574,7 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
         Some(AppCommand::JumpBackward)
     );
     assert_eq!(
-        rschan::model::command::parse_key_command(
+        parse_chan_key_command(
             &key_press_input_from_iced(
                 &iced::keyboard::Key::Character("i".into()),
                 &iced::keyboard::key::Code::KeyI,
@@ -1848,10 +1880,10 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
         ),
     }
 
-    // 4. Reconfigure keybinds via SettingsController ("copy_post_text" -> "Ctrl+y", "copy_post_media" -> "Ctrl+p")
+    // 4. Reconfigure keybinds via SettingsController (SharedKeybind "copy_post_text" -> "Ctrl+y", ChanPlugin "copy_post_media" -> "Ctrl+p")
     app.chan_mut().last_clipboard_payload = None;
     let _ = app.apply_settings(|ctrl, router| {
-        ctrl.set_plugin_keybind(CHAN_PLUGIN_ID, "copy_post_text", "Ctrl+y", router);
+        ctrl.set_stream_keybind("copy_post_text", "Ctrl+y");
         ctrl.set_plugin_keybind(CHAN_PLUGIN_ID, "copy_post_media", "Ctrl+p", router);
         rschan::bough_iced::SettingsOutcome::none()
     });
@@ -3110,7 +3142,7 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
     use rschan::bough_iced::key_press_input_from_iced;
     use rschan::model::settings::SettingsMessage;
     use rschan::gui::components::PostStreamMessage;
-    use rschan::model::command::{parse_key_command, AppCommand};
+    use rschan::model::command::AppCommand;
     use std::time::{Duration, Instant};
 
     let mut app = create_test_app();
@@ -3119,7 +3151,7 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
 
     // 1. Verify 'R' / 'Shift+r' maps to AppCommand::RefreshAllThreads and 'Alt+r' maps to ArchiveRescan
     assert_eq!(
-        parse_key_command(
+        parse_chan_key_command(
             &key_press_input_from_iced(
                 &Key::Character("R".into()),
                 &Code::KeyR,
@@ -3130,7 +3162,7 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
         Some(AppCommand::RefreshAllThreads)
     );
     assert_eq!(
-        parse_key_command(
+        parse_chan_key_command(
             &key_press_input_from_iced(
                 &Key::Character("r".into()),
                 &Code::KeyR,
@@ -8851,7 +8883,8 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
     use iced::advanced::{Layout, Widget};
     use iced::{Rectangle, Size};
     use rschan::bough_core::{
-        KeybindAction, MediaExpansionMode, ShellCommand, compile_action_map,
+        CompiledKeybinds, CompiledPluginKeybinds, KeybindAction, MediaExpansionMode, ShellCommand,
+         compile_action_map, default_stream_keybind_specs,
     };
     use rschan::bough_iced::ClipboardPayload;
     use rschan::gui::components::post_card::{
@@ -8862,45 +8895,52 @@ async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screen
     use rschan::model::api::endpoint::SiteId;
     use rschan::model::api::post::{Post, PostAttachment};
     use rschan::model::archive_store::ArchiveStore;
-    use rschan::model::command::{AppCommand, default_keybinds};
+    use rschan::model::command::AppCommand;
     use rschan::model::session::{ScreenshotScope, TabSession, ThreadViewMode};
 
-    // 1. Verify multi-attachment keybinds exist and have ZERO chord collisions with ShellCommand
-    let chan_kb = default_keybinds();
+    // 1. Verify multi-attachment keybinds exist in SharedKeybind and have ZERO chord collisions with ShellCommand
+    let stream_specs = default_stream_keybind_specs();
+    let find_stream_seqs = |act_id: &str| -> Vec<String> {
+        stream_specs
+            .iter()
+            .find(|s| s.action_id == act_id)
+            .map(|s| s.default_sequences.clone())
+            .unwrap_or_default()
+    };
     assert_eq!(
-        chan_kb.get("navigate_next_attachment").cloned(),
-        Some(vec![
-            "}".to_string(),
-            "Shift+]".to_string(),
-            "Shift+Right".to_string(),
-        ])
+        find_stream_seqs("navigate_next_attachment"),
+        vec!["}".to_string(), "Shift+ArrowRight".to_string()]
     );
     assert_eq!(
-        chan_kb.get("navigate_prev_attachment").cloned(),
-        Some(vec![
-            "{".to_string(),
-            "Shift+[".to_string(),
-            "Shift+Left".to_string(),
-        ])
+        find_stream_seqs("navigate_prev_attachment"),
+        vec!["{".to_string(), "Shift+ArrowLeft".to_string()]
     );
     assert_eq!(
-        chan_kb.get("toggle_post_attachments_expand").cloned(),
-        Some(vec!["Alt+e".to_string()])
+        find_stream_seqs("toggle_post_attachments_expand"),
+        vec!["Alt+e".to_string()]
     );
-    let compiled_chan = compile_action_map::<AppCommand>(&chan_kb);
+    let compiled_stream =
+        CompiledPluginKeybinds::compile(&stream_specs, &std::collections::HashMap::new());
+    let compiled_shell_full = CompiledKeybinds::<ShellCommand>::default();
     let compiled_shell = compile_action_map::<ShellCommand>(&ShellCommand::default_keybinds());
+    assert!(
+        compiled_stream
+            .detect_shell_collisions("shared", &compiled_shell_full)
+            .is_empty(),
+        "Shared stream keybinds must have zero collisions with ShellCommand"
+    );
     for action_key in [
         "navigate_next_attachment",
         "navigate_prev_attachment",
         "toggle_post_attachments_expand",
     ] {
-        for seq_str in chan_kb.get(action_key).unwrap() {
-            let chord = rschan::bough_core::KeybindChord::parse(seq_str)
+        assert!(
+            AppCommand::from_action_name(action_key).is_some(),
+            "AppCommand must handle shared action '{action_key}'"
+        );
+        for seq_str in find_stream_seqs(action_key) {
+            let chord = rschan::bough_core::KeybindChord::parse(&seq_str)
                 .unwrap_or_else(|| panic!("valid chord {seq_str}"));
-            assert!(
-                compiled_chan.contains_key(&chord),
-                "AppCommand keybinds must compile {seq_str}"
-            );
             assert!(
                 !compiled_shell.contains_key(&chord),
                 "Attachment keybind '{seq_str}' must NOT collide with any ShellCommand"
