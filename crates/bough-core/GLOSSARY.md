@@ -60,6 +60,10 @@ _Avoid_: ClearanceToken, BypassCookie
 A login, identity, or user-session cookie (the safe default classification for non-gateway cookies) sent in normal tabs and withheld in `PrivateTab`s unless the user enables account cookies in private tabs.
 _Avoid_: AuthCookie, LoginToken
 
+**AuthRecoveryBanner**:
+A reusable inline recovery bar displayed when an origin withholds content behind an anti-bot challenge, account lock, or missing `AccountCookie`, offering actions to open the target URL in the user's external browser and re-import browser cookies into `CookieStore`.
+_Avoid_: ChallengePopup, CaptchaSolver, LoginModal
+
 **ClosedTabEntry**:
 A snapshot of a closed `TabSubtree` and its former parent/sibling position stored in the closed-tabs history stack for restoration.
 _Avoid_: DeletedTab, TabBackup
@@ -110,6 +114,10 @@ _Avoid_: PluginEnv, ServiceLocator
 The per-plugin tab-state store inside `ViewRouter` owning each tab's live plugin state, resetting state on non-matching in-place route replacement, stashing and restoring closed tab state alongside `ClosedTabEntry` and `ClosedWindowEntry`, pruning evicted history, and purging `PrivateTab` state on private-context teardown.
 _Avoid_: TabStateMap, StashCache
 
+**EndpointRateLimiter**:
+A shared two-lane (`Interactive` ahead of `Background`) request scheduler in the runtime that paces outgoing API and media calls per origin or endpoint using both minimum-interval spacing and server-reported quota reset windows.
+_Avoid_: ThrottleLoop, SleepTimer
+
 **MediaStore**:
 The shared media authority supplying plugins and views with decoded images, resampled previews, animated frames, and isolated ephemeral `PrivateTab` media buffers that are wiped immediately when private browsing closes.
 _Avoid_: ImageCache, TexturePool, MediaLoader
@@ -142,9 +150,17 @@ _Avoid_: GenericPost, FeedEntry
 A windowed vertical sequence of cards or items that mounts only the active viewport slice and focused item while preserving continuous scroll positioning, viewport-clamped keyboard focus, and optional intra-card sub-item focus.
 _Avoid_: VirtualList, InfiniteScroller
 
+**StreamJumpList**:
+A per-tab bounded back and forward stack of prior intra-stream focus positions recorded before quote, ancestor, or cross-reference jumps inside a `VirtualStream`, distinct from route-level `RouteHistory`.
+_Avoid_: ScrollHistory, BackStack
+
 **UniversalCard**:
-A domain-neutral structured card surface arranging header metadata, right-aligned actions, optional media, body content, and optional nested child cards with consistent width sizing, alternating row backgrounds, and semantic focus or highlight borders across plugins and built-in feeds.
+A domain-neutral structured card surface arranging header metadata, right-aligned actions, optional single or multi-tile `CardMediaGrid` attachments, body content, and optional nested child cards with consistent width sizing, alternating row backgrounds, and semantic focus or highlight borders across plugins and built-in feeds.
 _Avoid_: GenericPost, BaseCard
+
+**CardMediaGrid**:
+A 1-to-4 attachment media layout inside a `UniversalCard` supporting per-tile inline expansion, full-resolution zoom, and media-type badges.
+_Avoid_: GalleryStrip, AttachmentBox
 
 **CardWidthMode**:
 A horizontal sizing rule for stream cards specifying shrink-to-fit width up to an optional cap (`Tight`), a fixed pixel width (`Fixed`), or full stream width (`Expand`).
