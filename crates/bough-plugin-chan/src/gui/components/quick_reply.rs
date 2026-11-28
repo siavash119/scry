@@ -293,6 +293,16 @@ fn quick_reply_comment_key_binding(
         return Some(Binding::Unfocus);
     }
 
+    if alt
+        && !ctrl
+        && key_press
+            .key
+            .to_latin(key_press.physical_key)
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+
     if ctrl && !alt {
         if matches!(key_press.key.as_ref(), Key::Named(Named::Enter)) {
             return None;
