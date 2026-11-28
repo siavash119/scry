@@ -88,7 +88,7 @@ pub fn build_post_media_grid_spec(
     )
 }
 
-pub fn estimate_extra_children_height(post: &XPost, font_scale: f32) -> f32 {
+pub fn estimate_extra_children_height(post: &XPost, tab: &XTabState, font_scale: f32) -> f32 {
     let scale = font_scale.clamp(0.5, 3.0);
     let mut extra_h = 0.0_f32;
     if let Some(ref poll) = post.poll {
@@ -98,6 +98,11 @@ pub fn estimate_extra_children_height(post: &XPost, font_scale: f32) -> f32 {
     if let Some(ref qp) = post.quoted_post {
         let lines = ((qp.text.chars().count() / 64) + 1).min(6) as f32;
         extra_h += (44.0 + lines * 18.0) * scale;
+    }
+    if tab.pending_repost_confirm == Some(post.status_id)
+        || tab.pending_delete_confirm == Some(post.status_id)
+    {
+        extra_h += 36.0 * scale;
     }
     extra_h
 }
@@ -214,6 +219,13 @@ pub fn build_stream_item_card_spec(
                     horizontal_padding: 8.0,
                 });
             }
+            if post.deleted {
+                header_items.push(HeaderItemSpec {
+                    label: Cow::Borrowed("👻 Deleted"),
+                    font_size: 11.5 * scale,
+                    horizontal_padding: 8.0,
+                });
+            }
 
             let mut sub_headers = Vec::new();
             if let Some(ref reposter) = post.reposted_by {
@@ -227,7 +239,7 @@ pub fn build_stream_item_card_spec(
             }
 
             let media_spec = build_post_media_grid_spec(post, tab, settings, is_full_available);
-            let extra_h = estimate_extra_children_height(post, scale);
+            let extra_h = estimate_extra_children_height(post, tab, scale);
 
             UniversalCardSpec {
                 font_scale: scale,
@@ -238,8 +250,8 @@ pub fn build_stream_item_card_spec(
                 media: media_spec,
                 body_text: (!post.text.is_empty()).then(|| Cow::Owned(post.text.clone())),
                 is_body_expanded: true,
-                footer_min_width: 240.0 * scale,
-                footer_height: 24.0 * scale,
+                footer_min_width: 260.0 * scale,
+                footer_height: 28.0 * scale,
                 extra_children_height: extra_h,
                 min_inner_width: 280.0,
                 ..Default::default()
