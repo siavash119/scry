@@ -83,9 +83,10 @@ pub use router::{
 };
 pub use settings_controller::{
     ALL_PLUGINS_COOKIE_SCOPE, ActiveKeybindRecording, DEFAULT_KEYBIND_RECORD_TIMEOUT,
-    KeybindDraftKey, PendingSettingsReset, PluginSettingsSummary, ProfilePathKind, RecordingTarget,
-    SettingsAsyncFuture, SettingsBackupStatus, SettingsController, SettingsEvent, SettingsOutcome,
-    SettingsPickerKind, SettingsPluginHost, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
+    KeybindDraftKey, KeybindScopeFilter, KeybindTarget, PendingSettingsReset,
+    PluginSettingsSummary, ProfilePathKind, RecordingTarget, SettingsAsyncFuture,
+    SettingsBackupStatus, SettingsController, SettingsEvent, SettingsOutcome, SettingsPickerKind,
+    SettingsPluginHost, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
     ordered_settings_sections,
 };
 pub use settings_spec::{

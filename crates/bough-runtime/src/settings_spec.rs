@@ -172,6 +172,7 @@ impl<M> SettingsButtonSpec<M> {
 pub struct SettingsBadgeSpec {
     pub label: String,
     pub tone: SettingsTone,
+    pub tooltip: Option<String>,
 }
 
 impl SettingsBadgeSpec {
@@ -179,11 +180,17 @@ impl SettingsBadgeSpec {
         Self {
             label: label.into(),
             tone,
+            tooltip: None,
         }
     }
 
     pub fn muted(label: impl Into<String>) -> Self {
         Self::new(label, SettingsTone::Muted)
+    }
+
+    pub fn with_tooltip(mut self, tooltip: impl Into<String>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
     }
 }
 
@@ -761,6 +768,9 @@ pub enum SettingsControlSpec<M> {
         on_change: Arc<dyn Fn(String) -> M + Send + Sync>,
         reset: Option<SettingsButtonSpec<M>>,
     },
+    SectionHeader {
+        title: String,
+    },
     KeybindCaptureRow {
         label: String,
         description: Option<String>,
@@ -770,8 +780,12 @@ pub enum SettingsControlSpec<M> {
         recording_prompt: String,
         collision_badge: Option<SettingsBadgeSpec>,
         csv_value: String,
+        has_dirty_draft: bool,
         is_invalid: bool,
         on_csv_change: Option<Arc<dyn Fn(String) -> M + Send + Sync>>,
+        on_csv_submit: Option<M>,
+        on_csv_blur: Option<M>,
+        on_csv_cancel: Option<M>,
         on_start_record: M,
         on_commit_record: Option<M>,
         on_cancel_record: M,
@@ -852,16 +866,22 @@ impl<M: std::fmt::Debug> std::fmt::Debug for SettingsControlSpec<M> {
                 .field("value", value)
                 .field("preview_rgba", preview_rgba)
                 .finish(),
+            Self::SectionHeader { title } => f
+                .debug_struct("SectionHeader")
+                .field("title", title)
+                .finish(),
             Self::KeybindCaptureRow {
                 label,
                 sequences,
                 is_recording,
+                has_dirty_draft,
                 ..
             } => f
                 .debug_struct("KeybindCaptureRow")
                 .field("label", label)
                 .field("sequences", sequences)
                 .field("is_recording", is_recording)
+                .field("has_dirty_draft", has_dirty_draft)
                 .finish(),
         }
     }
@@ -970,6 +990,12 @@ impl<M: 'static> SettingsControlSpec<M> {
             on_increment,
             extra_chips: Vec::new(),
             reset: on_reset.map(|m| SettingsButtonSpec::chip("Reset", m)),
+        }
+    }
+
+    pub fn section_header(title: impl Into<String>) -> Self {
+        Self::SectionHeader {
+            title: title.into(),
         }
     }
 
@@ -1133,6 +1159,7 @@ impl<M: 'static> SettingsControlSpec<M> {
                     reset: reset.map(|r| r.map(f)),
                 }
             }
+            Self::SectionHeader { title } => SettingsControlSpec::SectionHeader { title },
             Self::KeybindCaptureRow {
                 label,
                 description,
@@ -1142,8 +1169,12 @@ impl<M: 'static> SettingsControlSpec<M> {
                 recording_prompt,
                 collision_badge,
                 csv_value,
+                has_dirty_draft,
                 is_invalid,
                 on_csv_change,
+                on_csv_submit,
+                on_csv_blur,
+                on_csv_cancel,
                 on_start_record,
                 on_commit_record,
                 on_cancel_record,
@@ -1162,8 +1193,12 @@ impl<M: 'static> SettingsControlSpec<M> {
                     recording_prompt,
                     collision_badge,
                     csv_value,
+                    has_dirty_draft,
                     is_invalid,
                     on_csv_change: mapped_csv,
+                    on_csv_submit: on_csv_submit.map(&f),
+                    on_csv_blur: on_csv_blur.map(&f),
+                    on_csv_cancel: on_csv_cancel.map(&f),
                     on_start_record: f(on_start_record),
                     on_commit_record: on_commit_record.map(&f),
                     on_cancel_record: f(on_cancel_record),
@@ -1181,6 +1216,7 @@ pub struct SettingsCardSpec<M> {
     pub title: String,
     pub subtitle: Option<String>,
     pub reset_action: Option<(String, M)>,
+    pub disabled_reset_label: Option<String>,
     pub controls: Vec<SettingsControlSpec<M>>,
 }
 
@@ -1191,6 +1227,7 @@ impl<M: 'static> SettingsCardSpec<M> {
             title: title.into(),
             subtitle: None,
             reset_action: None,
+            disabled_reset_label: None,
             controls,
         }
     }
@@ -1210,6 +1247,11 @@ impl<M: 'static> SettingsCardSpec<M> {
         self
     }
 
+    pub fn with_disabled_reset(mut self, label: impl Into<String>) -> Self {
+        self.disabled_reset_label = Some(label.into());
+        self
+    }
+
     pub fn map<N: 'static>(
         self,
         f: impl Fn(M) -> N + Clone + Send + Sync + 'static,
@@ -1225,6 +1267,7 @@ impl<M: 'static> SettingsCardSpec<M> {
             title: self.title,
             subtitle: self.subtitle,
             reset_action,
+            disabled_reset_label: self.disabled_reset_label,
             controls,
         }
     }
