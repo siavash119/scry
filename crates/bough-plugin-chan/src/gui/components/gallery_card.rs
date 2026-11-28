@@ -5,7 +5,8 @@ use iced::{Alignment, Element, Length, Widget};
 
 use bough_iced::{AppPalette, contrast_text_on_color};
 use crate::core::geometry::{
-    GalleryMediaKindPill, compute_post_gallery_card_metrics, project_gallery_overlay_pills,
+    GalleryMediaKindPill, compute_post_attachment_gallery_card_metrics,
+    compute_post_gallery_card_metrics, project_post_attachment_overlay_pills,
 };
 use crate::gui::components::ViewContext;
 use crate::gui::components::thread_view::format_filesize;
@@ -15,6 +16,8 @@ use crate::model::settings::GalleryLayoutMode;
 
 pub struct GalleryCard<'a, Message> {
     post: &'a Post,
+    attachment_idx: usize,
+    attachment_count: usize,
     board_code: &'a str,
     thread_no: u64,
     repo: &'a ChanRepository,
@@ -43,6 +46,8 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
     ) -> Self {
         Self {
             post,
+            attachment_idx: 0,
+            attachment_count: post.attachment_count().max(1),
             board_code,
             thread_no,
             repo: ctx.repo,
@@ -107,6 +112,12 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
         self
     }
 
+    pub fn attachment(mut self, attachment_idx: usize, attachment_count: usize) -> Self {
+        self.attachment_idx = attachment_idx;
+        self.attachment_count = attachment_count.max(1);
+        self
+    }
+
     /// Computes the exact outer pixel height of a [`GalleryCard`] without widget construction.
     pub fn exact_card_height(
         post: &Post,
@@ -116,15 +127,34 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
         compute_post_gallery_card_metrics(post, font_scale, layout_mode).iced_outer_height
     }
 
+    /// Computes the exact outer pixel height of `attachment_idx`'s [`GalleryCard`].
+    pub fn exact_attachment_card_height(
+        post: &Post,
+        attachment_idx: usize,
+        font_scale: f32,
+        layout_mode: GalleryLayoutMode,
+    ) -> f32 {
+        compute_post_attachment_gallery_card_metrics(post, attachment_idx, font_scale, layout_mode)
+            .iced_outer_height
+    }
+
     pub fn view(self) -> Element<'a, Message> {
         let p = self.palette;
         let scale = self.font_scale.clamp(0.5, 3.0);
         let post = self.post;
         let p_no = post.no;
-        let metrics = compute_post_gallery_card_metrics(post, scale, self.layout_mode);
+        let att_idx = self.attachment_idx;
+        let att_count = self.attachment_count;
+        let metrics =
+            compute_post_attachment_gallery_card_metrics(post, att_idx, scale, self.layout_mode);
 
         // 1. Header Row
-        let post_num_label = text(format!("#{}", p_no))
+        let num_display = if att_count >= 2 {
+            format!("#{} [{}/{}]", p_no, att_idx + 1, att_count)
+        } else {
+            format!("#{}", p_no)
+        };
+        let post_num_label = text(num_display)
             .size((11.0 * scale).round())
             .color(if self.is_focused { p.accent } else { p.text_secondary });
 
@@ -210,10 +240,10 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
 
         // 2. Thumbnail Slot + Overlaid Corner Pills (card size never changes when pills are present)
         let (t_w, t_h, slot_h) = (metrics.thumb_w, metrics.thumb_h, metrics.slot_h);
-        let thumb_element: Element<'a, Message> = if let Some(thumb_path) = self
-            .repo
-            .peek_media(self.is_private, &post.thread_thumb_ref(self.board_code, self.thread_no))
-        {
+        let thumb_element: Element<'a, Message> = if let Some(thumb_path) = self.repo.peek_media(
+            self.is_private,
+            &post.thread_thumb_ref_at(self.board_code, self.thread_no, att_idx),
+        ) {
             let img = image(self.media.resolve_handle(&thumb_path))
                 .width(t_w)
                 .height(t_h)
@@ -266,10 +296,10 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
             .repo
             .peek_media(
                 self.is_private,
-                &post.thread_original_ref(self.board_code, self.thread_no),
+                &post.thread_original_ref_at(self.board_code, self.thread_no, att_idx),
             )
             .is_some();
-        let pills = project_gallery_overlay_pills(post, has_local_orig);
+        let pills = project_post_attachment_overlay_pills(post, att_idx, has_local_orig);
 
         let thumb_box: Element<'a, Message> = if pills.has_any() {
             let mut top_overlay = row![].width(Length::Fill).align_y(Alignment::Center);
@@ -365,9 +395,34 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
         };
 
         // 3. File info (strictly fixed single-line heights)
-        let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
-        let ext = post.ext.clone().unwrap_or_default();
-        let fullname = format!("{}{}", fname, ext);
+        let att_opt = post.attachment_at(att_idx);
+        let (fullname, meta_str) = if let Some(ref att) = att_opt {
+            let fname = if att.filename.trim().is_empty() {
+                "file".to_string()
+            } else {
+                crate::model::api::post::decode_html_entities(&att.filename)
+            };
+            let fullname = format!("{}{}", fname, att.ext);
+            let dim_str = format!("{}x{}", att.w.unwrap_or(0), att.h.unwrap_or(0));
+            let meta_str = if att.fsize > 0 {
+                format!("{} • {}", dim_str, format_filesize(att.fsize))
+            } else {
+                dim_str
+            };
+            (fullname, meta_str)
+        } else {
+            let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
+            let ext = post.ext.clone().unwrap_or_default();
+            let fullname = format!("{}{}", fname, ext);
+            let dim_str = format!("{}x{}", post.w.unwrap_or(0), post.h.unwrap_or(0));
+            let size_str = post.fsize.map(format_filesize).unwrap_or_default();
+            let meta_str = if size_str.is_empty() {
+                dim_str
+            } else {
+                format!("{} • {}", dim_str, size_str)
+            };
+            (fullname, meta_str)
+        };
 
         let filename_row = container(
             text(fullname)
@@ -382,13 +437,6 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
         .height(Length::Fixed(fname_h))
         .align_y(Alignment::Center);
 
-        let dim_str = format!("{}x{}", post.w.unwrap_or(0), post.h.unwrap_or(0));
-        let size_str = post.fsize.map(format_filesize).unwrap_or_default();
-        let meta_str = if size_str.is_empty() {
-            dim_str
-        } else {
-            format!("{} • {}", dim_str, size_str)
-        };
         let meta_row = container(
             text(meta_str)
                 .size((10.0 * scale).round())

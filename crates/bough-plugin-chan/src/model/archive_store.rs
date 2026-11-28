@@ -9,6 +9,21 @@ use crate::model::db::ArchiveDatabase;
 
 type ThreadDirKey = (SiteId, String, u64);
 
+/// `(threads, sites, boards)` tuple returned by filtered SQLite archive queries.
+pub type FilteredArchiveListing = (
+    Vec<crate::model::db::ArchivedThreadRecord>,
+    Vec<String>,
+    Vec<String>,
+);
+
+/// `(report, threads, sites, boards)` tuple returned by filtered SQLite archive rescans.
+pub type FilteredArchiveRescanListing = (
+    crate::model::db::ScanReport,
+    Vec<crate::model::db::ArchivedThreadRecord>,
+    Vec<String>,
+    Vec<String>,
+);
+
 const THUMB_EXTENSIONS: &[&str] = &[".jpg", ".webp", ".png", ".gif", ".bmp"];
 const FLAG_EXTENSIONS: &[&str] = &[".gif", ".png", ".webp", ".jpg"];
 
@@ -1224,6 +1239,23 @@ impl ArchiveStore {
         db.rescan_archive(&self.storage_dir, clean_rebuild)
     }
 
+    /// Lists indexed archived threads, distinct sites, and distinct boards (scoped to `site` when specified) from SQLite `archive.db`.
+    pub fn list_indexed_threads_filtered(
+        &self,
+        site: Option<&str>,
+        board: Option<&str>,
+        limit: Option<usize>,
+        offset: Option<usize>,
+    ) -> Result<FilteredArchiveListing, String> {
+        let db = self.open_db().map_err(|e| e.to_string())?;
+        let threads = db
+            .list_threads_filtered(site, board, limit, offset)
+            .map_err(|e| e.to_string())?;
+        let sites = db.list_sites().unwrap_or_default();
+        let boards = db.list_boards_for_site(site).unwrap_or_default();
+        Ok((threads, sites, boards))
+    }
+
     /// Lists indexed archived threads and distinct boards from SQLite `archive.db`.
     pub fn list_indexed_threads(
         &self,
@@ -1231,12 +1263,27 @@ impl ArchiveStore {
         limit: Option<usize>,
         offset: Option<usize>,
     ) -> Result<(Vec<crate::model::db::ArchivedThreadRecord>, Vec<String>), String> {
-        let db = self.open_db().map_err(|e| e.to_string())?;
-        let threads = db
-            .list_threads(board, limit, offset)
-            .map_err(|e| e.to_string())?;
-        let boards = db.list_boards().unwrap_or_default();
+        let (threads, _sites, boards) =
+            self.list_indexed_threads_filtered(None, board, limit, offset)?;
         Ok((threads, boards))
+    }
+
+    /// Rescans `{storage_dir}` across all sites and returns the scan report along with filtered threads, sites, and boards.
+    pub fn rescan_and_list_indexed_threads_filtered(
+        &self,
+        site: Option<&str>,
+        board: Option<&str>,
+        clean_rebuild: bool,
+    ) -> Result<FilteredArchiveRescanListing, String> {
+        self.invalidate_negative_caches();
+        let mut db = self.open_db().map_err(|e| e.to_string())?;
+        let report = db.rescan_archive(&self.storage_dir, clean_rebuild)?;
+        let threads = db
+            .list_threads_filtered(site, board, Some(1000), None)
+            .map_err(|e| e.to_string())?;
+        let sites = db.list_sites().unwrap_or_default();
+        let boards = db.list_boards_for_site(site).unwrap_or_default();
+        Ok((report, threads, sites, boards))
     }
 
     /// Rescans the local archive directory and returns the scan report along with indexed threads and boards.
@@ -1252,13 +1299,8 @@ impl ArchiveStore {
         ),
         String,
     > {
-        self.invalidate_negative_caches();
-        let mut db = self.open_db().map_err(|e| e.to_string())?;
-        let report = db.rescan_archive(&self.storage_dir, clean_rebuild)?;
-        let threads = db
-            .list_threads(board, Some(1000), None)
-            .map_err(|e| e.to_string())?;
-        let boards = db.list_boards().unwrap_or_default();
+        let (report, threads, _sites, boards) =
+            self.rescan_and_list_indexed_threads_filtered(None, board, clean_rebuild)?;
         Ok((report, threads, boards))
     }
 
@@ -1285,30 +1327,37 @@ impl ArchiveStore {
         Some(thread)
     }
 
-    /// Deletes a thread's archive folder on disk and removes its record from `archive.db` if present.
-    pub fn delete_thread(&self, board: &str, thread_no: u64) {
+    /// Deletes a thread's archive folder on disk and removes its record from `archive.db` for an explicit `site`.
+    pub fn delete_thread_for_site(&self, site: &str, board: &str, thread_no: u64) {
+        let sid = SiteId::parse(site).unwrap_or_else(|| self.site_id.clone());
+        let scoped = self.with_site_id(&sid);
         let clean = Self::clean_board(board);
-        let key = (self.site_id.clone(), clean, thread_no);
-        if let Ok(db) = self.open_db() {
-            let _ = db.delete_thread_for_site(self.site_id.as_str(), board, thread_no);
+        let key = (sid.clone(), clean, thread_no);
+        if let Ok(db) = scoped.open_db() {
+            let _ = db.delete_thread_for_site(sid.as_str(), board, thread_no);
         }
-        if let Some(folder) = self.find_thread_dir(board, thread_no) {
+        if let Some(folder) = scoped.find_thread_dir(board, thread_no) {
             if folder.exists() {
                 let _ = std::fs::remove_dir_all(&folder);
             }
-            if let Ok(mut valid) = self.caches.valid_media.write() {
+            if let Ok(mut valid) = scoped.caches.valid_media.write() {
                 valid.retain(|p| !p.starts_with(&folder));
             }
-            if let Ok(mut neg) = self.caches.negative_media.write() {
+            if let Ok(mut neg) = scoped.caches.negative_media.write() {
                 neg.retain(|p| !p.starts_with(&folder));
             }
         }
-        if let Ok(mut cache) = self.caches.thread_dirs.write() {
+        if let Ok(mut cache) = scoped.caches.thread_dirs.write() {
             cache.remove(&key);
         }
-        if let Ok(mut missing) = self.caches.missing_thread_dirs.write() {
+        if let Ok(mut missing) = scoped.caches.missing_thread_dirs.write() {
             missing.remove(&key);
         }
+    }
+
+    /// Deletes a thread's archive folder on disk and removes its record from `archive.db` if present.
+    pub fn delete_thread(&self, board: &str, thread_no: u64) {
+        self.delete_thread_for_site(self.site_id.as_str(), board, thread_no);
     }
 
     /// Opens or creates the SQLite `archive.db` inside this `ArchiveStore`.

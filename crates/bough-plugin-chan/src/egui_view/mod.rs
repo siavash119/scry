@@ -360,13 +360,14 @@ impl PluginView<ChanCore> for ChanEguiView {
                     &mut out_messages,
                 );
             }
-            ChanRoute::Archive { board_code } => {
+            ChanRoute::Archive { board_code, site } => {
                 archive_view::ui_archive_view(
                     ui,
                     tab_cache,
                     core,
                     tab_id,
                     route,
+                    site.as_deref(),
                     board_code.as_deref(),
                     snap,
                     ctx,

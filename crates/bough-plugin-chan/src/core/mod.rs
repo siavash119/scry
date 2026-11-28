@@ -36,7 +36,8 @@ pub use geometry::{
     estimate_nested_replies_height_headless, estimate_stream_post_height_headless,
     fast_archive_card_height_estimate, format_filesize, format_post_file_info, post_badge_metrics,
     post_media_spec_from_metadata, project_nested_replies, project_post_status_badges,
-    project_stream_nested_replies, source_thread_badge, stream_item_cache_key,
+    project_stream_nested_replies, source_thread_badge, source_thread_badge_for_site,
+    stream_item_cache_key,
 };
 pub use message::{
     ArchiveMessage, BoardMessage, CatalogMessage, CrossQuoteFetchOutcome, IngestionPhase, Message,
@@ -479,9 +480,23 @@ impl ChanCore {
                         .unwrap_or_else(|| self.settings.site_registry.default_site.clone())
                 }
             }
-            ChanRoute::Archive { .. } | ChanRoute::Custom { .. } => {
-                self.settings.site_registry.default_site.clone()
-            }
+            ChanRoute::Archive { site: Some(s), .. } if !s.trim().is_empty() => self
+                .settings
+                .site_registry
+                .resolve_site_alias(s)
+                .or_else(|| crate::model::api::SiteId::parse(s))
+                .unwrap_or_else(|| self.settings.site_registry.default_site.clone()),
+            ChanRoute::Archive { site, .. } => site
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .and_then(|s| {
+                    self.settings
+                        .site_registry
+                        .resolve_site_alias(s)
+                        .or_else(|| route.effective_site_id())
+                })
+                .unwrap_or_else(|| self.settings.site_registry.default_site.clone()),
+            ChanRoute::Custom { .. } => self.settings.site_registry.default_site.clone(),
         }
     }
 
@@ -1016,11 +1031,18 @@ impl ChanCore {
                         storage_dir
                     }
                 }
-                TabKind::View(ChanRoute::Archive { board_code }) => {
+                TabKind::View(ChanRoute::Archive { board_code, site }) => {
+                    let eff_site = site
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .and_then(|s| self.settings.site_registry.resolve_site_alias(s))
+                        .unwrap_or_else(|| self.settings.site_registry.default_site.clone());
                     if let Some(b) = board_code {
                         storage_dir
-                            .join(self.settings.site_registry.default_site.as_str())
+                            .join(eff_site.as_str())
                             .join(ChanRepository::clean_board(&b))
+                    } else if site.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                        storage_dir.join(eff_site.as_str())
                     } else {
                         storage_dir
                     }

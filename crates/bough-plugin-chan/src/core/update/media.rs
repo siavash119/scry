@@ -80,6 +80,29 @@ impl ChanCore {
         self.dispatch_media_toggle_outcome(tabs, topo, tab_id, outcome)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn toggle_attachment_at_path(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        tab_id: TabId,
+        tab_kind: &TabKind,
+        path: Vec<u64>,
+        attachment_idx: usize,
+        require_visible_if_root: bool,
+    ) -> PluginTask<Message> {
+        let is_private = self.is_tab_private(tabs, topo, tab_id);
+        let state = tabs.entry_or_default(tab_id, is_private);
+        let outcome = state.toggle_attachment_at_path(
+            tab_kind,
+            path,
+            attachment_idx,
+            &self.compiled_filters,
+            require_visible_if_root,
+        );
+        self.dispatch_media_toggle_outcome(tabs, topo, tab_id, outcome)
+    }
+
     pub(crate) fn toggle_media_zoom_at_path(
         &mut self,
         tabs: &mut PluginTabStore<TabSession>,
@@ -94,6 +117,29 @@ impl ChanCore {
         let outcome = state.toggle_media_zoom_at_path(
             tab_kind,
             path,
+            &self.compiled_filters,
+            require_visible_if_root,
+        );
+        self.dispatch_media_toggle_outcome(tabs, topo, tab_id, outcome)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn toggle_attachment_zoom_at_path(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        tab_id: TabId,
+        tab_kind: &TabKind,
+        path: Vec<u64>,
+        attachment_idx: usize,
+        require_visible_if_root: bool,
+    ) -> PluginTask<Message> {
+        let is_private = self.is_tab_private(tabs, topo, tab_id);
+        let state = tabs.entry_or_default(tab_id, is_private);
+        let outcome = state.toggle_attachment_zoom_at_path(
+            tab_kind,
+            path,
+            attachment_idx,
             &self.compiled_filters,
             require_visible_if_root,
         );

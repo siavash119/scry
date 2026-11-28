@@ -1151,6 +1151,131 @@ impl Post {
         std::borrow::Cow::Owned(vec![att])
     }
 
+    /// Number of active [`PostAttachment`]s (`0..N`) attached to this post.
+    pub fn attachment_count(&self) -> usize {
+        if self.filedeleted.unwrap_or(0) != 0 {
+            return 0;
+        }
+        if !self.attachments.is_empty() {
+            self.attachments.len()
+        } else if self.tim.is_some() && self.ext.is_some() {
+            1
+        } else {
+            0
+        }
+    }
+
+    /// Returns the `attachment_idx`-th [`PostAttachment`] if in bounds (`0..attachment_count()`).
+    pub fn attachment_at(&self, attachment_idx: usize) -> Option<std::borrow::Cow<'_, PostAttachment>> {
+        if self.filedeleted.unwrap_or(0) != 0 {
+            return None;
+        }
+        if !self.attachments.is_empty() {
+            return self
+                .attachments
+                .get(attachment_idx)
+                .map(std::borrow::Cow::Borrowed);
+        }
+        if attachment_idx == 0 {
+            return self
+                .effective_attachments()
+                .into_owned()
+                .into_iter()
+                .next()
+                .map(std::borrow::Cow::Owned);
+        }
+        None
+    }
+
+    /// Thumbnail [`MediaRef`] for `attachment_idx` (`0..attachment_count()`) on `(board, thread_no)`.
+    pub fn thread_thumb_ref_at(
+        &self,
+        board: &str,
+        thread_no: u64,
+        attachment_idx: usize,
+    ) -> MediaRef {
+        if attachment_idx == 0 {
+            return self.thread_thumb_ref(board, thread_no);
+        }
+        let eff_b = self.effective_board(board);
+        let Some(att) = self.attachments.get(attachment_idx) else {
+            return MediaRef::Empty;
+        };
+        if !att.thumb.is_empty()
+            && matches!(
+                &att.thumb,
+                MediaRef::ThreadThumbnail {
+                    board: b,
+                    thread_no: t,
+                    ..
+                } if !b.is_empty() && *t > 0
+            )
+        {
+            return att.thumb.clone();
+        }
+        att.thread_thumb_ref(self.site_id.clone(), eff_b, thread_no, self.time)
+    }
+
+    /// Original [`MediaRef`] for `attachment_idx` (`0..attachment_count()`) on `(board, thread_no)`.
+    pub fn thread_original_ref_at(
+        &self,
+        board: &str,
+        thread_no: u64,
+        attachment_idx: usize,
+    ) -> MediaRef {
+        if attachment_idx == 0 {
+            return self.thread_original_ref(board, thread_no);
+        }
+        let eff_b = self.effective_board(board);
+        let Some(att) = self.attachments.get(attachment_idx) else {
+            return MediaRef::Empty;
+        };
+        if !att.original.is_empty()
+            && matches!(
+                &att.original,
+                MediaRef::ThreadOriginal {
+                    board: b,
+                    thread_no: t,
+                    ..
+                } if !b.is_empty() && *t > 0
+            )
+        {
+            return att.original.clone();
+        }
+        att.thread_original_ref(self.site_id.clone(), eff_b, thread_no, self.time)
+    }
+
+    /// Returns a cloned [`Post`] projected onto `attachment_idx` (`0..attachment_count()`) so
+    /// single-file repository/download/player/clipboard helpers operate on that exact attachment.
+    pub fn single_attachment_post(&self, attachment_idx: usize) -> Option<Post> {
+        let count = self.attachment_count();
+        if count == 0 || attachment_idx >= count {
+            return None;
+        }
+        if attachment_idx == 0 && (self.attachments.len() <= 1) {
+            return Some(self.clone());
+        }
+        let att = self.attachment_at(attachment_idx)?.into_owned();
+        let mut narrowed = self.clone();
+        narrowed.attachments = vec![att];
+        narrowed.tim = None;
+        narrowed.filename = None;
+        narrowed.ext = None;
+        narrowed.fsize = None;
+        narrowed.w = None;
+        narrowed.h = None;
+        narrowed.tn_w = None;
+        narrowed.tn_h = None;
+        narrowed.md5 = None;
+        narrowed.spoiler = None;
+        if attachment_idx > 0 {
+            narrowed.archive_media_url = None;
+            narrowed.archive_thumb_url = None;
+        }
+        narrowed.sync_legacy_fields_from_primary_attachment();
+        Some(narrowed)
+    }
+
     pub fn effective_board<'a>(&'a self, fallback_board: &'a str) -> &'a str {
         self.origin_board
             .as_deref()
@@ -2053,10 +2178,75 @@ fn unmangle_lynxchan_urls_in_html(html: &str) -> String {
     out
 }
 
+fn extract_span_attr<'a>(open_tag: &'a str, attr_name_lower: &str) -> Option<&'a str> {
+    let lower = open_tag.to_ascii_lowercase();
+    let pat = format!("{attr_name_lower}=");
+    let idx = lower.find(&pat)?;
+    let after = open_tag.get(idx + pat.len()..)?.trim_start();
+    if let Some(rest) = after.strip_prefix('"') {
+        let end = rest.find('"')?;
+        rest.get(..end)
+    } else if let Some(rest) = after.strip_prefix('\'') {
+        let end = rest.find('\'')?;
+        rest.get(..end)
+    } else {
+        let end = after
+            .find(|c: char| c.is_whitespace() || c == '>')
+            .unwrap_or(after.len());
+        after.get(..end)
+    }
+}
+
+fn rewrite_span_with_class(
+    html: &str,
+    class_token: &str,
+    mut transform: impl FnMut(&str, &str) -> String,
+) -> String {
+    if !html.contains(class_token) {
+        return html.to_string();
+    }
+    let mut out = String::with_capacity(html.len() + 16);
+    let mut cursor = 0usize;
+    while let Some(rem) = html.get(cursor..) {
+        let Some(rel_span) = rem.find("<span ") else {
+            out.push_str(rem);
+            break;
+        };
+        let span_start = cursor + rel_span;
+        let Some(span_rem) = html.get(span_start..) else {
+            out.push_str(rem);
+            break;
+        };
+        let Some(gt_rel) = span_rem.find('>') else {
+            out.push_str(rem);
+            break;
+        };
+        let open_tag = &span_rem[..=gt_rel];
+        let class_attr = extract_span_attr(open_tag, "class").unwrap_or("");
+        let has_class = class_attr.split_whitespace().any(|c| c == class_token);
+        if has_class && let Some(span_end) = find_matching_span_end(html, span_start) {
+            out.push_str(&rem[..rel_span]);
+            let inner_start = span_start + gt_rel + 1;
+            let inner_end = span_end.saturating_sub(7).max(inner_start);
+            let inner = html.get(inner_start..inner_end).unwrap_or("");
+            out.push_str(&transform(open_tag, inner));
+            cursor = span_end;
+            continue;
+        }
+        let advance = rel_span + 6;
+        out.push_str(&rem[..advance]);
+        cursor += advance;
+    }
+    out
+}
+
 /// Normalizes LynxChan `markdown` HTML before storage/rendering:
 /// - Collapses KaTeX `<span class="katex">` MathML + `aria-hidden="true"` subtrees to a single
 ///   LaTeX `<annotation>` (or single visible formula) so formulas never triple-render.
 /// - Strips any remaining `<span ... aria-hidden="true">...</span>` subtrees.
+/// - Preserves `8chan.moe` rich comment spans (`redText` -> `==...==`, `spoiler` -> `[spoiler]...[/spoiler]`,
+///   `inlineCode`/`blockCode` -> `[code]...[/code]`, `diceRoll` -> `🎲 [...]`) so `ChanIcedView` and
+///   `ChanEguiView` style them cleanly alongside `>greentext`, `<pinktext`, and `>>quote` links.
 /// - Restores LynxChan's `&#8216;` apostrophe mangling inside `http://`/`https://` URLs back to ASCII `'`.
 pub fn sanitize_markup_for_lynxchan(raw_html: &str) -> String {
     let mut current = unmangle_lynxchan_urls_in_html(raw_html);
@@ -2074,8 +2264,11 @@ pub fn sanitize_markup_for_lynxchan(raw_html: &str) -> String {
             if let Some(span_end) = find_matching_span_end(&current, span_start) {
                 let subtree = &current[span_start..span_end];
                 if let Some(ann_pos) = subtree.find("<annotation")
-                    && let Some(after_ann_open) = subtree.get(ann_pos..).and_then(|s| s.find('>').map(|g| ann_pos + g + 1))
-                    && let Some(ann_close_rel) = subtree.get(after_ann_open..).and_then(|s| s.find("</annotation>"))
+                    && let Some(after_ann_open) = subtree
+                        .get(ann_pos..)
+                        .and_then(|s| s.find('>').map(|g| ann_pos + g + 1))
+                    && let Some(ann_close_rel) =
+                        subtree.get(after_ann_open..).and_then(|s| s.find("</annotation>"))
                 {
                     collapsed.push_str(&subtree[after_ann_open..after_ann_open + ann_close_rel]);
                 } else {
@@ -2116,15 +2309,200 @@ pub fn sanitize_markup_for_lynxchan(raw_html: &str) -> String {
         current = stripped;
     }
 
+    current = rewrite_span_with_class(&current, "inlineCode", |_open_tag, inner| {
+        inner
+            .split('\n')
+            .map(|ln| {
+                if ln.is_empty() {
+                    String::new()
+                } else {
+                    format!("[code]{ln}[/code]")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    current = rewrite_span_with_class(&current, "blockCode", |_open_tag, inner| {
+        inner
+            .split('\n')
+            .map(|ln| {
+                if ln.is_empty() {
+                    String::new()
+                } else {
+                    format!("[code]{ln}[/code]")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    current = rewrite_span_with_class(&current, "redText", |_open_tag, inner| {
+        if inner.starts_with("==") && inner.ends_with("==") {
+            inner.to_string()
+        } else {
+            format!("=={inner}==")
+        }
+    });
+    current = rewrite_span_with_class(&current, "spoiler", |_open_tag, inner| {
+        if inner.starts_with("[spoiler]") {
+            inner.to_string()
+        } else {
+            format!("[spoiler]{inner}[/spoiler]")
+        }
+    });
+    current = rewrite_span_with_class(&current, "diceRoll", |open_tag, inner| {
+        let title = extract_span_attr(open_tag, "title")
+            .map(decode_html_entities)
+            .unwrap_or_default();
+        let trimmed_title = title.trim();
+        if trimmed_title.is_empty() {
+            format!("🎲 [{inner}]")
+        } else {
+            format!("🎲 [{inner} ({trimmed_title})]")
+        }
+    });
+
     current
+}
+
+fn is_known_html_tag_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "a" | "abbr"
+            | "annotation"
+            | "b"
+            | "blockquote"
+            | "br"
+            | "cite"
+            | "code"
+            | "del"
+            | "div"
+            | "em"
+            | "font"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "hr"
+            | "i"
+            | "img"
+            | "ins"
+            | "kbd"
+            | "li"
+            | "mark"
+            | "math"
+            | "mi"
+            | "mn"
+            | "mo"
+            | "mover"
+            | "mpadded"
+            | "mphantom"
+            | "mroot"
+            | "mrow"
+            | "ms"
+            | "mspace"
+            | "msqrt"
+            | "mstyle"
+            | "msub"
+            | "msubsup"
+            | "msup"
+            | "mtable"
+            | "mtd"
+            | "mtext"
+            | "mtr"
+            | "munder"
+            | "munderover"
+            | "ol"
+            | "p"
+            | "path"
+            | "pre"
+            | "q"
+            | "rp"
+            | "rt"
+            | "ruby"
+            | "s"
+            | "samp"
+            | "semantics"
+            | "small"
+            | "span"
+            | "strike"
+            | "strong"
+            | "sub"
+            | "sup"
+            | "svg"
+            | "table"
+            | "tbody"
+            | "td"
+            | "th"
+            | "thead"
+            | "tr"
+            | "tt"
+            | "u"
+            | "ul"
+            | "var"
+            | "wbr"
+    )
+}
+
+fn html_tag_len_at(rem: &str) -> Option<usize> {
+    if !rem.starts_with('<') {
+        return None;
+    }
+    if rem.starts_with("<!--") {
+        return rem.find("-->").map(|idx| idx + 3);
+    }
+    let after_lt = rem.get(1..)?;
+    let (slash_len, name_src) = match after_lt.strip_prefix('/') {
+        Some(r) => (1usize, r),
+        None => (0usize, after_lt),
+    };
+    let first_byte = name_src.as_bytes().first().copied()?;
+    if !first_byte.is_ascii_alphabetic() {
+        return None;
+    }
+    let name_len = name_src
+        .as_bytes()
+        .iter()
+        .take_while(|b| b.is_ascii_alphanumeric() || **b == b'-')
+        .count();
+    let tag_name = name_src.get(..name_len)?;
+    let after_name = name_src.get(name_len..)?;
+    let known = is_known_html_tag_name(tag_name);
+
+    if after_name.starts_with('>') {
+        return known.then_some(1 + slash_len + name_len + 1);
+    }
+    if after_name.starts_with("/>") {
+        return known.then_some(1 + slash_len + name_len + 2);
+    }
+    let next_ch = after_name.chars().next()?;
+    if !next_ch.is_ascii_whitespace() {
+        return None;
+    }
+    let stop_idx = after_name.find(['>', '<', '\n'])?;
+    if after_name.as_bytes().get(stop_idx).copied() != Some(b'>') {
+        return None;
+    }
+    let attr_slice = &after_name[..stop_idx];
+    if known || attr_slice.contains('=') {
+        Some(1 + slash_len + name_len + stop_idx + 1)
+    } else {
+        None
+    }
 }
 
 /// Cleans raw 4chan or LynxChan HTML comment into formatted text with newlines and all HTML entities decoded.
 pub fn clean_html_comment(raw: &str) -> String {
-    let normalized = if raw.contains("katex")
+    let needs_lynx_sanitize = raw.contains("katex")
         || raw.contains("aria-hidden=\"true\"")
         || raw.contains("&#8216;")
-    {
+        || raw.contains("redText")
+        || raw.contains("class=\"spoiler\"")
+        || raw.contains("inlineCode")
+        || raw.contains("blockCode")
+        || raw.contains("diceRoll");
+    let normalized = if needs_lynx_sanitize {
         std::borrow::Cow::Owned(sanitize_markup_for_lynxchan(raw))
     } else {
         std::borrow::Cow::Borrowed(raw)
@@ -2137,15 +2515,23 @@ pub fn clean_html_comment(raw: &str) -> String {
         .replace("</p>", "\n");
 
     let mut out = String::with_capacity(formatted.len());
-    let mut in_tag = false;
+    let mut cursor = 0usize;
 
-    for ch in formatted.chars() {
-        if ch == '<' {
-            in_tag = true;
-        } else if ch == '>' && in_tag {
-            in_tag = false;
-        } else if !in_tag {
+    while let Some(rem) = formatted.get(cursor..) {
+        if rem.is_empty() {
+            break;
+        }
+        if rem.starts_with('<')
+            && let Some(tag_len) = html_tag_len_at(rem)
+        {
+            cursor += tag_len;
+            continue;
+        }
+        if let Some(ch) = rem.chars().next() {
             out.push(ch);
+            cursor += ch.len_utf8();
+        } else {
+            break;
         }
     }
 
@@ -2514,6 +2900,317 @@ pub fn tokenize_comment_line<'a>(line: &'a str) -> Vec<CommentToken<'a>> {
         .into_iter()
         .map(|s| s.token)
         .collect()
+}
+
+/// Visual text style for `8chan.moe` (LynxChan + Aleph) and 4chan rich comment segments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RichCommentStyle {
+    Normal,
+    Greentext,
+    Pinktext,
+    Redtext,
+    Spoiler,
+    Code,
+    DiceRoll,
+}
+
+/// A byte-indexed rich comment span combining interactive [`CommentToken`]s (`Quote`, `Url`)
+/// with [`RichCommentStyle`] (`Greentext`, `Pinktext`, `Redtext`, `Spoiler`, `Code`, `DiceRoll`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RichCommentSpan<'a> {
+    pub range: std::ops::Range<usize>,
+    pub style: RichCommentStyle,
+    pub token: CommentToken<'a>,
+}
+
+fn find_ascii_ci(haystack: &str, needle_lower: &str) -> Option<usize> {
+    let hb = haystack.as_bytes();
+    let nb = needle_lower.as_bytes();
+    if nb.is_empty() || hb.len() < nb.len() {
+        return None;
+    }
+    for i in 0..=(hb.len() - nb.len()) {
+        if haystack.is_char_boundary(i)
+            && haystack.is_char_boundary(i + nb.len())
+            && hb[i..i + nb.len()].eq_ignore_ascii_case(nb)
+        {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn scan_inline_rich_intervals(
+    line: &str,
+    start_from: usize,
+    url_ranges: &[std::ops::Range<usize>],
+    in_multiline_code: &mut bool,
+) -> Vec<(std::ops::Range<usize>, RichCommentStyle)> {
+    let mut intervals = Vec::new();
+    let mut i = start_from;
+    let len = line.len();
+    let dice_prefix = "🎲 [";
+
+    while i < len {
+        if !line.is_char_boundary(i) {
+            i += 1;
+            continue;
+        }
+        if let Some(u_range) = url_ranges.iter().find(|r| r.contains(&i)) {
+            i = u_range.end.max(i + 1);
+            continue;
+        }
+        let Some(rem) = line.get(i..) else {
+            break;
+        };
+
+        // 1. `[code]...[/code]` (supports multi-line continuation across lines)
+        if rem.len() >= 6
+            && rem.is_char_boundary(6)
+            && rem.as_bytes()[..6].eq_ignore_ascii_case(b"[code]")
+        {
+            let body_rem = &rem[6..];
+            if let Some(rel_close) = find_ascii_ci(body_rem, "[/code]") {
+                let end = i + 6 + rel_close + 7;
+                intervals.push((i..end, RichCommentStyle::Code));
+                i = end;
+                continue;
+            }
+            intervals.push((i..len, RichCommentStyle::Code));
+            *in_multiline_code = true;
+            break;
+        }
+
+        // 2. `[spoiler]...[/spoiler]`
+        if rem.len() >= 9
+            && rem.is_char_boundary(9)
+            && rem.as_bytes()[..9].eq_ignore_ascii_case(b"[spoiler]")
+        {
+            let body_rem = &rem[9..];
+            if let Some(rel_close) = find_ascii_ci(body_rem, "[/spoiler]")
+                && rel_close > 0
+            {
+                let end = i + 9 + rel_close + 10;
+                intervals.push((i..end, RichCommentStyle::Spoiler));
+                i = end;
+                continue;
+            }
+        }
+
+        // 3. `**spoiler**`
+        if let Some(after_open) = rem.strip_prefix("**")
+            && !after_open.starts_with('*')
+        {
+            let mut search_rel = 0usize;
+            let mut found_end = None;
+            while let Some(sub) = after_open.get(search_rel..) {
+                let Some(pos) = sub.find("**") else {
+                    break;
+                };
+                let abs_close = i + 2 + search_rel + pos;
+                if url_ranges.iter().any(|r| r.contains(&abs_close)) {
+                    search_rel += pos + 2;
+                    continue;
+                }
+                if search_rel + pos > 0 {
+                    found_end = Some(abs_close + 2);
+                }
+                break;
+            }
+            if let Some(end) = found_end {
+                intervals.push((i..end, RichCommentStyle::Spoiler));
+                i = end;
+                continue;
+            }
+        }
+
+        // 4. `==redtext==`
+        if let Some(after_open) = rem.strip_prefix("==")
+            && !after_open.starts_with('=')
+        {
+            let mut search_rel = 0usize;
+            let mut found_end = None;
+            while let Some(sub) = after_open.get(search_rel..) {
+                let Some(pos) = sub.find("==") else {
+                    break;
+                };
+                let abs_close = i + 2 + search_rel + pos;
+                if url_ranges.iter().any(|r| r.contains(&abs_close)) {
+                    search_rel += pos + 2;
+                    continue;
+                }
+                if search_rel + pos > 0 {
+                    found_end = Some(abs_close + 2);
+                }
+                break;
+            }
+            if let Some(end) = found_end {
+                intervals.push((i..end, RichCommentStyle::Redtext));
+                i = end;
+                continue;
+            }
+        }
+
+        // 5. Server-evaluated dice roll `🎲 [2d6+1 = 7 (2, 4)]`
+        if let Some(after_dice) = rem.strip_prefix(dice_prefix)
+            && let Some(close_rel) = after_dice.find(']')
+            && close_rel > 0
+        {
+            let end = i + dice_prefix.len() + close_rel + 1;
+            intervals.push((i..end, RichCommentStyle::DiceRoll));
+            i = end;
+            continue;
+        }
+
+        // 6. Raw LynxChan dice syntax `/roll{2d6+1}`
+        if rem.len() >= 6
+            && rem.is_char_boundary(6)
+            && rem.as_bytes()[..6].eq_ignore_ascii_case(b"/roll{")
+            && let Some(close_rel) = rem[6..].find('}')
+            && close_rel > 0
+        {
+            let end = i + 6 + close_rel + 1;
+            intervals.push((i..end, RichCommentStyle::DiceRoll));
+            i = end;
+            continue;
+        }
+
+        let step = rem.chars().next().map_or(1, char::len_utf8);
+        i += step;
+    }
+
+    intervals
+}
+
+/// Tokenizes a single cleaned comment line into byte-indexed [`RichCommentSpan`]s, tracking
+/// multi-line `[code]...[/code]` blocks via `in_multiline_code` while preserving `>>quote` and
+/// `http(s)://` URL hit-testing alongside `>greentext`, `<pinktext`, `==redtext==`,
+/// `[spoiler]`/`**spoiler**`, `[code]`, and `/roll` dice results.
+pub fn tokenize_rich_comment_line<'a>(
+    line: &'a str,
+    in_multiline_code: &mut bool,
+) -> Vec<RichCommentSpan<'a>> {
+    if line.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let mut scan_start = 0usize;
+
+    if *in_multiline_code {
+        if let Some(rel_close) = find_ascii_ci(line, "[/code]") {
+            let close_end = rel_close + 7;
+            if let Some(prefix) = line.get(..close_end)
+                && !prefix.is_empty()
+            {
+                out.push(RichCommentSpan {
+                    range: 0..close_end,
+                    style: RichCommentStyle::Code,
+                    token: CommentToken::Text(prefix),
+                });
+            }
+            *in_multiline_code = false;
+            scan_start = close_end;
+            if scan_start >= line.len() {
+                return out;
+            }
+        } else {
+            out.push(RichCommentSpan {
+                range: 0..line.len(),
+                style: RichCommentStyle::Code,
+                token: CommentToken::Text(line),
+            });
+            return out;
+        }
+    }
+
+    let trimmed = line.get(scan_start..).unwrap_or("").trim();
+    let base_style = if scan_start == 0 && trimmed.starts_with('>') && !trimmed.starts_with(">>") {
+        RichCommentStyle::Greentext
+    } else if scan_start == 0 && trimmed.starts_with('<') && !trimmed.starts_with("<<") {
+        RichCommentStyle::Pinktext
+    } else {
+        RichCommentStyle::Normal
+    };
+
+    let tail = match line.get(scan_start..) {
+        Some(t) if !t.is_empty() => t,
+        _ => return out,
+    };
+    let base_spans: Vec<CommentSpan<'a>> = tokenize_comment_spans(tail)
+        .into_iter()
+        .map(|s| CommentSpan {
+            range: (scan_start + s.range.start)..(scan_start + s.range.end),
+            token: s.token,
+        })
+        .collect();
+
+    let url_ranges: Vec<std::ops::Range<usize>> = base_spans
+        .iter()
+        .filter(|s| matches!(s.token, CommentToken::Url { .. }))
+        .map(|s| s.range.clone())
+        .collect();
+
+    let rich_intervals =
+        scan_inline_rich_intervals(line, scan_start, &url_ranges, in_multiline_code);
+
+    for span in base_spans {
+        match span.token {
+            CommentToken::Quote { .. } | CommentToken::Url { .. } => {
+                out.push(RichCommentSpan {
+                    range: span.range,
+                    style: base_style,
+                    token: span.token,
+                });
+            }
+            CommentToken::Text(_) => {
+                let mut cur = span.range.start;
+                let end = span.range.end;
+                while cur < end {
+                    if let Some((iv_range, iv_style)) =
+                        rich_intervals.iter().find(|(r, _)| r.start <= cur && cur < r.end)
+                    {
+                        let seg_end = iv_range.end.min(end);
+                        if let Some(sub) = line.get(cur..seg_end)
+                            && !sub.is_empty()
+                        {
+                            out.push(RichCommentSpan {
+                                range: cur..seg_end,
+                                style: *iv_style,
+                                token: CommentToken::Text(sub),
+                            });
+                        }
+                        cur = seg_end;
+                    } else {
+                        let next_iv_start = rich_intervals
+                            .iter()
+                            .filter(|(r, _)| r.start > cur && r.start < end)
+                            .map(|(r, _)| r.start)
+                            .min()
+                            .unwrap_or(end);
+                        if let Some(sub) = line.get(cur..next_iv_start)
+                            && !sub.is_empty()
+                        {
+                            out.push(RichCommentSpan {
+                                range: cur..next_iv_start,
+                                style: base_style,
+                                token: CommentToken::Text(sub),
+                            });
+                        }
+                        cur = next_iv_start;
+                    }
+                }
+            }
+        }
+    }
+
+    out
+}
+
+/// Stateless single-line rich comment tokenizer (for per-line highlighters such as [`ChanLineHighlighter`]).
+pub fn tokenize_rich_line<'a>(line: &'a str) -> Vec<RichCommentSpan<'a>> {
+    let mut in_code = false;
+    tokenize_rich_comment_line(line, &mut in_code)
 }
 
 /// Extracts the link or quote target at a given character column in a line of text.

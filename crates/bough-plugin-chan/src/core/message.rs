@@ -114,7 +114,19 @@ pub enum ArchiveMessage {
         thread_no: u64,
         title: String,
     },
+    OpenThreadOnSite {
+        site: String,
+        board_code: String,
+        thread_no: u64,
+        title: String,
+    },
     OpenThreadBackground {
+        board_code: String,
+        thread_no: u64,
+        title: String,
+    },
+    OpenThreadBackgroundOnSite {
+        site: String,
         board_code: String,
         thread_no: u64,
         title: String,
@@ -123,7 +135,15 @@ pub enum ArchiveMessage {
         board_code: String,
         thread_no: u64,
     },
+    DeleteThreadForSite {
+        site: String,
+        board_code: String,
+        thread_no: u64,
+    },
     FilterChanged(String),
+    SiteSelected(String),
+    ToggleSitePicker,
+    CloseSitePicker,
     BoardSelected(String),
     ToggleBoardPicker,
     CloseBoardPicker,
@@ -145,7 +165,24 @@ pub enum PostStreamMessage {
     ToggleAutoUpdate,
     BackToBoard,
     ToggleExpandMedia(Vec<u64>),
+    ToggleExpandAttachment {
+        path: Vec<u64>,
+        attachment_idx: usize,
+    },
     ToggleZoomMedia(Vec<u64>),
+    ToggleZoomAttachment {
+        path: Vec<u64>,
+        attachment_idx: usize,
+    },
+    SelectAttachment {
+        path: Vec<u64>,
+        attachment_idx: usize,
+    },
+    FocusGalleryAttachment {
+        post_idx: usize,
+        post_key: u64,
+        attachment_idx: usize,
+    },
     PlayVideo(String),
     StopVideo,
     CloseOverlay,
@@ -168,11 +205,21 @@ pub enum PostStreamMessage {
         target: QuoteTarget,
     },
     OpenMediaExternal(u64),
+    OpenAttachmentExternal {
+        post_no: u64,
+        attachment_idx: usize,
+    },
     SelectPostAndSwitchView {
         post_no: u64,
         mode: ThreadViewMode,
     },
     OpenThread {
+        board_code: String,
+        thread_no: u64,
+        post_no: u64,
+    },
+    OpenThreadOnSite {
+        site: Option<String>,
         board_code: String,
         thread_no: u64,
         post_no: u64,
@@ -438,9 +485,17 @@ pub enum Message {
         tab_id: TabId,
         result: Result<(Vec<ArchivedThreadRecord>, Vec<String>), String>,
     },
+    ArchiveThreadsFilteredLoaded {
+        tab_id: TabId,
+        result: Result<crate::model::archive_store::FilteredArchiveListing, String>,
+    },
     ArchiveRescanComplete {
         tab_id: TabId,
         result: Result<(ScanReport, Vec<ArchivedThreadRecord>, Vec<String>), String>,
+    },
+    ArchiveRescanFilteredComplete {
+        tab_id: TabId,
+        result: Result<crate::model::archive_store::FilteredArchiveRescanListing, String>,
     },
     OpenArchive {
         board_code: Option<String>,

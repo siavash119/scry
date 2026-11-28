@@ -27,6 +27,8 @@ pub enum ChanRoute {
     },
     Archive {
         board_code: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        site: Option<String>,
     },
     Custom {
         url: String,
@@ -35,12 +37,13 @@ pub enum ChanRoute {
 }
 
 impl ChanRoute {
-    /// Returns the normalized [`SiteId`] for board/catalog/thread routes (defaulting empty/4chan aliases to `"4chan"`).
+    /// Returns the normalized [`SiteId`] for board/catalog/thread routes (or explicit site-filtered `Archive` routes).
     pub fn effective_site_id(&self) -> Option<SiteId> {
         let raw = match self {
             Self::Board { site, .. } | Self::Thread { site, .. } | Self::Catalog { site, .. } => {
                 site.trim()
             }
+            Self::Archive { site: Some(s), .. } if !s.trim().is_empty() => s.trim(),
             Self::Archive { .. } | Self::Custom { .. } => return None,
         };
         if raw.is_empty()
@@ -86,8 +89,19 @@ impl ChanRoute {
             }
             Self::Archive {
                 board_code: Some(b),
+                site: Some(s),
+            } if !s.trim().is_empty() => Some(format!("{}:/{}/archive", s.trim(), b)),
+            Self::Archive {
+                board_code: None,
+                site: Some(s),
+            } if !s.trim().is_empty() => Some(format!("{}:archive", s.trim())),
+            Self::Archive {
+                board_code: Some(b),
+                ..
             } => Some(format!("/{}/archive", b)),
-            Self::Archive { board_code: None } => Some("archive".to_string()),
+            Self::Archive {
+                board_code: None, ..
+            } => Some("archive".to_string()),
             Self::Custom { url, .. } => Some(url.clone()),
         }
     }
@@ -152,8 +166,19 @@ impl RouteMeta for ChanRoute {
             }
             Self::Archive {
                 board_code: Some(b),
+                site: Some(s),
+            } if !s.trim().is_empty() => Some(format!("{}:/{}/archive", s.trim(), b)),
+            Self::Archive {
+                board_code: None,
+                site: Some(s),
+            } if !s.trim().is_empty() => Some(format!("{}:archive", s.trim())),
+            Self::Archive {
+                board_code: Some(b),
+                ..
             } => Some(format!("/{}/archive", b)),
-            Self::Archive { board_code: None } => Some("archive".to_string()),
+            Self::Archive {
+                board_code: None, ..
+            } => Some("archive".to_string()),
             Self::Custom { url, .. } => Some(url.clone()),
         }
     }
@@ -176,8 +201,19 @@ impl RouteMeta for ChanRoute {
             Self::Catalog { board_code, .. } => format!("/{}/ - Catalog", board_code),
             Self::Archive {
                 board_code: Some(b),
+                site: Some(s),
+            } if !s.trim().is_empty() => format!("[{}] /{}/ - Archive", s.trim(), b),
+            Self::Archive {
+                board_code: None,
+                site: Some(s),
+            } if !s.trim().is_empty() => format!("[{}] Local Archive", s.trim()),
+            Self::Archive {
+                board_code: Some(b),
+                ..
             } => format!("/{}/ - Archive", b),
-            Self::Archive { board_code: None } => "Local Archive".to_string(),
+            Self::Archive {
+                board_code: None, ..
+            } => "Local Archive".to_string(),
             Self::Custom { url, title } => {
                 if title.trim().is_empty() {
                     url.clone()
@@ -241,6 +277,7 @@ pub trait ChanTabKindExt {
     ) -> Self;
     fn catalog(board_code: impl Into<String>, site: impl Into<String>) -> Self;
     fn archive(board_code: Option<String>) -> Self;
+    fn archive_for_site(site: Option<String>, board_code: Option<String>) -> Self;
     fn custom(url: impl Into<String>, title: impl Into<String>) -> Self;
 }
 
@@ -283,7 +320,14 @@ impl ChanTabKindExt for TabKind {
     }
 
     fn archive(board_code: Option<String>) -> Self {
-        Self::View(ChanRoute::Archive { board_code })
+        Self::View(ChanRoute::Archive {
+            board_code,
+            site: None,
+        })
+    }
+
+    fn archive_for_site(site: Option<String>, board_code: Option<String>) -> Self {
+        Self::View(ChanRoute::Archive { board_code, site })
     }
 
     fn custom(url: impl Into<String>, title: impl Into<String>) -> Self {
