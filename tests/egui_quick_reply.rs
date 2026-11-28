@@ -2286,13 +2286,21 @@ fn test_egui_quick_reply_min_dimensions_narrow_wrapping_and_dismissible_notifica
     );
 
     // Dock back into main window at exact 360x420 min size and verify both banners render & can be closed via `✕`!
-    press_key(
-        &mut shell,
+    shell.run_headless_frame(
         &ctx,
-        screen,
-        egui::Key::D,
-        egui::Modifiers {
-            alt: true,
+        egui::RawInput {
+            viewport_id: panel_vp,
+            screen_rect: Some(screen),
+            events: vec![egui::Event::Key {
+                key: egui::Key::D,
+                physical_key: Some(egui::Key::D),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers {
+                    alt: true,
+                    ..Default::default()
+                },
+            }],
             ..Default::default()
         },
     );

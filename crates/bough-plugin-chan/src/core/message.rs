@@ -288,7 +288,9 @@ pub enum QuickReplyMessage {
     FilePicked(Option<PathBuf>),
     PasteClipboardImage,
     PasteOrAttachClipboard,
+    PasteComposerClipboard,
     ClipboardTextCheckedForPaste(Option<String>),
+    ClipboardTextCheckedForComposerPaste(Option<String>),
     ClipboardPngPicked(Vec<u8>),
     RemoveAttachment(usize),
     MoveAttachment {

@@ -15,8 +15,36 @@ use rschan::gui::components::PostStreamMessage;
 use rschan::gui::components::board_view::BoardMessage;
 use rschan::model::settings::{SettingsMessage, SettingsNumericField};
 use rschan::gui::components::thread_view::ThreadViewMode;
-use rschan::model::command::{AppCommand, parse_key_command};
+use rschan::model::command::AppCommand;
 use rschan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
+
+fn parse_key_command(input: &KeyPressInput, is_input_focused: bool) -> Option<AppCommand> {
+    use rschan::bough_core::{
+        CompiledPluginKeybinds, KeySequenceState, SequenceMatchOutcome,
+        default_stream_keybind_specs,
+    };
+    use rschan::bough_runtime::PluginCore;
+    use std::collections::HashMap;
+
+    let empty = HashMap::new();
+    let chan_specs = rschan::ChanCore::new_plugin().keybind_specs();
+    let chan_compiled = CompiledPluginKeybinds::compile(&chan_specs, &empty);
+    let mut seq = KeySequenceState::default();
+    if let SequenceMatchOutcome::Matched(act) =
+        chan_compiled.match_input("chan", input, is_input_focused, &mut seq)
+    {
+        return AppCommand::from_action_name(&act);
+    }
+    let shared_specs = default_stream_keybind_specs();
+    let shared_compiled = CompiledPluginKeybinds::compile(&shared_specs, &empty);
+    let mut s_seq = KeySequenceState::default();
+    if let SequenceMatchOutcome::Matched(act) =
+        shared_compiled.match_input("shared", input, is_input_focused, &mut s_seq)
+    {
+        return AppCommand::from_action_name(&act);
+    }
+    None
+}
 
 #[test]
 fn test_iced_app_search_filter_and_view_mode_toggle() {
@@ -781,27 +809,25 @@ fn test_ui_settings_modal_keybind_updates_in_app() {
 
     // 2. Typing trailing commas works without being stripped in SettingsController draft state
     let _ = app.apply_settings(|ctrl, router| {
-        ctrl.set_plugin_keybind(CHAN_PLUGIN_ID, "navigate_next", "Ctrl+j,", router);
+        ctrl.set_plugin_keybind(CHAN_PLUGIN_ID, "copy_post_media", "Ctrl+p,", router);
         SettingsOutcome::none()
     });
     assert_eq!(
         app.settings()
-            .plugin_keybind_draft(CHAN_PLUGIN_ID, "navigate_next"),
-        Some("Ctrl+j,"),
+            .plugin_keybind_draft(CHAN_PLUGIN_ID, "copy_post_media"),
+        Some("Ctrl+p,"),
         "Comma in progress must not be stripped from UI text input"
     );
 
-    // 3. User finishes typing "Ctrl+j, Down":
-    let _ = app.apply_settings(|ctrl, router| {
-        ctrl.set_plugin_keybind(CHAN_PLUGIN_ID, "navigate_next", "Ctrl+j, Down", router);
+    // 3. User finishes typing "Ctrl+j, Down" for SharedKeybind stream_next:
+    let _ = app.apply_settings(|ctrl, _router| {
+        ctrl.set_stream_keybind("stream_next", "Ctrl+j, Down");
         SettingsOutcome::none()
     });
     assert!(
         app.shell_settings()
-            .plugin_keybinds
-            .get(CHAN_PLUGIN_ID)
-            .and_then(|m| m.get("navigate_next"))
-            .is_some()
+            .stream_keybinds
+            .contains_key("stream_next")
     );
 
     // Close settings window
@@ -842,6 +868,7 @@ fn test_ui_settings_modal_keybind_updates_in_app() {
         .request_reset(PendingSettingsReset::AllKeybindings);
     assert!(app.pending_settings_reset().is_some());
     let _ = app.apply_settings(|ctrl, router| ctrl.confirm_pending_reset(router));
+    assert!(!app.shell_settings().stream_keybinds.contains_key("stream_next"));
     assert!(!app.shell_settings().plugin_keybinds.contains_key(CHAN_PLUGIN_ID));
     assert!(matches!(
         app.settings_status(),
@@ -852,9 +879,9 @@ fn test_ui_settings_modal_keybind_updates_in_app() {
     app.settings_mut().dismiss_status();
     assert!(app.settings_status().is_none());
 
-    // 8. Custom keybindings for images only and gallery mode in thread view
+    // 8. Custom keybindings for images only (SharedKeybind toggle_media_only) and gallery mode (ChanPlugin) in thread view
     let _ = app.apply_settings(|ctrl, router| {
-        ctrl.set_plugin_keybind(CHAN_PLUGIN_ID, "toggle_images_only", "Ctrl+i, y", router);
+        ctrl.set_stream_keybind("toggle_media_only", "Ctrl+i, y");
         ctrl.set_plugin_keybind(CHAN_PLUGIN_ID, "toggle_gallery", "Ctrl+g, g", router);
         SettingsOutcome::none()
     });
@@ -2833,7 +2860,7 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
     });
     assert!(!app.is_settings_window_open());
 
-    // 4. Quick Reply Alt+s / Alt+p / Alt+f / Alt+i keyboard toggles
+    // 4. Quick Reply Alt+g / Alt+u / Alt+f / Alt+i PanelKeybind toggles
     let _ = app.cmd(AppCommand::ToggleQuickReply);
     assert!(app.tab(thread_tab_id).draft().is_open);
     assert!(app.is_quick_reply_panel_open());
@@ -2841,10 +2868,10 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
     assert!(!app.tab(thread_tab_id).draft().randomize_filename);
     assert!(!app.tab(thread_tab_id).draft().keep_open);
 
-    let _ = app.press_iced_key(&Key::Character("s".into()), &Code::KeyS, &Modifiers::ALT, true);
+    let _ = app.press_iced_key(&Key::Character("g".into()), &Code::KeyG, &Modifiers::ALT, true);
     assert!(app.tab(thread_tab_id).draft().options.contains("sage"));
 
-    let _ = app.press_iced_key(&Key::Character("p".into()), &Code::KeyP, &Modifiers::ALT, true);
+    let _ = app.press_iced_key(&Key::Character("u".into()), &Code::KeyU, &Modifiers::ALT, true);
     assert!(app.tab(thread_tab_id).draft().spoiler);
 
     let _ = app.press_iced_key(&Key::Character("f".into()), &Code::KeyF, &Modifiers::ALT, true);

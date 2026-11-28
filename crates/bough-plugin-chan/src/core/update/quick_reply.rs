@@ -106,6 +106,26 @@ impl ChanCore {
         topo.active_tab
     }
 
+    pub fn open_quick_reply_target_tab_id(
+        tabs: &PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+    ) -> Option<TabId> {
+        if let Some(tid) = topo.active_tab
+            && tabs.get(tid).is_some_and(|s| s.draft().is_open)
+        {
+            return Some(tid);
+        }
+        topo.open_panels
+            .iter()
+            .filter(|p| p.panel_key == QUICK_REPLY_PANEL_KEY)
+            .find_map(|p| {
+                let tid = p.tab_id.or(p.pinned_tab_id)?;
+                tabs.get(tid)
+                    .is_some_and(|s| s.draft().is_open)
+                    .then_some(tid)
+            })
+    }
+
     pub fn effective_draft_site_id(
         &self,
         tabs: &PluginTabStore<TabSession>,
@@ -1757,6 +1777,59 @@ impl ChanCore {
                     );
                 }
                 PluginTask::none()
+            }
+            QuickReplyMessage::PasteComposerClipboard => {
+                if self.plugin_ctx.as_ref().is_some_and(|c| c.is_sandboxed)
+                    && let Some(ref payload) = self.last_clipboard_payload
+                {
+                    return match payload {
+                        ClipboardPayload::Text(txt) if !txt.is_empty() => {
+                            let clip_txt = txt.clone();
+                            tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                                d.insert_at_comment_cursor(&clip_txt);
+                                d.preview_mode = false;
+                            });
+                            PluginTask::none()
+                        }
+                        ClipboardPayload::RgbaImage { .. } => self
+                            .handle_quick_reply_message_for_tab(
+                                tabs,
+                                topo,
+                                out,
+                                Some(target_id),
+                                QuickReplyMessage::PasteClipboardImage,
+                            ),
+                        _ => PluginTask::none(),
+                    };
+                }
+                out.clipboard_reads.push(ClipboardReadRequest::new(
+                    ClipboardReadKind::Text,
+                    move |data| {
+                        let txt = data.text.filter(|s| !s.is_empty());
+                        Message::QuickReplyForTab(
+                            target_id,
+                            QuickReplyMessage::ClipboardTextCheckedForComposerPaste(txt),
+                        )
+                    },
+                ));
+                PluginTask::none()
+            }
+            QuickReplyMessage::ClipboardTextCheckedForComposerPaste(txt_opt) => {
+                if let Some(txt) = txt_opt {
+                    tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                        d.insert_at_comment_cursor(&txt);
+                        d.preview_mode = false;
+                    });
+                    PluginTask::none()
+                } else {
+                    self.handle_quick_reply_message_for_tab(
+                        tabs,
+                        topo,
+                        out,
+                        Some(target_id),
+                        QuickReplyMessage::PasteClipboardImage,
+                    )
+                }
             }
             QuickReplyMessage::SetCaptchaFocus(focused) => {
                 self.set_captcha_focus_for_tab(tabs, topo, out, target_id, focused)
