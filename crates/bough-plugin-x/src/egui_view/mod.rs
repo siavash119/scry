@@ -2380,7 +2380,9 @@ impl PluginView<XCore> for XEguiView {
 
     fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
         let vstate = self.ensure_stream_mut(intent.tab_id);
-        vstate.suppress_core_focus_clamp();
+        if !matches!(intent.op, bough_runtime::ScrollOp::ScrollBy(_)) {
+            vstate.suppress_core_focus_clamp();
+        }
         vstate.queue_scroll_intent(intent);
     }
 

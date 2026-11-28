@@ -460,14 +460,14 @@ async fn complete_mouseless_keybindings_operate_across_browsing_media_jump_list_
         Some(0)
     );
 
-    // Filter & View Mode keybinds: 'H' (Hide Reposts), 'i' (Media Only), 't' (Threaded <-> Flat), 'u' (Auto-Refresh)
+    // Filter & View Mode keybinds: 'H' (Hide Reposts), 'i' (Media Only), 'v' (Threaded <-> Flat), 'u' (Auto-Refresh)
     press_iced_key(
         &mut shell,
         KeyPressInput::char("H", DomainKeyCode::KeyH).with_shift(),
         false,
     );
     press_iced_key(&mut shell, KeyPressInput::char("i", DomainKeyCode::KeyI), false);
-    press_iced_key(&mut shell, KeyPressInput::char("t", DomainKeyCode::KeyT), false);
+    press_iced_key(&mut shell, KeyPressInput::char("v", DomainKeyCode::KeyV), false);
     press_iced_key(&mut shell, KeyPressInput::char("u", DomainKeyCode::KeyU), false);
     {
         let tstate = shell
@@ -671,7 +671,7 @@ async fn complete_mouseless_keybindings_operate_across_browsing_media_jump_list_
         .and_then(|t| t.active_tab_id)
         .expect("egui_tid");
 
-    // Send real egui key events ('H', 'u', 't', 'j') through egui_shell.run_headless_frame!
+    // Send real egui key events ('H', 'u', 'v', 'j') through egui_shell.run_headless_frame!
     egui_shell.run_headless_frame(
         &ctx,
         egui::RawInput {
@@ -702,8 +702,8 @@ async fn complete_mouseless_keybindings_operate_across_browsing_media_jump_list_
                     modifiers: egui::Modifiers::NONE,
                 },
                 egui::Event::Key {
-                    key: egui::Key::T,
-                    physical_key: Some(egui::Key::T),
+                    key: egui::Key::V,
+                    physical_key: Some(egui::Key::V),
                     pressed: true,
                     repeat: false,
                     modifiers: egui::Modifiers::NONE,
@@ -772,7 +772,7 @@ async fn x_composer_respects_user_rebindings_and_unbindings_over_non_x_tabs_with
         },
     );
 
-    // 1. Unbind `submit_composer` and `toggle_composer_long_form` (`""` -> `[]`)
+    // 1. Unbind `submit_composer` (SharedKeybind) and `toggle_composer_long_form` (X PanelKeybind) (`""` -> `[]`)
     let _ = shell.update(bough_iced::ShellMessage::Settings(
         bough_runtime::SettingsEvent::ui(
             bough_runtime::ShellSettingsMessage::SetPluginKeybind {
@@ -785,9 +785,8 @@ async fn x_composer_respects_user_rebindings_and_unbindings_over_non_x_tabs_with
     ));
     let _ = shell.update(bough_iced::ShellMessage::Settings(
         bough_runtime::SettingsEvent::ui(
-            bough_runtime::ShellSettingsMessage::SetPluginKeybind {
-                plugin_id: X_PLUGIN_ID.to_string(),
-                action_id: "submit_composer".to_string(),
+            bough_runtime::ShellSettingsMessage::SetStreamKeybind {
+                action_id: bough_core::STREAM_ACTION_SUBMIT_COMPOSER.to_string(),
                 raw_csv: String::new(),
             },
             false,
@@ -836,9 +835,8 @@ async fn x_composer_respects_user_rebindings_and_unbindings_over_non_x_tabs_with
     ));
     let _ = shell.update(bough_iced::ShellMessage::Settings(
         bough_runtime::SettingsEvent::ui(
-            bough_runtime::ShellSettingsMessage::SetPluginKeybind {
-                plugin_id: X_PLUGIN_ID.to_string(),
-                action_id: "submit_composer".to_string(),
+            bough_runtime::ShellSettingsMessage::SetStreamKeybind {
+                action_id: bough_core::STREAM_ACTION_SUBMIT_COMPOSER.to_string(),
                 raw_csv: "Ctrl+Shift+Enter".to_string(),
             },
             false,
@@ -1056,5 +1054,518 @@ async fn stream_jump_list_back_and_forward_restore_exact_scroll_y_and_egui_syncs
     assert!(
         synced_y > 20.0,
         "XEguiView must sync positive viewport scroll_y back to XCore tab.stream.scroll_y, got {synced_y}"
+    );
+}
+
+#[tokio::test]
+async fn shared_stream_parity_g_top_t_b_align_scroll_page_alt_e_all_media_copy_text_and_mouse_nav() {
+    use bough_core::VIRTUAL_STREAM_CARD_SPACING;
+    use bough_plugin_x::model::post::XNestedPath;
+    use bough_runtime::{
+        ClipboardPayload, PluginCore, PluginEvent, PluginInputEvent, PluginStateRef,
+        PluginTopology, PluginUpdateContext, ScrollAlignMode, ScrollOp, ScrollSlot,
+    };
+
+    let (origin, _stats) = spawn_keybind_mock_server().await;
+
+    // 1. Iced BrowserShell: test single-stroke `g`, `Alt+e` multi-tile expand, `E` stream-wide expand,
+    //    `y` copy text, `ArrowDown`/`ArrowUp`, `Ctrl+d`/`Ctrl+u`, `t`/`b` align edge, and `MouseNav`!
+    let sandbox = TestSandbox::new("x_shared_stream_parity_iced");
+    let profile = bough_iced::ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
+    let router = bough_iced::ViewRouter::new()
+        .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin)));
+    let (mut shell, _) = bough_iced::BrowserShell::new(profile, router);
+    shell.enable_headless_task_capture();
+    if let Some(core) = shell.plugin_mut::<XPlugin>(X_PLUGIN_ID) {
+        core.cookie_store
+            .import_from_raw_str("auth_token=tok_sp; ct0=csrf_sp; twid=u%3D4242", false);
+    }
+
+    let _ = shell.update(bough_iced::ShellMessage::Sidebar(
+        bough_iced::SidebarMessage::UrlInputChanged("https://x.com/focal_bob/status/902".into()),
+    ));
+    let _ = shell.update(bough_iced::ShellMessage::Sidebar(
+        bough_iced::SidebarMessage::UrlSubmitted,
+    ));
+    shell.settle_plugin_tasks_async().await;
+    let tid = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("tid");
+
+    // Focal post 902 starts at idx 1 (`m_902_0` and `m_902_1` images).
+    // Press `Alt+e` (`toggle_post_attachments_expand`) -> expands BOTH image tiles on post 902 and downloads `:orig`!
+    press_iced_key(
+        &mut shell,
+        KeyPressInput::char("e", DomainKeyCode::KeyE).with_alt(),
+        false,
+    );
+    shell.settle_plugin_tasks_async().await;
+    {
+        let tstate = shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .expect("tstate");
+        assert_eq!(
+            tstate
+                .stream
+                .media_expansion_mode(902, Some(&XSubKey::MediaTile(0))),
+            MediaExpansionMode::Fit,
+            "Alt+e must expand image tile 0 on focused post"
+        );
+        assert_eq!(
+            tstate
+                .stream
+                .media_expansion_mode(902, Some(&XSubKey::MediaTile(1))),
+            MediaExpansionMode::Fit,
+            "Alt+e must expand image tile 1 on focused post"
+        );
+        assert!(
+            tstate.media_origs.contains_key("m_902_0") && tstate.media_origs.contains_key("m_902_1"),
+            "Alt+e must download :orig media for all expanded tiles"
+        );
+    }
+
+    // Press `Alt+e` again -> collapses both tiles on post 902 back to Thumbnail!
+    press_iced_key(
+        &mut shell,
+        KeyPressInput::char("e", DomainKeyCode::KeyE).with_alt(),
+        false,
+    );
+    {
+        let tstate = shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .expect("tstate");
+        assert_eq!(
+            tstate
+                .stream
+                .media_expansion_mode(902, Some(&XSubKey::MediaTile(0))),
+            MediaExpansionMode::Thumbnail
+        );
+        assert_eq!(
+            tstate
+                .stream
+                .media_expansion_mode(902, Some(&XSubKey::MediaTile(1))),
+            MediaExpansionMode::Thumbnail
+        );
+    }
+
+    // Move focus to post 901 (idx 0, no media) via single-stroke `g` (`stream_top`)!
+    let _ = shell.send_plugin_message::<XPlugin>(
+        X_PLUGIN_ID,
+        XMessage::StreamFocusSynced {
+            tab_id: tid,
+            focused_idx: 1,
+            sub_focus: None,
+            scroll_y: 190.0,
+        },
+    );
+    press_iced_key(&mut shell, KeyPressInput::char("g", DomainKeyCode::KeyG), false);
+    assert_eq!(
+        shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .map(|s| s.stream.focused_idx),
+        Some(0),
+        "Single-stroke `g` must jump immediately to top item (idx 0)"
+    );
+
+    // Press `E` (`toggle_all_inline_expand`) while focused on post 901 -> expands all visible images in stream (post 902's 2 tiles)!
+    press_iced_key(
+        &mut shell,
+        KeyPressInput::char("E", DomainKeyCode::KeyE).with_shift(),
+        false,
+    );
+    {
+        let tstate = shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .expect("tstate");
+        assert_eq!(
+            tstate
+                .stream
+                .media_expansion_mode(902, Some(&XSubKey::MediaTile(0))),
+            MediaExpansionMode::Fit,
+            "E must expand all visible image tiles across the stream"
+        );
+        assert_eq!(
+            tstate
+                .stream
+                .media_expansion_mode(902, Some(&XSubKey::MediaTile(1))),
+            MediaExpansionMode::Fit
+        );
+    }
+    // Press `E` again -> collapses all stream media!
+    press_iced_key(
+        &mut shell,
+        KeyPressInput::char("E", DomainKeyCode::KeyE).with_shift(),
+        false,
+    );
+    {
+        let tstate = shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .expect("tstate");
+        assert_eq!(
+            tstate
+                .stream
+                .media_expansion_mode(902, Some(&XSubKey::MediaTile(0))),
+            MediaExpansionMode::Thumbnail
+        );
+        assert_eq!(
+            tstate
+                .stream
+                .media_expansion_mode(902, Some(&XSubKey::MediaTile(1))),
+            MediaExpansionMode::Thumbnail
+        );
+    }
+
+    // Press `y` (`copy_post_text`) on post 901 -> copies post 901's text to clipboard!
+    press_iced_key(&mut shell, KeyPressInput::char("y", DomainKeyCode::KeyY), false);
+    assert_eq!(
+        shell.shell_core().sandbox_clipboard(),
+        Some(&ClipboardPayload::Text("Root ancestor post 901".to_string())),
+        "`y` must copy focused XPost text to clipboard"
+    );
+
+    // Mouse Back (`ShellMessage::MouseBack(None)`) & Mouse Forward (`ShellMessage::MouseForward(None)`)
+    // restore the jump recorded by `g` (`idx 1`, `scroll_y == 190.0`) and step forward back to `idx 0`!
+    let _ = shell.update(bough_iced::ShellMessage::MouseBack(None));
+    assert_eq!(
+        shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .map(|s| (s.stream.focused_idx, s.stream.scroll_y)),
+        Some((1, 190.0)),
+        "MouseNav Back must step StreamJumpList backward identically to Ctrl+o"
+    );
+    let _ = shell.update(bough_iced::ShellMessage::MouseForward(None));
+    assert_eq!(
+        shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .map(|s| (s.stream.focused_idx, s.stream.scroll_y)),
+        Some((0, 0.0)),
+        "MouseNav Forward must step StreamJumpList forward identically to Ctrl+i"
+    );
+
+    // Verify `t` (`stream_align_top`), `b` (`stream_align_bottom`), `ArrowDown`/`ArrowUp` (`±80px`),
+    // `Ctrl+d`/`Ctrl+u` (`±0.8 * viewport_height.max(400.0)`), nested-post `t`/`b` & `y`, and empty-text URL fallback!
+    {
+        let ws = shell.shell_core().workspace().clone();
+        let mut media = bough_runtime::MediaStore::new();
+        let mut tabs = shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("tabs").clone();
+        let core = shell.plugin_mut::<XPlugin>(X_PLUGIN_ID).expect("core");
+        if let Some(tab) = tabs.get_mut(tid) {
+            tab.stream.focused_idx = 1; // post 902
+            tab.stream.sub_focus = None;
+            tab.stream.scroll_y = 100.0;
+            tab.stream.viewport_height = 600.0;
+        }
+        let ctx = PluginUpdateContext {
+            active_tab: Some(tid),
+            ..Default::default()
+        };
+
+        let out_t = core.on_event(
+            ctx,
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(tid), &[]),
+                media: &mut media,
+            },
+            PluginEvent::KeybindAction(bough_core::STREAM_ACTION_ALIGN_TOP.to_string()),
+        );
+        assert!(
+            matches!(
+                out_t.scroll_intents.as_slice(),
+                [si] if si.op == ScrollOp::AlignItem {
+                    item_key: 902,
+                    sub_path: None,
+                    slot: ScrollSlot::Card,
+                    mode: ScrollAlignMode::AlignEdge { align_top: true },
+                }
+            ),
+            "t must emit AlignEdge(top) for focused root card, got {:?}",
+            out_t.scroll_intents
+        );
+
+        let out_b = core.on_event(
+            ctx,
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(tid), &[]),
+                media: &mut media,
+            },
+            PluginEvent::KeybindAction(bough_core::STREAM_ACTION_ALIGN_BOTTOM.to_string()),
+        );
+        assert!(
+            matches!(
+                out_b.scroll_intents.as_slice(),
+                [si] if si.op == ScrollOp::AlignItem {
+                    item_key: 902,
+                    sub_path: None,
+                    slot: ScrollSlot::Card,
+                    mode: ScrollAlignMode::AlignEdge { align_top: false },
+                }
+            ),
+            "b must emit AlignEdge(bottom) for focused root card, got {:?}",
+            out_b.scroll_intents
+        );
+
+        // Nested card sub_focus `[902, 903]` -> `t` aligns sub_path `[902, 903]` and `y` copies post 903 text!
+        let nested_path = XNestedPath::from_slice(&[902, 903]).expect("path");
+        if let Some(tab) = tabs.get_mut(tid) {
+            tab.nested_expansions.push((XNestedPath::root(902), 903));
+            tab.stream.sub_focus = Some(XSubKey::NestedPost {
+                path: nested_path,
+                media_tile: None,
+            });
+        }
+        let out_nested_t = core.on_event(
+            ctx,
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(tid), &[]),
+                media: &mut media,
+            },
+            PluginEvent::KeybindAction(bough_core::STREAM_ACTION_ALIGN_TOP.to_string()),
+        );
+        assert!(
+            matches!(
+                out_nested_t.scroll_intents.as_slice(),
+                [si] if si.op == ScrollOp::AlignItem {
+                    item_key: 902,
+                    sub_path: Some(vec![902, 903]),
+                    slot: ScrollSlot::Card,
+                    mode: ScrollAlignMode::AlignEdge { align_top: true },
+                }
+            ),
+            "t on focused nested card must emit AlignEdge(top) with sub_path, got {:?}",
+            out_nested_t.scroll_intents
+        );
+
+        let out_nested_y = core.on_event(
+            ctx,
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(tid), &[]),
+                media: &mut media,
+            },
+            PluginEvent::KeybindAction(bough_core::STREAM_ACTION_COPY_TEXT.to_string()),
+        );
+        assert_eq!(
+            out_nested_y.clipboard_write,
+            Some(ClipboardPayload::Text(
+                "Reply quoting ancestor 901 with spoiler_stub word".to_string()
+            ))
+        );
+
+        // Empty text fallback -> canonical post URL!
+        if let Some(tab) = tabs.get_mut(tid) {
+            tab.stream.sub_focus = None;
+            if let Some(p) = tab.find_post_mut(902) {
+                p.text.clear();
+            }
+        }
+        let out_url_y = core.on_event(
+            ctx,
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(tid), &[]),
+                media: &mut media,
+            },
+            PluginEvent::KeybindAction(bough_core::STREAM_ACTION_COPY_TEXT.to_string()),
+        );
+        assert_eq!(
+            out_url_y.clipboard_write,
+            Some(ClipboardPayload::Text(format!("{origin}/focal_bob/status/902")))
+        );
+
+        // Scroll Down (+80), Scroll Up (-80), Page Down (+480 for 600px viewport), Page Up (-480)!
+        let out_down = core.on_event(
+            ctx,
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(tid), &[]),
+                media: &mut media,
+            },
+            PluginEvent::KeybindAction(bough_core::STREAM_ACTION_SCROLL_DOWN.to_string()),
+        );
+        assert_eq!(tabs.get(tid).map(|t| t.stream.scroll_y), Some(180.0));
+        assert!(matches!(
+            out_down.scroll_intents.as_slice(),
+            [si] if si.op == ScrollOp::ScrollBy(80.0)
+        ));
+
+        let out_up = core.on_event(
+            ctx,
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(tid), &[]),
+                media: &mut media,
+            },
+            PluginEvent::KeybindAction(bough_core::STREAM_ACTION_SCROLL_UP.to_string()),
+        );
+        assert_eq!(tabs.get(tid).map(|t| t.stream.scroll_y), Some(100.0));
+        assert!(matches!(
+            out_up.scroll_intents.as_slice(),
+            [si] if si.op == ScrollOp::ScrollBy(-80.0)
+        ));
+
+        let out_pgdn = core.on_event(
+            ctx,
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(tid), &[]),
+                media: &mut media,
+            },
+            PluginEvent::KeybindAction(bough_core::STREAM_ACTION_PAGE_DOWN.to_string()),
+        );
+        assert_eq!(tabs.get(tid).map(|t| t.stream.scroll_y), Some(580.0));
+        assert!(matches!(
+            out_pgdn.scroll_intents.as_slice(),
+            [si] if si.op == ScrollOp::ScrollBy(480.0)
+        ));
+
+        let out_pgup = core.on_event(
+            ctx,
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(tid), &[]),
+                media: &mut media,
+            },
+            PluginEvent::KeybindAction(bough_core::STREAM_ACTION_PAGE_UP.to_string()),
+        );
+        assert_eq!(tabs.get(tid).map(|t| t.stream.scroll_y), Some(100.0));
+        assert!(matches!(
+            out_pgup.scroll_intents.as_slice(),
+            [si] if si.op == ScrollOp::ScrollBy(-480.0)
+        ));
+
+        // Direct PluginInputEvent::MouseNav { forward } check
+        let _ = VIRTUAL_STREAM_CARD_SPACING;
+        let mnav = core.on_input(
+            ctx,
+            PluginStateRef {
+                tabs: &mut tabs,
+                topology: PluginTopology::new(&ws, X_PLUGIN_ID, Some(tid), &[]),
+                media: &mut media,
+            },
+            PluginInputEvent::MouseNav { forward: false },
+        );
+        assert!(mnav.is_some());
+    }
+
+    // 2. egui BrowserShell: verify ArrowDown / PageDown scrolls viewport AND clamps focused_idx into viewport!
+    let egui_sandbox = TestSandbox::new("x_shared_stream_parity_egui");
+    let egui_profile = bough_egui::ShellProfile::sandboxed(
+        "bough",
+        "Bough",
+        false,
+        egui_sandbox.path(),
+    )
+    .with_toolkit_id("egui");
+    let egui_router = bough_egui::ViewRouter::new()
+        .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin)));
+    let mut egui_shell = bough_egui::BrowserShell::new(egui_profile, egui_router);
+    if let Some(core) = egui_shell.plugin_mut::<XPlugin>(X_PLUGIN_ID) {
+        core.cookie_store
+            .import_from_raw_str("auth_token=tok_eg2; ct0=csrf_eg2; twid=u%3D4242", false);
+    }
+    let ctx = egui::Context::default();
+    let short_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 220.0));
+    egui_shell.submit_url("https://x.com/focal_bob/status/902");
+    let mut sim_time = 1.0_f64;
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        sim_time += 0.05;
+        egui_shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(short_screen),
+                time: Some(sim_time),
+                ..Default::default()
+            },
+        );
+    }
+    let egui_tid = egui_shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("egui_tid");
+
+    // Jump to top via single-stroke `g` -> focused_idx == 0, scroll_y == 0
+    sim_time += 0.05;
+    egui_shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(short_screen),
+            time: Some(sim_time),
+            events: vec![egui::Event::Key {
+                key: egui::Key::G,
+                physical_key: Some(egui::Key::G),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    for _ in 0..4 {
+        sim_time += 0.2;
+        egui_shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(short_screen),
+                time: Some(sim_time),
+                ..Default::default()
+            },
+        );
+    }
+    assert_eq!(
+        egui_shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(egui_tid))
+            .map(|s| s.stream.focused_idx),
+        Some(0)
+    );
+
+    // Press PageDown -> viewport scrolls down and clamps focused_idx > 0 into the visible viewport!
+    sim_time += 0.05;
+    egui_shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(short_screen),
+            time: Some(sim_time),
+            events: vec![egui::Event::Key {
+                key: egui::Key::PageDown,
+                physical_key: Some(egui::Key::PageDown),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    for _ in 0..6 {
+        sim_time += 0.2;
+        egui_shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(short_screen),
+                time: Some(sim_time),
+                ..Default::default()
+            },
+        );
+    }
+    let (clamped_idx, after_pgdn_y) = egui_shell
+        .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+        .and_then(|t| t.get(egui_tid))
+        .map(|s| (s.stream.focused_idx, s.stream.scroll_y))
+        .expect("egui state");
+    assert!(
+        after_pgdn_y > 40.0 && clamped_idx > 0,
+        "PageDown in XEguiView must scroll viewport (y={after_pgdn_y}) and clamp focused_idx ({clamped_idx}) into view"
     );
 }

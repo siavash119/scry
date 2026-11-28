@@ -2140,18 +2140,23 @@ impl PluginView<XCore> for XIcedView {
             let items = core.projected_items_for_tab(tab);
             let item_keys: Vec<u64> = items.iter().map(XStreamItem::stream_key).collect();
             let ctrl = self.ensure_controller_mut(tid);
+            let is_scroll_by = matches!(intent.op, bough_runtime::ScrollOp::ScrollBy(_));
             ctrl.set_smooth_scrolling(smooth_w, smooth_k);
             ctrl.stream.focused_idx = tab.stream.focused_idx;
             ctrl.stream.sub_focus = tab.stream.sub_focus;
             ctrl.stream.expanded_media = tab.stream.expanded_media.clone();
             ctrl.stream.zoomed_media = tab.stream.zoomed_media.clone();
             ctrl.stream.revealed_sensitive_media = tab.stream.revealed_sensitive_media.clone();
-            ctrl.stream.suppress_next_scroll_focus_clamp = true;
+            ctrl.stream.suppress_next_scroll_focus_clamp = !is_scroll_by;
 
             let target_opt: Option<bough_core::StreamScrollTarget<XSubKey>> = match &intent.op {
                 bough_runtime::ScrollOp::SnapTop => Some(bough_core::StreamScrollTarget::SnapStart),
                 bough_runtime::ScrollOp::SnapBottom => {
                     Some(bough_core::StreamScrollTarget::SnapEnd)
+                }
+                bough_runtime::ScrollOp::ScrollBy(_) => {
+                    ctrl.stream.pending_scroll_realign = None;
+                    None
                 }
                 bough_runtime::ScrollOp::AlignItem {
                     item_key,

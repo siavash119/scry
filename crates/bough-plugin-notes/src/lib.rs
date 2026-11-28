@@ -15,7 +15,11 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use bough_core::{FeedItem, NavAction, PluginKeybindSpec, PluginTabStore, TabId};
+use bough_core::{
+    FeedItem, NavAction, PluginKeybindSpec, PluginTabStore, STREAM_ACTION_BOTTOM,
+    STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_REPLY_POST, STREAM_ACTION_SUBMIT_COMPOSER,
+    STREAM_ACTION_TOP, TabId,
+};
 use bough_runtime::{
     CrossUrlMode, PluginContext, PluginCore, PluginEvent, PluginHeaderAction, PluginHeaderContext,
     PluginOutcome, PluginPanelAction, PluginRouteMeta, PluginSettingsSection, PluginSnapshot,
@@ -326,40 +330,14 @@ impl NotesCore {
     }
 
     pub fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
-        vec![
-            PluginKeybindSpec {
-                action_id: "scroll_top".to_string(),
-                label: "Scroll to Top of Note".to_string(),
-                default_sequences: vec!["g g".to_string()],
-                allow_while_input_focused: false,
-                category: Some("Note Navigation".to_string()),
-                scope: bough_core::KeybindScope::Tab,
-            },
-            PluginKeybindSpec {
-                action_id: "scroll_bottom".to_string(),
-                label: "Scroll to Bottom of Note".to_string(),
-                default_sequences: vec!["G".to_string()],
-                allow_while_input_focused: false,
-                category: Some("Note Navigation".to_string()),
-                scope: bough_core::KeybindScope::Tab,
-            },
-            PluginKeybindSpec {
-                action_id: "new_note".to_string(),
-                label: "Create New Child Note".to_string(),
-                default_sequences: vec!["a".to_string()],
-                allow_while_input_focused: false,
-                category: Some("Note Actions".to_string()),
-                scope: bough_core::KeybindScope::Tab,
-            },
-            PluginKeybindSpec {
-                action_id: "toggle_scratchpad".to_string(),
-                label: "Toggle Quick Note Scratchpad".to_string(),
-                default_sequences: vec!["q".to_string()],
-                allow_while_input_focused: false,
-                category: Some("Note Actions".to_string()),
-                scope: bough_core::KeybindScope::Tab,
-            },
-        ]
+        vec![PluginKeybindSpec::panel(
+            QUICK_NOTE_PANEL_KEY,
+            "toggle_scratchpad",
+            "Toggle Quick Note Scratchpad",
+            ["Alt+n"],
+            true,
+            Some("Quick Note Panel"),
+        )]
     }
 }
 
@@ -442,6 +420,10 @@ impl PluginCore for NotesCore {
 
     fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
         NotesCore::keybind_specs(self)
+    }
+
+    fn supports_shared_stream_keybinds(&self) -> bool {
+        true
     }
 
     fn update(
@@ -611,7 +593,7 @@ impl PluginCore for NotesCore {
             PluginEvent::KeybindAction(action_id) => {
                 self.last_action_log = Some(action_id.clone());
                 match action_id.as_str() {
-                    "scroll_top" => {
+                    STREAM_ACTION_TOP | "scroll_top" => {
                         let mut out = PluginOutcome::none();
                         if let Some(tid) = ctx.active_tab {
                             out = out.with_scroll_intent(ScrollIntent {
@@ -622,7 +604,7 @@ impl PluginCore for NotesCore {
                         }
                         out
                     }
-                    "scroll_bottom" => {
+                    STREAM_ACTION_BOTTOM | "scroll_bottom" => {
                         let mut out = PluginOutcome::none();
                         if let Some(tid) = ctx.active_tab {
                             out = out.with_scroll_intent(ScrollIntent {
@@ -633,7 +615,7 @@ impl PluginCore for NotesCore {
                         }
                         out
                     }
-                    "new_note" => {
+                    STREAM_ACTION_OPEN_COMPOSER | "new_note" => {
                         let slug = format!("quick-note-{}", self.next_note_seq);
                         self.next_note_seq = self.next_note_seq.saturating_add(1);
                         let doc = self.ensure_note(&slug, ctx.is_private);
@@ -645,10 +627,15 @@ impl PluginCore for NotesCore {
                             },
                         )
                     }
-                    "toggle_scratchpad" => {
+                    STREAM_ACTION_REPLY_POST | "toggle_scratchpad" => {
                         PluginOutcome::none().with_panel_action(PluginPanelAction::Toggle {
                             panel_key: QUICK_NOTE_PANEL_KEY.to_string(),
                         })
+                    }
+                    STREAM_ACTION_SUBMIT_COMPOSER
+                        if state.topology.is_panel_open(QUICK_NOTE_PANEL_KEY) =>
+                    {
+                        self.update(ctx, state, NotesMessage::CommitScratchpadToActiveNote(None))
                     }
                     _ => PluginOutcome::none(),
                 }
@@ -938,13 +925,35 @@ mod core_tests {
             Some(2)
         );
 
-        // Keybind actions emit semantic ScrollIntent (`SnapTop` / `SnapBottom`)
+        // Keybind actions emit semantic ScrollIntent (`SnapTop` / `SnapBottom`) via SharedKeybind
+        let notes_ref = router.plugin::<NotesPlugin>(NOTES_PLUGIN_ID).expect("notes");
+        assert!(
+            PluginCore::supports_shared_stream_keybinds(notes_ref),
+            "NotesPlugin must opt into SharedKeybind"
+        );
+        let shared_ids: std::collections::HashSet<String> = bough_core::default_stream_keybind_specs()
+            .into_iter()
+            .map(|s| s.action_id)
+            .collect();
+        for spec in notes_ref.keybind_specs() {
+            assert!(
+                !shared_ids.contains(&spec.action_id),
+                "NotesPlugin::keybind_specs() must not duplicate SharedKeybind '{}'",
+                spec.action_id
+            );
+            assert_eq!(
+                spec.scope,
+                bough_core::KeybindScope::Panel(QUICK_NOTE_PANEL_KEY.to_string()),
+                "NotesPlugin panel shortcut must use KeybindScope::Panel(\"quick_note\")"
+            );
+        }
+
         let top_out = router.dispatch_event(
             &ws,
             NOTES_PLUGIN_ID,
             ctx,
             &mut media,
-            PluginEvent::KeybindAction("scroll_top".to_string()),
+            PluginEvent::KeybindAction(bough_core::STREAM_ACTION_TOP.to_string()),
         );
         assert_eq!(
             top_out.scroll_intents,
@@ -952,6 +961,42 @@ mod core_tests {
                 tab_id: design_tid,
                 scroller: StreamScrollerKind::Primary,
                 op: ScrollOp::SnapTop,
+            }]
+        );
+        let bot_out = router.dispatch_event(
+            &ws,
+            NOTES_PLUGIN_ID,
+            ctx,
+            &mut media,
+            PluginEvent::KeybindAction(bough_core::STREAM_ACTION_BOTTOM.to_string()),
+        );
+        assert_eq!(
+            bot_out.scroll_intents,
+            vec![ScrollIntent {
+                tab_id: design_tid,
+                scroller: StreamScrollerKind::Primary,
+                op: ScrollOp::SnapBottom,
+            }]
+        );
+        let new_out = router.dispatch_event(
+            &ws,
+            NOTES_PLUGIN_ID,
+            ctx,
+            &mut media,
+            PluginEvent::KeybindAction(bough_core::STREAM_ACTION_OPEN_COMPOSER.to_string()),
+        );
+        assert_eq!(new_out.nav_actions.len(), 1);
+        let reply_out = router.dispatch_event(
+            &ws,
+            NOTES_PLUGIN_ID,
+            ctx,
+            &mut media,
+            PluginEvent::KeybindAction(bough_core::STREAM_ACTION_REPLY_POST.to_string()),
+        );
+        assert_eq!(
+            reply_out.panel_actions,
+            vec![PluginPanelAction::Toggle {
+                panel_key: QUICK_NOTE_PANEL_KEY.to_string(),
             }]
         );
 
@@ -1050,6 +1095,58 @@ mod core_tests {
         let notes = router.plugin::<NotesPlugin>(NOTES_PLUGIN_ID).expect("notes");
         assert_eq!(notes.settings.default_author, "Ada Lovelace");
         assert!(!notes.settings.show_timestamps);
+
+        // Verify ShellCore SharedKeybind rebind + Panel("quick_note") dispatch over non-Notes tab!
+        let (_sb2, mut shell_core) = bough_runtime::ShellCore::sandboxed(
+            "notes_shared_rebind_and_panel",
+            RuntimeRouter::new().with_plugin(NotesPlugin::new()),
+        );
+        shell_core.set_settle_capture(false);
+        let _ = shell_core.dispatch(bough_runtime::ShellAction::SubmitUrl {
+            window_id: None,
+            url: Some("notes://welcome".to_string()),
+        });
+        let _ = shell_core.dispatch(bough_runtime::ShellAction::Settings(
+            bough_runtime::SettingsEvent::ui(
+                bough_runtime::ShellSettingsMessage::SetStreamKeybind {
+                    action_id: STREAM_ACTION_OPEN_COMPOSER.to_string(),
+                    raw_csv: "Ctrl+Shift+a".to_string(),
+                },
+                false,
+            ),
+        ));
+        let _ = shell_core.dispatch(bough_runtime::ShellAction::KeyPressed {
+            window_id: None,
+            input: bough_core::KeyPressInput::char("A", bough_core::DomainKeyCode::KeyA)
+                .with_ctrl()
+                .with_shift(),
+            is_input_focused: false,
+        });
+        assert_eq!(
+            shell_core
+                .router()
+                .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+                .and_then(|p| p.last_action_log.as_deref()),
+            Some(STREAM_ACTION_OPEN_COMPOSER)
+        );
+        // Toggle scratchpad via `q` (`STREAM_ACTION_REPLY_POST`), switch to Blank tab, and toggle closed via `Alt+n` (`Panel("quick_note")`)!
+        let _ = shell_core.dispatch(bough_runtime::ShellAction::KeyPressed {
+            window_id: None,
+            input: bough_core::KeyPressInput::char("q", bough_core::DomainKeyCode::KeyQ),
+            is_input_focused: false,
+        });
+        let qn_pid = bough_runtime::LogicalPanelId::workspace(NOTES_PLUGIN_ID, QUICK_NOTE_PANEL_KEY);
+        assert!(shell_core.dockable_panels().get(&qn_pid).is_some_and(|p| p.is_open));
+        let _ = shell_core.dispatch(bough_runtime::ShellAction::Command {
+            window_id: None,
+            command: bough_core::ShellCommand::NewTab,
+        });
+        let _ = shell_core.dispatch(bough_runtime::ShellAction::KeyPressed {
+            window_id: None,
+            input: bough_core::KeyPressInput::char("n", bough_core::DomainKeyCode::KeyN).with_alt(),
+            is_input_focused: true,
+        });
+        assert!(shell_core.dockable_panels().get(&qn_pid).is_none_or(|p| !p.is_open));
     }
 
     #[test]
@@ -1128,7 +1225,7 @@ mod iced_tests {
         let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
         assert_eq!(shell.active_url_input(), "notes://design");
 
-        // Multi-key `g g` sequence triggers `scroll_top` on NotesPlugin!
+        // Single-key `g` SharedKeybind triggers `stream_top` on NotesPlugin!
         let g_press = KeyPressInput {
             key: DomainKey::Character("g".to_string()),
             code: DomainKeyCode::KeyG,
@@ -1139,18 +1236,6 @@ mod iced_tests {
         };
         let _ = shell.update(ShellMessage::KeyPressed {
             window_id: None,
-            input: g_press.clone(),
-            is_input_focused: false,
-        });
-        assert_eq!(
-            shell
-                .plugin::<NotesPlugin>("notes")
-                .and_then(|p| p.last_action_log.as_deref()),
-            None,
-            "single g should buffer prefix without firing yet"
-        );
-        let _ = shell.update(ShellMessage::KeyPressed {
-            window_id: None,
             input: g_press,
             is_input_focused: false,
         });
@@ -1158,8 +1243,8 @@ mod iced_tests {
             shell
                 .plugin::<NotesPlugin>("notes")
                 .and_then(|p| p.last_action_log.as_deref()),
-            Some("scroll_top"),
-            "second g completes g g sequence!"
+            Some(bough_core::STREAM_ACTION_TOP),
+            "single g triggers SharedKeybind stream_top!"
         );
 
         // Verify `show_timestamps` toggles the UTC timestamp pill while always preserving `"by {author}"`
@@ -1369,20 +1454,13 @@ mod egui_tests {
             Some(2)
         );
 
-        // `g g` sequence fires `scroll_top`
+        // Single-key `g` SharedKeybind fires `stream_top`
         shell.run_headless_frame(&ctx, press_key(egui::Key::G, egui::Modifiers::NONE));
         assert_eq!(
             shell
                 .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
                 .and_then(|p| p.last_action_log.as_deref()),
-            None
-        );
-        shell.run_headless_frame(&ctx, press_key(egui::Key::G, egui::Modifiers::NONE));
-        assert_eq!(
-            shell
-                .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
-                .and_then(|p| p.last_action_log.as_deref()),
-            Some("scroll_top")
+            Some(bough_core::STREAM_ACTION_TOP)
         );
 
         // 3. Open bottom search bar via `/` and verify TextEdit focus blocks single-key `q` / `a`!

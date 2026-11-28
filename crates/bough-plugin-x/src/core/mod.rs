@@ -13,13 +13,21 @@ use std::time::Duration;
 use bough_core::{
     AuthRecoveryState, CardWidthMode, CookieDomainSpec, FeedItem, MediaKey, NavAction,
     PluginCliSubcommand, PluginKeybindSpec, PluginTabStore, STREAM_ACTION_ACTIVATE,
-    STREAM_ACTION_BOTTOM, STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT,
-    STREAM_ACTION_PREV, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA, StreamJumpEntry,
-    StreamJumpList, StreamScrollTarget, TabBadge, TabId, VirtualStream, clamp_stream_item_key,
-    legacy_core_stream_keybind_specs,
+    STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP, STREAM_ACTION_BOTTOM,
+    STREAM_ACTION_CLOSE_NESTED, STREAM_ACTION_COPY_TEXT, STREAM_ACTION_JUMP_BACK,
+    STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_ATTACHMENT,
+    STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER,
+    STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP, STREAM_ACTION_PREV,
+    STREAM_ACTION_PREV_ATTACHMENT, STREAM_ACTION_PREV_NESTED, STREAM_ACTION_REFRESH,
+    STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_UP, STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
+    STREAM_ACTION_TOGGLE_AUTO_REFRESH, STREAM_ACTION_TOGGLE_INLINE_EXPAND,
+    STREAM_ACTION_TOGGLE_MEDIA_ONLY, STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND,
+    STREAM_ACTION_TOGGLE_POST_NESTING, STREAM_ACTION_TOGGLE_SUB_NESTING, STREAM_ACTION_TOP,
+    STREAM_ACTION_ZOOM_MEDIA, StreamJumpEntry, StreamJumpList, StreamScrollTarget, TabBadge, TabId,
+    VirtualStream, clamp_stream_item_key,
 };
 use bough_runtime::{
-    ClipboardReadData, CrossUrlMode,
+    ClipboardPayload, ClipboardReadData, CrossUrlMode,
     EndpointRateLimitConfig, EndpointRateLimiter, ExternalMediaPlayer, PluginContext, PluginCore,
     PluginEvent, PluginHeaderAction, PluginHeaderContext, PluginInputEvent, PluginOutcome,
     PluginPanelAction, PluginRouteMeta, PluginSettingsSection, PluginSnapshot, PluginStateRef,
@@ -1856,6 +1864,252 @@ impl XCore {
         out
     }
 
+    fn handle_toggle_post_media_expand(
+        &mut self,
+        tab_id: TabId,
+        state: &mut PluginStateRef<'_, XRoute, XTabState>,
+    ) -> PluginOutcome<XRoute, XMessage> {
+        let is_priv = state.is_tab_private(tab_id);
+        let settings_snap = self.settings.clone();
+        let Some(tab) = state.tab_mut(tab_id) else {
+            return PluginOutcome::none();
+        };
+        let pinned = tab.is_pinned;
+        let persist = pinned || settings_snap.retention_policy.persists_unpinned();
+
+        if let Some(XSubKey::NestedPost { path, .. }) = tab.stream.sub_focus {
+            let root_sid = path.root_id();
+            let leaf_sid = path.leaf_id();
+            let Some(post) = tab.find_post(leaf_sid).cloned() else {
+                return PluginOutcome::none();
+            };
+            let img_tiles: Vec<(u8, XMediaAttachment)> = post
+                .media
+                .iter()
+                .take(4)
+                .enumerate()
+                .filter(|(_, m)| matches!(m.kind, XMediaKind::Image))
+                .map(|(i, m)| (i as u8, m.clone()))
+                .collect();
+            if img_tiles.is_empty() {
+                return PluginOutcome::none();
+            }
+            let all_expanded = img_tiles.iter().all(|(idx, _)| {
+                tab.stream
+                    .media_expansion_mode(
+                        root_sid,
+                        Some(&XSubKey::NestedPost {
+                            path,
+                            media_tile: Some(*idx),
+                        }),
+                    )
+                    .is_expanded()
+            });
+            let target_mode = if all_expanded {
+                bough_core::MediaExpansionMode::Thumbnail
+            } else {
+                bough_core::MediaExpansionMode::Fit
+            };
+            let mut tasks = Vec::new();
+            for (idx, att) in &img_tiles {
+                let sub = XSubKey::NestedPost {
+                    path,
+                    media_tile: Some(*idx),
+                };
+                if !all_expanded {
+                    tab.stream.reveal_sensitive_media(root_sid, Some(sub));
+                }
+                tab.stream.set_media_expansion_mode(
+                    clamp_stream_item_key(root_sid),
+                    Some(sub),
+                    target_mode,
+                );
+                if !all_expanded && !tab.media_origs.contains_key(&att.media_id) {
+                    tasks.push(self.spawn_orig_download(
+                        tab_id, leaf_sid, att, persist, pinned, is_priv,
+                    ));
+                }
+            }
+            self.sync_open_merged_containers(state);
+            return PluginOutcome::from_task(PluginTask::batch(tasks));
+        }
+
+        let items = tab.projected_items_with_settings(&settings_snap);
+        let Some(XStreamItem::Post { post, .. }) = items.get(tab.stream.focused_idx).cloned() else {
+            return PluginOutcome::none();
+        };
+        let img_tiles: Vec<(u8, XMediaAttachment)> = post
+            .media
+            .iter()
+            .take(4)
+            .enumerate()
+            .filter(|(_, m)| matches!(m.kind, XMediaKind::Image))
+            .map(|(i, m)| (i as u8, m.clone()))
+            .collect();
+        if img_tiles.is_empty() {
+            return PluginOutcome::none();
+        }
+        let all_expanded = img_tiles.iter().all(|(idx, _)| {
+            tab.stream
+                .media_expansion_mode(post.status_id, Some(&XSubKey::MediaTile(*idx)))
+                .is_expanded()
+        });
+        let target_mode = if all_expanded {
+            bough_core::MediaExpansionMode::Thumbnail
+        } else {
+            bough_core::MediaExpansionMode::Fit
+        };
+        let first_idx = img_tiles[0].0;
+        let mut tasks = Vec::new();
+        for (idx, att) in &img_tiles {
+            let sub = XSubKey::MediaTile(*idx);
+            if !all_expanded {
+                tab.stream.reveal_sensitive_media(post.status_id, Some(sub));
+            }
+            tab.stream.set_media_expansion_mode(
+                clamp_stream_item_key(post.status_id),
+                Some(sub),
+                target_mode,
+            );
+            if !all_expanded && !tab.media_origs.contains_key(&att.media_id) {
+                tasks.push(self.spawn_orig_download(
+                    tab_id,
+                    post.status_id,
+                    att,
+                    persist,
+                    pinned,
+                    is_priv,
+                ));
+            }
+        }
+        let scroll = ScrollIntent {
+            tab_id,
+            scroller: StreamScrollerKind::Primary,
+            op: ScrollOp::AlignItem {
+                item_key: clamp_stream_item_key(post.status_id),
+                sub_path: Some(vec![u64::from(first_idx)]),
+                slot: ScrollSlot::Media,
+                mode: ScrollAlignMode::ExpandedMedia {
+                    is_expanded: !all_expanded,
+                    is_selected: true,
+                },
+            },
+        };
+        self.sync_open_merged_containers(state);
+        PluginOutcome::from_task(PluginTask::batch(tasks)).with_scroll_intent(scroll)
+    }
+
+    fn handle_toggle_all_media_expand(
+        &mut self,
+        tab_id: TabId,
+        state: &mut PluginStateRef<'_, XRoute, XTabState>,
+    ) -> PluginOutcome<XRoute, XMessage> {
+        let is_priv = state.is_tab_private(tab_id);
+        let settings_snap = self.settings.clone();
+        let Some(tab) = state.tab_mut(tab_id) else {
+            return PluginOutcome::none();
+        };
+        let pinned = tab.is_pinned;
+        let persist = pinned || settings_snap.retention_policy.persists_unpinned();
+        let items = tab.projected_items_with_settings(&settings_snap);
+        if items.is_empty() {
+            return PluginOutcome::none();
+        }
+        tab.stream.clamp_focus_index(items.len());
+
+        let mut targets: Vec<(u64, u64, XSubKey, XMediaAttachment)> = Vec::new();
+        for item in &items {
+            if let XStreamItem::Post { post, .. } = item {
+                for (i, att) in post.media.iter().take(4).enumerate() {
+                    if matches!(att.kind, XMediaKind::Image) {
+                        targets.push((
+                            post.status_id,
+                            post.status_id,
+                            XSubKey::MediaTile(i as u8),
+                            att.clone(),
+                        ));
+                    }
+                }
+                for nested_path in nested_replies::collect_dfs_nested_paths(tab, post.status_id) {
+                    if let Some(np) = tab.find_post(nested_path.leaf_id()).cloned() {
+                        for (i, att) in np.media.iter().take(4).enumerate() {
+                            if matches!(att.kind, XMediaKind::Image) {
+                                targets.push((
+                                    post.status_id,
+                                    np.status_id,
+                                    XSubKey::NestedPost {
+                                        path: nested_path,
+                                        media_tile: Some(i as u8),
+                                    },
+                                    att.clone(),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if targets.is_empty() {
+            return PluginOutcome::none();
+        }
+
+        let all_expanded = targets.iter().all(|(root_sid, _, sub, _)| {
+            tab.stream
+                .media_expansion_mode(*root_sid, Some(sub))
+                .is_expanded()
+        });
+        let target_mode = if all_expanded {
+            bough_core::MediaExpansionMode::Thumbnail
+        } else {
+            bough_core::MediaExpansionMode::Fit
+        };
+        let mut scheduled_ids = HashSet::new();
+        let mut tasks = Vec::new();
+        for (root_sid, owner_sid, sub, att) in &targets {
+            if !all_expanded {
+                tab.stream.reveal_sensitive_media(*root_sid, Some(*sub));
+            }
+            tab.stream.set_media_expansion_mode(
+                clamp_stream_item_key(*root_sid),
+                Some(*sub),
+                target_mode,
+            );
+            if !all_expanded
+                && !tab.media_origs.contains_key(&att.media_id)
+                && scheduled_ids.insert(att.media_id.clone())
+            {
+                tasks.push(self.spawn_orig_download(
+                    tab_id, *owner_sid, att, persist, pinned, is_priv,
+                ));
+            }
+        }
+
+        let (focused_key, focused_sub) = match tab.stream.sub_focus {
+            Some(XSubKey::NestedPost { path, .. }) if path.len >= 2 => (
+                clamp_stream_item_key(path.root_id()),
+                Some(path.as_slice().to_vec()),
+            ),
+            _ => (
+                items
+                    .get(tab.stream.focused_idx)
+                    .map_or(0, XStreamItem::stream_key),
+                None,
+            ),
+        };
+        let scroll = ScrollIntent {
+            tab_id,
+            scroller: StreamScrollerKind::Primary,
+            op: ScrollOp::AlignItem {
+                item_key: focused_key,
+                sub_path: focused_sub,
+                slot: ScrollSlot::Card,
+                mode: ScrollAlignMode::AlignEdge { align_top: true },
+            },
+        };
+        self.sync_open_merged_containers(state);
+        PluginOutcome::from_task(PluginTask::batch(tasks)).with_scroll_intent(scroll)
+    }
+
     fn cycle_focused_media_tile(
         &mut self,
         tab_id: TabId,
@@ -2195,154 +2449,68 @@ impl PluginCore for XCore {
         }
     }
 
+    fn supports_shared_stream_keybinds(&self) -> bool {
+        true
+    }
+
     fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
-        let mut specs = legacy_core_stream_keybind_specs();
-        for (action_id, label, seqs) in [
-            (
-                ACTION_MEDIA_TILE_1,
-                "Expand Media Tile 1",
-                vec!["1".to_string()],
-            ),
-            (
-                ACTION_MEDIA_TILE_2,
-                "Expand Media Tile 2",
-                vec!["2".to_string()],
-            ),
-            (
-                ACTION_MEDIA_TILE_3,
-                "Expand Media Tile 3",
-                vec!["3".to_string()],
-            ),
-            (
-                ACTION_MEDIA_TILE_4,
-                "Expand Media Tile 4",
-                vec!["4".to_string()],
-            ),
-            (
-                ACTION_MEDIA_TILE_PREV,
-                "Previous Media Tile",
-                vec!["{".to_string()],
-            ),
-            (
-                ACTION_MEDIA_TILE_NEXT,
-                "Next Media Tile",
-                vec!["}".to_string()],
-            ),
-            (
-                ACTION_TOGGLE_INLINE_EXPAND,
-                "Expand / Collapse Focused Media or Stub",
-                vec!["e".to_string()],
-            ),
-            (
-                ACTION_TOGGLE_POST_NESTING,
-                "Toggle Inline Replies & Quotes on Focused Post",
-                vec!["c".to_string()],
-            ),
-            (
-                ACTION_TOGGLE_SUB_NESTING,
-                "Toggle Sub-Replies on Focused Nested Post",
-                vec!["C".to_string()],
-            ),
-            (
-                ACTION_NAVIGATE_NEXT_NESTED,
-                "Next Inline Nested Reply (or Quoted Post)",
-                vec!["J".to_string(), "Shift+Down".to_string()],
-            ),
-            (
-                ACTION_NAVIGATE_PREV_NESTED,
-                "Previous Inline Nested Reply",
-                vec!["K".to_string(), "Shift+Up".to_string()],
-            ),
-            (
-                ACTION_CLOSE_FOCUSED_NESTED,
-                "Close Focused Inline Nested Post",
-                vec!["d".to_string()],
-            ),
-            (
+        const CAT: Option<&str> = Some("X Stream & Media");
+        let mut specs = vec![
+            PluginKeybindSpec::tab(ACTION_MEDIA_TILE_1, "Expand Media Tile 1", ["1"], CAT),
+            PluginKeybindSpec::tab(ACTION_MEDIA_TILE_2, "Expand Media Tile 2", ["2"], CAT),
+            PluginKeybindSpec::tab(ACTION_MEDIA_TILE_3, "Expand Media Tile 3", ["3"], CAT),
+            PluginKeybindSpec::tab(ACTION_MEDIA_TILE_4, "Expand Media Tile 4", ["4"], CAT),
+            PluginKeybindSpec::tab(
                 ACTION_ACTIVATE_QUOTED,
                 "Jump to or Open Focused Quoted Post",
-                vec!["Alt+q".to_string()],
+                ["Alt+q"],
+                CAT,
             ),
-            (
-                ACTION_OPEN_EXTERNAL_PLAYER,
-                "Download & Archive (or Open) in Native Media Player",
-                vec!["O".to_string()],
-            ),
-            (
-                ACTION_OPEN_IN_BROWSER,
-                "Open Focused Post in Web Browser",
-                vec!["w".to_string()],
-            ),
-            (
+            PluginKeybindSpec::tab(
                 ACTION_TOGGLE_HIDE_REPOSTS,
                 "Toggle Hide Reposts on Tab",
-                vec!["H".to_string()],
+                ["H"],
+                CAT,
             ),
-            (
-                ACTION_TOGGLE_MEDIA_ONLY,
-                "Toggle Media Only on Tab",
-                vec!["i".to_string()],
-            ),
-            (
-                ACTION_TOGGLE_THREAD_MODE,
-                "Toggle Threaded / Flat Chronological View",
-                vec!["t".to_string()],
-            ),
-            (
-                ACTION_TOGGLE_AUTO_REFRESH,
-                "Toggle Background Auto-Refresh on Tab",
-                vec!["u".to_string()],
-            ),
-            (
-                ACTION_PREV_SUBTAB,
-                "Previous Route Sub-Tab",
-                vec!["[".to_string()],
-            ),
-            (
-                ACTION_NEXT_SUBTAB,
-                "Next Route Sub-Tab",
-                vec!["]".to_string()],
-            ),
-            (
-                ACTION_TOGGLE_LOCATION_PICKER,
-                "Toggle Trend Location Picker",
-                vec!["L".to_string()],
-            ),
-            (
-                ACTION_REFRESH_STREAM,
-                "Refresh Current Stream",
-                vec!["r".to_string()],
-            ),
-            (
-                ACTION_TOGGLE_PIN_THREAD,
-                "Pin / Archive Current Thread",
-                vec!["p".to_string()],
-            ),
-            (
-                ACTION_LOAD_MORE_FOCAL,
-                "Load More Posts for Focal Post / Feed",
-                vec!["m".to_string()],
-            ),
-            (
-                ACTION_LOAD_MORE_SELECTED,
-                "Load More Replies for Selected Post",
-                vec!["M".to_string()],
-            ),
-            (
+            PluginKeybindSpec::tab(
                 ACTION_TOGGLE_HIDE_BEFORE_OP,
                 "Toggle Hide Posts Written Before OP (Ads)",
-                vec!["B".to_string()],
+                ["B"],
+                CAT,
             ),
-        ] {
-            specs.push(PluginKeybindSpec {
-                action_id: action_id.to_string(),
-                label: label.to_string(),
-                default_sequences: seqs,
-                allow_while_input_focused: false,
-                category: Some("X Stream & Media".to_string()),
-                scope: bough_core::KeybindScope::Tab,
-            });
-        }
+            PluginKeybindSpec::tab(
+                ACTION_TOGGLE_THREAD_MODE,
+                "Toggle Threaded / Flat Chronological View",
+                ["v"],
+                CAT,
+            ),
+            PluginKeybindSpec::tab(
+                ACTION_LOAD_MORE_FOCAL,
+                "Load More Posts for Focal Post / Feed",
+                ["m"],
+                CAT,
+            ),
+            PluginKeybindSpec::tab(
+                ACTION_LOAD_MORE_SELECTED,
+                "Load More Replies for Selected Post",
+                ["M"],
+                CAT,
+            ),
+            PluginKeybindSpec::tab(ACTION_PREV_SUBTAB, "Previous Route Sub-Tab", ["["], CAT),
+            PluginKeybindSpec::tab(ACTION_NEXT_SUBTAB, "Next Route Sub-Tab", ["]"], CAT),
+            PluginKeybindSpec::tab(
+                ACTION_TOGGLE_LOCATION_PICKER,
+                "Toggle Trend Location Picker",
+                ["L"],
+                CAT,
+            ),
+            PluginKeybindSpec::tab(
+                ACTION_TOGGLE_PIN_THREAD,
+                "Pin / Archive Current Thread",
+                ["p"],
+                CAT,
+            ),
+        ];
         specs.extend(composer_keybind_specs());
         specs
     }
@@ -4367,6 +4535,98 @@ impl PluginCore for XCore {
                         }
                         PluginOutcome::none()
                     }
+                    STREAM_ACTION_ALIGN_TOP | STREAM_ACTION_ALIGN_BOTTOM => {
+                        let align_top = action_id == STREAM_ACTION_ALIGN_TOP;
+                        let settings_snap = self.settings.clone();
+                        let Some(tab) = state.tab_mut(tab_id) else {
+                            return PluginOutcome::none();
+                        };
+                        let items = tab.projected_items_with_settings(&settings_snap);
+                        if items.is_empty() {
+                            return PluginOutcome::none();
+                        }
+                        tab.stream.clamp_focus_index(items.len());
+                        if let Some(XSubKey::NestedPost { path, .. }) = tab.stream.sub_focus
+                            && path.len >= 2
+                        {
+                            return PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                                tab_id,
+                                scroller: StreamScrollerKind::Primary,
+                                op: ScrollOp::AlignItem {
+                                    item_key: clamp_stream_item_key(path.root_id()),
+                                    sub_path: Some(path.as_slice().to_vec()),
+                                    slot: ScrollSlot::Card,
+                                    mode: ScrollAlignMode::AlignEdge { align_top },
+                                },
+                            });
+                        }
+                        let target = tab.stream.align_focused(align_top);
+                        if let Some(intent) = scroll_intent_from_target(tab_id, &items, target) {
+                            return PluginOutcome::none().with_scroll_intent(intent);
+                        }
+                        PluginOutcome::none()
+                    }
+                    STREAM_ACTION_SCROLL_UP
+                    | STREAM_ACTION_SCROLL_DOWN
+                    | STREAM_ACTION_PAGE_UP
+                    | STREAM_ACTION_PAGE_DOWN => {
+                        let settings_snap = self.settings.clone();
+                        let Some(tab) = state.tab_mut(tab_id) else {
+                            return PluginOutcome::none();
+                        };
+                        let items = tab.projected_items_with_settings(&settings_snap);
+                        if items.is_empty() {
+                            return PluginOutcome::none();
+                        }
+                        tab.stream.clamp_focus_index(items.len());
+                        let delta = match action_id.as_str() {
+                            STREAM_ACTION_SCROLL_UP => -80.0,
+                            STREAM_ACTION_SCROLL_DOWN => 80.0,
+                            STREAM_ACTION_PAGE_UP => {
+                                -(0.8 * tab.stream.viewport_height.max(400.0))
+                            }
+                            _ => 0.8 * tab.stream.viewport_height.max(400.0),
+                        };
+                        tab.stream.scroll_y = (tab.stream.scroll_y + delta).max(0.0);
+                        tab.stream.suppress_next_scroll_focus_clamp = false;
+                        let vp_w = tab.stream.viewport_width.max(320.0);
+                        let vp_h = tab.stream.viewport_height.max(240.0);
+                        let est_heights: Vec<f32> = items
+                            .iter()
+                            .map(|it| {
+                                let spec = card_spec::build_stream_item_card_spec(
+                                    it,
+                                    tab,
+                                    &settings_snap,
+                                    1.0,
+                                    false,
+                                    |_| false,
+                                );
+                                bough_core::compute_universal_card_geometry(
+                                    &spec,
+                                    settings_snap.card_width_mode,
+                                    settings_snap.max_card_width as f32,
+                                    vp_w,
+                                    vp_h,
+                                    32.0,
+                                    false,
+                                    None,
+                                )
+                                .2
+                                .max(24.0)
+                            })
+                            .collect();
+                        let _ = tab.stream.clamp_focus_to_viewport(
+                            &est_heights,
+                            bough_core::VIRTUAL_STREAM_CARD_SPACING,
+                            16.0,
+                        );
+                        PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                            tab_id,
+                            scroller: StreamScrollerKind::Primary,
+                            op: ScrollOp::ScrollBy(delta),
+                        })
+                    }
                     STREAM_ACTION_ACTIVATE => {
                         if let Some(sid) =
                             state.tab(tab_id).and_then(|t| t.pending_repost_confirm)
@@ -4577,13 +4837,44 @@ impl PluginCore for XCore {
                         }
                         PluginOutcome::none()
                     }
-                    ACTION_MEDIA_TILE_PREV => {
+                    STREAM_ACTION_PREV_ATTACHMENT | ACTION_MEDIA_TILE_PREV => {
                         self.cycle_focused_media_tile(tab_id, false, &mut state)
                     }
-                    ACTION_MEDIA_TILE_NEXT => {
+                    STREAM_ACTION_NEXT_ATTACHMENT | ACTION_MEDIA_TILE_NEXT => {
                         self.cycle_focused_media_tile(tab_id, true, &mut state)
                     }
-                    ACTION_TOGGLE_INLINE_EXPAND => {
+                    STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND => {
+                        self.handle_toggle_post_media_expand(tab_id, &mut state)
+                    }
+                    STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND => {
+                        self.handle_toggle_all_media_expand(tab_id, &mut state)
+                    }
+                    STREAM_ACTION_COPY_TEXT => {
+                        if let Some(post) = self.focused_post_in_tab(&state, tab_id) {
+                            let text = if !post.text.trim().is_empty() {
+                                post.text
+                            } else {
+                                self.canonical_post_url(&post)
+                            };
+                            if !text.is_empty() {
+                                return PluginOutcome::none()
+                                    .with_clipboard(ClipboardPayload::Text(text));
+                            }
+                        } else if let Some(trend_txt) = state.tab(tab_id).and_then(|t| {
+                            let items = self.projected_items_for_tab(t);
+                            match items.get(t.stream.focused_idx)? {
+                                XStreamItem::Trend { trend } => Some(trend.name.clone()),
+                                _ => None,
+                            }
+                        })
+                            && !trend_txt.is_empty()
+                        {
+                            return PluginOutcome::none()
+                                .with_clipboard(ClipboardPayload::Text(trend_txt));
+                        }
+                        PluginOutcome::none()
+                    }
+                    STREAM_ACTION_TOGGLE_INLINE_EXPAND => {
                         if let Some((path, tile_idx)) = state.tab(tab_id).and_then(|t| {
                             let Some(XSubKey::NestedPost { path, media_tile }) = t.stream.sub_focus
                             else {
@@ -4647,7 +4938,7 @@ impl PluginCore for XCore {
                             _ => PluginOutcome::none(),
                         }
                     }
-                    ACTION_TOGGLE_POST_NESTING => {
+                    STREAM_ACTION_TOGGLE_POST_NESTING => {
                         let root_sid = state.tab(tab_id).and_then(|t| {
                             let items = self.projected_items_for_tab(t);
                             match items.get(t.stream.focused_idx)? {
@@ -4667,7 +4958,7 @@ impl PluginCore for XCore {
                         }
                         PluginOutcome::none()
                     }
-                    ACTION_TOGGLE_SUB_NESTING => {
+                    STREAM_ACTION_TOGGLE_SUB_NESTING => {
                         let target_path = state.tab(tab_id).and_then(|t| {
                             if let Some(XSubKey::NestedPost { path, .. }) = t.stream.sub_focus {
                                 return Some(path);
@@ -4690,7 +4981,7 @@ impl PluginCore for XCore {
                         }
                         PluginOutcome::none()
                     }
-                    ACTION_NAVIGATE_NEXT_NESTED => {
+                    STREAM_ACTION_NEXT_NESTED => {
                         let step_res = {
                             let settings_snap = self.settings.clone();
                             state.tab_mut(tab_id).and_then(|tab| {
@@ -4750,7 +5041,7 @@ impl PluginCore for XCore {
                             None => PluginOutcome::none(),
                         }
                     }
-                    ACTION_NAVIGATE_PREV_NESTED => {
+                    STREAM_ACTION_PREV_NESTED => {
                         let step_res = {
                             let settings_snap = self.settings.clone();
                             state.tab_mut(tab_id).and_then(|tab| {
@@ -4813,7 +5104,7 @@ impl PluginCore for XCore {
                         }
                         PluginOutcome::none()
                     }
-                    ACTION_CLOSE_FOCUSED_NESTED => {
+                    STREAM_ACTION_CLOSE_NESTED => {
                         let focused_path = state.tab(tab_id).and_then(|t| match t.stream.sub_focus {
                             Some(XSubKey::NestedPost { path, .. }) if path.len >= 2 => Some(path),
                             _ => None,
@@ -4823,7 +5114,7 @@ impl PluginCore for XCore {
                         }
                         PluginOutcome::none()
                     }
-                    ACTION_OPEN_EXTERNAL_PLAYER => {
+                    STREAM_ACTION_OPEN_EXTERNAL_MEDIA | ACTION_OPEN_EXTERNAL_PLAYER => {
                         if let Some(post) = self.focused_post_in_tab(&state, tab_id) {
                             return self.update(
                                 ctx,
@@ -4836,7 +5127,7 @@ impl PluginCore for XCore {
                         }
                         PluginOutcome::none()
                     }
-                    ACTION_OPEN_IN_BROWSER => {
+                    STREAM_ACTION_OPEN_IN_BROWSER => {
                         if let Some(post) = self.focused_post_in_tab(&state, tab_id) {
                             return self.update(
                                 ctx,
@@ -4878,7 +5169,7 @@ impl PluginCore for XCore {
                     ACTION_TOGGLE_HIDE_REPOSTS => {
                         self.update(ctx, state, XMessage::ToggleHideReposts(tab_id))
                     }
-                    ACTION_TOGGLE_MEDIA_ONLY => {
+                    STREAM_ACTION_TOGGLE_MEDIA_ONLY => {
                         self.update(ctx, state, XMessage::ToggleMediaOnly(tab_id))
                     }
                     ACTION_TOGGLE_THREAD_MODE => {
@@ -4936,7 +5227,7 @@ impl PluginCore for XCore {
                         state,
                         XMessage::ToggleHidePostsBeforeOp(!self.settings.hide_posts_before_op),
                     ),
-                    ACTION_TOGGLE_AUTO_REFRESH => {
+                    STREAM_ACTION_TOGGLE_AUTO_REFRESH => {
                         self.update(ctx, state, XMessage::ToggleAutoRefresh(tab_id))
                     }
                     ACTION_PREV_SUBTAB => self.cycle_route_subtab(ctx, state, tab_id, false),
@@ -4951,7 +5242,7 @@ impl PluginCore for XCore {
                         }
                         PluginOutcome::none()
                     }
-                    ACTION_REFRESH_STREAM => self.update(ctx, state, XMessage::RefreshTab(tab_id)),
+                    STREAM_ACTION_REFRESH => self.update(ctx, state, XMessage::RefreshTab(tab_id)),
                     ACTION_TOGGLE_PIN_THREAD => {
                         self.update(ctx, state, XMessage::TogglePinThread(tab_id))
                     }
@@ -5039,7 +5330,14 @@ impl PluginCore for XCore {
                 None
             }
             PluginInputEvent::RawKeyPress { .. } => None,
-            PluginInputEvent::MouseNav { .. } => None,
+            PluginInputEvent::MouseNav { forward } => {
+                let action = if forward {
+                    STREAM_ACTION_JUMP_FORWARD
+                } else {
+                    STREAM_ACTION_JUMP_BACK
+                };
+                Some(self.on_event(ctx, state, PluginEvent::KeybindAction(action.to_string())))
+            }
         }
     }
 

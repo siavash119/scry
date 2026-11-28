@@ -1,6 +1,10 @@
 use std::path::PathBuf;
 
-use bough_core::{AuthRecoveryState, PluginKeybindSpec, TabId};
+use bough_core::{
+    AuthRecoveryState, PluginKeybindSpec, STREAM_ACTION_ATTACH_COMPOSER, STREAM_ACTION_DELETE_POST,
+    STREAM_ACTION_OPEN_COMPOSER, STREAM_ACTION_PASTE_COMPOSER, STREAM_ACTION_REPLY_POST,
+    STREAM_ACTION_SUBMIT_COMPOSER, TabId,
+};
 use bough_runtime::{
     ClipboardReadData, ClipboardReadKind, ClipboardReadRequest, CrossUrlMode, FileDialogRequest,
     FocusTarget, PluginInputRole, PluginOutcome, PluginPanelAction, PluginStateRef, PluginTask,
@@ -49,66 +53,42 @@ pub struct XComposerState {
 }
 
 pub fn composer_keybind_specs() -> Vec<PluginKeybindSpec> {
-    let mut specs: Vec<PluginKeybindSpec> = [
-        (ACTION_OPEN_COMPOSER, "Open X Post Composer", "a"),
-        (ACTION_REPLY_FOCUSED, "Reply to Focused X Post", "q"),
-        (ACTION_QUOTE_FOCUSED, "Quote Focused X Post", "Q"),
-        (ACTION_LIKE_FOCUSED, "Like / Unlike Focused X Post", "f"),
-        (
+    const POST_ACTIONS_CAT: Option<&str> = Some("X Post Actions");
+    const PANEL_CAT: Option<&str> = Some("X Composer Panel");
+    vec![
+        PluginKeybindSpec::tab(
+            ACTION_QUOTE_FOCUSED,
+            "Quote Focused X Post",
+            ["Q"],
+            POST_ACTIONS_CAT,
+        ),
+        PluginKeybindSpec::tab(
+            ACTION_LIKE_FOCUSED,
+            "Like / Unlike Focused X Post",
+            ["f"],
+            POST_ACTIONS_CAT,
+        ),
+        PluginKeybindSpec::tab(
             ACTION_BOOKMARK_FOCUSED,
             "Bookmark / Remove Bookmark on Focused X Post",
-            "b",
+            ["s"],
+            POST_ACTIONS_CAT,
         ),
-        (
+        PluginKeybindSpec::tab(
             ACTION_REPOST_FOCUSED,
             "Repost / Quote Choice on Focused X Post",
-            "R",
+            ["R"],
+            POST_ACTIONS_CAT,
         ),
-        (ACTION_DELETE_FOCUSED, "Delete Own Focused X Post", "D"),
-    ]
-    .into_iter()
-    .map(|(action_id, label, key)| PluginKeybindSpec {
-        action_id: action_id.to_string(),
-        label: label.to_string(),
-        default_sequences: vec![key.to_string()],
-        allow_while_input_focused: false,
-        category: Some("X Composer & Actions".to_string()),
-        scope: bough_core::KeybindScope::Tab,
-    })
-    .collect();
-
-    for (action_id, label, seqs) in [
-        (
-            ACTION_SUBMIT_COMPOSER,
-            "Submit Active X Composer Draft",
-            vec!["Ctrl+Enter".to_string(), "Ctrl+s".to_string()],
-        ),
-        (
+        PluginKeybindSpec::panel(
+            X_COMPOSER_PANEL_KEY,
             ACTION_TOGGLE_LONG_FORM,
             "Toggle Composer Long-Form Mode",
-            vec!["Alt+m".to_string()],
+            ["Alt+m"],
+            true,
+            PANEL_CAT,
         ),
-        (
-            ACTION_PASTE_COMPOSER_CLIPBOARD,
-            "Paste Clipboard into Composer Draft",
-            vec!["Alt+v".to_string()],
-        ),
-        (
-            ACTION_ATTACH_COMPOSER_FILE,
-            "Attach Media File to Composer Draft",
-            vec!["Alt+a".to_string()],
-        ),
-    ] {
-        specs.push(PluginKeybindSpec {
-            action_id: action_id.to_string(),
-            label: label.to_string(),
-            default_sequences: seqs,
-            allow_while_input_focused: true,
-            category: Some("X Composer & Actions".to_string()),
-            scope: bough_core::KeybindScope::Panel(X_COMPOSER_PANEL_KEY.to_string()),
-        });
-    }
-    specs
+    ]
 }
 
 fn open_composer_outcome() -> PluginOutcome<XRoute, XMessage> {
@@ -288,14 +268,14 @@ impl XCore {
         let is_priv =
             ctx_is_private || active_tab.is_some_and(|tid| state.is_tab_private(tid));
         match action_id {
-            ACTION_OPEN_COMPOSER => {
+            STREAM_ACTION_OPEN_COMPOSER => {
                 let lane = self.composer_lane_mut(is_priv);
                 if lane.draft.is_empty() {
                     lane.draft.target = XDraftTarget::NewPost;
                 }
                 Some(open_composer_outcome())
             }
-            ACTION_REPLY_FOCUSED => {
+            STREAM_ACTION_REPLY_POST => {
                 if let Some(tid) = active_tab
                     && let Some(post) = self.focused_post_in_tab(state, tid)
                 {
@@ -339,7 +319,7 @@ impl XCore {
                 }
                 Some(PluginOutcome::none())
             }
-            ACTION_DELETE_FOCUSED => {
+            STREAM_ACTION_DELETE_POST => {
                 let tid = active_tab?;
                 let post = self.focused_post_in_tab(state, tid)?;
                 if self.is_own_post(&post, is_priv)
@@ -349,7 +329,7 @@ impl XCore {
                 }
                 Some(PluginOutcome::none())
             }
-            ACTION_SUBMIT_COMPOSER => {
+            STREAM_ACTION_SUBMIT_COMPOSER => {
                 if !state.topology.is_panel_open(X_COMPOSER_PANEL_KEY) {
                     return None;
                 }
@@ -376,7 +356,7 @@ impl XCore {
                     },
                 )
             }
-            ACTION_PASTE_COMPOSER_CLIPBOARD => {
+            STREAM_ACTION_PASTE_COMPOSER => {
                 if !state.topology.is_panel_open(X_COMPOSER_PANEL_KEY) {
                     return None;
                 }
@@ -388,7 +368,7 @@ impl XCore {
                     },
                 )
             }
-            ACTION_ATTACH_COMPOSER_FILE => {
+            STREAM_ACTION_ATTACH_COMPOSER => {
                 if !state.topology.is_panel_open(X_COMPOSER_PANEL_KEY) {
                     return None;
                 }
