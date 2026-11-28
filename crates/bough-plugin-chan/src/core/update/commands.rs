@@ -1,10 +1,13 @@
 use bough_core::PluginTabStore;
-use bough_runtime::{ClipboardPayload, FocusTarget, MediaStore, PluginTask, open_local_folder};
+use bough_runtime::{
+    ClipboardPayload, CrossUrlMode, CrossUrlRequest, FocusTarget, MediaStore, PluginPanelAction,
+    PluginTask, open_local_folder,
+};
 
 use crate::core::message::{
     ArchiveMessage, BoardMessage, CatalogMessage, Message, PostStreamMessage, QuickReplyMessage,
 };
-use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession};
+use crate::core::{ChanCore, ChanOutcome, ChanTopology, QUICK_REPLY_PANEL_KEY, TabSession};
 use crate::model::command::AppCommand;
 use crate::model::session::{
     CatalogSort, ExternalAction, ScreenshotScope, SelectionAction, ThreadViewMode,
@@ -963,6 +966,16 @@ impl ChanCore {
                     }
                 }
             }
+            AppCommand::OpenQuickReply => {
+                if Self::quick_reply_target_tab_id(topo).is_some() {
+                    return self.handle_quick_reply_message(
+                        tabs,
+                        topo,
+                        out,
+                        QuickReplyMessage::Open,
+                    );
+                }
+            }
             AppCommand::ToggleQuickReply => {
                 if let Some(target_id) = Self::quick_reply_target_tab_id(topo) {
                     let is_currently_open = tabs
@@ -987,32 +1000,46 @@ impl ChanCore {
                 }
             }
             AppCommand::LoadCaptcha => {
-                if let Some(target_id) = Self::quick_reply_target_tab_id(topo)
-                    && tabs
-                        .get(target_id)
-                        .map(|s| s.draft().is_open)
-                        .unwrap_or(false)
-                {
-                    return self.handle_quick_reply_message(
+                if let Some(target_id) = Self::open_quick_reply_target_tab_id(tabs, topo) {
+                    return self.handle_quick_reply_message_for_tab(
                         tabs,
                         topo,
                         out,
+                        Some(target_id),
                         QuickReplyMessage::LoadCaptcha,
                     );
                 }
             }
             AppCommand::SubmitPost => {
-                if let Some(target_id) = Self::quick_reply_target_tab_id(topo)
-                    && tabs
-                        .get(target_id)
-                        .map(|s| s.draft().is_open)
-                        .unwrap_or(false)
-                {
-                    return self.handle_quick_reply_message(
+                if let Some(target_id) = Self::open_quick_reply_target_tab_id(tabs, topo) {
+                    return self.handle_quick_reply_message_for_tab(
                         tabs,
                         topo,
                         out,
+                        Some(target_id),
                         QuickReplyMessage::Submit,
+                    );
+                }
+            }
+            AppCommand::PasteComposerClipboard => {
+                if let Some(target_id) = Self::open_quick_reply_target_tab_id(tabs, topo) {
+                    return self.handle_quick_reply_message_for_tab(
+                        tabs,
+                        topo,
+                        out,
+                        Some(target_id),
+                        QuickReplyMessage::PasteComposerClipboard,
+                    );
+                }
+            }
+            AppCommand::AttachComposerFile => {
+                if let Some(target_id) = Self::open_quick_reply_target_tab_id(tabs, topo) {
+                    return self.handle_quick_reply_message_for_tab(
+                        tabs,
+                        topo,
+                        out,
+                        Some(target_id),
+                        QuickReplyMessage::BrowseFile,
                     );
                 }
             }
@@ -1076,31 +1103,23 @@ impl ChanCore {
                 }
             }
             AppCommand::TogglePostPreview => {
-                if let Some(target_id) = Self::quick_reply_target_tab_id(topo)
-                    && tabs
-                        .get(target_id)
-                        .map(|s| s.draft().is_open)
-                        .unwrap_or(false)
-                {
-                    return self.handle_quick_reply_message(
+                if let Some(target_id) = Self::open_quick_reply_target_tab_id(tabs, topo) {
+                    return self.handle_quick_reply_message_for_tab(
                         tabs,
                         topo,
                         out,
+                        Some(target_id),
                         QuickReplyMessage::TogglePreviewMode,
                     );
                 }
             }
             AppCommand::ToggleCaptchaFocus => {
-                if let Some(target_id) = Self::quick_reply_target_tab_id(topo)
-                    && tabs
-                        .get(target_id)
-                        .map(|s| s.draft().is_open)
-                        .unwrap_or(false)
-                {
-                    return self.handle_quick_reply_message(
+                if let Some(target_id) = Self::open_quick_reply_target_tab_id(tabs, topo) {
+                    return self.handle_quick_reply_message_for_tab(
                         tabs,
                         topo,
                         out,
+                        Some(target_id),
                         QuickReplyMessage::ToggleCaptchaFocus,
                     );
                 }
@@ -1164,6 +1183,110 @@ impl ChanCore {
                     out,
                     ScreenshotScope::EntireThread,
                 );
+            }
+            AppCommand::OpenInBrowser => {
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let url_opt = {
+                        let state = tabs.entry_or_default(id, is_priv);
+                        if let Some((post, thread_no, board_code)) =
+                            state.focused_post_with_context(&tab_kind, &self.compiled_filters)
+                        {
+                            let site_id = post
+                                .site_id
+                                .clone()
+                                .unwrap_or_else(|| self.tab_site_id(topo, Some(id)));
+                            let chan_site = self
+                                .settings
+                                .site_registry
+                                .get_by_id(&site_id)
+                                .cloned()
+                                .unwrap_or_else(|| self.repo.resolve_site(&site_id));
+                            let post_frag =
+                                (post.no > 0 && post.no != thread_no).then_some(post.no);
+                            Some(chan_site.canonical_thread_uri(
+                                &board_code,
+                                thread_no,
+                                post_frag,
+                            ))
+                        } else if let TabKind::View(ref route) = tab_kind {
+                            route
+                                .canonical_uri_with_registry(&self.settings.site_registry)
+                                .filter(|u| {
+                                    u.starts_with("https://") || u.starts_with("http://")
+                                })
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(url) = url_opt {
+                        out.cross_url_actions.push(CrossUrlRequest {
+                            source_tab: Some(id),
+                            url,
+                            mode: CrossUrlMode::ForceExternal,
+                        });
+                    }
+                }
+            }
+            AppCommand::QrToggleSage => {
+                if let Some(target_id) = Self::open_quick_reply_target_tab_id(tabs, topo) {
+                    return self.handle_quick_reply_message_for_tab(
+                        tabs,
+                        topo,
+                        out,
+                        Some(target_id),
+                        QuickReplyMessage::ToggleSage,
+                    );
+                }
+            }
+            AppCommand::QrToggleSpoiler => {
+                if let Some(target_id) = Self::open_quick_reply_target_tab_id(tabs, topo) {
+                    let cur = tabs
+                        .get(target_id)
+                        .map(|s| s.draft().spoiler)
+                        .unwrap_or(false);
+                    return self.handle_quick_reply_message_for_tab(
+                        tabs,
+                        topo,
+                        out,
+                        Some(target_id),
+                        QuickReplyMessage::ToggleSpoiler(!cur),
+                    );
+                }
+            }
+            AppCommand::QrToggleRandomizeFilename => {
+                if let Some(target_id) = Self::open_quick_reply_target_tab_id(tabs, topo) {
+                    let cur = tabs
+                        .get(target_id)
+                        .map(|s| s.draft().randomize_filename)
+                        .unwrap_or(false);
+                    return self.handle_quick_reply_message_for_tab(
+                        tabs,
+                        topo,
+                        out,
+                        Some(target_id),
+                        QuickReplyMessage::ToggleRandomizeFilename(!cur),
+                    );
+                }
+            }
+            AppCommand::QrTogglePin => {
+                if let Some(target_id) = Self::open_quick_reply_target_tab_id(tabs, topo) {
+                    return self.handle_quick_reply_message_for_tab(
+                        tabs,
+                        topo,
+                        out,
+                        Some(target_id),
+                        QuickReplyMessage::ToggleKeepOpen,
+                    );
+                }
+            }
+            AppCommand::QrToggleDetach => {
+                if let Some(target_id) = Self::open_quick_reply_target_tab_id(tabs, topo) {
+                    out.panel_actions.push(PluginPanelAction::ToggleDetach {
+                        panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
+                        tab_id: Some(target_id),
+                    });
+                }
             }
         }
         PluginTask::none()

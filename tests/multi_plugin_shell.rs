@@ -1791,7 +1791,7 @@ async fn test_keybindings_live_drafts_chord_search_factory_defaults_and_bulk_res
     // 1. Even after mutating ChanPlugin's active keybinds in ShellSettings, ChanPlugin::keybind_specs()
     //    MUST still report factory default_keybinds() and populate category!
     let _ = shell.apply_settings(|ctrl, router| {
-        ctrl.set_plugin_keybind(CHAN_PLUGIN_ID, "refresh_view", "F9", router);
+        ctrl.set_plugin_keybind(CHAN_PLUGIN_ID, "refresh_all_threads", "F9", router);
         SettingsOutcome::none()
     });
     {
@@ -1801,11 +1801,11 @@ async fn test_keybindings_live_drafts_chord_search_factory_defaults_and_bulk_res
         let specs = chan.keybind_specs();
         let refresh_spec = specs
             .iter()
-            .find(|s| s.action_id == "refresh_view")
-            .expect("refresh_view spec");
+            .find(|s| s.action_id == "refresh_all_threads")
+            .expect("refresh_all_threads spec");
         assert_eq!(
             refresh_spec.default_sequences,
-            vec!["r".to_string()],
+            vec!["R".to_string()],
             "ChanPlugin::keybind_specs must expose factory defaults, not mutated active bindings"
         );
         assert!(

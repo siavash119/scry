@@ -218,15 +218,6 @@ impl ChanCore {
         let mut out = ChanOutcome::none();
         let task = match resolve_key_press(input, kp_ctx) {
             KeyPressAction::None => return None,
-            KeyPressAction::QrToggleDetach => {
-                if let Some(tab_id) = qr_target {
-                    out.panel_actions.push(PluginPanelAction::ToggleDetach {
-                        panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
-                        tab_id: Some(tab_id),
-                    });
-                }
-                PluginTask::none()
-            }
             KeyPressAction::FocusWidget { reverse } => {
                 out.focus_cycle = Some(FocusCycleIntent { reverse });
                 PluginTask::none()
@@ -242,39 +233,6 @@ impl ChanCore {
                 topo,
                 &mut out,
                 QuickReplyMessage::PasteOrAttachClipboard,
-            ),
-            KeyPressAction::QrToggleSage => {
-                self.handle_quick_reply_message(tabs, topo, &mut out, QuickReplyMessage::ToggleSage)
-            }
-            KeyPressAction::QrToggleSpoiler => {
-                let cur = qr_target
-                    .and_then(|id| tabs.get(id))
-                    .map(|s| s.draft().spoiler)
-                    .unwrap_or(false);
-                self.handle_quick_reply_message(
-                    tabs,
-                    topo,
-                    &mut out,
-                    QuickReplyMessage::ToggleSpoiler(!cur),
-                )
-            }
-            KeyPressAction::QrToggleRandomizeFilename => {
-                let cur = qr_target
-                    .and_then(|id| tabs.get(id))
-                    .map(|s| s.draft().randomize_filename)
-                    .unwrap_or(false);
-                self.handle_quick_reply_message(
-                    tabs,
-                    topo,
-                    &mut out,
-                    QuickReplyMessage::ToggleRandomizeFilename(!cur),
-                )
-            }
-            KeyPressAction::QrTogglePin => self.handle_quick_reply_message(
-                tabs,
-                topo,
-                &mut out,
-                QuickReplyMessage::ToggleKeepOpen,
             ),
             KeyPressAction::CaptchaUnfocus => self.handle_quick_reply_message(
                 tabs,
@@ -690,6 +648,10 @@ impl PluginCore for ChanCore {
         }
     }
 
+    fn supports_shared_stream_keybinds(&self) -> bool {
+        true
+    }
+
     fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
         let defaults = default_keybinds();
         let mut out = Vec::new();
@@ -700,10 +662,10 @@ impl PluginCore for ChanCore {
                 out.push(PluginKeybindSpec {
                     action_id: name.to_string(),
                     label: cmd.label().to_string(),
-                    default_sequences: seqs,
+                    default_sequences: bough_core::deduplicate_keybind_sequences(&seqs),
                     allow_while_input_focused: cmd.is_allowed_while_input_focused(),
                     category: Some(section.title.to_string()),
-                    scope: bough_core::KeybindScope::Tab,
+                    scope: cmd.keybind_scope(QUICK_REPLY_PANEL_KEY),
                 });
             }
         }
