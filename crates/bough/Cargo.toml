@@ -40,3 +40,7 @@ bough-plugin-chan = { workspace = true, optional = true }
 bough-plugin-notes = { workspace = true, optional = true }
 bough-plugin-x = { workspace = true, optional = true }
 iced = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+tokio.workspace = true

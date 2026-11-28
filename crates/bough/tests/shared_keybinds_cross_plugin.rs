@@ -1,0 +1,1464 @@
+#![cfg(all(feature = "chan", feature = "notes", feature = "x"))]
+
+use std::collections::{HashMap, HashSet};
+
+use bough_core::{
+    CompiledKeybinds, ContainerViewMode, DomainKeyCode, DomainNamedKey, KeyPressInput,
+    KeybindScope, KeybindSequence, MediaExpansionMode, NavAction, PluginKeybindSpec,
+    STREAM_ACTION_BOTTOM, STREAM_ACTION_NEXT, STREAM_ACTION_OPEN_COMPOSER,
+    STREAM_ACTION_SUBMIT_COMPOSER, STREAM_ACTION_TOGGLE_INLINE_EXPAND,
+    STREAM_ACTION_TOGGLE_POST_NESTING, STREAM_ACTION_TOP, ShellCommand, ShellTabKind, TabId,
+    TabModifyOp, deduplicate_keybind_sequences, default_shell_keybinds,
+    default_stream_keybind_specs,
+};
+use bough_plugin_chan::model::api::Thread;
+use bough_plugin_chan::model::api::post::Post;
+use bough_plugin_chan::model::session::ThreadViewMode;
+use bough_plugin_chan::{CHAN_PLUGIN_ID, ChanCore, Message as ChanMessage};
+use bough_plugin_notes::{NOTES_PLUGIN_ID, NotesPlugin, QUICK_NOTE_PANEL_KEY};
+use bough_plugin_x::client::XEndpoints;
+use bough_plugin_x::client::conversation::ConversationFetchOutcome;
+use bough_plugin_x::{
+    ConversationDisplayMode, ConversationThreadData, X_COMPOSER_PANEL_KEY, X_PLUGIN_ID, XAuthor,
+    XMediaAttachment, XMediaKind, XMessage, XPlugin, XPost, XSubKey,
+};
+use bough_runtime::{
+    KeybindDraftKey, LogicalPanelId, PluginCore, PluginRoute, RouterMessage, RuntimeRouter,
+    RuntimeWindowId, ScrollOp, SettingsControlSpec, SettingsController, SettingsEvent, ShellAction,
+    ShellCore, ShellSettingsMessage,
+};
+
+fn build_all_plugins_router() -> RuntimeRouter {
+    let x_plugin =
+        XPlugin::new().with_endpoints(XEndpoints::with_loopback_base("http://127.0.0.1:9"));
+    RuntimeRouter::new()
+        .with_plugin(ChanCore::new_plugin())
+        .with_plugin(x_plugin)
+        .with_plugin(NotesPlugin::new())
+}
+
+fn parse_plugin_route(core: &mut ShellCore, url: &str) -> PluginRoute {
+    let settings = core.settings().shell_settings().clone();
+    let (nav, _task) = core
+        .router_mut()
+        .parse_url(url, None, false, &settings, false)
+        .unwrap_or_else(|| panic!("expected URL '{url}' to be claimed by a registered plugin"));
+    match nav {
+        NavAction::OpenNew { route, .. }
+        | NavAction::OpenBackground { route, .. }
+        | NavAction::FocusOrOpen { route, .. }
+        | NavAction::ReplaceActive { route, .. } => route,
+    }
+}
+
+fn add_plugin_tab(
+    core: &mut ShellCore,
+    wid: RuntimeWindowId,
+    parent_id: Option<TabId>,
+    title: &str,
+    route: PluginRoute,
+    select: bool,
+) -> TabId {
+    let before: HashSet<TabId> = core
+        .workspace()
+        .window(wid)
+        .expect("window")
+        .tab_tree()
+        .nodes
+        .keys()
+        .copied()
+        .collect();
+    let _ = core.dispatch(ShellAction::ModifyTab {
+        window_id: wid,
+        op: TabModifyOp::AddTab {
+            parent_id,
+            title: title.to_string(),
+            kind: ShellTabKind::View(route),
+            force_private: false,
+            select,
+        },
+    });
+    core.workspace()
+        .window(wid)
+        .expect("window")
+        .tab_tree()
+        .nodes
+        .keys()
+        .copied()
+        .find(|id| !before.contains(id))
+        .expect("newly added tab id")
+}
+
+fn make_x_post(
+    status_id: u64,
+    handle: &str,
+    body: &str,
+    created_at_unix: i64,
+    reply_to: Option<u64>,
+    media_count: usize,
+) -> XPost {
+    let media = (0..media_count)
+        .map(|idx| XMediaAttachment {
+            media_id: format!("m_{status_id}_{idx}"),
+            kind: XMediaKind::Image,
+            thumb_url: format!("http://127.0.0.1:9/media/m_{status_id}_{idx}_thumb.png"),
+            full_urls: vec![format!(
+                "http://127.0.0.1:9/media/m_{status_id}_{idx}_orig.png"
+            )],
+            video_mp4_url: None,
+            alt_text: None,
+            width: Some(800),
+            height: Some(600),
+            thumb_key: None,
+            full_key: None,
+        })
+        .collect();
+    XPost {
+        status_id,
+        author: XAuthor {
+            rest_id: format!("u_{status_id}"),
+            name: format!("User {handle}"),
+            handle: handle.to_string(),
+            avatar_url: None,
+            bio: String::new(),
+            verified: false,
+            protected: false,
+        },
+        text: body.to_string(),
+        is_note_tweet: false,
+        created_at_unix,
+        created_at_display: format!("t={created_at_unix}"),
+        in_reply_to_status_id: reply_to,
+        in_reply_to_handle: reply_to.map(|_| "alice".to_string()),
+        in_reply_to_user_id: None,
+        reposted_by: None,
+        media,
+        quoted_post: None,
+        poll: None,
+        reply_count: 0,
+        repost_count: 0,
+        like_count: 0,
+        bookmark_count: 0,
+        view_count: None,
+        liked: false,
+        reposted: false,
+        bookmarked: false,
+        possibly_sensitive: false,
+        is_tombstone: false,
+        deleted: false,
+    }
+}
+
+fn assert_no_internal_sequence_conflicts(
+    scope_label: &str,
+    items: &[(String, Vec<String>)],
+) -> Vec<(String, KeybindSequence)> {
+    let mut parsed_all: Vec<(String, KeybindSequence)> = Vec::new();
+    for (action_id, raw_seqs) in items {
+        assert_eq!(
+            *raw_seqs,
+            deduplicate_keybind_sequences(raw_seqs),
+            "{scope_label} action '{action_id}' must store canonical deduplicated sequences"
+        );
+        for raw in raw_seqs {
+            let seq = KeybindSequence::parse(raw).unwrap_or_else(|| {
+                panic!("{scope_label} action '{action_id}' has invalid default sequence '{raw}'")
+            });
+            for (prev_action, prev_seq) in &parsed_all {
+                assert!(
+                    !seq.conflicts_with(prev_seq),
+                    "Intra-scope factory default collision in {scope_label}: '{action_id}' ('{raw}') conflicts with '{prev_action}' ('{}')",
+                    prev_seq.format_display()
+                );
+            }
+            parsed_all.push((action_id.clone(), seq));
+        }
+    }
+    parsed_all
+}
+
+fn assert_no_cross_scope_conflicts(
+    left_label: &str,
+    left: &[(String, KeybindSequence)],
+    right_label: &str,
+    right: &[(String, KeybindSequence)],
+) {
+    for (l_act, l_seq) in left {
+        for (r_act, r_seq) in right {
+            assert!(
+                !l_seq.conflicts_with(r_seq),
+                "Cross-scope factory default collision between {left_label} '{l_act}' ('{}') and {right_label} '{r_act}' ('{}')",
+                l_seq.format_display(),
+                r_seq.format_display()
+            );
+        }
+    }
+}
+
+#[test]
+fn test_zero_factory_default_collisions_across_browser_shell_shared_stream_and_all_plugins() {
+    // 1. Browser Shell (`ShellCommand` - 38 actions): zero internal sequence/prefix conflicts
+    assert_eq!(ShellCommand::ALL.len(), 38);
+    let shell_defaults = default_shell_keybinds();
+    let shell_items: Vec<(String, Vec<String>)> = ShellCommand::ALL
+        .iter()
+        .map(|cmd| {
+            let name = cmd.action_name().to_string();
+            let seqs = shell_defaults.get(&name).cloned().unwrap_or_default();
+            (name, seqs)
+        })
+        .collect();
+    let shell_seqs = assert_no_internal_sequence_conflicts("Browser Shell", &shell_items);
+    let shell_compiled = CompiledKeybinds::<ShellCommand>::default();
+
+    // 2. SharedKeybind (`default_stream_keybind_specs()` - 36 actions: 33 Tab + 3 AnyOpenPanel)
+    let shared_specs = default_stream_keybind_specs();
+    assert_eq!(
+        shared_specs.len(),
+        36,
+        "SharedKeybind registry must contain all 36 universal stream & composer actions"
+    );
+
+    let shared_tab_items: Vec<(String, Vec<String>)> = shared_specs
+        .iter()
+        .filter(|s| matches!(s.scope, KeybindScope::Tab))
+        .map(|s| (s.action_id.clone(), s.default_sequences.clone()))
+        .collect();
+    let shared_any_panel_items: Vec<(String, Vec<String>)> = shared_specs
+        .iter()
+        .filter(|s| matches!(s.scope, KeybindScope::AnyOpenPanel))
+        .map(|s| (s.action_id.clone(), s.default_sequences.clone()))
+        .collect();
+    assert_eq!(shared_tab_items.len(), 33);
+    assert_eq!(shared_any_panel_items.len(), 3);
+
+    let shared_tab_seqs =
+        assert_no_internal_sequence_conflicts("SharedKeybind(Tab)", &shared_tab_items);
+    let shared_any_panel_seqs = assert_no_internal_sequence_conflicts(
+        "SharedKeybind(AnyOpenPanel)",
+        &shared_any_panel_items,
+    );
+
+    // Zero conflict between SharedKeybind Tab and SharedKeybind AnyOpenPanel, and zero conflict with ShellCommand!
+    assert_no_cross_scope_conflicts(
+        "SharedKeybind(Tab)",
+        &shared_tab_seqs,
+        "SharedKeybind(AnyOpenPanel)",
+        &shared_any_panel_seqs,
+    );
+    assert_no_cross_scope_conflicts("SharedKeybind(Tab)", &shared_tab_seqs, "Shell", &shell_seqs);
+    assert_no_cross_scope_conflicts(
+        "SharedKeybind(AnyOpenPanel)",
+        &shared_any_panel_seqs,
+        "Shell",
+        &shell_seqs,
+    );
+
+    let shared_ids: HashSet<&str> = shared_specs.iter().map(|s| s.action_id.as_str()).collect();
+
+    // 3. Every first-party plugin (`ChanCore`, `XPlugin`, `NotesPlugin`):
+    //    - opts into `supports_shared_stream_keybinds() == true`
+    //    - duplicates 0 `SharedKeybind` action IDs
+    //    - has 0 internal conflicts in `Tab` and in each `Panel(panel_key)`
+    //    - has 0 conflicts between its `Panel(panel_key)` and its own `Tab` / `SharedKeybind(Tab)` / `SharedKeybind(AnyOpenPanel)`
+    //    - has 0 conflicts with `ShellCommand`
+    //    - has 0 `Tab`-scope conflicts with `SharedKeybind(Tab)`
+    let chan = ChanCore::new_plugin();
+    let x = XPlugin::new();
+    let notes = NotesPlugin::new();
+    assert!(PluginCore::supports_shared_stream_keybinds(&chan));
+    assert!(PluginCore::supports_shared_stream_keybinds(&x));
+    assert!(PluginCore::supports_shared_stream_keybinds(&notes));
+
+    let plugin_sets: [(&str, Vec<PluginKeybindSpec>); 3] = [
+        (CHAN_PLUGIN_ID, PluginCore::keybind_specs(&chan)),
+        (X_PLUGIN_ID, PluginCore::keybind_specs(&x)),
+        (NOTES_PLUGIN_ID, PluginCore::keybind_specs(&notes)),
+    ];
+
+    for (pid, specs) in &plugin_sets {
+        let mut seen_ids = HashSet::new();
+        for spec in specs {
+            assert!(
+                seen_ids.insert(spec.action_id.as_str()),
+                "Plugin '{pid}' declares duplicate action_id '{}'",
+                spec.action_id
+            );
+            assert!(
+                !shared_ids.contains(spec.action_id.as_str()),
+                "Plugin '{pid}' must not duplicate SharedKeybind action_id '{}'",
+                spec.action_id
+            );
+            assert!(
+                !matches!(spec.scope, KeybindScope::AnyOpenPanel),
+                "Plugin '{pid}' action '{}' must use Tab or Panel(key), never AnyOpenPanel",
+                spec.action_id
+            );
+        }
+
+        let tab_items: Vec<(String, Vec<String>)> = specs
+            .iter()
+            .filter(|s| matches!(s.scope, KeybindScope::Tab))
+            .map(|s| (s.action_id.clone(), s.default_sequences.clone()))
+            .collect();
+        let tab_seqs =
+            assert_no_internal_sequence_conflicts(&format!("Plugin({pid}::Tab)"), &tab_items);
+        assert_no_cross_scope_conflicts(
+            &format!("Plugin({pid}::Tab)"),
+            &tab_seqs,
+            "Shell",
+            &shell_seqs,
+        );
+        assert_no_cross_scope_conflicts(
+            &format!("Plugin({pid}::Tab)"),
+            &tab_seqs,
+            "SharedKeybind(Tab)",
+            &shared_tab_seqs,
+        );
+        assert_no_cross_scope_conflicts(
+            &format!("Plugin({pid}::Tab)"),
+            &tab_seqs,
+            "SharedKeybind(AnyOpenPanel)",
+            &shared_any_panel_seqs,
+        );
+
+        let mut by_panel: HashMap<String, Vec<(String, Vec<String>)>> = HashMap::new();
+        for spec in specs {
+            if let KeybindScope::Panel(ref pk) = spec.scope {
+                by_panel
+                    .entry(pk.clone())
+                    .or_default()
+                    .push((spec.action_id.clone(), spec.default_sequences.clone()));
+            }
+        }
+        for (pk, panel_items) in &by_panel {
+            let panel_seqs = assert_no_internal_sequence_conflicts(
+                &format!("Plugin({pid}::Panel({pk}))"),
+                panel_items,
+            );
+            assert_no_cross_scope_conflicts(
+                &format!("Plugin({pid}::Panel({pk}))"),
+                &panel_seqs,
+                "Shell",
+                &shell_seqs,
+            );
+            assert_no_cross_scope_conflicts(
+                &format!("Plugin({pid}::Panel({pk}))"),
+                &panel_seqs,
+                "SharedKeybind(AnyOpenPanel)",
+                &shared_any_panel_seqs,
+            );
+            assert_no_cross_scope_conflicts(
+                &format!("Plugin({pid}::Panel({pk}))"),
+                &panel_seqs,
+                &format!("Plugin({pid}::Tab)"),
+                &tab_seqs,
+            );
+            assert_no_cross_scope_conflicts(
+                &format!("Plugin({pid}::Panel({pk}))"),
+                &panel_seqs,
+                "SharedKeybind(Tab)",
+                &shared_tab_seqs,
+            );
+        }
+    }
+
+    // 4. Live multi-plugin SettingsController + RuntimeRouter reports 0 shell collisions and 0 UI overlap badges
+    let router = build_all_plugins_router();
+    let ctrl = SettingsController::in_memory();
+    assert!(
+        router
+            .keybind_collisions(&shell_compiled, ctrl.shell_settings(), false)
+            .is_empty(),
+        "All factory default plugin shortcuts must have 0 ShellCommand leading-chord collisions"
+    );
+    let section_spec = ctrl.global_section_spec("keybindings", &router);
+    let unexpected_badges: Vec<(String, String)> = section_spec
+        .iter_controls()
+        .filter_map(|c| match c {
+            SettingsControlSpec::KeybindCaptureRow {
+                label,
+                collision_badge: Some(badge),
+                ..
+            } => Some((label.clone(), badge.label.clone())),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        unexpected_badges.is_empty(),
+        "Factory defaults across Shell + Shared + Chan + X + Notes must render 0 overlap badges, got: {unexpected_badges:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_single_rebind_propagates_across_unified_feed_chan_x_and_notes_via_direct_type_and_record()
+ {
+    let (_sandbox, mut core) =
+        ShellCore::sandboxed("cross_plugin_single_rebind", build_all_plugins_router());
+    let _ = core.settle().await;
+    let wid = core.workspace().focused_id().expect("primary window");
+
+    // 1. Create a UnifiedFeed container holding live Chan, X, and Notes tabs in one workspace
+    let container_id = {
+        let before: HashSet<TabId> = core
+            .workspace()
+            .window(wid)
+            .expect("win")
+            .tab_tree()
+            .nodes
+            .keys()
+            .copied()
+            .collect();
+        let _ = core.dispatch(ShellAction::ModifyTab {
+            window_id: wid,
+            op: TabModifyOp::AddContainer {
+                parent_id: None,
+                title: "All Streams".to_string(),
+                select: false,
+            },
+        });
+        core.workspace()
+            .window(wid)
+            .expect("win")
+            .tab_tree()
+            .nodes
+            .keys()
+            .copied()
+            .find(|id| !before.contains(id))
+            .expect("container id")
+    };
+    let _ = core.dispatch(ShellAction::SetContainerViewMode {
+        container_id,
+        mode: ContainerViewMode::UnifiedFeed,
+    });
+
+    let chan_route = parse_plugin_route(&mut core, "https://boards.4chan.org/g/thread/77001");
+    let x_route = parse_plugin_route(&mut core, "https://x.com/alice/status/88001");
+    let notes_route = parse_plugin_route(&mut core, "notes://welcome");
+
+    let chan_tid = add_plugin_tab(
+        &mut core,
+        wid,
+        Some(container_id),
+        "/g/ #77001",
+        chan_route,
+        false,
+    );
+    let x_tid = add_plugin_tab(
+        &mut core,
+        wid,
+        Some(container_id),
+        "@alice #88001",
+        x_route,
+        false,
+    );
+    let notes_tid = add_plugin_tab(
+        &mut core,
+        wid,
+        Some(container_id),
+        "Welcome Note",
+        notes_route,
+        false,
+    );
+
+    // Hydrate Chan thread (#77001 OP with image, #77002 reply quoting >>77001, #77003 reply)
+    let repo = core
+        .router()
+        .plugin::<ChanCore>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
+    let chan_thread = Thread::new(vec![
+        Post {
+            no: 77001,
+            resto: 0,
+            time: 1_750_000_100,
+            sub: Some("Chan OP".to_string()),
+            com: Some("Root imageboard post".to_string()),
+            tim: Some(1_750_000_100_001),
+            filename: Some("op_diagram".to_string()),
+            ext: Some(".png".to_string()),
+            w: Some(640),
+            h: Some(480),
+            tn_w: Some(125),
+            tn_h: Some(94),
+            ..Default::default()
+        },
+        Post {
+            no: 77002,
+            resto: 77001,
+            time: 1_750_000_200,
+            com: Some(
+                "<a href=\"#p77001\" class=\"quotelink\">&gt;&gt;77001</a><br>Chan reply two"
+                    .to_string(),
+            ),
+            ..Default::default()
+        },
+        Post {
+            no: 77003,
+            resto: 77001,
+            time: 1_750_000_300,
+            com: Some("Chan reply three".to_string()),
+            ..Default::default()
+        },
+    ]);
+    let _ = core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+        CHAN_PLUGIN_ID,
+        ChanMessage::prepared_thread(&repo, false, chan_tid, "g", 77001, false, Ok(chan_thread)),
+    )));
+
+    // Hydrate X ConversationThread (#88001 focal with 2 media tiles, #88002 reply to #88001, #88003 reply)
+    let x_focal = make_x_post(
+        88001,
+        "alice",
+        "Focal X post with media",
+        1_750_000_400,
+        None,
+        2,
+    );
+    let x_reply_1 = make_x_post(
+        88002,
+        "bob",
+        "Direct X reply to focal",
+        1_750_000_500,
+        Some(88001),
+        1,
+    );
+    let x_reply_2 = make_x_post(
+        88003,
+        "carol",
+        "Second X reply",
+        1_750_000_600,
+        Some(88001),
+        0,
+    );
+    let x_thread = ConversationThreadData {
+        focal_status_id: 88001,
+        ancestors: Vec::new(),
+        focal_post: Some(x_focal),
+        replies: vec![(x_reply_1, 0), (x_reply_2, 0)],
+        reply_cursors: Vec::new(),
+        bottom_cursor: None,
+    };
+    let _ = core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+        X_PLUGIN_ID,
+        XMessage::ConversationLoaded {
+            tab_id: x_tid,
+            status_id: 88001,
+            result: Ok(Box::new(ConversationFetchOutcome {
+                thread: x_thread,
+                auth_recovery: None,
+            })),
+        },
+    )));
+
+    // =========================================================================
+    // Part A: Staged Direct-Type Rebind (`UpdateKeybindDraft` + `CommitKeybindDraft`)
+    // =========================================================================
+    let stage_and_commit_stream = |core: &mut ShellCore, action_id: &str, raw_csv: &str| {
+        let target = KeybindDraftKey::Stream(action_id.to_string());
+        let _ = core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::UpdateKeybindDraft {
+                target: target.clone(),
+                raw_csv: raw_csv.to_string(),
+            },
+            false,
+        )));
+        let _ = core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::CommitKeybindDraft(target),
+            false,
+        )));
+    };
+
+    stage_and_commit_stream(&mut core, STREAM_ACTION_NEXT, "Ctrl+j");
+    stage_and_commit_stream(&mut core, STREAM_ACTION_TOP, "g g");
+    stage_and_commit_stream(&mut core, STREAM_ACTION_TOGGLE_POST_NESTING, "Alt+y");
+    stage_and_commit_stream(&mut core, STREAM_ACTION_TOGGLE_INLINE_EXPAND, "Alt+z");
+    stage_and_commit_stream(&mut core, STREAM_ACTION_OPEN_COMPOSER, "Ctrl+Shift+m");
+
+    // 1) UnifiedFeed surface obeys all rebound SharedKeybinds immediately
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(wid),
+        tab_id: container_id,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.unified_feed_stream(container_id).map(|s| s.focused_idx),
+        Some(0),
+        "Replaced default 'j' must no longer advance UnifiedFeed after rebinding stream_next to Ctrl+j"
+    );
+    for expected in [1usize, 2usize] {
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("j", DomainKeyCode::KeyJ).with_ctrl(),
+            is_input_focused: false,
+        });
+        assert_eq!(
+            core.unified_feed_stream(container_id).map(|s| s.focused_idx),
+            Some(expected)
+        );
+    }
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("g", DomainKeyCode::KeyG),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.unified_feed_stream(container_id).map(|s| s.focused_idx),
+        Some(2),
+        "First 'g' of rebound 'g g' must wait for second stroke on UnifiedFeed"
+    );
+    let uf_top_fx = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("g", DomainKeyCode::KeyG),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.unified_feed_stream(container_id).map(|s| s.focused_idx),
+        Some(0)
+    );
+    assert!(
+        uf_top_fx
+            .unified_feed_scroll_ops
+            .iter()
+            .any(|(_, op)| matches!(op, ScrollOp::SnapTop))
+    );
+
+    // 2) ChanPlugin tab obeys the exact same rebound SharedKeybinds
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(wid),
+        tab_id: chan_tid,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("z", DomainKeyCode::KeyZ).with_alt(),
+        is_input_focused: false,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("y", DomainKeyCode::KeyY).with_alt(),
+        is_input_focused: false,
+    });
+    {
+        let chan_state = core
+            .router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(chan_tid))
+            .expect("chan tab state");
+        assert!(
+            !chan_state.stream().expanded_media.is_empty(),
+            "Rebound Alt+z must expand focused Chan post attachment"
+        );
+        assert!(
+            !chan_state.nested_quotes().is_empty(),
+            "Rebound Alt+y must toggle inline reply nesting on Chan OP #77001"
+        );
+    }
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ).with_ctrl(),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(chan_tid))
+            .map(|s| s.focused_idx()),
+        Some(1)
+    );
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("g", DomainKeyCode::KeyG),
+        is_input_focused: false,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("g", DomainKeyCode::KeyG),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(chan_tid))
+            .map(|s| s.focused_idx()),
+        Some(0)
+    );
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("M", DomainKeyCode::KeyM)
+            .with_ctrl()
+            .with_shift(),
+        is_input_focused: false,
+    });
+    assert!(
+        core.dockable_panels()
+            .iter()
+            .any(|(id, st)| id.plugin_id == CHAN_PLUGIN_ID
+                && id.panel_key == "quick_reply"
+                && st.is_open),
+        "Rebound Ctrl+Shift+m must open ChanPlugin QuickReply panel"
+    );
+    let _ = core.dispatch(ShellAction::Command {
+        window_id: Some(wid),
+        command: ShellCommand::CloseOverlay,
+    });
+
+    // 3) XPlugin tab obeys the exact same rebound SharedKeybinds (plus X-unique 'v')
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(wid),
+        tab_id: x_tid,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("v", DomainKeyCode::KeyV),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(x_tid))
+            .map(|s| s.display_mode),
+        Some(ConversationDisplayMode::FlatChronological),
+        "X-unique 'v' must toggle ConversationDisplayMode to FlatChronological"
+    );
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("z", DomainKeyCode::KeyZ).with_alt(),
+        is_input_focused: false,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("y", DomainKeyCode::KeyY).with_alt(),
+        is_input_focused: false,
+    });
+    {
+        let x_state = core
+            .router()
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(x_tid))
+            .expect("x tab state");
+        assert_eq!(
+            x_state
+                .stream
+                .media_expansion_mode(88001, Some(&XSubKey::MediaTile(0))),
+            MediaExpansionMode::Fit,
+            "Rebound Alt+z must expand X focal post media tile 0"
+        );
+        assert!(
+            !x_state.nested_expansions.is_empty(),
+            "Rebound Alt+y must expand inline nested replies under X focal post #88001"
+        );
+    }
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ).with_ctrl(),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(x_tid))
+            .map(|s| s.stream.focused_idx),
+        Some(1)
+    );
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("g", DomainKeyCode::KeyG),
+        is_input_focused: false,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("g", DomainKeyCode::KeyG),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(x_tid))
+            .map(|s| s.stream.focused_idx),
+        Some(0)
+    );
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("M", DomainKeyCode::KeyM)
+            .with_ctrl()
+            .with_shift(),
+        is_input_focused: false,
+    });
+    assert!(
+        core.dockable_panels()
+            .iter()
+            .any(|(id, st)| id.plugin_id == X_PLUGIN_ID
+                && id.panel_key == X_COMPOSER_PANEL_KEY
+                && st.is_open),
+        "Rebound Ctrl+Shift+m must open XPlugin x_composer panel"
+    );
+    let _ = core.dispatch(ShellAction::Command {
+        window_id: Some(wid),
+        command: ShellCommand::CloseOverlay,
+    });
+
+    // 4) NotesPlugin tab obeys the exact same rebound SharedKeybinds
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(wid),
+        tab_id: notes_tid,
+    });
+    if let Some(n) = core.router_mut().plugin_mut::<NotesPlugin>(NOTES_PLUGIN_ID) {
+        n.last_action_log = None;
+    }
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("g", DomainKeyCode::KeyG),
+        is_input_focused: false,
+    });
+    assert!(
+        core.router()
+            .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+            .and_then(|n| n.last_action_log.as_deref())
+            .is_none()
+    );
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("g", DomainKeyCode::KeyG),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+            .and_then(|n| n.last_action_log.as_deref()),
+        Some(STREAM_ACTION_TOP)
+    );
+    let tab_count_before = core
+        .workspace()
+        .window(wid)
+        .expect("win")
+        .tab_tree()
+        .nodes
+        .len();
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("M", DomainKeyCode::KeyM)
+            .with_ctrl()
+            .with_shift(),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.workspace()
+            .window(wid)
+            .expect("win")
+            .tab_tree()
+            .nodes
+            .len(),
+        tab_count_before + 1,
+        "Rebound Ctrl+Shift+m must trigger open_composer (new note tab) in NotesPlugin"
+    );
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(wid),
+        tab_id: notes_tid,
+    });
+
+    // =========================================================================
+    // Part B: Live `Record` Capture (`StartRecordingKeybind` + KeyPressed + `CommitRecordingKeybind`)
+    // =========================================================================
+    let record_and_commit_stream = |core: &mut ShellCore, action_id: &str, key: KeyPressInput| {
+        let _ = core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::StartRecordingKeybind(KeybindDraftKey::Stream(
+                action_id.to_string(),
+            )),
+            false,
+        )));
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: key,
+            is_input_focused: false,
+        });
+        let _ = core.dispatch(ShellAction::Settings(SettingsEvent::ui(
+            ShellSettingsMessage::CommitRecordingKeybind,
+            false,
+        )));
+    };
+
+    record_and_commit_stream(
+        &mut core,
+        STREAM_ACTION_BOTTOM,
+        KeyPressInput::char("b", DomainKeyCode::KeyB).with_alt(),
+    );
+    record_and_commit_stream(
+        &mut core,
+        STREAM_ACTION_SUBMIT_COMPOSER,
+        KeyPressInput::named(DomainNamedKey::Enter, DomainKeyCode::Enter)
+            .with_ctrl()
+            .with_shift(),
+    );
+
+    // Recorded `Alt+b` (`stream_bottom`) drives UnifiedFeed, ChanPlugin, XPlugin, and NotesPlugin!
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(wid),
+        tab_id: container_id,
+    });
+    let uf_total = core
+        .router()
+        .collect_feed_items(
+            core.workspace(),
+            core.workspace().window(wid).expect("win").tab_tree(),
+            container_id,
+            &bough_runtime::MediaStore::new(),
+            core.settings().shell_settings(),
+            false,
+        )
+        .0
+        .len();
+    assert!(uf_total >= 3);
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("b", DomainKeyCode::KeyB).with_alt(),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.unified_feed_stream(container_id).map(|s| s.focused_idx),
+        Some(uf_total - 1)
+    );
+
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(wid),
+        tab_id: chan_tid,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("b", DomainKeyCode::KeyB).with_alt(),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(chan_tid))
+            .map(|s| s.focused_idx()),
+        Some(2)
+    );
+
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(wid),
+        tab_id: x_tid,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("b", DomainKeyCode::KeyB).with_alt(),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(x_tid))
+            .map(|s| s.stream.focused_idx),
+        Some(2)
+    );
+
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(wid),
+        tab_id: notes_tid,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("b", DomainKeyCode::KeyB).with_alt(),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        core.router()
+            .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+            .and_then(|n| n.last_action_log.as_deref()),
+        Some(STREAM_ACTION_BOTTOM)
+    );
+
+    // Recorded `Ctrl+Shift+Enter` (`submit_composer` on `AnyOpenPanel`) commits Notes scratchpad while input is focused!
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("q", DomainKeyCode::KeyQ),
+        is_input_focused: false,
+    });
+    if let Some(n) = core.router_mut().plugin_mut::<NotesPlugin>(NOTES_PLUGIN_ID) {
+        n.scratchpad_draft = "Recorded submit_composer paragraph".to_string();
+    }
+    let para_before = core
+        .router()
+        .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+        .and_then(|n| n.get_note("welcome", false))
+        .map(|d| d.paragraphs.len())
+        .unwrap_or(0);
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::named(DomainNamedKey::Enter, DomainKeyCode::Enter)
+            .with_ctrl()
+            .with_shift(),
+        is_input_focused: true,
+    });
+    let para_after = core
+        .router()
+        .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+        .and_then(|n| n.get_note("welcome", false))
+        .map(|d| d.paragraphs.len())
+        .unwrap_or(0);
+    assert_eq!(
+        para_after,
+        para_before + 1,
+        "Recorded Ctrl+Shift+Enter on AnyOpenPanel submit_composer must commit Notes scratchpad even while input is focused"
+    );
+}
+
+#[tokio::test]
+async fn test_strict_panel_keybind_isolation_across_quick_reply_x_composer_and_quick_note_panels() {
+    let (_sandbox, mut core) = ShellCore::sandboxed(
+        "strict_panel_isolation_all_plugins",
+        build_all_plugins_router(),
+    );
+    let _ = core.settle().await;
+    let wid = core.workspace().focused_id().expect("primary window");
+
+    let blank_tid = core
+        .workspace()
+        .window(wid)
+        .and_then(|w| w.active_tab_id())
+        .expect("blank tab");
+
+    let container_id = {
+        let before: HashSet<TabId> = core
+            .workspace()
+            .window(wid)
+            .expect("win")
+            .tab_tree()
+            .nodes
+            .keys()
+            .copied()
+            .collect();
+        let _ = core.dispatch(ShellAction::ModifyTab {
+            window_id: wid,
+            op: TabModifyOp::AddContainer {
+                parent_id: None,
+                title: "Feed".to_string(),
+                select: false,
+            },
+        });
+        core.workspace()
+            .window(wid)
+            .expect("win")
+            .tab_tree()
+            .nodes
+            .keys()
+            .copied()
+            .find(|id| !before.contains(id))
+            .expect("container")
+    };
+    let _ = core.dispatch(ShellAction::SetContainerViewMode {
+        container_id,
+        mode: ContainerViewMode::UnifiedFeed,
+    });
+
+    let chan_route = parse_plugin_route(&mut core, "https://boards.4chan.org/g/thread/91001");
+    let x_route = parse_plugin_route(&mut core, "https://x.com/alice/status/88001");
+    let notes_route = parse_plugin_route(&mut core, "notes://welcome");
+
+    let chan_tid = add_plugin_tab(
+        &mut core,
+        wid,
+        Some(container_id),
+        "/g/ #91001",
+        chan_route,
+        false,
+    );
+    let x_tid = add_plugin_tab(
+        &mut core,
+        wid,
+        Some(container_id),
+        "@alice #88001",
+        x_route,
+        false,
+    );
+    let notes_tid = add_plugin_tab(
+        &mut core,
+        wid,
+        Some(container_id),
+        "Welcome Note",
+        notes_route,
+        false,
+    );
+
+    let repo = core
+        .router()
+        .plugin::<ChanCore>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .clone();
+    let chan_thread = Thread::new(vec![
+        Post {
+            no: 91001,
+            resto: 0,
+            time: 1_750_010_100,
+            sub: Some("OP".to_string()),
+            com: Some("Chan OP".to_string()),
+            ..Default::default()
+        },
+        Post {
+            no: 91002,
+            resto: 91001,
+            time: 1_750_010_200,
+            com: Some("Chan Reply".to_string()),
+            ..Default::default()
+        },
+    ]);
+    let _ = core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+        CHAN_PLUGIN_ID,
+        ChanMessage::prepared_thread(&repo, false, chan_tid, "g", 91001, false, Ok(chan_thread)),
+    )));
+
+    let x_thread = ConversationThreadData {
+        focal_status_id: 88001,
+        ancestors: Vec::new(),
+        focal_post: Some(make_x_post(88001, "alice", "X OP", 1_750_010_300, None, 2)),
+        replies: vec![(
+            make_x_post(88002, "bob", "X Reply", 1_750_010_400, Some(88001), 0),
+            0,
+        )],
+        reply_cursors: Vec::new(),
+        bottom_cursor: None,
+    };
+    let _ = core.dispatch(ShellAction::PluginMessage(RouterMessage::new(
+        X_PLUGIN_ID,
+        XMessage::ConversationLoaded {
+            tab_id: x_tid,
+            status_id: 88001,
+            result: Ok(Box::new(ConversationFetchOutcome {
+                thread: x_thread,
+                auth_recovery: None,
+            })),
+        },
+    )));
+
+    // =========================================================================
+    // 1. Open XComposer (`"x_composer"`), then switch to Notes, UnifiedFeed, and Blank:
+    //    Tab-scoped X keys (`f`, `s`, `v`, `1`, `R`, `D`, `c`) NEVER leak to XPlugin,
+    //    while `Panel("x_composer")` `Alt+m` DOES route to XComposer!
+    // =========================================================================
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(wid),
+        tab_id: x_tid,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("a", DomainKeyCode::KeyA),
+        is_input_focused: false,
+    });
+    assert!(
+        core.dockable_panels()
+            .iter()
+            .any(|(id, st)| id.plugin_id == X_PLUGIN_ID
+                && id.panel_key == X_COMPOSER_PANEL_KEY
+                && st.is_open)
+    );
+
+    for unrelated_tid in [notes_tid, container_id, blank_tid] {
+        let _ = core.dispatch(ShellAction::SelectTab {
+            window_id: Some(wid),
+            tab_id: unrelated_tid,
+        });
+        for leaked_key in [
+            KeyPressInput::char("f", DomainKeyCode::KeyF),
+            KeyPressInput::char("s", DomainKeyCode::KeyS),
+            KeyPressInput::char("v", DomainKeyCode::KeyV),
+            KeyPressInput::char("1", DomainKeyCode::Digit1),
+            KeyPressInput::char("R", DomainKeyCode::KeyR).with_shift(),
+            KeyPressInput::char("D", DomainKeyCode::KeyD).with_shift(),
+            KeyPressInput::char("c", DomainKeyCode::KeyC),
+        ] {
+            let _ = core.dispatch(ShellAction::KeyPressed {
+                window_id: Some(wid),
+                input: leaked_key,
+                is_input_focused: false,
+            });
+        }
+        let x_state = core
+            .router()
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(x_tid))
+            .expect("x state");
+        assert_eq!(
+            x_state.display_mode,
+            ConversationDisplayMode::ThreadedTree,
+            "X Tab key 'v' must never leak through open XComposer over unrelated tab {unrelated_tid:?}"
+        );
+        assert!(
+            x_state.pending_repost_confirm.is_none(),
+            "X Tab key 'R' must never leak through open XComposer over unrelated tab {unrelated_tid:?}"
+        );
+        assert_eq!(
+            x_state
+                .stream
+                .media_expansion_mode(88001, Some(&XSubKey::MediaTile(0))),
+            MediaExpansionMode::Thumbnail,
+            "X Tab key '1' must never leak through open XComposer over unrelated tab {unrelated_tid:?}"
+        );
+        assert_eq!(
+            x_state.stream.focused_idx, 0,
+            "X Tab stream focus must remain untouched while viewing unrelated tab {unrelated_tid:?}"
+        );
+
+        let before_lf = core
+            .router()
+            .plugin::<XPlugin>(X_PLUGIN_ID)
+            .expect("x")
+            .composer
+            .normal
+            .draft
+            .long_form;
+        let _ = core.dispatch(ShellAction::KeyPressed {
+            window_id: Some(wid),
+            input: KeyPressInput::char("m", DomainKeyCode::KeyM).with_alt(),
+            is_input_focused: true,
+        });
+        let after_lf = core
+            .router()
+            .plugin::<XPlugin>(X_PLUGIN_ID)
+            .expect("x")
+            .composer
+            .normal
+            .draft
+            .long_form;
+        assert_eq!(
+            after_lf, !before_lf,
+            "Panel('x_composer') Alt+m must route to open XComposer over tab {unrelated_tid:?}"
+        );
+    }
+
+    let _ = core.dispatch(ShellAction::Command {
+        window_id: Some(wid),
+        command: ShellCommand::CloseOverlay,
+    });
+
+    // =========================================================================
+    // 2. Open Chan QuickReply (`"quick_reply"`):
+    //    - On `chan_tid`: `Panel("quick_reply")` (`Alt+g`, `Alt+u`, `Alt+f`, `Alt+i`) toggles draft flags,
+    //      `Alt+s` (`TogglePostSelection`) marks post #91001 for screenshot, and `Alt+p` (`SwitchParentTab`)
+    //      is NEVER hijacked!
+    //    - Over unrelated tabs (`notes_tid`, `container_id`, `blank_tid`): hidden tab-scoped `quick_reply`
+    //      leaks ZERO `Tab` or `Panel` keys in the main window, while detaching `quick_reply` (`Alt+d`)
+    //      accepts `Panel("quick_reply")` (`Alt+g`, `Alt+u`) via `DetachedPanelKeyPressed` and rejects `Tab` keys (`v`, `Alt+s`)!
+    // =========================================================================
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(wid),
+        tab_id: chan_tid,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("a", DomainKeyCode::KeyA),
+        is_input_focused: false,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("g", DomainKeyCode::KeyG).with_alt(),
+        is_input_focused: true,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("u", DomainKeyCode::KeyU).with_alt(),
+        is_input_focused: true,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("f", DomainKeyCode::KeyF).with_alt(),
+        is_input_focused: true,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("i", DomainKeyCode::KeyI).with_alt(),
+        is_input_focused: true,
+    });
+    // `Alt+s` marks post #91001 for screenshot instead of toggling Sage!
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("s", DomainKeyCode::KeyS).with_alt(),
+        is_input_focused: true,
+    });
+    {
+        let chan_state = core
+            .router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(chan_tid))
+            .expect("chan state");
+        assert_eq!(chan_state.draft().options, "sage");
+        assert!(chan_state.draft().spoiler);
+        assert!(chan_state.draft().randomize_filename);
+        assert!(chan_state.draft().keep_open);
+        assert!(
+            chan_state.selected_posts().contains(&91001),
+            "Alt+s must mark post #91001 for screenshot without being hijacked by QuickReply"
+        );
+    }
+    // Unmark #91001 so `selected_posts` starts clean for leak assertions
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("s", DomainKeyCode::KeyS).with_alt(),
+        is_input_focused: true,
+    });
+
+    // `Alt+p` (`SwitchParentTab`) switches from child `chan_tid` to parent `container_id` without hijack!
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("p", DomainKeyCode::KeyP).with_alt(),
+        is_input_focused: true,
+    });
+    assert_eq!(
+        core.workspace()
+            .window(wid)
+            .and_then(|w| w.active_tab_id()),
+        Some(container_id),
+        "ShellCommand SwitchParentTab (Alt+p) must NEVER be hijacked by open QuickReply"
+    );
+
+    // While `quick_reply` is docked on background `chan_tid`, switching to unrelated tabs isolates BOTH Tab & Panel keys in main window
+    for unrelated_tid in [notes_tid, container_id, blank_tid] {
+        let _ = core.dispatch(ShellAction::SelectTab {
+            window_id: Some(wid),
+            tab_id: unrelated_tid,
+        });
+        for key in [
+            KeyPressInput::char("v", DomainKeyCode::KeyV),
+            KeyPressInput::char("s", DomainKeyCode::KeyS).with_alt(),
+            KeyPressInput::char("g", DomainKeyCode::KeyG).with_alt(),
+            KeyPressInput::char("u", DomainKeyCode::KeyU).with_alt(),
+        ] {
+            let _ = core.dispatch(ShellAction::KeyPressed {
+                window_id: Some(wid),
+                input: key,
+                is_input_focused: false,
+            });
+        }
+        let chan_state = core
+            .router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(chan_tid))
+            .expect("chan state");
+        assert_eq!(chan_state.view_mode(), ThreadViewMode::All);
+        assert!(chan_state.selected_posts().is_empty());
+        assert_eq!(
+            chan_state.draft().options, "sage",
+            "Hidden tab-scoped QuickReply must not receive Alt+g from unrelated tab {unrelated_tid:?}"
+        );
+        assert!(chan_state.draft().spoiler);
+    }
+
+    // Now detach `quick_reply` (`Alt+d` on `chan_tid`) and view unrelated tabs in the main window:
+    // `DetachedPanelKeyPressed` routes `Panel("quick_reply")` (`Alt+g`, `Alt+u`) cleanly while rejecting `Tab` keys (`v`, `Alt+s`)!
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(wid),
+        tab_id: chan_tid,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("d", DomainKeyCode::KeyD).with_alt(),
+        is_input_focused: true,
+    });
+    let qr_panel_id = LogicalPanelId::tab(CHAN_PLUGIN_ID, "quick_reply", chan_tid);
+
+    for unrelated_tid in [notes_tid, container_id, blank_tid] {
+        let _ = core.dispatch(ShellAction::SelectTab {
+            window_id: Some(wid),
+            tab_id: unrelated_tid,
+        });
+        // Pressing Chan Tab keys inside the detached QuickReply window must NOT trigger Gallery ('v') or Post Selection ('Alt+s')
+        let _ = core.dispatch(ShellAction::DetachedPanelKeyPressed {
+            panel_id: qr_panel_id.clone(),
+            input: KeyPressInput::char("v", DomainKeyCode::KeyV),
+            is_input_focused: false,
+        });
+        let _ = core.dispatch(ShellAction::DetachedPanelKeyPressed {
+            panel_id: qr_panel_id.clone(),
+            input: KeyPressInput::char("s", DomainKeyCode::KeyS).with_alt(),
+            is_input_focused: false,
+        });
+        let chan_state = core
+            .router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(chan_tid))
+            .expect("chan state");
+        assert_eq!(
+            chan_state.view_mode(),
+            ThreadViewMode::All,
+            "Chan Tab key 'v' must never fire inside detached QuickReply over {unrelated_tid:?}"
+        );
+        assert!(
+            chan_state.selected_posts().is_empty(),
+            "Chan Tab key 'Alt+s' must never fire inside detached QuickReply over {unrelated_tid:?}"
+        );
+
+        let sage_before = chan_state.draft().options == "sage";
+        let spoiler_before = chan_state.draft().spoiler;
+        let _ = core.dispatch(ShellAction::DetachedPanelKeyPressed {
+            panel_id: qr_panel_id.clone(),
+            input: KeyPressInput::char("g", DomainKeyCode::KeyG).with_alt(),
+            is_input_focused: true,
+        });
+        let _ = core.dispatch(ShellAction::DetachedPanelKeyPressed {
+            panel_id: qr_panel_id.clone(),
+            input: KeyPressInput::char("u", DomainKeyCode::KeyU).with_alt(),
+            is_input_focused: true,
+        });
+        let chan_state_after = core
+            .router()
+            .plugin_tabs::<ChanCore>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(chan_tid))
+            .expect("chan state after");
+        assert_eq!(
+            chan_state_after.draft().options == "sage",
+            !sage_before,
+            "Panel('quick_reply') Alt+g must toggle Sage inside detached QuickReply over {unrelated_tid:?}"
+        );
+        assert_eq!(
+            chan_state_after.draft().spoiler,
+            !spoiler_before,
+            "Panel('quick_reply') Alt+u must toggle Spoiler inside detached QuickReply over {unrelated_tid:?}"
+        );
+    }
+
+    // 3. Open Notes `quick_note` panel, switch to Chan tab:
+    //    Panel("quick_note") `Alt+n` takes Stage 2 priority over Chan's Tab-scoped `Alt+n` (`jump_to_new_posts`)!
+    let _ = core.dispatch(ShellAction::Command {
+        window_id: Some(wid),
+        command: ShellCommand::CloseOverlay,
+    });
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(wid),
+        tab_id: notes_tid,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("q", DomainKeyCode::KeyQ),
+        is_input_focused: false,
+    });
+    assert!(
+        core.dockable_panels()
+            .iter()
+            .any(|(id, st)| id.plugin_id == NOTES_PLUGIN_ID
+                && id.panel_key == QUICK_NOTE_PANEL_KEY
+                && st.is_open)
+    );
+    let _ = core.dispatch(ShellAction::SelectTab {
+        window_id: Some(wid),
+        tab_id: chan_tid,
+    });
+    let _ = core.dispatch(ShellAction::KeyPressed {
+        window_id: Some(wid),
+        input: KeyPressInput::char("n", DomainKeyCode::KeyN).with_alt(),
+        is_input_focused: false,
+    });
+    assert!(
+        !core
+            .dockable_panels()
+            .iter()
+            .any(|(id, st)| id.plugin_id == NOTES_PLUGIN_ID
+                && id.panel_key == QUICK_NOTE_PANEL_KEY
+                && st.is_open),
+        "Open Panel('quick_note') Alt+n must execute at Stage 2 ahead of Chan Tab-scoped Alt+n"
+    );
+}

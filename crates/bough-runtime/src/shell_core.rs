@@ -3647,31 +3647,13 @@ where
                 DispatchStage::PanelSpecific {
                     plugin_id,
                     panel_key,
-                } => {
-                    if let Some(c) = this
-                        .router
-                        .as_ref()
-                        .compiled_panel_keybinds_for(plugin_id, panel_key)
-                    {
+                } => this
+                    .router
+                    .as_ref()
+                    .compiled_panel_keybinds_for(plugin_id, panel_key)
+                    .map_or(SequenceMatchOutcome::None, |c| {
                         c.match_input(&scope_key, &input, is_input_focused, seq_state)
-                    } else if is_input_focused
-                        && !this
-                            .router
-                            .as_ref()
-                            .plugin_supports_shared_stream_keybinds(plugin_id)
-                        && this
-                            .router
-                            .as_ref()
-                            .compiled_scoped_keybinds_for(plugin_id)
-                            .is_some_and(|s| s.panel_maps.is_empty())
-                        && let Some(legacy_c) =
-                            this.router.as_ref().compiled_keybinds_for(plugin_id)
-                    {
-                        legacy_c.match_input(&scope_key, &input, true, seq_state)
-                    } else {
-                        SequenceMatchOutcome::None
-                    }
-                }
+                    }),
                 DispatchStage::SharedAnyPanel { .. } => this
                     .settings
                     .compiled_shared_panel_keybinds()
@@ -3909,20 +3891,7 @@ where
         let detached_panel_compiled = self
             .router
             .as_ref()
-            .compiled_panel_keybinds_for(&panel_id.plugin_id, &panel_id.panel_key)
-            .or_else(|| {
-                (!self
-                    .router
-                    .as_ref()
-                    .plugin_supports_shared_stream_keybinds(&panel_id.plugin_id)
-                    && self
-                        .router
-                        .as_ref()
-                        .compiled_scoped_keybinds_for(&panel_id.plugin_id)
-                        .is_some_and(|s| s.panel_maps.is_empty()))
-                .then(|| self.router.as_ref().compiled_keybinds_for(&panel_id.plugin_id))
-                .flatten()
-            });
+            .compiled_panel_keybinds_for(&panel_id.plugin_id, &panel_id.panel_key);
         if let Some(compiled) = detached_panel_compiled {
             let mut local_seq = if self.key_seq_state.plugin_id.as_deref() == Some(panel_scope.as_str()) {
                 self.key_seq_state.clone()
