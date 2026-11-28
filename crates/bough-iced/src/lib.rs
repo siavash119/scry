@@ -1,9 +1,11 @@
+pub mod auth_recovery;
 pub mod collapsible;
 pub mod default_views;
 pub mod dockable_panel;
 pub mod input_capture;
 pub mod ipc;
 pub mod media;
+pub mod media_grid;
 pub mod page_layout;
 pub mod plugin;
 pub mod profile;
@@ -25,12 +27,20 @@ pub mod workspace;
 pub use bough_core::*;
 pub use bough_runtime::{
     self, ALL_PLUGINS_COOKIE_SCOPE, ActiveKeybindRecording, ActiveSurface,
-    BrowserCookieImportReport, BrowserKind, DEFAULT_KEYBIND_RECORD_TIMEOUT, HostCapabilities,
-    HostEffects, LogicalPanelId, LogicalPanelState, LogicalPanelUiAction, PanelFrame,
-    RecordingTarget, RuntimeWindowChrome, SettingsWindowFrame, SharedCookieStore, ShellAction,
-    ShellBoot, ShellCore, ShellFocusRequest, ShellFrame, WindowFrame,
-    import_cookies_from_browser_dirs, import_cookies_from_browser_dirs_with_secret_provider,
-    import_from_local_browsers, seed_sandbox_chromium_profile, seed_sandbox_gecko_profile,
+    BYPASS_MEDIA_CONCURRENCY_CEILING, BrowserCookieImportReport, BrowserKind,
+    DEFAULT_BACKGROUND_QUOTA_FLOOR, DEFAULT_KEYBIND_RECORD_TIMEOUT, EndpointBucketConfig,
+    EndpointInflightHandle, EndpointMediaPermit, EndpointRateLimitConfig, EndpointRateLimiter,
+    HostCapabilities, HostEffects, LogicalPanelId, LogicalPanelState, LogicalPanelUiAction,
+    PanelFrame, RateLimitWindowState, RecordingTarget, RequestPriority, RuntimeWindowChrome,
+    SettingsWindowFrame, SharedCookieStore, ShellAction, ShellBoot, ShellCore, ShellFocusRequest,
+    ShellFrame, WindowFrame, import_cookies_from_browser_dirs,
+    import_cookies_from_browser_dirs_with_secret_provider, import_from_local_browsers,
+    parse_rate_limit_headers, seed_sandbox_chromium_profile, seed_sandbox_gecko_profile,
+};
+pub use auth_recovery::{
+    AuthRecoveryBanner, auth_recovery_banner_id, auth_recovery_import_cookies_btn_id,
+    auth_recovery_open_browser_btn_id, auth_recovery_paste_cookies_btn_id,
+    auth_recovery_retry_btn_id, auth_recovery_unmatched_ua_id,
 };
 pub use collapsible::{
     CollapsibleContainer, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL, DEFAULT_COLLAPSIBLE_EXPAND_LABEL,
@@ -70,6 +80,10 @@ pub use media::{
     resolve_effective_intrinsic_size, rgba_image_handle_capped, should_push_down_expanded_media,
     slice_rgba_into_sync_tiles, stream_media_hscroll_id, stream_media_id, stream_media_zoom_id,
     try_load_capped_rgba_from_path, try_load_image_handle_from_path,
+};
+pub use media_grid::{
+    BuiltCardMediaGrid, CardMediaGrid, CardMediaGridTile, stream_media_tile_hscroll_id,
+    stream_media_tile_id, stream_media_tile_zoom_id,
 };
 pub use page_layout::PageLayout;
 pub use plugin::{
@@ -7960,5 +7974,449 @@ mod tests {
         assert_eq!(shell.active_url_input(), "bough://settings/privacy");
         let _ = shell.execute_shell_command(Some(primary_iid), ShellCommand::NewWindow);
         assert_eq!(shell.workspace().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_iced_auth_recovery_banner_all_states_and_button_callbacks() {
+        use iced::advanced::layout::Limits;
+        use iced::advanced::shell::{Bus, Waker};
+        use iced::advanced::widget::Operation;
+        use iced::advanced::{Layout, Shell};
+        use iced::{Point, Rectangle};
+
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum RecoveryAct {
+            OpenBrowser(String),
+            ImportCookies,
+        }
+
+        let renderer = <iced::Renderer as Headless>::new(
+            renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        .expect("headless renderer");
+
+        let limits = Limits::new(Size::ZERO, Size::new(900.0, 600.0));
+        let vp = Rectangle::with_size(Size::new(900.0, 600.0));
+
+        for state in [
+            AuthRecoveryState::missing_session("x.com", "https://x.com/i/flow/login"),
+            AuthRecoveryState::cloudflare_challenge("x.com", "https://x.com/rustlang")
+                .with_unmatched_user_agent(true),
+            AuthRecoveryState::account_locked("x.com", "https://x.com/account/access"),
+            AuthRecoveryState::guest_partial_replies("x.com", "https://x.com/rustlang/status/42"),
+        ] {
+            let scope = "x_tab_1";
+            let build = |st: &AuthRecoveryState| -> Element<'static, RecoveryAct> {
+                iced::widget::scrollable(
+                    AuthRecoveryBanner::new(st, &DARK_PALETTE)
+                        .scope(scope)
+                        .on_open_browser(RecoveryAct::OpenBrowser(st.browser_url.clone()))
+                        .on_import_cookies(RecoveryAct::ImportCookies)
+                        .into_element(),
+                )
+                .boxed()
+            };
+
+            let locate = |id: iced::widget::Id| -> Option<WidgetPlacement> {
+                let mut el = build(&state);
+                let mut tree = Tree::empty();
+                tree.diff(&mut el);
+                el.layout(&mut tree, &renderer, &limits);
+                let sz = tree.size;
+                let mut op = find_bounds(id);
+                el.operate(
+                    &mut tree,
+                    Layout::new(sz),
+                    &vp,
+                    &renderer,
+                    &mut iced::advanced::widget::operation::black_box(&mut op),
+                );
+                match op.finish() {
+                    iced::advanced::widget::operation::Outcome::Some(p) => p,
+                    _ => None,
+                }
+            };
+
+            assert!(locate(auth_recovery_banner_id(scope)).is_some());
+            assert_eq!(
+                locate(auth_recovery_unmatched_ua_id(scope)).is_some(),
+                state.unmatched_user_agent
+            );
+
+            let click_btn = |id: iced::widget::Id| -> Vec<RecoveryAct> {
+                let placement = locate(id).expect("button mounted");
+                let center = Point::new(
+                    placement.card_screen_bounds.x + placement.card_screen_bounds.width * 0.5,
+                    placement.card_screen_bounds.y + placement.card_screen_bounds.height * 0.5,
+                );
+                let cursor = iced::mouse::Cursor::Available(center);
+                let mut el = build(&state);
+                let mut tree = Tree::empty();
+                tree.diff(&mut el);
+                el.layout(&mut tree, &renderer, &limits);
+                let sz = tree.size;
+                let mut bus: Bus<RecoveryAct> = Bus::new();
+                for ev in [
+                    iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                        iced::mouse::Button::Left,
+                    )),
+                    iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                        iced::mouse::Button::Left,
+                    )),
+                ] {
+                    let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+                    el.update(
+                        &mut tree,
+                        &ev,
+                        Layout::new(sz),
+                        cursor,
+                        &renderer,
+                        &mut ui_shell,
+                        &vp,
+                    );
+                }
+                bus.into_iter().collect()
+            };
+
+            assert_eq!(
+                click_btn(auth_recovery_open_browser_btn_id(scope)),
+                vec![RecoveryAct::OpenBrowser(state.browser_url.clone())]
+            );
+            assert_eq!(
+                click_btn(auth_recovery_import_cookies_btn_id(scope)),
+                vec![RecoveryAct::ImportCookies]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_iced_card_media_grid_1_to_4_heights_badges_sensitive_blur_and_per_tile_zoom() {
+        use iced::advanced::layout::Limits;
+        use iced::advanced::shell::{Bus, Waker};
+        use iced::advanced::widget::Operation;
+        use iced::advanced::{Layout, Shell};
+        use iced::{Length, Point, Rectangle};
+        use image::{ImageFormat, Rgba, RgbaImage};
+        use std::borrow::Cow;
+        use std::io::Cursor;
+
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        enum GridMsg {
+            ActivateTile(usize),
+            ZoomTile(usize),
+            RevealSensitive(usize),
+        }
+
+        fn encode_png(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
+            let img = RgbaImage::from_pixel(w, h, Rgba(rgba));
+            let mut out = Vec::new();
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+                .expect("encode png");
+            out
+        }
+
+        let renderer = <iced::Renderer as Headless>::new(
+            renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        .expect("headless renderer");
+
+        let mut cache = MediaCache::new();
+        let thumb_key = MediaKey::ephemeral("grid_thumb.png");
+        let full_key = MediaKey::ephemeral("grid_full_oversized.png");
+        cache
+            .store_mut()
+            .store_private_bytes(&thumb_key, encode_png(320, 200, [40, 120, 220, 255]));
+        cache.store_mut().store_private_bytes(
+            &full_key,
+            encode_png(1200, 800, [220, 90, 40, 255]),
+        );
+
+        let vp_w = 960.0;
+        let vp_h = 800.0;
+        let h_stream_pad = 32.0;
+        let card_max_w = 720.0;
+        let inner_w = card_max_w - 28.0;
+
+        // 1. Verify 1, 1x2, 1+2, and 2x2 unmeasured UniversalCardSpec heights match laid-out UniversalCard heights!
+        for (count, after_body) in [
+            (1usize, false),
+            (2, false),
+            (3, true),
+            (4, true),
+        ] {
+            let mut grid = CardMediaGrid::for_item(500 + count as u64)
+                .layout_bounds(inner_w, 560.0)
+                .after_body(after_body);
+            for i in 0..count {
+                let kind = match i {
+                    1 if count >= 2 => CardMediaTileKind::Gif,
+                    2 if count >= 3 => CardMediaTileKind::Video,
+                    _ => CardMediaTileKind::Image,
+                };
+                grid = grid.push_tile(
+                    CardMediaGridTile::for_item_tile(500 + count as u64, i)
+                        .kind(kind)
+                        .thumbnail(thumb_key.clone())
+                        .thumbnail_dims(Some((320, 200)))
+                        .natural_dims(Some((1200, 800)))
+                        .on_press(GridMsg::ActivateTile(i)),
+                );
+            }
+            let spec_media = grid.resolve_spec(&cache);
+            let built_grid = grid.build(&cache, &DARK_PALETTE);
+            let body_str = "Sample post body with multi-tile CardMediaGrid attachments.";
+            let card_spec = UniversalCardSpec {
+                header_items: vec![HeaderItemSpec {
+                    label: Cow::Borrowed("@rustlang"),
+                    font_size: 13.0,
+                    horizontal_padding: 0.0,
+                }],
+                media: spec_media,
+                body_text: Some(Cow::Borrowed(body_str)),
+                ..UniversalCardSpec::default()
+            };
+            let (w_len, est_w, est_h) = compute_universal_card_geometry(
+                &card_spec,
+                CardWidthMode::Fixed,
+                card_max_w,
+                vp_w,
+                vp_h,
+                h_stream_pad,
+                true,
+            );
+            let mut el: Element<'_, GridMsg> = UniversalCard::new(0, &DARK_PALETTE)
+                .width(w_len)
+                .push_header_item(
+                    iced::widget::text("@rustlang")
+                        .size(13)
+                        .color(DARK_PALETTE.accent)
+                        .boxed(),
+                )
+                .body(
+                    iced::widget::text(body_str)
+                        .size(13)
+                        .color(DARK_PALETTE.text_primary)
+                        .boxed(),
+                )
+                .card_media_grid(built_grid)
+                .into_element();
+            let mut tree = Tree::empty();
+            tree.diff(&mut el);
+            el.layout(
+                &mut tree,
+                &renderer,
+                &Limits::new(Size::ZERO, Size::new(vp_w - h_stream_pad, 2000.0)),
+            );
+            assert!(
+                (tree.size.width - est_w).abs() <= 2.0,
+                "count={count} after_body={after_body}: width {} vs est {est_w}",
+                tree.size.width
+            );
+            assert!(
+                (tree.size.height - est_h).abs() <= 6.0,
+                "count={count} after_body={after_body}: height {} vs est {est_h}",
+                tree.size.height
+            );
+        }
+
+        // 2. Sensitive-blur click emits RevealSensitive(0); unblurred Fit/FullResolution tile matches height & emits ZoomTile(1)
+        let build_interactive = |blurred_0: bool, mode_1: MediaExpansionMode| {
+            let g = CardMediaGrid::for_item(777)
+                .layout_bounds(inner_w, 480.0)
+                .after_body(true)
+                .push_tile(
+                    CardMediaGridTile::for_item_tile(777, 0)
+                        .kind(CardMediaTileKind::Image)
+                        .thumbnail(thumb_key.clone())
+                        .thumbnail_dims(Some((320, 200)))
+                        .sensitive_blurred(blurred_0)
+                        .on_press(GridMsg::ActivateTile(0))
+                        .on_reveal_sensitive(GridMsg::RevealSensitive(0)),
+                )
+                .push_tile(
+                    CardMediaGridTile::for_item_tile(777, 1)
+                        .kind(CardMediaTileKind::Image)
+                        .thumbnail(thumb_key.clone())
+                        .full_media(full_key.clone())
+                        .thumbnail_dims(Some((320, 200)))
+                        .natural_dims(Some((1200, 800)))
+                        .expansion_mode(mode_1)
+                        .on_press(GridMsg::ActivateTile(1))
+                        .on_toggle_zoom(GridMsg::ZoomTile(1)),
+                )
+                .push_tile(
+                    CardMediaGridTile::for_item_tile(777, 2)
+                        .kind(CardMediaTileKind::Video)
+                        .thumbnail(thumb_key.clone())
+                        .thumbnail_dims(Some((320, 200)))
+                        .on_press(GridMsg::ActivateTile(2)),
+                );
+            let spec_media = g.resolve_spec(&cache);
+            let built = g.build(&cache, &DARK_PALETTE);
+            let spec = UniversalCardSpec {
+                header_items: vec![HeaderItemSpec {
+                    label: Cow::Borrowed("@x_user"),
+                    font_size: 13.0,
+                    horizontal_padding: 0.0,
+                }],
+                media: spec_media,
+                body_text: Some(Cow::Borrowed("3-attachment post")),
+                ..UniversalCardSpec::default()
+            };
+            let el: Element<'static, GridMsg> = iced::widget::scrollable(
+                UniversalCard::new(0, &DARK_PALETTE)
+                    .width(Length::Fixed(card_max_w))
+                    .push_header_item(
+                        iced::widget::text("@x_user")
+                            .size(13)
+                            .color(DARK_PALETTE.accent)
+                            .boxed(),
+                    )
+                    .body(
+                        iced::widget::text("3-attachment post")
+                            .size(13)
+                            .color(DARK_PALETTE.text_primary)
+                            .boxed(),
+                    )
+                    .card_media_grid(built)
+                    .into_element(),
+            )
+            .boxed();
+            (spec, el)
+        };
+
+        let click_target = |mut el: Element<'static, GridMsg>, id: iced::widget::Id| -> Vec<GridMsg> {
+            let limits = Limits::new(Size::ZERO, Size::new(vp_w, vp_h));
+            let vp = Rectangle::with_size(Size::new(vp_w, vp_h));
+            let mut tree = Tree::empty();
+            tree.diff(&mut el);
+            el.layout(&mut tree, &renderer, &limits);
+            let sz = tree.size;
+            let mut op = find_bounds(id.clone());
+            el.operate(
+                &mut tree,
+                Layout::new(sz),
+                &vp,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+            let placement = match op.finish() {
+                iced::advanced::widget::operation::Outcome::Some(Some(p)) => p,
+                _ => panic!("widget {id:?} not mounted"),
+            };
+            let center = Point::new(
+                placement.card_screen_bounds.x + placement.card_screen_bounds.width * 0.5,
+                placement.card_screen_bounds.y + placement.card_screen_bounds.height * 0.5,
+            );
+            let cursor = iced::mouse::Cursor::Available(center);
+            let mut bus: Bus<GridMsg> = Bus::new();
+            for ev in [
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)),
+            ] {
+                let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+                el.update(
+                    &mut tree,
+                    &ev,
+                    Layout::new(sz),
+                    cursor,
+                    &renderer,
+                    &mut ui_shell,
+                    &vp,
+                );
+            }
+            bus.into_iter().collect()
+        };
+
+        let (_, blurred_el) = build_interactive(true, MediaExpansionMode::Thumbnail);
+        assert_eq!(
+            click_target(blurred_el, stream_media_tile_id(777, 0)),
+            vec![GridMsg::RevealSensitive(0)],
+            "Clicking a sensitive-blurred tile must emit RevealSensitive rather than ActivateTile"
+        );
+
+        let (_, revealed_el) = build_interactive(false, MediaExpansionMode::Thumbnail);
+        assert_eq!(
+            click_target(revealed_el, stream_media_tile_id(777, 0)),
+            vec![GridMsg::ActivateTile(0)]
+        );
+
+        // Check Fit and FullResolution expanded tile heights + [1:1] zoom button click!
+        for mode in [MediaExpansionMode::Fit, MediaExpansionMode::FullResolution] {
+            let (exp_spec, _) = build_interactive(false, mode);
+            let (_, _, est_h) = compute_universal_card_geometry(
+                &exp_spec,
+                CardWidthMode::Fixed,
+                card_max_w,
+                vp_w,
+                vp_h,
+                h_stream_pad,
+                true,
+            );
+            let g_check = CardMediaGrid::for_item(777)
+                .layout_bounds(inner_w, 480.0)
+                .after_body(true)
+                .push_tile(
+                    CardMediaGridTile::for_item_tile(777, 0)
+                        .kind(CardMediaTileKind::Image)
+                        .thumbnail(thumb_key.clone())
+                        .thumbnail_dims(Some((320, 200))),
+                )
+                .push_tile(
+                    CardMediaGridTile::for_item_tile(777, 1)
+                        .kind(CardMediaTileKind::Image)
+                        .thumbnail(thumb_key.clone())
+                        .full_media(full_key.clone())
+                        .thumbnail_dims(Some((320, 200)))
+                        .natural_dims(Some((1200, 800)))
+                        .expansion_mode(mode)
+                        .on_toggle_zoom(GridMsg::ZoomTile(1)),
+                )
+                .push_tile(
+                    CardMediaGridTile::for_item_tile(777, 2)
+                        .kind(CardMediaTileKind::Video)
+                        .thumbnail(thumb_key.clone())
+                        .thumbnail_dims(Some((320, 200))),
+                );
+            let mut card_only: Element<'_, GridMsg> = UniversalCard::new(0, &DARK_PALETTE)
+                .width(Length::Fixed(card_max_w))
+                .push_header_item(
+                    iced::widget::text("@x_user")
+                        .size(13)
+                        .color(DARK_PALETTE.accent)
+                        .boxed(),
+                )
+                .body(
+                    iced::widget::text("3-attachment post")
+                        .size(13)
+                        .color(DARK_PALETTE.text_primary)
+                        .boxed(),
+                )
+                .card_media_grid(g_check.build(&cache, &DARK_PALETTE))
+                .into_element();
+            let mut ctree = Tree::empty();
+            ctree.diff(&mut card_only);
+            card_only.layout(
+                &mut ctree,
+                &renderer,
+                &Limits::new(Size::ZERO, Size::new(vp_w - h_stream_pad, 3000.0)),
+            );
+            assert!(
+                (ctree.size.height - est_h).abs() <= 6.0,
+                "mode={mode:?}: laid-out height {} vs estimated {est_h}",
+                ctree.size.height
+            );
+        }
+
+        let (_, fit_el) = build_interactive(false, MediaExpansionMode::Fit);
+        assert_eq!(
+            click_target(fit_el, stream_media_tile_zoom_id(777, 1)),
+            vec![GridMsg::ZoomTile(1)]
+        );
     }
 }

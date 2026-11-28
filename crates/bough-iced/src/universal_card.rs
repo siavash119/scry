@@ -229,6 +229,7 @@ pub struct UniversalCard<'a, Message> {
     sub_headers: Vec<Element<'a, Message>>,
     media: Option<Element<'a, Message>>,
     should_push_down_media: bool,
+    media_after_body: Option<Element<'a, Message>>,
     heading: Option<(String, Option<Color>)>,
     pills_row: Option<Element<'a, Message>>,
     body: Option<Element<'a, Message>>,
@@ -263,6 +264,7 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
             sub_headers: Vec::new(),
             media: None,
             should_push_down_media: false,
+            media_after_body: None,
             heading: None,
             pills_row: None,
             body: None,
@@ -375,6 +377,27 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
     pub fn card_media(mut self, built: BuiltCardMedia<'a, Message>) -> Self {
         self.media = Some(built.element);
         self.should_push_down_media = built.should_push_down;
+        self
+    }
+
+    /// Attaches a media element rendered directly below the card's body text (and above its footer).
+    pub fn media_after_body(mut self, media: Element<'a, Message>) -> Self {
+        self.media_after_body = Some(media);
+        self
+    }
+
+    /// Attaches a [`crate::media_grid::BuiltCardMediaGrid`], automatically routing to
+    /// [`Self::media_after_body`] when `built.after_body` is `true` or pushed-down [`Self::media`] otherwise.
+    pub fn card_media_grid(
+        mut self,
+        built: crate::media_grid::BuiltCardMediaGrid<'a, Message>,
+    ) -> Self {
+        if built.after_body {
+            self.media_after_body = Some(built.element);
+        } else {
+            self.media = Some(built.element);
+            self.should_push_down_media = true;
+        }
         self
     }
 
@@ -554,6 +577,10 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
         }
         if let Some(body_el) = self.body {
             right_col = right_col.push(body_el);
+            has_right_items = true;
+        }
+        if let Some(after_el) = self.media_after_body {
+            right_col = right_col.push(after_el);
             has_right_items = true;
         }
         if let Some(footer_el) = self.footer {

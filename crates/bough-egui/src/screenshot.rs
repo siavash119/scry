@@ -96,6 +96,9 @@ impl egui::load::BytesLoader for OffscreenDiskBytesLoader {
 }
 
 #[cfg(feature = "wgpu")]
+static HEADLESS_WGPU_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(feature = "wgpu")]
 fn acquire_headless_wgpu_device() -> Result<(wgpu::Device, wgpu::Queue), String> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -130,6 +133,10 @@ fn acquire_headless_wgpu_device() -> Result<(wgpu::Device, wgpu::Queue), String>
 /// software fallback `wgpu` adapter can be acquired in the current environment.
 #[cfg(feature = "wgpu")]
 pub fn is_offscreen_wgpu_available() -> bool {
+    let _headless_guard = match HEADLESS_WGPU_LOCK.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
     acquire_headless_wgpu_device().is_ok()
 }
 
@@ -151,6 +158,10 @@ pub fn render_egui_offscreen_with_options(
     use std::sync::Arc;
     use std::time::Duration;
 
+    let _headless_guard = match HEADLESS_WGPU_LOCK.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
     let (device, queue) = acquire_headless_wgpu_device()?;
     let max_tex_dim = device.limits().max_texture_dimension_2d.clamp(256, 8192);
     let ppp = options.pixels_per_point.clamp(0.5, 4.0);

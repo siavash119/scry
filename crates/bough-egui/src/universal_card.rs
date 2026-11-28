@@ -464,6 +464,7 @@ pub struct UniversalCard<'a> {
     header_right: Option<UiSlot<'a>>,
     sub_headers: Vec<UiSlot<'a>>,
     media: Option<(bool, UiSlot<'a>)>,
+    media_after_body: Option<UiSlot<'a>>,
     heading: Option<(String, Option<Color32>)>,
     pills_row: Option<UiSlot<'a>>,
     body: CardBodySlot<'a>,
@@ -500,6 +501,7 @@ impl<'a> UniversalCard<'a> {
             header_right: None,
             sub_headers: Vec::new(),
             media: None,
+            media_after_body: None,
             heading: None,
             pills_row: None,
             body: CardBodySlot::None,
@@ -605,6 +607,11 @@ impl<'a> UniversalCard<'a> {
 
     pub fn media(mut self, should_push_down: bool, f: impl FnOnce(&mut Ui) + 'a) -> Self {
         self.media = Some((should_push_down, Box::new(f)));
+        self
+    }
+
+    pub fn media_after_body(mut self, f: impl FnOnce(&mut Ui) + 'a) -> Self {
+        self.media_after_body = Some(Box::new(f));
         self
     }
 
@@ -731,6 +738,7 @@ impl<'a> UniversalCard<'a> {
             .begin(ui);
 
         let mut media_rect: Option<Rect> = None;
+        let mut after_body_media_rect: Option<Rect> = None;
         let mut body_toggle_clicked = false;
         let mut body_content_bottom_y: Option<f32> = None;
 
@@ -740,6 +748,7 @@ impl<'a> UniversalCard<'a> {
         let mut heading = self.heading;
         let mut pills_row = self.pills_row;
         let mut body_slot = self.body;
+        let mut media_after_body = self.media_after_body;
         let mut footer = self.footer;
         let media_slot = self.media;
         let extra_children = self.extra_children;
@@ -869,6 +878,7 @@ impl<'a> UniversalCard<'a> {
                 let has_right_items = heading.as_ref().is_some_and(|(h, _)| !h.is_empty())
                     || pills_row.is_some()
                     || !matches!(body_slot, CardBodySlot::None)
+                    || media_after_body.is_some()
                     || footer.is_some();
 
                 if (has_header || has_sub_headers) && (media_slot.is_some() || has_right_items) {
@@ -929,6 +939,14 @@ impl<'a> UniversalCard<'a> {
                             }
                         }
                     }
+                    if let Some(after_fn) = media_after_body.take() {
+                        sep(ui);
+                        let m_resp = ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            after_fn(ui);
+                        });
+                        after_body_media_rect = Some(m_resp.response.rect);
+                    }
                     if let Some(footer_fn) = footer.take() {
                         sep(ui);
                         footer_fn(ui);
@@ -975,6 +993,9 @@ impl<'a> UniversalCard<'a> {
                     }
                 } else if has_right_items {
                     render_right_column(cui);
+                }
+                if media_rect.is_none() {
+                    media_rect = after_body_media_rect;
                 }
 
                 body_content_bottom_y = Some(cui.min_rect().max.y.max(body_top.y + 1.0));

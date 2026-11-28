@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 
-use crate::virtual_stream::CardWidthMode;
+use crate::virtual_stream::{CardWidthMode, MediaExpansionMode};
 
 /// Default collapsed toggle label (`"▼ Show Full"`).
 pub const DEFAULT_COLLAPSIBLE_EXPAND_LABEL: &str = "▼ Show Full";
@@ -19,6 +19,19 @@ pub const MIN_SIDE_BY_SIDE_TEXT_WIDTH: f32 = 300.0;
 /// Embedded horizontal scrollbar height allowance (`12.0`px = `8.0`px rail + `4.0`px spacing)
 /// added below `1:1` full-resolution images wider than the card's inner width.
 pub const HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE: f32 = 12.0;
+
+/// Maximum number of media tiles supported in a [`CardMediaGridSpec`] (`4`).
+pub const MAX_CARD_MEDIA_GRID_TILES: usize = 4;
+
+/// Default horizontal and vertical pixel gap (`4.0`px) between tiles in a `CardMediaGrid`.
+pub const CARD_MEDIA_GRID_GAP: f32 = 4.0;
+
+/// Default maximum pixel height (`320.0`px) for an unexpanded 1–4 tile `CardMediaGrid`.
+pub const DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT: f32 = 320.0;
+
+/// Bounding box (`120.0`px) used for unexpanded sibling thumbnails when another tile in the same
+/// `CardMediaGrid` is expanded inline.
+pub const EXPANDED_GRID_SIBLING_THUMB_BOX: f32 = 120.0;
 
 /// Toolkit-free 2D floating-point size (`width × height`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -356,6 +369,393 @@ pub struct HeaderItemSpec<'a> {
     pub horizontal_padding: f32,
 }
 
+/// Media type of an individual tile inside a `CardMediaGrid`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardMediaTileKind {
+    #[default]
+    Image,
+    Gif,
+    Video,
+}
+
+impl CardMediaTileKind {
+    pub const fn default_badge_label(self) -> Option<&'static str> {
+        match self {
+            Self::Image => None,
+            Self::Gif => Some("▶ GIF"),
+            Self::Video => Some("▶ VIDEO"),
+        }
+    }
+}
+
+/// Per-tile geometry and state descriptor inside [`CardMediaGridSpec`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CardMediaTileSpec {
+    pub kind: CardMediaTileKind,
+    pub thumb_dims: Option<(u32, u32)>,
+    pub natural_dims: Option<(u32, u32)>,
+    pub expansion_mode: MediaExpansionMode,
+    pub full_ready: bool,
+    pub sensitive_blurred: bool,
+}
+
+impl CardMediaTileSpec {
+    pub fn is_effectively_expanded(&self) -> bool {
+        !self.sensitive_blurred
+            && !matches!(self.kind, CardMediaTileKind::Video)
+            && self.expansion_mode.is_expanded()
+    }
+}
+
+/// Fixed-capacity (`1..=4` tile) declarative geometry descriptor for a `CardMediaGrid`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CardMediaGridSpec {
+    pub tiles: [CardMediaTileSpec; MAX_CARD_MEDIA_GRID_TILES],
+    pub tile_count: u8,
+    pub gap: f32,
+    pub max_grid_height: f32,
+    pub max_expanded_height: f32,
+    pub scrollbar_allowance: f32,
+    pub after_body: bool,
+}
+
+impl Default for CardMediaGridSpec {
+    fn default() -> Self {
+        Self {
+            tiles: [CardMediaTileSpec::default(); MAX_CARD_MEDIA_GRID_TILES],
+            tile_count: 0,
+            gap: CARD_MEDIA_GRID_GAP,
+            max_grid_height: DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT,
+            max_expanded_height: 560.0,
+            scrollbar_allowance: HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE,
+            after_body: false,
+        }
+    }
+}
+
+impl CardMediaGridSpec {
+    pub fn from_slice(slice: &[CardMediaTileSpec]) -> Self {
+        let mut out = Self::default();
+        let count = slice.len().min(MAX_CARD_MEDIA_GRID_TILES);
+        out.tile_count = count as u8;
+        out.tiles[..count].copy_from_slice(&slice[..count]);
+        out
+    }
+
+    pub fn active_tiles(&self) -> &[CardMediaTileSpec] {
+        let n = (self.tile_count as usize).min(MAX_CARD_MEDIA_GRID_TILES);
+        &self.tiles[..n]
+    }
+
+    pub const fn with_gap(mut self, gap: f32) -> Self {
+        self.gap = gap;
+        self
+    }
+
+    pub const fn with_max_grid_height(mut self, max_grid_height: f32) -> Self {
+        self.max_grid_height = max_grid_height;
+        self
+    }
+
+    pub const fn with_max_expanded_height(mut self, max_expanded_height: f32) -> Self {
+        self.max_expanded_height = max_expanded_height;
+        self
+    }
+
+    pub const fn with_scrollbar_allowance(mut self, scrollbar_allowance: f32) -> Self {
+        self.scrollbar_allowance = scrollbar_allowance;
+        self
+    }
+
+    pub const fn with_after_body(mut self, after_body: bool) -> Self {
+        self.after_body = after_body;
+        self
+    }
+}
+
+/// Computed slot bounds and expansion flags for one tile in a [`CardMediaGridLayout`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CardMediaTileLayout {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub is_expanded_slot: bool,
+    pub is_full_resolution_slot: bool,
+    pub needs_horizontal_scroll: bool,
+}
+
+/// Deterministic layout of `1`, `1×2`, `1+2`, or `2×2` media tiles (or vertically stacked per-tile
+/// inline `Fit` / `FullResolution` expansions) shared across all browser shell frontends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CardMediaGridLayout {
+    pub tiles: [CardMediaTileLayout; MAX_CARD_MEDIA_GRID_TILES],
+    pub tile_count: u8,
+    pub total_width: f32,
+    pub total_height: f32,
+    pub any_expanded: bool,
+}
+
+impl Default for CardMediaGridLayout {
+    fn default() -> Self {
+        Self {
+            tiles: [CardMediaTileLayout::default(); MAX_CARD_MEDIA_GRID_TILES],
+            tile_count: 0,
+            total_width: 0.0,
+            total_height: 0.0,
+            any_expanded: false,
+        }
+    }
+}
+
+impl CardMediaGridLayout {
+    pub fn active_tiles(&self) -> &[CardMediaTileLayout] {
+        let n = (self.tile_count as usize).min(MAX_CARD_MEDIA_GRID_TILES);
+        &self.tiles[..n]
+    }
+}
+
+/// Computes normalized `(u_min, v_min, u_max, v_max)` centered UV crop coordinates in `0.0..=1.0`
+/// so a source image `(src_w, src_h)` fills `(tile_w, tile_h)` without stretching (`Cover` fit).
+pub fn compute_cover_uv_bounds(
+    src_w: u32,
+    src_h: u32,
+    tile_w: f32,
+    tile_h: f32,
+) -> (f32, f32, f32, f32) {
+    let sw = (src_w.max(1)) as f32;
+    let sh = (src_h.max(1)) as f32;
+    let tw = tile_w.max(1.0);
+    let th = tile_h.max(1.0);
+    let src_ar = sw / sh;
+    let tile_ar = tw / th;
+    if (src_ar - tile_ar).abs() <= 1e-4 {
+        (0.0, 0.0, 1.0, 1.0)
+    } else if src_ar > tile_ar {
+        let u_span = (tile_ar / src_ar).clamp(0.01, 1.0);
+        let u0 = (1.0 - u_span) * 0.5;
+        (u0, 0.0, 1.0 - u0, 1.0)
+    } else {
+        let v_span = (src_ar / tile_ar).clamp(0.01, 1.0);
+        let v0 = (1.0 - v_span) * 0.5;
+        (0.0, v0, 1.0, 1.0 - v0)
+    }
+}
+
+/// Computes exact tile positions, dimensions, and total bounding size for `spec` inside `avail_w`.
+pub fn compute_card_media_grid_layout(
+    spec: &CardMediaGridSpec,
+    avail_w: f32,
+) -> CardMediaGridLayout {
+    let active = spec.active_tiles();
+    let count = active.len();
+    if count == 0 {
+        return CardMediaGridLayout::default();
+    }
+
+    let eff_w = avail_w.max(120.0);
+    let gap = spec.gap.max(0.0).round();
+    let max_grid_h = spec.max_grid_height.max(90.0).round();
+    let max_exp_h = spec.max_expanded_height.max(120.0);
+    let any_expanded = active.iter().any(CardMediaTileSpec::is_effectively_expanded);
+
+    let mut out = CardMediaGridLayout {
+        tiles: [CardMediaTileLayout::default(); MAX_CARD_MEDIA_GRID_TILES],
+        tile_count: count as u8,
+        total_width: 0.0,
+        total_height: 0.0,
+        any_expanded,
+    };
+
+    if any_expanded {
+        let mut cur_y = 0.0f32;
+        let mut max_w = 0.0f32;
+        for (i, tile) in active.iter().enumerate() {
+            let layout_slot = if tile.is_effectively_expanded() {
+                let (ow, oh) = tile
+                    .natural_dims
+                    .filter(|&(w, h)| w > 0 && h > 0)
+                    .or_else(|| tile.thumb_dims.filter(|&(w, h)| w > 0 && h > 0))
+                    .unwrap_or((320, 240));
+                let is_full_res = matches!(tile.kind, CardMediaTileKind::Image)
+                    && tile.full_ready
+                    && tile.expansion_mode.is_full_resolution();
+                if is_full_res {
+                    let nat_w = (ow.max(1)) as f32;
+                    let nat_h = (oh.max(1)) as f32;
+                    if nat_w > eff_w + 0.5 {
+                        CardMediaTileLayout {
+                            x: 0.0,
+                            y: cur_y,
+                            width: eff_w,
+                            height: nat_h + spec.scrollbar_allowance.max(0.0),
+                            is_expanded_slot: true,
+                            is_full_resolution_slot: true,
+                            needs_horizontal_scroll: true,
+                        }
+                    } else {
+                        CardMediaTileLayout {
+                            x: 0.0,
+                            y: cur_y,
+                            width: nat_w,
+                            height: nat_h,
+                            is_expanded_slot: true,
+                            is_full_resolution_slot: true,
+                            needs_horizontal_scroll: false,
+                        }
+                    }
+                } else {
+                    let (ew, eh) = compute_fitted_expanded_image_dims(ow, oh, eff_w, max_exp_h);
+                    CardMediaTileLayout {
+                        x: 0.0,
+                        y: cur_y,
+                        width: ew,
+                        height: eh,
+                        is_expanded_slot: true,
+                        is_full_resolution_slot: false,
+                        needs_horizontal_scroll: false,
+                    }
+                }
+            } else {
+                let (tw, th) = compute_thumbnail_pixel_dims(
+                    tile.thumb_dims.map(|d| d.0),
+                    tile.thumb_dims.map(|d| d.1),
+                    tile.natural_dims.map(|d| d.0),
+                    tile.natural_dims.map(|d| d.1),
+                    EXPANDED_GRID_SIBLING_THUMB_BOX,
+                );
+                CardMediaTileLayout {
+                    x: 0.0,
+                    y: cur_y,
+                    width: tw,
+                    height: th,
+                    is_expanded_slot: false,
+                    is_full_resolution_slot: false,
+                    needs_horizontal_scroll: false,
+                }
+            };
+            max_w = max_w.max(layout_slot.width);
+            cur_y += layout_slot.height;
+            if i + 1 < count {
+                cur_y += gap;
+            }
+            out.tiles[i] = layout_slot;
+        }
+        out.total_width = max_w;
+        out.total_height = cur_y;
+        return out;
+    }
+
+    match count {
+        1 => {
+            let t0 = &active[0];
+            let (w, h) = t0
+                .thumb_dims
+                .filter(|&(w, h)| w > 0 && h > 0)
+                .or_else(|| t0.natural_dims.filter(|&(w, h)| w > 0 && h > 0))
+                .unwrap_or((320, 200));
+            let sz = compute_aspect_fitted_size_2d(w, h, eff_w, Some(max_grid_h));
+            out.tiles[0] = CardMediaTileLayout {
+                x: 0.0,
+                y: 0.0,
+                width: sz.width,
+                height: sz.height,
+                ..Default::default()
+            };
+            out.total_width = sz.width;
+            out.total_height = sz.height;
+        }
+        2 => {
+            let col_w = ((eff_w - gap).max(80.0) * 0.5).floor();
+            let row_h = (col_w * 0.75).round().clamp(80.0, max_grid_h);
+            out.tiles[0] = CardMediaTileLayout {
+                x: 0.0,
+                y: 0.0,
+                width: col_w,
+                height: row_h,
+                ..Default::default()
+            };
+            out.tiles[1] = CardMediaTileLayout {
+                x: col_w + gap,
+                y: 0.0,
+                width: col_w,
+                height: row_h,
+                ..Default::default()
+            };
+            out.total_width = 2.0 * col_w + gap;
+            out.total_height = row_h;
+        }
+        3 => {
+            let col_w = ((eff_w - gap).max(80.0) * 0.5).floor();
+            let target_h = max_grid_h.min((col_w * 1.15).round()).max(120.0 + gap);
+            let right_h = ((target_h - gap) * 0.5).floor().max(60.0);
+            let left_h = 2.0 * right_h + gap;
+            out.tiles[0] = CardMediaTileLayout {
+                x: 0.0,
+                y: 0.0,
+                width: col_w,
+                height: left_h,
+                ..Default::default()
+            };
+            out.tiles[1] = CardMediaTileLayout {
+                x: col_w + gap,
+                y: 0.0,
+                width: col_w,
+                height: right_h,
+                ..Default::default()
+            };
+            out.tiles[2] = CardMediaTileLayout {
+                x: col_w + gap,
+                y: right_h + gap,
+                width: col_w,
+                height: right_h,
+                ..Default::default()
+            };
+            out.total_width = 2.0 * col_w + gap;
+            out.total_height = left_h;
+        }
+        _ => {
+            let col_w = ((eff_w - gap).max(80.0) * 0.5).floor();
+            let row_h = ((max_grid_h - gap).max(120.0) * 0.5)
+                .floor()
+                .min((col_w * 0.75).round())
+                .max(60.0);
+            out.tiles[0] = CardMediaTileLayout {
+                x: 0.0,
+                y: 0.0,
+                width: col_w,
+                height: row_h,
+                ..Default::default()
+            };
+            out.tiles[1] = CardMediaTileLayout {
+                x: col_w + gap,
+                y: 0.0,
+                width: col_w,
+                height: row_h,
+                ..Default::default()
+            };
+            out.tiles[2] = CardMediaTileLayout {
+                x: 0.0,
+                y: row_h + gap,
+                width: col_w,
+                height: row_h,
+                ..Default::default()
+            };
+            out.tiles[3] = CardMediaTileLayout {
+                x: col_w + gap,
+                y: row_h + gap,
+                width: col_w,
+                height: row_h,
+                ..Default::default()
+            };
+            out.total_width = 2.0 * col_w + gap;
+            out.total_height = 2.0 * row_h + gap;
+        }
+    }
+    out
+}
+
 /// Declarative media geometry descriptor for [`UniversalCardSpec`].
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub enum CardMediaSpec {
@@ -383,6 +783,7 @@ pub enum CardMediaSpec {
         orig_h: u32,
         scrollbar_allowance: f32,
     },
+    Grid(CardMediaGridSpec),
 }
 
 /// Declarative wrapped-pill row descriptor (e.g. reply backlinks or tag chips) for [`UniversalCardSpec`].
@@ -512,6 +913,14 @@ fn resolve_media_dims(
                     min_inner_w,
                 );
                 (true, nat_w, nat_h, push_down)
+            }
+        }
+        CardMediaSpec::Grid(grid) => {
+            if grid.tile_count == 0 {
+                (false, 0.0, 0.0, false)
+            } else {
+                let layout = compute_card_media_grid_layout(&grid, max_inner_w);
+                (true, layout.total_width, layout.total_height, true)
             }
         }
     }
@@ -797,13 +1206,22 @@ pub fn compute_universal_card_geometry(
     }
 
     // 2. Media + right column height
-    let (has_media, media_w, media_h, push_down) = resolve_media_dims(
+    let is_after_body_grid = matches!(
         spec.media,
-        max_inner_w,
+        CardMediaSpec::Grid(ref g) if g.after_body && g.tile_count > 0
+    );
+    let media_avail_w = match spec.media {
+        CardMediaSpec::Grid(_) => inner_width,
+        _ => max_inner_w,
+    };
+    let (raw_has_media, media_w, media_h, push_down) = resolve_media_dims(
+        spec.media,
+        media_avail_w,
         col_gap,
         scale,
         spec.footer_min_width,
     );
+    let has_media = raw_has_media && !is_after_body_grid;
     let right_col_w = if has_media && !push_down {
         (inner_width - media_w - col_gap).max(40.0)
     } else {
@@ -898,6 +1316,11 @@ pub fn compute_universal_card_geometry(
             raw_body_h
         };
         right_h += eff_body_h;
+        right_items += 1;
+    }
+
+    if is_after_body_grid && raw_has_media {
+        right_h += media_h;
         right_items += 1;
     }
 

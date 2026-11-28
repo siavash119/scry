@@ -264,7 +264,7 @@ impl Default for CardMediaResponse {
     }
 }
 
-fn media_hscroll_offset_slot(id_hash: u64) -> Id {
+pub(crate) fn media_hscroll_offset_slot(id_hash: u64) -> Id {
     Id::unique(("bough_egui_media_hscroll_x", id_hash))
 }
 
@@ -864,7 +864,7 @@ fn render_exact_media_image(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_exact_media_image_with_fallback(
+pub(crate) fn render_exact_media_image_with_fallback(
     ui: &mut Ui,
     hit_id: Id,
     uri: &str,
@@ -917,7 +917,7 @@ fn render_exact_media_image_with_fallback(
     resp
 }
 
-fn render_media_placeholder(
+pub(crate) fn render_media_placeholder(
     ui: &mut Ui,
     hit_id: Id,
     w: f32,

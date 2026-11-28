@@ -3,6 +3,7 @@
 //! unified feed projections, `VirtualStream` window/hydration planning, `ShellSettings`,
 //! CLI/IPC open requests, and keybinding sequence compilation.
 
+pub mod auth_recovery;
 pub mod cookie;
 pub mod feed;
 pub mod keybind;
@@ -14,6 +15,7 @@ pub mod universal_card;
 pub mod virtual_stream;
 pub mod workspace;
 
+pub use auth_recovery::{AuthRecoveryKind, AuthRecoveryState};
 pub use cookie::{
     CookieClass, CookieDomainSpec, CookieImportBatch, CookieImportFormat, CookieStore,
     ImportedCookieEntry, OriginCookieJar, StoredCookie, extract_url_host, format_cookie_expiry,
@@ -22,12 +24,15 @@ pub use cookie::{
 };
 
 pub use universal_card::{
-    CardMediaSpec, CardOuterWidth, CardPadding, CollapsibleMetrics,
-    DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL, DEFAULT_COLLAPSIBLE_EXPAND_LABEL,
-    HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, HeaderItemSpec, MIN_SIDE_BY_SIDE_TEXT_WIDTH, Size2D,
-    TextMeasurer, UniversalCardSpec, WrappedPillsSpec, compute_aspect_fitted_size_2d,
-    compute_collapsible_metrics, compute_fitted_expanded_image_dims,
-    compute_thumbnail_pixel_dims, compute_universal_card_geometry, compute_universal_card_width,
+    CARD_MEDIA_GRID_GAP, CardMediaGridLayout, CardMediaGridSpec, CardMediaSpec,
+    CardMediaTileKind, CardMediaTileLayout, CardMediaTileSpec, CardOuterWidth, CardPadding,
+    CollapsibleMetrics, DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL,
+    DEFAULT_COLLAPSIBLE_EXPAND_LABEL, EXPANDED_GRID_SIBLING_THUMB_BOX,
+    HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, HeaderItemSpec, MAX_CARD_MEDIA_GRID_TILES,
+    MIN_SIDE_BY_SIDE_TEXT_WIDTH, Size2D, TextMeasurer, UniversalCardSpec, WrappedPillsSpec,
+    compute_aspect_fitted_size_2d, compute_card_media_grid_layout, compute_collapsible_metrics,
+    compute_cover_uv_bounds, compute_fitted_expanded_image_dims, compute_thumbnail_pixel_dims,
+    compute_universal_card_geometry, compute_universal_card_width,
     compute_universal_card_width_with_spacing, is_expanded_image_oversized,
     min_side_by_side_text_width, resolve_effective_intrinsic_dims,
     should_push_down_expanded_media,
@@ -38,23 +43,24 @@ pub use feed::{
     sort_feed_items_chronologically,
 };
 pub use virtual_stream::{
-    CardWidthMode, DEFAULT_CARD_MAX_WIDTH, MediaExpansionMode, ScrollUpdateOutcome,
-    ScrollViewportMetrics, StreamItemKey, StreamPostLayoutCheck, StreamScrollTarget,
-    VIRTUAL_STREAM_CARD_SPACING, VIRTUAL_STREAM_CHUNK_SIZE, VIRTUAL_STREAM_SENTINEL_START,
-    VIRTUAL_STREAM_THRESHOLD, VirtualStream, VirtualStreamPlan, clamp_stream_item_key,
-    compute_virtual_stream_plan, compute_virtual_stream_plan_with_spacing,
-    is_within_geometry_lookahead,
+    CardWidthMode, DEFAULT_CARD_MAX_WIDTH, MAX_STREAM_JUMP_ENTRIES, MediaExpansionMode,
+    ScrollUpdateOutcome, ScrollViewportMetrics, StreamItemKey, StreamJumpEntry, StreamJumpList,
+    StreamPostLayoutCheck, StreamScrollTarget, VIRTUAL_STREAM_CARD_SPACING,
+    VIRTUAL_STREAM_CHUNK_SIZE, VIRTUAL_STREAM_SENTINEL_START, VIRTUAL_STREAM_THRESHOLD,
+    VirtualStream, VirtualStreamPlan, clamp_stream_item_key, compute_virtual_stream_plan,
+    compute_virtual_stream_plan_with_spacing, is_within_geometry_lookahead,
 };
 pub use keybind::{
     CompiledKeybinds, CompiledPluginKeybinds, CompiledSequenceMap, DomainKey, DomainKeyCode,
     DomainNamedKey, KeyModifiers, KeyPressInput, KeySequenceState, KeybindAction, KeybindChord,
     KeybindCollision, KeybindSequence, PluginKeybindSpec, STREAM_ACTION_ACTIVATE,
-    STREAM_ACTION_BOTTOM, STREAM_ACTION_NEXT, STREAM_ACTION_PREV, STREAM_ACTION_TOP,
-    STREAM_ACTION_ZOOM_MEDIA, SequenceMatchOutcome, ShellCommand, assign_keybind_exclusive,
-    assign_plugin_keybind_exclusive, assign_shell_keybind_exclusive, compile_action_map,
-    default_shell_keybinds, default_stream_keybind_specs, extract_candidate_chords,
-    is_editing_chord_blocked_in_input, parse_action_with_compiled, parse_keybind_sequence_csv,
-    parse_plugin_sequence_csv, parse_shell_chord_csv,
+    STREAM_ACTION_BOTTOM, STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT,
+    STREAM_ACTION_PREV, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA, SequenceMatchOutcome,
+    ShellCommand, assign_keybind_exclusive, assign_plugin_keybind_exclusive,
+    assign_shell_keybind_exclusive, compile_action_map, default_shell_keybinds,
+    default_stream_keybind_specs, extract_candidate_chords, is_editing_chord_blocked_in_input,
+    parse_action_with_compiled, parse_keybind_sequence_csv, parse_plugin_sequence_csv,
+    parse_shell_chord_csv,
 };
 pub use palette::{
     CustomColors, PluginThemeOverride, ThemePreset, parse_hex_rgba, resolve_theme_colors,
@@ -1766,5 +1772,285 @@ mod tests {
             Some(&FixedGlyphMeasurer),
         );
         assert!(capped_h < uncollapsed_h, "capped_h={capped_h}, uncollapsed_h={uncollapsed_h}");
+    }
+
+    #[test]
+    fn test_stream_jump_list_back_forward_truncation_cap_and_keybinds() {
+        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+        enum DemoSubKey {
+            QuotedPost(u64),
+        }
+
+        let mut jumps = StreamJumpList::<DemoSubKey>::new();
+        assert!(jumps.is_empty());
+        assert!(!jumps.can_jump_forward());
+        assert_eq!(
+            jumps.jump_backward(StreamJumpEntry::root(100, 0.0)),
+            None
+        );
+
+        // User is on post #100 (scroll_y = 120.0), clicks quote to #250 (scroll_y = 840.0),
+        // then clicks quote on sub-item QuotedPost(777) at #250 to jump to #777 (scroll_y = 2400.0)
+        jumps.record_jump(StreamJumpEntry::root(100, 120.0));
+        // Recording duplicate consecutive focus target updates scroll_y in place without pushing duplicate entry
+        jumps.record_jump(StreamJumpEntry::root(100, 145.0));
+        assert_eq!(jumps.len(), 1);
+
+        jumps.record_jump(StreamJumpEntry::sub(
+            250,
+            DemoSubKey::QuotedPost(777),
+            840.0,
+        ));
+        assert_eq!(jumps.len(), 2);
+
+        // Step backward (Ctrl+o) from live position #777 (scroll_y = 2400.0):
+        // saves live tip #777 so Ctrl+i can return to it, and lands on #250 sub QuotedPost(777)
+        let back1 = jumps
+            .jump_backward(StreamJumpEntry::root(777, 2400.0))
+            .expect("step back to #250");
+        assert_eq!(
+            back1,
+            StreamJumpEntry::sub(250, DemoSubKey::QuotedPost(777), 840.0)
+        );
+        assert!(jumps.can_jump_forward());
+
+        // Step backward again -> lands on #100 with updated scroll_y 145.0
+        let back2 = jumps
+            .jump_backward(back1.clone())
+            .expect("step back to #100");
+        assert_eq!(back2, StreamJumpEntry::root(100, 145.0));
+        assert_eq!(jumps.jump_backward(back2), None);
+
+        // Step forward (Ctrl+i) -> #250 -> #777 -> None
+        let fwd1 = jumps.jump_forward().expect("forward to #250");
+        assert_eq!(
+            fwd1,
+            StreamJumpEntry::sub(250, DemoSubKey::QuotedPost(777), 840.0)
+        );
+        let fwd2 = jumps.jump_forward().expect("forward to saved live tip #777");
+        assert_eq!(fwd2, StreamJumpEntry::root(777, 2400.0));
+        assert!(!jumps.can_jump_forward());
+        assert_eq!(jumps.jump_forward(), None);
+
+        // Step back once to #250, then record a brand-new jump from #250 to #900 -> truncates #777 forward branch!
+        let back_again = jumps
+            .jump_backward(StreamJumpEntry::root(777, 2400.0))
+            .expect("back to #250");
+        assert_eq!(back_again.item_key, 250);
+        assert!(jumps.can_jump_forward());
+        jumps.record_jump(StreamJumpEntry::root(250, 860.0));
+        assert!(!jumps.can_jump_forward());
+        assert_eq!(jumps.jump_forward(), None);
+
+        // Bounded 100-entry cap evicts oldest entries deterministically
+        let mut bounded = StreamJumpList::<()>::new();
+        for idx in 1..=130u64 {
+            bounded.record_jump(StreamJumpEntry::root(idx, (idx * 10) as f32));
+        }
+        assert_eq!(bounded.len(), MAX_STREAM_JUMP_ENTRIES);
+        assert_eq!(MAX_STREAM_JUMP_ENTRIES, 100);
+        assert_eq!(bounded.entries()[0], StreamJumpEntry::root(31, 310.0));
+        assert_eq!(bounded.entries()[99], StreamJumpEntry::root(130, 1300.0));
+
+        // Keybind specs expose Ctrl+o (STREAM_ACTION_JUMP_BACK) and Ctrl+i (STREAM_ACTION_JUMP_FORWARD) with zero shell collisions
+        let specs = default_stream_keybind_specs();
+        let compiled = CompiledPluginKeybinds::compile(&specs, &HashMap::new());
+        let shell_compiled = CompiledKeybinds::<ShellCommand>::default();
+        assert!(
+            compiled
+                .detect_shell_collisions("x", &shell_compiled)
+                .is_empty()
+        );
+        let mut seq = KeySequenceState::default();
+        let ctrl_o = KeyPressInput::char("o", DomainKeyCode::KeyO).with_ctrl();
+        let ctrl_i = KeyPressInput::char("i", DomainKeyCode::KeyI).with_ctrl();
+        assert_eq!(
+            compiled.match_input("x", &ctrl_o, false, &mut seq),
+            SequenceMatchOutcome::Matched(STREAM_ACTION_JUMP_BACK.to_string())
+        );
+        assert_eq!(
+            compiled.match_input("x", &ctrl_i, false, &mut seq),
+            SequenceMatchOutcome::Matched(STREAM_ACTION_JUMP_FORWARD.to_string())
+        );
+    }
+
+    #[test]
+    fn test_auth_recovery_state_all_four_variants_copy_and_serde_roundtrip() {
+        let cases = [
+            (
+                AuthRecoveryState::missing_session("x.com", "https://x.com/i/flow/login"),
+                AuthRecoveryKind::MissingSession,
+                false,
+            ),
+            (
+                AuthRecoveryState::cloudflare_challenge("x.com", "https://x.com/rustlang")
+                    .with_unmatched_user_agent(true),
+                AuthRecoveryKind::CloudflareChallenge,
+                true,
+            ),
+            (
+                AuthRecoveryState::account_locked("x.com", "https://x.com/account/access")
+                    .with_detail("Arkose verification lock (code 326)."),
+                AuthRecoveryKind::AccountLocked,
+                true,
+            ),
+            (
+                AuthRecoveryState::guest_partial_replies(
+                    "x.com",
+                    "https://x.com/rustlang/status/123",
+                ),
+                AuthRecoveryKind::GuestPartialReplies,
+                false,
+            ),
+        ];
+
+        for (state, expected_kind, expected_warn) in cases {
+            assert_eq!(state.kind, expected_kind);
+            assert_eq!(state.is_warning_tone(), expected_warn);
+            assert!(state.title().contains("x.com"));
+            assert!(!state.explanation().is_empty());
+            assert_eq!(state.open_browser_label(), "🌐 Open in Browser");
+            assert_eq!(
+                state.import_cookies_label(),
+                "📥 Import Cookies from Browser"
+            );
+
+            let json = serde_json::to_string(&state).expect("serialize AuthRecoveryState");
+            let decoded: AuthRecoveryState =
+                serde_json::from_str(&json).expect("deserialize AuthRecoveryState");
+            assert_eq!(decoded, state);
+        }
+    }
+
+    #[test]
+    fn test_card_media_grid_layouts_1_to_4_per_tile_expansion_cover_uv_and_sensitive_reveal() {
+        let mk_tile = |kind: CardMediaTileKind, w: u32, h: u32| CardMediaTileSpec {
+            kind,
+            thumb_dims: Some((w, h)),
+            natural_dims: Some((w * 2, h * 2)),
+            expansion_mode: MediaExpansionMode::Thumbnail,
+            full_ready: true,
+            sensitive_blurred: false,
+        };
+
+        assert_eq!(CardMediaTileKind::Image.default_badge_label(), None);
+        assert_eq!(
+            CardMediaTileKind::Gif.default_badge_label(),
+            Some("▶ GIF")
+        );
+        assert_eq!(
+            CardMediaTileKind::Video.default_badge_label(),
+            Some("▶ VIDEO")
+        );
+
+        // 1 tile: aspect-fitted within (600, 320)
+        let g1 = CardMediaGridSpec::from_slice(&[mk_tile(CardMediaTileKind::Image, 800, 400)]);
+        let l1 = compute_card_media_grid_layout(&g1, 600.0);
+        assert_eq!(l1.tile_count, 1);
+        assert!(!l1.any_expanded);
+        assert_eq!((l1.tiles[0].width, l1.tiles[0].height), (600.0, 300.0));
+        assert_eq!((l1.total_width, l1.total_height), (600.0, 300.0));
+
+        // 2 tiles (1x2): two equal columns separated by 4px gap
+        let g2 = CardMediaGridSpec::from_slice(&[
+            mk_tile(CardMediaTileKind::Image, 800, 600),
+            mk_tile(CardMediaTileKind::Gif, 600, 600),
+        ]);
+        let l2 = compute_card_media_grid_layout(&g2, 600.0);
+        assert_eq!(l2.tile_count, 2);
+        assert_eq!(l2.tiles[0].width, 298.0);
+        assert_eq!(l2.tiles[1].x, 302.0);
+        assert_eq!(l2.tiles[0].height, l2.tiles[1].height);
+        assert_eq!(l2.total_width, 600.0);
+        assert_eq!(l2.total_height, l2.tiles[0].height);
+
+        // 3 tiles (1+2): left hero height == 2 * right tile height + gap (4px)
+        let g3 = CardMediaGridSpec::from_slice(&[
+            mk_tile(CardMediaTileKind::Image, 800, 800),
+            mk_tile(CardMediaTileKind::Image, 600, 400),
+            mk_tile(CardMediaTileKind::Video, 600, 400),
+        ]);
+        let l3 = compute_card_media_grid_layout(&g3, 600.0);
+        assert_eq!(l3.tile_count, 3);
+        assert_eq!(l3.tiles[1].height, l3.tiles[2].height);
+        assert_eq!(l3.tiles[0].height, l3.tiles[1].height * 2.0 + 4.0);
+        assert_eq!(l3.tiles[2].y, l3.tiles[1].height + 4.0);
+        assert_eq!(l3.total_height, l3.tiles[0].height);
+
+        // 4 tiles (2x2): two rows of two equal tiles
+        let g4 = CardMediaGridSpec::from_slice(&[
+            mk_tile(CardMediaTileKind::Image, 800, 600),
+            mk_tile(CardMediaTileKind::Image, 800, 600),
+            mk_tile(CardMediaTileKind::Image, 800, 600),
+            mk_tile(CardMediaTileKind::Image, 800, 600),
+        ]);
+        let l4 = compute_card_media_grid_layout(&g4, 600.0);
+        assert_eq!(l4.tile_count, 4);
+        assert_eq!(l4.total_height, l4.tiles[0].height * 2.0 + 4.0);
+        assert_eq!(l4.tiles[3].x, 302.0);
+        assert_eq!(l4.tiles[3].y, l4.tiles[0].height + 4.0);
+
+        // Sensitive-blurred tile ignores Fit expansion until revealed; once unblurred, Fit & FullResolution expand!
+        let mut blurred_tile = mk_tile(CardMediaTileKind::Image, 600, 400);
+        blurred_tile.natural_dims = Some((1200, 800));
+        blurred_tile.expansion_mode = MediaExpansionMode::Fit;
+        blurred_tile.sensitive_blurred = true;
+        let g_blur = CardMediaGridSpec::from_slice(&[
+            blurred_tile,
+            mk_tile(CardMediaTileKind::Image, 600, 400),
+        ]);
+        let l_blur = compute_card_media_grid_layout(&g_blur, 600.0);
+        assert!(
+            !l_blur.any_expanded,
+            "Sensitive-blurred tile must stay in compact thumbnail grid until revealed"
+        );
+
+        let mut full_tile = blurred_tile;
+        full_tile.sensitive_blurred = false;
+        full_tile.expansion_mode = MediaExpansionMode::FullResolution;
+        let g_exp = CardMediaGridSpec::from_slice(&[
+            full_tile,
+            mk_tile(CardMediaTileKind::Image, 600, 400),
+        ]);
+        let l_exp = compute_card_media_grid_layout(&g_exp, 600.0);
+        assert!(l_exp.any_expanded);
+        assert!(l_exp.tiles[0].is_full_resolution_slot);
+        assert!(l_exp.tiles[0].needs_horizontal_scroll);
+        assert_eq!(
+            l_exp.tiles[0].height,
+            800.0 + HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE
+        );
+
+        // Cover UV bounds crop centered without stretching
+        let (u0, v0, u1, v1) = compute_cover_uv_bounds(1000, 500, 250.0, 250.0);
+        assert!((u0 - 0.25).abs() < 1e-4 && (u1 - 0.75).abs() < 1e-4);
+        assert_eq!((v0, v1), (0.0, 1.0));
+
+        // UniversalCardSpec geometry with CardMediaSpec::Grid (before-body and after_body)
+        let card_spec = UniversalCardSpec {
+            body_text: Some(std::borrow::Cow::Borrowed("Post text above 3-photo grid")),
+            footer_height: 24.0,
+            media: CardMediaSpec::Grid(g3.with_after_body(true)),
+            ..UniversalCardSpec::default()
+        };
+        let (_, _, grid_card_h) = compute_universal_card_geometry(
+            &card_spec,
+            CardWidthMode::Expand,
+            0.0,
+            660.0,
+            800.0,
+            32.0,
+            false,
+            None,
+        );
+        assert!(grid_card_h > l3.total_height + 40.0);
+
+        // VirtualStream sensitive-reveal tracking per SubKey
+        let mut vs = VirtualStream::<u8>::new();
+        assert!(!vs.is_sensitive_revealed(9001, Some(&1)));
+        assert!(vs.reveal_sensitive_media(9001, Some(1)));
+        assert!(vs.is_sensitive_revealed(9001, Some(&1)));
+        assert!(!vs.is_sensitive_revealed(9001, Some(&0)));
+        assert_ne!(vs.expansion_state_hash(), 0);
     }
 }

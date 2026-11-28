@@ -6,6 +6,7 @@ pub mod media;
 pub mod player;
 pub mod plugin;
 pub mod profile;
+pub mod rate_limiter;
 pub mod route;
 pub mod router;
 pub mod settings_controller;
@@ -52,6 +53,11 @@ pub use plugin::{
 pub use profile::{
     DEFAULT_TOOLKIT_ID, PluginContext, ShellProfile, launch_external_url, open_local_folder,
     persist_file_nonblocking, user_home_dir,
+};
+pub use rate_limiter::{
+    BYPASS_MEDIA_CONCURRENCY_CEILING, DEFAULT_BACKGROUND_QUOTA_FLOOR, EndpointBucketConfig,
+    EndpointInflightHandle, EndpointMediaPermit, EndpointRateLimitConfig, EndpointRateLimiter,
+    RateLimitWindowState, RequestPriority, parse_rate_limit_headers,
 };
 pub use route::{
     PluginHeaderAction, PluginRoute, PluginRouteMeta, PluginSettingsSection, SYSTEM_PLUGIN_ID,
@@ -2987,5 +2993,263 @@ mod tests {
             false,
         )));
         assert_eq!(restricted.settings().fallback_browser_draft(), "firefox %u");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_endpoint_rate_limiter_priority_lanes_quota_floor_coalescing_backoff_and_live_bypass() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let cfg = EndpointRateLimitConfig {
+            default_bucket: EndpointBucketConfig::new(Duration::from_millis(100))
+                .with_burst(1)
+                .with_background_floor(5),
+            default_media_max_concurrent: 1,
+            ..EndpointRateLimitConfig::default()
+        };
+        let limiter = EndpointRateLimiter::new(cfg);
+
+        // 1. First interactive request acquires initial burst immediately; queued Interactive drains strictly ahead of Background
+        limiter
+            .acquire("TweetDetail", RequestPriority::Interactive)
+            .await;
+
+        let order = Arc::new( std::sync::Mutex::new(Vec::<&'static str>::new()));
+        let mut handles = Vec::new();
+        for (label, prio) in [
+            ("bg-1", RequestPriority::Background),
+            ("bg-2", RequestPriority::Background),
+            ("fg-1", RequestPriority::Interactive),
+            ("fg-2", RequestPriority::Interactive),
+        ] {
+            let lim = limiter.clone();
+            let ord = Arc::clone(&order);
+            handles.push(tokio::spawn(async move {
+                lim.acquire("TweetDetail", prio).await;
+                ord.lock().expect("order lock").push(label);
+            }));
+            tokio::task::yield_now().await;
+        }
+
+        tokio::time::advance(Duration::from_millis(450)).await;
+        for h in handles {
+            h.await.expect("join waiter");
+        }
+        assert_eq!(
+            *order.lock().expect("order lock"),
+            vec!["fg-1", "fg-2", "bg-1", "bg-2"],
+            "Interactive waiters must drain strictly ahead of Background waiters"
+        );
+
+        // 2. Server-header quota window (`remaining <= 5` pauses Background while allowing Interactive; `remaining == 0` pauses all until reset)
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let parsed = parse_rate_limit_headers([
+            ("X-Rate-Limit-Limit", "150"),
+            ("x-rate-limit-remaining", "5"),
+            ("x-rate-limit-reset", "1700000900"),
+        ])
+        .expect("parse headers");
+        assert_eq!(parsed.limit, Some(150));
+        assert_eq!(parsed.remaining, Some(5));
+        assert_eq!(parsed.reset_epoch_secs, Some(1700000900));
+
+        limiter.record_rate_limit_window_with_reset_after(
+            "HomeTimeline",
+            Some(150),
+            Some(5),
+            Some(1700000900),
+            Some(Duration::from_secs(30)),
+        );
+        assert!(
+            limiter.should_pause_background("HomeTimeline"),
+            "remaining == 5 (<= floor 5) must report should_pause_background == true"
+        );
+
+        let bg_done = Arc::new(AtomicUsize::new(0));
+        let lim_bg = limiter.clone();
+        let bg_done_cl = Arc::clone(&bg_done);
+        let bg_task = tokio::spawn(async move {
+            lim_bg
+                .acquire("HomeTimeline", RequestPriority::Background)
+                .await;
+            bg_done_cl.fetch_add(1, Ordering::SeqCst);
+        });
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(5)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            bg_done.load(Ordering::SeqCst),
+            0,
+            "Background request must stay paused while remaining <= 5 before reset window expires"
+        );
+
+        // Meanwhile, an Interactive request on HomeTimeline succeeds immediately without waiting 30s!
+        limiter
+            .acquire("HomeTimeline", RequestPriority::Interactive)
+            .await;
+        assert_eq!(
+            limiter.window_state("HomeTimeline").and_then(|w| w.remaining),
+            Some(4),
+            "Granting Interactive slot inside active window decrements tracked remaining from 5 -> 4"
+        );
+
+        // Advance past the 30s reset window -> paused Background waiter resumes automatically!
+        tokio::time::advance(Duration::from_secs(26)).await;
+        bg_task.await.expect("bg task resumes after reset");
+        assert_eq!(bg_done.load(Ordering::SeqCst), 1);
+        assert!(!limiter.should_pause_background("HomeTimeline"));
+
+        // 3. Duplicate in-flight key coalescing + Background -> Interactive priority promotion
+        tokio::time::advance(Duration::from_secs(1)).await;
+        // Consume burst on SearchTimeline so subsequent requests queue behind 100ms interval
+        limiter
+            .acquire("SearchTimeline", RequestPriority::Interactive)
+            .await;
+
+        let leader_calls = Arc::new(AtomicUsize::new(0));
+        let seq_log = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+
+        // Enqueue an unrelated Background request first ("other-bg")
+        let lim_other = limiter.clone();
+        let seq_other = Arc::clone(&seq_log);
+        let other_bg = tokio::spawn(async move {
+            lim_other
+                .acquire("SearchTimeline", RequestPriority::Background)
+                .await;
+            seq_other.lock().expect("seq").push("other-bg");
+        });
+        tokio::task::yield_now().await;
+
+        // Start coalesced Background leader for key "q=rust" (initially behind "other-bg")
+        let lim_c1 = limiter.clone();
+        let lim_c1_leader = limiter.clone();
+        let calls_c1 = Arc::clone(&leader_calls);
+        let seq_c1 = Arc::clone(&seq_log);
+        let c1 = tokio::spawn(async move {
+            lim_c1
+                .coalesce::<String, String, _, _>(
+                    "SearchTimeline",
+                    "q=rust",
+                    RequestPriority::Background,
+                    move |inflight| async move {
+                        lim_c1_leader
+                            .acquire_for_inflight(&inflight, RequestPriority::Background)
+                            .await;
+                        calls_c1.fetch_add(1, Ordering::SeqCst);
+                        seq_c1.lock().expect("seq").push("coalesced-rust");
+                        Ok("results:rust".to_string())
+                    },
+                )
+                .await
+        });
+        tokio::task::yield_now().await;
+
+        // Join the SAME key "q=rust" with Interactive priority -> promotes leader ahead of "other-bg"!
+        let lim_c2 = limiter.clone();
+        let c2 = tokio::spawn(async move {
+            lim_c2
+                .coalesce::<String, String, _, _>(
+                    "SearchTimeline",
+                    "q=rust",
+                    RequestPriority::Interactive,
+                    |_| async move { Ok("should-not-run".to_string()) },
+                )
+                .await
+        });
+        tokio::task::yield_now().await;
+
+        tokio::time::advance(Duration::from_millis(250)).await;
+        let r1 = c1.await.expect("c1 join").expect("c1 ok");
+        let r2 = c2.await.expect("c2 join").expect("c2 ok");
+        other_bg.await.expect("other_bg join");
+
+        assert_eq!(r1, "results:rust");
+        assert_eq!(r2, "results:rust");
+        assert_eq!(
+            leader_calls.load(Ordering::SeqCst),
+            1,
+            "Duplicate concurrent key must execute leader exactly once"
+        );
+        assert_eq!(
+            *seq_log.lock().expect("seq"),
+            vec!["coalesced-rust", "other-bg"],
+            "Joining with Interactive priority must promote coalesced leader ahead of queued Background requests"
+        );
+
+        // 4. 429/503 Retry-After backoff & MediaPermit priority ordering
+        let backoff_dur = limiter.record_backoff("UserTweets", Some("3"));
+        assert_eq!(backoff_dur, Duration::from_secs(3));
+        let lim_bo = limiter.clone();
+        let bo_done = Arc::new(AtomicUsize::new(0));
+        let bo_done_cl = Arc::clone(&bo_done);
+        let bo_task = tokio::spawn(async move {
+            lim_bo
+                .acquire("UserTweets", RequestPriority::Interactive)
+                .await;
+            bo_done_cl.fetch_add(1, Ordering::SeqCst);
+        });
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(bo_done.load(Ordering::SeqCst), 0);
+        tokio::time::advance(Duration::from_millis(1100)).await;
+        bo_task.await.expect("backoff elapsed");
+        assert_eq!(bo_done.load(Ordering::SeqCst), 1);
+        limiter.record_success("UserTweets");
+
+        let media_p0 = limiter
+            .acquire_media_permit("pbs.twimg.com", RequestPriority::Interactive)
+            .await;
+        let media_order = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+        let lim_m_bg = limiter.clone();
+        let mo_bg = Arc::clone(&media_order);
+        let m_bg = tokio::spawn(async move {
+            let _p = lim_m_bg
+                .acquire_media_permit("pbs.twimg.com", RequestPriority::Background)
+                .await;
+            mo_bg.lock().expect("mo").push("media-bg");
+        });
+        tokio::task::yield_now().await;
+        let lim_m_fg = limiter.clone();
+        let mo_fg = Arc::clone(&media_order);
+        let m_fg = tokio::spawn(async move {
+            let _p = lim_m_fg
+                .acquire_media_permit("pbs.twimg.com", RequestPriority::Interactive)
+                .await;
+            mo_fg.lock().expect("mo").push("media-fg");
+        });
+        tokio::task::yield_now().await;
+        drop(media_p0);
+        m_fg.await.expect("m_fg");
+        m_bg.await.expect("m_bg");
+        assert_eq!(
+            *media_order.lock().expect("mo"),
+            vec!["media-fg", "media-bg"]
+        );
+
+        // 5. Live `enforce_rate_limits` bypass toggle wakes blocked quota/interval waiters immediately
+        limiter.record_rate_limit_window_with_reset_after(
+            "Bookmarks",
+            Some(50),
+            Some(0),
+            Some(1700009999),
+            Some(Duration::from_secs(600)),
+        );
+        let bypass_done = Arc::new(AtomicUsize::new(0));
+        let lim_by = limiter.clone();
+        let by_cl = Arc::clone(&bypass_done);
+        let by_task = tokio::spawn(async move {
+            lim_by
+                .acquire("Bookmarks", RequestPriority::Interactive)
+                .await;
+            by_cl.fetch_add(1, Ordering::SeqCst);
+        });
+        tokio::task::yield_now().await;
+        assert_eq!(bypass_done.load(Ordering::SeqCst), 0);
+        limiter.set_enforce_rate_limits(false);
+        by_task.await.expect("woken immediately by live bypass");
+        assert_eq!(bypass_done.load(Ordering::SeqCst), 1);
+        assert!(!limiter.enforce_rate_limits());
     }
 }
