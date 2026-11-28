@@ -70,12 +70,462 @@ impl XIcedView {
         Self::default()
     }
 
-    fn compute_state_hash(tab: &XTabState) -> u64 {
+    #[allow(clippy::too_many_arguments)]
+    fn render_stream_surface<'a>(
+        &'a self,
+        core: &'a XCore,
+        tab_id: TabId,
+        tab_opt: Option<&'a XTabState>,
+        snap: PluginSnapshot<'a, XRoute, XTabState>,
+        ctx: PluginViewContext<'a>,
+        toolbar: Toolbar<'a, ViewEvent<XMessage, XIcedViewMsg>>,
+        mut outer_col: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>>,
+    ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
+        let p = ctx.palette;
+        let scale: f32 = 1.0;
+
+        if let Some(tab) = tab_opt
+            && let Some(ref recovery) = tab.auth_recovery
+        {
+            let banner = AuthRecoveryBanner::new(recovery, &p)
+                .scope(format!("x_tab_{tab_id}"))
+                .font_scale(scale)
+                .on_open_browser(ViewEvent::Core(XMessage::OpenAuthRecoveryBrowser(tab_id)))
+                .on_import_cookies(ViewEvent::Core(XMessage::ImportCookiesFromBrowser(tab_id)))
+                .on_paste_clipboard(ViewEvent::Core(XMessage::PasteCookiesFromClipboard(tab_id)))
+                .on_retry(ViewEvent::Core(XMessage::RefreshTab(tab_id)))
+                .into_element();
+            outer_col.push(
+                container(banner)
+                    .padding(Padding {
+                        top: 12.0,
+                        right: 16.0,
+                        bottom: 4.0,
+                        left: 16.0,
+                    })
+                    .width(Length::Fill)
+                    .boxed(),
+            );
+        }
+
+        let Some(tab) = tab_opt else {
+            outer_col.push(
+                container(text("Loading…").size(14).color(p.text_muted))
+                    .padding(24)
+                    .boxed(),
+            );
+            return PageLayout::view(
+                toolbar.view(),
+                column(outer_col).height(Length::Fill).boxed(),
+                &p,
+            );
+        };
+
+        let items = core.projected_items_for_tab(tab);
+        if items.is_empty() {
+            let status_msg = if tab.loading {
+                "Loading conversation…"
+            } else if let Some(ref err) = tab.error_message {
+                err.as_str()
+            } else if tab.has_loaded_content() {
+                "No posts match the active filters."
+            } else {
+                "No posts available for this route yet."
+            };
+            outer_col.push(
+                container(text(status_msg.to_string()).size(14).color(p.text_muted))
+                    .padding(24)
+                    .boxed(),
+            );
+            return PageLayout::view(
+                toolbar.view(),
+                column(outer_col).height(Length::Fill).boxed(),
+                &p,
+            );
+        }
+
+        let query = ctx.search.map(|s| s.query.as_str()).unwrap_or("");
+        let highlight_on = ctx.search.map(|s| s.highlight_enabled).unwrap_or(true);
+        let match_indices = core.matching_indices_for_tab(tab, query);
+
+        let fallback_ctrl = VirtualStreamController::<XSubKey>::new();
+        let ctrl = self.controllers.get(&tab_id).unwrap_or(&fallback_ctrl);
+        let focused_idx = tab.stream.focused_idx.min(items.len() - 1);
+
+        let mut config = VirtualStreamConfig::new(x_scroller_id(tab_id)).focused(Some(focused_idx));
+        config.width_mode = core.settings.card_width_mode;
+        config.max_card_width = core.settings.max_card_width as f32;
+        config.font_scale = scale;
+        config.state_hash = Self::compute_state_hash(core, tab);
+
+        let items_for_keys = items.clone();
+        let items_for_specs = items.clone();
+        let match_for_specs = match_indices.clone();
+        let media_cache = snap.media;
+
+        let stream_el = ctrl.view_cards_with_keys(
+            items.len(),
+            config,
+            move |idx| items_for_keys[idx].stream_key(),
+            move |idx| {
+                let is_hit = highlight_on && match_for_specs.contains(&idx);
+                build_stream_item_card_spec(
+                    &items_for_specs[idx],
+                    tab,
+                    &core.settings,
+                    scale,
+                    is_hit,
+                    |mid| {
+                        tab.media_origs
+                            .get(mid)
+                            .is_some_and(|fk| media_cache.store().is_media_available(fk.clone()))
+                    },
+                )
+            },
+            |idx, width_len, outer_w| {
+                let item = &items[idx];
+                let item_key = item.stream_key();
+                let is_focused = idx == focused_idx;
+                let is_matched = highlight_on && match_indices.contains(&idx);
+
+                match item {
+                    XStreamItem::CollapsedFilterStub {
+                        post,
+                        matched_rule_label,
+                        depth,
+                    } => {
+                        let pad = card_padding_for_depth(*depth);
+                        let lbl = format!(
+                            "🔇 Filtered post by @{} ({}) — click or press Enter to expand",
+                            post.author.handle, matched_rule_label
+                        );
+                        UniversalCard::new(idx, &p)
+                            .id(x_card_id(tab_id, item_key))
+                            .width(width_len)
+                            .padding(Padding {
+                                top: 6.0,
+                                right: pad.right,
+                                bottom: 6.0,
+                                left: pad.left,
+                            })
+                            .compact(true)
+                            .font_scale(scale)
+                            .focused(is_focused)
+                            .matched(is_matched)
+                            .push_header_item(
+                                text(lbl)
+                                    .size((12.0 * scale).round())
+                                    .color(p.text_muted)
+                                    .boxed(),
+                            )
+                            .on_press(ViewEvent::Core(XMessage::ToggleFilterStubExpanded {
+                                tab_id,
+                                status_id: post.status_id,
+                            }))
+                            .into_element()
+                    }
+                    XStreamItem::ShowMoreReplies { cursor_item } => {
+                        let is_expanding = tab.expanding_cursors.contains(&cursor_item.cursor);
+                        let lbl = if is_expanding {
+                            "⏳ Loading replies…".to_string()
+                        } else {
+                            format!("💬 {}", cursor_item.label)
+                        };
+                        let pad = card_padding_for_depth(cursor_item.depth);
+                        UniversalCard::new(idx, &p)
+                            .id(x_card_id(tab_id, item_key))
+                            .width(width_len)
+                            .padding(Padding {
+                                top: pad.top,
+                                right: pad.right,
+                                bottom: pad.bottom,
+                                left: pad.left,
+                            })
+                            .font_scale(scale)
+                            .focused(is_focused)
+                            .push_header_item(
+                                text(lbl).size((13.0 * scale).round()).color(p.accent).boxed(),
+                            )
+                            .on_press(ViewEvent::Core(XMessage::ExpandReplyCursor {
+                                tab_id,
+                                cursor: cursor_item.cursor.clone(),
+                            }))
+                            .into_element()
+                    }
+                    XStreamItem::Trend { trend } => {
+                        let pad = card_padding_for_depth(0);
+                        let mut card = UniversalCard::new(idx, &p)
+                            .id(x_card_id(tab_id, item_key))
+                            .width(width_len)
+                            .padding(Padding {
+                                top: pad.top,
+                                right: pad.right,
+                                bottom: pad.bottom,
+                                left: pad.left,
+                            })
+                            .font_scale(scale)
+                            .focused(is_focused)
+                            .matched(is_matched)
+                            .push_header_item(
+                                text(format!("#{}", trend.rank))
+                                    .size((12.5 * scale).round())
+                                    .color(p.text_muted)
+                                    .boxed(),
+                            )
+                            .push_header_item(
+                                text(trend.name.clone())
+                                    .size((14.0 * scale).round())
+                                    .color(p.accent)
+                                    .boxed(),
+                            )
+                            .on_press(ViewEvent::Core(XMessage::ActivateTrend {
+                                tab_id,
+                                query: trend.query.clone(),
+                            }));
+                        if let Some(vol) = trend.tweet_volume {
+                            card = card.push_header_item(universal_card_pill(
+                                format!("{} posts", format_compact_count(vol)),
+                                &p,
+                            ));
+                        }
+                        if let Some(ref ctx_str) = trend.domain_context {
+                            card = card.push_sub_header(
+                                text(ctx_str.clone())
+                                    .size((11.5 * scale).round())
+                                    .color(p.text_secondary)
+                                    .boxed(),
+                            );
+                        }
+                        card.into_element()
+                    }
+                    XStreamItem::LoadMoreTimeline { .. } => {
+                        let lbl = if tab.loading_more {
+                            "⏳ Loading more posts…".to_string()
+                        } else {
+                            "⬇ Load more posts".to_string()
+                        };
+                        let pad = card_padding_for_depth(0);
+                        UniversalCard::new(idx, &p)
+                            .id(x_card_id(tab_id, item_key))
+                            .width(width_len)
+                            .padding(Padding {
+                                top: pad.top,
+                                right: pad.right,
+                                bottom: pad.bottom,
+                                left: pad.left,
+                            })
+                            .font_scale(scale)
+                            .focused(is_focused)
+                            .push_header_item(
+                                text(lbl).size((13.0 * scale).round()).color(p.accent).boxed(),
+                            )
+                            .on_press(ViewEvent::Core(XMessage::LoadNextTimelinePage(tab_id)))
+                            .into_element()
+                    }
+                    XStreamItem::Post {
+                        post,
+                        depth,
+                        is_focal,
+                        is_ancestor,
+                    } => {
+                        let pad = card_padding_for_depth(*depth);
+                        let inner_w = (outer_w - pad.left - pad.right - 4.0).max(160.0);
+
+                        let mut card = UniversalCard::new(idx, &p)
+                            .id(x_card_id(tab_id, item_key))
+                            .width(width_len)
+                            .padding(Padding {
+                                top: pad.top,
+                                right: pad.right,
+                                bottom: pad.bottom,
+                                left: pad.left,
+                            })
+                            .font_scale(scale)
+                            .focused(is_focused)
+                            .matched(is_matched)
+                            .on_press(ViewEvent::View(XIcedViewMsg::Stream(
+                                tab_id,
+                                VirtualStreamMessage::FocusItem {
+                                    index: idx,
+                                    sub_key: None,
+                                },
+                            )));
+
+                        if *is_focal {
+                            card = card.semantic_border(Some((p.accent_green, 1.5)));
+                        }
+
+                        let author_lbl = if post.author.verified {
+                            format!("{} ✓", post.author.name)
+                        } else if post.author.protected {
+                            format!("{} 🔒", post.author.name)
+                        } else {
+                            post.author.name.clone()
+                        };
+                        card = card
+                            .push_header_item(
+                                text(author_lbl)
+                                    .size((13.5 * scale).round())
+                                    .color(p.text_primary)
+                                    .boxed(),
+                            )
+                            .push_header_item(
+                                text(format!("@{}", post.author.handle))
+                                    .size((12.5 * scale).round())
+                                    .color(p.text_secondary)
+                                    .boxed(),
+                            );
+
+                        if !post.created_at_display.is_empty() {
+                            card = card.push_header_item(
+                                text(post.created_at_display.clone())
+                                    .size((11.5 * scale).round())
+                                    .color(p.text_muted)
+                                    .boxed(),
+                            );
+                        }
+                        if *is_focal {
+                            card = card.push_header_item(universal_card_pill("Focal Post", &p));
+                        } else if *is_ancestor {
+                            card = card.push_header_item(universal_card_pill("Ancestor", &p));
+                        }
+                        if post.is_note_tweet {
+                            card = card.push_header_item(universal_card_pill("Long-Form", &p));
+                        }
+                        if post.deleted {
+                            card = card.push_header_item(universal_card_pill("👻 Deleted", &p));
+                        }
+
+                        if let Some(ref reposter) = post.reposted_by {
+                            card = card.push_sub_header(
+                                text(format!(
+                                    "🔁 Reposted by {} (@{})",
+                                    reposter.name, reposter.handle
+                                ))
+                                .size((11.5 * scale).round())
+                                .color(p.text_secondary)
+                                .boxed(),
+                            );
+                        }
+                        if let Some(ref r_handle) = post.in_reply_to_handle {
+                            card = card.push_sub_header(
+                                text(format!("↩ Replying to @{r_handle}"))
+                                    .size((11.5 * scale).round())
+                                    .color(p.text_muted)
+                                    .boxed(),
+                            );
+                        }
+
+                        if !post.text.is_empty() {
+                            card = card.body(render_clickable_body(tab_id, &post.text, scale, &p));
+                        }
+
+                        if !post.media.is_empty() {
+                            let mut grid = CardMediaGrid::for_item(post.status_id)
+                                .layout_bounds(inner_w, 560.0)
+                                .after_body(true)
+                                .view_context(&ctx);
+                            for (t_idx, att) in post.media.iter().take(4).enumerate() {
+                                let tile_u8 = t_idx as u8;
+                                let sub = XSubKey::MediaTile(tile_u8);
+                                let exp = tab
+                                    .stream
+                                    .media_expansion_mode(post.status_id, Some(&sub));
+                                let blurred = post.possibly_sensitive
+                                    && core.settings.blur_sensitive_media
+                                    && !tab
+                                        .revealed_sensitive_tiles
+                                        .contains(&(post.status_id, tile_u8));
+                                let is_sub =
+                                    is_focused && tab.stream.sub_focus == Some(sub);
+                                let dims =
+                                    att.width.zip(att.height).filter(|&(w, h)| w > 0 && h > 0);
+                                let tk = tab.media_thumbs.get(&att.media_id).cloned();
+                                let fk = tab.media_origs.get(&att.media_id).cloned();
+
+                                let tile = CardMediaGridTile::for_item_tile(post.status_id, t_idx)
+                                    .thumbnail_maybe(tk)
+                                    .full_media_maybe(fk)
+                                    .thumbnail_dims(dims)
+                                    .natural_dims(dims)
+                                    .kind(to_core_tile_kind(att.kind))
+                                    .expansion_mode(exp)
+                                    .sensitive_blurred(blurred)
+                                    .sub_focused(is_sub)
+                                    .on_press(ViewEvent::Core(XMessage::ActivateMediaTile {
+                                        tab_id,
+                                        status_id: post.status_id,
+                                        tile_idx: tile_u8,
+                                    }))
+                                    .on_toggle_zoom(ViewEvent::Core(XMessage::ToggleMediaZoom {
+                                        tab_id,
+                                        status_id: post.status_id,
+                                        tile_idx: tile_u8,
+                                    }))
+                                    .on_reveal_sensitive(ViewEvent::Core(
+                                        XMessage::RevealSensitiveTile {
+                                            tab_id,
+                                            status_id: post.status_id,
+                                            tile_idx: tile_u8,
+                                        },
+                                    ));
+                                grid = grid.push_tile(tile);
+                            }
+                            card = card.card_media_grid(grid.build(media_cache, &p));
+                        }
+
+                        if let Some(ref poll) = post.poll {
+                            card = card.push_extra_child(render_poll_element(poll, scale, &p));
+                        }
+                        if let Some(ref qp) = post.quoted_post {
+                            card = card.push_extra_child(render_quoted_post_element(
+                                tab_id,
+                                post.status_id,
+                                qp,
+                                scale,
+                                &p,
+                            ));
+                        }
+                        if let Some(confirm_bar) =
+                            render_iced_inline_confirmations(tab_id, post, tab, &p)
+                        {
+                            card = card.push_extra_child(confirm_bar);
+                        }
+
+                        let is_own = core.is_own_post(post, ctx.is_private);
+                        card = card.footer(render_iced_post_footer(tab_id, post, is_own, scale, &p));
+                        card.into_element()
+                    }
+                }
+            },
+            move |vs_msg| ViewEvent::View(XIcedViewMsg::Stream(tab_id, vs_msg)),
+        );
+
+        if outer_col.is_empty() {
+            PageLayout::view(toolbar.view(), stream_el, &p)
+        } else {
+            outer_col.push(Space::new().height(Length::Fixed(2.0)).boxed());
+            outer_col.push(stream_el);
+            PageLayout::view(
+                toolbar.view(),
+                column(outer_col).height(Length::Fill).boxed(),
+                &p,
+            )
+        }
+    }
+
+    fn compute_state_hash(core: &XCore, tab: &XTabState) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         tab.display_mode.hash(&mut h);
         tab.loading_more.hash(&mut h);
         tab.location_picker_open.hash(&mut h);
         tab.is_pinned.hash(&mut h);
+        tab.hide_reposts.hash(&mut h);
+        tab.media_only.hash(&mut h);
+        tab.auto_refresh.hash(&mut h);
+        tab.expanded_filter_stubs.len().hash(&mut h);
+        core.settings.blur_sensitive_media.hash(&mut h);
+        core.settings.filter_rules.hash(&mut h);
         tab.revealed_sensitive_tiles.len().hash(&mut h);
         tab.media_thumbs.len().hash(&mut h);
         tab.media_origs.len().hash(&mut h);
@@ -692,7 +1142,25 @@ impl PluginView<XCore> for XIcedView {
             }
             XRoute::Bookmarks | XRoute::List { .. } => {}
         }
+        if !matches!(route, XRoute::Trends { explore_tab: None, .. }) {
+            toolbar = toolbar
+                .push_toggle_button(
+                    "🔁 Hide Reposts",
+                    tab_opt.is_some_and(|t| t.hide_reposts),
+                    ViewEvent::Core(XMessage::ToggleHideReposts(tab_id)),
+                )
+                .push_toggle_button(
+                    "🖼 Media Only",
+                    tab_opt.is_some_and(|t| t.media_only),
+                    ViewEvent::Core(XMessage::ToggleMediaOnly(tab_id)),
+                );
+        }
         toolbar = toolbar
+            .push_toggle_button(
+                "🔄 Auto",
+                tab_opt.is_some_and(|t| t.auto_refresh),
+                ViewEvent::Core(XMessage::ToggleAutoRefresh(tab_id)),
+            )
             .push_toggle_button(
                 "✍ Compose",
                 snap.is_panel_open(X_COMPOSER_PANEL_KEY),
@@ -729,397 +1197,65 @@ impl PluginView<XCore> for XIcedView {
             outer_col.push(render_trend_location_picker(tab_id, *woeid, tab, scale, &p));
         }
 
+        self.render_stream_surface(core, tab_id, tab_opt, snap, ctx, toolbar, outer_col)
+    }
+
+    fn supports_custom_container_view(&self, _core: &XCore) -> bool {
+        true
+    }
+
+    fn view_container<'a>(
+        &'a self,
+        core: &'a XCore,
+        container_id: TabId,
+        descendants: &[(TabId, XRoute)],
+        snap: PluginSnapshot<'a, XRoute, XTabState>,
+        ctx: PluginViewContext<'a>,
+    ) -> Option<Element<'a, ViewEvent<XMessage, Self::ViewMessage>>> {
+        let p = ctx.palette;
+        let tab_opt = snap.tab(container_id);
+        let mut toolbar = Toolbar::new(&p)
+            .title(format!("𝕏 Merged Stream ({} tabs)", descendants.len()));
         if let Some(tab) = tab_opt
-            && let Some(ref recovery) = tab.auth_recovery
+            && let Some(ref tl) = tab.timeline
         {
-            let banner = AuthRecoveryBanner::new(recovery, &p)
-                .scope(format!("x_tab_{tab_id}"))
-                .font_scale(scale)
-                .on_open_browser(ViewEvent::Core(XMessage::OpenAuthRecoveryBrowser(tab_id)))
-                .on_import_cookies(ViewEvent::Core(XMessage::ImportCookiesFromBrowser(tab_id)))
-                .on_paste_clipboard(ViewEvent::Core(XMessage::PasteCookiesFromClipboard(tab_id)))
-                .on_retry(ViewEvent::Core(XMessage::RefreshTab(tab_id)))
-                .into_element();
-            outer_col.push(
-                container(banner)
-                    .padding(Padding {
-                        top: 12.0,
-                        right: 16.0,
-                        bottom: 4.0,
-                        left: 16.0,
-                    })
-                    .width(Length::Fill)
-                    .boxed(),
-            );
+            toolbar = toolbar.push_pill(format!("{} posts", tl.posts.len()));
         }
-
-        let Some(tab) = tab_opt else {
-            outer_col.push(
-                container(text("Loading…").size(14).color(p.text_muted))
-                    .padding(24)
-                    .boxed(),
-            );
-            return PageLayout::view(
-                toolbar.view(),
-                column(outer_col).height(Length::Fill).boxed(),
-                &p,
-            );
-        };
-
-        let items = tab.projected_items();
-        if items.is_empty() {
-            let status_msg = if tab.loading {
-                "Loading conversation…"
-            } else if let Some(ref err) = tab.error_message {
-                err.as_str()
-            } else {
-                "No posts available for this route yet."
-            };
-            outer_col.push(
-                container(text(status_msg.to_string()).size(14).color(p.text_muted))
-                    .padding(24)
-                    .boxed(),
-            );
-            return PageLayout::view(
-                toolbar.view(),
-                column(outer_col).height(Length::Fill).boxed(),
-                &p,
-            );
-        }
-
-        let query = ctx.search.map(|s| s.query.as_str()).unwrap_or("");
-        let highlight_on = ctx.search.map(|s| s.highlight_enabled).unwrap_or(true);
-        let match_indices = core.matching_indices_for_tab(tab, query);
-
-        let fallback_ctrl = VirtualStreamController::<XSubKey>::new();
-        let ctrl = self.controllers.get(&tab_id).unwrap_or(&fallback_ctrl);
-        let focused_idx = tab.stream.focused_idx.min(items.len() - 1);
-
-        let mut config = VirtualStreamConfig::new(x_scroller_id(tab_id)).focused(Some(focused_idx));
-        config.width_mode = core.settings.card_width_mode;
-        config.max_card_width = core.settings.max_card_width as f32;
-        config.font_scale = scale;
-        config.state_hash = Self::compute_state_hash(tab);
-
-        let items_for_keys = items.clone();
-        let items_for_specs = items.clone();
-        let match_for_specs = match_indices.clone();
-        let media_cache = snap.media;
-
-        let stream_el = ctrl.view_cards_with_keys(
-            items.len(),
-            config,
-            move |idx| items_for_keys[idx].stream_key(),
-            move |idx| {
-                let is_hit = highlight_on && match_for_specs.contains(&idx);
-                build_stream_item_card_spec(
-                    &items_for_specs[idx],
-                    tab,
-                    &core.settings,
-                    scale,
-                    is_hit,
-                    |mid| {
-                        tab.media_origs
-                            .get(mid)
-                            .is_some_and(|fk| media_cache.store().is_media_available(fk.clone()))
-                    },
-                )
-            },
-            |idx, width_len, outer_w| {
-                let item = &items[idx];
-                let item_key = item.stream_key();
-                let is_focused = idx == focused_idx;
-                let is_matched = highlight_on && match_indices.contains(&idx);
-
-                match item {
-                    XStreamItem::ShowMoreReplies { cursor_item } => {
-                        let is_expanding = tab.expanding_cursors.contains(&cursor_item.cursor);
-                        let lbl = if is_expanding {
-                            "⏳ Loading replies…".to_string()
-                        } else {
-                            format!("💬 {}", cursor_item.label)
-                        };
-                        let pad = card_padding_for_depth(cursor_item.depth);
-                        UniversalCard::new(idx, &p)
-                            .id(x_card_id(tab_id, item_key))
-                            .width(width_len)
-                            .padding(Padding {
-                                top: pad.top,
-                                right: pad.right,
-                                bottom: pad.bottom,
-                                left: pad.left,
-                            })
-                            .font_scale(scale)
-                            .focused(is_focused)
-                            .push_header_item(
-                                text(lbl).size((13.0 * scale).round()).color(p.accent).boxed(),
-                            )
-                            .on_press(ViewEvent::Core(XMessage::ExpandReplyCursor {
-                                tab_id,
-                                cursor: cursor_item.cursor.clone(),
-                            }))
-                            .into_element()
-                    }
-                    XStreamItem::Trend { trend } => {
-                        let pad = card_padding_for_depth(0);
-                        let mut card = UniversalCard::new(idx, &p)
-                            .id(x_card_id(tab_id, item_key))
-                            .width(width_len)
-                            .padding(Padding {
-                                top: pad.top,
-                                right: pad.right,
-                                bottom: pad.bottom,
-                                left: pad.left,
-                            })
-                            .font_scale(scale)
-                            .focused(is_focused)
-                            .matched(is_matched)
-                            .push_header_item(
-                                text(format!("#{}", trend.rank))
-                                    .size((12.5 * scale).round())
-                                    .color(p.text_muted)
-                                    .boxed(),
-                            )
-                            .push_header_item(
-                                text(trend.name.clone())
-                                    .size((14.0 * scale).round())
-                                    .color(p.accent)
-                                    .boxed(),
-                            )
-                            .on_press(ViewEvent::Core(XMessage::ActivateTrend {
-                                tab_id,
-                                query: trend.query.clone(),
-                            }));
-                        if let Some(vol) = trend.tweet_volume {
-                            card = card.push_header_item(universal_card_pill(
-                                format!("{} posts", format_compact_count(vol)),
-                                &p,
-                            ));
-                        }
-                        if let Some(ref ctx_str) = trend.domain_context {
-                            card = card.push_sub_header(
-                                text(ctx_str.clone())
-                                    .size((11.5 * scale).round())
-                                    .color(p.text_secondary)
-                                    .boxed(),
-                            );
-                        }
-                        card.into_element()
-                    }
-                    XStreamItem::LoadMoreTimeline { .. } => {
-                        let lbl = if tab.loading_more {
-                            "⏳ Loading more posts…".to_string()
-                        } else {
-                            "⬇ Load more posts".to_string()
-                        };
-                        let pad = card_padding_for_depth(0);
-                        UniversalCard::new(idx, &p)
-                            .id(x_card_id(tab_id, item_key))
-                            .width(width_len)
-                            .padding(Padding {
-                                top: pad.top,
-                                right: pad.right,
-                                bottom: pad.bottom,
-                                left: pad.left,
-                            })
-                            .font_scale(scale)
-                            .focused(is_focused)
-                            .push_header_item(
-                                text(lbl).size((13.0 * scale).round()).color(p.accent).boxed(),
-                            )
-                            .on_press(ViewEvent::Core(XMessage::LoadNextTimelinePage(tab_id)))
-                            .into_element()
-                    }
-                    XStreamItem::Post {
-                        post,
-                        depth,
-                        is_focal,
-                        is_ancestor,
-                    } => {
-                        let pad = card_padding_for_depth(*depth);
-                        let inner_w = (outer_w - pad.left - pad.right - 4.0).max(160.0);
-
-                        let mut card = UniversalCard::new(idx, &p)
-                            .id(x_card_id(tab_id, item_key))
-                            .width(width_len)
-                            .padding(Padding {
-                                top: pad.top,
-                                right: pad.right,
-                                bottom: pad.bottom,
-                                left: pad.left,
-                            })
-                            .font_scale(scale)
-                            .focused(is_focused)
-                            .matched(is_matched)
-                            .on_press(ViewEvent::View(XIcedViewMsg::Stream(
-                                tab_id,
-                                VirtualStreamMessage::FocusItem {
-                                    index: idx,
-                                    sub_key: None,
-                                },
-                            )));
-
-                        if *is_focal {
-                            card = card.semantic_border(Some((p.accent_green, 1.5)));
-                        }
-
-                        let author_lbl = if post.author.verified {
-                            format!("{} ✓", post.author.name)
-                        } else if post.author.protected {
-                            format!("{} 🔒", post.author.name)
-                        } else {
-                            post.author.name.clone()
-                        };
-                        card = card
-                            .push_header_item(
-                                text(author_lbl)
-                                    .size((13.5 * scale).round())
-                                    .color(p.text_primary)
-                                    .boxed(),
-                            )
-                            .push_header_item(
-                                text(format!("@{}", post.author.handle))
-                                    .size((12.5 * scale).round())
-                                    .color(p.text_secondary)
-                                    .boxed(),
-                            );
-
-                        if !post.created_at_display.is_empty() {
-                            card = card.push_header_item(
-                                text(post.created_at_display.clone())
-                                    .size((11.5 * scale).round())
-                                    .color(p.text_muted)
-                                    .boxed(),
-                            );
-                        }
-                        if *is_focal {
-                            card = card.push_header_item(universal_card_pill("Focal Post", &p));
-                        } else if *is_ancestor {
-                            card = card.push_header_item(universal_card_pill("Ancestor", &p));
-                        }
-                        if post.is_note_tweet {
-                            card = card.push_header_item(universal_card_pill("Long-Form", &p));
-                        }
-                        if post.deleted {
-                            card = card.push_header_item(universal_card_pill("👻 Deleted", &p));
-                        }
-
-                        if let Some(ref reposter) = post.reposted_by {
-                            card = card.push_sub_header(
-                                text(format!(
-                                    "🔁 Reposted by {} (@{})",
-                                    reposter.name, reposter.handle
-                                ))
-                                .size((11.5 * scale).round())
-                                .color(p.text_secondary)
-                                .boxed(),
-                            );
-                        }
-                        if let Some(ref r_handle) = post.in_reply_to_handle {
-                            card = card.push_sub_header(
-                                text(format!("↩ Replying to @{r_handle}"))
-                                    .size((11.5 * scale).round())
-                                    .color(p.text_muted)
-                                    .boxed(),
-                            );
-                        }
-
-                        if !post.text.is_empty() {
-                            card = card.body(render_clickable_body(tab_id, &post.text, scale, &p));
-                        }
-
-                        if !post.media.is_empty() {
-                            let mut grid = CardMediaGrid::for_item(post.status_id)
-                                .layout_bounds(inner_w, 560.0)
-                                .after_body(true)
-                                .view_context(&ctx);
-                            for (t_idx, att) in post.media.iter().take(4).enumerate() {
-                                let tile_u8 = t_idx as u8;
-                                let sub = XSubKey::MediaTile(tile_u8);
-                                let exp = tab
-                                    .stream
-                                    .media_expansion_mode(post.status_id, Some(&sub));
-                                let blurred = post.possibly_sensitive
-                                    && core.settings.blur_sensitive_media
-                                    && !tab
-                                        .revealed_sensitive_tiles
-                                        .contains(&(post.status_id, tile_u8));
-                                let is_sub =
-                                    is_focused && tab.stream.sub_focus == Some(sub);
-                                let dims =
-                                    att.width.zip(att.height).filter(|&(w, h)| w > 0 && h > 0);
-                                let tk = tab.media_thumbs.get(&att.media_id).cloned();
-                                let fk = tab.media_origs.get(&att.media_id).cloned();
-
-                                let tile = CardMediaGridTile::for_item_tile(post.status_id, t_idx)
-                                    .thumbnail_maybe(tk)
-                                    .full_media_maybe(fk)
-                                    .thumbnail_dims(dims)
-                                    .natural_dims(dims)
-                                    .kind(to_core_tile_kind(att.kind))
-                                    .expansion_mode(exp)
-                                    .sensitive_blurred(blurred)
-                                    .sub_focused(is_sub)
-                                    .on_press(ViewEvent::Core(XMessage::ActivateMediaTile {
-                                        tab_id,
-                                        status_id: post.status_id,
-                                        tile_idx: tile_u8,
-                                    }))
-                                    .on_toggle_zoom(ViewEvent::Core(XMessage::ToggleMediaZoom {
-                                        tab_id,
-                                        status_id: post.status_id,
-                                        tile_idx: tile_u8,
-                                    }))
-                                    .on_reveal_sensitive(ViewEvent::Core(
-                                        XMessage::RevealSensitiveTile {
-                                            tab_id,
-                                            status_id: post.status_id,
-                                            tile_idx: tile_u8,
-                                        },
-                                    ));
-                                grid = grid.push_tile(tile);
-                            }
-                            card = card.card_media_grid(grid.build(media_cache, &p));
-                        }
-
-                        if let Some(ref poll) = post.poll {
-                            card = card.push_extra_child(render_poll_element(poll, scale, &p));
-                        }
-                        if let Some(ref qp) = post.quoted_post {
-                            card = card.push_extra_child(render_quoted_post_element(
-                                tab_id,
-                                post.status_id,
-                                qp,
-                                scale,
-                                &p,
-                            ));
-                        }
-                        if let Some(confirm_bar) =
-                            render_iced_inline_confirmations(tab_id, post, tab, &p)
-                        {
-                            card = card.push_extra_child(confirm_bar);
-                        }
-
-                        let is_own = core.is_own_post(post, ctx.is_private);
-                        card = card.footer(render_iced_post_footer(tab_id, post, is_own, scale, &p));
-                        card.into_element()
-                    }
-                }
-            },
-            move |vs_msg| ViewEvent::View(XIcedViewMsg::Stream(tab_id, vs_msg)),
-        );
-
-        if outer_col.is_empty() {
-            PageLayout::view(toolbar.view(), stream_el, &p)
-        } else {
-            outer_col.push(Space::new().height(Length::Fixed(2.0)).boxed());
-            outer_col.push(stream_el);
-            PageLayout::view(
-                toolbar.view(),
-                column(outer_col).height(Length::Fill).boxed(),
-                &p,
+        toolbar = toolbar
+            .push_toggle_button(
+                "🔁 Hide Reposts",
+                tab_opt.is_some_and(|t| t.hide_reposts),
+                ViewEvent::Core(XMessage::ToggleHideReposts(container_id)),
             )
-        }
+            .push_toggle_button(
+                "🖼 Media Only",
+                tab_opt.is_some_and(|t| t.media_only),
+                ViewEvent::Core(XMessage::ToggleMediaOnly(container_id)),
+            )
+            .push_toggle_button(
+                "🔄 Auto",
+                tab_opt.is_some_and(|t| t.auto_refresh),
+                ViewEvent::Core(XMessage::ToggleAutoRefresh(container_id)),
+            )
+            .push_toggle_button(
+                "✍ Compose",
+                snap.is_panel_open(X_COMPOSER_PANEL_KEY),
+                ViewEvent::Core(XMessage::ToggleComposerPanel),
+            )
+            .refresh(
+                tab_opt.is_some_and(|t| t.loading),
+                ViewEvent::Core(XMessage::RefreshTab(container_id)),
+            );
+
+        Some(self.render_stream_surface(
+            core,
+            container_id,
+            tab_opt,
+            snap,
+            ctx,
+            toolbar,
+            Vec::new(),
+        ))
     }
 
     fn view_panel<'a>(
@@ -1163,7 +1299,7 @@ impl PluginView<XCore> for XIcedView {
                 let Some(tab) = state.tab(tab_id) else {
                     return (None, Task::none());
                 };
-                let items = tab.projected_items();
+                let items = core.projected_items_for_tab(tab);
                 if items.is_empty() {
                     return (None, Task::none());
                 }

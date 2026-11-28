@@ -26,6 +26,7 @@ pub use self::model::draft::{
     TWITTER_URL_WEIGHTED_LEN, WeightedTextMetrics, XDraft, XDraftAttachment, XDraftTarget,
     compute_weighted_post_length, validate_draft_attachments, validate_draft_for_submission,
 };
+pub use self::model::filter::{XFilterAction, XFilterKind, XFilterRule, evaluate_filter_rules};
 pub use self::model::post::{
     ConversationDisplayMode, ConversationReplyCursor, ConversationThreadData, XAuthor, XEntityUrl,
     XMediaAttachment, XMediaKind, XPoll, XPollOption, XPost, XStreamItem, XSubKey, unwrap_tco_urls,

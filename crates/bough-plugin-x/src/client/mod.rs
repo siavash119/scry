@@ -156,13 +156,19 @@ impl XClient {
     }
 
     pub async fn ensure_guest_token(&self) -> Result<String, XClientError> {
+        self.ensure_guest_token_with_priority(RequestPriority::Interactive)
+            .await
+    }
+
+    pub async fn ensure_guest_token_with_priority(
+        &self,
+        priority: RequestPriority,
+    ) -> Result<String, XClientError> {
         if let Some(tok) = self.cached_guest_token() {
             return Ok(tok);
         }
         let url = self.endpoints.guest_activate_url();
-        self.limiter
-            .acquire("GuestActivate", RequestPriority::Interactive)
-            .await;
+        self.limiter.acquire("GuestActivate", priority).await;
         let resp = self
             .http
             .post(&url)
@@ -213,12 +219,28 @@ impl XClient {
         variables: serde_json::Value,
         is_private: bool,
     ) -> Result<serde_json::Value, XClientError> {
+        self.graphql_guest_get_with_priority(
+            operation_name,
+            variables,
+            RequestPriority::Interactive,
+            is_private,
+        )
+        .await
+    }
+
+    pub async fn graphql_guest_get_with_priority(
+        &self,
+        operation_name: &str,
+        variables: serde_json::Value,
+        priority: RequestPriority,
+        is_private: bool,
+    ) -> Result<serde_json::Value, XClientError> {
         if let Some(kind) = self.tripped_recovery_kind() {
             return Err(XClientError::CircuitBreakerHalted { kind });
         }
 
         for attempt in 0..2 {
-            let guest_tok = self.ensure_guest_token().await?;
+            let guest_tok = self.ensure_guest_token_with_priority(priority).await?;
             let spec = self.ops.get(operation_name).ok_or_else(|| {
                 XClientError::Parse(format!("Unknown GraphQL operation: {operation_name}"))
             })?;
@@ -239,9 +261,7 @@ impl XClient {
                 .append_pair("fieldToggles", &toggles_json);
 
             let bucket = format!("Guest:{operation_name}");
-            self.limiter
-                .acquire(&bucket, RequestPriority::Interactive)
-                .await;
+            self.limiter.acquire(&bucket, priority).await;
 
             let resp = self
                 .http

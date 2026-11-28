@@ -310,6 +310,25 @@ pub async fn fetch_home_timeline(
     is_private: bool,
     is_sandboxed: bool,
 ) -> Result<TimelinePage, XClientError> {
+    fetch_home_timeline_with_priority(
+        client,
+        mode,
+        cursor,
+        bough_runtime::RequestPriority::Interactive,
+        is_private,
+        is_sandboxed,
+    )
+    .await
+}
+
+pub async fn fetch_home_timeline_with_priority(
+    client: &XClient,
+    mode: HomeTimelineMode,
+    cursor: Option<&str>,
+    priority: bough_runtime::RequestPriority,
+    is_private: bool,
+    is_sandboxed: bool,
+) -> Result<TimelinePage, XClientError> {
     let op_name = match mode {
         HomeTimelineMode::Following => "HomeLatestTimeline",
         HomeTimelineMode::ForYou => "HomeTimeline",
@@ -326,7 +345,7 @@ pub async fn fetch_home_timeline(
         obj.insert("cursor".to_string(), Value::String(c.to_string()));
     }
     let json = client
-        .graphql_get(op_name, vars, is_private, is_sandboxed)
+        .graphql_get_with_priority(op_name, vars, priority, is_private, is_sandboxed)
         .await?;
     Ok(parse_urt_timeline_response(&json, &client.endpoints))
 }
@@ -336,6 +355,27 @@ pub async fn fetch_search_timeline(
     query: &str,
     tab: SearchTab,
     cursor: Option<&str>,
+    is_private: bool,
+    is_sandboxed: bool,
+) -> Result<TimelinePage, XClientError> {
+    fetch_search_timeline_with_priority(
+        client,
+        query,
+        tab,
+        cursor,
+        bough_runtime::RequestPriority::Interactive,
+        is_private,
+        is_sandboxed,
+    )
+    .await
+}
+
+pub async fn fetch_search_timeline_with_priority(
+    client: &XClient,
+    query: &str,
+    tab: SearchTab,
+    cursor: Option<&str>,
+    priority: bough_runtime::RequestPriority,
     is_private: bool,
     is_sandboxed: bool,
 ) -> Result<TimelinePage, XClientError> {
@@ -356,7 +396,7 @@ pub async fn fetch_search_timeline(
         obj.insert("cursor".to_string(), Value::String(c.to_string()));
     }
     let json = client
-        .graphql_get("SearchTimeline", vars, is_private, is_sandboxed)
+        .graphql_get_with_priority("SearchTimeline", vars, priority, is_private, is_sandboxed)
         .await?;
     Ok(parse_urt_timeline_response(&json, &client.endpoints))
 }
@@ -364,6 +404,23 @@ pub async fn fetch_search_timeline(
 pub async fn fetch_bookmarks_timeline(
     client: &XClient,
     cursor: Option<&str>,
+    is_private: bool,
+    is_sandboxed: bool,
+) -> Result<TimelinePage, XClientError> {
+    fetch_bookmarks_timeline_with_priority(
+        client,
+        cursor,
+        bough_runtime::RequestPriority::Interactive,
+        is_private,
+        is_sandboxed,
+    )
+    .await
+}
+
+pub async fn fetch_bookmarks_timeline_with_priority(
+    client: &XClient,
+    cursor: Option<&str>,
+    priority: bough_runtime::RequestPriority,
     is_private: bool,
     is_sandboxed: bool,
 ) -> Result<TimelinePage, XClientError> {
@@ -377,7 +434,7 @@ pub async fn fetch_bookmarks_timeline(
         obj.insert("cursor".to_string(), Value::String(c.to_string()));
     }
     let json = client
-        .graphql_get("Bookmarks", vars, is_private, is_sandboxed)
+        .graphql_get_with_priority("Bookmarks", vars, priority, is_private, is_sandboxed)
         .await?;
     Ok(parse_urt_timeline_response(&json, &client.endpoints))
 }
@@ -386,6 +443,25 @@ pub async fn fetch_list_timeline(
     client: &XClient,
     list_id: u64,
     cursor: Option<&str>,
+    is_private: bool,
+    is_sandboxed: bool,
+) -> Result<TimelinePage, XClientError> {
+    fetch_list_timeline_with_priority(
+        client,
+        list_id,
+        cursor,
+        bough_runtime::RequestPriority::Interactive,
+        is_private,
+        is_sandboxed,
+    )
+    .await
+}
+
+pub async fn fetch_list_timeline_with_priority(
+    client: &XClient,
+    list_id: u64,
+    cursor: Option<&str>,
+    priority: bough_runtime::RequestPriority,
     is_private: bool,
     is_sandboxed: bool,
 ) -> Result<TimelinePage, XClientError> {
@@ -399,7 +475,13 @@ pub async fn fetch_list_timeline(
         obj.insert("cursor".to_string(), Value::String(c.to_string()));
     }
     let json = client
-        .graphql_get("ListLatestTweetsTimeline", vars, is_private, is_sandboxed)
+        .graphql_get_with_priority(
+            "ListLatestTweetsTimeline",
+            vars,
+            priority,
+            is_private,
+            is_sandboxed,
+        )
         .await?;
     Ok(parse_urt_timeline_response(&json, &client.endpoints))
 }
@@ -538,15 +620,10 @@ pub fn parse_user_profile_response(json: &Value, endpoints: &XEndpoints) -> Opti
 async fn fetch_syndication_profile_fallback(
     client: &XClient,
     handle: &str,
+    priority: bough_runtime::RequestPriority,
 ) -> Result<UserProfileFetchOutcome, XClientError> {
     let url = client.endpoints.syndication_profile_url(handle);
-    client
-        .limiter
-        .acquire(
-            "SyndicationProfile",
-            bough_runtime::RequestPriority::Interactive,
-        )
-        .await;
+    client.limiter.acquire("SyndicationProfile", priority).await;
     let resp = client
         .http
         .get(&url)
@@ -597,12 +674,37 @@ async fn fetch_syndication_profile_fallback(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn fetch_user_profile_and_timeline(
     client: &XClient,
     handle: &str,
     tab: UserProfileTab,
     cursor: Option<&str>,
     cached_profile: Option<XUserProfile>,
+    is_private: bool,
+    is_sandboxed: bool,
+) -> Result<UserProfileFetchOutcome, XClientError> {
+    fetch_user_profile_and_timeline_with_priority(
+        client,
+        handle,
+        tab,
+        cursor,
+        cached_profile,
+        bough_runtime::RequestPriority::Interactive,
+        is_private,
+        is_sandboxed,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn fetch_user_profile_and_timeline_with_priority(
+    client: &XClient,
+    handle: &str,
+    tab: UserProfileTab,
+    cursor: Option<&str>,
+    cached_profile: Option<XUserProfile>,
+    priority: bough_runtime::RequestPriority,
     is_private: bool,
     is_sandboxed: bool,
 ) -> Result<UserProfileFetchOutcome, XClientError> {
@@ -623,16 +725,28 @@ pub async fn fetch_user_profile_and_timeline(
             });
             let user_json = if has_session {
                 client
-                    .graphql_get("UserByScreenName", user_vars, is_private, is_sandboxed)
+                    .graphql_get_with_priority(
+                        "UserByScreenName",
+                        user_vars,
+                        priority,
+                        is_private,
+                        is_sandboxed,
+                    )
                     .await?
             } else {
                 match client
-                    .graphql_guest_get("UserByScreenName", user_vars, is_private)
+                    .graphql_guest_get_with_priority(
+                        "UserByScreenName",
+                        user_vars,
+                        priority,
+                        is_private,
+                    )
                     .await
                 {
                     Ok(j) => j,
                     Err(XClientError::RateLimited) => {
-                        return fetch_syndication_profile_fallback(client, clean_handle).await;
+                        return fetch_syndication_profile_fallback(client, clean_handle, priority)
+                            .await;
                     }
                     Err(e) => return Err(e),
                 }
@@ -663,16 +777,16 @@ pub async fn fetch_user_profile_and_timeline(
 
     let tl_json = if has_session {
         client
-            .graphql_get(op_name, tl_vars, is_private, is_sandboxed)
+            .graphql_get_with_priority(op_name, tl_vars, priority, is_private, is_sandboxed)
             .await?
     } else {
         match client
-            .graphql_guest_get("UserTweets", tl_vars, is_private)
+            .graphql_guest_get_with_priority("UserTweets", tl_vars, priority, is_private)
             .await
         {
             Ok(j) => j,
             Err(XClientError::RateLimited) if cursor.is_none() => {
-                return fetch_syndication_profile_fallback(client, clean_handle).await;
+                return fetch_syndication_profile_fallback(client, clean_handle, priority).await;
             }
             Err(e) => return Err(e),
         }

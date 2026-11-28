@@ -117,6 +117,26 @@ pub fn build_stream_item_card_spec(
 ) -> UniversalCardSpec<'static> {
     let scale = font_scale.clamp(0.5, 3.0);
     match item {
+        XStreamItem::CollapsedFilterStub {
+            post,
+            matched_rule_label,
+            depth,
+        } => UniversalCardSpec {
+            font_scale: scale,
+            is_compact: true,
+            padding: card_padding_for_depth(*depth),
+            header_items: vec![HeaderItemSpec {
+                label: Cow::Owned(format!(
+                    "🔇 Filtered post by @{} ({}) — click or press Enter to expand",
+                    post.author.handle, matched_rule_label
+                )),
+                font_size: 12.0 * scale,
+                horizontal_padding: 6.0,
+            }],
+            is_matched,
+            min_inner_width: 240.0,
+            ..Default::default()
+        },
         XStreamItem::ShowMoreReplies { cursor_item } => UniversalCardSpec {
             font_scale: scale,
             padding: card_padding_for_depth(cursor_item.depth),

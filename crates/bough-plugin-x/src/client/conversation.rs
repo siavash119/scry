@@ -409,6 +409,7 @@ pub fn parse_graphql_tweet_node(
             created_at_display: String::new(),
             in_reply_to_status_id: None,
             in_reply_to_handle: None,
+            in_reply_to_user_id: None,
             reposted_by: None,
             media: Vec::new(),
             quoted_post: None,
@@ -495,6 +496,11 @@ pub fn parse_graphql_tweet_node(
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let in_reply_to_user_id = outer_legacy
+        .get("in_reply_to_user_id_str")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     let media = parse_media_entities(
         outer_legacy
@@ -526,6 +532,7 @@ pub fn parse_graphql_tweet_node(
         created_at_display,
         in_reply_to_status_id,
         in_reply_to_handle,
+        in_reply_to_user_id,
         reposted_by: None,
         media,
         quoted_post,
@@ -1010,6 +1017,11 @@ fn parse_syndication_tweet(val: &Value, endpoints: &XEndpoints, quote_depth: u8)
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_string),
+        in_reply_to_user_id: val
+            .get("in_reply_to_user_id_str")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
         reposted_by: None,
         media,
         quoted_post,
@@ -1116,6 +1128,7 @@ fn parse_schema_org_posting(obj: &Value) -> Option<XPost> {
         created_at_display,
         in_reply_to_status_id: None,
         in_reply_to_handle: None,
+        in_reply_to_user_id: None,
         reposted_by: None,
         media: Vec::new(),
         quoted_post: None,
@@ -1207,6 +1220,7 @@ fn parse_ssr_status_html(
 async fn fetch_guest_conversation_thread(
     client: &XClient,
     focal_status_id: u64,
+    priority: bough_runtime::RequestPriority,
 ) -> Result<ConversationFetchOutcome, XClientError> {
     let canonical_url = XRoute::ConversationThread {
         status_id: focal_status_id,
@@ -1231,7 +1245,7 @@ async fn fetch_guest_conversation_thread(
         let url = client.endpoints.syndication_tweet_url(target_id, &token);
         client
             .limiter
-            .acquire("SyndicationTweetResult", bough_runtime::RequestPriority::Interactive)
+            .acquire("SyndicationTweetResult", priority)
             .await;
 
         let Ok(resp) = client.http.get(&url).send().await else {
@@ -1278,7 +1292,7 @@ async fn fetch_guest_conversation_thread(
     let ssr_url = client.endpoints.status_ssr_url(focal_status_id);
     client
         .limiter
-        .acquire("AnonymousStatusSsr", bough_runtime::RequestPriority::Interactive)
+        .acquire("AnonymousStatusSsr", priority)
         .await;
 
     let mut replies: Vec<(XPost, u8)> = Vec::new();
@@ -1362,8 +1376,25 @@ pub async fn fetch_conversation_thread(
     is_private: bool,
     is_sandboxed: bool,
 ) -> Result<ConversationFetchOutcome, XClientError> {
+    fetch_conversation_thread_with_priority(
+        client,
+        focal_status_id,
+        bough_runtime::RequestPriority::Interactive,
+        is_private,
+        is_sandboxed,
+    )
+    .await
+}
+
+pub async fn fetch_conversation_thread_with_priority(
+    client: &XClient,
+    focal_status_id: u64,
+    priority: bough_runtime::RequestPriority,
+    is_private: bool,
+    is_sandboxed: bool,
+) -> Result<ConversationFetchOutcome, XClientError> {
     if !client.cookies.has_authenticated_session(is_private) {
-        return fetch_guest_conversation_thread(client, focal_status_id).await;
+        return fetch_guest_conversation_thread(client, focal_status_id, priority).await;
     }
 
     let variables = serde_json::json!({
@@ -1378,7 +1409,13 @@ pub async fn fetch_conversation_thread(
     });
 
     let json = client
-        .graphql_get("TweetDetail", variables, is_private, is_sandboxed)
+        .graphql_get_with_priority(
+            "TweetDetail",
+            variables,
+            priority,
+            is_private,
+            is_sandboxed,
+        )
         .await?;
     let thread = parse_tweet_detail_response(focal_status_id, &json, &client.endpoints);
     Ok(ConversationFetchOutcome {

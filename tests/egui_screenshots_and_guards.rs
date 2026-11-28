@@ -1416,7 +1416,7 @@ fn strip_cfg_test_module(source: &str) -> String {
 fn test_all_8_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwrap_guards() {
     let ws_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
 
-    // 1. All 8 workspace crate `src` directories exist, are non-empty, and have zero production `.unwrap(` / `.expect(`
+    // 1. All 9 workspace crate `src` directories exist, are non-empty, and have zero production `.unwrap(` / `.expect(`
     let crate_src_dirs = [
         "src",
         "crates/bough-core/src",
@@ -1425,9 +1425,10 @@ fn test_all_8_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwrap_
         "crates/bough-egui/src",
         "crates/bough-plugin-notes/src",
         "crates/bough-plugin-chan/src",
+        "crates/bough-plugin-x/src",
         "crates/bough/src",
     ];
-    assert_eq!(crate_src_dirs.len(), 8);
+    assert_eq!(crate_src_dirs.len(), 9);
     let mut all_prod_rs = Vec::new();
     for rel in crate_src_dirs {
         let dir = ws_root.join(rel);
@@ -1477,6 +1478,13 @@ fn test_all_8_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwrap_
     );
     non_iced_rs.push(ws_root.join("crates/bough-plugin-chan/src/cli.rs"));
     non_iced_rs.push(ws_root.join("crates/bough-plugin-notes/src/egui_view.rs"));
+    for rel in ["model", "client", "core", "egui_view"] {
+        collect_rs_files(
+            &ws_root.join("crates/bough-plugin-x/src").join(rel),
+            &mut non_iced_rs,
+        );
+    }
+    non_iced_rs.push(ws_root.join("crates/bough-plugin-x/src/cli.rs"));
 
     for file in &non_iced_rs {
         let content = std::fs::read_to_string(file).expect("read non-iced rs");
@@ -1508,6 +1516,13 @@ fn test_all_8_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwrap_
         &mut zero_egui_rs,
     );
     zero_egui_rs.push(ws_root.join("crates/bough-plugin-notes/src/iced_view.rs"));
+    for rel in ["model", "client", "core", "iced_view"] {
+        collect_rs_files(
+            &ws_root.join("crates/bough-plugin-x/src").join(rel),
+            &mut zero_egui_rs,
+        );
+    }
+    zero_egui_rs.push(ws_root.join("crates/bough-plugin-x/src/cli.rs"));
 
     for file in &zero_egui_rs {
         let content = std::fs::read_to_string(file).expect("read zero-egui rs");
@@ -1521,6 +1536,7 @@ fn test_all_8_crates_cross_toolkit_zero_contamination_zero_http_and_zero_unwrap_
             "egui_extras",
             "egui_virtual_list",
             "egui_wgpu",
+            "crate::egui_view",
         ] {
             assert!(
                 !non_test.contains(banned),

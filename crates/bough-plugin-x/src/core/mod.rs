@@ -3,46 +3,52 @@ pub mod composer;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::Duration;
 
 use bough_core::{
     AuthRecoveryState, CardWidthMode, CookieDomainSpec, FeedItem, MediaKey, NavAction,
     PluginCliSubcommand, PluginKeybindSpec, PluginTabStore, STREAM_ACTION_ACTIVATE,
     STREAM_ACTION_BOTTOM, STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT,
     STREAM_ACTION_PREV, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA, StreamJumpEntry,
-    StreamJumpList, StreamScrollTarget, TabId, VirtualStream, clamp_stream_item_key,
+    StreamJumpList, StreamScrollTarget, TabBadge, TabId, VirtualStream, clamp_stream_item_key,
     default_stream_keybind_specs,
 };
 use bough_runtime::{
     ClipboardReadData, ClipboardReadKind, ClipboardReadRequest, CrossUrlMode,
     EndpointRateLimitConfig, EndpointRateLimiter, ExternalMediaPlayer, PluginContext, PluginCore,
-    PluginEvent, PluginHeaderAction, PluginHeaderContext, PluginOutcome, PluginPanelAction,
-    PluginRouteMeta, PluginSettingsSection, PluginSnapshot, PluginStateRef, PluginTask,
-    PluginUpdateContext, RequestPriority, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot,
-    SearchStatus, SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec,
-    SettingsSectionSpec, SettingsStatus, SettingsTone, SharedCookieStore, StreamScrollerKind,
+    PluginEvent, PluginHeaderAction, PluginHeaderContext, PluginInputEvent, PluginOutcome,
+    PluginPanelAction, PluginRouteMeta, PluginSettingsSection, PluginSnapshot, PluginStateRef,
+    PluginSubscriptions, PluginTask, PluginTimerSpec, PluginUpdateContext, RequestPriority,
+    ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, SearchStatus, SettingsButtonSpec,
+    SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec, SettingsSectionSpec,
+    SettingsStatus, SettingsTone, SharedCookieStore, StreamScrollerKind,
 };
 
 use crate::cli::{X_CLI_SUBCOMMAND_SPECS, execute_x_cli_with_endpoints_and_woeid};
 use crate::client::conversation::{
-    ConversationFetchOutcome, fetch_conversation_thread, fetch_reply_cursor_json,
+    ConversationFetchOutcome, fetch_conversation_thread_with_priority, fetch_reply_cursor_json,
     merge_cursor_expansion_into_thread,
 };
 use crate::client::graphql_ops::GraphQlOpsRegistry;
 use crate::client::timelines::{
-    fetch_bookmarks_timeline, fetch_home_timeline, fetch_list_timeline, fetch_search_timeline,
-    fetch_user_profile_and_timeline,
+    fetch_bookmarks_timeline, fetch_bookmarks_timeline_with_priority, fetch_home_timeline,
+    fetch_home_timeline_with_priority, fetch_list_timeline, fetch_list_timeline_with_priority,
+    fetch_search_timeline, fetch_search_timeline_with_priority, fetch_user_profile_and_timeline,
+    fetch_user_profile_and_timeline_with_priority,
 };
 use crate::client::trends::{
-    fetch_explore_category_timeline, fetch_regional_trends_with_locations,
+    fetch_explore_category_timeline, fetch_explore_category_timeline_with_priority,
+    fetch_regional_trends_with_locations_with_priority,
 };
 use crate::client::{XClient, XClientError, XEndpoints};
 use crate::model::cookie_store::{XCookieStore, x_cookie_domain_specs};
+use crate::model::filter::{XFilterAction, XFilterKind, XFilterRule, evaluate_filter_rules};
 use crate::model::post::{
     ConversationDisplayMode, ConversationThreadData, XMediaAttachment, XMediaKind, XPost,
     XStreamItem, XSubKey,
 };
 use crate::model::route::{ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute};
-use crate::model::settings::XSettings;
+use crate::model::settings::{DEFAULT_AUTO_REFRESH_INTERVAL_SECS, XSettings};
 use crate::model::store::{
     DEFAULT_ROLLING_MAX_AGE_DAYS, DEFAULT_ROLLING_MAX_SIZE_MIB, RetentionPolicy, XStore,
     collect_thread_attachments_with_status, fetch_verified_image_bytes, fetch_verified_mp4_bytes,
@@ -54,9 +60,11 @@ use crate::model::timeline::{
 };
 
 pub use self::composer::{
-    ACTION_BOOKMARK_FOCUSED, ACTION_DELETE_FOCUSED, ACTION_LIKE_FOCUSED, ACTION_OPEN_COMPOSER,
-    ACTION_QUOTE_FOCUSED, ACTION_REPLY_FOCUSED, ACTION_REPOST_FOCUSED, X_COMPOSER_PANEL_KEY,
-    XComposerLane, XComposerState, composer_keybind_specs,
+    ACTION_ATTACH_COMPOSER_FILE, ACTION_BOOKMARK_FOCUSED, ACTION_DELETE_FOCUSED,
+    ACTION_LIKE_FOCUSED, ACTION_OPEN_COMPOSER, ACTION_PASTE_COMPOSER_CLIPBOARD,
+    ACTION_QUOTE_FOCUSED, ACTION_REPLY_FOCUSED, ACTION_REPOST_FOCUSED, ACTION_SUBMIT_COMPOSER,
+    ACTION_TOGGLE_LONG_FORM, X_COMPOSER_PANEL_KEY, XComposerLane, XComposerState,
+    composer_keybind_specs,
 };
 
 pub const X_PLUGIN_ID: &str = "x";
@@ -67,7 +75,15 @@ pub const ACTION_MEDIA_TILE_3: &str = "media_tile_3";
 pub const ACTION_MEDIA_TILE_4: &str = "media_tile_4";
 pub const ACTION_MEDIA_TILE_PREV: &str = "media_tile_prev";
 pub const ACTION_MEDIA_TILE_NEXT: &str = "media_tile_next";
+pub const ACTION_TOGGLE_INLINE_EXPAND: &str = "toggle_inline_expand";
+pub const ACTION_ACTIVATE_QUOTED: &str = "activate_quoted_post";
+pub const ACTION_TOGGLE_HIDE_REPOSTS: &str = "toggle_hide_reposts";
+pub const ACTION_TOGGLE_MEDIA_ONLY: &str = "toggle_media_only";
 pub const ACTION_TOGGLE_THREAD_MODE: &str = "toggle_thread_mode";
+pub const ACTION_TOGGLE_AUTO_REFRESH: &str = "toggle_auto_refresh";
+pub const ACTION_PREV_SUBTAB: &str = "prev_subtab";
+pub const ACTION_NEXT_SUBTAB: &str = "next_subtab";
+pub const ACTION_TOGGLE_LOCATION_PICKER: &str = "toggle_location_picker";
 pub const ACTION_REFRESH_STREAM: &str = "refresh_stream";
 pub const ACTION_TOGGLE_PIN_THREAD: &str = "toggle_pin_thread";
 
@@ -95,9 +111,59 @@ pub struct XTabState {
     pub search_cursor: usize,
     pub pending_repost_confirm: Option<u64>,
     pub pending_delete_confirm: Option<u64>,
+    pub hide_reposts: bool,
+    pub media_only: bool,
+    pub expanded_filter_stubs: HashSet<u64>,
+    pub is_merged_container: bool,
+    pub container_descendants: Vec<(TabId, XRoute)>,
+    pub auto_refresh: bool,
+    pub initial_seen_seeded: bool,
+    pub seen_status_ids: HashSet<u64>,
+    pub unread_status_ids: HashSet<u64>,
+    pub highlighted_status_ids: HashSet<u64>,
+    pub pending_background_poll: bool,
 }
 
 impl XTabState {
+    pub fn collect_all_posts(&self) -> Vec<XPost> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        if let Some(ref th) = self.thread {
+            for anc in &th.ancestors {
+                if anc.status_id != 0 && !anc.is_tombstone && seen.insert(anc.status_id) {
+                    out.push(anc.clone());
+                }
+            }
+            if let Some(ref fp) = th.focal_post
+                && fp.status_id != 0
+                && !fp.is_tombstone
+                && seen.insert(fp.status_id)
+            {
+                out.push(fp.clone());
+            }
+            for (rp, _) in &th.replies {
+                if rp.status_id != 0 && !rp.is_tombstone && seen.insert(rp.status_id) {
+                    out.push(rp.clone());
+                }
+            }
+        }
+        if let Some(ref tl) = self.timeline {
+            for p in &tl.posts {
+                if p.status_id != 0 && !p.is_tombstone && seen.insert(p.status_id) {
+                    out.push(p.clone());
+                }
+            }
+        }
+        out
+    }
+
+    pub fn compute_badge(&self) -> TabBadge {
+        TabBadge {
+            primary_count: self.unread_status_ids.len(),
+            highlight_count: self.highlighted_status_ids.len(),
+            ..Default::default()
+        }
+    }
     pub fn projected_items(&self) -> Vec<XStreamItem> {
         if let Some(ref th) = self.thread {
             return th.project_stream_items(self.display_mode);
@@ -106,6 +172,53 @@ impl XTabState {
             return tl.project_stream_items();
         }
         Vec::new()
+    }
+
+    pub fn projected_items_with_settings(&self, settings: &XSettings) -> Vec<XStreamItem> {
+        let raw_items = self.projected_items();
+        if !self.hide_reposts && !self.media_only && settings.filter_rules.is_empty() {
+            return raw_items;
+        }
+        let mut out = Vec::with_capacity(raw_items.len());
+        for item in raw_items {
+            match item {
+                XStreamItem::Post {
+                    post,
+                    depth,
+                    is_focal,
+                    is_ancestor,
+                } => {
+                    if self.hide_reposts && post.reposted_by.is_some() {
+                        continue;
+                    }
+                    if self.media_only && post.media.is_empty() {
+                        continue;
+                    }
+                    match evaluate_filter_rules(&settings.filter_rules, &post) {
+                        Some((XFilterAction::Hide, _)) => continue,
+                        Some((XFilterAction::CollapseStub, matched_rule_label))
+                            if !self.expanded_filter_stubs.contains(&post.status_id) =>
+                        {
+                            out.push(XStreamItem::CollapsedFilterStub {
+                                post,
+                                matched_rule_label,
+                                depth,
+                            });
+                        }
+                        _ => {
+                            out.push(XStreamItem::Post {
+                                post,
+                                depth,
+                                is_focal,
+                                is_ancestor,
+                            });
+                        }
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+        out
     }
 
     pub fn has_loaded_content(&self) -> bool {
@@ -273,6 +386,27 @@ pub enum XMessage {
     StepRollingMaxSizeMib(i32),
     ResetRollingMaxSizeMib,
     SettingsPruneRollingCacheNow,
+    SetFilterDraftKind(XFilterKind),
+    SetFilterDraftAction(XFilterAction),
+    SetFilterDraftPattern(String),
+    AddDraftFilterRule,
+    AddFilterRule(XFilterRule),
+    ToggleFilterRuleEnabled {
+        index: usize,
+        enabled: bool,
+    },
+    RemoveFilterRule(usize),
+    ClearFilterRules,
+    ToggleHideReposts(TabId),
+    ToggleMediaOnly(TabId),
+    ToggleFilterStubExpanded {
+        tab_id: TabId,
+        status_id: u64,
+    },
+    ToggleAutoRefresh(TabId),
+    AutoRefreshTick,
+    StepAutoRefreshIntervalSecs(i32),
+    ResetAutoRefreshIntervalSecs,
     ToggleComposerPanel,
     OpenComposerNewPost,
     OpenComposerReply {
@@ -415,6 +549,11 @@ pub struct XCore {
     pub is_sandboxed: bool,
     pub last_external_media_played: Option<String>,
     pub composer: XComposerState,
+    pub filter_draft_kind: XFilterKind,
+    pub filter_draft_action: XFilterAction,
+    pub filter_draft_pattern: String,
+    pub filter_draft_error: Option<String>,
+    pub merged_newest_first: bool,
 }
 
 pub type XPlugin = XCore;
@@ -536,6 +675,156 @@ impl XCore {
             is_sandboxed: false,
             last_external_media_played: None,
             composer: XComposerState::default(),
+            filter_draft_kind: XFilterKind::Keyword,
+            filter_draft_action: XFilterAction::Hide,
+            filter_draft_pattern: String::new(),
+            filter_draft_error: None,
+            merged_newest_first: true,
+        }
+    }
+
+    pub fn projected_items_for_tab(&self, tab: &XTabState) -> Vec<XStreamItem> {
+        tab.projected_items_with_settings(&self.settings)
+    }
+
+    pub(crate) fn related_tab_ids(
+        &self,
+        tab_id: TabId,
+        state: &PluginStateRef<'_, XRoute, XTabState>,
+    ) -> Vec<TabId> {
+        state
+            .tabs
+            .live_ids()
+            .into_iter()
+            .filter(|&tid| tid != tab_id)
+            .collect()
+    }
+
+    pub(crate) fn rebuild_merged_container_tab(
+        &self,
+        container_id: TabId,
+        descendants: &[(TabId, XRoute)],
+        state: &mut PluginStateRef<'_, XRoute, XTabState>,
+    ) {
+        let is_priv = state.is_tab_private(container_id);
+        let mut seen_ids = HashSet::new();
+        let mut merged_posts: Vec<XPost> = Vec::new();
+        let mut merged_thumbs: HashMap<String, MediaKey> = HashMap::new();
+        let mut merged_origs: HashMap<String, MediaKey> = HashMap::new();
+        let mut merged_revealed: HashSet<(u64, u8)> = HashSet::new();
+        let mut any_loading = false;
+        let mut first_auth_recovery: Option<AuthRecoveryState> = None;
+
+        for (child_id, _) in descendants {
+            let Some(child_tab) = state.tab(*child_id) else {
+                continue;
+            };
+            any_loading |= child_tab.loading;
+            if first_auth_recovery.is_none() {
+                first_auth_recovery = child_tab.auth_recovery.clone();
+            }
+            merged_thumbs.extend(
+                child_tab
+                    .media_thumbs
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone())),
+            );
+            merged_origs.extend(
+                child_tab
+                    .media_origs
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone())),
+            );
+            merged_revealed.extend(child_tab.revealed_sensitive_tiles.iter().copied());
+
+            if let Some(ref th) = child_tab.thread {
+                for anc in &th.ancestors {
+                    if anc.status_id != 0 && seen_ids.insert(anc.status_id) {
+                        merged_posts.push(anc.clone());
+                    }
+                }
+                if let Some(ref fp) = th.focal_post
+                    && fp.status_id != 0
+                    && seen_ids.insert(fp.status_id)
+                {
+                    merged_posts.push(fp.clone());
+                }
+                for (rp, _) in &th.replies {
+                    if rp.status_id != 0 && seen_ids.insert(rp.status_id) {
+                        merged_posts.push(rp.clone());
+                    }
+                }
+            }
+            if let Some(ref tl) = child_tab.timeline {
+                for p in &tl.posts {
+                    if p.status_id != 0 && seen_ids.insert(p.status_id) {
+                        merged_posts.push(p.clone());
+                    }
+                }
+            }
+        }
+
+        if self.merged_newest_first {
+            merged_posts.sort_by(|a, b| {
+                b.created_at_unix
+                    .cmp(&a.created_at_unix)
+                    .then_with(|| b.status_id.cmp(&a.status_id))
+            });
+        } else {
+            merged_posts.sort_by(|a, b| {
+                a.created_at_unix
+                    .cmp(&b.created_at_unix)
+                    .then_with(|| a.status_id.cmp(&b.status_id))
+            });
+        }
+
+        let has_posts = !merged_posts.is_empty();
+        let ctab = state.tab_or_default(container_id, is_priv);
+        ctab.is_merged_container = true;
+        ctab.container_descendants = descendants.to_vec();
+        ctab.loading = any_loading;
+        ctab.auth_recovery = if has_posts { None } else { first_auth_recovery };
+        ctab.media_thumbs.extend(merged_thumbs);
+        ctab.media_origs.extend(merged_origs);
+        ctab.revealed_sensitive_tiles.extend(merged_revealed);
+        ctab.thread = None;
+        ctab.timeline = Some(TimelineData {
+            posts: merged_posts,
+            trends: Vec::new(),
+            top_cursor: None,
+            bottom_cursor: None,
+            resolved_location_name: None,
+        });
+        self.clamp_tab_focus_after_filter_change(ctab);
+    }
+
+    pub(crate) fn sync_open_merged_containers(
+        &self,
+        state: &mut PluginStateRef<'_, XRoute, XTabState>,
+    ) {
+        let open_containers: Vec<(TabId, Vec<(TabId, XRoute)>)> = state
+            .tabs
+            .live_ids()
+            .into_iter()
+            .filter_map(|tid| {
+                let t = state.tab(tid)?;
+                t.is_merged_container
+                    .then(|| (tid, t.container_descendants.clone()))
+            })
+            .collect();
+        for (cid, descs) in open_containers {
+            self.rebuild_merged_container_tab(cid, &descs, state);
+        }
+    }
+
+    fn clamp_tab_focus_after_filter_change(&self, tab: &mut XTabState) {
+        let len = tab.projected_items_with_settings(&self.settings).len();
+        if len == 0 {
+            tab.stream.focused_idx = 0;
+            tab.stream.sub_focus = None;
+        } else if tab.stream.focused_idx >= len {
+            tab.stream.focused_idx = len - 1;
+            tab.stream.sub_focus = None;
         }
     }
 
@@ -580,10 +869,159 @@ impl XCore {
         }
     }
 
+    fn is_bucket_paused_for_background(&self, bucket: &str) -> bool {
+        if !self.settings.enforce_rate_limits {
+            return false;
+        }
+        if self.rate_limiter.should_pause_background(bucket) {
+            return true;
+        }
+        let floor = self.rate_limiter.config().bucket_for(bucket).background_floor;
+        self.rate_limiter
+            .window_state(bucket)
+            .and_then(|w| w.remaining)
+            .is_some_and(|rem| rem <= floor)
+    }
+
+    pub fn should_skip_background_poll_for_route(&self, route: &XRoute, is_private: bool) -> bool {
+        let has_session = self.cookie_store.has_authenticated_session(is_private);
+        match route {
+            XRoute::ConversationThread { .. } => {
+                if has_session {
+                    self.is_bucket_paused_for_background("TweetDetail")
+                } else {
+                    self.is_bucket_paused_for_background("SyndicationTweetResult")
+                        || self.is_bucket_paused_for_background("AnonymousStatusSsr")
+                }
+            }
+            XRoute::HomeTimeline {
+                mode: HomeTimelineMode::Following,
+            } => self.is_bucket_paused_for_background("HomeLatestTimeline"),
+            XRoute::HomeTimeline {
+                mode: HomeTimelineMode::ForYou,
+            } => self.is_bucket_paused_for_background("HomeTimeline"),
+            XRoute::Search { .. } => self.is_bucket_paused_for_background("SearchTimeline"),
+            XRoute::Bookmarks => self.is_bucket_paused_for_background("Bookmarks"),
+            XRoute::List { .. } => self.is_bucket_paused_for_background("ListLatestTweetsTimeline"),
+            XRoute::UserProfile { tab, .. } => {
+                if has_session {
+                    let op = match tab {
+                        UserProfileTab::Posts => "UserTweets",
+                        UserProfileTab::Replies => "UserTweetsAndReplies",
+                        UserProfileTab::Media => "UserMedia",
+                    };
+                    self.is_bucket_paused_for_background("UserByScreenName")
+                        || self.is_bucket_paused_for_background(op)
+                } else {
+                    self.is_bucket_paused_for_background("Guest:UserByScreenName")
+                        || self.is_bucket_paused_for_background("Guest:UserTweets")
+                        || self.is_bucket_paused_for_background("SyndicationProfile")
+                }
+            }
+            XRoute::Trends {
+                explore_tab: None, ..
+            } => {
+                self.is_bucket_paused_for_background("TrendsAvailable")
+                    || self.is_bucket_paused_for_background("TrendsPlace")
+            }
+            XRoute::Trends {
+                explore_tab: Some(_),
+                ..
+            } => {
+                self.is_bucket_paused_for_background("ExplorePage")
+                    || self.is_bucket_paused_for_background("GenericTimelineById")
+            }
+        }
+    }
+
+    fn post_targets_logged_in_twid(&self, post: &XPost, is_private: bool, tab: &XTabState) -> bool {
+        let Some(twid) = self.cookie_store.logged_in_twid(is_private) else {
+            return false;
+        };
+        if post.author.rest_id.trim() == twid {
+            return false;
+        }
+        if post
+            .in_reply_to_user_id
+            .as_deref()
+            .map(str::trim)
+            == Some(twid.as_str())
+        {
+            return true;
+        }
+        if post
+            .quoted_post
+            .as_ref()
+            .is_some_and(|qp| qp.author.rest_id.trim() == twid)
+        {
+            return true;
+        }
+        post.in_reply_to_status_id
+            .and_then(|pid| tab.find_post(pid))
+            .is_some_and(|parent| parent.author.rest_id.trim() == twid)
+    }
+
+    fn reconcile_loaded_posts_and_badge(
+        &self,
+        is_active: bool,
+        is_private: bool,
+        tab: &mut XTabState,
+    ) -> Option<TabBadge> {
+        let all_posts = tab.collect_all_posts();
+        if !tab.initial_seen_seeded {
+            for p in &all_posts {
+                tab.seen_status_ids.insert(p.status_id);
+            }
+            tab.initial_seen_seeded = true;
+            tab.unread_status_ids.clear();
+            tab.highlighted_status_ids.clear();
+            return None;
+        }
+        if is_active {
+            for p in &all_posts {
+                tab.seen_status_ids.insert(p.status_id);
+            }
+            let had_unread =
+                !tab.unread_status_ids.is_empty() || !tab.highlighted_status_ids.is_empty();
+            tab.unread_status_ids.clear();
+            tab.highlighted_status_ids.clear();
+            return had_unread.then(TabBadge::default);
+        }
+
+        let mut changed = false;
+        for p in &all_posts {
+            if tab.seen_status_ids.insert(p.status_id) {
+                tab.unread_status_ids.insert(p.status_id);
+                if self.post_targets_logged_in_twid(p, is_private, tab) {
+                    tab.highlighted_status_ids.insert(p.status_id);
+                }
+                changed = true;
+            }
+        }
+        changed.then(|| tab.compute_badge())
+    }
+
     fn spawn_route_load(
         &self,
         tab_id: TabId,
         route: &XRoute,
+        is_private: bool,
+        tab: &mut XTabState,
+    ) -> PluginTask<XMessage> {
+        self.spawn_route_load_with_priority(
+            tab_id,
+            route,
+            RequestPriority::Interactive,
+            is_private,
+            tab,
+        )
+    }
+
+    fn spawn_route_load_with_priority(
+        &self,
+        tab_id: TabId,
+        route: &XRoute,
+        priority: RequestPriority,
         is_private: bool,
         tab: &mut XTabState,
     ) -> PluginTask<XMessage> {
@@ -598,7 +1036,7 @@ impl XCore {
             tab.media_thumbs.extend(cached.media_thumbs);
             tab.media_origs.extend(cached.media_origs);
             tab.thread = Some(cached.thread);
-            let items = tab.projected_items();
+            let items = tab.projected_items_with_settings(&self.settings);
             if !tab.focal_focused_once && !items.is_empty() {
                 tab.focal_focused_once = true;
                 let focal_idx = tab
@@ -614,6 +1052,7 @@ impl XCore {
             && !self.cookie_store.has_authenticated_session(is_private)
         {
             tab.loading = false;
+            tab.pending_background_poll = false;
             tab.auth_recovery = Some(AuthRecoveryState::missing_session(
                 "x.com",
                 route.canonical_url(),
@@ -621,17 +1060,24 @@ impl XCore {
             return PluginTask::none();
         }
 
+        let is_bg = matches!(priority, RequestPriority::Background);
+        tab.pending_background_poll = is_bg;
+
         match route {
             XRoute::ConversationThread { status_id, .. } => {
                 tab.loading = true;
-                tab.error_message = None;
+                if !is_bg {
+                    tab.error_message = None;
+                }
                 let client = self.client.clone();
                 let sid = *status_id;
                 let sandboxed = self.is_sandboxed;
                 PluginTask::future(async move {
-                    let result = fetch_conversation_thread(&client, sid, is_private, sandboxed)
-                        .await
-                        .map(Box::new);
+                    let result = fetch_conversation_thread_with_priority(
+                        &client, sid, priority, is_private, sandboxed,
+                    )
+                    .await
+                    .map(Box::new);
                     XMessage::ConversationLoaded {
                         tab_id,
                         status_id: sid,
@@ -641,15 +1087,19 @@ impl XCore {
             }
             XRoute::HomeTimeline { mode } => {
                 tab.loading = true;
-                tab.error_message = None;
+                if !is_bg {
+                    tab.error_message = None;
+                }
                 let client = self.client.clone();
                 let m = *mode;
                 let expected = route.clone();
                 let sandboxed = self.is_sandboxed;
                 PluginTask::future(async move {
-                    let result = fetch_home_timeline(&client, m, None, is_private, sandboxed)
-                        .await
-                        .map(Box::new);
+                    let result = fetch_home_timeline_with_priority(
+                        &client, m, None, priority, is_private, sandboxed,
+                    )
+                    .await
+                    .map(Box::new);
                     XMessage::TimelineLoaded {
                         tab_id,
                         expected_route: expected,
@@ -660,16 +1110,20 @@ impl XCore {
             }
             XRoute::Search { query, tab: stab } => {
                 tab.loading = true;
-                tab.error_message = None;
+                if !is_bg {
+                    tab.error_message = None;
+                }
                 let client = self.client.clone();
                 let q = query.clone();
                 let st = *stab;
                 let expected = route.clone();
                 let sandboxed = self.is_sandboxed;
                 PluginTask::future(async move {
-                    let result = fetch_search_timeline(&client, &q, st, None, is_private, sandboxed)
-                        .await
-                        .map(Box::new);
+                    let result = fetch_search_timeline_with_priority(
+                        &client, &q, st, None, priority, is_private, sandboxed,
+                    )
+                    .await
+                    .map(Box::new);
                     XMessage::TimelineLoaded {
                         tab_id,
                         expected_route: expected,
@@ -680,14 +1134,18 @@ impl XCore {
             }
             XRoute::Bookmarks => {
                 tab.loading = true;
-                tab.error_message = None;
+                if !is_bg {
+                    tab.error_message = None;
+                }
                 let client = self.client.clone();
                 let expected = route.clone();
                 let sandboxed = self.is_sandboxed;
                 PluginTask::future(async move {
-                    let result = fetch_bookmarks_timeline(&client, None, is_private, sandboxed)
-                        .await
-                        .map(Box::new);
+                    let result = fetch_bookmarks_timeline_with_priority(
+                        &client, None, priority, is_private, sandboxed,
+                    )
+                    .await
+                    .map(Box::new);
                     XMessage::TimelineLoaded {
                         tab_id,
                         expected_route: expected,
@@ -698,15 +1156,19 @@ impl XCore {
             }
             XRoute::List { list_id } => {
                 tab.loading = true;
-                tab.error_message = None;
+                if !is_bg {
+                    tab.error_message = None;
+                }
                 let client = self.client.clone();
                 let lid = *list_id;
                 let expected = route.clone();
                 let sandboxed = self.is_sandboxed;
                 PluginTask::future(async move {
-                    let result = fetch_list_timeline(&client, lid, None, is_private, sandboxed)
-                        .await
-                        .map(Box::new);
+                    let result = fetch_list_timeline_with_priority(
+                        &client, lid, None, priority, is_private, sandboxed,
+                    )
+                    .await
+                    .map(Box::new);
                     XMessage::TimelineLoaded {
                         tab_id,
                         expected_route: expected,
@@ -717,7 +1179,9 @@ impl XCore {
             }
             XRoute::UserProfile { handle, tab: ptab } => {
                 tab.loading = true;
-                tab.error_message = None;
+                if !is_bg {
+                    tab.error_message = None;
+                }
                 let client = self.client.clone();
                 let h = handle.clone();
                 let pt = *ptab;
@@ -725,12 +1189,13 @@ impl XCore {
                 let expected = route.clone();
                 let sandboxed = self.is_sandboxed;
                 PluginTask::future(async move {
-                    let result = fetch_user_profile_and_timeline(
+                    let result = fetch_user_profile_and_timeline_with_priority(
                         &client,
                         &h,
                         pt,
                         None,
                         cached,
+                        priority,
                         is_private,
                         sandboxed,
                     )
@@ -749,16 +1214,19 @@ impl XCore {
                 explore_tab: None,
             } => {
                 tab.loading = true;
-                tab.error_message = None;
+                if !is_bg {
+                    tab.error_message = None;
+                }
                 let client = self.client.clone();
                 let w = *woeid;
                 let data_dir = self.data_dir.clone();
                 let expected = route.clone();
                 PluginTask::future(async move {
-                    let result = fetch_regional_trends_with_locations(
+                    let result = fetch_regional_trends_with_locations_with_priority(
                         &client,
                         w,
                         data_dir.as_deref(),
+                        priority,
                         is_private,
                     )
                     .await
@@ -775,16 +1243,19 @@ impl XCore {
                 ..
             } => {
                 tab.loading = true;
-                tab.error_message = None;
+                if !is_bg {
+                    tab.error_message = None;
+                }
                 let client = self.client.clone();
                 let cat = *category;
                 let expected = route.clone();
                 let sandboxed = self.is_sandboxed;
                 PluginTask::future(async move {
-                    let result =
-                        fetch_explore_category_timeline(&client, cat, None, is_private, sandboxed)
-                            .await
-                            .map(Box::new);
+                    let result = fetch_explore_category_timeline_with_priority(
+                        &client, cat, None, priority, is_private, sandboxed,
+                    )
+                    .await
+                    .map(Box::new);
                     XMessage::TimelineLoaded {
                         tab_id,
                         expected_route: expected,
@@ -1219,7 +1690,7 @@ impl XCore {
         if q.is_empty() {
             return Vec::new();
         }
-        tab.projected_items()
+        self.projected_items_for_tab(tab)
             .iter()
             .enumerate()
             .filter_map(|(idx, item)| match item {
@@ -1227,6 +1698,15 @@ impl XCore {
                     let hit = post.text.to_ascii_lowercase().contains(&q)
                         || post.author.handle.to_ascii_lowercase().contains(&q)
                         || post.author.name.to_ascii_lowercase().contains(&q);
+                    hit.then_some(idx)
+                }
+                XStreamItem::CollapsedFilterStub {
+                    post,
+                    matched_rule_label,
+                    ..
+                } => {
+                    let hit = post.author.handle.to_ascii_lowercase().contains(&q)
+                        || matched_rule_label.to_ascii_lowercase().contains(&q);
                     hit.then_some(idx)
                 }
                 XStreamItem::Trend { trend } => {
@@ -1252,10 +1732,11 @@ impl XCore {
     ) -> PluginOutcome<XRoute, XMessage> {
         let is_priv = state.is_tab_private(tab_id);
         let blur_pref = self.settings.blur_sensitive_media;
+        let settings_snap = self.settings.clone();
         let Some(tab) = state.tab_mut(tab_id) else {
             return PluginOutcome::none();
         };
-        let items = tab.projected_items();
+        let items = tab.projected_items_with_settings(&settings_snap);
         let Some((post_idx, post)) = items.iter().enumerate().find_map(|(i, it)| match it {
             XStreamItem::Post { post, .. } if post.status_id == status_id => {
                 Some((i, (**post).clone()))
@@ -1298,6 +1779,13 @@ impl XCore {
                 let is_expanded = tab
                     .stream
                     .toggle_media_expanded(clamp_stream_item_key(status_id), Some(sub));
+                if !is_expanded {
+                    tab.stream.set_media_expansion_mode(
+                        clamp_stream_item_key(status_id),
+                        Some(sub),
+                        bough_core::MediaExpansionMode::Thumbnail,
+                    );
+                }
                 let need_orig = is_expanded && !tab.media_origs.contains_key(&att.media_id);
                 let mut out = PluginOutcome::none().with_scroll_intent(ScrollIntent {
                     tab_id,
@@ -1377,12 +1865,13 @@ impl XCore {
         state: &mut PluginStateRef<'_, XRoute, XTabState>,
     ) -> PluginOutcome<XRoute, XMessage> {
         let is_priv = state.is_tab_private(tab_id);
+        let settings_snap = self.settings.clone();
         let Some(tab) = state.tab_mut(tab_id) else {
             return PluginOutcome::none();
         };
         let pinned = tab.is_pinned;
         let persist = pinned || self.settings.retention_policy.persists_unpinned();
-        let items = tab.projected_items();
+        let items = tab.projected_items_with_settings(&settings_snap);
         let Some(XStreamItem::Post { post, .. }) = items.get(tab.stream.focused_idx).cloned() else {
             return PluginOutcome::none();
         };
@@ -1435,6 +1924,95 @@ impl XCore {
             ));
         }
         out
+    }
+
+    fn cycle_route_subtab(
+        &mut self,
+        ctx: PluginUpdateContext,
+        state: PluginStateRef<'_, XRoute, XTabState>,
+        tab_id: TabId,
+        forward: bool,
+    ) -> PluginOutcome<XRoute, XMessage> {
+        let Some(route) = state.route(tab_id).cloned() else {
+            return PluginOutcome::none();
+        };
+        match route {
+            XRoute::HomeTimeline { mode } => {
+                let next_mode = match mode {
+                    HomeTimelineMode::Following => HomeTimelineMode::ForYou,
+                    HomeTimelineMode::ForYou => HomeTimelineMode::Following,
+                };
+                self.update(
+                    ctx,
+                    state,
+                    XMessage::SwitchHomeMode {
+                        tab_id,
+                        mode: next_mode,
+                    },
+                )
+            }
+            XRoute::UserProfile { tab, .. } => {
+                let order = [
+                    UserProfileTab::Posts,
+                    UserProfileTab::Replies,
+                    UserProfileTab::Media,
+                ];
+                let idx = order.iter().position(|&t| t == tab).unwrap_or(0);
+                let next_idx = if forward {
+                    (idx + 1) % order.len()
+                } else {
+                    (idx + order.len() - 1) % order.len()
+                };
+                self.update(
+                    ctx,
+                    state,
+                    XMessage::SwitchUserProfileTab {
+                        tab_id,
+                        tab: order[next_idx],
+                    },
+                )
+            }
+            XRoute::Search { tab, .. } => {
+                let order = [SearchTab::Top, SearchTab::Latest, SearchTab::Media];
+                let idx = order.iter().position(|&t| t == tab).unwrap_or(0);
+                let next_idx = if forward {
+                    (idx + 1) % order.len()
+                } else {
+                    (idx + order.len() - 1) % order.len()
+                };
+                self.update(
+                    ctx,
+                    state,
+                    XMessage::SwitchSearchTab {
+                        tab_id,
+                        tab: order[next_idx],
+                    },
+                )
+            }
+            XRoute::Trends { explore_tab, .. } => {
+                let mut order: Vec<Option<ExploreCategory>> = vec![None];
+                for cat in ExploreCategory::ALL {
+                    order.push(Some(cat));
+                }
+                let idx = order.iter().position(|&c| c == explore_tab).unwrap_or(0);
+                let next_idx = if forward {
+                    (idx + 1) % order.len()
+                } else {
+                    (idx + order.len() - 1) % order.len()
+                };
+                self.update(
+                    ctx,
+                    state,
+                    XMessage::SwitchExploreCategory {
+                        tab_id,
+                        category: order[next_idx],
+                    },
+                )
+            }
+            XRoute::ConversationThread { .. } | XRoute::Bookmarks | XRoute::List { .. } => {
+                PluginOutcome::none()
+            }
+        }
     }
 }
 
@@ -1560,9 +2138,37 @@ impl PluginCore for XCore {
             (ACTION_MEDIA_TILE_PREV, "Previous Media Tile", "{"),
             (ACTION_MEDIA_TILE_NEXT, "Next Media Tile", "}"),
             (
+                ACTION_TOGGLE_INLINE_EXPAND,
+                "Expand / Collapse Focused Media or Stub",
+                "e",
+            ),
+            (
+                ACTION_ACTIVATE_QUOTED,
+                "Jump to or Open Focused Quoted Post",
+                "J",
+            ),
+            (
+                ACTION_TOGGLE_HIDE_REPOSTS,
+                "Toggle Hide Reposts on Tab",
+                "H",
+            ),
+            (ACTION_TOGGLE_MEDIA_ONLY, "Toggle Media Only on Tab", "i"),
+            (
                 ACTION_TOGGLE_THREAD_MODE,
                 "Toggle Threaded / Flat Chronological View",
                 "t",
+            ),
+            (
+                ACTION_TOGGLE_AUTO_REFRESH,
+                "Toggle Background Auto-Refresh on Tab",
+                "u",
+            ),
+            (ACTION_PREV_SUBTAB, "Previous Route Sub-Tab", "["),
+            (ACTION_NEXT_SUBTAB, "Next Route Sub-Tab", "]"),
+            (
+                ACTION_TOGGLE_LOCATION_PICKER,
+                "Toggle Trend Location Picker",
+                "L",
             ),
             (ACTION_REFRESH_STREAM, "Refresh Current Stream", "r"),
             (
@@ -1596,6 +2202,25 @@ impl PluginCore for XCore {
             XMessage::Noop => PluginOutcome::none(),
             XMessage::RefreshTab(tab_id) => {
                 self.client.reset_circuit_breaker();
+                if let Some(descendants) = state
+                    .tab(tab_id)
+                    .filter(|t| t.is_merged_container)
+                    .map(|t| t.container_descendants.clone())
+                {
+                    let mut tasks = Vec::new();
+                    for (child_id, child_route) in &descendants {
+                        let child_priv = state.is_tab_private(*child_id);
+                        let child_tab = state.tab_or_default(*child_id, child_priv);
+                        tasks.push(self.spawn_route_load(
+                            *child_id,
+                            child_route,
+                            child_priv,
+                            child_tab,
+                        ));
+                    }
+                    self.rebuild_merged_container_tab(tab_id, &descendants, &mut state);
+                    return PluginOutcome::from_task(PluginTask::batch(tasks));
+                }
                 let is_priv = state.is_tab_private(tab_id);
                 let Some(route) = state.route(tab_id).cloned() else {
                     return PluginOutcome::none();
@@ -1605,15 +2230,16 @@ impl PluginCore for XCore {
                 PluginOutcome::from_task(task)
             }
             XMessage::ToggleConversationMode(tab_id) => {
+                let settings_snap = self.settings.clone();
                 let Some(tab) = state.tab_mut(tab_id) else {
                     return PluginOutcome::none();
                 };
-                let prev_items = tab.projected_items();
+                let prev_items = tab.projected_items_with_settings(&settings_snap);
                 let prev_key = prev_items
                     .get(tab.stream.focused_idx)
                     .map(XStreamItem::stream_key);
                 tab.display_mode = tab.display_mode.toggle();
-                let new_items = tab.projected_items();
+                let new_items = tab.projected_items_with_settings(&settings_snap);
                 if let Some(pk) = prev_key
                     && let Some(new_idx) = new_items.iter().position(|it| it.stream_key() == pk)
                 {
@@ -1734,6 +2360,8 @@ impl PluginCore for XCore {
                             .filter(|h| !h.is_empty() && h != "unknown");
 
                         let tab = state.tab_or_default(tab_id, is_priv);
+                        let was_bg = tab.pending_background_poll;
+                        tab.pending_background_poll = false;
                         tab.loading = false;
                         tab.error_message = None;
                         tab.auth_recovery = outcome.auth_recovery;
@@ -1742,8 +2370,14 @@ impl PluginCore for XCore {
                         tab.media_origs.extend(cached_origs);
                         tab.thread = Some(effective_thread);
 
-                        let items = tab.projected_items();
+                        let is_active = ctx.active_tab == Some(tab_id);
+                        let badge_opt =
+                            self.reconcile_loaded_posts_and_badge(is_active, is_priv, tab);
+                        let items = tab.projected_items_with_settings(&self.settings);
                         let mut out = PluginOutcome::from_task(thumb_task);
+                        if let Some(badge) = badge_opt {
+                            out = out.with_badge(tab_id, badge);
+                        }
 
                         if !tab.focal_focused_once && !items.is_empty() {
                             tab.focal_focused_once = true;
@@ -1753,17 +2387,19 @@ impl PluginCore for XCore {
                                 .and_then(|t| t.focal_index_in(&items))
                                 .unwrap_or(0);
                             let _ = tab.stream.set_focus(focal_idx, None);
-                            let item_key = items[focal_idx].stream_key();
-                            out = out.with_scroll_intent(ScrollIntent {
-                                tab_id,
-                                scroller: StreamScrollerKind::Primary,
-                                op: ScrollOp::AlignItem {
-                                    item_key,
-                                    sub_path: None,
-                                    slot: ScrollSlot::Card,
-                                    mode: ScrollAlignMode::AlignEdge { align_top: true },
-                                },
-                            });
+                            if !was_bg {
+                                let item_key = items[focal_idx].stream_key();
+                                out = out.with_scroll_intent(ScrollIntent {
+                                    tab_id,
+                                    scroller: StreamScrollerKind::Primary,
+                                    op: ScrollOp::AlignItem {
+                                        item_key,
+                                        sub_path: None,
+                                        slot: ScrollSlot::Card,
+                                        mode: ScrollAlignMode::AlignEdge { align_top: true },
+                                    },
+                                });
+                            }
                         }
 
                         if author_hint.is_none()
@@ -1781,6 +2417,7 @@ impl PluginCore for XCore {
                         } else if let Some(t) = new_title {
                             out = out.with_title(tab_id, t);
                         }
+                        self.sync_open_merged_containers(&mut state);
                         out
                     }
                     Err(err) => {
@@ -1802,14 +2439,17 @@ impl PluginCore for XCore {
                             tab.media_thumbs.extend(preserved.media_thumbs);
                             tab.media_origs.extend(preserved.media_origs);
                             tab.thread = Some(preserved.thread);
+                            self.sync_open_merged_containers(&mut state);
                             return PluginOutcome::none();
                         }
                         let tab = state.tab_or_default(tab_id, is_priv);
+                        tab.pending_background_poll = false;
                         tab.loading = false;
                         tab.auth_recovery = err.to_auth_recovery(&canonical);
                         if tab.thread.is_none() {
                             tab.error_message = Some(format!("{err:?}"));
                         }
+                        self.sync_open_merged_containers(&mut state);
                         PluginOutcome::none()
                     }
                 }
@@ -1841,6 +2481,7 @@ impl PluginCore for XCore {
                             is_priv,
                         );
                         let tab = state.tab_or_default(tab_id, is_priv);
+                        tab.pending_background_poll = false;
                         tab.loading = false;
                         tab.loading_more = false;
                         tab.error_message = None;
@@ -1862,15 +2503,28 @@ impl PluginCore for XCore {
                             tab.thread = None;
                             tab.timeline = Some(TimelineData::from_page(page));
                         }
-                        PluginOutcome::from_task(thumb_task)
+                        let is_active = ctx.active_tab == Some(tab_id);
+                        let badge_opt =
+                            self.reconcile_loaded_posts_and_badge(is_active, is_priv, tab);
+                        self.sync_open_merged_containers(&mut state);
+                        let mut out = PluginOutcome::from_task(thumb_task);
+                        if let Some(badge) = badge_opt {
+                            out = out.with_badge(tab_id, badge);
+                        }
+                        out
                     }
                     Err(err) => {
                         let canonical = cur_route.canonical_url();
                         let tab = state.tab_or_default(tab_id, is_priv);
+                        let was_bg = tab.pending_background_poll;
+                        tab.pending_background_poll = false;
                         tab.loading = false;
                         tab.loading_more = false;
                         tab.auth_recovery = err.to_auth_recovery(&canonical);
-                        tab.error_message = Some(format!("{err:?}"));
+                        if !was_bg || !tab.has_loaded_content() {
+                            tab.error_message = Some(format!("{err:?}"));
+                        }
+                        self.sync_open_merged_containers(&mut state);
                         PluginOutcome::none()
                     }
                 }
@@ -1964,6 +2618,7 @@ impl PluginCore for XCore {
                         );
 
                         let tab = state.tab_or_default(tab_id, is_priv);
+                        tab.pending_background_poll = false;
                         tab.loading = false;
                         tab.loading_more = false;
                         tab.error_message = None;
@@ -1986,15 +2641,27 @@ impl PluginCore for XCore {
                             tab.thread = None;
                             tab.timeline = Some(TimelineData::from_page(outcome.page));
                         }
-                        PluginOutcome::from_task(thumb_task)
+                        let is_active = ctx.active_tab == Some(tab_id);
+                        let badge_opt =
+                            self.reconcile_loaded_posts_and_badge(is_active, is_priv, tab);
+                        self.sync_open_merged_containers(&mut state);
+                        let mut out = PluginOutcome::from_task(thumb_task);
+                        if let Some(badge) = badge_opt {
+                            out = out.with_badge(tab_id, badge);
+                        }
+                        out
                     }
                     Err(err) => {
                         let canonical = cur_route.canonical_url();
                         let tab = state.tab_or_default(tab_id, is_priv);
+                        let was_bg = tab.pending_background_poll;
+                        tab.pending_background_poll = false;
                         tab.loading = false;
                         tab.loading_more = false;
                         tab.auth_recovery = err.to_auth_recovery(&canonical);
-                        tab.error_message = Some(format!("{err:?}"));
+                        if !was_bg || !tab.has_loaded_content() {
+                            tab.error_message = Some(format!("{err:?}"));
+                        }
                         PluginOutcome::none()
                     }
                 }
@@ -2289,6 +2956,7 @@ impl PluginCore for XCore {
                         }
                     }
                 }
+                self.sync_open_merged_containers(&mut state);
                 PluginOutcome::from_task(thumb_task)
             }
             XMessage::ActivateMediaTile {
@@ -2309,6 +2977,7 @@ impl PluginCore for XCore {
                 if let Some(tab) = state.tab_mut(tab_id) {
                     tab.revealed_sensitive_tiles.insert((status_id, tile_idx));
                 }
+                self.sync_open_merged_containers(&mut state);
                 PluginOutcome::none()
             }
             XMessage::MediaFetched {
@@ -2338,6 +3007,7 @@ impl PluginCore for XCore {
                         tab.media_thumbs.insert(media_id, key);
                     }
                 }
+                self.sync_open_merged_containers(&mut state);
                 PluginOutcome::none()
             }
             XMessage::ActivateQuotedPost {
@@ -2346,8 +3016,9 @@ impl PluginCore for XCore {
                 quoted_status_id,
                 quoted_author_handle,
             } => {
+                let settings_snap = self.settings.clone();
                 if let Some(tab) = state.tab_mut(tab_id) {
-                    let items = tab.projected_items();
+                    let items = tab.projected_items_with_settings(&settings_snap);
                     if let Some(target_idx) = items.iter().position(|it| {
                         matches!(it, XStreamItem::Post { post, .. } if post.status_id == quoted_status_id)
                     }) {
@@ -2568,6 +3239,198 @@ impl PluginCore for XCore {
                     PluginOutcome::none()
                 }
             }
+            XMessage::SetFilterDraftKind(kind) => {
+                self.filter_draft_kind = kind;
+                self.filter_draft_error = None;
+                PluginOutcome::none()
+            }
+            XMessage::SetFilterDraftAction(action) => {
+                self.filter_draft_action = action;
+                self.filter_draft_error = None;
+                PluginOutcome::none()
+            }
+            XMessage::SetFilterDraftPattern(pat) => {
+                self.filter_draft_pattern = pat;
+                self.filter_draft_error = None;
+                PluginOutcome::none()
+            }
+            XMessage::AddDraftFilterRule => {
+                let candidate = XFilterRule::new(
+                    self.filter_draft_kind,
+                    self.filter_draft_pattern.clone(),
+                    self.filter_draft_action,
+                );
+                match candidate.validate() {
+                    Ok(()) => {
+                        self.filter_draft_pattern.clear();
+                        self.filter_draft_error = None;
+                        self.settings.filter_rules.push(candidate);
+                        let tids = state.tabs.live_ids();
+                        for tid in tids {
+                            if let Some(t) = state.tab_mut(tid) {
+                                self.clamp_tab_focus_after_filter_change(t);
+                            }
+                        }
+                        PluginOutcome::none()
+                            .with_save_settings()
+                            .with_settings_status(SettingsStatus::Success(
+                                "Added local XFilterRule.".to_string(),
+                            ))
+                    }
+                    Err(err) => {
+                        self.filter_draft_error = Some(err.clone());
+                        PluginOutcome::none().with_settings_status(SettingsStatus::Error(err))
+                    }
+                }
+            }
+            XMessage::AddFilterRule(rule) => match rule.validate() {
+                Ok(()) => {
+                    self.settings.filter_rules.push(rule);
+                    self.filter_draft_error = None;
+                    let tids = state.tabs.live_ids();
+                    for tid in tids {
+                        if let Some(t) = state.tab_mut(tid) {
+                            self.clamp_tab_focus_after_filter_change(t);
+                        }
+                    }
+                    PluginOutcome::none().with_save_settings()
+                }
+                Err(err) => {
+                    self.filter_draft_error = Some(err.clone());
+                    PluginOutcome::none().with_settings_status(SettingsStatus::Error(err))
+                }
+            },
+            XMessage::ToggleFilterRuleEnabled { index, enabled } => {
+                if let Some(rule) = self.settings.filter_rules.get_mut(index) {
+                    rule.enabled = enabled;
+                    let tids = state.tabs.live_ids();
+                    for tid in tids {
+                        if let Some(t) = state.tab_mut(tid) {
+                            self.clamp_tab_focus_after_filter_change(t);
+                        }
+                    }
+                    return PluginOutcome::none().with_save_settings();
+                }
+                PluginOutcome::none()
+            }
+            XMessage::RemoveFilterRule(index) => {
+                if index < self.settings.filter_rules.len() {
+                    self.settings.filter_rules.remove(index);
+                    let tids = state.tabs.live_ids();
+                    for tid in tids {
+                        if let Some(t) = state.tab_mut(tid) {
+                            self.clamp_tab_focus_after_filter_change(t);
+                        }
+                    }
+                    return PluginOutcome::none().with_save_settings();
+                }
+                PluginOutcome::none()
+            }
+            XMessage::ClearFilterRules => {
+                self.settings.filter_rules.clear();
+                self.filter_draft_error = None;
+                PluginOutcome::none().with_save_settings()
+            }
+            XMessage::ToggleHideReposts(tab_id) => {
+                if let Some(tab) = state.tab_mut(tab_id) {
+                    tab.hide_reposts = !tab.hide_reposts;
+                    self.clamp_tab_focus_after_filter_change(tab);
+                }
+                PluginOutcome::none()
+            }
+            XMessage::ToggleMediaOnly(tab_id) => {
+                if let Some(tab) = state.tab_mut(tab_id) {
+                    tab.media_only = !tab.media_only;
+                    self.clamp_tab_focus_after_filter_change(tab);
+                }
+                PluginOutcome::none()
+            }
+            XMessage::ToggleFilterStubExpanded { tab_id, status_id } => {
+                if let Some(tab) = state.tab_mut(tab_id)
+                    && !tab.expanded_filter_stubs.remove(&status_id)
+                {
+                    tab.expanded_filter_stubs.insert(status_id);
+                }
+                PluginOutcome::none()
+            }
+            XMessage::ToggleAutoRefresh(tab_id) => {
+                let is_priv = state.is_tab_private(tab_id);
+                let tab = state.tab_or_default(tab_id, is_priv);
+                tab.auto_refresh = !tab.auto_refresh;
+                PluginOutcome::none()
+            }
+            XMessage::AutoRefreshTick => {
+                if self.client.tripped_recovery_kind().is_some() {
+                    return PluginOutcome::none();
+                }
+                let mut tasks = Vec::new();
+                let live_ids = state.tabs.live_ids();
+                let mut polled_ids = HashSet::new();
+                for tid in live_ids {
+                    let Some((auto_on, is_loading, is_merged, descs)) = state.tab(tid).map(|t| {
+                        (
+                            t.auto_refresh,
+                            t.loading,
+                            t.is_merged_container,
+                            t.container_descendants.clone(),
+                        )
+                    }) else {
+                        continue;
+                    };
+                    if !auto_on || is_loading {
+                        continue;
+                    }
+                    if is_merged {
+                        for (child_id, child_route) in descs {
+                            if !polled_ids.insert(child_id) {
+                                continue;
+                            }
+                            let child_priv = state.is_tab_private(child_id);
+                            if self.should_skip_background_poll_for_route(&child_route, child_priv)
+                            {
+                                continue;
+                            }
+                            if state.tab(child_id).is_some_and(|ct| ct.loading) {
+                                continue;
+                            }
+                            let child_tab = state.tab_or_default(child_id, child_priv);
+                            tasks.push(self.spawn_route_load_with_priority(
+                                child_id,
+                                &child_route,
+                                RequestPriority::Background,
+                                child_priv,
+                                child_tab,
+                            ));
+                        }
+                    } else if polled_ids.insert(tid)
+                        && let Some(route) = state.route(tid).cloned()
+                    {
+                        let is_priv = state.is_tab_private(tid);
+                        if self.should_skip_background_poll_for_route(&route, is_priv) {
+                            continue;
+                        }
+                        let tab = state.tab_or_default(tid, is_priv);
+                        tasks.push(self.spawn_route_load_with_priority(
+                            tid,
+                            &route,
+                            RequestPriority::Background,
+                            is_priv,
+                            tab,
+                        ));
+                    }
+                }
+                PluginOutcome::from_task(PluginTask::batch(tasks))
+            }
+            XMessage::StepAutoRefreshIntervalSecs(delta) => {
+                let cur = i64::from(self.settings.auto_refresh_interval_secs);
+                self.settings.auto_refresh_interval_secs =
+                    (cur + i64::from(delta)).clamp(15, 3600) as u32;
+                PluginOutcome::none().with_save_settings()
+            }
+            XMessage::ResetAutoRefreshIntervalSecs => {
+                self.settings.auto_refresh_interval_secs = DEFAULT_AUTO_REFRESH_INTERVAL_SECS;
+                PluginOutcome::none().with_save_settings()
+            }
             other => self
                 .handle_composer_message(ctx.is_private, &mut state, other)
                 .unwrap_or_else(PluginOutcome::none),
@@ -2612,8 +3475,33 @@ impl PluginCore for XCore {
                 tab_id,
                 route,
                 is_private,
+            } => {
+                let default_mode = self.settings.default_conversation_mode;
+                let topo_unread = state
+                    .topology
+                    .tab_badge(tab_id)
+                    .is_some_and(|b| b.primary_count > 0 || b.highlight_count > 0);
+                let tab = state.tab_or_default(tab_id, is_private);
+                let had_unread = !tab.unread_status_ids.is_empty()
+                    || !tab.highlighted_status_ids.is_empty()
+                    || topo_unread;
+                for p in tab.collect_all_posts() {
+                    tab.seen_status_ids.insert(p.status_id);
+                }
+                tab.unread_status_ids.clear();
+                tab.highlighted_status_ids.clear();
+                let mut out = PluginOutcome::none();
+                if had_unread {
+                    out = out.with_badge(tab_id, TabBadge::default());
+                }
+                if !tab.has_loaded_content() && !tab.loading {
+                    tab.display_mode = default_mode;
+                    let task = self.spawn_route_load(tab_id, &route, is_private, tab);
+                    out = out.with_task(task);
+                }
+                out
             }
-            | PluginEvent::TabOpenedBackground {
+            PluginEvent::TabOpenedBackground {
                 tab_id,
                 route,
                 is_private,
@@ -2638,6 +3526,34 @@ impl PluginCore for XCore {
                 self.composer.private = XComposerLane::default();
                 bough_runtime::purge_ephemeral_player_files();
                 PluginOutcome::none()
+            }
+            PluginEvent::ContainerActivated {
+                container_id,
+                descendants,
+                is_private,
+            }
+            | PluginEvent::ContainerChildrenChanged {
+                container_id,
+                descendants,
+                is_private,
+            } => {
+                let default_mode = self.settings.default_conversation_mode;
+                let mut tasks = Vec::new();
+                for (child_id, child_route) in &descendants {
+                    let child_priv = is_private || state.is_tab_private(*child_id);
+                    let child_tab = state.tab_or_default(*child_id, child_priv);
+                    if !child_tab.has_loaded_content() && !child_tab.loading {
+                        child_tab.display_mode = default_mode;
+                        tasks.push(self.spawn_route_load(
+                            *child_id,
+                            child_route,
+                            child_priv,
+                            child_tab,
+                        ));
+                    }
+                }
+                self.rebuild_merged_container_tab(container_id, &descendants, &mut state);
+                PluginOutcome::from_task(PluginTask::batch(tasks))
             }
             PluginEvent::HeaderAction(action_id) if action_id == X_COMPOSER_PANEL_KEY => {
                 PluginOutcome::none().with_panel_action(PluginPanelAction::Toggle {
@@ -2669,10 +3585,11 @@ impl PluginCore for XCore {
                 };
                 match action_id.as_str() {
                     STREAM_ACTION_NEXT => {
+                        let settings_snap = self.settings.clone();
                         let Some(tab) = state.tab_mut(tab_id) else {
                             return PluginOutcome::none();
                         };
-                        let items = tab.projected_items();
+                        let items = tab.projected_items_with_settings(&settings_snap);
                         if let Some(target) = tab.stream.navigate_next(items.len(), None)
                             && let Some(intent) = scroll_intent_from_target(tab_id, &items, target)
                         {
@@ -2681,10 +3598,11 @@ impl PluginCore for XCore {
                         PluginOutcome::none()
                     }
                     STREAM_ACTION_PREV => {
+                        let settings_snap = self.settings.clone();
                         let Some(tab) = state.tab_mut(tab_id) else {
                             return PluginOutcome::none();
                         };
-                        let items = tab.projected_items();
+                        let items = tab.projected_items_with_settings(&settings_snap);
                         if let Some(target) = tab.stream.navigate_prev(items.len(), None)
                             && let Some(intent) = scroll_intent_from_target(tab_id, &items, target)
                         {
@@ -2693,10 +3611,20 @@ impl PluginCore for XCore {
                         PluginOutcome::none()
                     }
                     STREAM_ACTION_TOP => {
+                        let settings_snap = self.settings.clone();
                         let Some(tab) = state.tab_mut(tab_id) else {
                             return PluginOutcome::none();
                         };
-                        let items = tab.projected_items();
+                        let items = tab.projected_items_with_settings(&settings_snap);
+                        if tab.stream.focused_idx > 0
+                            && let Some(cur_item) = items.get(tab.stream.focused_idx)
+                        {
+                            tab.jump_list.record_jump(StreamJumpEntry::new(
+                                cur_item.stream_key(),
+                                tab.stream.sub_focus,
+                                tab.stream.scroll_y,
+                            ));
+                        }
                         if let Some(target) = tab.stream.navigate_top(items.len())
                             && let Some(intent) = scroll_intent_from_target(tab_id, &items, target)
                         {
@@ -2705,10 +3633,20 @@ impl PluginCore for XCore {
                         PluginOutcome::none()
                     }
                     STREAM_ACTION_BOTTOM => {
+                        let settings_snap = self.settings.clone();
                         let Some(tab) = state.tab_mut(tab_id) else {
                             return PluginOutcome::none();
                         };
-                        let items = tab.projected_items();
+                        let items = tab.projected_items_with_settings(&settings_snap);
+                        if tab.stream.focused_idx + 1 < items.len()
+                            && let Some(cur_item) = items.get(tab.stream.focused_idx)
+                        {
+                            tab.jump_list.record_jump(StreamJumpEntry::new(
+                                cur_item.stream_key(),
+                                tab.stream.sub_focus,
+                                tab.stream.scroll_y,
+                            ));
+                        }
                         if let Some(target) = tab.stream.navigate_bottom(items.len())
                             && let Some(intent) = scroll_intent_from_target(tab_id, &items, target)
                         {
@@ -2717,11 +3655,43 @@ impl PluginCore for XCore {
                         PluginOutcome::none()
                     }
                     STREAM_ACTION_ACTIVATE => {
+                        if let Some(sid) =
+                            state.tab(tab_id).and_then(|t| t.pending_repost_confirm)
+                        {
+                            return self.update(
+                                ctx,
+                                state,
+                                XMessage::ConfirmRepost {
+                                    tab_id,
+                                    status_id: sid,
+                                },
+                            );
+                        }
+                        if let Some(sid) =
+                            state.tab(tab_id).and_then(|t| t.pending_delete_confirm)
+                        {
+                            return self.update(
+                                ctx,
+                                state,
+                                XMessage::ConfirmDeletePost {
+                                    tab_id,
+                                    status_id: sid,
+                                },
+                            );
+                        }
                         let item_opt = state.tab(tab_id).and_then(|t| {
-                            let items = t.projected_items();
+                            let items = self.projected_items_for_tab(t);
                             items.get(t.stream.focused_idx).cloned()
                         });
                         match item_opt {
+                            Some(XStreamItem::CollapsedFilterStub { post, .. }) => self.update(
+                                ctx,
+                                state,
+                                XMessage::ToggleFilterStubExpanded {
+                                    tab_id,
+                                    status_id: post.status_id,
+                                },
+                            ),
                             Some(XStreamItem::ShowMoreReplies { cursor_item }) => self.update(
                                 ctx,
                                 state,
@@ -2755,7 +3725,7 @@ impl PluginCore for XCore {
                     }
                     STREAM_ACTION_ZOOM_MEDIA => {
                         let target_opt = state.tab(tab_id).and_then(|t| {
-                            let items = t.projected_items();
+                            let items = self.projected_items_for_tab(t);
                             let XStreamItem::Post { post, .. } = items.get(t.stream.focused_idx)?
                             else {
                                 return None;
@@ -2781,10 +3751,11 @@ impl PluginCore for XCore {
                         PluginOutcome::none()
                     }
                     STREAM_ACTION_JUMP_BACK => {
+                        let settings_snap = self.settings.clone();
                         let Some(tab) = state.tab_mut(tab_id) else {
                             return PluginOutcome::none();
                         };
-                        let items = tab.projected_items();
+                        let items = tab.projected_items_with_settings(&settings_snap);
                         let Some(cur_item) = items.get(tab.stream.focused_idx) else {
                             return PluginOutcome::none();
                         };
@@ -2813,10 +3784,11 @@ impl PluginCore for XCore {
                         PluginOutcome::none()
                     }
                     STREAM_ACTION_JUMP_FORWARD => {
+                        let settings_snap = self.settings.clone();
                         let Some(tab) = state.tab_mut(tab_id) else {
                             return PluginOutcome::none();
                         };
-                        let items = tab.projected_items();
+                        let items = tab.projected_items_with_settings(&settings_snap);
                         if let Some(next_entry) = tab.jump_list.jump_forward()
                             && let Some(idx) = items
                                 .iter()
@@ -2845,7 +3817,7 @@ impl PluginCore for XCore {
                             _ => 3,
                         };
                         let status_opt = state.tab(tab_id).and_then(|t| {
-                            let items = t.projected_items();
+                            let items = self.projected_items_for_tab(t);
                             match items.get(t.stream.focused_idx)? {
                                 XStreamItem::Post { post, .. } => Some(post.status_id),
                                 _ => None,
@@ -2867,8 +3839,102 @@ impl PluginCore for XCore {
                     ACTION_MEDIA_TILE_NEXT => {
                         self.cycle_focused_media_tile(tab_id, true, &mut state)
                     }
+                    ACTION_TOGGLE_INLINE_EXPAND => {
+                        let item_opt = state.tab(tab_id).and_then(|t| {
+                            let items = self.projected_items_for_tab(t);
+                            let it = items.get(t.stream.focused_idx)?.clone();
+                            let tile_idx = match (&it, t.stream.sub_focus) {
+                                (XStreamItem::Post { post, .. }, Some(XSubKey::MediaTile(i)))
+                                    if usize::from(i) < post.media.len() =>
+                                {
+                                    i
+                                }
+                                _ => 0,
+                            };
+                            Some((it, tile_idx))
+                        });
+                        match item_opt {
+                            Some((XStreamItem::CollapsedFilterStub { post, .. }, _)) => self
+                                .update(
+                                    ctx,
+                                    state,
+                                    XMessage::ToggleFilterStubExpanded {
+                                        tab_id,
+                                        status_id: post.status_id,
+                                    },
+                                ),
+                            Some((XStreamItem::ShowMoreReplies { cursor_item }, _)) => self
+                                .update(
+                                    ctx,
+                                    state,
+                                    XMessage::ExpandReplyCursor {
+                                        tab_id,
+                                        cursor: cursor_item.cursor,
+                                    },
+                                ),
+                            Some((XStreamItem::LoadMoreTimeline { .. }, _)) => {
+                                self.update(ctx, state, XMessage::LoadNextTimelinePage(tab_id))
+                            }
+                            Some((XStreamItem::Post { post, .. }, tile_idx))
+                                if !post.media.is_empty() =>
+                            {
+                                self.handle_media_tile_activation(
+                                    tab_id,
+                                    post.status_id,
+                                    tile_idx,
+                                    &mut state,
+                                )
+                            }
+                            _ => PluginOutcome::none(),
+                        }
+                    }
+                    ACTION_ACTIVATE_QUOTED => {
+                        let quoted_target = state.tab(tab_id).and_then(|t| {
+                            let items = self.projected_items_for_tab(t);
+                            let XStreamItem::Post { post, .. } = items.get(t.stream.focused_idx)?
+                            else {
+                                return None;
+                            };
+                            let qp = post.quoted_post.as_ref()?;
+                            Some((post.status_id, qp.status_id, qp.author.handle.clone()))
+                        });
+                        if let Some((origin_sid, quoted_sid, q_handle)) = quoted_target {
+                            return self.update(
+                                ctx,
+                                state,
+                                XMessage::ActivateQuotedPost {
+                                    tab_id,
+                                    origin_status_id: origin_sid,
+                                    quoted_status_id: quoted_sid,
+                                    quoted_author_handle: q_handle,
+                                },
+                            );
+                        }
+                        PluginOutcome::none()
+                    }
+                    ACTION_TOGGLE_HIDE_REPOSTS => {
+                        self.update(ctx, state, XMessage::ToggleHideReposts(tab_id))
+                    }
+                    ACTION_TOGGLE_MEDIA_ONLY => {
+                        self.update(ctx, state, XMessage::ToggleMediaOnly(tab_id))
+                    }
                     ACTION_TOGGLE_THREAD_MODE => {
                         self.update(ctx, state, XMessage::ToggleConversationMode(tab_id))
+                    }
+                    ACTION_TOGGLE_AUTO_REFRESH => {
+                        self.update(ctx, state, XMessage::ToggleAutoRefresh(tab_id))
+                    }
+                    ACTION_PREV_SUBTAB => self.cycle_route_subtab(ctx, state, tab_id, false),
+                    ACTION_NEXT_SUBTAB => self.cycle_route_subtab(ctx, state, tab_id, true),
+                    ACTION_TOGGLE_LOCATION_PICKER => {
+                        if matches!(state.route(tab_id), Some(XRoute::Trends { .. })) {
+                            return self.update(
+                                ctx,
+                                state,
+                                XMessage::ToggleTrendLocationPicker(tab_id),
+                            );
+                        }
+                        PluginOutcome::none()
                     }
                     ACTION_REFRESH_STREAM => self.update(ctx, state, XMessage::RefreshTab(tab_id)),
                     ACTION_TOGGLE_PIN_THREAD => {
@@ -2893,10 +3959,11 @@ impl PluginCore for XCore {
                     .tab(tab_id)
                     .map(|t| self.matching_indices_for_tab(t, &query))
                     .unwrap_or_default();
+                let settings_snap = self.settings.clone();
                 if let Some(tab) = state.tab_mut(tab_id)
                     && let Some(target) = tab.stream.step_search_match(&matches, forward)
                 {
-                    let items = tab.projected_items();
+                    let items = tab.projected_items_with_settings(&settings_snap);
                     tab.search_cursor = matches
                         .iter()
                         .position(|&i| i == tab.stream.focused_idx)
@@ -2908,6 +3975,102 @@ impl PluginCore for XCore {
                 PluginOutcome::none()
             }
             _ => PluginOutcome::none(),
+        }
+    }
+
+    fn on_input(
+        &mut self,
+        ctx: PluginUpdateContext,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        input: PluginInputEvent,
+    ) -> Option<PluginOutcome<Self::Route, Self::Message>> {
+        match input {
+            PluginInputEvent::CloseOverlay { is_input_focused } => {
+                if is_input_focused {
+                    return None;
+                }
+                let tab_id = ctx.active_tab?;
+                let settings_snap = self.settings.clone();
+                let tab = state.tab_mut(tab_id)?;
+                if tab.pending_repost_confirm.take().is_some() {
+                    return Some(PluginOutcome::none());
+                }
+                if tab.pending_delete_confirm.take().is_some() {
+                    return Some(PluginOutcome::none());
+                }
+                if tab.location_picker_open {
+                    tab.location_picker_open = false;
+                    return Some(PluginOutcome::none());
+                }
+                let items = tab.projected_items_with_settings(&settings_snap);
+                if let Some(XStreamItem::Post { post, .. }) = items.get(tab.stream.focused_idx) {
+                    let count = post.media.len().min(4);
+                    let any_exp = (0..count).any(|i| {
+                        tab.stream
+                            .media_expansion_mode(post.status_id, Some(&XSubKey::MediaTile(i as u8)))
+                            .is_expanded()
+                    });
+                    if any_exp {
+                        for i in 0..count {
+                            tab.stream.set_media_expansion_mode(
+                                clamp_stream_item_key(post.status_id),
+                                Some(XSubKey::MediaTile(i as u8)),
+                                bough_core::MediaExpansionMode::Thumbnail,
+                            );
+                        }
+                        return Some(PluginOutcome::none());
+                    }
+                }
+                None
+            }
+            PluginInputEvent::RawKeyPress {
+                input: key_input,
+                is_input_focused: _,
+            } => {
+                if !state.topology.is_panel_open(X_COMPOSER_PANEL_KEY) {
+                    return None;
+                }
+                // Handle composer chords when the X composer panel is docked over a non-X tab or detached
+                let active_is_x = ctx
+                    .active_tab
+                    .is_some_and(|tid| state.route(tid).is_some() || state.tab(tid).is_some_and(|t| t.is_merged_container));
+                if active_is_x {
+                    return None;
+                }
+                if key_input.has_ctrl_or_cmd()
+                    && !key_input.alt
+                    && !key_input.shift
+                    && matches!(
+                        key_input.code,
+                        bough_core::DomainKeyCode::Enter | bough_core::DomainKeyCode::KeyS
+                    )
+                {
+                    return self.handle_composer_or_interaction_keybind(
+                        ACTION_SUBMIT_COMPOSER,
+                        ctx.active_tab,
+                        ctx.is_private,
+                        &mut state,
+                    );
+                }
+                if key_input.alt && !key_input.ctrl && !key_input.shift {
+                    let act = match key_input.code {
+                        bough_core::DomainKeyCode::KeyM => Some(ACTION_TOGGLE_LONG_FORM),
+                        bough_core::DomainKeyCode::KeyV => Some(ACTION_PASTE_COMPOSER_CLIPBOARD),
+                        bough_core::DomainKeyCode::KeyA => Some(ACTION_ATTACH_COMPOSER_FILE),
+                        _ => None,
+                    };
+                    if let Some(action_id) = act {
+                        return self.handle_composer_or_interaction_keybind(
+                            action_id,
+                            ctx.active_tab,
+                            ctx.is_private,
+                            &mut state,
+                        );
+                    }
+                }
+                None
+            }
+            PluginInputEvent::MouseNav { .. } => None,
         }
     }
 
@@ -2947,6 +4110,18 @@ impl PluginCore for XCore {
         let mut out = Vec::new();
         for item in source_items {
             if let XStreamItem::Post { post, .. } = item {
+                if tab.hide_reposts && post.reposted_by.is_some() {
+                    continue;
+                }
+                if tab.media_only && post.media.is_empty() {
+                    continue;
+                }
+                if matches!(
+                    evaluate_filter_rules(&self.settings.filter_rules, &post),
+                    Some((XFilterAction::Hide, _))
+                ) {
+                    continue;
+                }
                 let thumb = post
                     .media
                     .first()
@@ -2963,8 +4138,8 @@ impl PluginCore for XCore {
                     timestamp_unix: post.created_at_unix,
                     timestamp_display: post.created_at_display.clone(),
                     thumbnail_path: thumb,
-                    is_unread: false,
-                    is_highlighted: false,
+                    is_unread: tab.unread_status_ids.contains(&post.status_id),
+                    is_highlighted: tab.highlighted_status_ids.contains(&post.status_id),
                     target_url: format!(
                         "https://x.com/{}/status/{}",
                         post.author.handle, post.status_id
@@ -2995,11 +4170,153 @@ impl PluginCore for XCore {
                 id: "storage".to_string(),
                 label: "Storage & Archiving".to_string(),
             },
+            PluginSettingsSection {
+                id: "filters".to_string(),
+                label: "Filters".to_string(),
+            },
         ]
     }
 
     fn settings_section_spec(&self, section_id: &str) -> SettingsSectionSpec<Self::Message> {
         match section_id {
+            "filters" => {
+                let placeholder = match self.filter_draft_kind {
+                    XFilterKind::Keyword => "e.g. giveaway",
+                    XFilterKind::Regex => "e.g. (?i)episode\\s+\\d+\\s+spoiler",
+                    XFilterKind::Hashtag => "e.g. #ad",
+                    XFilterKind::Handle => "e.g. @noisy_bot",
+                };
+                let mut add_controls = vec![
+                    SettingsControlSpec::SegmentedChoices {
+                        label: Some("Rule Match Kind".to_string()),
+                        description: Some(
+                            "Match case-insensitive keywords, Rust regular expressions, #hashtags, or @handles locally."
+                                .to_string(),
+                        ),
+                        options: [
+                            XFilterKind::Keyword,
+                            XFilterKind::Regex,
+                            XFilterKind::Hashtag,
+                            XFilterKind::Handle,
+                        ]
+                        .into_iter()
+                        .map(|k| {
+                            SettingsChoiceOption::new(
+                                format!("kind_{k:?}").to_ascii_lowercase(),
+                                k.label(),
+                                self.filter_draft_kind == k,
+                                XMessage::SetFilterDraftKind(k),
+                            )
+                        })
+                        .collect(),
+                        trailing_badges: Vec::new(),
+                        reset: None,
+                    },
+                    SettingsControlSpec::SegmentedChoices {
+                        label: Some("Match Action".to_string()),
+                        description: Some(
+                            "Hide matching XCards completely or collapse them into a 1-line stub expandable via click or Enter."
+                                .to_string(),
+                        ),
+                        options: [XFilterAction::Hide, XFilterAction::CollapseStub]
+                            .into_iter()
+                            .map(|a| {
+                                SettingsChoiceOption::new(
+                                    format!("action_{a:?}").to_ascii_lowercase(),
+                                    a.label(),
+                                    self.filter_draft_action == a,
+                                    XMessage::SetFilterDraftAction(a),
+                                )
+                            })
+                            .collect(),
+                        trailing_badges: Vec::new(),
+                        reset: None,
+                    },
+                    SettingsControlSpec::TextInput {
+                        label: "Pattern".to_string(),
+                        description: None,
+                        value: self.filter_draft_pattern.clone(),
+                        placeholder: placeholder.to_string(),
+                        is_password: false,
+                        input_width: None,
+                        on_input: std::sync::Arc::new(XMessage::SetFilterDraftPattern),
+                        on_submit: Some(XMessage::AddDraftFilterRule),
+                        trailing_button: Some(SettingsButtonSpec::primary(
+                            "Add Rule",
+                            XMessage::AddDraftFilterRule,
+                        )),
+                        reset: None,
+                    },
+                ];
+                if let Some(ref err_txt) = self.filter_draft_error {
+                    add_controls.push(SettingsControlSpec::InfoCallout {
+                        id: None,
+                        text: err_txt.clone(),
+                        tone: SettingsTone::Danger,
+                        trailing_button: None,
+                    });
+                }
+                add_controls.push(SettingsControlSpec::toggle(
+                    "Blur Sensitive Media Thumbnails",
+                    Some(
+                        "Blur thumbnails flagged possibly_sensitive until clicked."
+                            .to_string(),
+                    ),
+                    self.settings.blur_sensitive_media,
+                    XMessage::ToggleBlurSensitive,
+                ));
+
+                let mut list_controls: Vec<SettingsControlSpec<Self::Message>> = Vec::new();
+                if self.settings.filter_rules.is_empty() {
+                    list_controls.push(SettingsControlSpec::InfoCallout {
+                        id: None,
+                        text: "No local XFilterRules configured yet.".to_string(),
+                        tone: SettingsTone::Muted,
+                        trailing_button: None,
+                    });
+                } else {
+                    for (idx, rule) in self.settings.filter_rules.iter().enumerate() {
+                        let row_lbl = format!(
+                            "{} · {}",
+                            rule.summary_label(),
+                            rule.action.label()
+                        );
+                        list_controls.push(SettingsControlSpec::toggle(
+                            row_lbl.clone(),
+                            None,
+                            rule.enabled,
+                            move |en| XMessage::ToggleFilterRuleEnabled { index: idx, enabled: en },
+                        ));
+                        list_controls.push(SettingsControlSpec::ButtonRow {
+                            label: None,
+                            description: None,
+                            buttons: vec![SettingsButtonSpec::danger(
+                                format!("Remove #{}", idx + 1),
+                                XMessage::RemoveFilterRule(idx),
+                            )],
+                        });
+                    }
+                    list_controls.push(SettingsControlSpec::ButtonRow {
+                        label: Some("Bulk Actions".to_string()),
+                        description: None,
+                        buttons: vec![SettingsButtonSpec::secondary(
+                            "Clear All Filter Rules",
+                            XMessage::ClearFilterRules,
+                        )],
+                    });
+                }
+
+                SettingsSectionSpec::new(vec![
+                    SettingsCardSpec::new("Add Local XFilterRule", add_controls),
+                    SettingsCardSpec::new(
+                        format!(
+                            "Configured XFilterRules ({})",
+                            self.settings.filter_rules.len()
+                        ),
+                        list_controls,
+                    ),
+                ])
+            }
             "storage" => {
                 let stats = self
                     .store
@@ -3235,11 +4552,44 @@ impl PluginCore for XCore {
                             "Worldwide",
                             XMessage::SetDefaultTrendLocationInput,
                         ),
+                        SettingsControlSpec::simple_stepper(
+                            "Background Auto-Refresh Interval",
+                            Some(
+                                "Polling interval for tabs with opt-in 🔄 Auto enabled (uses RequestPriority::Background and skips polls when remaining <= 5)."
+                                    .to_string(),
+                            ),
+                            format!("{}s", self.settings.auto_refresh_interval_secs),
+                            Some(XMessage::StepAutoRefreshIntervalSecs(-15)),
+                            Some(XMessage::StepAutoRefreshIntervalSecs(15)),
+                            (self.settings.auto_refresh_interval_secs
+                                != DEFAULT_AUTO_REFRESH_INTERVAL_SECS)
+                                .then_some(XMessage::ResetAutoRefreshIntervalSecs),
+                        ),
                     ],
                 );
                 SettingsSectionSpec::new(vec![card])
             }
         }
+    }
+
+    fn subscriptions(
+        &self,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> PluginSubscriptions<Self::Message> {
+        let any_auto = snap.tabs.iter_live().any(|(_, t)| t.auto_refresh);
+        if !any_auto {
+            return PluginSubscriptions::none();
+        }
+        let secs = u64::from(self.settings.auto_refresh_interval_secs.max(15));
+        PluginSubscriptions::new().with_timer(PluginTimerSpec::new(
+            "x_auto_refresh",
+            Duration::from_secs(secs),
+            || XMessage::AutoRefreshTick,
+        ))
+    }
+
+    fn supports_custom_container(&self) -> bool {
+        true
     }
 
     fn cookie_store(&self) -> Option<SharedCookieStore> {
@@ -3259,6 +4609,7 @@ impl PluginCore for XCore {
         self.cookie_store
             .shared()
             .sync_shell_privacy_policy(settings);
+        self.merged_newest_first = settings.unified_feed_newest_first;
     }
 
     fn cli_subcommands(&self) -> &'static [PluginCliSubcommand] {

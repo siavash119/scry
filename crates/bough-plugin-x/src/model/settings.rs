@@ -1,10 +1,17 @@
 use bough_core::{CardWidthMode, DEFAULT_CARD_MAX_WIDTH};
 use serde::{Deserialize, Serialize};
 
+use super::filter::XFilterRule;
 use super::post::ConversationDisplayMode;
 use super::store::{
     DEFAULT_ROLLING_MAX_AGE_DAYS, DEFAULT_ROLLING_MAX_SIZE_MIB, RetentionPolicy,
 };
+
+pub const DEFAULT_AUTO_REFRESH_INTERVAL_SECS: u32 = 60;
+
+const fn default_auto_refresh_interval_secs() -> u32 {
+    DEFAULT_AUTO_REFRESH_INTERVAL_SECS
+}
 
 const fn default_rolling_max_age_days() -> u32 {
     DEFAULT_ROLLING_MAX_AGE_DAYS
@@ -41,6 +48,10 @@ pub struct XSettings {
     pub rolling_max_age_days: u32,
     #[serde(default = "default_rolling_max_size_mib")]
     pub rolling_max_size_mib: u32,
+    #[serde(default)]
+    pub filter_rules: Vec<XFilterRule>,
+    #[serde(default = "default_auto_refresh_interval_secs")]
+    pub auto_refresh_interval_secs: u32,
 }
 
 impl Default for XSettings {
@@ -57,6 +68,8 @@ impl Default for XSettings {
             auto_pin_threads: false,
             rolling_max_age_days: DEFAULT_ROLLING_MAX_AGE_DAYS,
             rolling_max_size_mib: DEFAULT_ROLLING_MAX_SIZE_MIB,
+            filter_rules: Vec::new(),
+            auto_refresh_interval_secs: DEFAULT_AUTO_REFRESH_INTERVAL_SECS,
         }
     }
 }

@@ -24,6 +24,7 @@ fn sample_post(status_id: u64, handle: &str, text: &str, created_at_unix: i64) -
         created_at_display: "2026-11-28 05:00 UTC".to_string(),
         in_reply_to_status_id: None,
         in_reply_to_handle: None,
+        in_reply_to_user_id: None,
         reposted_by: None,
         media: vec![XMediaAttachment {
             media_id: format!("m_{status_id}"),

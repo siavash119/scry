@@ -28,6 +28,10 @@ pub const ACTION_LIKE_FOCUSED: &str = "like_focused_post";
 pub const ACTION_BOOKMARK_FOCUSED: &str = "bookmark_focused_post";
 pub const ACTION_REPOST_FOCUSED: &str = "repost_focused_post";
 pub const ACTION_DELETE_FOCUSED: &str = "delete_focused_post";
+pub const ACTION_SUBMIT_COMPOSER: &str = "submit_composer";
+pub const ACTION_TOGGLE_LONG_FORM: &str = "toggle_composer_long_form";
+pub const ACTION_PASTE_COMPOSER_CLIPBOARD: &str = "paste_composer_clipboard";
+pub const ACTION_ATTACH_COMPOSER_FILE: &str = "attach_composer_file";
 
 #[derive(Debug, Clone, Default)]
 pub struct XComposerLane {
@@ -45,7 +49,7 @@ pub struct XComposerState {
 }
 
 pub fn composer_keybind_specs() -> Vec<PluginKeybindSpec> {
-    [
+    let mut specs: Vec<PluginKeybindSpec> = [
         (ACTION_OPEN_COMPOSER, "Open X Post Composer", "a"),
         (ACTION_REPLY_FOCUSED, "Reply to Focused X Post", "q"),
         (ACTION_QUOTE_FOCUSED, "Quote Focused X Post", "Q"),
@@ -70,7 +74,39 @@ pub fn composer_keybind_specs() -> Vec<PluginKeybindSpec> {
         allow_while_input_focused: false,
         category: Some("X Composer & Actions".to_string()),
     })
-    .collect()
+    .collect();
+
+    for (action_id, label, seqs) in [
+        (
+            ACTION_SUBMIT_COMPOSER,
+            "Submit Active X Composer Draft",
+            vec!["Ctrl+Enter".to_string(), "Ctrl+s".to_string()],
+        ),
+        (
+            ACTION_TOGGLE_LONG_FORM,
+            "Toggle Composer Long-Form Mode",
+            vec!["Alt+m".to_string()],
+        ),
+        (
+            ACTION_PASTE_COMPOSER_CLIPBOARD,
+            "Paste Clipboard into Composer Draft",
+            vec!["Alt+v".to_string()],
+        ),
+        (
+            ACTION_ATTACH_COMPOSER_FILE,
+            "Attach Media File to Composer Draft",
+            vec!["Alt+a".to_string()],
+        ),
+    ] {
+        specs.push(PluginKeybindSpec {
+            action_id: action_id.to_string(),
+            label: label.to_string(),
+            default_sequences: seqs,
+            allow_while_input_focused: true,
+            category: Some("X Composer & Actions".to_string()),
+        });
+    }
+    specs
 }
 
 fn open_composer_outcome() -> PluginOutcome<XRoute, XMessage> {
@@ -219,13 +255,16 @@ impl XCore {
     }
 
     pub(crate) fn focused_post_in_tab(
+        &self,
         state: &PluginStateRef<'_, XRoute, XTabState>,
         tab_id: TabId,
     ) -> Option<XPost> {
         let tab = state.tab(tab_id)?;
-        let items = tab.projected_items();
+        let items = self.projected_items_for_tab(tab);
         match items.get(tab.stream.focused_idx)? {
-            XStreamItem::Post { post, .. } => Some((**post).clone()),
+            XStreamItem::Post { post, .. } | XStreamItem::CollapsedFilterStub { post, .. } => {
+                Some((**post).clone())
+            }
             XStreamItem::ShowMoreReplies { .. }
             | XStreamItem::Trend { .. }
             | XStreamItem::LoadMoreTimeline { .. } => None,
@@ -251,7 +290,7 @@ impl XCore {
             }
             ACTION_REPLY_FOCUSED => {
                 if let Some(tid) = active_tab
-                    && let Some(post) = Self::focused_post_in_tab(state, tid)
+                    && let Some(post) = self.focused_post_in_tab(state, tid)
                 {
                     let lane = self.composer_lane_mut(is_priv);
                     lane.draft.target = XDraftTarget::Reply {
@@ -264,7 +303,7 @@ impl XCore {
             }
             ACTION_QUOTE_FOCUSED => {
                 if let Some(tid) = active_tab
-                    && let Some(post) = Self::focused_post_in_tab(state, tid)
+                    && let Some(post) = self.focused_post_in_tab(state, tid)
                 {
                     let lane = self.composer_lane_mut(is_priv);
                     lane.draft.target = XDraftTarget::QuotePost {
@@ -277,17 +316,17 @@ impl XCore {
             }
             ACTION_LIKE_FOCUSED => {
                 let tid = active_tab?;
-                let post = Self::focused_post_in_tab(state, tid)?;
+                let post = self.focused_post_in_tab(state, tid)?;
                 Some(self.handle_toggle_like(tid, post.status_id, state))
             }
             ACTION_BOOKMARK_FOCUSED => {
                 let tid = active_tab?;
-                let post = Self::focused_post_in_tab(state, tid)?;
+                let post = self.focused_post_in_tab(state, tid)?;
                 Some(self.handle_toggle_bookmark(tid, post.status_id, state))
             }
             ACTION_REPOST_FOCUSED => {
                 let tid = active_tab?;
-                let post = Self::focused_post_in_tab(state, tid)?;
+                let post = self.focused_post_in_tab(state, tid)?;
                 if let Some(tab) = state.tab_mut(tid) {
                     tab.pending_repost_confirm = Some(post.status_id);
                 }
@@ -295,13 +334,64 @@ impl XCore {
             }
             ACTION_DELETE_FOCUSED => {
                 let tid = active_tab?;
-                let post = Self::focused_post_in_tab(state, tid)?;
+                let post = self.focused_post_in_tab(state, tid)?;
                 if self.is_own_post(&post, is_priv)
                     && let Some(tab) = state.tab_mut(tid)
                 {
                     tab.pending_delete_confirm = Some(post.status_id);
                 }
                 Some(PluginOutcome::none())
+            }
+            ACTION_SUBMIT_COMPOSER => {
+                if !state.topology.is_panel_open(X_COMPOSER_PANEL_KEY) {
+                    return None;
+                }
+                self.handle_composer_message(
+                    is_priv,
+                    state,
+                    XMessage::SubmitComposerDraft {
+                        is_private: is_priv,
+                        active_tab,
+                    },
+                )
+            }
+            ACTION_TOGGLE_LONG_FORM => {
+                if !state.topology.is_panel_open(X_COMPOSER_PANEL_KEY) {
+                    return None;
+                }
+                let next_lf = !self.composer_lane(is_priv).draft.long_form;
+                self.handle_composer_message(
+                    is_priv,
+                    state,
+                    XMessage::ComposerToggleLongForm {
+                        is_private: is_priv,
+                        enabled: next_lf,
+                    },
+                )
+            }
+            ACTION_PASTE_COMPOSER_CLIPBOARD => {
+                if !state.topology.is_panel_open(X_COMPOSER_PANEL_KEY) {
+                    return None;
+                }
+                self.handle_composer_message(
+                    is_priv,
+                    state,
+                    XMessage::PasteDraftFromClipboard {
+                        is_private: is_priv,
+                    },
+                )
+            }
+            ACTION_ATTACH_COMPOSER_FILE => {
+                if !state.topology.is_panel_open(X_COMPOSER_PANEL_KEY) {
+                    return None;
+                }
+                self.handle_composer_message(
+                    is_priv,
+                    state,
+                    XMessage::RequestDraftFilePicker {
+                        is_private: is_priv,
+                    },
+                )
             }
             _ => None,
         }
@@ -332,6 +422,18 @@ impl XCore {
         else {
             return PluginOutcome::none();
         };
+
+        for cid in self.related_tab_ids(tab_id, state) {
+            if let Some(p) = state.tab_mut(cid).and_then(|t| t.find_post_mut(status_id)) {
+                p.liked = target_liked;
+                p.like_count = if target_liked {
+                    prev_count.saturating_add(1)
+                } else {
+                    prev_count.saturating_sub(1)
+                };
+            }
+        }
+        self.sync_open_merged_containers(state);
 
         let client = self.client.clone();
         let sandboxed = self.is_sandboxed;
@@ -376,6 +478,18 @@ impl XCore {
         else {
             return PluginOutcome::none();
         };
+
+        for cid in self.related_tab_ids(tab_id, state) {
+            if let Some(p) = state.tab_mut(cid).and_then(|t| t.find_post_mut(status_id)) {
+                p.bookmarked = target_bookmarked;
+                p.bookmark_count = if target_bookmarked {
+                    prev_count.saturating_add(1)
+                } else {
+                    prev_count.saturating_sub(1)
+                };
+            }
+        }
+        self.sync_open_merged_containers(state);
 
         let client = self.client.clone();
         let sandboxed = self.is_sandboxed;
@@ -747,6 +861,18 @@ impl XCore {
                 else {
                     return Some(PluginOutcome::none());
                 };
+                for cid in self.related_tab_ids(tab_id, state) {
+                    if let Some(p) = state.tab_mut(cid).and_then(|t| t.find_post_mut(status_id)) {
+                        p.reposted = target_reposted;
+                        p.repost_count = if target_reposted {
+                            prev_count.saturating_add(1)
+                        } else {
+                            prev_count.saturating_sub(1)
+                        };
+                    }
+                }
+                self.sync_open_merged_containers(state);
+
                 let client = self.client.clone();
                 let sandboxed = self.is_sandboxed;
                 Some(PluginOutcome::from_task(PluginTask::future(async move {
@@ -838,12 +964,20 @@ impl XCore {
                     .route(tab_id)
                     .map(XRoute::canonical_url)
                     .unwrap_or_else(|| "https://x.com/".to_string());
-                if let Some(tab) = state.tab_mut(tab_id) {
-                    match result {
-                        Ok(()) => {
+                match result {
+                    Ok(()) => {
+                        if let Some(tab) = state.tab_mut(tab_id) {
                             tab.remove_post(status_id);
                         }
-                        Err(err) => {
+                        for cid in self.related_tab_ids(tab_id, state) {
+                            if let Some(ctab) = state.tab_mut(cid) {
+                                ctab.remove_post(status_id);
+                            }
+                        }
+                        self.sync_open_merged_containers(state);
+                    }
+                    Err(err) => {
+                        if let Some(tab) = state.tab_mut(tab_id) {
                             if let Some(rec) = err.to_auth_recovery(&canonical) {
                                 tab.auth_recovery = Some(rec);
                             }
