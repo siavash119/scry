@@ -188,16 +188,7 @@ impl BrowserShell {
         build_router: impl Fn() -> ViewRouter + Send + Sync + 'static,
     ) -> iced::Result {
         let profile = Self::ensure_iced_toolkit_profile(profile);
-        let default_filter = format!(
-            "warn,wgpu_hal=error,{}=info,bough=info,bough_core=info,bough_runtime=info,bough_iced=info,bough_plugin_chan=info,bough_plugin_notes=info",
-            profile.app_id.replace('-', "_")
-        );
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter(
-                tracing_subscriber::EnvFilter::try_from_default_env()
-                    .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default_filter)),
-            )
-            .try_init();
+        bough_runtime::init_shell_tracing(&profile, &["wgpu_hal=error"]);
 
         let hook_app_id = profile.app_id.clone();
         std::panic::set_hook(Box::new(move |info| {

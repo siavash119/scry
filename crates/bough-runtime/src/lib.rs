@@ -102,6 +102,35 @@ pub use shell_core::{
 };
 pub use workspace::{RuntimeWindowId, ShellWorkspace};
 
+/// Builds the default `EnvFilter` directive string for Bough and standalone shell binaries when
+/// `RUST_LOG` is unset, enabling `info`-level logs across all workspace shell and plugin crates.
+pub fn default_tracing_filter(profile: &ShellProfile) -> String {
+    let app_target = profile.app_id.replace('-', "_");
+    let toolkit_target = profile.toolkit_id.replace('-', "_");
+    format!(
+        "warn,{app_target}=info,bough=info,bough_core=info,bough_runtime=info,bough_{toolkit_target}=info,bough_plugin_chan=info,bough_plugin_notes=info,bough_plugin_x=info"
+    )
+}
+
+/// Initializes the global `tracing_subscriber` formatter using `RUST_LOG` if present or
+/// [`default_tracing_filter`] (plus any frontend-specific `extra_directives`) otherwise.
+pub fn init_shell_tracing(profile: &ShellProfile, extra_directives: &[&str]) {
+    let mut default_filter = default_tracing_filter(profile);
+    for directive in extra_directives {
+        let trimmed = directive.trim();
+        if !trimmed.is_empty() {
+            default_filter.push(',');
+            default_filter.push_str(trimmed);
+        }
+    }
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default_filter)),
+        )
+        .try_init();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

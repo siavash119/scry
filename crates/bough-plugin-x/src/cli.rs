@@ -331,13 +331,13 @@ fn execute_post(ctx: &PluginContext, endpoints: &XEndpoints, args: &[String]) ->
 
     match run_res {
         Ok(post) => {
-            println!(
-                "Published X post: {}",
-                endpoints.user_status_url(&post.author.handle, post.status_id)
-            );
+            let url = endpoints.user_status_url(&post.author.handle, post.status_id);
+            tracing::info!(status_id = post.status_id, url = %url, "published X post via CLI");
+            println!("Published X post: {url}");
             Ok(())
         }
         Err(err) => {
+            tracing::error!(error = ?err, "failed to publish X post via CLI");
             eprintln!("Failed to publish X post: {err:?}");
             Err(1)
         }
@@ -420,17 +420,21 @@ fn execute_download(
 
     match join_res {
         Ok(Ok(post_count)) => {
+            let db_path = ctx.plugin_data_dir.join("x_store.db");
+            tracing::info!(status_id, post_count, db = %db_path.display(), "archived X thread via CLI");
             println!(
                 "Archived X thread #{status_id} ({post_count} post(s)) into {}",
-                ctx.plugin_data_dir.join("x_store.db").display()
+                db_path.display()
             );
             Ok(())
         }
         Ok(Err(msg)) => {
+            tracing::error!(status_id, error = %msg, "X thread CLI download failed");
             eprintln!("{msg}");
             Err(1)
         }
         Err(_) => {
+            tracing::error!(status_id, "X thread CLI download worker panicked");
             eprintln!("Download worker thread terminated unexpectedly");
             Err(1)
         }
@@ -488,6 +492,11 @@ fn execute_import_cookies(ctx: &PluginContext, args: &[String]) -> Result<(), i3
         return Err(1);
     }
 
+    tracing::info!(
+        imported_count,
+        path = %cookie_path.display(),
+        "imported .x.com session cookies"
+    );
     println!(
         "Imported {} .x.com session cookie(s) into {}",
         imported_count,

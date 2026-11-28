@@ -1887,6 +1887,7 @@ impl PluginCore for XCore {
                         out
                     }
                     Err(err) => {
+                        tracing::warn!(tab_id, status_id, error = ?err, "failed to load X conversation thread");
                         let canonical = XRoute::ConversationThread {
                             status_id,
                             author_hint: author_hint.clone(),
@@ -2024,6 +2025,7 @@ impl PluginCore for XCore {
                         out
                     }
                     Err(err) => {
+                        tracing::warn!(tab_id, route = ?cur_route, error = ?err, "failed to load X timeline");
                         let canonical = cur_route.canonical_url();
                         let tab = state.tab_or_default(tab_id, is_priv);
                         let was_bg = tab.pending_background_poll;
@@ -2207,6 +2209,7 @@ impl PluginCore for XCore {
                         out
                     }
                     Err(err) => {
+                        tracing::warn!(tab_id, route = ?cur_route, error = ?err, "failed to load X user profile");
                         let canonical = cur_route.canonical_url();
                         let tab = state.tab_or_default(tab_id, is_priv);
                         let was_bg = tab.pending_background_poll;
@@ -2287,6 +2290,7 @@ impl PluginCore for XCore {
                         out
                     }
                     Err(err) => {
+                        tracing::warn!(tab_id, route = ?cur_route, error = ?err, "failed to load X regional trends");
                         let canonical = cur_route.canonical_url();
                         let tab = state.tab_or_default(tab_id, is_priv);
                         tab.loading = false;

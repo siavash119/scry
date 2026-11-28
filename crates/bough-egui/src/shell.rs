@@ -253,16 +253,7 @@ impl BrowserShell {
         build_router: impl Fn() -> ViewRouter + Send + Sync + 'static,
     ) -> eframe::Result {
         let profile = Self::ensure_egui_toolkit_profile(profile);
-        let default_filter = format!(
-            "warn,wgpu_hal=error,{}=info,bough=info,bough_core=info,bough_runtime=info,bough_egui=info,bough_plugin_chan=info,bough_plugin_notes=info",
-            profile.app_id.replace('-', "_")
-        );
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter(
-                tracing_subscriber::EnvFilter::try_from_default_env()
-                    .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default_filter)),
-            )
-            .try_init();
+        bough_runtime::init_shell_tracing(&profile, &["wgpu_hal=error"]);
 
         let _rt_guard = enter_shared_tokio_runtime();
         let raw_args: Vec<String> = std::env::args().skip(1).collect();

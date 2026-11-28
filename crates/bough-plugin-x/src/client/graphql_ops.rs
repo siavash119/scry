@@ -409,6 +409,10 @@ impl GraphQlOpsRegistry {
         }
 
         if updated_count > 0 {
+            tracing::info!(
+                updated_count,
+                "refreshed X GraphQL operation descriptors from web bundles"
+            );
             self.persist_if_allowed(is_private);
         }
         Ok(updated_count)

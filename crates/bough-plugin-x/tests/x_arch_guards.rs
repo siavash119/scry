@@ -233,3 +233,104 @@ fn x_plugin_zero_unwrap_zero_cross_toolkit_contamination_and_zero_keybind_collis
         "Standalone rschan must remain locked exclusively to ChanPlugin"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn default_shell_tracing_filter_enables_x_plugin_http_logs_without_leaking_cookies() {
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[derive(Clone, Default)]
+    struct SharedLogBuf(Arc<Mutex<Vec<u8>>>);
+
+    struct GuardWriter<'a>(std::sync::MutexGuard<'a, Vec<u8>>);
+    impl Write for GuardWriter<'_> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedLogBuf {
+        type Writer = GuardWriter<'a>;
+        fn make_writer(&'a self) -> Self::Writer {
+            GuardWriter(self.0.lock().expect("lock log buf"))
+        }
+    }
+
+    let profile = bough_runtime::ShellProfile::multi_plugin("bough", "Bough");
+    let filter_str = bough_runtime::default_tracing_filter(&profile);
+    assert!(
+        filter_str.contains("bough_plugin_x=info"),
+        "Default shell tracing filter must include bough_plugin_x=info, got: {filter_str}"
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    let server = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let body = r#"[{"trends":[{"name":"RustLang","query":"RustLang","tweet_volume":4200}],"locations":[{"name":"Worldwide","woeid":1}]}]"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let tmp = std::env::temp_dir().join(format!("bough_x_log_test_{}", addr.port()));
+    let _ = std::fs::create_dir_all(&tmp);
+    let cookies = bough_plugin_x::model::cookie_store::XCookieStore::load_from_path(
+        tmp.join("cookies.json"),
+    );
+    cookies.import_from_raw_str(
+        "Cookie: auth_token=super_secret_auth_tok_999; ct0=super_secret_csrf_888",
+        false,
+    );
+    let endpoints = bough_plugin_x::client::XEndpoints::with_loopback_base(&format!("http://{addr}"));
+    let ops = bough_plugin_x::client::GraphQlOpsRegistry::load_or_default(None);
+    let limiter = bough_runtime::EndpointRateLimiter::default();
+    limiter.set_enforce_rate_limits(false);
+    let client = bough_plugin_x::client::XClient::new(
+        endpoints,
+        cookies,
+        ops,
+        limiter,
+    );
+
+    let log_buf = SharedLogBuf::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new(filter_str))
+        .with_ansi(false)
+        .with_writer(log_buf.clone())
+        .finish();
+
+    let res = tracing::subscriber::with_default(subscriber, || {
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(
+                bough_plugin_x::client::trends::fetch_place_trends(&client, 1),
+            )
+        })
+    });
+    assert!(res.is_ok(), "fetch_place_trends failed: {res:?}");
+    let _ = server.await;
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    let captured = String::from_utf8(log_buf.0.lock().expect("lock").clone()).expect("utf8");
+    assert!(
+        captured.contains("bough_plugin_x") && captured.contains("HTTP REQ") && captured.contains("HTTP RES"),
+        "Expected bough_plugin_x HTTP REQ & HTTP RES tracing logs, got:\n{captured}"
+    );
+    assert!(
+        !captured.contains("super_secret_auth_tok_999")
+            && !captured.contains("super_secret_csrf_888"),
+        "Tracing logs must never leak session cookie secrets:\n{captured}"
+    );
+}
