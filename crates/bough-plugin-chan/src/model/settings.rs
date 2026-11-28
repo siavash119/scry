@@ -470,6 +470,9 @@ impl AppSettings {
         if site.id == FOUR_CHAN_SITE_ID
             && !trimmed_name.is_empty()
             && !trimmed_name.eq_ignore_ascii_case(FOUR_CHAN_SITE_ID)
+            && !trimmed_name.eq_ignore_ascii_case("loopback")
+            && !trimmed_name.eq_ignore_ascii_case("4chan-loopback")
+            && !trimmed_name.eq_ignore_ascii_case("dead-4chan")
             && let Some(slug) = SiteId::parse(trimmed_name).or_else(|| SiteId::slugify(trimmed_name))
         {
             site.id = slug;

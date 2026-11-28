@@ -1148,11 +1148,7 @@ pub(crate) fn render_single_gallery_card(
             let (t_w, t_h, slot_h) = (metrics.thumb_w, metrics.thumb_h, metrics.slot_h);
             let thumb_key = repo.peek_media(
                 is_private,
-                crate::model::repository::MediaQuery::ThreadThumbnail {
-                    board: item.board_code,
-                    thread_no: item.thread_no,
-                    post,
-                },
+                &post.thread_thumb_ref(item.board_code, item.thread_no),
             );
 
             let (box_rect, _) =
@@ -1215,11 +1211,7 @@ pub(crate) fn render_single_gallery_card(
             let has_local_orig = repo
                 .peek_media(
                     is_private,
-                    crate::model::repository::MediaQuery::ThreadOriginal {
-                        board: item.board_code,
-                        thread_no: item.thread_no,
-                        post,
-                    },
+                    &post.thread_original_ref(item.board_code, item.thread_no),
                 )
                 .is_some();
             let pills = project_gallery_overlay_pills(post, has_local_orig);

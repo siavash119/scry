@@ -28,7 +28,7 @@ use crate::core::geometry::{
 };
 use crate::core::{Message, PostStreamMessage};
 use crate::egui_view::media::{
-    EguiPostMediaConfig, configure_egui_post_media, render_country_flag_badge, show_egui_post_media,
+    EguiPostMediaConfig, configure_egui_post_media, render_post_flag_badge, show_egui_post_media,
 };
 use crate::egui_view::rich_comment::{CommentSpanInteraction, render_selectable_rich_comment};
 use crate::egui_view::state::{CachedRichComment, RichCommentCacheKey};
@@ -1378,15 +1378,14 @@ fn render_post_header_left(
         }
     }
 
-    if let Some(ref code) = post.country {
-        render_country_flag_badge(
+    if post.flag_ref().is_some() || post.country.is_some() {
+        render_post_flag_badge(
             ui,
             env.tab_id,
             env.repo,
             env.is_private,
             env.media_store,
-            code,
-            post.country_name.as_deref(),
+            post,
             env.font_scale,
             &p,
         );

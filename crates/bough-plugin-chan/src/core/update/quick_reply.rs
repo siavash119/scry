@@ -461,8 +461,9 @@ impl ChanCore {
                     );
                     PluginTask::none()
                 } else {
+                    let site_id = self.tab_site_id(topo, Some(tab_id));
                     crate::core::tasks::fetch_you_posts_for_tab(
-                        self.repo.scoped(false),
+                        self.repo.scoped_for_site(&site_id, false),
                         tab_id,
                         kind.clone(),
                         Vec::new(),
@@ -781,7 +782,7 @@ impl ChanCore {
                 (None, cur_in_tab)
             }
         };
-        let scoped = self.repo.scoped(is_private);
+        let scoped = self.scoped_repo_for_tab(tabs, topo, tab_id);
         let (is_now_you, has_board_in_ram, shared_arc) = scoped.apply_user_post_toggle_in_ram(
             &board_code,
             post_no,

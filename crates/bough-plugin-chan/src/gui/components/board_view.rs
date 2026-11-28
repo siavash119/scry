@@ -89,6 +89,7 @@ impl BoardView {
 
         let mut thread_list = column![].spacing(12).padding(12);
         let available_stream_w = (ctx.viewport_width - 24.0).max(240.0);
+        let is_multiboard = crate::model::api::BoardSpec::is_multiboard_code(board_code);
 
         if let Some(index) = index_page {
             for (idx, thread) in index.threads.iter().enumerate() {
@@ -104,8 +105,13 @@ impl BoardView {
                     let is_focused = idx == focused_idx;
                     let is_matched = ctx.highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
                     let thread_no = op.no;
-                    let tab_title = format!("/{}/ - {}", board_code, op.tab_title());
-                    let b_code = board_code.to_string();
+                    let eff_board = op.effective_board(board_code);
+                    let card_item_key =
+                        crate::core::geometry::stream_item_cache_key(is_multiboard, eff_board, op.no);
+                    let origin_badge_opt = is_multiboard
+                        .then(|| crate::core::geometry::origin_board_badge(eff_board, ctx.font_scale));
+                    let tab_title = format!("/{}/ - {}", eff_board, op.tab_title());
+                    let b_code = eff_board.to_string();
 
                     let open_btn = mouse_area(
                         button(
@@ -157,7 +163,7 @@ impl BoardView {
                         build_thread_post_media_configured(
                             ctx.with_thumbnail_size(175.0),
                             PostMediaRequest {
-                                board_code,
+                                board_code: eff_board,
                                 thread_no: op.no,
                                 post: op,
                                 current_path: &op_path,
@@ -204,7 +210,7 @@ impl BoardView {
                     let mut max_reply_row_w = 0.0_f32;
                     for reply in thread.replies() {
                         let (indented_reply, reply_row_w) =
-                            Self::view_board_reply(reply, board_code, op.no, idx, ctx);
+                            Self::view_board_reply(reply, eff_board, op.no, idx, ctx);
                         max_reply_row_w = max_reply_row_w.max(reply_row_w);
                         extra_children.push(indented_reply);
                     }
@@ -215,6 +221,16 @@ impl BoardView {
                     let quotes_you = ctx.tab_state.quotes_you_post(op);
 
                     let is_comment_expanded = ctx.tab_state.is_comment_expanded(op.no);
+                    let leading_items: Vec<HeaderItemSpec<'_>> = origin_badge_opt
+                        .as_ref()
+                        .map(|b| {
+                            vec![HeaderItemSpec {
+                                label: b.label.as_ref(),
+                                font_size: b.font_size,
+                                horizontal_padding: b.horizontal_padding,
+                            }]
+                        })
+                        .unwrap_or_default();
                     let trailing_items = [HeaderItemSpec {
                         label: &stats_label,
                         font_size: 11.0,
@@ -251,7 +267,7 @@ impl BoardView {
                             show_op_badge: false,
                             show_sticky_badge: false,
                             show_deleted_badge: false,
-                            leading_header_items: &[],
+                            leading_header_items: &leading_items,
                             trailing_header_items: &trailing_items,
                             right_header_items: &right_items,
                             min_inner_width: max_reply_row_w,
@@ -289,8 +305,8 @@ impl BoardView {
 
                     let mut op_card = PostCard::new(op, idx, palette)
                         .flag_from_ctx(ctx)
-                        .id(thread_card_id(op.no))
-                        .body_id(board_op_card_id(op.no))
+                        .id(thread_card_id(card_item_key))
+                        .body_id(board_op_card_id(card_item_key))
                         .card_width(op_card_len)
                         .focused(is_root_focused)
                         .matched(is_matched)
@@ -321,6 +337,26 @@ impl BoardView {
                             thread_no,
                             title: tab_title,
                         }));
+
+                    if let Some(ob) = origin_badge_opt {
+                        let ob_pill = container(
+                            text(ob.label.into_owned())
+                                .size(ob.font_size)
+                                .color(p.accent)
+                                .wrapping(iced::widget::text::Wrapping::None),
+                        )
+                        .padding([1.0, ob.horizontal_padding * 0.5])
+                        .style(move |_theme| iced::widget::container::Style {
+                            background: Some(p.bg_input.into()),
+                            border: iced::Border {
+                                color: p.border_color,
+                                width: 1.0,
+                                radius: 3.0.into(),
+                            },
+                            ..Default::default()
+                        });
+                        op_card = op_card.push_leading_header(ob_pill);
+                    }
 
                     for child in extra_children {
                         op_card = op_card.push_extra_child(child);

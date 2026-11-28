@@ -1623,6 +1623,7 @@ fn test_regex_filtering_across_views() {
         has_original_media: true,
         is_fully_archived: true,
         scanned_at: 1700000000,
+        ..Default::default()
     };
     let no_str = record.thread_no.to_string();
     assert!(matches_filter(
@@ -1752,7 +1753,11 @@ fn test_active_target_archive_dir_resolution() {
     };
     assert_eq!(
         thread_dir,
-        base_storage.join("g").join("2024-10").join("110111460")
+        base_storage
+            .join("4chan")
+            .join("g")
+            .join("2024-10")
+            .join("110111460")
     );
 
     // 2. Thread tab with slash-padded board code: /vt/
@@ -1773,7 +1778,11 @@ fn test_active_target_archive_dir_resolution() {
     };
     assert_eq!(
         vt_dir,
-        base_storage.join("vt").join("2024-10").join("55555")
+        base_storage
+            .join("4chan")
+            .join("vt")
+            .join("2024-10")
+            .join("55555")
     );
 
     // 3. Board tab active: resolves to board archive folder
@@ -1787,7 +1796,7 @@ fn test_active_target_archive_dir_resolution() {
         let (chan, tabs) = app.chan_with_tabs();
         chan.active_target_archive_dir(tabs, app.chan_topology())
     };
-    assert_eq!(board_dir, base_storage.join("v"));
+    assert_eq!(board_dir, base_storage.join("4chan").join("v"));
 
     // 4. Blank tab or root tab: falls back to base storage directory
     let blank_tab_id = app.add_tab(None, "New Tab".to_string(), TabKind::Blank);
@@ -1840,6 +1849,7 @@ fn test_archive_view_rendering_and_filtering() {
             has_original_media: true,
             is_fully_archived: true,
             scanned_at: 1700002000,
+            ..Default::default()
         },
         rschan::model::db::ArchivedThreadRecord {
             board: "v".to_string(),
@@ -1867,6 +1877,7 @@ fn test_archive_view_rendering_and_filtering() {
             has_original_media: false,
             is_fully_archived: false,
             scanned_at: 1700007000,
+            ..Default::default()
         },
     ];
 
@@ -1940,6 +1951,7 @@ fn test_archive_view_in_page_search_and_keyboard_expansion() {
             has_original_media: false,
             is_fully_archived: false,
             scanned_at: 1700002000,
+            ..Default::default()
         },
         rschan::model::db::ArchivedThreadRecord {
             board: "v".to_string(),
@@ -1967,6 +1979,7 @@ fn test_archive_view_in_page_search_and_keyboard_expansion() {
             has_original_media: false,
             is_fully_archived: false,
             scanned_at: 1700007000,
+            ..Default::default()
         },
     ];
 
@@ -2011,7 +2024,7 @@ fn test_archive_view_delete_thread_and_files() {
     let temp_dir = app.chan().settings.storage_directory.clone();
     let _ = std::fs::create_dir_all(&temp_dir);
 
-    let thread_dir = temp_dir.join("g").join("2024-05").join("8888");
+    let thread_dir = temp_dir.join("4chan").join("g").join("2024-05").join("8888");
     std::fs::create_dir_all(&thread_dir).unwrap();
     std::fs::write(
         thread_dir.join("thread.json"),
@@ -2042,11 +2055,12 @@ fn test_archive_view_delete_thread_and_files() {
         op_media_h: None,
         op_media_size: None,
         op_media_md5: None,
-        folder_path: "g/2024-05/8888".to_string(),
+        folder_path: "4chan/g/2024-05/8888".to_string(),
         has_thumbnail: false,
         has_original_media: false,
         is_fully_archived: false,
         scanned_at: 1715000000,
+        ..Default::default()
     };
     db.upsert_thread(&record).unwrap();
     drop(db);
@@ -2387,6 +2401,7 @@ fn test_background_thread_open_and_blink_in_archive_view() {
             has_original_media: false,
             is_fully_archived: false,
             scanned_at: 1700000000,
+            ..Default::default()
         },
         rschan::model::db::ArchivedThreadRecord {
             board: "g".to_string(),
@@ -2414,6 +2429,7 @@ fn test_background_thread_open_and_blink_in_archive_view() {
             has_original_media: false,
             is_fully_archived: false,
             scanned_at: 1700000000,
+            ..Default::default()
         },
     ];
     app.tab_mut(archive_tab_id)
@@ -2843,6 +2859,7 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
             has_original_media: false,
             is_fully_archived: false,
             scanned_at: 1700000000,
+            ..Default::default()
         },
         ArchivedThreadRecord {
             board: "g".to_string(),
@@ -2870,6 +2887,7 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
             has_original_media: false,
             is_fully_archived: false,
             scanned_at: 1700000000,
+            ..Default::default()
         },
     ]));
     app.tab_mut(archive_id).focus_item(0);
@@ -3009,6 +3027,7 @@ fn test_board_and_archive_op_comment_max_height_and_expansion() {
             has_original_media: false,
             is_fully_archived: false,
             scanned_at: 1700000000,
+            ..Default::default()
         }]));
         arch_state.focus_item(0);
     }
@@ -3360,6 +3379,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
             has_original_media: false,
             is_fully_archived: true,
             scanned_at: 1700000000,
+            ..Default::default()
         }]));
         arch_state.focus_item(0);
         arch_state.set_body_expanded(9001, true);
@@ -3534,6 +3554,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
                 has_original_media: false,
                 is_fully_archived: true,
                 scanned_at: 1700000000,
+                ..Default::default()
             }],
             vec!["g".to_string(), "v".to_string()],
         );
@@ -3667,6 +3688,7 @@ fn test_archive_view_large_thread_list_virtualization_and_fast_jk_navigation() {
                 has_original_media: true,
                 is_fully_archived: true,
                 scanned_at: op_time,
+                ..Default::default()
             }
         })
         .collect();
@@ -3929,6 +3951,7 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
                 has_original_media: i == 0,
                 is_fully_archived: i == 0,
                 scanned_at: op_time,
+                ..Default::default()
             }
         })
         .collect();

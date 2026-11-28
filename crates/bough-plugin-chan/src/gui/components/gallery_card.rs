@@ -10,7 +10,7 @@ use crate::core::geometry::{
 use crate::gui::components::ViewContext;
 use crate::gui::components::thread_view::format_filesize;
 use crate::model::api::post::Post;
-use crate::model::repository::{ChanRepository, MediaQuery};
+use crate::model::repository::ChanRepository;
 use crate::model::settings::GalleryLayoutMode;
 
 pub struct GalleryCard<'a, Message> {
@@ -210,14 +210,10 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
 
         // 2. Thumbnail Slot + Overlaid Corner Pills (card size never changes when pills are present)
         let (t_w, t_h, slot_h) = (metrics.thumb_w, metrics.thumb_h, metrics.slot_h);
-        let thumb_element: Element<'a, Message> = if let Some(thumb_path) = self.repo.peek_media(
-            self.is_private,
-            MediaQuery::ThreadThumbnail {
-                board: self.board_code,
-                thread_no: self.thread_no,
-                post,
-            },
-        ) {
+        let thumb_element: Element<'a, Message> = if let Some(thumb_path) = self
+            .repo
+            .peek_media(self.is_private, &post.thread_thumb_ref(self.board_code, self.thread_no))
+        {
             let img = image(self.media.resolve_handle(&thumb_path))
                 .width(t_w)
                 .height(t_h)
@@ -270,11 +266,7 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
             .repo
             .peek_media(
                 self.is_private,
-                MediaQuery::ThreadOriginal {
-                    board: self.board_code,
-                    thread_no: self.thread_no,
-                    post,
-                },
+                &post.thread_original_ref(self.board_code, self.thread_no),
             )
             .is_some();
         let pills = project_gallery_overlay_pills(post, has_local_orig);
@@ -514,15 +506,8 @@ mod tests {
             )
             .expect("write local mp4");
         assert!(
-            repo.peek_media(
-                false,
-                MediaQuery::ThreadOriginal {
-                    board: "g",
-                    thread_no: 1000,
-                    post: &p_mp4_all_pills,
-                },
-            )
-            .is_some(),
+            repo.peek_media(false, &p_mp4_all_pills.thread_original_ref("g", 1000))
+                .is_some(),
             "Expected #1003 to resolve local original media for 💾 Local pill"
         );
 

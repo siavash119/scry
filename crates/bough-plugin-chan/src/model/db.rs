@@ -3,12 +3,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rusqlite::{params, Connection, Result as SqlResult};
 use serde::{Deserialize, Serialize};
 
-use crate::model::api::Thread;
+use crate::model::api::endpoint::{FOUR_CHAN_SITE_ID, SiteId};
+use crate::model::api::post::{PostAttachment, Thread};
 use crate::model::archive_store::ArchiveStore;
+
+fn default_record_site() -> String {
+    FOUR_CHAN_SITE_ID.to_string()
+}
 
 /// Represents a single archived thread indexed in the local SQLite database.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ArchivedThreadRecord {
+    #[serde(default = "default_record_site")]
+    pub site: String,
     pub board: String,
     pub thread_no: u64,
     pub op_time: u64,
@@ -29,6 +36,8 @@ pub struct ArchivedThreadRecord {
     pub op_media_h: Option<u32>,
     pub op_media_size: Option<u64>,
     pub op_media_md5: Option<String>,
+    #[serde(default)]
+    pub op_media_sha256: Option<String>,
     pub folder_path: String,
     pub has_thumbnail: bool,
     pub has_original_media: bool,
@@ -46,9 +55,45 @@ pub fn format_unix_timestamp(ts: u64) -> String {
 }
 
 impl ArchivedThreadRecord {
+    pub fn effective_site(&self) -> &str {
+        let s = self.site.trim();
+        if s.is_empty() {
+            FOUR_CHAN_SITE_ID
+        } else {
+            s
+        }
+    }
+
     /// Constructs a simulated OP `Post` model from this archived thread record.
     pub fn to_op_post(&self) -> crate::model::api::post::Post {
-        crate::model::api::post::Post {
+        let site_id = SiteId::parse(self.effective_site()).unwrap_or_else(SiteId::four_chan);
+        let attachments = if let Some(ref sha) = self.op_media_sha256
+            && !sha.is_empty()
+        {
+            let ext = self.op_media_ext.as_deref().unwrap_or(".jpg");
+            vec![PostAttachment::from_lynxchan_sha256(
+                &site_id,
+                &self.board,
+                self.thread_no,
+                self.op_time,
+                0,
+                sha,
+                self.op_media_filename.as_deref().unwrap_or("file"),
+                ext,
+                None,
+                self.op_media_size.unwrap_or(0),
+                self.op_media_w,
+                self.op_media_h,
+                None,
+                None,
+                false,
+                format!("/.media/{sha}{ext}"),
+                format!("/.media/t_{sha}"),
+            )]
+        } else {
+            Vec::new()
+        };
+        let mut post = crate::model::api::post::Post {
             no: self.thread_no,
             resto: 0,
             time: self.op_time,
@@ -69,8 +114,13 @@ impl ArchivedThreadRecord {
             md5: self.op_media_md5.clone(),
             replies: Some(self.replies_count),
             images: Some(self.images_count),
+            attachments,
+            site_id: Some(site_id.clone()),
+            origin_board: Some(self.board.clone()),
             ..Default::default()
-        }
+        };
+        post.stamp_context(&site_id, &self.board, self.thread_no);
+        post
     }
 }
 
@@ -117,11 +167,107 @@ impl ArchiveDatabase {
         Self::open(&db_path)
     }
 
-    /// Initializes the database schema and indexes.
+    /// Initializes the multi-site database schema and indexes (migrating legacy site-less tables if present).
     pub fn init(&self) -> SqlResult<()> {
+        let needs_site_migration = self.table_exists_without_column("threads", "site");
+        if needs_site_migration {
+            let _ = self.conn.execute("ALTER TABLE threads ADD COLUMN is_fully_archived INTEGER NOT NULL DEFAULT 0;", []);
+            self.conn.execute_batch(
+                r#"
+                BEGIN;
+                ALTER TABLE threads RENAME TO threads_legacy;
+                CREATE TABLE threads (
+                    site TEXT NOT NULL DEFAULT '4chan',
+                    board TEXT NOT NULL,
+                    thread_no INTEGER NOT NULL,
+                    op_time INTEGER NOT NULL,
+                    last_modified INTEGER NOT NULL,
+                    subject TEXT,
+                    comment TEXT,
+                    author TEXT,
+                    tripcode TEXT,
+                    replies_count INTEGER NOT NULL,
+                    images_count INTEGER NOT NULL,
+                    is_closed INTEGER NOT NULL DEFAULT 0,
+                    is_sticky INTEGER NOT NULL DEFAULT 0,
+                    is_dead INTEGER NOT NULL DEFAULT 0,
+                    op_media_tim INTEGER,
+                    op_media_filename TEXT,
+                    op_media_ext TEXT,
+                    op_media_w INTEGER,
+                    op_media_h INTEGER,
+                    op_media_size INTEGER,
+                    op_media_md5 TEXT,
+                    op_media_sha256 TEXT,
+                    folder_path TEXT NOT NULL,
+                    has_thumbnail INTEGER NOT NULL DEFAULT 0,
+                    has_original_media INTEGER NOT NULL DEFAULT 0,
+                    is_fully_archived INTEGER NOT NULL DEFAULT 0,
+                    scanned_at INTEGER NOT NULL,
+                    PRIMARY KEY (site, board, thread_no)
+                );
+                INSERT OR IGNORE INTO threads (
+                    site, board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
+                    replies_count, images_count, is_closed, is_sticky, is_dead,
+                    op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
+                    op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
+                )
+                SELECT
+                    '4chan', board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
+                    replies_count, images_count, is_closed, is_sticky, is_dead,
+                    op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
+                    op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
+                FROM threads_legacy;
+                DROP TABLE threads_legacy;
+                COMMIT;
+                "#,
+            )?;
+        }
+        if self.table_exists_without_column("user_posts", "site") {
+            self.conn.execute_batch(
+                r#"
+                BEGIN;
+                ALTER TABLE user_posts RENAME TO user_posts_legacy;
+                CREATE TABLE user_posts (
+                    site TEXT NOT NULL DEFAULT '4chan',
+                    board TEXT NOT NULL,
+                    thread_no INTEGER NOT NULL,
+                    post_no INTEGER NOT NULL,
+                    password TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL,
+                    PRIMARY KEY (site, board, post_no)
+                );
+                INSERT OR IGNORE INTO user_posts (site, board, thread_no, post_no, password, created_at)
+                SELECT '4chan', board, thread_no, post_no, password, created_at FROM user_posts_legacy;
+                DROP TABLE user_posts_legacy;
+                COMMIT;
+                "#,
+            )?;
+        }
+        if self.table_exists_without_column("post_index", "site") {
+            self.conn.execute_batch(
+                r#"
+                BEGIN;
+                ALTER TABLE post_index RENAME TO post_index_legacy;
+                CREATE TABLE post_index (
+                    site TEXT NOT NULL DEFAULT '4chan',
+                    board TEXT NOT NULL,
+                    post_no INTEGER NOT NULL,
+                    thread_no INTEGER NOT NULL,
+                    PRIMARY KEY (site, board, post_no)
+                );
+                INSERT OR IGNORE INTO post_index (site, board, post_no, thread_no)
+                SELECT '4chan', board, post_no, thread_no FROM post_index_legacy;
+                DROP TABLE post_index_legacy;
+                COMMIT;
+                "#,
+            )?;
+        }
+
         self.conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS threads (
+                site TEXT NOT NULL DEFAULT '4chan',
                 board TEXT NOT NULL,
                 thread_no INTEGER NOT NULL,
                 op_time INTEGER NOT NULL,
@@ -142,44 +288,79 @@ impl ArchiveDatabase {
                 op_media_h INTEGER,
                 op_media_size INTEGER,
                 op_media_md5 TEXT,
+                op_media_sha256 TEXT,
                 folder_path TEXT NOT NULL,
                 has_thumbnail INTEGER NOT NULL DEFAULT 0,
                 has_original_media INTEGER NOT NULL DEFAULT 0,
                 is_fully_archived INTEGER NOT NULL DEFAULT 0,
                 scanned_at INTEGER NOT NULL,
-                PRIMARY KEY (board, thread_no)
+                PRIMARY KEY (site, board, thread_no)
             );
 
-            CREATE INDEX IF NOT EXISTS idx_threads_board ON threads(board);
+            CREATE INDEX IF NOT EXISTS idx_threads_site_board ON threads(site, board);
             CREATE INDEX IF NOT EXISTS idx_threads_op_time ON threads(op_time);
             CREATE INDEX IF NOT EXISTS idx_threads_last_modified ON threads(last_modified);
-            CREATE INDEX IF NOT EXISTS idx_threads_board_op_time ON threads(board, op_time DESC);
+            CREATE INDEX IF NOT EXISTS idx_threads_site_board_op_time ON threads(site, board, op_time DESC);
 
             CREATE TABLE IF NOT EXISTS user_posts (
+                site TEXT NOT NULL DEFAULT '4chan',
                 board TEXT NOT NULL,
                 thread_no INTEGER NOT NULL,
                 post_no INTEGER NOT NULL,
                 password TEXT NOT NULL DEFAULT '',
                 created_at INTEGER NOT NULL,
-                PRIMARY KEY (board, post_no)
+                PRIMARY KEY (site, board, post_no)
             );
 
-            CREATE INDEX IF NOT EXISTS idx_user_posts_thread ON user_posts(board, thread_no);
+            CREATE INDEX IF NOT EXISTS idx_user_posts_site_thread ON user_posts(site, board, thread_no);
 
             CREATE TABLE IF NOT EXISTS post_index (
+                site TEXT NOT NULL DEFAULT '4chan',
                 board TEXT NOT NULL,
                 post_no INTEGER NOT NULL,
                 thread_no INTEGER NOT NULL,
-                PRIMARY KEY (board, post_no)
+                PRIMARY KEY (site, board, post_no)
             );
 
-            CREATE INDEX IF NOT EXISTS idx_post_index_thread ON post_index(board, thread_no);
+            CREATE INDEX IF NOT EXISTS idx_post_index_site_thread ON post_index(site, board, thread_no);
+
+            CREATE TABLE IF NOT EXISTS http_validators (
+                site TEXT NOT NULL,
+                url TEXT NOT NULL,
+                last_modified TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (site, url)
+            );
             "#,
         )?;
 
-        // Migrate column if table existed previously without it
-        let _ = self.conn.execute("ALTER TABLE threads ADD COLUMN is_fully_archived INTEGER NOT NULL DEFAULT 0;", []);
+        let _ = self.conn.execute(
+            "ALTER TABLE threads ADD COLUMN op_media_sha256 TEXT;",
+            [],
+        );
         Ok(())
+    }
+
+    fn table_exists_without_column(&self, table: &str, column: &str) -> bool {
+        let mut stmt = match self
+            .conn
+            .prepare(&format!("PRAGMA table_info({table});"))
+        {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(1)) else {
+            return false;
+        };
+        let mut any_col = false;
+        let mut has_target = false;
+        for col in rows.flatten() {
+            any_col = true;
+            if col.eq_ignore_ascii_case(column) {
+                has_target = true;
+            }
+        }
+        any_col && !has_target
     }
 
     /// Returns the filesystem path to the active SQLite database file.
@@ -187,9 +368,50 @@ impl ArchiveDatabase {
         &self.db_path
     }
 
-    /// Inserts or updates a `(You)` post record in the `user_posts` table.
-    pub fn upsert_user_post(
+    /// Persists the exact verbatim `Last-Modified` HTTP header value for `(site, url)`.
+    pub fn upsert_http_validator(
         &self,
+        site: &str,
+        url: &str,
+        last_modified: &str,
+    ) -> SqlResult<()> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let eff_site = normalize_site_key(site);
+        self.conn.execute(
+            r#"
+            INSERT INTO http_validators (site, url, last_modified, updated_at)
+            VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT(site, url) DO UPDATE SET
+                last_modified = excluded.last_modified,
+                updated_at = excluded.updated_at;
+            "#,
+            params![eff_site, url.trim(), last_modified, now],
+        )?;
+        Ok(())
+    }
+
+    /// Loads the verbatim `Last-Modified` HTTP header string previously stored for `(site, url)`.
+    pub fn get_http_validator(&self, site: &str, url: &str) -> SqlResult<Option<String>> {
+        let eff_site = normalize_site_key(site);
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT last_modified FROM http_validators WHERE site = ?1 AND url = ?2;",
+        )?;
+        let mut rows = stmt.query(params![eff_site, url.trim()])?;
+        if let Some(row) = rows.next()? {
+            let val: String = row.get(0)?;
+            Ok((!val.is_empty()).then_some(val))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Inserts or updates a `(You)` post record in the `user_posts` table for `site`.
+    pub fn upsert_user_post_for_site(
+        &self,
+        site: &str,
         board: &str,
         thread_no: u64,
         post_no: u64,
@@ -199,41 +421,93 @@ impl ArchiveDatabase {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
+        let eff_site = normalize_site_key(site);
         let clean_board = board.trim_matches('/');
         self.conn.execute(
             r#"
-            INSERT INTO user_posts (board, thread_no, post_no, password, created_at)
-            VALUES (?1, ?2, ?3, ?4, ?5)
-            ON CONFLICT(board, post_no) DO UPDATE SET
+            INSERT INTO user_posts (site, board, thread_no, post_no, password, created_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT(site, board, post_no) DO UPDATE SET
                 thread_no = excluded.thread_no,
                 password = CASE WHEN excluded.password != '' THEN excluded.password ELSE user_posts.password END;
             "#,
-            params![clean_board, thread_no as i64, post_no as i64, password, now],
+            params![eff_site, clean_board, thread_no as i64, post_no as i64, password, now],
         )?;
         Ok(())
     }
 
-    /// Removes a `(You)` post record from the `user_posts` table.
-    pub fn remove_user_post(&self, board: &str, post_no: u64) -> SqlResult<()> {
+    /// Inserts or updates a `(You)` post record for the default `"4chan"` site.
+    pub fn upsert_user_post(
+        &self,
+        board: &str,
+        thread_no: u64,
+        post_no: u64,
+        password: &str,
+    ) -> SqlResult<()> {
+        self.upsert_user_post_for_site(FOUR_CHAN_SITE_ID, board, thread_no, post_no, password)
+    }
+
+    /// Removes a `(You)` post record from the `user_posts` table for `site`.
+    pub fn remove_user_post_for_site(&self, site: &str, board: &str, post_no: u64) -> SqlResult<()> {
+        let eff_site = normalize_site_key(site);
         let clean_board = board.trim_matches('/');
         self.conn.execute(
-            "DELETE FROM user_posts WHERE board = ?1 AND post_no = ?2;",
-            params![clean_board, post_no as i64],
+            "DELETE FROM user_posts WHERE site = ?1 AND board = ?2 AND post_no = ?3;",
+            params![eff_site, clean_board, post_no as i64],
         )?;
         Ok(())
     }
 
-    /// Returns a map of `post_no -> password` for all `(You)` posts in `(board, thread_no)`.
+    /// Removes a `(You)` post record for the default `"4chan"` site.
+    pub fn remove_user_post(&self, board: &str, post_no: u64) -> SqlResult<()> {
+        self.remove_user_post_for_site(FOUR_CHAN_SITE_ID, board, post_no)
+    }
+
+    /// Returns a map of `post_no -> password` for all `(You)` posts in `(site, board, thread_no)`.
+    pub fn get_user_posts_for_thread_site(
+        &self,
+        site: &str,
+        board: &str,
+        thread_no: u64,
+    ) -> SqlResult<std::collections::HashMap<u64, String>> {
+        let eff_site = normalize_site_key(site);
+        let clean_board = board.trim_matches('/');
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT post_no, password FROM user_posts WHERE site = ?1 AND board = ?2 AND (thread_no = ?3 OR post_no = ?3);",
+        )?;
+        let rows = stmt.query_map(params![eff_site, clean_board, thread_no as i64], |row| {
+            let no: i64 = row.get(0)?;
+            let pwd: String = row.get(1)?;
+            Ok((no as u64, pwd))
+        })?;
+        let mut map = std::collections::HashMap::new();
+        for r in rows.flatten() {
+            map.insert(r.0, r.1);
+        }
+        Ok(map)
+    }
+
+    /// Returns a map of `post_no -> password` for all `(You)` posts in `(board, thread_no)` on `"4chan"`.
     pub fn get_user_posts_for_thread(
         &self,
         board: &str,
         thread_no: u64,
     ) -> SqlResult<std::collections::HashMap<u64, String>> {
+        self.get_user_posts_for_thread_site(FOUR_CHAN_SITE_ID, board, thread_no)
+    }
+
+    /// Returns a map of `post_no -> password` for all `(You)` posts on `(site, board)`.
+    pub fn get_user_posts_for_board_site(
+        &self,
+        site: &str,
+        board: &str,
+    ) -> SqlResult<std::collections::HashMap<u64, String>> {
+        let eff_site = normalize_site_key(site);
         let clean_board = board.trim_matches('/');
         let mut stmt = self.conn.prepare_cached(
-            "SELECT post_no, password FROM user_posts WHERE board = ?1 AND (thread_no = ?2 OR post_no = ?2);",
+            "SELECT post_no, password FROM user_posts WHERE site = ?1 AND board = ?2;",
         )?;
-        let rows = stmt.query_map(params![clean_board, thread_no as i64], |row| {
+        let rows = stmt.query_map(params![eff_site, clean_board], |row| {
             let no: i64 = row.get(0)?;
             let pwd: String = row.get(1)?;
             Ok((no as u64, pwd))
@@ -245,40 +519,28 @@ impl ArchiveDatabase {
         Ok(map)
     }
 
-    /// Returns a map of `post_no -> password` for all `(You)` posts on `board`.
+    /// Returns a map of `post_no -> password` for all `(You)` posts on `board` on `"4chan"`.
     pub fn get_user_posts_for_board(
         &self,
         board: &str,
     ) -> SqlResult<std::collections::HashMap<u64, String>> {
-        let clean_board = board.trim_matches('/');
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT post_no, password FROM user_posts WHERE board = ?1;")?;
-        let rows = stmt.query_map(params![clean_board], |row| {
-            let no: i64 = row.get(0)?;
-            let pwd: String = row.get(1)?;
-            Ok((no as u64, pwd))
-        })?;
-        let mut map = std::collections::HashMap::new();
-        for r in rows.flatten() {
-            map.insert(r.0, r.1);
-        }
-        Ok(map)
+        self.get_user_posts_for_board_site(FOUR_CHAN_SITE_ID, board)
     }
 
     /// Inserts or updates an archived thread record.
     pub fn upsert_thread(&self, record: &ArchivedThreadRecord) -> SqlResult<()> {
+        let eff_site = normalize_site_key(&record.site);
         let mut stmt = self.conn.prepare_cached(
             r#"
             INSERT INTO threads (
-                board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
+                site, board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
                 replies_count, images_count, is_closed, is_sticky, is_dead,
                 op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
-                op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
+                op_media_size, op_media_md5, op_media_sha256, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
             ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27
             )
-            ON CONFLICT(board, thread_no) DO UPDATE SET
+            ON CONFLICT(site, board, thread_no) DO UPDATE SET
                 op_time = excluded.op_time,
                 last_modified = excluded.last_modified,
                 subject = excluded.subject,
@@ -297,6 +559,7 @@ impl ArchiveDatabase {
                 op_media_h = excluded.op_media_h,
                 op_media_size = excluded.op_media_size,
                 op_media_md5 = excluded.op_media_md5,
+                op_media_sha256 = excluded.op_media_sha256,
                 folder_path = excluded.folder_path,
                 has_thumbnail = excluded.has_thumbnail,
                 has_original_media = excluded.has_original_media,
@@ -306,6 +569,7 @@ impl ArchiveDatabase {
         )?;
 
         stmt.execute(params![
+            eff_site,
             record.board,
             record.thread_no as i64,
             record.op_time as i64,
@@ -326,6 +590,7 @@ impl ArchiveDatabase {
             record.op_media_h,
             record.op_media_size.map(|v| v as i64),
             record.op_media_md5,
+            record.op_media_sha256,
             record.folder_path,
             if record.has_thumbnail { 1 } else { 0 },
             if record.has_original_media { 1 } else { 0 },
@@ -336,7 +601,44 @@ impl ArchiveDatabase {
         Ok(())
     }
 
-    /// Parses a thread from JSON text and upserts it (and all its post IDs in `post_index`) into the SQLite database.
+    /// Parses a thread from JSON text and upserts it (and all its post IDs in `post_index`) for `site`.
+    pub fn upsert_thread_from_json_for_site(
+        &self,
+        site: &str,
+        board: &str,
+        thread_no: u64,
+        json_content: &str,
+        thread_folder: &Path,
+        storage_dir: &Path,
+    ) -> Result<ArchivedThreadRecord, String> {
+        let eff_site = normalize_site_key(site);
+        let thread: Thread = serde_json::from_str(json_content).map_err(|e| {
+            format!(
+                "Failed to parse thread JSON for {}:/{}/{}: {}",
+                eff_site, board, thread_no, e
+            )
+        })?;
+
+        let record =
+            create_thread_record_for_site(&eff_site, board, &thread, thread_folder, storage_dir)?;
+        self.upsert_thread(&record).map_err(|e| {
+            format!(
+                "Database upsert error for {}:/{}/{}: {}",
+                eff_site, board, thread_no, e
+            )
+        })?;
+        self.upsert_post_index_for_thread_site(&eff_site, &record.board, record.thread_no, &thread)
+            .map_err(|e| {
+                format!(
+                    "Post index upsert error for {}:/{}/{}: {}",
+                    eff_site, board, thread_no, e
+                )
+            })?;
+
+        Ok(record)
+    }
+
+    /// Parses a thread from JSON text and upserts it for the default `"4chan"` site.
     pub fn upsert_thread_from_json(
         &self,
         board: &str,
@@ -345,38 +647,43 @@ impl ArchiveDatabase {
         thread_folder: &Path,
         storage_dir: &Path,
     ) -> Result<ArchivedThreadRecord, String> {
-        let thread: Thread = serde_json::from_str(json_content)
-            .map_err(|e| format!("Failed to parse thread JSON for /{}/{}: {}", board, thread_no, e))?;
-
-        let record = create_thread_record(board, &thread, thread_folder, storage_dir)?;
-        self.upsert_thread(&record)
-            .map_err(|e| format!("Database upsert error for /{}/{}: {}", board, thread_no, e))?;
-        self.upsert_post_index_for_thread(&record.board, record.thread_no, &thread)
-            .map_err(|e| format!("Post index upsert error for /{}/{}: {}", board, thread_no, e))?;
-
-        Ok(record)
+        self.upsert_thread_from_json_for_site(
+            FOUR_CHAN_SITE_ID,
+            board,
+            thread_no,
+            json_content,
+            thread_folder,
+            storage_dir,
+        )
     }
 
-    /// Batch-inserts `(board, post_no) -> thread_no` mappings into `post_index` for all posts in `thread`.
-    pub fn upsert_post_index_for_thread(
+    /// Batch-inserts `(site, board, post_no) -> thread_no` mappings into `post_index` for all posts in `thread`.
+    pub fn upsert_post_index_for_thread_site(
         &self,
+        site: &str,
         board: &str,
         thread_no: u64,
         thread: &Thread,
     ) -> SqlResult<()> {
+        let eff_site = normalize_site_key(site);
         let clean = board.trim_matches('/').to_lowercase();
         let tx = self.conn.unchecked_transaction()?;
         {
             let mut stmt = tx.prepare_cached(
                 r#"
-                INSERT INTO post_index (board, post_no, thread_no)
-                VALUES (?1, ?2, ?3)
-                ON CONFLICT(board, post_no) DO UPDATE SET thread_no = excluded.thread_no;
+                INSERT INTO post_index (site, board, post_no, thread_no)
+                VALUES (?1, ?2, ?3, ?4)
+                ON CONFLICT(site, board, post_no) DO UPDATE SET thread_no = excluded.thread_no;
                 "#,
             )?;
             for post in &thread.posts {
                 if post.no > 0 {
-                    stmt.execute(params![&clean, post.no as i64, thread_no as i64])?;
+                    stmt.execute(params![
+                        &eff_site,
+                        &clean,
+                        post.no as i64,
+                        thread_no as i64
+                    ])?;
                 }
             }
         }
@@ -384,16 +691,31 @@ impl ArchiveDatabase {
         Ok(())
     }
 
-    /// Looks up the parent `thread_no` for `(board, post_no)` in SQLite `post_index`.
-    pub fn lookup_thread_no_for_post(&self, board: &str, post_no: u64) -> SqlResult<Option<u64>> {
+    pub fn upsert_post_index_for_thread(
+        &self,
+        board: &str,
+        thread_no: u64,
+        thread: &Thread,
+    ) -> SqlResult<()> {
+        self.upsert_post_index_for_thread_site(FOUR_CHAN_SITE_ID, board, thread_no, thread)
+    }
+
+    /// Looks up the parent `thread_no` for `(site, board, post_no)` in SQLite `post_index`.
+    pub fn lookup_thread_no_for_post_site(
+        &self,
+        site: &str,
+        board: &str,
+        post_no: u64,
+    ) -> SqlResult<Option<u64>> {
+        let eff_site = normalize_site_key(site);
         let clean = board.trim_matches('/').to_lowercase();
         let raw_no = crate::model::api::post::decode_archive_subpost_key(post_no)
             .map(|(n, _)| n)
             .unwrap_or(post_no);
         let mut stmt = self.conn.prepare_cached(
-            "SELECT thread_no FROM post_index WHERE board = ?1 AND post_no = ?2;",
+            "SELECT thread_no FROM post_index WHERE site = ?1 AND board = ?2 AND post_no = ?3;",
         )?;
-        let mut rows = stmt.query(params![clean, raw_no as i64])?;
+        let mut rows = stmt.query(params![eff_site, clean, raw_no as i64])?;
         if let Some(row) = rows.next()? {
             let t_no: i64 = row.get(0)?;
             Ok((t_no > 0).then_some(t_no as u64))
@@ -402,22 +724,32 @@ impl ArchiveDatabase {
         }
     }
 
-    /// Retrieves an archived thread by its board and thread number.
-    pub fn get_thread(&self, board: &str, thread_no: u64) -> SqlResult<Option<ArchivedThreadRecord>> {
+    pub fn lookup_thread_no_for_post(&self, board: &str, post_no: u64) -> SqlResult<Option<u64>> {
+        self.lookup_thread_no_for_post_site(FOUR_CHAN_SITE_ID, board, post_no)
+    }
+
+    /// Retrieves an archived thread by `(site, board, thread_no)`.
+    pub fn get_thread_for_site(
+        &self,
+        site: &str,
+        board: &str,
+        thread_no: u64,
+    ) -> SqlResult<Option<ArchivedThreadRecord>> {
+        let eff_site = normalize_site_key(site);
         let clean = board.trim_matches('/').to_lowercase();
         let mut stmt = self.conn.prepare(
             r#"
             SELECT
-                board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
+                site, board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
                 replies_count, images_count, is_closed, is_sticky, is_dead,
                 op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
-                op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
+                op_media_size, op_media_md5, op_media_sha256, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
             FROM threads
-            WHERE board = ?1 AND thread_no = ?2;
+            WHERE site = ?1 AND board = ?2 AND thread_no = ?3;
             "#,
         )?;
 
-        let mut rows = stmt.query(params![clean, thread_no as i64])?;
+        let mut rows = stmt.query(params![eff_site, clean, thread_no as i64])?;
         if let Some(row) = rows.next()? {
             Ok(Some(row_to_thread_record(row)?))
         } else {
@@ -425,7 +757,12 @@ impl ArchiveDatabase {
         }
     }
 
-    /// Queries archived threads, optionally filtered by board, sorted by newest bump time (`last_modified DESC`).
+    /// Retrieves an archived thread on `"4chan"` by its board and thread number.
+    pub fn get_thread(&self, board: &str, thread_no: u64) -> SqlResult<Option<ArchivedThreadRecord>> {
+        self.get_thread_for_site(FOUR_CHAN_SITE_ID, board, thread_no)
+    }
+
+    /// Queries archived threads across all sites (or filtered by board), sorted by newest bump time (`last_modified DESC`).
     pub fn list_threads(
         &self,
         board: Option<&str>,
@@ -441,10 +778,10 @@ impl ArchiveDatabase {
             let mut stmt = self.conn.prepare(
                 r#"
                 SELECT
-                    board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
+                    site, board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
                     replies_count, images_count, is_closed, is_sticky, is_dead,
                     op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
-                    op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
+                    op_media_size, op_media_md5, op_media_sha256, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
                 FROM threads
                 WHERE board = ?1
                 ORDER BY last_modified DESC
@@ -459,10 +796,10 @@ impl ArchiveDatabase {
             let mut stmt = self.conn.prepare(
                 r#"
                 SELECT
-                    board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
+                    site, board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
                     replies_count, images_count, is_closed, is_sticky, is_dead,
                     op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
-                    op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
+                    op_media_size, op_media_md5, op_media_sha256, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
                 FROM threads
                 ORDER BY last_modified DESC
                 LIMIT ?1 OFFSET ?2;
@@ -493,10 +830,10 @@ impl ArchiveDatabase {
             let mut stmt = self.conn.prepare(
                 r#"
                 SELECT
-                    board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
+                    site, board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
                     replies_count, images_count, is_closed, is_sticky, is_dead,
                     op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
-                    op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
+                    op_media_size, op_media_md5, op_media_sha256, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
                 FROM threads
                 WHERE board = ?1 AND (
                     subject LIKE ?2 OR comment LIKE ?2 OR author LIKE ?2 OR CAST(thread_no AS TEXT) LIKE ?2
@@ -513,10 +850,10 @@ impl ArchiveDatabase {
             let mut stmt = self.conn.prepare(
                 r#"
                 SELECT
-                    board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
+                    site, board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
                     replies_count, images_count, is_closed, is_sticky, is_dead,
                     op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
-                    op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
+                    op_media_size, op_media_md5, op_media_sha256, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
                 FROM threads
                 WHERE (
                     subject LIKE ?1 OR comment LIKE ?1 OR author LIKE ?1 OR CAST(thread_no AS TEXT) LIKE ?1
@@ -559,23 +896,28 @@ impl ArchiveDatabase {
         Ok(boards)
     }
 
-    /// Deletes a thread entry (and its `post_index` rows) from the database.
-    pub fn delete_thread(&self, board: &str, thread_no: u64) -> SqlResult<bool> {
+    /// Deletes a thread entry (and its `post_index` rows) for `(site, board, thread_no)` from the database.
+    pub fn delete_thread_for_site(&self, site: &str, board: &str, thread_no: u64) -> SqlResult<bool> {
+        let eff_site = normalize_site_key(site);
         let clean = board.trim_matches('/').to_lowercase();
         let _ = self.conn.execute(
-            "DELETE FROM post_index WHERE board = ?1 AND thread_no = ?2;",
-            params![&clean, thread_no as i64],
+            "DELETE FROM post_index WHERE site = ?1 AND board = ?2 AND thread_no = ?3;",
+            params![&eff_site, &clean, thread_no as i64],
         )?;
         let rows_affected = self.conn.execute(
-            "DELETE FROM threads WHERE board = ?1 AND thread_no = ?2;",
-            params![clean, thread_no as i64],
+            "DELETE FROM threads WHERE site = ?1 AND board = ?2 AND thread_no = ?3;",
+            params![eff_site, clean, thread_no as i64],
         )?;
         Ok(rows_affected > 0)
     }
 
-    /// Scans the entire local archive storage directory and indexes all found `thread.json` archives.
-    ///
-    /// If `clean_rebuild` is `true`, all existing indexed rows are wiped prior to the scan.
+    /// Deletes a thread entry on `"4chan"` from the database.
+    pub fn delete_thread(&self, board: &str, thread_no: u64) -> SqlResult<bool> {
+        self.delete_thread_for_site(FOUR_CHAN_SITE_ID, board, thread_no)
+    }
+
+    /// Scans the entire local archive storage directory (`{storage_dir}/{site_id}/{board}/{YYYY-MM}/{thread_no}/`)
+    /// and indexes all found `thread.json` archives.
     pub fn rescan_archive(&mut self, storage_dir: &Path, clean_rebuild: bool) -> Result<ScanReport, String> {
         let start_time = Instant::now();
 
@@ -589,7 +931,7 @@ impl ArchiveDatabase {
                 .map_err(|e| format!("Failed to clear threads table for rebuild: {}", e))?;
         }
 
-        let thread_dirs = find_archived_thread_folders(storage_dir);
+        let thread_dirs = ArchiveStore::find_archived_thread_folders_with_site(storage_dir);
         let mut report = ScanReport {
             storage_dir: storage_dir.to_path_buf(),
             db_path: self.db_path.clone(),
@@ -609,14 +951,14 @@ impl ArchiveDatabase {
             .prepare_cached(
                 r#"
                 INSERT INTO threads (
-                    board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
+                    site, board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
                     replies_count, images_count, is_closed, is_sticky, is_dead,
                     op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
-                    op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
+                    op_media_size, op_media_md5, op_media_sha256, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
                 ) VALUES (
-                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27
                 )
-                ON CONFLICT(board, thread_no) DO UPDATE SET
+                ON CONFLICT(site, board, thread_no) DO UPDATE SET
                     op_time = excluded.op_time,
                     last_modified = excluded.last_modified,
                     subject = excluded.subject,
@@ -635,6 +977,7 @@ impl ArchiveDatabase {
                     op_media_h = excluded.op_media_h,
                     op_media_size = excluded.op_media_size,
                     op_media_md5 = excluded.op_media_md5,
+                    op_media_sha256 = excluded.op_media_sha256,
                     folder_path = excluded.folder_path,
                     has_thumbnail = excluded.has_thumbnail,
                     has_original_media = excluded.has_original_media,
@@ -645,20 +988,20 @@ impl ArchiveDatabase {
             .map_err(|e| format!("Failed to prepare SQL statement: {}", e))?;
 
         let mut check_stmt = tx
-            .prepare_cached("SELECT 1 FROM threads WHERE board = ?1 AND thread_no = ?2;")
+            .prepare_cached("SELECT 1 FROM threads WHERE site = ?1 AND board = ?2 AND thread_no = ?3;")
             .map_err(|e| format!("Failed to prepare check statement: {}", e))?;
 
         let mut post_idx_stmt = tx
             .prepare_cached(
                 r#"
-                INSERT INTO post_index (board, post_no, thread_no)
-                VALUES (?1, ?2, ?3)
-                ON CONFLICT(board, post_no) DO UPDATE SET thread_no = excluded.thread_no;
+                INSERT INTO post_index (site, board, post_no, thread_no)
+                VALUES (?1, ?2, ?3, ?4)
+                ON CONFLICT(site, board, post_no) DO UPDATE SET thread_no = excluded.thread_no;
                 "#,
             )
             .map_err(|e| format!("Failed to prepare post_index statement: {}", e))?;
 
-        for (board, folder) in thread_dirs {
+        for (site_id, board, folder) in thread_dirs {
             let json_file = folder.join("thread.json");
             let content = match std::fs::read_to_string(&json_file) {
                 Ok(c) => c,
@@ -678,7 +1021,13 @@ impl ArchiveDatabase {
                 }
             };
 
-            let record = match create_thread_record(&board, &thread, &folder, storage_dir) {
+            let record = match create_thread_record_for_site(
+                site_id.as_str(),
+                &board,
+                &thread,
+                &folder,
+                storage_dir,
+            ) {
                 Ok(r) => r,
                 Err(err) => {
                     tracing::warn!(file = %json_file.display(), error = %err, "Failed to create thread record");
@@ -688,10 +1037,11 @@ impl ArchiveDatabase {
             };
 
             let exists = check_stmt
-                .exists(params![record.board, record.thread_no as i64])
+                .exists(params![&record.site, &record.board, record.thread_no as i64])
                 .unwrap_or(false);
 
             let exec_res = upsert_stmt.execute(params![
+                record.site,
                 record.board,
                 record.thread_no as i64,
                 record.op_time as i64,
@@ -712,6 +1062,7 @@ impl ArchiveDatabase {
                 record.op_media_h,
                 record.op_media_size.map(|v| v as i64),
                 record.op_media_md5,
+                record.op_media_sha256,
                 record.folder_path,
                 if record.has_thumbnail { 1 } else { 0 },
                 if record.has_original_media { 1 } else { 0 },
@@ -724,6 +1075,7 @@ impl ArchiveDatabase {
                     for post in &thread.posts {
                         if post.no > 0 {
                             let _ = post_idx_stmt.execute(params![
+                                &record.site,
                                 &record.board,
                                 post.no as i64,
                                 record.thread_no as i64,
@@ -737,7 +1089,7 @@ impl ArchiveDatabase {
                     }
                 }
                 Err(e) => {
-                    tracing::warn!(board = %record.board, thread_no = record.thread_no, error = %e, "SQL execution failed");
+                    tracing::warn!(site = %record.site, board = %record.board, thread_no = record.thread_no, error = %e, "SQL execution failed");
                     report.errors += 1;
                 }
             }
@@ -755,8 +1107,17 @@ impl ArchiveDatabase {
     }
 }
 
-/// Helper function to construct an `ArchivedThreadRecord` from a parsed `Thread` and its folder location.
-fn create_thread_record(
+fn normalize_site_key(site: &str) -> String {
+    let trimmed = site.trim();
+    if trimmed.is_empty() {
+        FOUR_CHAN_SITE_ID.to_string()
+    } else {
+        trimmed.to_ascii_lowercase()
+    }
+}
+
+fn create_thread_record_for_site(
+    site: &str,
     board: &str,
     thread: &Thread,
     thread_folder: &Path,
@@ -767,6 +1128,7 @@ fn create_thread_record(
         .first()
         .ok_or_else(|| "Thread contains no posts".to_string())?;
 
+    let eff_site = normalize_site_key(site);
     let clean_board = board.trim_matches('/').to_lowercase();
     let thread_no = op.no;
     let op_time = op.time;
@@ -798,44 +1160,63 @@ fn create_thread_record(
     let is_sticky = op.is_sticky();
     let is_dead = thread.is_dead();
 
+    let op_atts = op.effective_attachments();
+    let op_primary = op_atts.first();
+
     let op_media_tim = op.tim;
-    let op_media_filename = op.clean_filename().or_else(|| op.filename.clone());
-    let op_media_ext = op.ext.clone();
-    let op_media_w = op.w;
-    let op_media_h = op.h;
-    let op_media_size = op.fsize;
-    let op_media_md5 = op.md5.clone();
+    let op_media_filename = op_primary
+        .map(|a| a.filename.clone())
+        .filter(|s| !s.is_empty())
+        .or_else(|| op.clean_filename())
+        .or_else(|| op.filename.clone());
+    let op_media_ext = op_primary
+        .map(|a| a.ext.clone())
+        .or_else(|| op.ext.clone());
+    let op_media_w = op_primary.and_then(|a| a.w).or(op.w);
+    let op_media_h = op_primary.and_then(|a| a.h).or(op.h);
+    let op_media_size = op_primary
+        .map(|a| a.fsize)
+        .filter(|&s| s > 0)
+        .or(op.fsize);
+    let op_media_md5 = op_primary
+        .and_then(|a| a.md5.clone())
+        .or_else(|| op.md5.clone());
+    let op_media_sha256 = op_primary.and_then(|a| a.sha256.clone());
 
     let folder_path = match thread_folder.strip_prefix(storage_dir) {
         Ok(rel) => rel.to_string_lossy().to_string(),
         Err(_) => thread_folder.to_string_lossy().to_string(),
     };
 
-    let has_thumbnail = if let Some(tim) = op_media_tim {
-        let thumbs_dir = thread_folder.join("thumbnails");
-        thumbs_dir.join(format!("{}s.jpg", tim)).exists()
-            || thumbs_dir.join(format!("{}.jpg", tim)).exists()
-            || thumbs_dir.join(format!("{}s.png", tim)).exists()
+    let thumbs_dir = thread_folder.join("thumbnails");
+    let has_thumbnail = if let Some(att) = op_primary {
+        let stem = att.thumb_stem();
+        [".jpg", ".webp", ".png", ".gif", ".bmp"]
+            .iter()
+            .any(|ext| thumbs_dir.join(format!("{stem}{ext}")).exists())
+            || op_media_tim.is_some_and(|tim| thumbs_dir.join(format!("{tim}.jpg")).exists())
     } else {
         false
     };
 
-    let has_original_media = if let (Some(tim), Some(ext)) = (op_media_tim, &op_media_ext) {
-        let media_file = thread_folder.join(format!("{}{}", tim, ext));
-        ArchiveStore::is_real_media_file(&media_file)
+    let has_original_media = if let Some(att) = op_primary {
+        let media_file = thread_folder.join(att.original_filename());
+        ArchiveStore::is_real_attachment_file(&media_file)
     } else {
         false
     };
 
-    let media_posts: Vec<&crate::model::api::post::Post> = thread.posts.iter().filter(|p| p.has_file()).collect();
-    let is_fully_archived = !media_posts.is_empty() && media_posts.iter().all(|p| {
-        if let (Some(tim), Some(ext)) = (p.tim, &p.ext) {
-            let media_file = thread_folder.join(format!("{}{}", tim, ext));
-            ArchiveStore::is_real_media_file(&media_file)
-        } else {
-            false
-        }
-    });
+    let all_attachments: Vec<PostAttachment> = thread
+        .posts
+        .iter()
+        .filter(|p| p.has_file())
+        .flat_map(|p| p.effective_attachments().into_owned())
+        .collect();
+    let is_fully_archived = !all_attachments.is_empty()
+        && all_attachments.iter().all(|att| {
+            let media_file = thread_folder.join(att.original_filename());
+            ArchiveStore::is_real_attachment_file(&media_file)
+        });
 
     let scanned_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -843,6 +1224,7 @@ fn create_thread_record(
         .as_secs();
 
     Ok(ArchivedThreadRecord {
+        site: eff_site,
         board: clean_board,
         thread_no,
         op_time,
@@ -863,6 +1245,7 @@ fn create_thread_record(
         op_media_h,
         op_media_size,
         op_media_md5,
+        op_media_sha256,
         folder_path,
         has_thumbnail,
         has_original_media,
@@ -879,31 +1262,33 @@ pub fn find_archived_thread_folders(storage_dir: &Path) -> Vec<(String, PathBuf)
 
 fn row_to_thread_record(row: &rusqlite::Row<'_>) -> SqlResult<ArchivedThreadRecord> {
     Ok(ArchivedThreadRecord {
-        board: row.get(0)?,
-        thread_no: row.get::<_, i64>(1)? as u64,
-        op_time: row.get::<_, i64>(2)? as u64,
-        last_modified: row.get::<_, i64>(3)? as u64,
-        subject: row.get(4)?,
-        comment: row.get(5)?,
-        author: row.get(6)?,
-        tripcode: row.get(7)?,
-        replies_count: row.get(8)?,
-        images_count: row.get(9)?,
-        is_closed: row.get::<_, i32>(10)? != 0,
-        is_sticky: row.get::<_, i32>(11)? != 0,
-        is_dead: row.get::<_, i32>(12)? != 0,
-        op_media_tim: row.get::<_, Option<i64>>(13)?.map(|v| v as u64),
-        op_media_filename: row.get(14)?,
-        op_media_ext: row.get(15)?,
-        op_media_w: row.get(16)?,
-        op_media_h: row.get(17)?,
-        op_media_size: row.get::<_, Option<i64>>(18)?.map(|v| v as u64),
-        op_media_md5: row.get(19)?,
-        folder_path: row.get(20)?,
-        has_thumbnail: row.get::<_, i32>(21)? != 0,
-        has_original_media: row.get::<_, i32>(22)? != 0,
-        is_fully_archived: row.get::<_, i32>(23)? != 0,
-        scanned_at: row.get::<_, i64>(24)? as u64,
+        site: row.get(0)?,
+        board: row.get(1)?,
+        thread_no: row.get::<_, i64>(2)? as u64,
+        op_time: row.get::<_, i64>(3)? as u64,
+        last_modified: row.get::<_, i64>(4)? as u64,
+        subject: row.get(5)?,
+        comment: row.get(6)?,
+        author: row.get(7)?,
+        tripcode: row.get(8)?,
+        replies_count: row.get(9)?,
+        images_count: row.get(10)?,
+        is_closed: row.get::<_, i32>(11)? != 0,
+        is_sticky: row.get::<_, i32>(12)? != 0,
+        is_dead: row.get::<_, i32>(13)? != 0,
+        op_media_tim: row.get::<_, Option<i64>>(14)?.map(|v| v as u64),
+        op_media_filename: row.get(15)?,
+        op_media_ext: row.get(16)?,
+        op_media_w: row.get(17)?,
+        op_media_h: row.get(18)?,
+        op_media_size: row.get::<_, Option<i64>>(19)?.map(|v| v as u64),
+        op_media_md5: row.get(20)?,
+        op_media_sha256: row.get(21)?,
+        folder_path: row.get(22)?,
+        has_thumbnail: row.get::<_, i32>(23)? != 0,
+        has_original_media: row.get::<_, i32>(24)? != 0,
+        is_fully_archived: row.get::<_, i32>(25)? != 0,
+        scanned_at: row.get::<_, i64>(26)? as u64,
     })
 }
 
@@ -919,6 +1304,7 @@ mod tests {
         assert!(temp_dir.join("archive.db").exists());
 
         let record = ArchivedThreadRecord {
+            site: "4chan".to_string(),
             board: "g".to_string(),
             thread_no: 1234567,
             op_time: 1700000000,
@@ -939,7 +1325,8 @@ mod tests {
             op_media_h: Some(1080),
             op_media_size: Some(1048576),
             op_media_md5: Some("abc123xyz==".to_string()),
-            folder_path: "g/2023-11/1234567".to_string(),
+            op_media_sha256: None,
+            folder_path: "4chan/g/2023-11/1234567".to_string(),
             has_thumbnail: true,
             has_original_media: false,
             is_fully_archived: false,
@@ -976,7 +1363,7 @@ mod tests {
         let temp_dir = crate::model::settings::TestSandbox::new("db_rescan");
 
         // 1. Create fake archive folder structure
-        let thread_dir_g = temp_dir.join("g").join("2024-01").join("1001");
+        let thread_dir_g = temp_dir.join("4chan").join("g").join("2024-01").join("1001");
         std::fs::create_dir_all(thread_dir_g.join("thumbnails")).unwrap();
         let raw_g = r#"{
             "posts": [
@@ -1006,7 +1393,7 @@ mod tests {
         std::fs::write(thread_dir_g.join("thumbnails").join("1704067200500s.jpg"), "fake_img").unwrap();
 
         // Second thread under /v/
-        let thread_dir_v = temp_dir.join("v").join("2024-02").join("2002");
+        let thread_dir_v = temp_dir.join("4chan").join("v").join("2024-02").join("2002");
         std::fs::create_dir_all(&thread_dir_v).unwrap();
         let raw_v = r#"{
             "posts": [
@@ -1057,7 +1444,7 @@ mod tests {
     #[test]
     fn test_is_fully_archived_detection_and_persistence() {
         let temp_dir = crate::model::settings::TestSandbox::new("db_full_archive");
-        let thread_dir = temp_dir.join("g").join("2024-03").join("5000");
+        let thread_dir = temp_dir.join("4chan").join("g").join("2024-03").join("5000");
         std::fs::create_dir_all(&thread_dir).unwrap();
 
         // Thread with two posts containing media

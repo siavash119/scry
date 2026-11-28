@@ -1573,14 +1573,7 @@ fn test_egui_autoscroll_1200_post_400_image_100_scroll_benchmark() {
             .iter()
             .filter(|p| {
                 chan.repo
-                    .peek_media(
-                        false,
-                        rschan::model::repository::MediaQuery::ThreadThumbnail {
-                            board: "g",
-                            thread_no,
-                            post: p,
-                        },
-                    )
+                    .peek_media(false, &p.thread_thumb_ref("g", thread_no))
                     .is_some()
             })
             .count();

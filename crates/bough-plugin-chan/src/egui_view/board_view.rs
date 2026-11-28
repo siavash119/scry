@@ -15,12 +15,13 @@ use bough_runtime::{MediaStore, ScrollOp};
 use egui::{CornerRadius, CursorIcon, Frame, Id, Margin, RichText, ScrollArea, Stroke, Ui};
 
 use crate::core::geometry::{
-    PostCardSpecParams, build_post_universal_card_spec, post_badge_metrics,
+    PostCardSpecParams, build_post_universal_card_spec, origin_board_badge, post_badge_metrics,
+    stream_item_cache_key,
 };
 use crate::core::{BoardMessage, ChanCore, Message, StreamViewport, TabSession, is_thread_visible};
 use crate::egui_view::media::{
-    EguiPostMediaConfig, configure_egui_post_media, format_post_file_info,
-    render_country_flag_badge, show_egui_post_media,
+    EguiPostMediaConfig, configure_egui_post_media, format_post_file_info, render_post_flag_badge,
+    show_egui_post_media,
 };
 use crate::egui_view::post_card::{push_comment_interaction_message, render_scaled_status_pill};
 use crate::egui_view::rich_comment::render_selectable_rich_comment;
@@ -190,6 +191,7 @@ pub fn ui_board_view(
             };
 
             let avail_stream_w = ui.available_width().max(240.0);
+            let is_multiboard = crate::model::api::BoardSpec::is_multiboard_code(board_code);
 
             for (idx, thread) in index_page.threads.iter().enumerate() {
                 if !is_thread_visible(
@@ -208,7 +210,10 @@ pub fn ui_board_view(
                 let is_root_focused = is_focused && session.focused_nested_path().is_none();
                 let is_matched = highlight_matches.contains(&idx);
                 let thread_no = op.no;
-                let open_title = format!("/{board_code}/ - {}", op.tab_title());
+                let eff_board = op.effective_board(board_code);
+                let card_item_key = stream_item_cache_key(is_multiboard, eff_board, op.no);
+                let origin_badge_opt = is_multiboard.then(|| origin_board_badge(eff_board, scale));
+                let open_title = format!("/{eff_board}/ - {}", op.tab_title());
                 let is_you = session.is_you_post(op.no);
                 let quotes_you = session.quotes_you_post(op);
                 let is_comment_expanded = session.is_comment_expanded(op.no);
@@ -237,7 +242,7 @@ pub fn ui_board_view(
                     tab_id: Some(tab_id),
                     repo: &core.repo,
                     is_private,
-                    board_code,
+                    board_code: eff_board,
                     thread_no: op.no,
                     post: op,
                     current_path: &op_path,
@@ -283,6 +288,10 @@ pub fn ui_board_view(
                     CardWidthMode::Fixed => Some(max_op_outer_w),
                     CardWidthMode::Tight => {
                         let clean_com = op.clean_com();
+                        let leading: Vec<HeaderItemSpec<'_>> = origin_badge_opt
+                            .as_ref()
+                            .map(|b| vec![b.to_header_item_spec()])
+                            .unwrap_or_default();
                         let trailing = [HeaderItemSpec {
                             label: Cow::Borrowed(stats_label.as_str()),
                             font_size: (11.0 * scale).round(),
@@ -315,7 +324,7 @@ pub fn ui_board_view(
                                 tab_id: Some(tab_id),
                                 repo: &core.repo,
                                 is_private,
-                                board_code,
+                                board_code: reply.effective_board(eff_board),
                                 thread_no: op.no,
                                 post: reply,
                                 current_path: &r_media_path,
@@ -387,7 +396,7 @@ pub fn ui_board_view(
                             show_op_badge: false,
                             show_sticky_badge: true,
                             show_deleted_badge: false,
-                            leading_header_items: &[],
+                            leading_header_items: &leading,
                             trailing_header_items: &trailing,
                             right_header_items: &right,
                             show_file_info: true,
@@ -429,12 +438,13 @@ pub fn ui_board_view(
                     let comment_cache = &tab_cache.rich_comments;
                     let s_body = (13.0 * scale).round();
                     let s_meta = (12.0 * scale).round();
-                    let board_owned = board_code.to_string();
-                    let board_owned_right = board_code.to_string();
+                    let board_owned = eff_board.to_string();
+                    let board_owned_right = eff_board.to_string();
                     let open_title_right = open_title.clone();
+                    let origin_pill_lbl = origin_badge_opt.map(|b| b.label.into_owned());
 
                     let mut card = UniversalCard::new(idx, &p)
-                        .id(egui_board_thread_card_id(tab_id, op.no))
+                        .id(egui_board_thread_card_id(tab_id, card_item_key))
                         .padding(padding)
                         .outer_width(explicit_outer_w)
                         .font_scale(scale)
@@ -448,6 +458,19 @@ pub fn ui_board_view(
                     let stats_owned = stats_label;
                     card = card.header_left(move |ui| {
                         ui.spacing_mut().button_padding = egui::vec2(4.0, 1.0);
+                        if let Some(ref origin_lbl) = origin_pill_lbl {
+                            let (bf, bh) = post_badge_metrics(scale);
+                            let _ = bough_egui::universal_card_colored_pill(
+                                ui,
+                                origin_lbl,
+                                bf,
+                                egui::vec2(bh * 0.5, 1.0),
+                                3,
+                                p.bg_input,
+                                Stroke::new(1.0, p.border_color),
+                                p.accent,
+                            );
+                        }
                         let num_col = if is_root_focused {
                             p.accent
                         } else {
@@ -510,15 +533,14 @@ pub fn ui_board_view(
                             );
                         }
 
-                        if let Some(ref code) = op.country {
-                            render_country_flag_badge(
+                        if op.flag_ref().is_some() || op.country.is_some() {
+                            render_post_flag_badge(
                                 ui,
                                 Some(tab_id),
                                 &core.repo,
                                 is_private,
                                 snap.media,
-                                code,
-                                op.country_name.as_deref(),
+                                op,
                                 scale,
                                 &p,
                             );
@@ -735,13 +757,13 @@ pub fn ui_board_view(
                 }
                 if resp.middle_clicked {
                     out_messages.push(Message::Board(BoardMessage::OpenThreadBackground {
-                        board_code: board_code.to_string(),
+                        board_code: eff_board.to_string(),
                         thread_no,
                         title: open_title,
                     }));
                 }
 
-                if let Some(sub_path) = scroll_plan.target_sub_path(op.no).cloned() {
+                if let Some(sub_path) = scroll_plan.target_sub_path(card_item_key).cloned() {
                     if let Some(ref sp) = sub_path
                         && let Some(r_slots) = reply_rects
                             .borrow()
@@ -1002,15 +1024,14 @@ fn render_board_preview_reply(
                         contrast_text_on_color(&p, p.accent_orange),
                     );
                 }
-                if let Some(ref code) = reply.country {
-                    render_country_flag_badge(
+                if reply.flag_ref().is_some() || reply.country.is_some() {
+                    render_post_flag_badge(
                         ui,
                         Some(tab_id),
                         &core.repo,
                         is_private,
                         media_store,
-                        code,
-                        reply.country_name.as_deref(),
+                        reply,
                         scale,
                         &p,
                     );

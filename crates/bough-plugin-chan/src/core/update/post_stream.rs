@@ -46,8 +46,8 @@ impl ChanCore {
         board_code: &str,
         thread_no: u64,
     ) -> bool {
-        let trimmed = current_title.trim();
-        if trimmed.is_empty() {
+        let stripped = crate::model::api::strip_site_title_prefix(current_title);
+        if stripped.is_empty() {
             return true;
         }
         let clean_board = board_code.trim_matches('/').to_lowercase();
@@ -55,13 +55,15 @@ impl ChanCore {
         let p2 = format!("/{clean_board}/ - Thread #{thread_no}");
         let p3 = format!("/{clean_board}/thread/{thread_no}");
         let p4 = format!("/{clean_board}/{thread_no}");
-        trimmed.eq_ignore_ascii_case(&p1)
-            || trimmed.eq_ignore_ascii_case(&p2)
-            || trimmed.eq_ignore_ascii_case(&p3)
-            || trimmed.eq_ignore_ascii_case(&p4)
+        stripped.eq_ignore_ascii_case(&p1)
+            || stripped.eq_ignore_ascii_case(&p2)
+            || stripped.eq_ignore_ascii_case(&p3)
+            || stripped.eq_ignore_ascii_case(&p4)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn sync_loaded_thread_tab_title(
+        &self,
         tabs: &mut PluginTabStore<TabSession>,
         topo: ChanTopology<'_>,
         out: &mut ChanOutcome,
@@ -83,7 +85,9 @@ impl ChanCore {
             return;
         }
         let is_private = topo.is_tab_private(tab_id) || tabs.is_tab_private(tab_id);
-        let next_title = thread.default_tab_title(board_code, thread_no);
+        let site_id = self.tab_site_id(topo, Some(tab_id));
+        let base_title = thread.default_tab_title(board_code, thread_no);
+        let next_title = self.format_site_tab_title(&site_id, &base_title);
         tabs.entry_or_default(tab_id, is_private)
             .set_last_auto_thread_title(Some(next_title.clone()));
         if next_title != cur {
@@ -191,7 +195,7 @@ impl ChanCore {
                     expected_board,
                     prepared.board_you_posts.clone(),
                 );
-                Self::sync_loaded_thread_tab_title(
+                self.sync_loaded_thread_tab_title(
                     tabs,
                     topo,
                     out,
@@ -283,9 +287,10 @@ impl ChanCore {
                 && let Some((ref expected_board, actual_thread_no)) = resolved_board_and_tno
             {
                 let existing_in_ram = tabs.get(tab_id).and_then(|s| s.thread_data().cloned());
+                let tab_repo = self.scoped_repo_for_tab(tabs, topo, tab_id);
                 if is_auto_update {
                     return crate::core::tasks::fetch_thread_auto_update(
-                        self.repo.scoped(is_private),
+                        tab_repo,
                         existing_in_ram,
                         tab_id,
                         expected_board,
@@ -294,7 +299,7 @@ impl ChanCore {
                     );
                 }
                 return fetch_thread_with_existing(
-                    self.repo.scoped(is_private),
+                    tab_repo,
                     existing_in_ram,
                     tab_id,
                     expected_board,
@@ -320,8 +325,14 @@ impl ChanCore {
                 };
                 if let Some((ref expected_board, actual_thread_no)) = resolved_board_and_tno {
                     if !is_private {
+                        let tab_site = self.tab_site_id(topo, Some(tab_id));
                         let arc_t = std::sync::Arc::new(remote_thread.clone());
-                        self.index_public_thread(expected_board, actual_thread_no, &arc_t);
+                        self.repo.index_public_thread_for_site(
+                            &tab_site,
+                            expected_board,
+                            actual_thread_no,
+                            &arc_t,
+                        );
                     }
                     self.apply_prepared_single_board_you_posts(
                         tabs,
@@ -363,7 +374,7 @@ impl ChanCore {
                 if let (Some((expected_board, actual_thread_no)), Some(loaded_thread)) =
                     (resolved_board_and_tno.as_ref(), loaded_for_title.as_ref())
                 {
-                    Self::sync_loaded_thread_tab_title(
+                    self.sync_loaded_thread_tab_title(
                         tabs,
                         topo,
                         out,
@@ -506,7 +517,7 @@ impl ChanCore {
                 if let Some((ref expected_board, actual_thread_no, ref cached_thread)) =
                     cached_for_title
                 {
-                    Self::sync_loaded_thread_tab_title(
+                    self.sync_loaded_thread_tab_title(
                         tabs,
                         topo,
                         out,
@@ -758,17 +769,23 @@ impl ChanCore {
                 PluginTask::none()
             }
             PostStreamMessage::BackToBoard => {
-                if let Some(TabKind::View(ChanRoute::Thread { board_code, .. })) = active_kind {
+                if let Some(TabKind::View(
+                    ref cur_route @ ChanRoute::Thread { ref board_code, .. },
+                )) = active_kind
+                {
+                    let site_id = self.route_site_id(cur_route);
                     let clean_board = board_code.trim_matches('/').to_lowercase();
+                    let title = self
+                        .format_site_tab_title(&site_id, &format!("/{}/ - Board", clean_board));
                     out.nav_actions.push((
                         None,
                         NavAction::FocusOrOpen {
                             route: ChanRoute::Board {
-                                board_code: clean_board.clone(),
+                                board_code: clean_board,
                                 page: 1,
-                                site: self.settings.default_site_config().name.clone(),
+                                site: site_id.as_str().to_string(),
                             },
-                            title: format!("/{}/ - Board", clean_board),
+                            title,
                             focus: true,
                         },
                     ));
@@ -820,7 +837,7 @@ impl ChanCore {
                         .post_with_context_by_no(&kind, post_no)
                         .filter(|(p, _, _)| p.has_file());
                     if let Some((post, thread_no, board_code)) = post_ctx {
-                        let scoped_repo = self.repo.scoped(is_private);
+                        let scoped_repo = self.scoped_repo_for_tab(tabs, topo, id);
                         if let Some(target) =
                             scoped_repo.resolve_thread_media(&board_code, thread_no, &post)
                         {
@@ -1028,7 +1045,7 @@ impl ChanCore {
                             self.open_cross_thread_tab(topo, out, clean_board, t_no, Some(post_key))
                         } else {
                             crate::core::tasks::resolve_cross_thread_right_click(
-                                self.repo.scoped(is_private),
+                                self.scoped_repo_for_tab(tabs, topo, id),
                                 id,
                                 clean_board,
                                 post_key,

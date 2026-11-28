@@ -107,8 +107,7 @@ impl ChanCore {
         tab_id: TabId,
         outcome: MediaToggleOutcome,
     ) -> PluginTask<Message> {
-        let is_private = self.is_tab_private(tabs, topo, tab_id);
-        let scoped_repo = self.repo.scoped(is_private);
+        let scoped_repo = self.scoped_repo_for_tab(tabs, topo, tab_id);
         match outcome {
             MediaToggleOutcome::None | MediaToggleOutcome::Collapsed => PluginTask::none(),
             MediaToggleOutcome::OpenVideo {

@@ -7,8 +7,8 @@ use bough_runtime::MediaStore;
 use egui::{CornerRadius, Image, RichText, Sense, Ui, Vec2};
 
 pub use crate::core::geometry::{country_code_to_emoji, format_filesize, format_post_file_info};
-use crate::model::api::post::Post;
-use crate::model::repository::{ChanRepository, MediaQuery};
+use crate::model::api::post::{MediaRef, Post};
+use crate::model::repository::ChanRepository;
 
 /// Parameters configuring a [`CardMedia`] instance for a post or nested reply.
 #[derive(Clone, Copy)]
@@ -61,22 +61,13 @@ pub fn configure_egui_post_media(cfg: EguiPostMediaConfig<'_>) -> Option<CardMed
         CardMediaKind::StaticImage
     };
 
-    let thumb_key = cfg.repo.peek_media(
-        cfg.is_private,
-        MediaQuery::ThreadThumbnail {
-            board: cfg.board_code,
-            thread_no: cfg.thread_no,
-            post,
-        },
-    );
+    let thumb_key = cfg
+        .repo
+        .peek_media(cfg.is_private, &post.thread_thumb_ref(cfg.board_code, cfg.thread_no));
     let full_key = if cfg.expansion_mode.is_expanded() && !is_video {
         cfg.repo.peek_media(
             cfg.is_private,
-            MediaQuery::ThreadOriginal {
-                board: cfg.board_code,
-                thread_no: cfg.thread_no,
-                post,
-            },
+            &post.thread_original_ref(cfg.board_code, cfg.thread_no),
         )
     } else {
         None
@@ -132,7 +123,8 @@ pub fn render_country_flag_badge(
     palette: &AppPalette,
 ) {
     let scale = font_scale.clamp(0.5, 3.0);
-    let flag_key = repo.peek_media(is_private, MediaQuery::CountryFlag { code });
+    let f_ref = MediaRef::flag(Some(repo.site().id.clone()), code);
+    let flag_key = repo.peek_media(is_private, &f_ref);
     let resp = if let Some(ref key) = flag_key
         && media_store.is_media_available(key.clone())
     {
@@ -157,5 +149,69 @@ pub fn render_country_flag_badge(
     };
     if let Some(cname) = country_name.filter(|s| !s.is_empty()) {
         resp.on_hover_text(format!("{cname} ({code})"));
+    }
+}
+
+/// Renders a post's country or custom LynxChan flag badge (`post.flag_ref()` / `post.country`),
+/// displaying the country/flag name on hover.
+#[allow(clippy::too_many_arguments)]
+pub fn render_post_flag_badge(
+    ui: &mut Ui,
+    tab_id: Option<TabId>,
+    repo: &ChanRepository,
+    is_private: bool,
+    media_store: &MediaStore,
+    post: &Post,
+    font_scale: f32,
+    palette: &AppPalette,
+) {
+    let Some(f_ref) = post.flag_ref() else {
+        if let Some(ref code) = post.country {
+            render_country_flag_badge(
+                ui,
+                tab_id,
+                repo,
+                is_private,
+                media_store,
+                code,
+                post.country_name.as_deref(),
+                font_scale,
+                palette,
+            );
+        }
+        return;
+    };
+    let scale = font_scale.clamp(0.5, 3.0);
+    let flag_key = repo.peek_media(is_private, &f_ref);
+    let resp = if let Some(ref key) = flag_key
+        && media_store.is_media_available(key.clone())
+    {
+        if let Some(tid) = tab_id {
+            bough_egui::record_tab_private_media(ui.ctx(), tid, key);
+        }
+        let uri = media_key_to_uri(key);
+        ui.add(
+            Image::from_uri(uri)
+                .texture_options(trilinear_mipmap_texture_options())
+                .fit_to_exact_size(Vec2::new((16.0 * scale).round(), (11.0 * scale).round()))
+                .corner_radius(CornerRadius::same(1))
+                .sense(Sense::hover()),
+        )
+    } else if let Some(ref code) = post.country {
+        let emoji = country_code_to_emoji(code);
+        ui.label(
+            RichText::new(emoji)
+                .size((11.0 * scale).round())
+                .color(palette.text_secondary),
+        )
+    } else {
+        return;
+    };
+    if let Some(cname) = post.country_name.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(ref code) = post.country {
+            resp.on_hover_text(format!("{cname} ({code})"));
+        } else {
+            resp.on_hover_text(cname);
+        }
     }
 }

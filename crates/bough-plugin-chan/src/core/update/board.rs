@@ -137,19 +137,25 @@ impl ChanCore {
             BoardMessage::NextPage => {
                 if let Some((
                     active_id,
-                    TabKind::View(ChanRoute::Board {
-                        board_code,
-                        page,
-                        site,
-                    }),
+                    TabKind::View(
+                        ref cur_route @ ChanRoute::Board {
+                            ref board_code,
+                            page,
+                            ..
+                        },
+                    ),
                 )) = Self::active_tab_kind(topo)
                 {
+                    let site_id = self.route_site_id(cur_route);
                     let next_page = page + 1;
-                    let new_title = format!("/{}/ - Page {}", board_code, next_page);
+                    let new_title = self.format_site_tab_title(
+                        &site_id,
+                        &format!("/{}/ - Page {}", board_code, next_page),
+                    );
                     let new_route = ChanRoute::Board {
-                        board_code,
+                        board_code: board_code.clone(),
                         page: next_page,
-                        site,
+                        site: site_id.as_str().to_string(),
                     };
                     out.route_updates.push(RouteInPlaceUpdate {
                         tab_id: active_id,
@@ -168,24 +174,28 @@ impl ChanCore {
             BoardMessage::PrevPage => {
                 if let Some((
                     active_id,
-                    TabKind::View(ChanRoute::Board {
-                        board_code,
-                        page,
-                        site,
-                    }),
+                    TabKind::View(
+                        ref cur_route @ ChanRoute::Board {
+                            ref board_code,
+                            page,
+                            ..
+                        },
+                    ),
                 )) = Self::active_tab_kind(topo)
                     && page > 1
                 {
+                    let site_id = self.route_site_id(cur_route);
                     let prev_page = page - 1;
-                    let title = if prev_page == 1 {
+                    let base_title = if prev_page == 1 {
                         format!("/{}/ - Index", board_code)
                     } else {
                         format!("/{}/ - Page {}", board_code, prev_page)
                     };
+                    let title = self.format_site_tab_title(&site_id, &base_title);
                     let new_route = ChanRoute::Board {
-                        board_code,
+                        board_code: board_code.clone(),
                         page: prev_page,
-                        site,
+                        site: site_id.as_str().to_string(),
                     };
                     out.route_updates.push(RouteInPlaceUpdate {
                         tab_id: active_id,

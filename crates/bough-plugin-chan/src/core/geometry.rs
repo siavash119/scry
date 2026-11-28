@@ -82,6 +82,18 @@ pub fn source_thread_badge(
     }
 }
 
+/// Builds a `/{board}/` origin-board header badge for `MultiBoard` cards using compact single-row badge metrics.
+pub fn origin_board_badge(board_code: &str, font_scale: f32) -> PostHeaderBadge<'static> {
+    let clean = board_code.trim().trim_matches('/').to_ascii_lowercase();
+    let (font_size, horizontal_padding) = post_badge_metrics(font_scale);
+    PostHeaderBadge {
+        kind: PostBadgeKind::SourceThread,
+        label: Cow::Owned(format!("/{clean}/")),
+        font_size,
+        horizontal_padding,
+    }
+}
+
 /// Projects the ordered list of status badges (`(You)`, `↩ (You)`, `OP`, `📌 Sticky`, `Archive`,
 /// `🗑 Deleted`) for `post` using canonical single-row badge metrics.
 pub fn project_post_status_badges(

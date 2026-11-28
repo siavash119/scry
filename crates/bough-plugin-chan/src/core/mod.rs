@@ -82,8 +82,10 @@ pub struct ChanCore {
     pub latest_private_clipboard_screenshot: Option<(u64, u64)>,
     pub private_screenshot_epoch: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub plugin_ctx: Option<PluginContext>,
-    pub pending_route_target_posts: HashMap<(String, u64), u64>,
-    pub pending_post_url_lookups: std::collections::HashSet<(String, u64)>,
+    pub pending_route_target_posts:
+        HashMap<(crate::model::api::SiteId, String, u64), u64>,
+    pub pending_post_url_lookups:
+        std::collections::HashSet<(crate::model::api::SiteId, String, u64)>,
 }
 
 impl Default for ChanCore {
@@ -455,6 +457,49 @@ impl ChanCore {
         Some((id, Self::tab_kind(topo, id)?))
     }
 
+    /// Resolves the normalized [`SiteId`](crate::model::api::SiteId) for a [`ChanRoute`] against `self.settings.site_registry`.
+    pub fn route_site_id(&self, route: &ChanRoute) -> crate::model::api::SiteId {
+        match route {
+            ChanRoute::Board { site, .. }
+            | ChanRoute::Thread { site, .. }
+            | ChanRoute::Catalog { site, .. } => {
+                if site.trim().is_empty() {
+                    crate::model::api::SiteId::four_chan()
+                } else {
+                    self.settings
+                        .site_registry
+                        .resolve_site_alias(site)
+                        .or_else(|| route.effective_site_id())
+                        .unwrap_or_else(|| self.settings.site_registry.default_site.clone())
+                }
+            }
+            ChanRoute::Archive { .. } | ChanRoute::Custom { .. } => {
+                self.settings.site_registry.default_site.clone()
+            }
+        }
+    }
+
+    /// Resolves the [`SiteId`](crate::model::api::SiteId) of `tab_id` from live topology, falling back to `default_site`.
+    pub fn tab_site_id(
+        &self,
+        topo: ChanTopology<'_>,
+        tab_id: Option<TabId>,
+    ) -> crate::model::api::SiteId {
+        tab_id
+            .and_then(|id| topo.route(id))
+            .map(|r| self.route_site_id(r))
+            .unwrap_or_else(|| self.settings.site_registry.default_site.clone())
+    }
+
+    /// Formats a tab title prefixed with `[<site>] ` when `site_id != default_site`.
+    pub fn format_site_tab_title(
+        &self,
+        site_id: &crate::model::api::SiteId,
+        base_title: &str,
+    ) -> String {
+        self.settings.site_registry.format_tab_title(site_id, base_title)
+    }
+
     pub fn is_replaceable_blank(topo: ChanTopology<'_>, tab_id: TabId) -> bool {
         topo.workspace
             .get_tab(tab_id)
@@ -528,15 +573,18 @@ impl ChanCore {
                 .is_some_and(|id| self.is_tab_private(tabs, topo, id))
     }
 
-    /// Returns a capability-scoped [`ScopedChanRepo`] for `tab_id` (`Private` when `tab_id` is
-    /// private so `ArchiveStore` disk reads/writes and SQLite `(You)` queries are unrepresentable).
+    /// Returns a capability- and site-scoped [`ScopedChanRepo`] for `tab_id` (`Private` when
+    /// `tab_id` is private so `ArchiveStore` disk reads/writes and SQLite `(You)` queries are
+    /// unrepresentable).
     pub fn scoped_repo_for_tab(
         &self,
         tabs: &PluginTabStore<TabSession>,
         topo: ChanTopology<'_>,
         tab_id: TabId,
     ) -> ScopedChanRepo {
-        self.repo.scoped(self.is_tab_private(tabs, topo, tab_id))
+        let site_id = self.tab_site_id(topo, Some(tab_id));
+        self.repo
+            .scoped_for_site(&site_id, self.is_tab_private(tabs, topo, tab_id))
     }
 
     pub(crate) fn index_public_thread(
@@ -568,7 +616,8 @@ impl ChanCore {
         use crate::model::session::CrossQuoteState;
 
         let is_private = self.is_tab_private(tabs, topo, tab_id);
-        let scoped = self.repo.scoped(is_private);
+        let site_id = self.tab_site_id(topo, Some(tab_id));
+        let scoped = self.repo.scoped_for_site(&site_id, is_private);
         let clean_board = ChanRepository::clean_board(&board_code);
         let raw_no = decode_archive_subpost_key(post_key)
             .map(|(n, _)| n)
@@ -582,7 +631,7 @@ impl ChanCore {
             })
         } else {
             self.repo
-                .is_public_negative_cross_post(&clean_board, raw_no)
+                .is_public_negative_cross_post_for_site(&site_id, &clean_board, raw_no)
         };
         if is_negatively_cached {
             let st = tabs.entry_or_default(tab_id, is_private);
@@ -604,7 +653,8 @@ impl ChanCore {
                     })
                 })
             } else {
-                self.repo.lookup_public_post_thread_no(&clean_board, raw_no)
+                self.repo
+                    .lookup_public_post_thread_no_for_site(&site_id, &clean_board, raw_no)
             }
         });
 
@@ -616,11 +666,15 @@ impl ChanCore {
                 return Some(arc);
             }
             if !is_private {
-                if let Some(arc) = self.repo.get_public_cross_thread(&clean_board, t_no) {
+                if let Some(arc) =
+                    self.repo
+                        .get_public_cross_thread_for_site(&site_id, &clean_board, t_no)
+                {
                     return Some(arc);
                 }
                 for open in topo.open_tabs() {
                     if !open.is_private
+                        && self.route_site_id(open.route) == site_id
                         && let ChanRoute::Thread {
                             board_code: ref b,
                             thread_no: open_t,
@@ -639,7 +693,10 @@ impl ChanCore {
 
         if let (Some(t_no), Some(th_arc)) = (resolved_thread_no, cached_arc) {
             let public_byou = (!is_private)
-                .then(|| self.repo.get_public_board_you_posts_arc(&clean_board))
+                .then(|| {
+                    self.repo
+                        .get_public_board_you_posts_arc_for_site(&site_id, &clean_board)
+                })
                 .flatten();
             let has_board_you = is_private || public_byou.is_some();
             if th_arc.find_post(post_key).is_some() && has_board_you {
@@ -662,7 +719,7 @@ impl ChanCore {
             if th_arc.is_dead() && th_arc.external_archive_synced {
                 if !is_private {
                     self.repo
-                        .insert_public_negative_cross_post(&clean_board, raw_no);
+                        .insert_public_negative_cross_post_for_site(&site_id, &clean_board, raw_no);
                 }
                 let st = tabs.entry_or_default(tab_id, is_private);
                 if is_private {
@@ -905,43 +962,59 @@ impl ChanCore {
         topo: ChanTopology<'_>,
     ) -> PathBuf {
         let storage_dir = self.settings.storage_directory.clone();
-        let resolve_dir = |board: &str, op_time: u64, thread_no: u64| -> PathBuf {
-            if self.repo.maintenance().storage_dir() == storage_dir {
-                self.repo.resolve_thread_dir(board, op_time, thread_no)
-            } else {
-                crate::model::archive_store::ArchiveStore::new(&storage_dir)
-                    .resolve_thread_dir(board, op_time, thread_no)
-            }
-        };
+        let resolve_dir =
+            |site_id: &crate::model::api::SiteId, board: &str, op_time: u64, thread_no: u64| -> PathBuf {
+                if self.repo.maintenance().storage_dir() == storage_dir {
+                    self.repo
+                        .for_site(site_id)
+                        .resolve_thread_dir(board, op_time, thread_no)
+                } else {
+                    crate::model::archive_store::ArchiveStore::with_site(&storage_dir, site_id.clone())
+                        .resolve_thread_dir(board, op_time, thread_no)
+                }
+            };
         if let Some((active_id, kind)) = Self::active_tab_kind(topo) {
             match kind {
-                TabKind::View(ChanRoute::Thread {
-                    board_code,
-                    thread_no,
-                    ..
-                }) => {
+                TabKind::View(
+                    ref route @ ChanRoute::Thread {
+                        ref board_code,
+                        thread_no,
+                        ..
+                    },
+                ) => {
+                    let site_id = self.route_site_id(route);
                     let op_time = tabs
                         .get(active_id)
                         .and_then(|s| s.thread_data())
                         .and_then(|t| t.op().map(|op| op.time))
                         .unwrap_or(1729324800);
-                    resolve_dir(&board_code, op_time, thread_no)
+                    resolve_dir(&site_id, board_code, op_time, thread_no)
                 }
-                TabKind::View(ChanRoute::Board { board_code, .. }) => {
-                    storage_dir.join(ChanRepository::clean_board(&board_code))
+                TabKind::View(ref route @ ChanRoute::Board { ref board_code, .. }) => {
+                    let site_id = self.route_site_id(route);
+                    storage_dir
+                        .join(site_id.as_str())
+                        .join(ChanRepository::clean_board(board_code))
                 }
                 TabKind::Container => {
                     if let Some(state) = tabs.get(active_id)
                         && let Some(item) = state.merged_posts().get(state.focused_idx())
                     {
-                        resolve_dir(&item.board_code, item.post.time, item.thread_no)
+                        let site_id = item
+                            .post
+                            .site_id
+                            .clone()
+                            .unwrap_or_else(|| self.settings.site_registry.default_site.clone());
+                        resolve_dir(&site_id, &item.board_code, item.post.time, item.thread_no)
                     } else {
                         storage_dir
                     }
                 }
                 TabKind::View(ChanRoute::Archive { board_code }) => {
                     if let Some(b) = board_code {
-                        storage_dir.join(ChanRepository::clean_board(&b))
+                        storage_dir
+                            .join(self.settings.site_registry.default_site.as_str())
+                            .join(ChanRepository::clean_board(&b))
                     } else {
                         storage_dir
                     }

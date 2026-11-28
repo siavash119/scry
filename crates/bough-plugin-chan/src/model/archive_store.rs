@@ -2,11 +2,15 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use crate::model::api::post::Post;
+use crate::model::api::endpoint::SiteId;
+use crate::model::api::post::{MediaRef, Post, PostAttachment, sanitize_flag_id};
 use crate::model::api::{parse_thread, IndexPage, Thread};
 use crate::model::db::ArchiveDatabase;
 
-type ThreadDirKey = (String, u64);
+type ThreadDirKey = (SiteId, String, u64);
+
+const THUMB_EXTENSIONS: &[&str] = &[".jpg", ".webp", ".png", ".gif", ".bmp"];
+const FLAG_EXTENSIONS: &[&str] = &[".gif", ".png", ".webp", ".jpg"];
 
 #[derive(Debug, Default)]
 struct ArchiveCaches {
@@ -31,21 +35,45 @@ pub struct ArchivedThreadSummary {
     pub image_count: usize,
 }
 
-/// Deep module owning local archive path layout (`{storage_dir}/{board}/{YYYY-MM}/{thread_no}/`),
-/// magic-byte media validation, board-index thumbnail promotion, atomic `.part` file writes,
+/// Deep module owning uniform multi-site local archive path layout
+/// (`{storage_dir}/{site_id}/{board}/{YYYY-MM}/{thread_no}/`), magic-byte media validation &
+/// extension sniffing, board-index thumbnail promotion, atomic `.part` file writes,
 /// instance-owned directory/media caches, and SQLite `archive.db` coordination.
 #[derive(Debug, Clone)]
 pub struct ArchiveStore {
     storage_dir: PathBuf,
+    site_id: SiteId,
     caches: Arc<ArchiveCaches>,
 }
 
 impl ArchiveStore {
     pub fn new(storage_dir: impl Into<PathBuf>) -> Self {
+        Self::with_site(storage_dir, SiteId::four_chan())
+    }
+
+    pub fn with_site(storage_dir: impl Into<PathBuf>, site_id: SiteId) -> Self {
         Self {
             storage_dir: storage_dir.into(),
+            site_id,
             caches: Arc::new(ArchiveCaches::default()),
         }
+    }
+
+    /// Returns a cloned handle sharing the underlying `storage_dir` and `ArchiveCaches` but bound to `site_id`.
+    pub fn with_site_id(&self, site_id: &SiteId) -> Self {
+        Self {
+            storage_dir: self.storage_dir.clone(),
+            site_id: site_id.clone(),
+            caches: Arc::clone(&self.caches),
+        }
+    }
+
+    pub fn site_id(&self) -> &SiteId {
+        &self.site_id
+    }
+
+    pub fn site_root(&self) -> PathBuf {
+        self.storage_dir.join(self.site_id.as_str())
     }
 
     pub fn root(&self) -> &Path {
@@ -111,12 +139,34 @@ impl ArchiveStore {
     }
 
     /// Returns true if a local media file exists on disk, is non-empty, is not a mock placeholder,
-    /// and begins with valid magic bytes (JPEG, PNG, GIF, WEBP, WebM, MP4).
+    /// and begins with valid magic bytes (JPEG, PNG, GIF, WEBP, BMP, OGG, WebM, MP4, SVG).
     pub fn is_real_media_file(path: &Path) -> bool {
         Self::check_magic_bytes_on_disk(path)
     }
 
-    /// Checks whether `path` is a valid media file, consulting this store's positive/negative caches.
+    /// Returns true if a local attachment file exists on disk and passes magic-byte validation
+    /// (or non-empty UTF-8 text validation when declared with `.txt` extension).
+    pub fn is_real_attachment_file(path: &Path) -> bool {
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("txt"))
+        {
+            use std::io::Read;
+            if let Ok(mut file) = std::fs::File::open(path)
+                && let Ok(meta) = file.metadata()
+                && meta.len() > 0
+            {
+                let mut buf = [0u8; 512];
+                let n = file.read(&mut buf).unwrap_or(0);
+                return Self::is_valid_attachment_bytes(&buf[..n], ".txt");
+            }
+            return false;
+        }
+        Self::check_magic_bytes_on_disk(path)
+    }
+
+    /// Checks whether `path` is a valid media/attachment file, consulting this store's positive/negative caches.
     pub fn is_valid_media(&self, path: &Path) -> bool {
         if let Ok(valid) = self.caches.valid_media.read()
             && valid.contains(path)
@@ -128,7 +178,7 @@ impl ArchiveStore {
         {
             return false;
         }
-        let is_valid = Self::check_magic_bytes_on_disk(path);
+        let is_valid = Self::is_real_attachment_file(path);
         if is_valid {
             if let Ok(mut valid) = self.caches.valid_media.write() {
                 valid.insert(path.to_path_buf());
@@ -142,19 +192,68 @@ impl ArchiveStore {
         is_valid
     }
 
-    /// Validates magic bytes on an in-memory slice (JPEG, PNG, GIF, WEBP, WebM, MP4).
+    /// Sniffs the canonical media file extension (including leading dot) from magic bytes.
+    pub fn sniff_media_extension(bytes: &[u8]) -> Option<&'static str> {
+        if bytes.is_empty() || bytes.windows(4).any(|w| w == b"Mock") {
+            return None;
+        }
+        if bytes.starts_with(b"\xFF\xD8\xFF") {
+            Some(".jpg")
+        } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Some(".png")
+        } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+            Some(".gif")
+        } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+            Some(".webp")
+        } else if bytes.len() >= 14 && bytes.starts_with(b"BM") {
+            Some(".bmp")
+        } else if bytes.starts_with(b"OggS") {
+            Some(".ogg")
+        } else if bytes.starts_with(b"\x1A\x45\xDF\xA3") {
+            Some(".webm")
+        } else if bytes.len() >= 8 && &bytes[4..8] == b"ftyp" {
+            Some(".mp4")
+        } else if Self::is_svg_bytes(bytes) {
+            Some(".svg")
+        } else {
+            None
+        }
+    }
+
+    fn is_svg_bytes(bytes: &[u8]) -> bool {
+        let head = &bytes[..bytes.len().min(256)];
+        std::str::from_utf8(head).is_ok_and(|s| {
+            let t = s.trim_start_matches('\u{feff}').trim_start();
+            t.starts_with("<svg") || (t.starts_with("<?xml") && t.contains("<svg"))
+        })
+    }
+
+    /// Validates magic bytes on an in-memory slice (JPEG, PNG, GIF, WEBP, BMP, OGG, WebM, MP4, SVG).
     pub fn check_magic_bytes_slice(bytes: &[u8]) -> bool {
+        Self::sniff_media_extension(bytes).is_some()
+    }
+
+    /// Validates an attachment slice against its declared extension (supporting `.txt` plain text
+    /// attachments on LynxChan boards while preserving strict binary magic-byte checks for images/media).
+    pub fn is_valid_attachment_bytes(bytes: &[u8], declared_ext: &str) -> bool {
         if bytes.is_empty() || bytes.windows(4).any(|w| w == b"Mock") {
             return false;
         }
-        bytes.starts_with(b"\xFF\xD8\xFF") // JPEG
-            || bytes.starts_with(b"\x89PNG\r\n\x1a\n") // PNG
-            || bytes.starts_with(b"GIF87a") // GIF87a
-            || bytes.starts_with(b"GIF89a") // GIF89a
-            || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP") // WEBP
-            || bytes.starts_with(b"\x1A\x45\xDF\xA3") // WebM / MKV
-            || (bytes.len() >= 12 && &bytes[4..12] == b"ftypmp42") // MP4
-            || (bytes.len() >= 8 && &bytes[4..8] == b"ftyp") // MP4 / MOV generic
+        if declared_ext.trim().trim_start_matches('.').eq_ignore_ascii_case("txt") {
+            let check_len = {
+                let mut end = bytes.len().min(512);
+                while end > 0 && (bytes[end - 1] & 0b1100_0000) == 0b1000_0000 {
+                    end -= 1;
+                }
+                if end > 0 && bytes[end - 1] >= 0x80 && std::str::from_utf8(&bytes[..end]).is_err() {
+                    end - 1
+                } else {
+                    bytes.len().min(512)
+                }
+            };
+            return check_len > 0 && std::str::from_utf8(&bytes[..check_len]).is_ok();
+        }
+        Self::check_magic_bytes_slice(bytes)
     }
 
     fn check_magic_bytes_on_disk(path: &Path) -> bool {
@@ -165,7 +264,7 @@ impl ArchiveStore {
             if meta.len() == 0 {
                 return false;
             }
-            let mut buf = [0u8; 16];
+            let mut buf = [0u8; 256];
             let n = file.read(&mut buf).unwrap_or(0);
             return Self::check_magic_bytes_slice(&buf[..n]);
         }
@@ -203,11 +302,15 @@ impl ArchiveStore {
     pub fn write_media_file(&self, dest: &Path, bytes: &[u8]) -> Result<(), String> {
         let res = Self::write_atomic(dest, bytes);
         if res.is_ok() {
+            let declared_ext = dest
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("");
             if let Ok(mut neg) = self.caches.negative_media.write() {
                 neg.remove(dest);
             }
             if let Ok(mut valid) = self.caches.valid_media.write() {
-                if Self::check_magic_bytes_slice(bytes) {
+                if Self::is_valid_attachment_bytes(bytes, declared_ext) {
                     valid.insert(dest.to_path_buf());
                 } else {
                     valid.remove(dest);
@@ -216,6 +319,41 @@ impl ArchiveStore {
             self.invalidate_negative_caches();
         }
         res
+    }
+
+    /// Sniffs the image extension from `bytes` (defaulting to `.jpg`) and atomically writes an
+    /// extensionless thumbnail stem (e.g. `t_{sha256}`) into `thumb_dir/{stem}.{sniffed_ext}`.
+    pub fn write_sniffed_thumbnail(
+        &self,
+        thumb_dir: &Path,
+        stem_or_filename: &str,
+        bytes: &[u8],
+    ) -> Result<PathBuf, String> {
+        let ext = Self::sniff_media_extension(bytes).unwrap_or(".jpg");
+        let clean_stem = strip_known_thumb_ext(stem_or_filename);
+        let dest = thumb_dir.join(format!("{clean_stem}{ext}"));
+        self.write_media_file(&dest, bytes)?;
+        Ok(dest)
+    }
+
+    /// Persists a verbatim HTTP `Last-Modified` validator string for `(self.site_id, url)` in `archive.db`.
+    pub fn save_http_validator(&self, url: &str, last_modified: &str) {
+        if last_modified.trim().is_empty() {
+            return;
+        }
+        if let Ok(db) = self.open_db() {
+            let _ = db.upsert_http_validator(self.site_id.as_str(), url, last_modified);
+        }
+    }
+
+    /// Loads a persisted verbatim HTTP `Last-Modified` validator string for `(self.site_id, url)`.
+    pub fn load_http_validator(&self, url: &str) -> Option<String> {
+        if !self.storage_dir.join("archive.db").exists() {
+            return None;
+        }
+        self.open_db()
+            .ok()
+            .and_then(|db| db.get_http_validator(self.site_id.as_str(), url).ok().flatten())
     }
 
     /// Returns the RFC 7231 / HTTP-date string for a file's last modified time if it exists.
@@ -229,11 +367,15 @@ impl ArchiveStore {
         }
     }
 
-    /// Returns the dedicated folder path for archiving a specific thread under `{storage_dir}/{board}/{YYYY-MM}/{thread_no}`.
+    /// Returns the dedicated folder path for archiving a specific thread under
+    /// `{storage_dir}/{site_id}/{board}/{YYYY-MM}/{thread_no}`.
     pub fn thread_dir(&self, board: &str, op_time: u64, thread_no: u64) -> PathBuf {
         let clean = Self::clean_board(board);
         let ym = Self::year_month_from_timestamp(op_time);
-        self.storage_dir.join(clean).join(ym).join(thread_no.to_string())
+        self.site_root()
+            .join(clean)
+            .join(ym)
+            .join(thread_no.to_string())
     }
 
     /// Returns the dedicated subfolder for thumbnails inside a thread archive folder.
@@ -242,7 +384,7 @@ impl ArchiveStore {
     }
 
     /// Returns the dedicated subfolder for screenshots inside a thread archive folder:
-    /// `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/screenshots/`.
+    /// `{storage_dir}/{site_id}/{board}/{YYYY-MM}/{thread_no}/screenshots/`.
     pub fn thread_screenshots_dir(&self, board: &str, op_time: u64, thread_no: u64) -> PathBuf {
         self.thread_dir(board, op_time, thread_no).join("screenshots")
     }
@@ -265,10 +407,11 @@ impl ArchiveStore {
         self.storage_dir.join("screenshots")
     }
 
-    /// Finds the existing thread archive directory for a thread by scanning `{board}/{YYYY-MM}/{thread_no}` subfolders.
+    /// Finds the existing thread archive directory for a thread by scanning
+    /// `{storage_dir}/{site_id}/{board}/{YYYY-MM}/{thread_no}` subfolders.
     pub fn find_thread_dir(&self, board: &str, thread_no: u64) -> Option<PathBuf> {
         let clean = Self::clean_board(board);
-        let key = (clean.clone(), thread_no);
+        let key = (self.site_id.clone(), clean.clone(), thread_no);
         if let Ok(cache) = self.caches.thread_dirs.read()
             && let Some(cached) = cache.get(&key)
         {
@@ -280,7 +423,7 @@ impl ArchiveStore {
             return None;
         }
 
-        let board_dir = self.storage_dir.join(clean);
+        let board_dir = self.site_root().join(clean);
         let Some(entries) = std::fs::read_dir(&board_dir).ok() else {
             if let Ok(mut missing) = self.caches.missing_thread_dirs.write() {
                 missing.insert(key);
@@ -321,8 +464,11 @@ impl ArchiveStore {
             .unwrap_or_else(|| self.thread_dir(board, fallback_time, thread_no))
     }
 
-    /// Returns the canonical filename (`{tim}{ext}`) for a post's original media.
+    /// Returns the canonical filename (`{tim}{ext}` or `{sha256}{ext}`) for a post's primary original media.
     pub fn post_original_filename(post: &Post) -> String {
+        if let Some(first) = post.attachments.first() {
+            return first.original_filename();
+        }
         let tim = post.tim.unwrap_or(post.no);
         let ext = post.ext.as_deref().unwrap_or(".jpg");
         let clean_ext = if ext.starts_with('.') {
@@ -333,39 +479,41 @@ impl ArchiveStore {
         format!("{}{}", tim, clean_ext)
     }
 
-    /// Returns the canonical target path for a post's original media file inside its thread archive directory.
+    /// Returns the canonical target path for a post's primary original media file inside its thread archive directory.
     pub fn post_original_path(&self, board: &str, thread_no: u64, post: &Post) -> PathBuf {
-        self.resolve_thread_dir(board, post.time, thread_no)
+        self.resolve_thread_dir(post.effective_board(board), post.time, thread_no)
             .join(Self::post_original_filename(post))
     }
 
     /// Returns the dedicated directory for storing/retrieving original media in board view:
-    /// `{storage_dir}/{board}/{year_month}/index/`
+    /// `{storage_dir}/{site_id}/{board}/{year_month}/index/`
     pub fn board_index_media_dir(&self, board: &str, year_month: &str) -> PathBuf {
         let clean = Self::clean_board(board);
-        self.storage_dir.join(clean).join(year_month).join("index")
+        self.site_root().join(clean).join(year_month).join("index")
     }
 
     /// Returns the dedicated thumbnails directory for board view:
-    /// `{storage_dir}/{board}/{year_month}/index/thumbnails/`
+    /// `{storage_dir}/{site_id}/{board}/{year_month}/index/thumbnails/`
     pub fn board_index_thumbnails_dir(&self, board: &str, year_month: &str) -> PathBuf {
         self.board_index_media_dir(board, year_month).join("thumbnails")
     }
 
-    /// Returns the dedicated directory for storing country flag icons: `{storage_dir}/flags/`.
+    /// Returns the dedicated directory for storing country/custom flag icons:
+    /// `{storage_dir}/{site_id}/flags/`.
     pub fn flags_dir(&self) -> PathBuf {
-        self.storage_dir.join("flags")
+        self.site_root().join("flags")
     }
 
-    /// Returns the local filesystem path for a country flag icon: `{storage_dir}/flags/{code}.gif`.
+    /// Returns the local filesystem path for a country flag icon: `{storage_dir}/{site_id}/flags/{slug}.gif`.
     pub fn country_flag_path(&self, code: &str) -> PathBuf {
-        self.flags_dir().join(format!("{}.gif", code.to_lowercase()))
+        let slug = sanitize_flag_id(code);
+        self.flags_dir().join(format!("{slug}.gif"))
     }
 
-    /// Returns the path to a board-level cached JSON file (`{storage_dir}/{board}/{filename}`).
+    /// Returns the path to a board-level cached JSON file (`{storage_dir}/{site_id}/{board}/{filename}`).
     pub fn cached_file_path(&self, board: &str, filename: &str) -> PathBuf {
         let clean = Self::clean_board(board);
-        self.storage_dir.join(clean).join(filename)
+        self.site_root().join(clean).join(filename)
     }
 
     pub fn save_cached_file(&self, board: &str, filename: &str, content: &str) {
@@ -390,9 +538,206 @@ impl ArchiveStore {
             .is_some_and(|valid| valid.contains(path))
     }
 
+    fn peek_cached_thumb_in_dir(&self, dir: &Path, thumb_stem: &str) -> Option<PathBuf> {
+        let clean = strip_known_thumb_ext(thumb_stem);
+        if clean.is_empty() {
+            return None;
+        }
+        for ext in THUMB_EXTENSIONS {
+            let candidate = dir.join(format!("{clean}{ext}"));
+            if self.is_cached_media_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+        if let Some(without_s) = clean.strip_suffix('s')
+            && without_s.chars().all(|c| c.is_ascii_digit())
+        {
+            let legacy = dir.join(format!("{without_s}.jpg"));
+            if self.is_cached_media_file(&legacy) {
+                return Some(legacy);
+            }
+        }
+        None
+    }
+
+    fn probe_thumb_in_dir(&self, dir: &Path, thumb_stem: &str) -> Option<PathBuf> {
+        let clean = strip_known_thumb_ext(thumb_stem);
+        if clean.is_empty() {
+            return None;
+        }
+        for ext in THUMB_EXTENSIONS {
+            let candidate = dir.join(format!("{clean}{ext}"));
+            if self.is_valid_media(&candidate) {
+                return Some(candidate);
+            }
+        }
+        if let Some(without_s) = clean.strip_suffix('s')
+            && without_s.chars().all(|c| c.is_ascii_digit())
+        {
+            let legacy = dir.join(format!("{without_s}.jpg"));
+            if self.is_valid_media(&legacy) {
+                return Some(legacy);
+            }
+        }
+        None
+    }
+
+    /// Zero-syscall in-memory lookup for any [`MediaRef`] against this store's validated caches.
+    pub fn peek_media_ref(&self, media: &MediaRef) -> Option<PathBuf> {
+        match media {
+            MediaRef::Empty => None,
+            MediaRef::ThreadThumbnail {
+                site,
+                board,
+                thread_no,
+                post_time,
+                thumb_stem,
+                fallback_orig_filename,
+            } => {
+                let store = match site {
+                    Some(sid) if sid != &self.site_id => self.with_site_id(sid),
+                    _ => self.clone(),
+                };
+                let clean_board = Self::clean_board(board);
+                let key = (store.site_id.clone(), clean_board.clone(), *thread_no);
+                let thread_dir = store
+                    .caches
+                    .thread_dirs
+                    .read()
+                    .ok()
+                    .and_then(|cache| cache.get(&key).cloned())
+                    .unwrap_or_else(|| store.thread_dir(&clean_board, *post_time, *thread_no));
+                let thumb_dir = thread_dir.join("thumbnails");
+                if let Some(hit) = store.peek_cached_thumb_in_dir(&thumb_dir, thumb_stem) {
+                    return Some(hit);
+                }
+                let mut candidate_yms = vec![Self::year_month_from_timestamp(*post_time)];
+                if let Some(ym_os) = thread_dir
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str())
+                {
+                    let thread_ym = ym_os.to_string();
+                    if !candidate_yms.contains(&thread_ym) {
+                        candidate_yms.push(thread_ym);
+                    }
+                }
+                for ym in candidate_yms {
+                    let bdir = store.board_index_thumbnails_dir(&clean_board, &ym);
+                    if let Some(hit) = store.peek_cached_thumb_in_dir(&bdir, thumb_stem) {
+                        return Some(hit);
+                    }
+                }
+                if let Some(orig_fname) = fallback_orig_filename {
+                    let orig = thread_dir.join(orig_fname);
+                    if store.is_cached_media_file(&orig) {
+                        return Some(orig);
+                    }
+                }
+                None
+            }
+            MediaRef::ThreadOriginal {
+                site,
+                board,
+                thread_no,
+                post_time,
+                filename,
+            } => {
+                let store = match site {
+                    Some(sid) if sid != &self.site_id => self.with_site_id(sid),
+                    _ => self.clone(),
+                };
+                let clean_board = Self::clean_board(board);
+                let key = (store.site_id.clone(), clean_board.clone(), *thread_no);
+                let thread_dir = store
+                    .caches
+                    .thread_dirs
+                    .read()
+                    .ok()
+                    .and_then(|cache| cache.get(&key).cloned())
+                    .unwrap_or_else(|| store.thread_dir(&clean_board, *post_time, *thread_no));
+                let candidate = thread_dir.join(filename);
+                store.is_cached_media_file(&candidate).then_some(candidate)
+            }
+            MediaRef::BoardThumbnail {
+                site,
+                board,
+                post_time,
+                thumb_stem,
+            } => {
+                let store = match site {
+                    Some(sid) if sid != &self.site_id => self.with_site_id(sid),
+                    _ => self.clone(),
+                };
+                let clean_board = Self::clean_board(board);
+                let ym = Self::year_month_from_timestamp(*post_time);
+                let bdir = store.board_index_thumbnails_dir(&clean_board, &ym);
+                store.peek_cached_thumb_in_dir(&bdir, thumb_stem)
+            }
+            MediaRef::BoardOriginal {
+                site,
+                board,
+                op_time,
+                filename,
+            } => {
+                let store = match site {
+                    Some(sid) if sid != &self.site_id => self.with_site_id(sid),
+                    _ => self.clone(),
+                };
+                let clean_board = Self::clean_board(board);
+                let ym = Self::year_month_from_timestamp(*op_time);
+                let candidate = store.board_index_media_dir(&clean_board, &ym).join(filename);
+                store.is_cached_media_file(&candidate).then_some(candidate)
+            }
+            MediaRef::CatalogThumbnail {
+                site,
+                board,
+                thread_no,
+                post_time,
+                thumb_stem,
+            } => {
+                let store = match site {
+                    Some(sid) if sid != &self.site_id => self.with_site_id(sid),
+                    _ => self.clone(),
+                };
+                let clean_board = Self::clean_board(board);
+                let ym = Self::year_month_from_timestamp(*post_time);
+                let bdir = store.board_index_thumbnails_dir(&clean_board, &ym);
+                if let Some(hit) = store.peek_cached_thumb_in_dir(&bdir, thumb_stem) {
+                    return Some(hit);
+                }
+                let key = (store.site_id.clone(), clean_board.clone(), *thread_no);
+                let thread_dir = store
+                    .caches
+                    .thread_dirs
+                    .read()
+                    .ok()
+                    .and_then(|cache| cache.get(&key).cloned())
+                    .unwrap_or_else(|| store.thread_dir(&clean_board, *post_time, *thread_no));
+                store.peek_cached_thumb_in_dir(&thread_dir.join("thumbnails"), thumb_stem)
+            }
+            MediaRef::Flag { site, flag_id } => {
+                let store = match site {
+                    Some(sid) if sid != &self.site_id => self.with_site_id(sid),
+                    _ => self.clone(),
+                };
+                let slug = sanitize_flag_id(flag_id);
+                if slug.is_empty() {
+                    return None;
+                }
+                let fdir = store.flags_dir();
+                for ext in FLAG_EXTENSIONS {
+                    let candidate = fdir.join(format!("{slug}{ext}"));
+                    if store.is_cached_media_file(&candidate) {
+                        return Some(candidate);
+                    }
+                }
+                None
+            }
+        }
+    }
+
     /// Non-blocking in-memory lookup for a thread post's cached thumbnail path.
-    /// Performs zero filesystem syscalls, consulting only this store's in-memory directory and
-    /// validated media caches so it is safe to call inside `ViewPlugin::feed_items` / `view()`.
     pub fn peek_cached_thread_thumbnail(
         &self,
         board: &str,
@@ -402,31 +747,34 @@ impl ArchiveStore {
         if !post.has_file() {
             return None;
         }
-        let clean_board = Self::clean_board(board);
-        let tim = post.tim.unwrap_or(post.no);
-        let key = (clean_board.clone(), thread_no);
-        let thread_dir = self
-            .caches
-            .thread_dirs
-            .read()
-            .ok()
-            .and_then(|cache| cache.get(&key).cloned())
-            .unwrap_or_else(|| self.thread_dir(&clean_board, post.time, thread_no));
-        let thumb_dir = thread_dir.join("thumbnails");
+        self.peek_media_ref(&post.thread_thumb_ref(board, thread_no))
+    }
 
-        let jpg_name = format!("{}s.jpg", tim);
-        let png_name = format!("{}s.png", tim);
-        for candidate in [
-            thumb_dir.join(&jpg_name),
-            thumb_dir.join(format!("{}.jpg", tim)),
-            thumb_dir.join(&png_name),
-        ] {
-            if self.is_cached_media_file(&candidate) {
-                return Some(candidate);
-            }
+    /// Resolves a thread post's primary thumbnail path (promoting board-index thumbnails when present).
+    pub fn resolve_thread_thumbnail(&self, board: &str, thread_no: u64, post: &Post) -> Option<PathBuf> {
+        let atts = post.effective_attachments();
+        let first = atts.first()?;
+        self.resolve_attachment_thumbnail(post.effective_board(board), thread_no, post.time, first)
+    }
+
+    /// Resolves a specific [`PostAttachment`]'s thumbnail path inside `(board, thread_no)`.
+    pub fn resolve_attachment_thumbnail(
+        &self,
+        board: &str,
+        thread_no: u64,
+        post_time: u64,
+        att: &PostAttachment,
+    ) -> Option<PathBuf> {
+        let clean_board = Self::clean_board(board);
+        let thread_dir = self.resolve_thread_dir(&clean_board, post_time, thread_no);
+        let thumb_dir = thread_dir.join("thumbnails");
+        let stem = att.thumb_stem();
+
+        if let Some(hit) = self.probe_thumb_in_dir(&thumb_dir, &stem) {
+            return Some(hit);
         }
 
-        let mut candidate_yms = vec![Self::year_month_from_timestamp(post.time)];
+        let mut candidate_yms = vec![Self::year_month_from_timestamp(post_time)];
         if let Some(ym_os) = thread_dir
             .parent()
             .and_then(|p| p.file_name())
@@ -437,91 +785,28 @@ impl ArchiveStore {
                 candidate_yms.push(thread_ym);
             }
         }
-        for ym in candidate_yms {
-            let board_thumb = self
-                .board_index_thumbnails_dir(&clean_board, &ym)
-                .join(&jpg_name);
-            if self.is_cached_media_file(&board_thumb) {
-                return Some(board_thumb);
-            }
-        }
-
-        if let Some(ref ext) = post.ext
-            && (ext.eq_ignore_ascii_case(".jpg")
-                || ext.eq_ignore_ascii_case(".png")
-                || ext.eq_ignore_ascii_case(".gif"))
-        {
-            let orig = thread_dir.join(Self::post_original_filename(post));
-            if self.is_cached_media_file(&orig) {
-                return Some(orig);
-            }
-        }
-
-        None
-    }
-
-    /// Resolves a thread post's thumbnail path.
-    ///
-    /// Checks `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/thumbnails/{tim}s.jpg` (and `.png`).
-    /// If not yet present in the thread's `thumbnails/` folder, checks the board-index thumbnail
-    /// folder (`{storage_dir}/{board}/{YYYY-MM}/index/thumbnails/{tim}s.jpg`) and promotes (copies)
-    /// it into the thread's `thumbnails/` directory so the archived thread folder always contains
-    /// its own thumbnails.
-    pub fn resolve_thread_thumbnail(&self, board: &str, thread_no: u64, post: &Post) -> Option<PathBuf> {
-        if !post.has_file() {
-            return None;
-        }
-        let clean_board = Self::clean_board(board);
-        let tim = post.tim.unwrap_or(post.no);
-        let thread_dir = self.resolve_thread_dir(&clean_board, post.time, thread_no);
-        let thumb_dir = thread_dir.join("thumbnails");
-
-        let jpg_name = format!("{}s.jpg", tim);
-        let png_name = format!("{}s.png", tim);
-        let primary_thumb = thumb_dir.join(&jpg_name);
-        if self.is_valid_media(&primary_thumb) {
-            return Some(primary_thumb);
-        }
-        let alt_jpg_thumb = thumb_dir.join(format!("{}.jpg", tim));
-        if self.is_valid_media(&alt_jpg_thumb) {
-            return Some(alt_jpg_thumb);
-        }
-        let png_thumb = thumb_dir.join(&png_name);
-        if self.is_valid_media(&png_thumb) {
-            return Some(png_thumb);
-        }
-
-        // Check board-index thumbnail fallback and promote into thread's thumbnails/ directory
-        let mut candidate_yms = vec![Self::year_month_from_timestamp(post.time)];
-        if let Some(ym_os) = thread_dir.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) {
-            let thread_ym = ym_os.to_string();
-            if !candidate_yms.contains(&thread_ym) {
-                candidate_yms.push(thread_ym);
-            }
-        }
 
         for ym in candidate_yms {
-            let board_thumb = self.board_index_thumbnails_dir(&clean_board, &ym).join(&jpg_name);
-            if self.is_valid_media(&board_thumb) {
+            let bdir = self.board_index_thumbnails_dir(&clean_board, &ym);
+            if let Some(board_thumb) = self.probe_thumb_in_dir(&bdir, &stem) {
                 let _ = std::fs::create_dir_all(&thumb_dir);
-                if std::fs::copy(&board_thumb, &primary_thumb).is_ok() {
-                    if let Ok(mut neg) = self.caches.negative_media.write() {
-                        neg.remove(&primary_thumb);
-                    }
-                    if self.is_valid_media(&primary_thumb) {
-                        return Some(primary_thumb);
+                if let Some(fname) = board_thumb.file_name() {
+                    let promoted = thumb_dir.join(fname);
+                    if std::fs::copy(&board_thumb, &promoted).is_ok() {
+                        if let Ok(mut neg) = self.caches.negative_media.write() {
+                            neg.remove(&promoted);
+                        }
+                        if self.is_valid_media(&promoted) {
+                            return Some(promoted);
+                        }
                     }
                 }
                 return Some(board_thumb);
             }
         }
 
-        if let Some(ref ext) = post.ext
-            && (ext.eq_ignore_ascii_case(".jpg")
-                || ext.eq_ignore_ascii_case(".png")
-                || ext.eq_ignore_ascii_case(".gif"))
-        {
-            let orig = thread_dir.join(Self::post_original_filename(post));
+        if att.is_raster_fallback_thumb() {
+            let orig = thread_dir.join(att.original_filename());
             if self.is_valid_media(&orig) {
                 return Some(orig);
             }
@@ -530,34 +815,42 @@ impl ArchiveStore {
         None
     }
 
-    /// Returns the canonical save path for a thread post's thumbnail (`{thread_dir}/thumbnails/{tim}s.jpg`).
+    /// Returns the canonical save path for a thread post's primary thumbnail.
     pub fn thread_thumbnail_save_path(&self, board: &str, thread_no: u64, post: &Post) -> PathBuf {
-        let clean_board = Self::clean_board(board);
-        let tim = post.tim.unwrap_or(post.no);
+        let clean_board = Self::clean_board(post.effective_board(board));
+        let stem = post
+            .effective_attachments()
+            .first()
+            .map(PostAttachment::thumb_stem)
+            .unwrap_or_else(|| format!("{}s", post.tim.unwrap_or(post.no)));
         self.resolve_thread_dir(&clean_board, post.time, thread_no)
             .join("thumbnails")
-            .join(format!("{}s.jpg", tim))
+            .join(format!("{stem}.jpg"))
     }
 
-    /// Returns the canonical save path for a board-index post's thumbnail (`{board}/{YYYY-MM}/index/thumbnails/{tim}s.jpg`).
+    /// Returns the canonical save path for a board-index post's primary thumbnail.
     pub fn board_thumbnail_save_path(&self, board: &str, op_or_post: &Post) -> PathBuf {
-        let clean_board = Self::clean_board(board);
-        let tim = op_or_post.tim.unwrap_or(op_or_post.no);
+        let clean_board = Self::clean_board(op_or_post.effective_board(board));
+        let stem = op_or_post
+            .effective_attachments()
+            .first()
+            .map(PostAttachment::thumb_stem)
+            .unwrap_or_else(|| format!("{}s", op_or_post.tim.unwrap_or(op_or_post.no)));
         let ym = Self::year_month_from_timestamp(op_or_post.time);
         self.board_index_thumbnails_dir(&clean_board, &ym)
-            .join(format!("{}s.jpg", tim))
+            .join(format!("{stem}.jpg"))
     }
 
     /// Promotes any already-downloaded board-index thumbnails into the thread's `thumbnails/` folder.
     pub fn promote_board_thumbnails_for_thread(&self, board: &str, thread: &Thread) {
         let Some(op) = thread.op() else { return };
-        let clean_board = Self::clean_board(board);
+        let clean_board = Self::clean_board(op.effective_board(board));
         let thread_no = op.no;
         let thread_dir = self.thread_dir(&clean_board, op.time, thread_no);
         let thumb_dir = thread_dir.join("thumbnails");
         let _ = std::fs::create_dir_all(&thread_dir);
         let _ = std::fs::create_dir_all(&thumb_dir);
-        let key = (clean_board.clone(), thread_no);
+        let key = (self.site_id.clone(), clean_board.clone(), thread_no);
         if let Ok(mut cache) = self.caches.thread_dirs.write() {
             cache.insert(key.clone(), thread_dir);
         }
@@ -566,14 +859,14 @@ impl ArchiveStore {
         }
 
         for post in &thread.posts {
-            if post.has_file() {
-                let _ = self.resolve_thread_thumbnail(&clean_board, thread_no, post);
+            for att in post.effective_attachments().iter() {
+                let _ = self.resolve_attachment_thumbnail(&clean_board, thread_no, post.time, att);
             }
         }
     }
 
-    /// Returns the local path to an already-downloaded original media file for a thread post
-    /// if it exists and passes magic-byte validation.
+    /// Returns the local path to an already-downloaded primary original media file for a thread post
+    /// if it exists and passes magic-byte/attachment validation.
     pub fn get_existing_thread_media(&self, board: &str, thread_no: u64, post: &Post) -> Option<PathBuf> {
         if !post.has_file() {
             return None;
@@ -586,26 +879,30 @@ impl ArchiveStore {
         }
     }
 
+    /// Returns the local path to an already-downloaded [`PostAttachment`] original file if valid.
+    pub fn get_existing_attachment_media(
+        &self,
+        board: &str,
+        thread_no: u64,
+        post_time: u64,
+        att: &PostAttachment,
+    ) -> Option<PathBuf> {
+        let candidate = self
+            .resolve_thread_dir(board, post_time, thread_no)
+            .join(att.original_filename());
+        self.is_valid_media(&candidate).then_some(candidate)
+    }
+
     /// Resolves a board-index OP or preview post's thumbnail strictly from the in-memory
     /// validated media cache without performing any filesystem I/O.
     pub fn peek_cached_board_thumbnail(&self, board: &str, op_or_post: &Post) -> Option<PathBuf> {
         if !op_or_post.has_file() {
             return None;
         }
-        let clean_board = Self::clean_board(board);
-        let tim = op_or_post.tim.unwrap_or(op_or_post.no);
-        let ym = Self::year_month_from_timestamp(op_or_post.time);
-        let thumb_dir = self.board_index_thumbnails_dir(&clean_board, &ym);
-        let candidate = thumb_dir.join(format!("{}s.jpg", tim));
-        if self.is_cached_media_file(&candidate) {
-            Some(candidate)
-        } else {
-            None
-        }
+        self.peek_media_ref(&op_or_post.board_thumb_ref(board))
     }
 
     /// Non-blocking in-memory lookup for a thread post's cached original media path.
-    /// Performs zero filesystem syscalls.
     pub fn peek_cached_thread_original(
         &self,
         board: &str,
@@ -615,21 +912,10 @@ impl ArchiveStore {
         if !post.has_file() {
             return None;
         }
-        let clean_board = Self::clean_board(board);
-        let key = (clean_board.clone(), thread_no);
-        let thread_dir = self
-            .caches
-            .thread_dirs
-            .read()
-            .ok()
-            .and_then(|cache| cache.get(&key).cloned())
-            .unwrap_or_else(|| self.thread_dir(&clean_board, post.time, thread_no));
-        let candidate = thread_dir.join(Self::post_original_filename(post));
-        self.is_cached_media_file(&candidate).then_some(candidate)
+        self.peek_media_ref(&post.thread_original_ref(board, thread_no))
     }
 
     /// Non-blocking in-memory lookup for a board-index post's cached original media path.
-    /// Performs zero filesystem syscalls.
     pub fn peek_cached_board_original(
         &self,
         board: &str,
@@ -639,54 +925,45 @@ impl ArchiveStore {
         if !post.has_file() {
             return None;
         }
-        let clean_board = Self::clean_board(board);
-        let ym = Self::year_month_from_timestamp(op_time);
-        let candidate = self
-            .board_index_media_dir(&clean_board, &ym)
-            .join(Self::post_original_filename(post));
-        self.is_cached_media_file(&candidate).then_some(candidate)
+        self.peek_media_ref(&post.board_original_ref(board, op_time))
     }
 
     /// Non-blocking in-memory lookup for a catalog thread's cached OP thumbnail path.
-    /// Performs zero filesystem syscalls.
     pub fn peek_cached_catalog_thumbnail(
         &self,
         board: &str,
         ct: &crate::model::api::catalog::CatalogThread,
     ) -> Option<PathBuf> {
-        let tim = ct.tim?;
-        let clean_board = Self::clean_board(board);
-        let ym = Self::year_month_from_timestamp(ct.time);
-        let fname = format!("{}s.jpg", tim);
-        let p1 = self.board_index_thumbnails_dir(&clean_board, &ym).join(&fname);
-        if self.is_cached_media_file(&p1) {
-            return Some(p1);
-        }
-        let key = (clean_board.clone(), ct.no);
-        let thread_dir = self
-            .caches
-            .thread_dirs
-            .read()
-            .ok()
-            .and_then(|cache| cache.get(&key).cloned())
-            .unwrap_or_else(|| self.thread_dir(&clean_board, ct.time, ct.no));
-        let p2 = thread_dir.join("thumbnails").join(&fname);
-        self.is_cached_media_file(&p2).then_some(p2)
-    }
-
-    /// Non-blocking in-memory lookup for a cached country flag path.
-    /// Performs zero filesystem syscalls.
-    pub fn peek_cached_country_flag(&self, code: &str) -> Option<PathBuf> {
-        let trimmed = code.trim();
-        if trimmed.is_empty() {
+        if !ct.has_file() {
             return None;
         }
-        let candidate = self.country_flag_path(trimmed);
-        self.is_cached_media_file(&candidate).then_some(candidate)
+        self.peek_media_ref(&ct.thumb_ref(board))
+    }
+
+    /// Non-blocking in-memory lookup for a cached country/custom flag path.
+    pub fn peek_cached_country_flag(&self, code: &str) -> Option<PathBuf> {
+        let r = MediaRef::flag(Some(self.site_id.clone()), code);
+        self.peek_media_ref(&r)
+    }
+
+    /// Resolves a country/custom flag icon on disk across `.gif`, `.png`, `.webp`, `.jpg`.
+    pub fn resolve_flag_path(&self, code_or_path: &str) -> Option<PathBuf> {
+        let slug = sanitize_flag_id(code_or_path);
+        if slug.is_empty() {
+            return None;
+        }
+        let fdir = self.flags_dir();
+        for ext in FLAG_EXTENSIONS {
+            let candidate = fdir.join(format!("{slug}{ext}"));
+            if self.is_valid_media(&candidate) {
+                return Some(candidate);
+            }
+        }
+        None
     }
 
     /// Off-thread helper that probes and warms in-memory directory and validated media caches
-    /// (thumbnails, existing originals, and country flags) for all posts in `thread`.
+    /// (all attachment thumbnails, existing originals, and poster flags) for all posts in `thread`.
     pub fn warm_thread_media_cache(&self, board: &str, thread_no: u64, thread: &Thread) {
         let clean_b = Self::clean_board(board);
         if clean_b.is_empty() || thread_no == 0 {
@@ -695,15 +972,15 @@ impl ArchiveStore {
         self.invalidate_negative_caches();
         let _ = self.find_thread_dir(&clean_b, thread_no);
         for p in &thread.posts {
-            if p.has_file() {
-                let _ = self.resolve_thread_thumbnail(&clean_b, thread_no, p);
-                let _ = self.get_existing_thread_media(&clean_b, thread_no, p);
+            let eff_b = Self::clean_board(p.effective_board(&clean_b));
+            for att in p.effective_attachments().iter() {
+                let _ = self.resolve_attachment_thumbnail(&eff_b, thread_no, p.time, att);
+                let _ = self.get_existing_attachment_media(&eff_b, thread_no, p.time, att);
             }
-            if let Some(ref code) = p.country {
-                let trimmed = code.trim();
-                if !trimmed.is_empty() {
-                    let _ = self.is_valid_media(&self.country_flag_path(trimmed));
-                }
+            if let Some(ref f_override) = p.flag_url_override {
+                let _ = self.resolve_flag_path(f_override);
+            } else if let Some(ref code) = p.country {
+                let _ = self.resolve_flag_path(code);
             }
         }
     }
@@ -717,18 +994,19 @@ impl ArchiveStore {
         for thread in &index.threads {
             let op_time = thread.op().map(|op| op.time).unwrap_or(0);
             let ym = Self::year_month_from_timestamp(op_time);
-            let media_dir = self.board_index_media_dir(&clean_b, &ym);
             for post in &thread.posts {
-                if post.has_file() {
-                    let _ = self.resolve_board_thumbnail(&clean_b, post);
-                    let orig = media_dir.join(Self::post_original_filename(post));
+                let eff_b = Self::clean_board(post.effective_board(&clean_b));
+                let media_dir = self.board_index_media_dir(&eff_b, &ym);
+                for att in post.effective_attachments().iter() {
+                    let bdir = self.board_index_thumbnails_dir(&eff_b, &ym);
+                    let _ = self.probe_thumb_in_dir(&bdir, &att.thumb_stem());
+                    let orig = media_dir.join(att.original_filename());
                     let _ = self.is_valid_media(&orig);
                 }
-                if let Some(ref code) = post.country {
-                    let trimmed = code.trim();
-                    if !trimmed.is_empty() {
-                        let _ = self.is_valid_media(&self.country_flag_path(trimmed));
-                    }
+                if let Some(ref f_override) = post.flag_url_override {
+                    let _ = self.resolve_flag_path(f_override);
+                } else if let Some(ref code) = post.country {
+                    let _ = self.resolve_flag_path(code);
                 }
             }
         }
@@ -745,7 +1023,8 @@ impl ArchiveStore {
             return;
         }
         for ct in threads {
-            self.probe_catalog_thumbnail(&clean_b, ct);
+            let eff_b = Self::clean_board(ct.effective_board(&clean_b));
+            self.probe_catalog_thumbnail(&eff_b, ct);
         }
     }
 
@@ -755,52 +1034,43 @@ impl ArchiveStore {
         records: &[crate::model::db::ArchivedThreadRecord],
     ) {
         for rec in records {
-            if rec.op_media_tim.is_some() {
+            let rec_site = SiteId::parse(rec.effective_site()).unwrap_or_else(SiteId::four_chan);
+            let site_store = self.with_site_id(&rec_site);
+            if rec.op_media_tim.is_some() || rec.op_media_sha256.is_some() {
                 let op = rec.to_op_post();
-                let _ = self.resolve_thread_thumbnail(&rec.board, rec.thread_no, &op);
-                let _ = self.get_existing_thread_media(&rec.board, rec.thread_no, &op);
+                let _ = site_store.resolve_thread_thumbnail(&rec.board, rec.thread_no, &op);
+                let _ = site_store.get_existing_thread_media(&rec.board, rec.thread_no, &op);
             }
         }
     }
 
-    /// Resolves a board-index OP or preview post's thumbnail from `{board}/{YYYY-MM}/index/thumbnails/{tim}s.jpg`.
+    /// Resolves a board-index OP or preview post's thumbnail from `{site}/{board}/{YYYY-MM}/index/thumbnails/`.
     pub fn resolve_board_thumbnail(&self, board: &str, op_or_post: &Post) -> Option<PathBuf> {
-        if !op_or_post.has_file() {
-            return None;
-        }
-        let clean_board = Self::clean_board(board);
-        let tim = op_or_post.tim.unwrap_or(op_or_post.no);
+        let atts = op_or_post.effective_attachments();
+        let first = atts.first()?;
+        let clean_board = Self::clean_board(op_or_post.effective_board(board));
         let ym = Self::year_month_from_timestamp(op_or_post.time);
         let thumb_dir = self.board_index_thumbnails_dir(&clean_board, &ym);
-        let candidate = thumb_dir.join(format!("{}s.jpg", tim));
-        if self.is_valid_media(&candidate) {
-            Some(candidate)
-        } else {
-            None
-        }
+        self.probe_thumb_in_dir(&thumb_dir, &first.thumb_stem())
     }
 
-    /// Probes and warms the validated media cache for a catalog thread's OP thumbnail across
-    /// `{board}/{YYYY-MM}/index/thumbnails/{tim}s.jpg` and `{thread_dir}/thumbnails/{tim}s.jpg`.
+    /// Probes and warms the validated media cache for a catalog thread's OP thumbnail.
     pub fn probe_catalog_thumbnail(
         &self,
         clean_board: &str,
         ct: &crate::model::api::catalog::CatalogThread,
     ) {
-        if let Some(tim) = ct.tim {
+        if let Some(stem) = ct.thumb_stem() {
             let ym = Self::year_month_from_timestamp(ct.time);
-            let fname = format!("{}s.jpg", tim);
-            let p1 = self.board_index_thumbnails_dir(clean_board, &ym).join(&fname);
-            if !self.is_valid_media(&p1) {
-                let p2 = self
-                    .thread_thumbnails_dir(clean_board, ct.time, ct.no)
-                    .join(&fname);
-                let _ = self.is_valid_media(&p2);
+            let bdir = self.board_index_thumbnails_dir(clean_board, &ym);
+            if self.probe_thumb_in_dir(&bdir, &stem).is_none() {
+                let tdir = self.thread_thumbnails_dir(clean_board, ct.time, ct.no);
+                let _ = self.probe_thumb_in_dir(&tdir, &stem);
             }
         }
     }
 
-    /// Saves thread JSON into `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/thread.json`,
+    /// Saves thread JSON into `{storage_dir}/{site_id}/{board}/{YYYY-MM}/{thread_no}/thread.json`,
     /// promotes any existing board-index thumbnails into the thread's `thumbnails/` folder,
     /// and synchronizes the thread's record in SQLite `archive.db`.
     pub fn save_thread_json(&self, board: &str, thread_no: u64, content: &str) -> Option<PathBuf> {
@@ -816,7 +1086,7 @@ impl ArchiveStore {
             let _ = std::fs::create_dir_all(&thumb_dir);
             let json_path = thread_dir.join("thread.json");
             if std::fs::write(&json_path, content).is_ok() {
-                let key = (clean_board.clone(), thread_no);
+                let key = (self.site_id.clone(), clean_board.clone(), thread_no);
                 if let Ok(mut cache) = self.caches.thread_dirs.write() {
                     cache.insert(key.clone(), thread_dir.clone());
                 }
@@ -835,7 +1105,7 @@ impl ArchiveStore {
     }
 
     /// Synchronizes an archived thread folder's `thread.json` and media status (`FullMediaArchive`)
-    /// into SQLite `archive.db`.
+    /// into SQLite `archive.db` for `self.site_id`.
     pub fn sync_thread_in_db(&self, board: &str, thread_no: u64) {
         let clean_board = Self::clean_board(board);
         let Some(thread_dir) = self.find_thread_dir(&clean_board, thread_no) else {
@@ -855,7 +1125,8 @@ impl ArchiveStore {
         raw_json: &str,
     ) {
         if let Ok(db) = self.open_db() {
-            let _ = db.upsert_thread_from_json(
+            let _ = db.upsert_thread_from_json_for_site(
+                self.site_id.as_str(),
                 clean_board,
                 thread_no,
                 raw_json,
@@ -865,22 +1136,33 @@ impl ArchiveStore {
         }
     }
 
+    /// Recursively scans `storage_dir` across all `{site_id}` subdirectories to find all archived
+    /// thread folders containing `thread.json`, returning `(site_id, board_code, thread_dir)` tuples.
+    pub fn find_archived_thread_folders_with_site(
+        storage_root: &Path,
+    ) -> Vec<(SiteId, String, PathBuf)> {
+        let mut thread_dirs = Vec::new();
+        Self::find_threads_recursive(storage_root, storage_root, 0, &mut thread_dirs);
+        thread_dirs.sort_by(|a, b| a.2.cmp(&b.2));
+        thread_dirs
+    }
+
     /// Recursively scans `storage_dir` to find all archived thread directories containing `thread.json`,
     /// returning `(board_code, thread_dir)` pairs sorted by path.
     pub fn find_archived_thread_folders(&self) -> Vec<(String, PathBuf)> {
-        let mut thread_dirs = Vec::new();
-        Self::find_threads_recursive(&self.storage_dir, &self.storage_dir, 0, &mut thread_dirs);
-        thread_dirs.sort_by(|a, b| a.1.cmp(&b.1));
-        thread_dirs
+        Self::find_archived_thread_folders_with_site(&self.storage_dir)
+            .into_iter()
+            .map(|(_, board, path)| (board, path))
+            .collect()
     }
 
     fn find_threads_recursive(
         current_dir: &Path,
         storage_root: &Path,
         depth: usize,
-        results: &mut Vec<(String, PathBuf)>,
+        results: &mut Vec<(SiteId, String, PathBuf)>,
     ) {
-        if depth > 6 {
+        if depth > 7 {
             return;
         }
         let Ok(entries) = std::fs::read_dir(current_dir) else {
@@ -893,21 +1175,33 @@ impl ArchiveStore {
             }
             let name = entry.file_name();
             let name_str = name.to_string_lossy();
-            if depth == 0
-                && (name_str.starts_with('.') || name_str == "flags" || name_str == "screenshots")
+            if name_str.starts_with('.')
+                || name_str == "flags"
+                || name_str == "screenshots"
+                || name_str == "thumbnails"
+                || name_str == "index"
             {
                 continue;
             }
             if path.join("thread.json").exists() {
-                let board = match path.strip_prefix(storage_root) {
-                    Ok(rel) => rel
-                        .components()
-                        .next()
-                        .map(|c| c.as_os_str().to_string_lossy().to_string())
-                        .unwrap_or_else(|| "unknown".to_string()),
-                    Err(_) => "unknown".to_string(),
+                let (site_id, board) = match path.strip_prefix(storage_root) {
+                    Ok(rel) => {
+                        let comps: Vec<String> = rel
+                            .components()
+                            .map(|c| c.as_os_str().to_string_lossy().to_string())
+                            .collect();
+                        if comps.len() >= 4 {
+                            let sid = SiteId::parse(&comps[0]).unwrap_or_else(SiteId::four_chan);
+                            (sid, comps[1].clone())
+                        } else if let Some(first) = comps.first() {
+                            (SiteId::four_chan(), first.clone())
+                        } else {
+                            (SiteId::four_chan(), "unknown".to_string())
+                        }
+                    }
+                    Err(_) => (SiteId::four_chan(), "unknown".to_string()),
                 };
-                results.push((board, path));
+                results.push((site_id, board, path));
             } else {
                 Self::find_threads_recursive(&path, storage_root, depth + 1, results);
             }
@@ -974,27 +1268,29 @@ impl ArchiveStore {
         self.save_thread_json(board, thread_no, &serialized)
     }
 
-    /// Loads cached thread JSON string from `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/thread.json`.
+    /// Loads cached thread JSON string from `{storage_dir}/{site_id}/{board}/{YYYY-MM}/{thread_no}/thread.json`.
     pub fn load_thread_json(&self, board: &str, thread_no: u64) -> Option<String> {
         if let Ok(mut missing) = self.caches.missing_thread_dirs.write() {
-            missing.remove(&(Self::clean_board(board), thread_no));
+            missing.remove(&(self.site_id.clone(), Self::clean_board(board), thread_no));
         }
         let thread_dir = self.find_thread_dir(board, thread_no)?;
         std::fs::read_to_string(thread_dir.join("thread.json")).ok()
     }
 
-    /// Loads and parses a cached `Thread` from `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/thread.json`.
+    /// Loads and parses a cached `Thread` from `{storage_dir}/{site_id}/{board}/{YYYY-MM}/{thread_no}/thread.json`.
     pub fn load_thread(&self, board: &str, thread_no: u64) -> Option<Thread> {
         let json = self.load_thread_json(board, thread_no)?;
-        parse_thread(&json).ok()
+        let mut thread = parse_thread(&json).ok()?;
+        thread.stamp_context(&self.site_id, board, thread_no);
+        Some(thread)
     }
 
     /// Deletes a thread's archive folder on disk and removes its record from `archive.db` if present.
     pub fn delete_thread(&self, board: &str, thread_no: u64) {
         let clean = Self::clean_board(board);
-        let key = (clean, thread_no);
+        let key = (self.site_id.clone(), clean, thread_no);
         if let Ok(db) = self.open_db() {
-            let _ = db.delete_thread(board, thread_no);
+            let _ = db.delete_thread_for_site(self.site_id.as_str(), board, thread_no);
         }
         if let Some(folder) = self.find_thread_dir(board, thread_no) {
             if folder.exists() {
@@ -1020,14 +1316,16 @@ impl ArchiveStore {
         ArchiveDatabase::open_or_create(&self.storage_dir)
     }
 
-    /// Looks up the parent `thread_no` for `(board, post_no)` in SQLite `post_index`.
+    /// Looks up the parent `thread_no` for `(self.site_id, board, post_no)` in SQLite `post_index`.
     pub fn lookup_thread_no_for_post(&self, board: &str, post_no: u64) -> Option<u64> {
         let db_path = self.storage_dir.join("archive.db");
         if !db_path.exists() {
             return None;
         }
         let db = self.open_db().ok()?;
-        db.lookup_thread_no_for_post(board, post_no).ok().flatten()
+        db.lookup_thread_no_for_post_site(self.site_id.as_str(), board, post_no)
+            .ok()
+            .flatten()
     }
 
     /// Ensures that the thread directory and `thumbnails/` subdirectory exist and promotes any board-index thumbnails.
@@ -1111,17 +1409,18 @@ impl ArchiveStore {
         summaries
     }
 
-    /// Records a `(You)` post and its deletion password in `archive.db`.
+    /// Records a `(You)` post and its deletion password in `archive.db` for `self.site_id`.
     pub fn record_user_post(&self, board: &str, thread_no: u64, post_no: u64, password: &str) {
         if let Ok(db) = ArchiveDatabase::open_or_create(&self.storage_dir) {
-            let _ = db.upsert_user_post(board, thread_no, post_no, password);
+            let _ =
+                db.upsert_user_post_for_site(self.site_id.as_str(), board, thread_no, post_no, password);
         }
     }
 
-    /// Removes a `(You)` post from `archive.db`.
+    /// Removes a `(You)` post from `archive.db` for `self.site_id`.
     pub fn remove_user_post(&self, board: &str, post_no: u64) {
         if let Ok(db) = ArchiveDatabase::open_or_create(&self.storage_dir) {
-            let _ = db.remove_user_post(board, post_no);
+            let _ = db.remove_user_post_for_site(self.site_id.as_str(), board, post_no);
         }
     }
 
@@ -1150,17 +1449,25 @@ impl ArchiveStore {
         let Ok(db) = ArchiveDatabase::open_or_create(&self.storage_dir) else {
             return false;
         };
-        let existing = db.get_user_posts_for_thread(board, thread_no).unwrap_or_default();
+        let existing = db
+            .get_user_posts_for_thread_site(self.site_id.as_str(), board, thread_no)
+            .unwrap_or_default();
         if existing.contains_key(&post_no) {
-            let _ = db.remove_user_post(board, post_no);
+            let _ = db.remove_user_post_for_site(self.site_id.as_str(), board, post_no);
             false
         } else {
-            let _ = db.upsert_user_post(board, thread_no, post_no, default_password);
+            let _ = db.upsert_user_post_for_site(
+                self.site_id.as_str(),
+                board,
+                thread_no,
+                post_no,
+                default_password,
+            );
             true
         }
     }
 
-    /// Loads the `post_no -> password` map of `(You)` posts for `(board, thread_no)`.
+    /// Loads the `post_no -> password` map of `(You)` posts for `(self.site_id, board, thread_no)`.
     pub fn get_user_posts_for_thread(
         &self,
         board: &str,
@@ -1170,11 +1477,11 @@ impl ArchiveStore {
             return std::collections::HashMap::new();
         }
         ArchiveDatabase::open_or_create(&self.storage_dir)
-            .and_then(|db| db.get_user_posts_for_thread(board, thread_no))
+            .and_then(|db| db.get_user_posts_for_thread_site(self.site_id.as_str(), board, thread_no))
             .unwrap_or_default()
     }
 
-    /// Loads the `post_no -> password` map of all `(You)` posts on `board`.
+    /// Loads the `post_no -> password` map of all `(You)` posts on `(self.site_id, board)`.
     pub fn get_user_posts_for_board(
         &self,
         board: &str,
@@ -1183,9 +1490,19 @@ impl ArchiveStore {
             return std::collections::HashMap::new();
         }
         ArchiveDatabase::open_or_create(&self.storage_dir)
-            .and_then(|db| db.get_user_posts_for_board(board))
+            .and_then(|db| db.get_user_posts_for_board_site(self.site_id.as_str(), board))
             .unwrap_or_default()
     }
+}
+
+fn strip_known_thumb_ext(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    for ext in THUMB_EXTENSIONS {
+        if let Some(stem) = trimmed.strip_suffix(ext) {
+            return stem;
+        }
+    }
+    trimmed
 }
 
 #[cfg(test)]
