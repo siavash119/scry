@@ -100,6 +100,9 @@ pub const ACTION_NAVIGATE_PREV_NESTED: &str = "navigate_prev_nested";
 pub const ACTION_CLOSE_FOCUSED_NESTED: &str = "close_focused_nested_post";
 pub const ACTION_OPEN_EXTERNAL_PLAYER: &str = "open_external_player";
 pub const ACTION_OPEN_IN_BROWSER: &str = "open_in_browser";
+pub const ACTION_LOAD_MORE_FOCAL: &str = "load_more_focal";
+pub const ACTION_LOAD_MORE_SELECTED: &str = "load_more_selected";
+pub const ACTION_TOGGLE_HIDE_BEFORE_OP: &str = "toggle_hide_before_op";
 
 #[derive(Debug, Clone, Default)]
 pub struct XTabState {
@@ -129,6 +132,8 @@ pub struct XTabState {
     pub media_only: bool,
     pub expanded_filter_stubs: HashSet<u64>,
     pub nested_expansions: Vec<(XNestedPath, u64)>,
+    pub auto_seeded_nested: HashSet<(XNestedPath, u64)>,
+    pub user_collapsed_nested: HashSet<(XNestedPath, u64)>,
     pub inline_resolved_posts: HashMap<u64, XPost>,
     pub loading_inline_threads: HashSet<u64>,
     pub downloading_player_posts: HashSet<u64>,
@@ -187,6 +192,23 @@ impl XTabState {
             ..Default::default()
         }
     }
+    pub fn has_more_focal_posts(&self) -> bool {
+        if let Some(ref th) = self.thread {
+            return th
+                .bottom_cursor
+                .as_ref()
+                .is_some_and(|s| !s.trim().is_empty())
+                || !th.reply_cursors.is_empty();
+        }
+        if let Some(ref tl) = self.timeline {
+            return tl
+                .bottom_cursor
+                .as_ref()
+                .is_some_and(|s| !s.trim().is_empty());
+        }
+        false
+    }
+
     pub fn projected_items(&self) -> Vec<XStreamItem> {
         if let Some(ref th) = self.thread {
             return th.project_stream_items(self.display_mode);
@@ -199,7 +221,19 @@ impl XTabState {
 
     pub fn projected_items_with_settings(&self, settings: &XSettings) -> Vec<XStreamItem> {
         let raw_items = self.projected_items();
-        if !self.hide_reposts && !self.media_only && settings.filter_rules.is_empty() {
+        let pre_op_hidden = if settings.hide_posts_before_op {
+            self.thread
+                .as_ref()
+                .map(nested_replies::collect_pre_op_hidden_ids)
+                .unwrap_or_default()
+        } else {
+            HashSet::new()
+        };
+        if !self.hide_reposts
+            && !self.media_only
+            && pre_op_hidden.is_empty()
+            && settings.filter_rules.is_empty()
+        {
             return raw_items;
         }
         let mut out = Vec::with_capacity(raw_items.len());
@@ -211,6 +245,9 @@ impl XTabState {
                     is_focal,
                     is_ancestor,
                 } => {
+                    if !is_ancestor && !is_focal && pre_op_hidden.contains(&post.status_id) {
+                        continue;
+                    }
                     if self.hide_reposts && post.reposted_by.is_some() {
                         continue;
                     }
@@ -237,6 +274,13 @@ impl XTabState {
                             });
                         }
                     }
+                }
+                XStreamItem::ShowMoreReplies { cursor_item }
+                    if cursor_item
+                        .parent_status_id
+                        .is_some_and(|pid| pre_op_hidden.contains(&pid)) =>
+                {
+                    continue;
                 }
                 other => out.push(other),
             }
@@ -428,6 +472,10 @@ pub enum XMessage {
     OpenOutboundUrl {
         tab_id: TabId,
         url: String,
+    },
+    ActivateMention {
+        tab_id: TabId,
+        handle: String,
     },
     OpenAuthRecoveryBrowser(TabId),
     ImportCookiesFromBrowser(TabId),
@@ -654,6 +702,13 @@ pub enum XMessage {
     SetExternalPlayerCommand(String),
     ResetExternalPlayerCommand,
     TogglePreferStatusUrlForPlayer(bool),
+    ToggleHidePostsBeforeOp(bool),
+    LoadMoreFocal(TabId),
+    LoadMoreForPost {
+        tab_id: TabId,
+        status_id: u64,
+        parent_path: Option<XNestedPath>,
+    },
 }
 
 pub struct XCore {
@@ -893,6 +948,10 @@ impl XCore {
             tab.media_thumbs.extend(cached.media_thumbs);
             tab.media_origs.extend(cached.media_origs);
             tab.thread = Some(cached.thread);
+            nested_replies::sync_threaded_auto_nested_replies(
+                tab,
+                self.settings.hide_posts_before_op,
+            );
             let items = tab.projected_items_with_settings(&self.settings);
             if !tab.focal_focused_once && !items.is_empty() {
                 tab.focal_focused_once = true;
@@ -2259,6 +2318,21 @@ impl PluginCore for XCore {
                 "Pin / Archive Current Thread",
                 vec!["p".to_string()],
             ),
+            (
+                ACTION_LOAD_MORE_FOCAL,
+                "Load More Posts for Focal Post / Feed",
+                vec!["m".to_string()],
+            ),
+            (
+                ACTION_LOAD_MORE_SELECTED,
+                "Load More Replies for Selected Post",
+                vec!["M".to_string()],
+            ),
+            (
+                ACTION_TOGGLE_HIDE_BEFORE_OP,
+                "Toggle Hide Posts Written Before OP (Ads)",
+                vec!["B".to_string()],
+            ),
         ] {
             specs.push(PluginKeybindSpec {
                 action_id: action_id.to_string(),
@@ -2318,25 +2392,61 @@ impl PluginCore for XCore {
                     return PluginOutcome::none();
                 };
                 let prev_items = tab.projected_items_with_settings(&settings_snap);
-                let prev_key = prev_items
-                    .get(tab.stream.focused_idx)
-                    .map(XStreamItem::stream_key);
+                let prev_focused_sid = match tab.stream.sub_focus {
+                    Some(XSubKey::NestedPost { path, .. }) => Some(path.leaf_id()),
+                    _ => prev_items
+                        .get(tab.stream.focused_idx)
+                        .map(XStreamItem::stream_key),
+                };
                 tab.display_mode = tab.display_mode.toggle();
+                nested_replies::sync_threaded_auto_nested_replies(
+                    tab,
+                    settings_snap.hide_posts_before_op,
+                );
                 let new_items = tab.projected_items_with_settings(&settings_snap);
-                if let Some(pk) = prev_key
-                    && let Some(new_idx) = new_items.iter().position(|it| it.stream_key() == pk)
-                {
-                    let _ = tab.stream.set_focus(new_idx, None);
-                    return PluginOutcome::none().with_scroll_intent(ScrollIntent {
-                        tab_id,
-                        scroller: StreamScrollerKind::Primary,
-                        op: ScrollOp::AlignItem {
-                            item_key: pk,
-                            sub_path: None,
-                            slot: ScrollSlot::Card,
-                            mode: ScrollAlignMode::AlignEdge { align_top: true },
-                        },
-                    });
+                if let Some(pk) = prev_focused_sid {
+                    if let Some(new_idx) = new_items.iter().position(|it| it.stream_key() == pk) {
+                        let _ = tab.stream.set_focus(new_idx, None);
+                        return PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                            tab_id,
+                            scroller: StreamScrollerKind::Primary,
+                            op: ScrollOp::AlignItem {
+                                item_key: pk,
+                                sub_path: None,
+                                slot: ScrollSlot::Card,
+                                mode: ScrollAlignMode::AlignEdge { align_top: true },
+                            },
+                        });
+                    }
+                    // If `pk` became an auto-nested sub-reply inside a root reply card, focus that root card + nested path!
+                    for (idx, it) in new_items.iter().enumerate() {
+                        if let XStreamItem::Post { post, .. } = it {
+                            let dfs =
+                                nested_replies::collect_dfs_nested_paths(tab, post.status_id);
+                            if let Some(&nested_path) = dfs.iter().find(|p| p.leaf_id() == pk) {
+                                let _ = tab.stream.set_focus(
+                                    idx,
+                                    Some(XSubKey::NestedPost {
+                                        path: nested_path,
+                                        media_tile: None,
+                                    }),
+                                );
+                                return PluginOutcome::none().with_scroll_intent(ScrollIntent {
+                                    tab_id,
+                                    scroller: StreamScrollerKind::Primary,
+                                    op: ScrollOp::AlignItem {
+                                        item_key: clamp_stream_item_key(post.status_id),
+                                        sub_path: Some(nested_path.as_slice().to_vec()),
+                                        slot: ScrollSlot::Card,
+                                        mode: ScrollAlignMode::AlignEdge { align_top: true },
+                                    },
+                                });
+                            }
+                        }
+                    }
+                }
+                if !new_items.is_empty() && tab.stream.focused_idx >= new_items.len() {
+                    let _ = tab.stream.set_focus(new_items.len() - 1, None);
                 }
                 PluginOutcome::none()
             }
@@ -2463,6 +2573,10 @@ impl PluginCore for XCore {
                         tab.media_thumbs.extend(cached_thumbs);
                         tab.media_origs.extend(cached_origs);
                         tab.thread = Some(effective_thread);
+                        nested_replies::sync_threaded_auto_nested_replies(
+                            tab,
+                            self.settings.hide_posts_before_op,
+                        );
 
                         let is_active = ctx.active_tab == Some(tab_id);
                         let badge_opt =
@@ -3137,6 +3251,10 @@ impl PluginCore for XCore {
                                     is_priv,
                                 );
                             }
+                            nested_replies::sync_threaded_auto_nested_replies(
+                                tab,
+                                self.settings.hide_posts_before_op,
+                            );
                         }
                         Err(err) => {
                             if let Some(rec) =
@@ -3246,6 +3364,18 @@ impl PluginCore for XCore {
             }
             XMessage::OpenOutboundUrl { tab_id, url } => {
                 PluginOutcome::none().with_cross_url(Some(tab_id), url, CrossUrlMode::OpenChild)
+            }
+            XMessage::ActivateMention { tab_id, handle } => {
+                let clean = handle.trim().trim_start_matches('@').to_string();
+                if clean.is_empty() {
+                    return PluginOutcome::none();
+                }
+                let route = XRoute::UserProfile {
+                    handle: clean,
+                    tab: UserProfileTab::Posts,
+                };
+                let title = route.default_title();
+                PluginOutcome::none().with_nav(Some(tab_id), NavAction::OpenNew { title, route })
             }
             XMessage::OpenAuthRecoveryBrowser(tab_id) => {
                 let target_url = state
@@ -3678,6 +3808,100 @@ impl PluginCore for XCore {
             XMessage::TogglePreferStatusUrlForPlayer(enabled) => {
                 self.settings.prefer_status_url_for_player = enabled;
                 PluginOutcome::none().with_save_settings()
+            }
+            XMessage::ToggleHidePostsBeforeOp(enabled) => {
+                self.settings.hide_posts_before_op = enabled;
+                let hide = self.settings.hide_posts_before_op;
+                let tids = state.tabs.live_ids();
+                for tid in tids {
+                    if let Some(t) = state.tab_mut(tid) {
+                        nested_replies::sync_threaded_auto_nested_replies(t, hide);
+                        self.clamp_tab_focus_after_filter_change(t);
+                    }
+                }
+                self.sync_open_merged_containers(&mut state);
+                PluginOutcome::none().with_save_settings()
+            }
+            XMessage::LoadMoreFocal(tab_id) => {
+                let thread_cursor = state.tab(tab_id).and_then(|t| {
+                    let th = t.thread.as_ref()?;
+                    if let Some(ref bc) = th.bottom_cursor
+                        && !bc.trim().is_empty()
+                    {
+                        return Some(Ok(bc.clone()));
+                    }
+                    if let Some(c) = th
+                        .reply_cursors
+                        .iter()
+                        .find(|c| c.parent_status_id == Some(th.focal_status_id))
+                        .or_else(|| th.reply_cursors.first())
+                    {
+                        return Some(Ok(c.cursor.clone()));
+                    }
+                    Some(Err(th.focal_status_id))
+                });
+                match thread_cursor {
+                    Some(Ok(cursor)) => {
+                        return self.update(
+                            ctx,
+                            state,
+                            XMessage::ExpandReplyCursor { tab_id, cursor },
+                        );
+                    }
+                    Some(Err(_focal_sid)) => {
+                        return self.update(ctx, state, XMessage::RefreshTab(tab_id));
+                    }
+                    None => {}
+                }
+                if state
+                    .tab(tab_id)
+                    .and_then(|t| t.timeline.as_ref())
+                    .and_then(|tl| tl.bottom_cursor.as_ref())
+                    .is_some_and(|c| !c.trim().is_empty())
+                {
+                    return self.update(ctx, state, XMessage::LoadNextTimelinePage(tab_id));
+                }
+                PluginOutcome::none()
+            }
+            XMessage::LoadMoreForPost {
+                tab_id,
+                status_id,
+                parent_path,
+            } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let matching_cursor = state.tab(tab_id).and_then(|t| {
+                    let th = t.thread.as_ref()?;
+                    if let Some(c) = th
+                        .reply_cursors
+                        .iter()
+                        .find(|c| c.parent_status_id == Some(status_id))
+                    {
+                        return Some(c.cursor.clone());
+                    }
+                    if th.focal_status_id == status_id
+                        && let Some(ref bc) = th.bottom_cursor
+                        && !bc.trim().is_empty()
+                    {
+                        return Some(bc.clone());
+                    }
+                    None
+                });
+                if let Some(cursor) = matching_cursor {
+                    return self.update(
+                        ctx,
+                        state,
+                        XMessage::ExpandReplyCursor { tab_id, cursor },
+                    );
+                }
+                let eff_path = parent_path.unwrap_or_else(|| XNestedPath::root(status_id));
+                PluginOutcome::from_task(self.spawn_inline_thread_fetch(
+                    tab_id,
+                    Some(eff_path),
+                    status_id,
+                    true,
+                    is_priv,
+                    &mut state,
+                ))
             }
             XMessage::OpenPostInPlayer { tab_id, status_id } => {
                 let target_opt = state.tab(tab_id).and_then(|tab| {
@@ -4659,6 +4883,58 @@ impl PluginCore for XCore {
                     ACTION_TOGGLE_THREAD_MODE => {
                         self.update(ctx, state, XMessage::ToggleConversationMode(tab_id))
                     }
+                    ACTION_LOAD_MORE_FOCAL => {
+                        self.update(ctx, state, XMessage::LoadMoreFocal(tab_id))
+                    }
+                    ACTION_LOAD_MORE_SELECTED => {
+                        let selected = state.tab(tab_id).and_then(|t| {
+                            if let Some(XSubKey::NestedPost { path, .. }) = t.stream.sub_focus {
+                                return Some((path.leaf_id(), Some(path)));
+                            }
+                            let items = self.projected_items_for_tab(t);
+                            match items.get(t.stream.focused_idx)? {
+                                XStreamItem::Post { post, .. } => {
+                                    Some((post.status_id, Some(XNestedPath::root(post.status_id))))
+                                }
+                                XStreamItem::ShowMoreReplies { cursor_item } => {
+                                    cursor_item.parent_status_id.map(|pid| (pid, None))
+                                }
+                                _ => None,
+                            }
+                        });
+                        if let Some(cursor) = state.tab(tab_id).and_then(|t| {
+                            let items = self.projected_items_for_tab(t);
+                            match items.get(t.stream.focused_idx)? {
+                                XStreamItem::ShowMoreReplies { cursor_item } => {
+                                    Some(cursor_item.cursor.clone())
+                                }
+                                _ => None,
+                            }
+                        }) {
+                            return self.update(
+                                ctx,
+                                state,
+                                XMessage::ExpandReplyCursor { tab_id, cursor },
+                            );
+                        }
+                        if let Some((sid, p_opt)) = selected {
+                            return self.update(
+                                ctx,
+                                state,
+                                XMessage::LoadMoreForPost {
+                                    tab_id,
+                                    status_id: sid,
+                                    parent_path: p_opt,
+                                },
+                            );
+                        }
+                        PluginOutcome::none()
+                    }
+                    ACTION_TOGGLE_HIDE_BEFORE_OP => self.update(
+                        ctx,
+                        state,
+                        XMessage::ToggleHidePostsBeforeOp(!self.settings.hide_posts_before_op),
+                    ),
                     ACTION_TOGGLE_AUTO_REFRESH => {
                         self.update(ctx, state, XMessage::ToggleAutoRefresh(tab_id))
                     }

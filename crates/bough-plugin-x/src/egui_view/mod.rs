@@ -2,30 +2,36 @@ pub mod composer;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
+use std::sync::Arc;
 
 use bough_core::{TabId, VIRTUAL_STREAM_CARD_SPACING};
 use bough_egui::{
     AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CardSlotRects, EguiPanelMeta,
     EguiViewContext, EguiVirtualStreamState, IntoRegisteredPlugin, PluginSnapshot, PluginView,
-    RegisteredPluginBundle, ScrollIntent, UniversalCard, compute_egui_card_geometry,
-    compute_egui_stream_geometry_key, media_key_to_uri, note_inner_response_consumption,
-    record_tab_private_media, trilinear_mipmap_texture_options, universal_card_colored_pill,
+    RegisteredPluginBundle, ScrollIntent, UniversalCard, body_line_height,
+    compute_egui_card_geometry, compute_egui_stream_geometry_key, mark_card_pointer_consumed,
+    media_key_to_uri, note_inner_response_consumption, record_tab_private_media,
+    trilinear_mipmap_texture_options, universal_card_colored_pill,
 };
 use bough_runtime::{FocusTarget, MediaStore};
+use egui::text::LayoutJob;
 use egui::{
-    Align, CornerRadius, Frame, Id, Image, Layout, Margin, RichText, Sense, Stroke, TextEdit, Vec2,
+    Align, CornerRadius, CursorIcon, FontId, Frame, Id, Image, Layout, Margin, Pos2, Rect,
+    RichText, Sense, Stroke, TextEdit, TextFormat, Vec2,
 };
 
 use crate::core::card_spec::{
     build_stream_item_card_spec_with_index, card_padding_for_depth, format_compact_count,
-    format_poll_option_line, to_core_tile_kind,
+    format_poll_option_line, to_core_tile_kind, unloaded_reply_count_for_post,
 };
 use crate::core::nested_replies::{
-    ProjectedXNestedNode, XReplyBacklink, build_tab_reply_index, project_x_nested_replies,
+    ProjectedXNestedNode, XReplyBacklink, build_tab_reply_index_filtered, project_x_nested_replies,
 };
 use crate::core::{X_COMPOSER_PANEL_KEY, XCore, XMessage, XTabState};
 use crate::model::post::{
-    ConversationDisplayMode, XNestedPath, XPoll, XPost, XStreamItem, XSubKey,
+    ConversationDisplayMode, XNestedPath, XPoll, XPost, XStreamItem, XSubKey, XTextToken,
+    tokenize_x_text_spans,
 };
 use crate::model::route::{
     ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute,
@@ -41,16 +47,206 @@ use self::composer::{
 
 fn scan_urls_simple(text: &str) -> Vec<String> {
     let mut urls = Vec::new();
-    for word in text.split_whitespace() {
-        let trimmed = word.trim_matches(['(', ')', '[', ']', '"', '\'', ',', '.', ';', '!', '?']);
-        if (trimmed.starts_with("https://") || trimmed.starts_with("http://"))
-            && trimmed.len() > 10
-            && !urls.iter().any(|u| u == trimmed)
+    for tok in tokenize_x_text_spans(text) {
+        if let XTextToken::Url { url, .. } = tok
+            && url.len() > 10
+            && !urls.iter().any(|u| u == url)
         {
-            urls.push(trimmed.to_string());
+            urls.push(url.to_string());
         }
     }
     urls
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum XBodyLinkTarget {
+    Mention(String),
+    Url(String),
+}
+
+/// Builds a highlighted [`LayoutJob`] and Unicode scalar (`CharIndex`) span table for an X post
+/// body, coloring `@handle` mentions and inline URLs in `palette.accent` (matching Chan `>>quote`
+/// links) while keeping surrounding prose in `palette.text_primary`.
+pub fn build_x_body_layout_job(
+    raw_text: &str,
+    wrap_width: f32,
+    font_size: f32,
+    p: &AppPalette,
+) -> (LayoutJob, Vec<(Range<usize>, XBodyLinkTarget)>) {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = wrap_width.max(40.0);
+    let font_id = FontId::proportional(font_size.max(8.0));
+    let line_height = Some(body_line_height(font_size));
+    let mut spans: Vec<(Range<usize>, XBodyLinkTarget)> = Vec::new();
+    let mut char_cursor = 0usize;
+
+    for tok in tokenize_x_text_spans(raw_text) {
+        match tok {
+            XTextToken::Text(txt) => {
+                if !txt.is_empty() {
+                    let len_chars = txt.chars().count();
+                    job.append(
+                        txt,
+                        0.0,
+                        TextFormat {
+                            font_id: font_id.clone(),
+                            line_height,
+                            color: p.text_primary,
+                            ..Default::default()
+                        },
+                    );
+                    char_cursor += len_chars;
+                }
+            }
+            XTextToken::Mention { text: mt, handle } => {
+                let len_chars = mt.chars().count();
+                job.append(
+                    mt,
+                    0.0,
+                    TextFormat {
+                        font_id: font_id.clone(),
+                        line_height,
+                        color: p.accent,
+                        ..Default::default()
+                    },
+                );
+                spans.push((
+                    char_cursor..(char_cursor + len_chars),
+                    XBodyLinkTarget::Mention(handle.to_string()),
+                ));
+                char_cursor += len_chars;
+            }
+            XTextToken::Url { text: ut, url } => {
+                let len_chars = ut.chars().count();
+                job.append(
+                    ut,
+                    0.0,
+                    TextFormat {
+                        font_id: font_id.clone(),
+                        line_height,
+                        color: p.accent,
+                        underline: Stroke::new(1.0, p.accent),
+                        ..Default::default()
+                    },
+                );
+                spans.push((
+                    char_cursor..(char_cursor + len_chars),
+                    XBodyLinkTarget::Url(url.to_string()),
+                ));
+                char_cursor += len_chars;
+            }
+        }
+    }
+
+    (job, spans)
+}
+
+fn hit_test_x_galley_span<'a>(
+    galley: &egui::Galley,
+    label_rect: Rect,
+    pointer_pos: Pos2,
+    spans_by_char_range: &'a [(Range<usize>, XBodyLinkTarget)],
+) -> Option<&'a XBodyLinkTarget> {
+    if spans_by_char_range.is_empty() || !label_rect.expand(2.0).contains(pointer_pos) {
+        return None;
+    }
+    let local_pos = pointer_pos - label_rect.min;
+    let ccursor = galley.cursor_from_pos(local_pos);
+    let char_idx = ccursor.index.0;
+    let cursor_rect = galley.pos_from_cursor(ccursor);
+    if (local_pos.x - cursor_rect.min.x).abs() > 24.0
+        || local_pos.y < cursor_rect.min.y - 6.0
+        || local_pos.y > cursor_rect.max.y + 6.0
+    {
+        return None;
+    }
+    spans_by_char_range
+        .iter()
+        .find(|(range, _)| range.contains(&char_idx))
+        .map(|(_, target)| target)
+}
+
+fn render_egui_rich_body(
+    ui: &mut egui::Ui,
+    id_salt: impl Hash + std::fmt::Debug,
+    raw_text: &str,
+    font_size: f32,
+    p: &AppPalette,
+    on_emit: Option<(TabId, &mut dyn FnMut(XMessage))>,
+) {
+    let wrap_w = ui.available_width().max(60.0);
+    let (job, spans) = build_x_body_layout_job(raw_text, wrap_w, font_size, p);
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let Some((tab_id, emit_fn)) = on_emit else {
+        ui.add(egui::Label::new(Arc::clone(&galley)));
+        return;
+    };
+    let response = ui
+        .push_id(id_salt, |ui| {
+            ui.add(egui::Label::new(Arc::clone(&galley)).selectable(true))
+        })
+        .inner;
+    if spans.is_empty() {
+        return;
+    }
+    if response.hovered()
+        && let Some(hover_pos) = ui.input(|i| i.pointer.hover_pos())
+        && hit_test_x_galley_span(&galley, response.rect, hover_pos, &spans).is_some()
+    {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let was_dragged = ui.input(|i| {
+        i.pointer
+            .press_origin()
+            .zip(i.pointer.interact_pos())
+            .is_some_and(|(orig, cur)| orig.distance(cur) > 5.0)
+    });
+    if response.clicked()
+        && !was_dragged
+        && let Some(pos) = response.interact_pointer_pos()
+        && let Some(target) = hit_test_x_galley_span(&galley, response.rect, pos, &spans)
+    {
+        ui.ctx()
+            .plugin::<egui::text_selection::LabelSelectionState>()
+            .lock()
+            .clear_selection();
+        mark_card_pointer_consumed(ui.ctx());
+        note_inner_response_consumption(ui.ctx(), &response);
+        match target {
+            XBodyLinkTarget::Mention(handle) => emit_fn(XMessage::ActivateMention {
+                tab_id,
+                handle: handle.clone(),
+            }),
+            XBodyLinkTarget::Url(url) => emit_fn(XMessage::OpenOutboundUrl {
+                tab_id,
+                url: url.clone(),
+            }),
+        }
+    }
+}
+
+fn render_egui_static_reply_to(ui: &mut egui::Ui, handle: &str, font_size: f32, p: &AppPalette) {
+    let mut job = LayoutJob::default();
+    let font_id = FontId::proportional(font_size.max(8.0));
+    job.append(
+        "↩ Replying to ",
+        0.0,
+        TextFormat {
+            font_id: font_id.clone(),
+            color: p.text_muted,
+            ..Default::default()
+        },
+    );
+    job.append(
+        &format!("@{handle}"),
+        0.0,
+        TextFormat {
+            font_id,
+            color: p.accent,
+            ..Default::default()
+        },
+    );
+    ui.label(job);
 }
 
 #[derive(Default)]
@@ -173,7 +369,8 @@ impl XEguiView {
         let query = ctx.search.map(|s| s.query.as_str()).unwrap_or("");
         let highlight_on = ctx.search.map(|s| s.highlight_enabled).unwrap_or(true);
         let match_indices = core.matching_indices_for_tab(tab, query);
-        let (by_id, backlinks_map) = build_tab_reply_index(tab);
+        let (by_id, backlinks_map) =
+            build_tab_reply_index_filtered(tab, core.settings.hide_posts_before_op);
         let mut own_author_ids = HashSet::new();
         if let Some(twid) = core.cookie_store.logged_in_twid(ctx.is_private) {
             own_author_ids.insert(twid);
@@ -554,7 +751,7 @@ impl XEguiView {
                                     } else {
                                         format!("↩ Replying to @{r_handle_cl}")
                                     };
-                                    let fg = if is_open { p.accent } else { p.text_secondary };
+                                    let fg = if is_open { p.accent_hover } else { p.accent };
                                     let btn = ui.small_button(
                                         RichText::new(lbl).size((11.0 * scale).round()).color(fg),
                                     );
@@ -579,12 +776,12 @@ impl XEguiView {
                                     }
                                 });
                             } else {
-                                let reply_txt = format!("↩ Replying to @{r_handle_cl}");
                                 card = card.push_sub_header(move |ui| {
-                                    ui.label(
-                                        RichText::new(reply_txt)
-                                            .size((11.5 * scale).round())
-                                            .color(p.text_muted),
+                                    render_egui_static_reply_to(
+                                        ui,
+                                        &r_handle_cl,
+                                        (11.5 * scale).round(),
+                                        &p,
                                     );
                                 });
                             }
@@ -595,11 +792,8 @@ impl XEguiView {
                             .get(&post.status_id)
                             .cloned()
                             .unwrap_or_default();
-                        let unloaded_replies = if backlinks.is_empty() && tab.thread.is_none() {
-                            post.reply_count
-                        } else {
-                            0
-                        };
+                        let (unloaded_replies, _) =
+                            unloaded_reply_count_for_post(post, &backlinks, tab);
                         if !backlinks.is_empty() || unloaded_replies > 0 {
                             let row_emits_ref = &row_emits;
                             let origin_sid = post.status_id;
@@ -622,15 +816,17 @@ impl XEguiView {
                         if !post.text.is_empty() {
                             let urls = scan_urls_simple(&post.text);
                             let body_txt = post.text.clone();
+                            let post_sid = post.status_id;
                             let row_emits_ref = &row_emits;
                             card = card.body(move |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&body_txt)
-                                            .size((13.5 * scale).round())
-                                            .color(p.text_primary),
-                                    )
-                                    .selectable(true),
+                                let mut push_msg = |m| row_emits_ref.borrow_mut().push(m);
+                                render_egui_rich_body(
+                                    ui,
+                                    ("x_egui_post_body", tab_id, post_sid),
+                                    &body_txt,
+                                    (13.5 * scale).round(),
+                                    &p,
+                                    Some((tab_id, &mut push_msg)),
                                 );
                                 if !urls.is_empty() {
                                     ui.horizontal_wrapped(|ui| {
@@ -874,6 +1070,7 @@ impl XEguiView {
         tab.auto_refresh.hash(&mut h);
         tab.expanded_filter_stubs.len().hash(&mut h);
         core.settings.blur_sensitive_media.hash(&mut h);
+        core.settings.hide_posts_before_op.hash(&mut h);
         core.settings.filter_rules.hash(&mut h);
         tab.media_thumbs.len().hash(&mut h);
         tab.media_origs.len().hash(&mut h);
@@ -884,6 +1081,7 @@ impl XEguiView {
         tab.nested_expansions.hash(&mut h);
         tab.inline_resolved_posts.len().hash(&mut h);
         tab.loading_inline_threads.len().hash(&mut h);
+        tab.downloading_player_posts.len().hash(&mut h);
         tab.stream.expansion_state_hash().hash(&mut h);
         if let Some(ref th) = tab.thread {
             th.ancestors.len().hash(&mut h);
@@ -891,6 +1089,7 @@ impl XEguiView {
             th.replies.len().hash(&mut h);
             th.replies.iter().filter(|(p, _)| p.deleted).count().hash(&mut h);
             th.reply_cursors.len().hash(&mut h);
+            th.bottom_cursor.hash(&mut h);
         }
         if let Some(ref tl) = tab.timeline {
             tl.posts.len().hash(&mut h);
@@ -937,9 +1136,10 @@ fn render_egui_reply_pills_row(
                 );
                 note_inner_response_consumption(ui.ctx(), &btn);
                 if btn.clicked() {
-                    row_emits_ref.borrow_mut().push(XMessage::ExpandAllRepliesInline {
+                    row_emits_ref.borrow_mut().push(XMessage::LoadMoreForPost {
                         tab_id,
-                        parent_path,
+                        status_id: parent_path.leaf_id(),
+                        parent_path: Some(parent_path),
                     });
                 }
             }
@@ -957,7 +1157,7 @@ fn render_egui_reply_pills_row(
                 .any(|&(pp, s)| pp == parent_path && s == bl.status_id);
             let icon = if bl.is_quote { "❝" } else { "↪" };
             let lbl = format!("{icon} @{}", bl.author_handle);
-            let fg = if is_open { p.accent } else { p.text_secondary };
+            let fg = if is_open { p.accent_hover } else { p.accent };
             let btn = ui.small_button(RichText::new(lbl).size((11.0 * scale).round()).color(fg));
             note_inner_response_consumption(ui.ctx(), &btn);
             if btn.clicked() {
@@ -972,6 +1172,28 @@ fn render_egui_reply_pills_row(
                     origin_status_id,
                     quoted_status_id: bl.status_id,
                     quoted_author_handle: bl.author_handle.clone(),
+                });
+            }
+        }
+        if unloaded_replies > 0 {
+            let leaf_sid = parent_path.leaf_id();
+            let is_fetching = tab.loading_inline_threads.contains(&leaf_sid);
+            let more_lbl = if is_fetching {
+                "⏳ Loading…".to_string()
+            } else {
+                format!("⬇ +{} more", format_compact_count(unloaded_replies))
+            };
+            let btn = ui.small_button(
+                RichText::new(more_lbl)
+                    .size((11.0 * scale).round())
+                    .color(p.accent),
+            );
+            note_inner_response_consumption(ui.ctx(), &btn);
+            if btn.clicked() {
+                row_emits_ref.borrow_mut().push(XMessage::LoadMoreForPost {
+                    tab_id,
+                    status_id: leaf_sid,
+                    parent_path: Some(parent_path),
                 });
             }
         }
@@ -1137,20 +1359,18 @@ fn render_egui_nested_nodes(
                             });
                         } else {
                             card = card.push_sub_header(move |ui| {
-                                ui.label(
-                                    RichText::new(format!("↩ Replying to @{r_cl}"))
-                                        .size((11.0 * scale).round())
-                                        .color(p.text_muted),
+                                render_egui_static_reply_to(
+                                    ui,
+                                    &r_cl,
+                                    (11.0 * scale).round(),
+                                    p,
                                 );
                             });
                         }
                     }
 
-                    let unloaded_replies = if node.backlinks.is_empty() {
-                        post.reply_count
-                    } else {
-                        0
-                    };
+                    let (unloaded_replies, _) =
+                        unloaded_reply_count_for_post(post, &node.backlinks, tab);
                     if !node.backlinks.is_empty() || unloaded_replies > 0 {
                         let inner_ref = &inner_emits;
                         let bl_slice = node.backlinks.as_slice();
@@ -1176,13 +1396,14 @@ fn render_egui_nested_nodes(
                         let body_txt = post.text.clone();
                         let inner_ref = &inner_emits;
                         card = card.body(move |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&body_txt)
-                                        .size((13.0 * scale).round())
-                                        .color(p.text_primary),
-                                )
-                                .selectable(true),
+                            let mut push_msg = |m| inner_ref.borrow_mut().push(m);
+                            render_egui_rich_body(
+                                ui,
+                                ("x_egui_nested_body", tab_id, path_copy),
+                                &body_txt,
+                                (13.0 * scale).round(),
+                                p,
+                                Some((tab_id, &mut push_msg)),
                             );
                             if !urls.is_empty() {
                                 ui.horizontal_wrapped(|ui| {
@@ -1559,10 +1780,13 @@ fn render_egui_quoted_post(
                             .color(p.text_secondary),
                     );
                 });
-                ui.label(
-                    RichText::new(&qp.text)
-                        .size((12.5 * scale).round())
-                        .color(p.text_primary),
+                render_egui_rich_body(
+                    ui,
+                    ("x_egui_quote_body", qp.status_id),
+                    &qp.text,
+                    (12.5 * scale).round(),
+                    p,
+                    None,
                 );
             });
         });
@@ -1675,10 +1899,13 @@ fn render_egui_user_profile_header(
                             );
 
                             if !prof.bio.is_empty() {
-                                ui.label(
-                                    RichText::new(&prof.bio)
-                                        .size((13.0 * scale).round())
-                                        .color(p.text_primary),
+                                render_egui_rich_body(
+                                    ui,
+                                    ("x_egui_profile_bio", tab_id),
+                                    &prof.bio,
+                                    (13.0 * scale).round(),
+                                    p,
+                                    Some((tab_id, emit)),
                                 );
                                 let bio_urls = scan_urls_simple(&prof.bio);
                                 if !bio_urls.is_empty() {
@@ -1844,7 +2071,7 @@ impl PluginView<XCore> for XEguiView {
                             }
                         }
                         let threaded_active = mode == ConversationDisplayMode::ThreadedTree;
-                        let r1 = ui.selectable_label(threaded_active, "🌳 Threaded");
+                        let r1 = ui.selectable_label(threaded_active, "🌳 Nested");
                         record_w(&r1);
                         if r1.clicked() && !threaded_active {
                             emit(XMessage::ToggleConversationMode(tab_id));
@@ -1854,6 +2081,12 @@ impl PluginView<XCore> for XEguiView {
                         record_w(&r2);
                         if r2.clicked() && !flat_active {
                             emit(XMessage::ToggleConversationMode(tab_id));
+                        }
+                        let hide_pre_op = core.settings.hide_posts_before_op;
+                        let r_pre = ui.selectable_label(hide_pre_op, "🚫 Pre-OP");
+                        record_w(&r_pre);
+                        if r_pre.clicked() {
+                            emit(XMessage::ToggleHidePostsBeforeOp(!hide_pre_op));
                         }
                     }
                     XRoute::HomeTimeline { mode: hmode } => {
@@ -1977,6 +2210,17 @@ impl PluginView<XCore> for XEguiView {
                     record_w(&r_mo);
                     if r_mo.clicked() {
                         emit(XMessage::ToggleMediaOnly(tab_id));
+                    }
+                }
+
+                if tab_opt.is_some_and(XTabState::has_more_focal_posts) {
+                    let loading_more = tab_opt
+                        .is_some_and(|t| t.loading_more || !t.expanding_cursors.is_empty());
+                    let more_lbl = if loading_more { "⏳ More…" } else { "⬇ More" };
+                    let r_more = ui.button(more_lbl);
+                    record_w(&r_more);
+                    if r_more.clicked() && !loading_more {
+                        emit(XMessage::LoadMoreFocal(tab_id));
                     }
                 }
 

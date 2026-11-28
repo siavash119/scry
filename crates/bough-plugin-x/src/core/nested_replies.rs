@@ -5,7 +5,10 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::core::XTabState;
-use crate::model::post::{MAX_X_NESTED_DEPTH, XNestedPath, XPost, XSubKey};
+use crate::model::post::{
+    ConversationDisplayMode, ConversationThreadData, MAX_X_NESTED_DEPTH, XNestedPath, XPost,
+    XSubKey,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XReplyBacklink {
@@ -25,17 +28,67 @@ pub struct ProjectedXNestedNode {
     pub children: Vec<ProjectedXNestedNode>,
 }
 
+/// Collects all reply status IDs in `thread` that were written strictly before the OP (along with
+/// any transitive replies to those pre-OP platform ad posts).
+pub fn collect_pre_op_hidden_ids(thread: &ConversationThreadData) -> HashSet<u64> {
+    let mut hidden = HashSet::new();
+    for (rep, _) in &thread.replies {
+        if thread.is_post_written_before_op(rep) {
+            hidden.insert(rep.status_id);
+        }
+    }
+    if hidden.is_empty() {
+        return hidden;
+    }
+    loop {
+        let mut grew = false;
+        for (rep, _) in &thread.replies {
+            if !hidden.contains(&rep.status_id)
+                && rep
+                    .in_reply_to_status_id
+                    .is_some_and(|pid| hidden.contains(&pid))
+            {
+                hidden.insert(rep.status_id);
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    hidden
+}
+
 /// Collects every known [`XPost`] in `tab` (`thread`, `timeline`, `inline_resolved_posts`, and
 /// embedded `quoted_post`s) keyed by `status_id`, plus an ordered backlink map
 /// `target_status_id -> Vec<XReplyBacklink>`.
 pub fn build_tab_reply_index(
     tab: &XTabState,
 ) -> (HashMap<u64, XPost>, HashMap<u64, Vec<XReplyBacklink>>) {
+    build_tab_reply_index_filtered(tab, false)
+}
+
+pub fn build_tab_reply_index_filtered(
+    tab: &XTabState,
+    hide_posts_before_op: bool,
+) -> (HashMap<u64, XPost>, HashMap<u64, Vec<XReplyBacklink>>) {
+    let pre_op_hidden = if hide_posts_before_op {
+        tab.thread
+            .as_ref()
+            .map(collect_pre_op_hidden_ids)
+            .unwrap_or_default()
+    } else {
+        HashSet::new()
+    };
     let mut by_id: HashMap<u64, XPost> = HashMap::new();
     let mut ordered_posts: Vec<XPost> = Vec::new();
 
     let mut register = |p: &XPost| {
-        if p.status_id != 0 && !p.is_tombstone && !by_id.contains_key(&p.status_id) {
+        if p.status_id != 0
+            && !p.is_tombstone
+            && !pre_op_hidden.contains(&p.status_id)
+            && !by_id.contains_key(&p.status_id)
+        {
             by_id.insert(p.status_id, p.clone());
             ordered_posts.push(p.clone());
         }
@@ -244,6 +297,8 @@ pub fn toggle_single_nested_target(
         .iter()
         .any(|&(p, sid)| p == parent_path && sid == target_status_id);
     if exists {
+        tab.user_collapsed_nested
+            .insert((parent_path, target_status_id));
         tab.nested_expansions.retain(|&(p, sid)| {
             !((p == parent_path && sid == target_status_id) || p.starts_with(&child_path))
         });
@@ -261,6 +316,8 @@ pub fn toggle_single_nested_target(
         }
         false
     } else {
+        tab.user_collapsed_nested
+            .remove(&(parent_path, target_status_id));
         tab.nested_expansions.push((parent_path, target_status_id));
         true
     }
@@ -282,6 +339,9 @@ pub fn toggle_all_nested_under_path(
         .collect();
 
     if !existing_children.is_empty() {
+        for &sid in &existing_children {
+            tab.user_collapsed_nested.insert((target_path, sid));
+        }
         tab.nested_expansions
             .retain(|&(p, _)| !p.starts_with(&target_path));
         if let Some(XSubKey::NestedPost { path, .. }) = tab.stream.sub_focus
@@ -310,6 +370,7 @@ pub fn toggle_all_nested_under_path(
 
     for t_sid in &targets {
         if target_path.push(*t_sid).is_some() {
+            tab.user_collapsed_nested.remove(&(target_path, *t_sid));
             tab.nested_expansions.push((target_path, *t_sid));
             added_any = true;
             if !by_id.contains_key(t_sid) && missing_fetch_sid.is_none() {
@@ -342,6 +403,7 @@ pub fn unnest_at_path_and_advance_focus(tab: &mut XTabState, target_path: XNeste
         return false;
     };
 
+    tab.user_collapsed_nested.insert((parent_path, leaf_sid));
     tab.nested_expansions.retain(|&(p, sid)| {
         !((p == parent_path && sid == leaf_sid) || p.starts_with(&target_path))
     });
@@ -375,4 +437,98 @@ pub fn unnest_at_path_and_advance_focus(tab: &mut XTabState, target_path: XNeste
         tab.stream.sub_focus = next_focus;
     }
     true
+}
+
+/// Synchronizes automatic nested sub-reply expansions when a `ConversationThread` is displayed in
+/// `ConversationDisplayMode::ThreadedTree` ("Nested") vs `FlatChronological` ("Flat"):
+/// - In `ThreadedTree`, sub-replies (`depth >= 2` whose parent is another reply in `thread.replies`)
+///   are omitted from the root stream and automatically nested inside their parent reply card
+///   (unless manually collapsed by the user).
+/// - In `FlatChronological`, auto-seeded expansions are cleared so all posts appear flat at root.
+pub fn sync_threaded_auto_nested_replies(tab: &mut XTabState, hide_posts_before_op: bool) {
+    let Some(ref th) = tab.thread else {
+        return;
+    };
+    if tab.display_mode == ConversationDisplayMode::FlatChronological {
+        if !tab.auto_seeded_nested.is_empty() {
+            let auto_set = tab.auto_seeded_nested.clone();
+            tab.nested_expansions
+                .retain(|pair| !auto_set.contains(pair));
+            tab.auto_seeded_nested.clear();
+            if let Some(XSubKey::NestedPost { path, .. }) = tab.stream.sub_focus {
+                let still_open = path.parent().is_some_and(|pp| {
+                    tab.nested_expansions
+                        .iter()
+                        .any(|&(p, sid)| p == pp && sid == path.leaf_id())
+                });
+                if !still_open {
+                    tab.stream.sub_focus = None;
+                }
+            }
+        }
+        return;
+    }
+
+    let hidden = if hide_posts_before_op {
+        collect_pre_op_hidden_ids(th)
+    } else {
+        HashSet::new()
+    };
+    let reply_parent_map: HashMap<u64, Option<u64>> = th
+        .replies
+        .iter()
+        .filter(|(r, _)| !hidden.contains(&r.status_id))
+        .map(|(r, _)| (r.status_id, r.in_reply_to_status_id))
+        .collect();
+    let focal_id = th.focal_status_id;
+
+    let mut path_for_reply: HashMap<u64, XNestedPath> = HashMap::new();
+    for (r, d) in &th.replies {
+        if hidden.contains(&r.status_id) {
+            continue;
+        }
+        let nested_under_reply = *d >= 2
+            && r.in_reply_to_status_id
+                .is_some_and(|pid| pid != focal_id && reply_parent_map.contains_key(&pid));
+        if !nested_under_reply {
+            path_for_reply.insert(r.status_id, XNestedPath::root(r.status_id));
+        }
+    }
+
+    // Multi-pass resolution for deeper chains (`root_reply -> depth2 -> depth3 -> ...`)
+    let mut to_seed: Vec<(XNestedPath, u64)> = Vec::new();
+    for _pass in 0..MAX_X_NESTED_DEPTH {
+        let mut progressed = false;
+        for (r, d) in &th.replies {
+            if hidden.contains(&r.status_id) || path_for_reply.contains_key(&r.status_id) {
+                continue;
+            }
+            if *d >= 2
+                && let Some(pid) = r.in_reply_to_status_id
+                && let Some(&p_path) = path_for_reply.get(&pid)
+                && let Some(child_path) = p_path.push(r.status_id)
+            {
+                path_for_reply.insert(r.status_id, child_path);
+                to_seed.push((p_path, r.status_id));
+                progressed = true;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+
+    for (p_path, child_sid) in to_seed {
+        if tab.user_collapsed_nested.contains(&(p_path, child_sid)) {
+            continue;
+        }
+        if !tab
+            .nested_expansions
+            .iter()
+            .any(|&(p, s)| p == p_path && s == child_sid)
+        {
+            tab.nested_expansions.push((p_path, child_sid));
+            tab.auto_seeded_nested.insert((p_path, child_sid));
+        }
+    }
 }

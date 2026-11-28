@@ -114,7 +114,10 @@ Includes all 8 `default_stream_keybind_specs()` actions (`j`/`k`, `g g`/`G`, `En
 | `open_in_browser` | `["w"]` | Opens the focused post's canonical URL in the external web browser (`CrossUrlMode::ForceExternal`) |
 | `toggle_hide_reposts` | `["H"]` | Toggles hiding pure reposts (`reposted_by.is_some()`) on the active tab |
 | `toggle_media_only` | `["i"]` | Toggles filtering the active tab to posts with media attachments |
-| `toggle_thread_mode` | `["t"]` | Toggles `ConversationThread` between `Threaded` tree view and `Flat` chronological view |
+| `toggle_hide_before_op` | `["B"]` | Toggles hiding conversation replies written strictly before the OP (`hide_posts_before_op`, filtering injected platform ads) |
+| `toggle_thread_mode` | `["t"]` | Toggles `ConversationThread` between unindented `Nested` (`ChanPlugin`-style) mode and `Flat` chronological mode |
+| `load_more_focal` | `["m"]` | Loads more replies/posts for the focal thread (`bottom_cursor` / `reply_cursors`) or active timeline |
+| `load_more_selected` | `["M"]` | Loads more replies for the currently focused root or nested post (expanding its `ShowMore` cursor or fetching its conversation replies inline) |
 | `toggle_auto_refresh` | `["u"]` | Toggles background periodic auto-refresh on the active tab |
 | `prev_subtab` / `next_subtab` | `["["]` / `["]"]` | Cycles route sub-tabs (`For You`/`Following`, `Posts`/`Replies`/`Media`/`Likes`, `Top`/`Latest`/`Media`, `Regional Trends`/`Explore` categories) |
 | `toggle_location_picker` | `["L"]` | Opens/closes the searchable 467-WOEID location picker on `Trends` tabs |

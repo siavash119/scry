@@ -8,7 +8,7 @@ use bough_core::{
 };
 
 use crate::core::nested_replies::{
-    ProjectedXNestedNode, XReplyBacklink, build_tab_reply_index, project_x_nested_replies,
+    ProjectedXNestedNode, XReplyBacklink, build_tab_reply_index_filtered, project_x_nested_replies,
 };
 use crate::core::XTabState;
 use crate::model::post::{XMediaKind, XNestedPath, XPost, XStreamItem, XSubKey};
@@ -33,14 +33,45 @@ pub fn format_poll_option_line(label: &str, votes: u64, total_votes: u64) -> Str
     format!("{label} — {pct}% ({votes})")
 }
 
-pub fn card_padding_for_depth(depth: u8) -> CardPadding {
-    let indent = f32::from(depth.min(6)) * 18.0;
+pub fn card_padding_for_depth(_depth: u8) -> CardPadding {
     CardPadding {
         top: 10.0,
         right: 14.0,
         bottom: 10.0,
-        left: 14.0 + indent,
+        left: 14.0,
     }
+}
+
+/// Computes `(extra_unloaded_replies_count, matching_reply_cursor)` for `post` so both root and
+/// nested cards can display a clickable `💬 Show N replies` / `⬇ Load N more` pill whenever more
+/// replies exist on X beyond what is currently in memory.
+pub fn unloaded_reply_count_for_post(
+    post: &XPost,
+    backlinks: &[XReplyBacklink],
+    tab: &XTabState,
+) -> (u64, Option<String>) {
+    let direct_reply_backlinks = backlinks.iter().filter(|b| !b.is_quote).count() as u64;
+    if let Some(ref th) = tab.thread {
+        if let Some(cur) = th
+            .reply_cursors
+            .iter()
+            .find(|c| c.parent_status_id == Some(post.status_id))
+        {
+            let rem = post.reply_count.saturating_sub(direct_reply_backlinks).max(1);
+            return (rem, Some(cur.cursor.clone()));
+        }
+        if post.status_id == th.focal_status_id {
+            if let Some(ref bc) = th.bottom_cursor
+                && !bc.trim().is_empty()
+            {
+                let rem = post.reply_count.saturating_sub(direct_reply_backlinks).max(1);
+                return (rem, Some(bc.clone()));
+            }
+            return (0, None);
+        }
+    }
+    let rem = post.reply_count.saturating_sub(direct_reply_backlinks);
+    (rem, None)
 }
 
 pub fn to_core_tile_kind(kind: XMediaKind) -> CardMediaTileKind {
@@ -142,6 +173,7 @@ pub fn compute_reply_pills_natural_width(
     let prefix = "Replies:";
     let mut total = estimate_chip_width(prefix, fs, 4.0);
     let mut longest = String::new();
+    let mut pill_count = backlinks.len();
     for bl in backlinks {
         let icon = if bl.is_quote { "❝" } else { "↪" };
         let lbl = format!("{icon} @{}", bl.author_handle);
@@ -150,6 +182,14 @@ pub fn compute_reply_pills_natural_width(
         }
         total += gap + estimate_chip_width(&lbl, fs, pill_pad);
     }
+    if unloaded_reply_count > 0 {
+        let more_lbl = format!("⬇ +{} more", format_compact_count(unloaded_reply_count));
+        if more_lbl.len() > longest.len() {
+            longest = more_lbl.clone();
+        }
+        total += gap + estimate_chip_width(&more_lbl, fs, pill_pad);
+        pill_count += 1;
+    }
     let spec = WrappedPillsSpec {
         prefix_label: Some(Cow::Borrowed("Replies:")),
         sample_label: Cow::Owned(if longest.is_empty() {
@@ -157,7 +197,7 @@ pub fn compute_reply_pills_natural_width(
         } else {
             longest
         }),
-        pill_count: backlinks.len(),
+        pill_count,
         font_size: fs,
         pill_horizontal_padding: pill_pad,
     };
@@ -392,11 +432,7 @@ pub fn build_nested_node_card_spec(
     if let Some(ref r_handle) = post.in_reply_to_handle {
         sub_headers.push(Cow::Owned(format!("↩ Replying to @{r_handle}")));
     }
-    let unloaded_replies = if node.backlinks.is_empty() {
-        post.reply_count
-    } else {
-        0
-    };
+    let (unloaded_replies, _) = unloaded_reply_count_for_post(post, &node.backlinks, tab);
     let (reply_pills_w, wrapped_pills) =
         compute_reply_pills_natural_width(&node.backlinks, unloaded_replies, scale);
     let (url_chips_w, _) = compute_url_chips_dims(&post.text, scale);
@@ -472,7 +508,7 @@ pub fn build_stream_item_card_spec(
         || tab.thread.is_some()
         || tab.timeline.is_some()
     {
-        build_tab_reply_index(tab)
+        build_tab_reply_index_filtered(tab, settings.hide_posts_before_op)
     } else {
         (HashMap::new(), HashMap::new())
     };
@@ -606,11 +642,7 @@ pub fn build_stream_item_card_spec_with_index(
                 .get(&post.status_id)
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
-            let unloaded_replies = if backlinks.is_empty() && tab.thread.is_none() {
-                post.reply_count
-            } else {
-                0
-            };
+            let (unloaded_replies, _) = unloaded_reply_count_for_post(post, backlinks, tab);
             let (reply_pills_w, wrapped_pills) =
                 compute_reply_pills_natural_width(backlinks, unloaded_replies, scale);
             let (url_chips_w, _) = compute_url_chips_dims(&post.text, scale);

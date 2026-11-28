@@ -345,7 +345,7 @@ impl XCore {
                             options: vec![
                                 SettingsChoiceOption::new(
                                     "threaded",
-                                    "Threaded Tree",
+                                    "Nested (Chan-Style)",
                                     self.settings.default_conversation_mode
                                         == ConversationDisplayMode::ThreadedTree,
                                     XMessage::SetDefaultConversationMode(
@@ -365,6 +365,15 @@ impl XCore {
                             trailing_badges: Vec::new(),
                             reset: None,
                         },
+                        SettingsControlSpec::toggle(
+                            "Hide Posts Written Before OP (Platform Ads)",
+                            Some(
+                                "Hide conversation replies whose creation timestamp precedes the OP (which on X are almost always injected platform ads)."
+                                    .to_string(),
+                            ),
+                            self.settings.hide_posts_before_op,
+                            XMessage::ToggleHidePostsBeforeOp,
+                        ),
                         SettingsControlSpec::SegmentedChoices {
                             label: Some("Card Width Mode".to_string()),
                             description: None,
