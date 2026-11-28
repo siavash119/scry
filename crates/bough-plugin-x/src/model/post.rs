@@ -121,6 +121,8 @@ pub struct XPost {
     pub bookmarked: bool,
     pub possibly_sensitive: bool,
     pub is_tombstone: bool,
+    #[serde(default)]
+    pub deleted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

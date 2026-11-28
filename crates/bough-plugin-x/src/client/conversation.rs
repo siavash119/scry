@@ -423,6 +423,7 @@ pub fn parse_graphql_tweet_node(
             bookmarked: false,
             possibly_sensitive: false,
             is_tombstone: true,
+            deleted: false,
         });
     }
 
@@ -563,6 +564,7 @@ pub fn parse_graphql_tweet_node(
             .and_then(Value::as_bool)
             .unwrap_or(false),
         is_tombstone: false,
+        deleted: false,
     })
 }
 
@@ -1034,6 +1036,7 @@ fn parse_syndication_tweet(val: &Value, endpoints: &XEndpoints, quote_depth: u8)
             .and_then(Value::as_bool)
             .unwrap_or(false),
         is_tombstone: false,
+        deleted: false,
     })
 }
 
@@ -1127,6 +1130,7 @@ fn parse_schema_org_posting(obj: &Value) -> Option<XPost> {
         bookmarked: false,
         possibly_sensitive: false,
         is_tombstone: false,
+        deleted: false,
     })
 }
 
