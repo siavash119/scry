@@ -201,62 +201,53 @@ pub fn ui_archive_view(
                     }
                 });
             } else {
-                let mut geom_hasher = std::collections::hash_map::DefaultHasher::new();
-                "archive_egui_view".hash(&mut geom_hasher);
-                board_filter.hash(&mut geom_hasher);
-                full_media_only.hash(&mut geom_hasher);
-                session.search_filter().hash(&mut geom_hasher);
-                (op_max_h_setting.max(0.0).round() as u32).hash(&mut geom_hasher);
-                ((ui.ctx().pixels_per_point() * 1000.0).round() as u32).hash(&mut geom_hasher);
+                let mut width_hasher = std::collections::hash_map::DefaultHasher::new();
+                "archive_egui_view".hash(&mut width_hasher);
+                (op_max_h_setting.max(0.0).round() as u32).hash(&mut width_hasher);
+                ((ui.ctx().pixels_per_point() * 1000.0).round() as u32).hash(&mut width_hasher);
 
-                let geom_key = compute_egui_stream_geometry_key(
+                let width_geom_key = compute_egui_stream_geometry_key(
                     vp_w,
                     vp_h,
                     font_scale,
                     width_mode,
                     max_card_width,
-                    geom_hasher.finish(),
+                    width_hasher.finish(),
                     false,
                 );
-                tab_cache.archive_stream.ensure_geometry_key(geom_key);
 
-                let mut est_hasher = std::collections::hash_map::DefaultHasher::new();
-                geom_key.hash(&mut est_hasher);
-                session.stream().expansion_state_hash().hash(&mut est_hasher);
-                let est_state_key = est_hasher.finish();
+                let mut filter_hasher = std::collections::hash_map::DefaultHasher::new();
+                width_geom_key.hash(&mut filter_hasher);
+                board_filter.hash(&mut filter_hasher);
+                full_media_only.hash(&mut filter_hasher);
+                session.search_filter().hash(&mut filter_hasher);
+                let geom_key = filter_hasher.finish();
+                tab_cache
+                    .archive_stream
+                    .ensure_geometry_keys(width_geom_key, geom_key);
 
-                if tab_cache.archive_est_heights_key != est_state_key
-                    || tab_cache.archive_est_heights.len() != filtered.len()
-                {
-                    tab_cache.archive_est_heights_key = est_state_key;
-                    tab_cache.archive_est_heights = filtered
-                        .iter()
-                        .map(|(_, rec)| {
-                            tab_cache
-                                .archive_stream
-                                .measured_heights
-                                .get(&rec.thread_no)
-                                .copied()
-                                .unwrap_or_else(|| {
-                                    fast_archive_card_height_estimate(rec, font_scale)
-                                })
-                        })
-                        .collect();
-                } else {
-                    let prev = tab_cache.archive_stream.last_rendered_range.clone();
-                    let end = prev.end.min(tab_cache.archive_est_heights.len());
-                    for (vis_i, (_, rec)) in
-                        filtered.iter().enumerate().take(end).skip(prev.start.min(end))
-                    {
-                        if let Some(&mh) =
-                            tab_cache.archive_stream.measured_heights.get(&rec.thread_no)
-                        {
-                            tab_cache.archive_est_heights[vis_i] = mh;
-                        }
-                    }
-                }
+                let mut est_cfg_hasher = std::collections::hash_map::DefaultHasher::new();
+                width_geom_key.hash(&mut est_cfg_hasher);
+                session
+                    .stream()
+                    .expansion_state_hash()
+                    .hash(&mut est_cfg_hasher);
+                let est_cfg_key = est_cfg_hasher.finish();
 
-                let est_snapshot = tab_cache.archive_est_heights.clone();
+                let mut est_state_hasher = std::collections::hash_map::DefaultHasher::new();
+                geom_key.hash(&mut est_state_hasher);
+                est_cfg_key.hash(&mut est_state_hasher);
+                records.len().hash(&mut est_state_hasher);
+                let est_state_key = est_state_hasher.finish();
+
+                let focused_archive_key = filtered
+                    .iter()
+                    .find(|&&(orig_i, _)| orig_i == session.focused_idx())
+                    .map(|&(_, r)| r.thread_no);
+                tab_cache
+                    .archive_stream
+                    .set_focused_item_key(focused_archive_key);
+
                 let ChanEguiTabCache {
                     archive_stream,
                     rich_comments,
@@ -264,12 +255,14 @@ pub fn ui_archive_view(
                 } = tab_cache;
                 archive_stream.set_smooth_keyboard_scrolling(ctx.smooth_keyboard_scrolling);
 
-                let actual_vp = archive_stream.show_virtual_cards(
+                let actual_vp = archive_stream.show_virtual_cards_estimated(
                     ui,
                     ("chan_egui_archive_stream", tab_id, board_filter),
+                    est_cfg_key,
+                    est_state_key,
                     filtered.len(),
-                    &est_snapshot,
                     |vis_i| filtered[vis_i].1.thread_no,
+                    |vis_i, _| fast_archive_card_height_estimate(filtered[vis_i].1, font_scale),
                     12.0,
                     12.0,
                     12.0,
@@ -303,20 +296,6 @@ pub fn ui_archive_view(
                         )
                     },
                 );
-
-                let cur_range = tab_cache.archive_stream.last_rendered_range.clone();
-                let end = cur_range.end.min(tab_cache.archive_est_heights.len());
-                for (vis_i, (_, rec)) in filtered
-                    .iter()
-                    .enumerate()
-                    .take(end)
-                    .skip(cur_range.start.min(end))
-                {
-                    if let Some(&mh) = tab_cache.archive_stream.measured_heights.get(&rec.thread_no)
-                    {
-                        tab_cache.archive_est_heights[vis_i] = mh;
-                    }
-                }
 
                 let actual_scroll_y = tab_cache.archive_stream.stream.scroll_y;
                 let actual_content_h = tab_cache.archive_stream.stream.content_height;
@@ -632,6 +611,7 @@ fn render_archive_record_card(
                 sub_header_texts: Vec::new(),
                 extra_header_height: 0.0,
                 media: media_spec,
+                media_items: Vec::new(),
                 heading_text: clean_sub.map(Cow::Owned),
                 wrapped_pills: None,
                 body_text: clean_com.map(Cow::Owned),

@@ -69,7 +69,8 @@ pub use scroll_ops::{
     WidgetPlacement, apply_non_virtual_scroll_op, compute_expanded_media_scroll_delta,
     compute_expanded_media_scroll_delta_with_inset, compute_placement_scroll_delta,
     compute_placement_scroll_delta_with_inset, is_rect_substantially_visible_in_viewport,
-    load_known_max_scroll_y, resolve_clamped_focus_by_rects, store_known_max_scroll_y,
+    load_known_max_scroll_y, resolve_clamped_focus_by_rects, show_virtual_uniform_grid_rows,
+    store_known_max_scroll_y,
 };
 pub use settings_view::{
     PathRowInteraction, SETTINGS_ROW_STACK_BREAKPOINT, SETTINGS_STATUS_FOOTER_HEIGHT,
@@ -94,8 +95,8 @@ pub use theme::{
 pub use universal_card::{
     CardMediaSpec, CardOuterWidth, CardPadding, CardWidthMode, CollapsibleBodyResponse,
     DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL, DEFAULT_COLLAPSIBLE_EXPAND_LABEL, HeaderItemSpec,
-    UniversalCard, UniversalCardResponse, UniversalCardSpec, WrappedPillsSpec,
-    card_padding_to_margin, card_rect_by_id, compute_egui_card_geometry, compute_egui_card_width,
+    MULTI_MEDIA_ITEM_GAP, UniversalCard, UniversalCardResponse, UniversalCardSpec,
+    WrappedPillsSpec, card_padding_to_margin, card_rect_by_id, compute_egui_card_geometry, compute_egui_card_width,
     mark_card_pointer_consumed, mark_middle_press_consumed, mark_middle_reserved_for_autoscroll,
     note_inner_response_consumption, reset_card_interaction_flags, resolve_card_outer_width,
     show_collapsible_body,
@@ -4544,5 +4545,416 @@ mod tests {
             "reset_sidebar_width() must snap egui PanelState back to 250px instead of being overwritten! width={}, rect={reset_row:?}",
             shell.settings().sidebar_width
         );
+    }
+
+    #[test]
+    fn test_egui_virtual_stream_state_self_anchors_mid_stream_insertions() {
+        use bough_runtime::{ScrollAlignMode, ScrollOp, ScrollSlot};
+
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let raw_input = || egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        };
+
+        let mut vstream = EguiVirtualStreamState::<()>::new();
+        let mut items: Vec<(u64, f32)> = (0..60_u64)
+            .map(|i| (1000 + i * 10, 90.0 + ((i % 4) as f32) * 20.0))
+            .collect();
+
+        let render_frame = |vstream: &mut EguiVirtualStreamState<()>, items: &[(u64, f32)]| {
+            let est: Vec<f32> = items.iter().map(|&(_, h)| h).collect();
+            let mut out = ctx.run_ui(raw_input(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    vstream.show_virtual_cards(
+                        ui,
+                        "test_self_anchor_scroll",
+                        items.len(),
+                        &est,
+                        |idx| items[idx].0,
+                        12.0,
+                        12.0,
+                        12.0,
+                        &DARK_PALETTE,
+                        |row_ui, idx| {
+                            let (key, h) = items[idx];
+                            let (rect, _) = row_ui.allocate_exact_size(
+                                egui::vec2(row_ui.available_width(), h),
+                                egui::Sense::hover(),
+                            );
+                            (
+                                key,
+                                CardSlotRects {
+                                    card_rect: rect,
+                                    body_rect: rect,
+                                    media_rect: None,
+                                },
+                            )
+                        },
+                    );
+                });
+            });
+            out.textures_delta.clear();
+        };
+
+        // Initial pass, then focus & align item key 1200 (index 20) to top of viewport
+        render_frame(&mut vstream, &items);
+        let _ = vstream.stream.set_focus(20, None);
+        vstream.queue_scroll_op(ScrollOp::AlignItem {
+            item_key: 1200,
+            sub_path: None,
+            slot: ScrollSlot::Card,
+            mode: ScrollAlignMode::AlignEdge { align_top: true },
+        });
+        for _ in 0..3 {
+            render_frame(&mut vstream, &items);
+        }
+
+        let rect_before = vstream
+            .slot_rects
+            .get(&(1200, None))
+            .expect("item 1200 mounted before insertion")
+            .card_rect;
+        let scroll_before = vstream.stream.scroll_y;
+        assert!(scroll_before > 1500.0, "expected scrolled stream, got {scroll_before}");
+        assert_eq!(vstream.focused_idx(), 20);
+
+        // Insert 4 items of varying heights above item 1200 WITHOUT any manual caller ScrollOp!
+        items.insert(5, (1051, 140.0));
+        items.insert(6, (1052, 210.0));
+        items.insert(14, (1121, 95.0));
+        items.insert(15, (1122, 180.0));
+
+        render_frame(&mut vstream, &items);
+
+        let rect_after = vstream
+            .slot_rects
+            .get(&(1200, None))
+            .expect("item 1200 still mounted after mid-stream insertion")
+            .card_rect;
+        assert_eq!(
+            vstream.focused_idx(),
+            24,
+            "EguiVirtualStreamState must track focused item key 1200 across mid-stream insertions"
+        );
+        assert!(
+            (rect_after.min.y - rect_before.min.y).abs() <= 1.0,
+            "Focused item 1200 screen Y must remain rock-steady after mid-stream insertion! before={:?}, after={:?}",
+            rect_before,
+            rect_after
+        );
+    }
+
+    #[test]
+    fn test_unified_feed_self_anchors_scroll_and_focus_on_live_item_insertions() {
+        use bough_core::{ContainerViewMode, FeedItem, TabModifyOp};
+        use bough_runtime::PluginSnapshot;
+
+        struct DynamicFeedCore {
+            id_str: &'static str,
+            scheme: &'static str,
+            base_count: usize,
+            prepended_count: usize,
+        }
+
+        impl PluginCore for DynamicFeedCore {
+            type Route = DemoRoute;
+            type Settings = ();
+            type Message = usize;
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                self.id_str
+            }
+
+            fn name(&self) -> &'static str {
+                self.id_str
+            }
+
+            fn settings(&self) {}
+
+            fn apply_settings(&mut self, _: (), _: &mut PluginTabStore<()>) {}
+
+            fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("{}://{}", self.scheme, route.slug)),
+                    default_title: format!("{}: {}", self.id_str, route.slug),
+                    icon: "📰".to_string(),
+                    display_type: "Feed".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active_route: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                let prefix = format!("{}://", self.scheme);
+                let slug = input.strip_prefix(&prefix)?;
+                Some((
+                    NavAction::FocusOrOpen {
+                        route: DemoRoute {
+                            slug: slug.to_string(),
+                        },
+                        title: slug.to_string(),
+                        focus: true,
+                    },
+                    PluginTask::none(),
+                ))
+            }
+
+            fn feed_items(
+                &self,
+                tab_id: TabId,
+                route: &Self::Route,
+                _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+            ) -> Vec<FeedItem> {
+                let mut out = Vec::new();
+                for p in (0..self.prepended_count).rev() {
+                    out.push(FeedItem {
+                        plugin_id: self.id_str.to_string(),
+                        plugin_badge: "[Feed]".to_string(),
+                        source_tab_id: tab_id,
+                        source_label: route.slug.clone(),
+                        id: format!("{}-prepended-{p}", self.id_str),
+                        author: Some("Breaking".to_string()),
+                        title: Some(format!("Prepended #{p}")),
+                        body_summary: "Multi-line breaking update inserted above current reading position.\nLine 2\nLine 3".to_string(),
+                        timestamp_unix: 1_800_000_000 + p as i64,
+                        timestamp_display: "now".to_string(),
+                        thumbnail_path: None,
+                        target_url: format!("{}://prepended-{p}", self.scheme),
+                        is_unread: true,
+                        is_highlighted: false,
+                    });
+                }
+                for i in 0..self.base_count {
+                    out.push(FeedItem {
+                        plugin_id: self.id_str.to_string(),
+                        plugin_badge: "[Feed]".to_string(),
+                        source_tab_id: tab_id,
+                        source_label: route.slug.clone(),
+                        id: format!("{}-base-{i}", self.id_str),
+                        author: Some(format!("Author {i}")),
+                        title: Some(format!("Entry #{i}")),
+                        body_summary: format!("Feed entry body #{i} in unified timeline."),
+                        timestamp_unix: 1_700_000_000 - i as i64,
+                        timestamp_display: format!("{i}m"),
+                        thumbnail_path: None,
+                        target_url: format!("{}://base-{i}", self.scheme),
+                        is_unread: false,
+                        is_highlighted: false,
+                    });
+                }
+                out
+            }
+
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                msg: usize,
+            ) -> PluginOutcome<Self::Route, usize> {
+                self.prepended_count = msg;
+                PluginOutcome::none()
+            }
+
+            fn init(
+                &mut self,
+                _ctx: &PluginContext,
+                _settings: (),
+                _tabs: &mut PluginTabStore<()>,
+            ) -> PluginTask<usize> {
+                PluginTask::none()
+            }
+        }
+
+        let sandbox = TestSandbox::new("egui_unified_feed_self_anchor");
+        let profile = ShellProfile::sandboxed("bough-uf-anchor", "Bough UF", false, &sandbox);
+        let router = ViewRouter::new()
+            .with_core_only(DynamicFeedCore {
+                id_str: "feed_a",
+                scheme: "fa",
+                base_count: 50,
+                prepended_count: 0,
+            })
+            .with_core_only(DynamicFeedCore {
+                id_str: "feed_b",
+                scheme: "fb",
+                base_count: 50,
+                prepended_count: 0,
+            });
+        let mut shell = BrowserShell::new(profile, router);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 760.0));
+        let base_input = || egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        };
+
+        shell.run_headless_frame(&ctx, base_input());
+        let wid = shell.workspace().focused_id().expect("wid");
+        let add_fx = shell.workspace_mut().modify_tab(
+            wid,
+            TabModifyOp::AddContainer {
+                parent_id: None,
+                title: "Live Feed".to_string(),
+                select: true,
+            },
+        );
+        let cid = add_fx.affected_tab.expect("cid");
+        shell.commit(add_fx);
+        for url in ["fa://live", "fb://live"] {
+            let sel = shell.workspace_mut().modify_tab(wid, TabModifyOp::Select(cid));
+            shell.commit(sel);
+            shell.submit_url(url);
+        }
+        let mut mode_fx = shell.workspace_mut().modify_tab(wid, TabModifyOp::Select(cid));
+        mode_fx.merge(shell.workspace_mut().modify_tab(
+            wid,
+            TabModifyOp::SetContainerViewMode {
+                tab_id: cid,
+                mode: ContainerViewMode::UnifiedFeed,
+            },
+        ));
+        shell.commit(mode_fx);
+
+        for _ in 0..3 {
+            shell.run_headless_frame(&ctx, base_input());
+        }
+
+        // Step down 18 items with 'j' so UnifiedFeed scrolls well down into the timeline
+        for _ in 0..18 {
+            let mut k_in = base_input();
+            k_in.events.push(egui::Event::Key {
+                key: egui::Key::J,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            shell.run_headless_frame(&ctx, k_in);
+        }
+        for _ in 0..3 {
+            shell.run_headless_frame(&ctx, base_input());
+        }
+
+        let focused_before = shell
+            .core
+            .unified_feed_stream(cid)
+            .expect("uf stream")
+            .focused_idx;
+        assert_eq!(focused_before, 18);
+        let rect_before = card_rect_by_id(&ctx, default_views::unified_feed_card_id(cid, 18))
+            .expect("focused card 18 rect before insertion");
+
+        // Prepend 4 new items into feed_a -> inserted at indices 0..4 of UnifiedFeed!
+        shell.send_plugin_message::<DynamicFeedCore>("feed_a", 4);
+        shell.run_headless_frame(&ctx, base_input());
+
+        let focused_after = shell
+            .core
+            .unified_feed_stream(cid)
+            .expect("uf stream")
+            .focused_idx;
+        assert_eq!(
+            focused_after, 22,
+            "UnifiedFeed focused_idx must shift from 18 to 22 when 4 newer items prepend above it"
+        );
+        let rect_after = card_rect_by_id(&ctx, default_views::unified_feed_card_id(cid, 22))
+            .expect("focused card 22 rect after insertion");
+        assert!(
+            (rect_after.min.y - rect_before.min.y).abs() <= 2.0,
+            "UnifiedFeed focused card screen Y must stay anchored across live top insertions! before={rect_before:?}, after={rect_after:?}"
+        );
+    }
+
+    #[test]
+    fn test_egui_universal_card_multi_media_slots_active_highlight_and_click_selection() {
+        use std::borrow::Cow;
+
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0));
+        let thumb_0 = CardMediaSpec::Fixed {
+            width: 150.0,
+            height: 90.0,
+        };
+        let thumb_1 = CardMediaSpec::Fixed {
+            width: 140.0,
+            height: 120.0,
+        };
+        let spec_multi = UniversalCardSpec {
+            header_items: vec![HeaderItemSpec {
+                label: Cow::Borrowed("#900"),
+                font_size: 13.0,
+                horizontal_padding: 4.0,
+            }],
+            media_items: vec![thumb_0, thumb_1],
+            body_text: Some(Cow::Borrowed("Post with two attachments.")),
+            ..UniversalCardSpec::default()
+        };
+
+        let run_card = |active_att: Option<usize>, click_pos: Option<egui::Pos2>| -> UniversalCardResponse {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            if let Some(pos) = click_pos {
+                raw.events.push(egui::Event::PointerMoved(pos));
+                raw.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut resp_out = None;
+            let mut out = ctx.run_ui(raw, |ui| {
+                reset_card_interaction_flags(ui.ctx());
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let r = UniversalCard::new(0, &DARK_PALETTE)
+                        .width_mode(CardWidthMode::Tight, 760.0, Some(&spec_multi))
+                        .sense_click(true)
+                        .header_left(|ui| {
+                            ui.label("#900");
+                        })
+                        .push_media_item(false, active_att == Some(0), |ui| {
+                            ui.allocate_exact_size(egui::vec2(150.0, 90.0), egui::Sense::hover());
+                        })
+                        .push_media_item(false, active_att == Some(1), |ui| {
+                            ui.allocate_exact_size(egui::vec2(140.0, 120.0), egui::Sense::hover());
+                        })
+                        .body(|ui| {
+                            ui.label("Post with two attachments.");
+                        })
+                        .show(ui);
+                    resp_out = Some(r);
+                });
+            });
+            out.textures_delta.clear();
+            resp_out.expect("card response")
+        };
+
+        let r_none = run_card(None, None);
+        let r_att0 = run_card(Some(0), None);
+        let r_att1 = run_card(Some(1), None);
+
+        // Active-attachment highlight border must NEVER shift card outer size!
+        assert_eq!(r_none.card_rect.size(), r_att0.card_rect.size());
+        assert_eq!(r_none.card_rect.size(), r_att1.card_rect.size());
+        // `media_rect` tracks the active attachment slot when one is active
+        let m0 = r_att0.media_rect.expect("att 0 media_rect");
+        let m1 = r_att1.media_rect.expect("att 1 media_rect");
+        assert!((m0.height() - 90.0).abs() < 0.5);
+        assert!((m1.height() - 120.0).abs() < 0.5);
+        assert!((m1.min.y - m0.max.y - bough_core::MULTI_MEDIA_ITEM_GAP).abs() < 0.5);
+
+        // Clicking on attachment 1 selects attachment_clicked == Some(1)
+        let r_clicked_1 = run_card(Some(0), Some(m1.center()));
+        assert_eq!(r_clicked_1.attachment_clicked, Some(1));
     }
 }

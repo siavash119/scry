@@ -6,8 +6,8 @@ use std::hash::{Hash, Hasher};
 
 use bough_core::{
     CardMediaSpec, CardWidthMode, ContainerViewMode, FeedItem, HeaderItemSpec, TabId, TabModifyOp,
-    UniversalCardSpec, VIRTUAL_STREAM_CARD_SPACING, clamp_stream_item_key,
-    compute_universal_card_geometry, is_within_geometry_lookahead, matching_feed_item_indices,
+    UniversalCardSpec, VIRTUAL_STREAM_CARD_SPACING, compute_universal_card_geometry,
+    is_within_geometry_lookahead, matching_feed_item_indices,
 };
 use bough_runtime::{
     CrossUrlMode, CrossUrlRequest, FolderOverviewChildModel, RuntimeWindowId, ScrollAlignMode,
@@ -538,65 +538,48 @@ fn render_unified_feed(
     uf_state.stream.content_height = prev_content_h;
     uf_state.stream.clamp_focus_index(feed_items.len());
 
-    let mut feed_hasher = std::collections::hash_map::DefaultHasher::new();
-    unified_feed_state_hash(
-        newest_first,
-        feed_items,
-        highlight_query,
-        uf_state.stream.expansion_state_hash(),
-    )
-    .hash(&mut feed_hasher);
-    ((ui.ctx().pixels_per_point() * 1000.0).round() as u32).hash(&mut feed_hasher);
-    let geom_key = compute_egui_stream_geometry_key(
+    let mut width_hasher = std::collections::hash_map::DefaultHasher::new();
+    ((ui.ctx().pixels_per_point() * 1000.0).round() as u32).hash(&mut width_hasher);
+    let width_geom_key = compute_egui_stream_geometry_key(
         vp_w,
         vp_h,
         ui_font_scale,
         CardWidthMode::Expand,
         0.0,
-        feed_hasher.finish(),
+        width_hasher.finish(),
         false,
     );
-    uf_state.ensure_geometry_key(geom_key);
 
-    let measurer = EguiTextMeasurer(ui.ctx());
-    let focused_before = uf_state.focused_idx();
+    let mut filter_hasher = std::collections::hash_map::DefaultHasher::new();
+    width_geom_key.hash(&mut filter_hasher);
+    newest_first.hash(&mut filter_hasher);
+    let filter_geom_key = filter_hasher.finish();
+    uf_state.ensure_geometry_keys(width_geom_key, filter_geom_key);
+
+    let mut est_cfg_hasher = std::collections::hash_map::DefaultHasher::new();
+    width_geom_key.hash(&mut est_cfg_hasher);
+    highlight_query.hash(&mut est_cfg_hasher);
+    uf_state
+        .stream
+        .expansion_state_hash()
+        .hash(&mut est_cfg_hasher);
+    let est_config_key = est_cfg_hasher.finish();
+
+    let items_state_key = unified_feed_state_hash(
+        newest_first,
+        feed_items,
+        highlight_query,
+        uf_state.stream.expansion_state_hash(),
+    );
+
+    let egui_ctx = ui.ctx().clone();
+    let measurer = EguiTextMeasurer(&egui_ctx);
+    let cur_focused_idx =
+        uf_state.peek_anchored_focused_idx(feed_items.len(), |i| feed_items[i].stable_u64_key());
     let media_store = shell.core.media_store();
-
-    let mut est_heights = Vec::with_capacity(feed_items.len());
-    for (idx, item) in feed_items.iter().enumerate() {
-        let safe_key = clamp_stream_item_key(item.stable_u64_key());
-        if let Some(&measured_h) = uf_state.measured_heights.get(&safe_key) {
-            est_heights.push(measured_h);
-            continue;
-        }
-        let exact = is_within_geometry_lookahead(
-            idx,
-            feed_items.len(),
-            Some(focused_before),
-            uf_state.stream.scroll_y,
-            uf_state.stream.content_height,
-        );
-        let is_matched = matched_flags.get(idx).copied().unwrap_or(false);
-        let spec = build_feed_item_card_spec(
-            item,
-            is_matched,
-            &uf_state.stream,
-            media_store,
-            est_inner_w,
-            max_exp_h,
-        );
-        let (_, _, h) = compute_universal_card_geometry(
-            &spec,
-            CardWidthMode::Expand,
-            0.0,
-            vp_w,
-            vp_h,
-            h_pad * 2.0,
-            exact,
-            Some(&measurer),
-        );
-        est_heights.push(h.max(24.0));
-    }
+    let est_scroll_y = uf_state.stream.scroll_y;
+    let est_content_h = uf_state.stream.content_height;
+    let stream_snapshot = uf_state.stream.clone();
 
     let mut focus_child_tab: Option<TabId> = None;
     let mut open_url: Option<(TabId, String, CrossUrlMode)> = None;
@@ -604,16 +587,45 @@ fn render_unified_feed(
     let mut media_toggle_item: Option<(usize, u64)> = None;
     let mut media_zoom_item: Option<(usize, u64)> = None;
 
-    let cur_focused_idx = uf_state.focused_idx();
-    let stream_snapshot = uf_state.stream.clone();
     uf_state.set_smooth_keyboard_scrolling(view_ctx.smooth_keyboard_scrolling);
 
-    uf_state.show_virtual_cards(
+    uf_state.show_virtual_cards_estimated(
         ui,
         ("bough_unified_feed_scroll", container_id),
+        est_config_key,
+        items_state_key,
         feed_items.len(),
-        &est_heights,
         |idx| feed_items[idx].stable_u64_key(),
+        |idx, _| {
+            let item = &feed_items[idx];
+            let exact = is_within_geometry_lookahead(
+                idx,
+                feed_items.len(),
+                Some(cur_focused_idx),
+                est_scroll_y,
+                est_content_h,
+            );
+            let is_matched = matched_flags.get(idx).copied().unwrap_or(false);
+            let spec = build_feed_item_card_spec(
+                item,
+                is_matched,
+                &stream_snapshot,
+                media_store,
+                est_inner_w,
+                max_exp_h,
+            );
+            let (_, _, h) = compute_universal_card_geometry(
+                &spec,
+                CardWidthMode::Expand,
+                0.0,
+                vp_w,
+                vp_h,
+                h_pad * 2.0,
+                exact,
+                Some(&measurer),
+            );
+            h.max(24.0)
+        },
         h_pad,
         v_pad,
         VIRTUAL_STREAM_CARD_SPACING,
@@ -731,6 +743,7 @@ fn render_unified_feed(
     }
     if let Some((idx, item_key)) = media_toggle_item {
         let is_exp = uf_state.stream.toggle_media_expanded(item_key, None);
+        uf_state.invalidate_measured_height(item_key);
         uf_state.virtual_list.reset();
         uf_state.queue_scroll_op(ScrollOp::AlignItem {
             item_key,
@@ -744,6 +757,7 @@ fn render_unified_feed(
         ui.ctx().request_repaint();
     } else if let Some((idx, item_key)) = media_zoom_item {
         let mode = uf_state.stream.toggle_media_zoom(item_key, None);
+        uf_state.invalidate_measured_height(item_key);
         uf_state.virtual_list.reset();
         uf_state.queue_scroll_op(ScrollOp::AlignItem {
             item_key,
