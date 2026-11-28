@@ -305,6 +305,8 @@ impl ConversationThreadData {
     }
 }
 
+use super::timeline::XTrendItem;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum XStreamItem {
     Post {
@@ -316,6 +318,12 @@ pub enum XStreamItem {
     ShowMoreReplies {
         cursor_item: ConversationReplyCursor,
     },
+    Trend {
+        trend: XTrendItem,
+    },
+    LoadMoreTimeline {
+        cursor: String,
+    },
 }
 
 impl XStreamItem {
@@ -326,6 +334,21 @@ impl XStreamItem {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 cursor_item.cursor.hash(&mut h);
                 cursor_item.entry_id.hash(&mut h);
+                let raw = (1_u64 << 62) | (h.finish() & ((1_u64 << 61) - 1));
+                clamp_stream_item_key(raw)
+            }
+            Self::Trend { trend } => {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                "trend".hash(&mut h);
+                trend.rank.hash(&mut h);
+                trend.name.hash(&mut h);
+                let raw = (1_u64 << 62) | (h.finish() & ((1_u64 << 61) - 1));
+                clamp_stream_item_key(raw)
+            }
+            Self::LoadMoreTimeline { cursor } => {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                "load_more_timeline".hash(&mut h);
+                cursor.hash(&mut h);
                 let raw = (1_u64 << 62) | (h.finish() & ((1_u64 << 61) - 1));
                 clamp_stream_item_key(raw)
             }

@@ -3,13 +3,22 @@ use std::path::PathBuf;
 use bough_core::PluginCliSubcommand;
 use bough_runtime::PluginContext;
 
+use crate::client::XEndpoints;
+use crate::client::trends::execute_trends_cli_command;
 use crate::model::cookie_store::XCookieStore;
 
-pub const X_CLI_SUBCOMMAND_SPECS: &[PluginCliSubcommand] = &[PluginCliSubcommand {
-    name: "import-cookies",
-    args_synopsis: "[--from-browser [DIR]] [--file <FILE>] [--raw <INPUT>] [<INPUT>]",
-    summary: "Import personal .x.com browser session cookies into XPlugin's isolated cookies.json",
-}];
+pub const X_CLI_SUBCOMMAND_SPECS: &[PluginCliSubcommand] = &[
+    PluginCliSubcommand {
+        name: "import-cookies",
+        args_synopsis: "[--from-browser [DIR]] [--file <FILE>] [--raw <INPUT>] [<INPUT>]",
+        summary: "Import personal .x.com browser session cookies into XPlugin's isolated cookies.json",
+    },
+    PluginCliSubcommand {
+        name: "trends",
+        args_synopsis: "[<LOCATION_OR_WOEID>]",
+        summary: "Fetch regional trending topics across X's 467 WOEID TrendLocations",
+    },
+];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportCookiesCliArgs {
@@ -75,8 +84,28 @@ pub fn parse_import_cookies_args(args: &[String]) -> Result<ImportCookiesCliArgs
 }
 
 pub fn execute_x_cli(ctx: &PluginContext, subcommand: &str, args: &[String]) -> Result<(), i32> {
+    execute_x_cli_with_endpoints(ctx, &XEndpoints::default(), 1, subcommand, args)
+}
+
+pub fn execute_x_cli_with_endpoints(
+    ctx: &PluginContext,
+    endpoints: &XEndpoints,
+    default_woeid: u32,
+    subcommand: &str,
+    args: &[String],
+) -> Result<(), i32> {
     match subcommand {
         "import-cookies" => execute_import_cookies(ctx, args),
+        "trends" => match execute_trends_cli_command(ctx, endpoints, default_woeid, args) {
+            Ok(output) => {
+                print!("{output}");
+                Ok(())
+            }
+            Err(msg) => {
+                eprintln!("{msg}");
+                Err(1)
+            }
+        },
         _ => {
             eprintln!("Unknown X CLI subcommand: {subcommand}");
             Err(1)

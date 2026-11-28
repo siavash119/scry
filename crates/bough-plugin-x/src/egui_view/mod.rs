@@ -6,10 +6,13 @@ use bough_egui::{
     AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CardSlotRects,
     EguiViewContext, EguiVirtualStreamState, IntoRegisteredPlugin, PluginSnapshot, PluginView,
     RegisteredPluginBundle, ScrollIntent, UniversalCard, compute_egui_card_geometry,
-    compute_egui_stream_geometry_key, note_inner_response_consumption, universal_card_colored_pill,
+    compute_egui_stream_geometry_key, media_key_to_uri, note_inner_response_consumption,
+    record_tab_private_media, trilinear_mipmap_texture_options, universal_card_colored_pill,
 };
 use bough_runtime::MediaStore;
-use egui::{Align, CornerRadius, Frame, Id, Layout, Margin, RichText, Sense, Stroke, Vec2};
+use egui::{
+    Align, CornerRadius, Frame, Id, Image, Layout, Margin, RichText, Sense, Stroke, TextEdit, Vec2,
+};
 
 use crate::core::card_spec::{
     build_stream_item_card_spec, card_padding_for_depth, format_compact_count,
@@ -17,7 +20,12 @@ use crate::core::card_spec::{
 };
 use crate::core::{XCore, XMessage, XTabState};
 use crate::model::post::{ConversationDisplayMode, XPoll, XPost, XStreamItem, XSubKey};
-use crate::model::route::XRoute;
+use crate::model::route::{
+    ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute,
+};
+use crate::model::timeline::{
+    XUserProfile, fallback_common_trend_locations, filter_trend_locations,
+};
 
 fn scan_urls_simple(text: &str) -> Vec<String> {
     let mut urls = Vec::new();
@@ -55,15 +63,24 @@ impl XEguiView {
     fn compute_filter_hash(tab: &XTabState) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         tab.display_mode.hash(&mut h);
+        tab.loading_more.hash(&mut h);
+        tab.location_picker_open.hash(&mut h);
         tab.revealed_sensitive_tiles.len().hash(&mut h);
         tab.media_thumbs.len().hash(&mut h);
         tab.media_origs.len().hash(&mut h);
+        tab.user_profile.is_some().hash(&mut h);
+        tab.trend_locations.len().hash(&mut h);
         tab.stream.expansion_state_hash().hash(&mut h);
         if let Some(ref th) = tab.thread {
             th.ancestors.len().hash(&mut h);
             th.focal_post.is_some().hash(&mut h);
             th.replies.len().hash(&mut h);
             th.reply_cursors.len().hash(&mut h);
+        }
+        if let Some(ref tl) = tab.timeline {
+            tl.posts.len().hash(&mut h);
+            tl.trends.len().hash(&mut h);
+            tl.bottom_cursor.hash(&mut h);
         }
         h.finish()
     }
@@ -161,6 +178,211 @@ fn render_egui_quoted_post(
     clicked
 }
 
+fn render_egui_user_profile_header(
+    ui: &mut egui::Ui,
+    tab_id: TabId,
+    prof: &XUserProfile,
+    tab: &XTabState,
+    scale: f32,
+    p: &AppPalette,
+    emit: &mut dyn FnMut(XMessage),
+) {
+    Frame::NONE
+        .inner_margin(Margin::symmetric(16, 8))
+        .show(ui, |ui| {
+            Frame::NONE
+                .fill(p.bg_surface)
+                .stroke(Stroke::new(1.0, p.border_color))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(14, 12))
+                .show(ui, |ui| {
+                    ui.set_min_width((ui.available_width() - 2.0).max(200.0));
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        if let Some(av_key) = tab.media_thumbs.get(&prof.avatar_media_id()) {
+                            record_tab_private_media(ui.ctx(), tab_id, av_key);
+                            let uri = media_key_to_uri(av_key);
+                            ui.add(
+                                Image::from_uri(uri)
+                                    .texture_options(trilinear_mipmap_texture_options())
+                                    .fit_to_exact_size(Vec2::splat(48.0))
+                                    .corner_radius(CornerRadius::same(24)),
+                            );
+                        } else {
+                            let initial = prof
+                                .name
+                                .chars()
+                                .next()
+                                .unwrap_or('@')
+                                .to_uppercase()
+                                .to_string();
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(48.0), Sense::hover());
+                            ui.painter().rect(
+                                rect,
+                                CornerRadius::same(24),
+                                p.bg_input,
+                                Stroke::new(1.0, p.border_color),
+                                egui::StrokeKind::Inside,
+                            );
+                            ui.painter().text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                initial,
+                                egui::FontId::proportional((18.0 * scale).round()),
+                                p.text_primary,
+                            );
+                        }
+
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let name_lbl = if prof.verified {
+                                    format!("{} ✓", prof.name)
+                                } else if prof.protected {
+                                    format!("{} 🔒", prof.name)
+                                } else {
+                                    prof.name.clone()
+                                };
+                                ui.label(
+                                    RichText::new(name_lbl)
+                                        .size((16.0 * scale).round())
+                                        .strong()
+                                        .color(p.text_primary),
+                                );
+                                ui.label(
+                                    RichText::new(format!("@{}", prof.handle))
+                                        .size((13.5 * scale).round())
+                                        .color(p.text_secondary),
+                                );
+                            });
+
+                            let stats_lbl = format!(
+                                "{} Followers · {} Following · {} Posts",
+                                format_compact_count(prof.followers_count),
+                                format_compact_count(prof.following_count),
+                                format_compact_count(prof.statuses_count),
+                            );
+                            ui.label(
+                                RichText::new(stats_lbl)
+                                    .size((12.0 * scale).round())
+                                    .color(p.text_muted),
+                            );
+
+                            if !prof.bio.is_empty() {
+                                ui.label(
+                                    RichText::new(&prof.bio)
+                                        .size((13.0 * scale).round())
+                                        .color(p.text_primary),
+                                );
+                                let bio_urls = scan_urls_simple(&prof.bio);
+                                if !bio_urls.is_empty() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        for u in bio_urls {
+                                            if ui
+                                                .button(
+                                                    RichText::new(format!("🔗 {u}"))
+                                                        .size((11.5 * scale).round())
+                                                        .color(p.accent),
+                                                )
+                                                .clicked()
+                                            {
+                                                emit(XMessage::OpenOutboundUrl { tab_id, url: u });
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+
+                            if let Some(ref site) = prof.website_url
+                                && ui
+                                    .button(
+                                        RichText::new(format!("🔗 {site}"))
+                                            .size((11.5 * scale).round())
+                                            .color(p.accent),
+                                    )
+                                    .clicked()
+                            {
+                                emit(XMessage::OpenOutboundUrl {
+                                    tab_id,
+                                    url: site.clone(),
+                                });
+                            }
+                        });
+                    });
+                });
+        });
+}
+
+fn render_egui_trend_location_picker(
+    ui: &mut egui::Ui,
+    tab_id: TabId,
+    active_woeid: u32,
+    tab: &XTabState,
+    scale: f32,
+    p: &AppPalette,
+    emit: &mut dyn FnMut(XMessage),
+) {
+    let fallback_locs = fallback_common_trend_locations();
+    let all_locs = if tab.trend_locations.is_empty() {
+        fallback_locs.as_slice()
+    } else {
+        tab.trend_locations.as_slice()
+    };
+    let filtered = filter_trend_locations(all_locs, &tab.location_filter_query);
+    let summary_txt = format!("{} / {} locations", filtered.len(), all_locs.len());
+
+    Frame::NONE
+        .inner_margin(Margin::symmetric(16, 6))
+        .show(ui, |ui| {
+            Frame::NONE
+                .fill(p.bg_surface)
+                .stroke(Stroke::new(1.0, p.border_color))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(14, 10))
+                .show(ui, |ui| {
+                    ui.set_min_width((ui.available_width() - 2.0).max(200.0));
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        ui.horizontal(|ui| {
+                            let mut q = tab.location_filter_query.clone();
+                            let resp = ui.add_sized(
+                                [260.0, 26.0],
+                                TextEdit::singleline(&mut q)
+                                    .id(Id::unique(("x_egui_trend_loc_filter", tab_id)))
+                                    .hint_text("Search country, city, or WOEID…"),
+                            );
+                            if resp.changed() {
+                                emit(XMessage::SetTrendLocationFilter { tab_id, query: q });
+                            }
+                            ui.label(
+                                RichText::new(summary_txt)
+                                    .size((12.0 * scale).round())
+                                    .color(p.text_muted),
+                            );
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                            for loc in filtered.into_iter().take(24) {
+                                let is_active = loc.woeid == active_woeid;
+                                if ui
+                                    .selectable_label(is_active, loc.display_label())
+                                    .clicked()
+                                {
+                                    emit(XMessage::SelectTrendLocation {
+                                        tab_id,
+                                        woeid: loc.woeid,
+                                    });
+                                }
+                            }
+                        });
+                    });
+                });
+        });
+}
+
 impl PluginView<XCore> for XEguiView {
     fn ui(
         &mut self,
@@ -192,24 +414,35 @@ impl PluginView<XCore> for XEguiView {
                             .strong()
                             .color(p.text_primary),
                     );
-                    if let Some(tab) = tab_opt
-                        && let Some(ref th) = tab.thread
-                    {
-                        let total_posts = th.ancestors.len()
-                            + usize::from(th.focal_post.is_some())
-                            + th.replies.len();
-                        Frame::NONE
-                            .fill(p.bg_input)
-                            .stroke(Stroke::new(1.0, p.border_subtle))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(7, 2))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(format!("{total_posts} posts"))
-                                        .size(11.0)
-                                        .color(p.text_secondary),
-                                );
-                            });
+                    if let Some(tab) = tab_opt {
+                        let pill_txt = if let Some(ref th) = tab.thread {
+                            let total_posts = th.ancestors.len()
+                                + usize::from(th.focal_post.is_some())
+                                + th.replies.len();
+                            Some(format!("{total_posts} posts"))
+                        } else if let Some(ref tl) = tab.timeline {
+                            if !tl.trends.is_empty() && tl.posts.is_empty() {
+                                Some(format!("{} trends", tl.trends.len()))
+                            } else {
+                                Some(format!("{} posts", tl.posts.len()))
+                            }
+                        } else {
+                            None
+                        };
+                        if let Some(lbl) = pill_txt {
+                            Frame::NONE
+                                .fill(p.bg_input)
+                                .stroke(Stroke::new(1.0, p.border_subtle))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::symmetric(7, 2))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(lbl)
+                                            .size(11.0)
+                                            .color(p.text_secondary),
+                                    );
+                                });
+                        }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let refresh_lbl = if tab_opt.is_some_and(|t| t.loading) {
@@ -220,27 +453,145 @@ impl PluginView<XCore> for XEguiView {
                         if ui.button(refresh_lbl).clicked() {
                             emit(XMessage::RefreshTab(tab_id));
                         }
-                        if matches!(route, XRoute::ConversationThread { .. }) {
-                            let flat_active = mode == ConversationDisplayMode::FlatChronological;
-                            let threaded_active = mode == ConversationDisplayMode::ThreadedTree;
-                            if ui
-                                .selectable_label(flat_active, "🕒 Flat")
-                                .clicked()
-                                && !flat_active
-                            {
-                                emit(XMessage::ToggleConversationMode(tab_id));
+                        match route {
+                            XRoute::ConversationThread { .. } => {
+                                let flat_active = mode == ConversationDisplayMode::FlatChronological;
+                                let threaded_active = mode == ConversationDisplayMode::ThreadedTree;
+                                if ui.selectable_label(flat_active, "🕒 Flat").clicked()
+                                    && !flat_active
+                                {
+                                    emit(XMessage::ToggleConversationMode(tab_id));
+                                }
+                                if ui.selectable_label(threaded_active, "🌳 Threaded").clicked()
+                                    && !threaded_active
+                                {
+                                    emit(XMessage::ToggleConversationMode(tab_id));
+                                }
                             }
-                            if ui
-                                .selectable_label(threaded_active, "🌳 Threaded")
-                                .clicked()
-                                && !threaded_active
-                            {
-                                emit(XMessage::ToggleConversationMode(tab_id));
+                            XRoute::HomeTimeline { mode: hmode } => {
+                                let fy_active = *hmode == HomeTimelineMode::ForYou;
+                                let fl_active = *hmode == HomeTimelineMode::Following;
+                                if ui.selectable_label(fy_active, "For You").clicked() && !fy_active
+                                {
+                                    emit(XMessage::SwitchHomeMode {
+                                        tab_id,
+                                        mode: HomeTimelineMode::ForYou,
+                                    });
+                                }
+                                if ui.selectable_label(fl_active, "Following").clicked()
+                                    && !fl_active
+                                {
+                                    emit(XMessage::SwitchHomeMode {
+                                        tab_id,
+                                        mode: HomeTimelineMode::Following,
+                                    });
+                                }
                             }
+                            XRoute::UserProfile { tab: ptab, .. } => {
+                                for (t_val, lbl) in [
+                                    (UserProfileTab::Media, "Media"),
+                                    (UserProfileTab::Replies, "Replies"),
+                                    (UserProfileTab::Posts, "Posts"),
+                                ] {
+                                    let active = *ptab == t_val;
+                                    if ui.selectable_label(active, lbl).clicked() && !active {
+                                        emit(XMessage::SwitchUserProfileTab {
+                                            tab_id,
+                                            tab: t_val,
+                                        });
+                                    }
+                                }
+                            }
+                            XRoute::Search { tab: stab, .. } => {
+                                for (s_val, lbl) in [
+                                    (SearchTab::Media, "Media"),
+                                    (SearchTab::Latest, "Latest"),
+                                    (SearchTab::Top, "Top"),
+                                ] {
+                                    let active = *stab == s_val;
+                                    if ui.selectable_label(active, lbl).clicked() && !active {
+                                        emit(XMessage::SwitchSearchTab {
+                                            tab_id,
+                                            tab: s_val,
+                                        });
+                                    }
+                                }
+                            }
+                            XRoute::Trends { woeid, explore_tab } => {
+                                for cat in ExploreCategory::ALL.into_iter().rev() {
+                                    let active = *explore_tab == Some(cat);
+                                    if ui.selectable_label(active, cat.label()).clicked() && !active
+                                    {
+                                        emit(XMessage::SwitchExploreCategory {
+                                            tab_id,
+                                            category: Some(cat),
+                                        });
+                                    }
+                                }
+                                let reg_active = explore_tab.is_none();
+                                if ui.selectable_label(reg_active, "📍 Regional").clicked()
+                                    && !reg_active
+                                {
+                                    emit(XMessage::SwitchExploreCategory {
+                                        tab_id,
+                                        category: None,
+                                    });
+                                }
+                                if reg_active {
+                                    let loc_name = tab_opt
+                                        .and_then(|t| {
+                                            t.timeline
+                                                .as_ref()
+                                                .and_then(|tl| tl.resolved_location_name.clone())
+                                                .or_else(|| {
+                                                    t.trend_locations
+                                                        .iter()
+                                                        .find(|l| l.woeid == *woeid)
+                                                        .map(|l| l.name.clone())
+                                                })
+                                        })
+                                        .unwrap_or_else(|| {
+                                            if *woeid == 1 {
+                                                "Worldwide".to_string()
+                                            } else {
+                                                format!("WOEID {woeid}")
+                                            }
+                                        });
+                                    let picker_open =
+                                        tab_opt.is_some_and(|t| t.location_picker_open);
+                                    if ui
+                                        .selectable_label(
+                                            picker_open,
+                                            format!("🌐 Location: {loc_name}"),
+                                        )
+                                        .clicked()
+                                    {
+                                        emit(XMessage::ToggleTrendLocationPicker(tab_id));
+                                    }
+                                }
+                            }
+                            XRoute::Bookmarks | XRoute::List { .. } => {}
                         }
                     });
                 });
             });
+
+        if let Some(tab) = tab_opt
+            && matches!(route, XRoute::UserProfile { .. })
+            && let Some(ref prof) = tab.user_profile
+        {
+            render_egui_user_profile_header(ui, tab_id, prof, tab, scale, &p, emit);
+        }
+
+        if let Some(tab) = tab_opt
+            && let XRoute::Trends {
+                woeid,
+                explore_tab: None,
+            } = route
+            && tab.location_picker_open
+        {
+            render_egui_trend_location_picker(ui, tab_id, *woeid, tab, scale, &p, emit);
+        }
 
         if let Some(tab) = tab_opt
             && let Some(ref recovery) = tab.auth_recovery
@@ -420,6 +771,100 @@ impl PluginView<XCore> for XEguiView {
                                 tab_id,
                                 cursor: cursor_item.cursor.clone(),
                             });
+                        }
+                        (
+                            item_key,
+                            CardSlotRects {
+                                card_rect: resp.card_rect,
+                                body_rect: resp.body_rect,
+                                media_rect: resp.media_rect,
+                            },
+                        )
+                    }
+                    XStreamItem::Trend { trend } => {
+                        let mut card = UniversalCard::new(idx, &p)
+                            .id(Id::unique(("x_egui_trend_card", tab_id, item_key)))
+                            .width_mode(width_mode, max_card_w, Some(spec))
+                            .padding(card_padding_for_depth(0))
+                            .font_scale(scale)
+                            .focused(is_focused)
+                            .matched(is_matched)
+                            .sense_click(true)
+                            .header_left(|ui| {
+                                ui.label(
+                                    RichText::new(format!("#{}", trend.rank))
+                                        .size((12.5 * scale).round())
+                                        .color(p.text_muted),
+                                );
+                                ui.label(
+                                    RichText::new(&trend.name)
+                                        .size((14.0 * scale).round())
+                                        .strong()
+                                        .color(p.accent),
+                                );
+                                if let Some(vol) = trend.tweet_volume {
+                                    universal_card_colored_pill(
+                                        ui,
+                                        &format!("{} posts", format_compact_count(vol)),
+                                        (11.0 * scale).round(),
+                                        Vec2::new(6.0, 2.0),
+                                        4,
+                                        p.bg_input,
+                                        Stroke::new(1.0, p.border_subtle),
+                                        p.text_secondary,
+                                    );
+                                }
+                            });
+                        if let Some(ref ctx_str) = trend.domain_context {
+                            let c_txt = ctx_str.clone();
+                            card = card.push_sub_header(move |ui| {
+                                ui.label(
+                                    RichText::new(c_txt)
+                                        .size((11.5 * scale).round())
+                                        .color(p.text_secondary),
+                                );
+                            });
+                        }
+                        let resp = card.show(ui);
+                        if resp.clicked {
+                            pending_emits.push(XMessage::ActivateTrend {
+                                tab_id,
+                                query: trend.query.clone(),
+                            });
+                        }
+                        (
+                            item_key,
+                            CardSlotRects {
+                                card_rect: resp.card_rect,
+                                body_rect: resp.body_rect,
+                                media_rect: resp.media_rect,
+                            },
+                        )
+                    }
+                    XStreamItem::LoadMoreTimeline { .. } => {
+                        let lbl = if tab.loading_more {
+                            "⏳ Loading more posts…".to_string()
+                        } else {
+                            "⬇ Load more posts".to_string()
+                        };
+                        let resp = UniversalCard::new(idx, &p)
+                            .id(Id::unique(("x_egui_load_more", tab_id, item_key)))
+                            .width_mode(width_mode, max_card_w, Some(spec))
+                            .padding(card_padding_for_depth(0))
+                            .font_scale(scale)
+                            .focused(is_focused)
+                            .sense_click(true)
+                            .header_left(|ui| {
+                                ui.label(
+                                    RichText::new(&lbl)
+                                        .size((13.0 * scale).round())
+                                        .strong()
+                                        .color(p.accent),
+                                );
+                            })
+                            .show(ui);
+                        if resp.clicked {
+                            pending_emits.push(XMessage::LoadNextTimelinePage(tab_id));
                         }
                         (
                             item_key,

@@ -21,20 +21,31 @@ use bough_runtime::{
     StreamScrollerKind,
 };
 
-use crate::cli::{X_CLI_SUBCOMMAND_SPECS, execute_x_cli};
+use crate::cli::{X_CLI_SUBCOMMAND_SPECS, execute_x_cli_with_endpoints};
 use crate::client::conversation::{
     ConversationFetchOutcome, fetch_conversation_thread, fetch_reply_cursor_json,
     merge_cursor_expansion_into_thread,
 };
 use crate::client::graphql_ops::GraphQlOpsRegistry;
+use crate::client::timelines::{
+    fetch_bookmarks_timeline, fetch_home_timeline, fetch_list_timeline, fetch_search_timeline,
+    fetch_user_profile_and_timeline,
+};
+use crate::client::trends::{
+    fetch_explore_category_timeline, fetch_regional_trends_with_locations,
+};
 use crate::client::{XClient, XClientError, XEndpoints};
 use crate::model::cookie_store::{XCookieStore, x_cookie_domain_specs};
 use crate::model::post::{
-    ConversationDisplayMode, ConversationThreadData, XMediaAttachment, XMediaKind, XStreamItem,
-    XSubKey,
+    ConversationDisplayMode, ConversationThreadData, XMediaAttachment, XMediaKind, XPost,
+    XStreamItem, XSubKey,
 };
-use crate::model::route::{UserProfileTab, XRoute};
+use crate::model::route::{ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute};
 use crate::model::settings::XSettings;
+use crate::model::timeline::{
+    TimelineData, TimelinePage, TrendLocation, TrendsFetchOutcome, UserProfileFetchOutcome,
+    XUserProfile, fallback_common_trend_locations, resolve_trend_location,
+};
 
 pub const X_PLUGIN_ID: &str = "x";
 
@@ -51,7 +62,13 @@ pub const ACTION_REFRESH_STREAM: &str = "refresh_stream";
 pub struct XTabState {
     pub display_mode: ConversationDisplayMode,
     pub thread: Option<ConversationThreadData>,
+    pub timeline: Option<TimelineData>,
+    pub user_profile: Option<XUserProfile>,
+    pub trend_locations: Vec<TrendLocation>,
+    pub location_picker_open: bool,
+    pub location_filter_query: String,
     pub loading: bool,
+    pub loading_more: bool,
     pub expanding_cursors: HashSet<String>,
     pub error_message: Option<String>,
     pub auth_recovery: Option<AuthRecoveryState>,
@@ -66,10 +83,31 @@ pub struct XTabState {
 
 impl XTabState {
     pub fn projected_items(&self) -> Vec<XStreamItem> {
-        self.thread
-            .as_ref()
-            .map(|t| t.project_stream_items(self.display_mode))
-            .unwrap_or_default()
+        if let Some(ref th) = self.thread {
+            return th.project_stream_items(self.display_mode);
+        }
+        if let Some(ref tl) = self.timeline {
+            return tl.project_stream_items();
+        }
+        Vec::new()
+    }
+
+    pub fn has_loaded_content(&self) -> bool {
+        self.thread.is_some() || self.timeline.is_some()
+    }
+
+    pub fn find_post(&self, status_id: u64) -> Option<&XPost> {
+        if let Some(ref th) = self.thread
+            && let Some(p) = th.find_post(status_id)
+        {
+            return Some(p);
+        }
+        if let Some(ref tl) = self.timeline
+            && let Some(p) = tl.find_post(status_id)
+        {
+            return Some(p);
+        }
+        None
     }
 }
 
@@ -82,6 +120,54 @@ pub enum XMessage {
         tab_id: TabId,
         status_id: u64,
         result: Result<Box<ConversationFetchOutcome>, XClientError>,
+    },
+    TimelineLoaded {
+        tab_id: TabId,
+        expected_route: XRoute,
+        append_cursor: Option<String>,
+        result: Result<Box<TimelinePage>, XClientError>,
+    },
+    LoadNextTimelinePage(TabId),
+    SwitchHomeMode {
+        tab_id: TabId,
+        mode: HomeTimelineMode,
+    },
+    SwitchSearchTab {
+        tab_id: TabId,
+        tab: SearchTab,
+    },
+    UserProfileLoaded {
+        tab_id: TabId,
+        expected_route: XRoute,
+        append_cursor: Option<String>,
+        result: Result<Box<UserProfileFetchOutcome>, XClientError>,
+    },
+    SwitchUserProfileTab {
+        tab_id: TabId,
+        tab: UserProfileTab,
+    },
+    TrendsLoaded {
+        tab_id: TabId,
+        expected_route: XRoute,
+        result: Result<Box<TrendsFetchOutcome>, XClientError>,
+    },
+    ToggleTrendLocationPicker(TabId),
+    SetTrendLocationFilter {
+        tab_id: TabId,
+        query: String,
+    },
+    SelectTrendLocation {
+        tab_id: TabId,
+        woeid: u32,
+    },
+    SwitchExploreCategory {
+        tab_id: TabId,
+        category: Option<ExploreCategory>,
+    },
+    SetDefaultTrendLocationInput(String),
+    ActivateTrend {
+        tab_id: TabId,
+        query: String,
     },
     ExpandReplyCursor {
         tab_id: TabId,
@@ -324,8 +410,306 @@ impl XCore {
                     }
                 })
             }
+            XRoute::HomeTimeline { mode } => {
+                tab.loading = true;
+                tab.error_message = None;
+                let client = self.client.clone();
+                let m = *mode;
+                let expected = route.clone();
+                let sandboxed = self.is_sandboxed;
+                PluginTask::future(async move {
+                    let result = fetch_home_timeline(&client, m, None, is_private, sandboxed)
+                        .await
+                        .map(Box::new);
+                    XMessage::TimelineLoaded {
+                        tab_id,
+                        expected_route: expected,
+                        append_cursor: None,
+                        result,
+                    }
+                })
+            }
+            XRoute::Search { query, tab: stab } => {
+                tab.loading = true;
+                tab.error_message = None;
+                let client = self.client.clone();
+                let q = query.clone();
+                let st = *stab;
+                let expected = route.clone();
+                let sandboxed = self.is_sandboxed;
+                PluginTask::future(async move {
+                    let result = fetch_search_timeline(&client, &q, st, None, is_private, sandboxed)
+                        .await
+                        .map(Box::new);
+                    XMessage::TimelineLoaded {
+                        tab_id,
+                        expected_route: expected,
+                        append_cursor: None,
+                        result,
+                    }
+                })
+            }
+            XRoute::Bookmarks => {
+                tab.loading = true;
+                tab.error_message = None;
+                let client = self.client.clone();
+                let expected = route.clone();
+                let sandboxed = self.is_sandboxed;
+                PluginTask::future(async move {
+                    let result = fetch_bookmarks_timeline(&client, None, is_private, sandboxed)
+                        .await
+                        .map(Box::new);
+                    XMessage::TimelineLoaded {
+                        tab_id,
+                        expected_route: expected,
+                        append_cursor: None,
+                        result,
+                    }
+                })
+            }
+            XRoute::List { list_id } => {
+                tab.loading = true;
+                tab.error_message = None;
+                let client = self.client.clone();
+                let lid = *list_id;
+                let expected = route.clone();
+                let sandboxed = self.is_sandboxed;
+                PluginTask::future(async move {
+                    let result = fetch_list_timeline(&client, lid, None, is_private, sandboxed)
+                        .await
+                        .map(Box::new);
+                    XMessage::TimelineLoaded {
+                        tab_id,
+                        expected_route: expected,
+                        append_cursor: None,
+                        result,
+                    }
+                })
+            }
+            XRoute::UserProfile { handle, tab: ptab } => {
+                tab.loading = true;
+                tab.error_message = None;
+                let client = self.client.clone();
+                let h = handle.clone();
+                let pt = *ptab;
+                let cached = tab.user_profile.clone();
+                let expected = route.clone();
+                let sandboxed = self.is_sandboxed;
+                PluginTask::future(async move {
+                    let result = fetch_user_profile_and_timeline(
+                        &client,
+                        &h,
+                        pt,
+                        None,
+                        cached,
+                        is_private,
+                        sandboxed,
+                    )
+                    .await
+                    .map(Box::new);
+                    XMessage::UserProfileLoaded {
+                        tab_id,
+                        expected_route: expected,
+                        append_cursor: None,
+                        result,
+                    }
+                })
+            }
+            XRoute::Trends {
+                woeid,
+                explore_tab: None,
+            } => {
+                tab.loading = true;
+                tab.error_message = None;
+                let client = self.client.clone();
+                let w = *woeid;
+                let data_dir = self.data_dir.clone();
+                let expected = route.clone();
+                PluginTask::future(async move {
+                    let result = fetch_regional_trends_with_locations(
+                        &client,
+                        w,
+                        data_dir.as_deref(),
+                        is_private,
+                    )
+                    .await
+                    .map(Box::new);
+                    XMessage::TrendsLoaded {
+                        tab_id,
+                        expected_route: expected,
+                        result,
+                    }
+                })
+            }
+            XRoute::Trends {
+                explore_tab: Some(category),
+                ..
+            } => {
+                tab.loading = true;
+                tab.error_message = None;
+                let client = self.client.clone();
+                let cat = *category;
+                let expected = route.clone();
+                let sandboxed = self.is_sandboxed;
+                PluginTask::future(async move {
+                    let result =
+                        fetch_explore_category_timeline(&client, cat, None, is_private, sandboxed)
+                            .await
+                            .map(Box::new);
+                    XMessage::TimelineLoaded {
+                        tab_id,
+                        expected_route: expected,
+                        append_cursor: None,
+                        result,
+                    }
+                })
+            }
+        }
+    }
+
+    fn spawn_timeline_cursor_load(
+        &self,
+        tab_id: TabId,
+        route: &XRoute,
+        cursor: String,
+        cached_profile: Option<XUserProfile>,
+        is_private: bool,
+    ) -> PluginTask<XMessage> {
+        let client = self.client.clone();
+        let expected = route.clone();
+        let sandboxed = self.is_sandboxed;
+        match route {
+            XRoute::HomeTimeline { mode } => {
+                let m = *mode;
+                PluginTask::future(async move {
+                    let result =
+                        fetch_home_timeline(&client, m, Some(&cursor), is_private, sandboxed)
+                            .await
+                            .map(Box::new);
+                    XMessage::TimelineLoaded {
+                        tab_id,
+                        expected_route: expected,
+                        append_cursor: Some(cursor),
+                        result,
+                    }
+                })
+            }
+            XRoute::Search { query, tab: stab } => {
+                let q = query.clone();
+                let st = *stab;
+                PluginTask::future(async move {
+                    let result = fetch_search_timeline(
+                        &client,
+                        &q,
+                        st,
+                        Some(&cursor),
+                        is_private,
+                        sandboxed,
+                    )
+                    .await
+                    .map(Box::new);
+                    XMessage::TimelineLoaded {
+                        tab_id,
+                        expected_route: expected,
+                        append_cursor: Some(cursor),
+                        result,
+                    }
+                })
+            }
+            XRoute::Bookmarks => PluginTask::future(async move {
+                let result =
+                    fetch_bookmarks_timeline(&client, Some(&cursor), is_private, sandboxed)
+                        .await
+                        .map(Box::new);
+                XMessage::TimelineLoaded {
+                    tab_id,
+                    expected_route: expected,
+                    append_cursor: Some(cursor),
+                    result,
+                }
+            }),
+            XRoute::List { list_id } => {
+                let lid = *list_id;
+                PluginTask::future(async move {
+                    let result =
+                        fetch_list_timeline(&client, lid, Some(&cursor), is_private, sandboxed)
+                            .await
+                            .map(Box::new);
+                    XMessage::TimelineLoaded {
+                        tab_id,
+                        expected_route: expected,
+                        append_cursor: Some(cursor),
+                        result,
+                    }
+                })
+            }
+            XRoute::UserProfile { handle, tab: ptab } => {
+                let h = handle.clone();
+                let pt = *ptab;
+                PluginTask::future(async move {
+                    let result = fetch_user_profile_and_timeline(
+                        &client,
+                        &h,
+                        pt,
+                        Some(&cursor),
+                        cached_profile,
+                        is_private,
+                        sandboxed,
+                    )
+                    .await
+                    .map(Box::new);
+                    XMessage::UserProfileLoaded {
+                        tab_id,
+                        expected_route: expected,
+                        append_cursor: Some(cursor),
+                        result,
+                    }
+                })
+            }
+            XRoute::Trends {
+                explore_tab: Some(category),
+                ..
+            } => {
+                let cat = *category;
+                PluginTask::future(async move {
+                    let result = fetch_explore_category_timeline(
+                        &client,
+                        cat,
+                        Some(&cursor),
+                        is_private,
+                        sandboxed,
+                    )
+                    .await
+                    .map(Box::new);
+                    XMessage::TimelineLoaded {
+                        tab_id,
+                        expected_route: expected,
+                        append_cursor: Some(cursor),
+                        result,
+                    }
+                })
+            }
             _ => PluginTask::none(),
         }
+    }
+
+    fn spawn_thumbnail_downloads_for_posts(
+        &self,
+        tab_id: TabId,
+        posts: &[XPost],
+        existing_thumbs: &HashMap<String, MediaKey>,
+        is_private: bool,
+    ) -> PluginTask<XMessage> {
+        let mut attachments: Vec<XMediaAttachment> = Vec::new();
+        for p in posts {
+            attachments.extend(p.media.iter().cloned());
+        }
+        self.spawn_thumbnail_downloads_for_attachments(
+            tab_id,
+            attachments,
+            existing_thumbs,
+            is_private,
+        )
     }
 
     fn spawn_thumbnail_downloads_for_thread(
@@ -345,6 +729,21 @@ impl XCore {
         for (rep, _) in &thread.replies {
             attachments.extend(rep.media.iter().cloned());
         }
+        self.spawn_thumbnail_downloads_for_attachments(
+            tab_id,
+            attachments,
+            existing_thumbs,
+            is_private,
+        )
+    }
+
+    fn spawn_thumbnail_downloads_for_attachments(
+        &self,
+        tab_id: TabId,
+        attachments: Vec<XMediaAttachment>,
+        existing_thumbs: &HashMap<String, MediaKey>,
+        is_private: bool,
+    ) -> PluginTask<XMessage> {
 
         let mut tasks = Vec::new();
         let mut scheduled_ids = HashSet::new();
@@ -490,7 +889,16 @@ impl XCore {
                         || post.author.name.to_ascii_lowercase().contains(&q);
                     hit.then_some(idx)
                 }
-                XStreamItem::ShowMoreReplies { .. } => None,
+                XStreamItem::Trend { trend } => {
+                    let hit = trend.name.to_ascii_lowercase().contains(&q)
+                        || trend.query.to_ascii_lowercase().contains(&q)
+                        || trend
+                            .domain_context
+                            .as_ref()
+                            .is_some_and(|c| c.to_ascii_lowercase().contains(&q));
+                    hit.then_some(idx)
+                }
+                XStreamItem::ShowMoreReplies { .. } | XStreamItem::LoadMoreTimeline { .. } => None,
             })
             .collect()
     }
@@ -577,12 +985,7 @@ impl XCore {
         let Some(tab) = state.tab_mut(tab_id) else {
             return PluginOutcome::none();
         };
-        let Some(post) = tab
-            .thread
-            .as_ref()
-            .and_then(|t| t.find_post(status_id))
-            .cloned()
-        else {
+        let Some(post) = tab.find_post(status_id).cloned() else {
             return PluginOutcome::none();
         };
         let Some(att) = post.media.get(usize::from(tile_idx)).cloned() else {
@@ -750,7 +1153,17 @@ impl PluginCore for XCore {
         _active_route: Option<&Self::Route>,
         _is_private: bool,
     ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
-        let route = XRoute::parse_claimed_url(input)?;
+        let mut route = XRoute::parse_claimed_url(input)?;
+        if let XRoute::Trends {
+            ref mut woeid,
+            explore_tab: None,
+        } = route
+            && *woeid == 1
+            && !XRoute::url_has_explicit_woeid(input)
+            && self.settings.default_trend_woeid > 0
+        {
+            *woeid = self.settings.default_trend_woeid;
+        }
         let title = route.default_title();
         Some((
             NavAction::FocusOrOpen {
@@ -944,6 +1357,389 @@ impl PluginCore for XCore {
                         PluginOutcome::none()
                     }
                 }
+            }
+            XMessage::TimelineLoaded {
+                tab_id,
+                expected_route,
+                append_cursor,
+                result,
+            } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let Some(cur_route) = state.route(tab_id).cloned() else {
+                    return PluginOutcome::none();
+                };
+                if cur_route != expected_route {
+                    return PluginOutcome::none();
+                }
+                match result {
+                    Ok(page_box) => {
+                        let page = *page_box;
+                        let existing_thumbs = state
+                            .tab(tab_id)
+                            .map(|t| t.media_thumbs.clone())
+                            .unwrap_or_default();
+                        let thumb_task = self.spawn_thumbnail_downloads_for_posts(
+                            tab_id,
+                            &page.posts,
+                            &existing_thumbs,
+                            is_priv,
+                        );
+                        let tab = state.tab_or_default(tab_id, is_priv);
+                        tab.loading = false;
+                        tab.loading_more = false;
+                        tab.error_message = None;
+                        tab.auth_recovery = None;
+                        if append_cursor.is_some() {
+                            if let Some(ref mut tl) = tab.timeline {
+                                let prev_focused = tab.stream.focused_idx;
+                                let prev_scroll = tab.stream.scroll_y;
+                                tl.append_page(page);
+                                let new_len = tl.project_stream_items().len();
+                                if new_len > 0 {
+                                    tab.stream.focused_idx = prev_focused.min(new_len - 1);
+                                }
+                                tab.stream.scroll_y = prev_scroll;
+                            } else {
+                                tab.timeline = Some(TimelineData::from_page(page));
+                            }
+                        } else {
+                            tab.thread = None;
+                            tab.timeline = Some(TimelineData::from_page(page));
+                        }
+                        PluginOutcome::from_task(thumb_task)
+                    }
+                    Err(err) => {
+                        let canonical = cur_route.canonical_url();
+                        let tab = state.tab_or_default(tab_id, is_priv);
+                        tab.loading = false;
+                        tab.loading_more = false;
+                        tab.auth_recovery = err.to_auth_recovery(&canonical);
+                        tab.error_message = Some(format!("{err:?}"));
+                        PluginOutcome::none()
+                    }
+                }
+            }
+            XMessage::LoadNextTimelinePage(tab_id) => {
+                let is_priv = state.is_tab_private(tab_id);
+                let Some(route) = state.route(tab_id).cloned() else {
+                    return PluginOutcome::none();
+                };
+                let (cursor_opt, cached_prof) = state
+                    .tab_mut(tab_id)
+                    .map(|t| {
+                        if t.loading_more {
+                            return (None, None);
+                        }
+                        let c = t.timeline.as_ref().and_then(|tl| tl.bottom_cursor.clone());
+                        if c.is_some() {
+                            t.loading_more = true;
+                        }
+                        (c, t.user_profile.clone())
+                    })
+                    .unwrap_or((None, None));
+                let Some(cursor) = cursor_opt else {
+                    return PluginOutcome::none();
+                };
+                PluginOutcome::from_task(self.spawn_timeline_cursor_load(
+                    tab_id,
+                    &route,
+                    cursor,
+                    cached_prof,
+                    is_priv,
+                ))
+            }
+            XMessage::UserProfileLoaded {
+                tab_id,
+                expected_route,
+                append_cursor,
+                result,
+            } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let Some(cur_route) = state.route(tab_id).cloned() else {
+                    return PluginOutcome::none();
+                };
+                if cur_route != expected_route {
+                    return PluginOutcome::none();
+                }
+                match result {
+                    Ok(outcome_box) => {
+                        let outcome = *outcome_box;
+                        let existing_thumbs = state
+                            .tab(tab_id)
+                            .map(|t| t.media_thumbs.clone())
+                            .unwrap_or_default();
+                        let mut attachments: Vec<XMediaAttachment> = Vec::new();
+                        if let Some(ref av_url) = outcome.profile.avatar_url {
+                            attachments.push(XMediaAttachment {
+                                media_id: outcome.profile.avatar_media_id(),
+                                kind: XMediaKind::Image,
+                                thumb_url: av_url.clone(),
+                                full_urls: Vec::new(),
+                                video_mp4_url: None,
+                                alt_text: None,
+                                width: Some(72),
+                                height: Some(72),
+                                thumb_key: None,
+                                full_key: None,
+                            });
+                        }
+                        for p in &outcome.page.posts {
+                            attachments.extend(p.media.iter().cloned());
+                        }
+                        let thumb_task = self.spawn_thumbnail_downloads_for_attachments(
+                            tab_id,
+                            attachments,
+                            &existing_thumbs,
+                            is_priv,
+                        );
+
+                        let tab = state.tab_or_default(tab_id, is_priv);
+                        tab.loading = false;
+                        tab.loading_more = false;
+                        tab.error_message = None;
+                        tab.auth_recovery = None;
+                        tab.user_profile = Some(outcome.profile);
+                        if append_cursor.is_some() {
+                            if let Some(ref mut tl) = tab.timeline {
+                                let prev_focused = tab.stream.focused_idx;
+                                let prev_scroll = tab.stream.scroll_y;
+                                tl.append_page(outcome.page);
+                                let new_len = tl.project_stream_items().len();
+                                if new_len > 0 {
+                                    tab.stream.focused_idx = prev_focused.min(new_len - 1);
+                                }
+                                tab.stream.scroll_y = prev_scroll;
+                            } else {
+                                tab.timeline = Some(TimelineData::from_page(outcome.page));
+                            }
+                        } else {
+                            tab.thread = None;
+                            tab.timeline = Some(TimelineData::from_page(outcome.page));
+                        }
+                        PluginOutcome::from_task(thumb_task)
+                    }
+                    Err(err) => {
+                        let canonical = cur_route.canonical_url();
+                        let tab = state.tab_or_default(tab_id, is_priv);
+                        tab.loading = false;
+                        tab.loading_more = false;
+                        tab.auth_recovery = err.to_auth_recovery(&canonical);
+                        tab.error_message = Some(format!("{err:?}"));
+                        PluginOutcome::none()
+                    }
+                }
+            }
+            XMessage::SwitchUserProfileTab {
+                tab_id,
+                tab: target_ptab,
+            } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let Some(XRoute::UserProfile { handle, .. }) = state.route(tab_id).cloned() else {
+                    return PluginOutcome::none();
+                };
+                let new_route = XRoute::UserProfile {
+                    handle,
+                    tab: target_ptab,
+                };
+                let title = new_route.default_title();
+                let tab = state.tab_or_default(tab_id, is_priv);
+                tab.timeline = None;
+                tab.thread = None;
+                tab.auth_recovery = None;
+                tab.error_message = None;
+                tab.stream.focused_idx = 0;
+                tab.stream.scroll_y = 0.0;
+                let task = self.spawn_route_load(tab_id, &new_route, is_priv, tab);
+                PluginOutcome::from_task(task).with_route_update(
+                    tab_id,
+                    new_route,
+                    Some(title),
+                    true,
+                )
+            }
+            XMessage::TrendsLoaded {
+                tab_id,
+                expected_route,
+                result,
+            } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let Some(cur_route) = state.route(tab_id).cloned() else {
+                    return PluginOutcome::none();
+                };
+                if cur_route != expected_route {
+                    return PluginOutcome::none();
+                }
+                match result {
+                    Ok(outcome_box) => {
+                        let outcome = *outcome_box;
+                        let new_title = outcome
+                            .page
+                            .resolved_location_name
+                            .as_ref()
+                            .map(|loc| format!("Trends ({loc})"));
+                        let tab = state.tab_or_default(tab_id, is_priv);
+                        tab.loading = false;
+                        tab.loading_more = false;
+                        tab.error_message = None;
+                        tab.auth_recovery = None;
+                        tab.thread = None;
+                        if !outcome.locations.is_empty() {
+                            tab.trend_locations = outcome.locations;
+                        }
+                        tab.timeline = Some(TimelineData::from_page(outcome.page));
+                        let mut out = PluginOutcome::none();
+                        if let Some(t) = new_title {
+                            out = out.with_title(tab_id, t);
+                        }
+                        out
+                    }
+                    Err(err) => {
+                        let canonical = cur_route.canonical_url();
+                        let tab = state.tab_or_default(tab_id, is_priv);
+                        tab.loading = false;
+                        tab.loading_more = false;
+                        tab.auth_recovery = err.to_auth_recovery(&canonical);
+                        tab.error_message = Some(format!("{err:?}"));
+                        PluginOutcome::none()
+                    }
+                }
+            }
+            XMessage::ToggleTrendLocationPicker(tab_id) => {
+                if let Some(tab) = state.tab_mut(tab_id) {
+                    tab.location_picker_open = !tab.location_picker_open;
+                }
+                PluginOutcome::none()
+            }
+            XMessage::SetTrendLocationFilter { tab_id, query } => {
+                if let Some(tab) = state.tab_mut(tab_id) {
+                    tab.location_filter_query = query;
+                    tab.location_picker_open = true;
+                }
+                PluginOutcome::none()
+            }
+            XMessage::SelectTrendLocation { tab_id, woeid } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let new_route = XRoute::Trends {
+                    woeid: woeid.max(1),
+                    explore_tab: None,
+                };
+                let loc_title = state
+                    .tab(tab_id)
+                    .and_then(|t| {
+                        t.trend_locations
+                            .iter()
+                            .find(|l| l.woeid == woeid)
+                            .map(|l| format!("Trends ({})", l.name))
+                    })
+                    .unwrap_or_else(|| new_route.default_title());
+                let tab = state.tab_or_default(tab_id, is_priv);
+                tab.location_picker_open = false;
+                tab.timeline = None;
+                tab.thread = None;
+                tab.auth_recovery = None;
+                tab.error_message = None;
+                tab.stream.focused_idx = 0;
+                tab.stream.scroll_y = 0.0;
+                let task = self.spawn_route_load(tab_id, &new_route, is_priv, tab);
+                PluginOutcome::from_task(task).with_route_update(
+                    tab_id,
+                    new_route,
+                    Some(loc_title),
+                    true,
+                )
+            }
+            XMessage::SwitchExploreCategory { tab_id, category } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let cur_woeid = match state.route(tab_id) {
+                    Some(XRoute::Trends { woeid, .. }) => *woeid,
+                    _ => self.settings.default_trend_woeid.max(1),
+                };
+                let new_route = XRoute::Trends {
+                    woeid: cur_woeid,
+                    explore_tab: category,
+                };
+                let title = new_route.default_title();
+                let tab = state.tab_or_default(tab_id, is_priv);
+                tab.location_picker_open = false;
+                tab.timeline = None;
+                tab.thread = None;
+                tab.auth_recovery = None;
+                tab.error_message = None;
+                tab.stream.focused_idx = 0;
+                tab.stream.scroll_y = 0.0;
+                let task = self.spawn_route_load(tab_id, &new_route, is_priv, tab);
+                PluginOutcome::from_task(task).with_route_update(
+                    tab_id,
+                    new_route,
+                    Some(title),
+                    true,
+                )
+            }
+            XMessage::SetDefaultTrendLocationInput(raw_input) => {
+                let trimmed = raw_input.trim();
+                self.settings.default_trend_location_label = trimmed.to_string();
+                let cached_locs = self
+                    .client
+                    .cached_trend_locations()
+                    .map(|(_, l)| l)
+                    .unwrap_or_else(fallback_common_trend_locations);
+                if trimmed.is_empty() {
+                    self.settings.default_trend_woeid = 1;
+                    self.settings.default_trend_location_label = "Worldwide".to_string();
+                } else if let Some(matched) = resolve_trend_location(&cached_locs, trimmed) {
+                    self.settings.default_trend_woeid = matched.woeid;
+                    self.settings.default_trend_location_label = matched.name.clone();
+                } else if let Ok(num) = trimmed.parse::<u32>()
+                    && num > 0
+                {
+                    self.settings.default_trend_woeid = num;
+                }
+                PluginOutcome::none().with_save_settings()
+            }
+            XMessage::SwitchHomeMode { tab_id, mode } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let new_route = XRoute::HomeTimeline { mode };
+                let title = new_route.default_title();
+                let tab = state.tab_or_default(tab_id, is_priv);
+                tab.timeline = None;
+                tab.thread = None;
+                tab.stream.focused_idx = 0;
+                tab.stream.scroll_y = 0.0;
+                let task = self.spawn_route_load(tab_id, &new_route, is_priv, tab);
+                PluginOutcome::from_task(task).with_route_update(
+                    tab_id,
+                    new_route,
+                    Some(title),
+                    true,
+                )
+            }
+            XMessage::SwitchSearchTab { tab_id, tab: stab } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let Some(XRoute::Search { query, .. }) = state.route(tab_id).cloned() else {
+                    return PluginOutcome::none();
+                };
+                let new_route = XRoute::Search { query, tab: stab };
+                let title = new_route.default_title();
+                let tab = state.tab_or_default(tab_id, is_priv);
+                tab.timeline = None;
+                tab.thread = None;
+                tab.stream.focused_idx = 0;
+                tab.stream.scroll_y = 0.0;
+                let task = self.spawn_route_load(tab_id, &new_route, is_priv, tab);
+                PluginOutcome::from_task(task).with_route_update(
+                    tab_id,
+                    new_route,
+                    Some(title),
+                    true,
+                )
+            }
+            XMessage::ActivateTrend { tab_id, query } => {
+                let route = XRoute::Search {
+                    query,
+                    tab: SearchTab::Top,
+                };
+                let title = route.default_title();
+                PluginOutcome::none().with_nav(Some(tab_id), NavAction::OpenNew { title, route })
             }
             XMessage::ExpandReplyCursor { tab_id, cursor } => {
                 let is_priv = state.is_tab_private(tab_id);
@@ -1250,7 +2046,7 @@ impl PluginCore for XCore {
             } => {
                 let default_mode = self.settings.default_conversation_mode;
                 let tab = state.tab_or_default(tab_id, is_private);
-                if tab.thread.is_none() && !tab.loading {
+                if !tab.has_loaded_content() && !tab.loading {
                     tab.display_mode = default_mode;
                     let task = self.spawn_route_load(tab_id, &route, is_private, tab);
                     return PluginOutcome::from_task(task);
@@ -1259,6 +2055,7 @@ impl PluginCore for XCore {
             }
             PluginEvent::AllPrivateClosed => {
                 self.cookie_store.shared().clear_private_overlay();
+                self.client.clear_guest_token();
                 PluginOutcome::none()
             }
             PluginEvent::KeybindAction(action_id) => {
@@ -1326,6 +2123,17 @@ impl PluginCore for XCore {
                                 XMessage::ExpandReplyCursor {
                                     tab_id,
                                     cursor: cursor_item.cursor,
+                                },
+                            ),
+                            Some(XStreamItem::LoadMoreTimeline { .. }) => {
+                                self.update(ctx, state, XMessage::LoadNextTimelinePage(tab_id))
+                            }
+                            Some(XStreamItem::Trend { trend }) => self.update(
+                                ctx,
+                                state,
+                                XMessage::ActivateTrend {
+                                    tab_id,
+                                    query: trend.query,
                                 },
                             ),
                             Some(XStreamItem::Post { post, is_focal, .. }) if !is_focal => {
@@ -1521,11 +2329,15 @@ impl PluginCore for XCore {
         let Some(tab) = snap.tab(tab_id) else {
             return Vec::new();
         };
-        let Some(ref thread) = tab.thread else {
+        let source_items = if let Some(ref thread) = tab.thread {
+            thread.project_stream_items(ConversationDisplayMode::FlatChronological)
+        } else if let Some(ref tl) = tab.timeline {
+            tl.project_stream_items()
+        } else {
             return Vec::new();
         };
         let mut out = Vec::new();
-        for item in thread.project_stream_items(ConversationDisplayMode::FlatChronological) {
+        for item in source_items {
             if let XStreamItem::Post { post, .. } = item {
                 let thumb = post
                     .media
@@ -1687,6 +2499,18 @@ impl PluginCore for XCore {
                             self.settings.blur_sensitive_media,
                             XMessage::ToggleBlurSensitive,
                         ),
+                        SettingsControlSpec::text_input(
+                            "Default Trend Location",
+                            Some(
+                                format!(
+                                    "City, country, or numeric WOEID used when opening Trends (currently WOEID {}). Never mutates server-side X settings.",
+                                    self.settings.default_trend_woeid
+                                ),
+                            ),
+                            self.settings.default_trend_location_label.clone(),
+                            "Worldwide",
+                            XMessage::SetDefaultTrendLocationInput,
+                        ),
                     ],
                 );
                 SettingsSectionSpec::new(vec![card])
@@ -1723,7 +2547,13 @@ impl PluginCore for XCore {
         subcommand: &str,
         args: &[String],
     ) -> Result<(), i32> {
-        execute_x_cli(ctx, subcommand, args)
+        execute_x_cli_with_endpoints(
+            ctx,
+            &self.endpoints,
+            self.settings.default_trend_woeid,
+            subcommand,
+            args,
+        )
     }
 }
 

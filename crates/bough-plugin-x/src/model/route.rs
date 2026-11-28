@@ -38,6 +38,14 @@ pub enum ExploreCategory {
 }
 
 impl ExploreCategory {
+    pub const ALL: [Self; 5] = [
+        Self::ForYou,
+        Self::Trending,
+        Self::News,
+        Self::Sports,
+        Self::Entertainment,
+    ];
+
     pub fn from_slug(slug: &str) -> Option<Self> {
         match slug.trim().to_ascii_lowercase().as_str() {
             "for-you" | "for_you" | "foryou" => Some(Self::ForYou),
@@ -177,6 +185,23 @@ fn encode_query_component(raw: &str) -> String {
 }
 
 impl XRoute {
+    pub fn url_has_explicit_woeid(input: &str) -> bool {
+        let trimmed = input.trim();
+        if trimmed.contains("woeid=") {
+            return true;
+        }
+        if let Some(rest) = trimmed.strip_prefix("x://") {
+            let clean = rest.trim_start_matches('/');
+            if let Some(after_trends) = clean.strip_prefix("trends/") {
+                let seg = after_trends.split(['/', '?']).next().unwrap_or("");
+                if seg.parse::<u32>().is_ok() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub fn parse_claimed_url(input: &str) -> Option<Self> {
         let trimmed = input.trim();
         if trimmed.is_empty() {
