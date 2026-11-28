@@ -1,23 +1,30 @@
+pub mod composer;
+
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use bough_core::{TabId, VIRTUAL_STREAM_CARD_SPACING};
 use bough_egui::{
     AppPalette, AuthRecoveryBanner, CardMediaGrid, CardMediaGridTile, CardSlotRects,
-    EguiViewContext, EguiVirtualStreamState, IntoRegisteredPlugin, PluginSnapshot, PluginView,
-    RegisteredPluginBundle, ScrollIntent, UniversalCard, compute_egui_card_geometry,
+    EguiPanelMeta, EguiViewContext, EguiVirtualStreamState, IntoRegisteredPlugin, PluginSnapshot,
+    PluginView, RegisteredPluginBundle, ScrollIntent, UniversalCard, compute_egui_card_geometry,
     compute_egui_stream_geometry_key, note_inner_response_consumption, universal_card_colored_pill,
 };
-use bough_runtime::MediaStore;
+use bough_runtime::{FocusTarget, MediaStore};
 use egui::{Align, CornerRadius, Frame, Id, Layout, Margin, RichText, Sense, Stroke, Vec2};
 
 use crate::core::card_spec::{
     build_stream_item_card_spec, card_padding_for_depth, format_compact_count,
     format_poll_option_line, to_core_tile_kind,
 };
-use crate::core::{XCore, XMessage, XTabState};
+use crate::core::{X_COMPOSER_PANEL_KEY, XCore, XMessage, XTabState};
 use crate::model::post::{ConversationDisplayMode, XPoll, XPost, XStreamItem, XSubKey};
 use crate::model::route::XRoute;
+
+use self::composer::{
+    apply_egui_composer_focus, composer_panel_meta, render_egui_inline_confirmations,
+    render_egui_post_footer, ui_composer_panel,
+};
 
 fn scan_urls_simple(text: &str) -> Vec<String> {
     let mut urls = Vec::new();
@@ -58,6 +65,8 @@ impl XEguiView {
         tab.revealed_sensitive_tiles.len().hash(&mut h);
         tab.media_thumbs.len().hash(&mut h);
         tab.media_origs.len().hash(&mut h);
+        tab.pending_repost_confirm.hash(&mut h);
+        tab.pending_delete_confirm.hash(&mut h);
         tab.stream.expansion_state_hash().hash(&mut h);
         if let Some(ref th) = tab.thread {
             th.ancestors.len().hash(&mut h);
@@ -219,6 +228,15 @@ impl PluginView<XCore> for XEguiView {
                         };
                         if ui.button(refresh_lbl).clicked() {
                             emit(XMessage::RefreshTab(tab_id));
+                        }
+                        let compose_open = snap.is_panel_open(X_COMPOSER_PANEL_KEY);
+                        let compose_lbl = if compose_open {
+                            RichText::new("✍ Compose").color(p.accent).strong()
+                        } else {
+                            RichText::new("✍ Compose").color(p.text_primary)
+                        };
+                        if ui.button(compose_lbl).clicked() {
+                            emit(XMessage::ToggleComposerPanel);
                         }
                         if matches!(route, XRoute::ConversationThread { .. }) {
                             let flat_active = mode == ConversationDisplayMode::FlatChronological;
@@ -652,7 +670,9 @@ impl PluginView<XCore> for XEguiView {
                             });
                         }
 
-                        if post.poll.is_some() || post.quoted_post.is_some() {
+                        let has_inline_confirm = tab.pending_repost_confirm == Some(post.status_id)
+                            || tab.pending_delete_confirm == Some(post.status_id);
+                        if post.poll.is_some() || post.quoted_post.is_some() || has_inline_confirm {
                             let row_emits_ref = &row_emits;
                             card = card.extra_children(move |ui| {
                                 ui.spacing_mut().item_spacing.y = 6.0;
@@ -671,35 +691,35 @@ impl PluginView<XCore> for XEguiView {
                                         },
                                     );
                                 }
+                                if has_inline_confirm {
+                                    let mut conf_msgs = Vec::new();
+                                    render_egui_inline_confirmations(
+                                        ui,
+                                        tab_id,
+                                        post,
+                                        tab,
+                                        &p,
+                                        &mut conf_msgs,
+                                    );
+                                    row_emits_ref.borrow_mut().extend(conf_msgs);
+                                }
                             });
                         }
 
-                        card = card.footer(|ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 14.0;
-                                for metric in [
-                                    format!("💬 {}", format_compact_count(post.reply_count)),
-                                    format!("🔁 {}", format_compact_count(post.repost_count)),
-                                    format!("♥ {}", format_compact_count(post.like_count)),
-                                    format!("🔖 {}", format_compact_count(post.bookmark_count)),
-                                ] {
-                                    ui.label(
-                                        RichText::new(metric)
-                                            .size((11.5 * scale).round())
-                                            .color(p.text_muted),
-                                    );
-                                }
-                                if let Some(views) = post.view_count {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "👁 {}",
-                                            format_compact_count(views)
-                                        ))
-                                        .size((11.5 * scale).round())
-                                        .color(p.text_muted),
-                                    );
-                                }
-                            });
+                        let is_own = core.is_own_post(post, ctx.is_private);
+                        let row_emits_ref = &row_emits;
+                        card = card.footer(move |ui| {
+                            let mut footer_msgs = Vec::new();
+                            render_egui_post_footer(
+                                ui,
+                                tab_id,
+                                post,
+                                is_own,
+                                scale,
+                                &p,
+                                &mut footer_msgs,
+                            );
+                            row_emits_ref.borrow_mut().extend(footer_msgs);
                         });
 
                         let resp = card.show(ui);
@@ -731,6 +751,34 @@ impl PluginView<XCore> for XEguiView {
         for m in pending_emits {
             emit(m);
         }
+    }
+
+    fn panel_meta(
+        &self,
+        core: &XCore,
+        panel_key: &str,
+        target_tab: Option<TabId>,
+        snap: PluginSnapshot<'_, XRoute, XTabState, MediaStore>,
+    ) -> Option<EguiPanelMeta> {
+        composer_panel_meta(core, panel_key, target_tab, snap)
+    }
+
+    fn ui_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        core: &XCore,
+        panel_key: &str,
+        target_tab: Option<TabId>,
+        snap: PluginSnapshot<'_, XRoute, XTabState, MediaStore>,
+        palette: &AppPalette,
+        _is_detached: bool,
+        emit: &mut dyn FnMut(XMessage),
+    ) -> Option<EguiPanelMeta> {
+        ui_composer_panel(ui, core, panel_key, target_tab, snap, palette, emit)
+    }
+
+    fn on_focus_target(&mut self, target: &FocusTarget, ctx: &egui::Context) {
+        apply_egui_composer_focus(target, ctx);
     }
 
     fn on_scroll_intent(&mut self, intent: &ScrollIntent) {

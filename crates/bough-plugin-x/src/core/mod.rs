@@ -1,4 +1,5 @@
 pub mod card_spec;
+pub mod composer;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -12,16 +13,16 @@ use bough_core::{
     default_stream_keybind_specs,
 };
 use bough_runtime::{
-    ClipboardReadKind, ClipboardReadRequest, CrossUrlMode, EndpointRateLimitConfig,
-    EndpointRateLimiter, ExternalMediaPlayer, PluginContext, PluginCore, PluginEvent,
-    PluginOutcome, PluginRouteMeta, PluginSettingsSection, PluginSnapshot, PluginStateRef,
-    PluginTask, PluginUpdateContext, RequestPriority, ScrollAlignMode, ScrollIntent, ScrollOp,
-    ScrollSlot, SearchStatus, SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption,
-    SettingsControlSpec, SettingsSectionSpec, SettingsStatus, SettingsTone, SharedCookieStore,
-    StreamScrollerKind,
+    ClipboardReadData, ClipboardReadKind, ClipboardReadRequest, CrossUrlMode,
+    EndpointRateLimitConfig, EndpointRateLimiter, ExternalMediaPlayer, PluginContext, PluginCore,
+    PluginEvent, PluginHeaderAction, PluginHeaderContext, PluginOutcome, PluginPanelAction,
+    PluginRouteMeta, PluginSettingsSection, PluginSnapshot, PluginStateRef, PluginTask,
+    PluginUpdateContext, RequestPriority, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot,
+    SearchStatus, SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec,
+    SettingsSectionSpec, SettingsStatus, SettingsTone, SharedCookieStore, StreamScrollerKind,
 };
 
-use crate::cli::{X_CLI_SUBCOMMAND_SPECS, execute_x_cli};
+use crate::cli::{X_CLI_SUBCOMMAND_SPECS, execute_x_cli_with_endpoints};
 use crate::client::conversation::{
     ConversationFetchOutcome, fetch_conversation_thread, fetch_reply_cursor_json,
     merge_cursor_expansion_into_thread,
@@ -30,11 +31,17 @@ use crate::client::graphql_ops::GraphQlOpsRegistry;
 use crate::client::{XClient, XClientError, XEndpoints};
 use crate::model::cookie_store::{XCookieStore, x_cookie_domain_specs};
 use crate::model::post::{
-    ConversationDisplayMode, ConversationThreadData, XMediaAttachment, XMediaKind, XStreamItem,
-    XSubKey,
+    ConversationDisplayMode, ConversationThreadData, XMediaAttachment, XMediaKind, XPost,
+    XStreamItem, XSubKey,
 };
 use crate::model::route::{UserProfileTab, XRoute};
 use crate::model::settings::XSettings;
+
+pub use self::composer::{
+    ACTION_BOOKMARK_FOCUSED, ACTION_DELETE_FOCUSED, ACTION_LIKE_FOCUSED, ACTION_OPEN_COMPOSER,
+    ACTION_QUOTE_FOCUSED, ACTION_REPLY_FOCUSED, ACTION_REPOST_FOCUSED, X_COMPOSER_PANEL_KEY,
+    XComposerLane, XComposerState, composer_keybind_specs,
+};
 
 pub const X_PLUGIN_ID: &str = "x";
 
@@ -62,6 +69,8 @@ pub struct XTabState {
     pub media_origs: HashMap<String, MediaKey>,
     pub focal_focused_once: bool,
     pub search_cursor: usize,
+    pub pending_repost_confirm: Option<u64>,
+    pub pending_delete_confirm: Option<u64>,
 }
 
 impl XTabState {
@@ -140,6 +149,133 @@ pub enum XMessage {
     ToggleBlurSensitive(bool),
     ToggleEnforceRateLimits(bool),
     SettingsImportBrowserCookies,
+    ToggleComposerPanel,
+    OpenComposerNewPost,
+    OpenComposerReply {
+        tab_id: Option<TabId>,
+        status_id: u64,
+        author_handle: String,
+    },
+    OpenComposerQuote {
+        tab_id: Option<TabId>,
+        status_id: u64,
+        author_handle: String,
+    },
+    ResetComposerTargetToNew {
+        is_private: bool,
+    },
+    ComposerTextChanged {
+        is_private: bool,
+        text: String,
+    },
+    ComposerToggleLongForm {
+        is_private: bool,
+        enabled: bool,
+    },
+    RequestDraftFilePicker {
+        is_private: bool,
+    },
+    DraftFilePicked {
+        is_private: bool,
+        path: Option<PathBuf>,
+    },
+    PasteDraftFromClipboard {
+        is_private: bool,
+    },
+    DraftClipboardRead {
+        is_private: bool,
+        data: ClipboardReadData,
+    },
+    SetDraftAttachmentAltText {
+        is_private: bool,
+        index: usize,
+        alt_text: String,
+    },
+    RemoveDraftAttachment {
+        is_private: bool,
+        index: usize,
+    },
+    ClearComposerDraft {
+        is_private: bool,
+    },
+    SubmitComposerDraft {
+        is_private: bool,
+        active_tab: Option<TabId>,
+    },
+    ComposerDraftSubmitted {
+        is_private: bool,
+        active_tab: Option<TabId>,
+        result: Result<Box<XPost>, XClientError>,
+    },
+    ComposerOpenAuthRecoveryBrowser {
+        is_private: bool,
+    },
+    ComposerImportCookiesFromBrowser {
+        is_private: bool,
+    },
+    ComposerPasteCookiesFromClipboard {
+        is_private: bool,
+    },
+    ComposerClipboardCookiesRead {
+        is_private: bool,
+        raw: Option<String>,
+    },
+    ToggleLikePost {
+        tab_id: TabId,
+        status_id: u64,
+    },
+    LikeMutationFinished {
+        tab_id: TabId,
+        status_id: u64,
+        prev_liked: bool,
+        prev_count: u64,
+        result: Result<(), XClientError>,
+    },
+    ToggleBookmarkPost {
+        tab_id: TabId,
+        status_id: u64,
+    },
+    BookmarkMutationFinished {
+        tab_id: TabId,
+        status_id: u64,
+        prev_bookmarked: bool,
+        prev_count: u64,
+        result: Result<(), XClientError>,
+    },
+    PromptRepostChoice {
+        tab_id: TabId,
+        status_id: u64,
+    },
+    CancelRepostPrompt {
+        tab_id: TabId,
+    },
+    ConfirmRepost {
+        tab_id: TabId,
+        status_id: u64,
+    },
+    RepostMutationFinished {
+        tab_id: TabId,
+        status_id: u64,
+        prev_reposted: bool,
+        prev_count: u64,
+        result: Result<(), XClientError>,
+    },
+    PromptDeletePost {
+        tab_id: TabId,
+        status_id: u64,
+    },
+    CancelDeletePrompt {
+        tab_id: TabId,
+    },
+    ConfirmDeletePost {
+        tab_id: TabId,
+        status_id: u64,
+    },
+    DeletePostFinished {
+        tab_id: TabId,
+        status_id: u64,
+        result: Result<(), XClientError>,
+    },
 }
 
 pub struct XCore {
@@ -152,6 +288,7 @@ pub struct XCore {
     pub data_dir: Option<PathBuf>,
     pub is_sandboxed: bool,
     pub last_external_media_played: Option<String>,
+    pub composer: XComposerState,
 }
 
 pub type XPlugin = XCore;
@@ -270,6 +407,7 @@ impl XCore {
             data_dir: None,
             is_sandboxed: false,
             last_external_media_played: None,
+            composer: XComposerState::default(),
         }
     }
 
@@ -717,6 +855,7 @@ impl PluginCore for XCore {
             GraphQlOpsRegistry::load_or_default(Some(ctx.plugin_data_dir.join("graphql_ops_cache.json")));
         self.rate_limiter
             .set_enforce_rate_limits(self.settings.enforce_rate_limits);
+        self.load_normal_draft_from_disk();
         self.rebuild_client();
         PluginTask::none()
     }
@@ -762,6 +901,23 @@ impl PluginCore for XCore {
         ))
     }
 
+    fn sidebar_header_actions(&self, ctx: PluginHeaderContext<'_>) -> Vec<PluginHeaderAction> {
+        vec![PluginHeaderAction {
+            action_id: X_COMPOSER_PANEL_KEY.to_string(),
+            icon: "✍".to_string(),
+            label: "Compose X Post".to_string(),
+            is_active: ctx.is_panel_open(X_COMPOSER_PANEL_KEY),
+        }]
+    }
+
+    fn panel_default_geometry(&self, panel_key: &str) -> (f32, f32, f32, f32) {
+        if panel_key == X_COMPOSER_PANEL_KEY {
+            (460.0, 420.0, 340.0, 240.0)
+        } else {
+            (420.0, 380.0, 300.0, 180.0)
+        }
+    }
+
     fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
         let mut specs = default_stream_keybind_specs();
         for (action_id, label, key) in [
@@ -786,12 +942,13 @@ impl PluginCore for XCore {
                 category: Some("X Stream & Media".to_string()),
             });
         }
+        specs.extend(composer_keybind_specs());
         specs
     }
 
     fn update(
         &mut self,
-        _ctx: PluginUpdateContext,
+        ctx: PluginUpdateContext,
         mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
         msg: Self::Message,
     ) -> PluginOutcome<Self::Route, Self::Message> {
@@ -1201,6 +1358,9 @@ impl PluginCore for XCore {
                     ))
                 }
             }
+            other => self
+                .handle_composer_message(ctx.is_private, &mut state, other)
+                .unwrap_or_else(PluginOutcome::none),
         }
     }
 
@@ -1218,6 +1378,7 @@ impl PluginCore for XCore {
                     XCookieStore::load_from_path(pctx.plugin_data_dir.join("cookies.json"));
                 self.ops_registry
                     .set_cache_path(Some(pctx.plugin_data_dir.join("graphql_ops_cache.json")));
+                self.load_normal_draft_from_disk();
                 self.rebuild_client();
                 PluginOutcome::none()
             }
@@ -1259,9 +1420,34 @@ impl PluginCore for XCore {
             }
             PluginEvent::AllPrivateClosed => {
                 self.cookie_store.shared().clear_private_overlay();
+                self.composer.private = XComposerLane::default();
                 PluginOutcome::none()
             }
+            PluginEvent::HeaderAction(action_id) if action_id == X_COMPOSER_PANEL_KEY => {
+                PluginOutcome::none().with_panel_action(PluginPanelAction::Toggle {
+                    panel_key: X_COMPOSER_PANEL_KEY.to_string(),
+                })
+            }
+            PluginEvent::FileDropped {
+                active_tab, path, ..
+            } => {
+                let is_priv =
+                    ctx.is_private || active_tab.is_some_and(|tid| state.is_tab_private(tid));
+                self.attach_path_to_draft(is_priv, path);
+                PluginOutcome::none().with_panel_action(PluginPanelAction::Open {
+                    panel_key: X_COMPOSER_PANEL_KEY.to_string(),
+                    pin_to_tab: None,
+                })
+            }
             PluginEvent::KeybindAction(action_id) => {
+                if let Some(composer_out) = self.handle_composer_or_interaction_keybind(
+                    action_id.as_str(),
+                    ctx.active_tab,
+                    ctx.is_private,
+                    &mut state,
+                ) {
+                    return composer_out;
+                }
                 let Some(tab_id) = ctx.active_tab else {
                     return PluginOutcome::none();
                 };
@@ -1723,7 +1909,7 @@ impl PluginCore for XCore {
         subcommand: &str,
         args: &[String],
     ) -> Result<(), i32> {
-        execute_x_cli(ctx, subcommand, args)
+        execute_x_cli_with_endpoints(ctx, &self.endpoints, subcommand, args)
     }
 }
 
