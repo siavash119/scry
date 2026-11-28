@@ -17,8 +17,9 @@ use bough_runtime::{
 use crate::core::geometry::fast_archive_card_height_estimate;
 use crate::core::message::{ArchiveMessage, CatalogMessage, IngestionPhase, Message};
 use crate::core::tasks::{
-    delete_archived_thread_task, fetch_archive_threads, fetch_board_remote, fetch_catalog_remote,
-    fetch_container_remote, fetch_thread_auto_update, rescan_archive_task,
+    delete_archived_thread_for_site_task, fetch_archive_threads_filtered, fetch_board_remote,
+    fetch_catalog_remote, fetch_container_remote, fetch_thread_auto_update,
+    rescan_archive_filtered_task,
 };
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession};
 use crate::model::command::AppCommand;
@@ -37,18 +38,22 @@ impl ChanCore {
         match message {
             Message::Noop => PluginTask::none(),
             Message::UserPostToggleReconciled {
+                site_id,
                 board_code,
                 post_no,
                 is_now_you,
                 password,
             } => {
                 let clean_b = ChanRepository::clean_board(&board_code);
-                let shared_arc = self.repo.get_public_board_you_posts_arc(&clean_b);
+                let shared_arc = self
+                    .repo
+                    .get_public_board_you_posts_arc_for_site(&site_id, &clean_b);
                 let has_board_in_ram = shared_arc.is_some();
                 self.propagate_public_you_post_change_in_ram(
                     tabs,
                     topo,
                     None,
+                    &site_id,
                     &clean_b,
                     post_no,
                     is_now_you,
@@ -92,6 +97,7 @@ impl ChanCore {
 
                 for (tab_id, board_code, thread_no, tab_is_priv) in candidates {
                     let is_private = tab_is_priv || self.is_tab_private(tabs, topo, tab_id);
+                    let tab_repo = self.scoped_repo_for_tab(tabs, topo, tab_id);
                     let state = tabs.entry_or_default(tab_id, is_private);
                     if !state.is_auto_update_due(global_default, interval_secs, now) {
                         continue;
@@ -100,7 +106,7 @@ impl ChanCore {
                     state.set_is_auto_updating(true);
                     let existing_in_ram = state.thread_data().cloned();
                     tasks.push(fetch_thread_auto_update(
-                        self.repo.scoped(is_private),
+                        tab_repo,
                         existing_in_ram,
                         tab_id,
                         &board_code,
@@ -314,7 +320,6 @@ impl ChanCore {
                 if !route_matches {
                     return PluginTask::none();
                 }
-                let is_private = self.is_tab_private(tabs, topo, tab_id);
                 let needs_catchup = phase.needs_remote_catchup() && result.is_ok();
                 self.is_refreshing = needs_catchup;
                 if let Ok(prepared) = result {
@@ -330,7 +335,7 @@ impl ChanCore {
                 }
                 if needs_catchup {
                     return fetch_board_remote(
-                        self.repo.scoped(is_private),
+                        self.scoped_repo_for_tab(tabs, topo, tab_id),
                         tab_id,
                         &board_code,
                         page,
@@ -360,6 +365,7 @@ impl ChanCore {
             ),
             Message::CrossQuoteResolved {
                 tab_id,
+                site_id,
                 child_key,
                 board_code,
                 post_key,
@@ -381,11 +387,24 @@ impl ChanCore {
                         thread,
                         board_you_posts,
                     } => {
+                        let resolved_site = thread
+                            .posts
+                            .first()
+                            .and_then(|p| p.site_id.clone())
+                            .unwrap_or_else(|| site_id.clone());
                         let arc_thread = std::sync::Arc::new(thread);
                         let shared_you_arc = if !is_private {
-                            self.index_public_thread(&clean_board, thread_no, &arc_thread);
-                            self.repo
-                                .set_public_board_you_posts(&clean_board, board_you_posts.clone())
+                            self.repo.index_public_thread_for_site(
+                                &resolved_site,
+                                &clean_board,
+                                thread_no,
+                                &arc_thread,
+                            );
+                            self.repo.set_public_board_you_posts_for_site(
+                                &resolved_site,
+                                &clean_board,
+                                board_you_posts.clone(),
+                            )
                         } else {
                             None
                         };
@@ -394,10 +413,17 @@ impl ChanCore {
                         {
                             if !is_private {
                                 let mut single = std::collections::HashMap::with_capacity(1);
-                                single.insert(clean_board.clone(), board_you_posts);
-                                state.merge_background_you_posts(single);
+                                single.insert(
+                                    (resolved_site.clone(), clean_board.clone()),
+                                    board_you_posts,
+                                );
+                                state.merge_site_board_you_posts(single);
                                 if let Some(you_arc) = shared_you_arc {
-                                    state.sync_cross_board_you_arc(&clean_board, you_arc);
+                                    state.sync_site_board_you_arc(
+                                        &resolved_site,
+                                        &clean_board,
+                                        you_arc,
+                                    );
                                 }
                             }
                             state.insert_cross_thread(
@@ -466,8 +492,11 @@ impl ChanCore {
                     }
                     CrossQuoteFetchOutcome::NotFound => {
                         if !is_private {
-                            self.repo
-                                .insert_public_negative_cross_post(&clean_board, raw_no);
+                            self.repo.insert_public_negative_cross_post_for_site(
+                                &site_id,
+                                &clean_board,
+                                raw_no,
+                            );
                         }
                         if let Some(state) = tabs.get_mut(tab_id) {
                             if is_private {
@@ -487,6 +516,7 @@ impl ChanCore {
             }
             Message::CrossThreadRightClickResolved {
                 source_tab_id,
+                site_id,
                 board_code,
                 post_key,
                 resolved_thread_no,
@@ -498,22 +528,28 @@ impl ChanCore {
                 let is_private = self.is_tab_private(tabs, topo, source_tab_id);
                 if let Some(t_no) = resolved_thread_no {
                     if !is_private {
-                        self.repo
-                            .record_public_post_to_thread(&clean_board, raw_no, t_no);
+                        self.repo.record_public_post_to_thread_for_site(
+                            &site_id,
+                            &clean_board,
+                            raw_no,
+                            t_no,
+                        );
                     }
-                    self.open_cross_thread_tab_from(
+                    self.open_cross_thread_tab_for_site(
                         topo,
                         out,
                         Some(source_tab_id),
+                        Some(site_id),
                         clean_board,
                         t_no,
                         Some(post_key),
                     )
                 } else {
-                    self.open_cross_thread_tab_from(
+                    self.open_cross_thread_tab_for_site(
                         topo,
                         out,
                         Some(source_tab_id),
+                        Some(site_id),
                         clean_board,
                         raw_no,
                         Some(post_key),
@@ -607,7 +643,6 @@ impl ChanCore {
                 if !route_matches {
                     return PluginTask::none();
                 }
-                let is_private = self.is_tab_private(tabs, topo, tab_id);
                 let needs_catchup = phase.needs_remote_catchup() && result.is_ok();
                 self.is_refreshing = needs_catchup;
                 if let Ok(prepared) = result {
@@ -623,7 +658,7 @@ impl ChanCore {
                 }
                 if needs_catchup {
                     return fetch_catalog_remote(
-                        self.repo.scoped(is_private),
+                        self.scoped_repo_for_tab(tabs, topo, tab_id),
                         tab_id,
                         &board_code,
                     );
@@ -634,7 +669,7 @@ impl ChanCore {
                 tab_id,
                 expected_kind,
                 expected_container_child_ids,
-                mut per_board_you_posts,
+                mut per_site_board_you_posts,
             } => {
                 let route_matches = match (Self::tab_kind(topo, tab_id), &expected_kind) {
                     (Some(TabKind::View(cur_route)), TabKind::View(exp_route)) => {
@@ -653,19 +688,21 @@ impl ChanCore {
                     return PluginTask::none();
                 }
                 if !self.is_tab_private(tabs, topo, tab_id) {
-                    for (b, db_map) in &mut per_board_you_posts {
+                    for ((sid, b), db_map) in &mut per_site_board_you_posts {
                         let cb = ChanRepository::clean_board(b);
-                        if let Some(authoritative_ram) = self.repo.get_public_board_you_posts(&cb) {
+                        if let Some(authoritative_ram) =
+                            self.repo.get_public_board_you_posts_for_site(sid, &cb)
+                        {
                             *db_map = authoritative_ram;
                         }
                     }
                 }
-                self.apply_prepared_multi_board_you_posts(
+                self.apply_prepared_site_board_you_posts(
                     tabs,
                     topo,
                     out,
                     tab_id,
-                    Some(per_board_you_posts),
+                    Some(per_site_board_you_posts),
                 );
                 PluginTask::none()
             }
@@ -689,21 +726,26 @@ impl ChanCore {
             Message::OpenCatalog { board_code } => {
                 let clean_board = board_code.trim_matches('/').to_lowercase();
                 if let Some(active_id) = topo.active_tab {
-                    let (site, already_same_catalog) = match Self::tab_kind(topo, active_id) {
-                        Some(TabKind::View(ChanRoute::Board { site, .. })) => (site, false),
-                        Some(TabKind::View(ChanRoute::Catalog {
-                            board_code: cur_b,
-                            site,
-                        })) => {
-                            let same = cur_b.eq_ignore_ascii_case(&clean_board);
-                            (site, same)
+                    let (site_id, already_same_catalog) = match Self::tab_kind(topo, active_id) {
+                        Some(TabKind::View(ref r @ ChanRoute::Board { .. })) => {
+                            (self.route_site_id(r), false)
                         }
-                        _ => (self.settings.site.name.clone(), false),
+                        Some(TabKind::View(
+                            ref r @ ChanRoute::Catalog {
+                                board_code: ref cur_b,
+                                ..
+                            },
+                        )) => {
+                            let same = cur_b.eq_ignore_ascii_case(&clean_board);
+                            (self.route_site_id(r), same)
+                        }
+                        _ => (self.settings.site_registry.default_site.clone(), false),
                     };
-                    let new_title = format!("/{}/ - Catalog", clean_board);
+                    let new_title = self
+                        .format_site_tab_title(&site_id, &format!("/{}/ - Catalog", clean_board));
                     let new_route = ChanRoute::Catalog {
                         board_code: clean_board,
-                        site,
+                        site: site_id.as_str().to_string(),
                     };
                     let new_kind = TabKind::View(new_route.clone());
                     out.route_updates.push(RouteInPlaceUpdate {
@@ -718,13 +760,15 @@ impl ChanCore {
                         PluginTask::none()
                     }
                 } else {
-                    let new_title = format!("/{}/ - Catalog", clean_board);
+                    let site_id = self.settings.site_registry.default_site.clone();
+                    let new_title = self
+                        .format_site_tab_title(&site_id, &format!("/{}/ - Catalog", clean_board));
                     out.nav_actions.push((
                         None,
                         NavAction::OpenNew {
                             route: ChanRoute::Catalog {
                                 board_code: clean_board,
-                                site: self.settings.site.name.clone(),
+                                site: site_id.as_str().to_string(),
                             },
                             title: new_title,
                         },
@@ -736,10 +780,19 @@ impl ChanCore {
                 let clean_board = board_code
                     .as_deref()
                     .map(|b| b.trim_matches('/').to_lowercase());
-                let title = if let Some(ref b) = clean_board {
+                let active_site = topo.active_tab.and_then(|id| topo.route(id)).and_then(|r| {
+                    let sid = self.route_site_id(r);
+                    (sid != self.settings.site_registry.default_site)
+                        .then(|| sid.as_str().to_string())
+                });
+                let base_title = if let Some(ref b) = clean_board {
                     format!("/{}/ - Archive", b)
                 } else {
                     "Local Archive".to_string()
+                };
+                let title = match &active_site {
+                    Some(s) => format!("[{s}] {base_title}"),
+                    None => base_title,
                 };
                 let replace_target = topo
                     .active_tab
@@ -749,6 +802,7 @@ impl ChanCore {
                     NavAction::OpenNew {
                         route: ChanRoute::Archive {
                             board_code: clean_board,
+                            site: active_site,
                         },
                         title,
                     },
@@ -762,6 +816,20 @@ impl ChanCore {
                         let is_private = self.is_tab_private(tabs, topo, tab_id);
                         tabs.entry_or_default(tab_id, is_private)
                             .set_archive_loaded(threads, boards);
+                    }
+                    Err(e) => {
+                        tracing::error!(tab_id, error = %e, "Failed to load archive threads");
+                    }
+                }
+                PluginTask::none()
+            }
+            Message::ArchiveThreadsFilteredLoaded { tab_id, result } => {
+                self.is_refreshing = false;
+                match result {
+                    Ok((threads, sites, boards)) => {
+                        let is_private = self.is_tab_private(tabs, topo, tab_id);
+                        tabs.entry_or_default(tab_id, is_private)
+                            .set_archive_loaded_with_sites(threads, sites, boards);
                     }
                     Err(e) => {
                         tracing::error!(tab_id, error = %e, "Failed to load archive threads");
@@ -787,6 +855,29 @@ impl ChanCore {
                     Err(e) => {
                         tracing::error!(tab_id, error = %e, "Archive rescan failed");
                         state.complete_archive_scan(Err(format!("Scan error: {}", e)));
+                    }
+                }
+                PluginTask::none()
+            }
+            Message::ArchiveRescanFilteredComplete { tab_id, result } => {
+                self.is_refreshing = false;
+                let is_private = self.is_tab_private(tabs, topo, tab_id);
+                let state = tabs.entry_or_default(tab_id, is_private);
+                match result {
+                    Ok((report, threads, sites, boards)) => {
+                        state.complete_archive_scan_with_sites(Ok((
+                            threads,
+                            sites,
+                            boards,
+                            format!(
+                                "Scan complete: {} threads indexed in {:.2?}",
+                                report.threads_found, report.duration
+                            ),
+                        )));
+                    }
+                    Err(e) => {
+                        tracing::error!(tab_id, error = %e, "Archive rescan failed");
+                        state.complete_archive_scan_with_sites(Err(format!("Scan error: {}", e)));
                     }
                 }
                 PluginTask::none()
@@ -954,15 +1045,23 @@ impl ChanCore {
             }
             CatalogMessage::Refresh => self.manual_refresh_active_tab(tabs, topo, out),
             CatalogMessage::BackToBoard => {
-                if let Some((active_id, TabKind::View(ChanRoute::Catalog { board_code, site }))) =
-                    Self::active_tab_kind(topo)
+                if let Some((
+                    active_id,
+                    TabKind::View(
+                        ref cur_route @ ChanRoute::Catalog {
+                            ref board_code, ..
+                        },
+                    ),
+                )) = Self::active_tab_kind(topo)
                 {
+                    let site_id = self.route_site_id(cur_route);
                     let clean_board = board_code.trim_matches('/').to_lowercase();
-                    let new_title = format!("/{}/ - Board", clean_board);
+                    let new_title = self
+                        .format_site_tab_title(&site_id, &format!("/{}/ - Board", clean_board));
                     let new_route = ChanRoute::Board {
                         board_code: clean_board,
                         page: 1,
-                        site,
+                        site: site_id.as_str().to_string(),
                     };
                     out.route_updates.push(RouteInPlaceUpdate {
                         tab_id: active_id,
@@ -1002,11 +1101,54 @@ impl ChanCore {
                     self.open_child_thread_tab(topo, out, board_code, thread_no, title)
                 }
             }
+            ArchiveMessage::OpenThreadOnSite {
+                site,
+                board_code,
+                thread_no,
+                title,
+            } => {
+                let site_id = self.settings.site_registry.site_for_route_str(&site).id.clone();
+                if self.current_modifiers.ctrl {
+                    self.open_child_thread_tab_in_background_from_site(
+                        topo.active_tab,
+                        site_id,
+                        out,
+                        board_code,
+                        thread_no,
+                        title,
+                    )
+                } else {
+                    self.open_child_thread_tab_from_site(
+                        topo.active_tab,
+                        site_id,
+                        out,
+                        board_code,
+                        thread_no,
+                        title,
+                    )
+                }
+            }
             ArchiveMessage::OpenThreadBackground {
                 board_code,
                 thread_no,
                 title,
             } => self.open_child_thread_tab_in_background(topo, out, board_code, thread_no, title),
+            ArchiveMessage::OpenThreadBackgroundOnSite {
+                site,
+                board_code,
+                thread_no,
+                title,
+            } => {
+                let site_id = self.settings.site_registry.site_for_route_str(&site).id.clone();
+                self.open_child_thread_tab_in_background_from_site(
+                    topo.active_tab,
+                    site_id,
+                    out,
+                    board_code,
+                    thread_no,
+                    title,
+                )
+            }
             ArchiveMessage::DeleteThread {
                 board_code,
                 thread_no,
@@ -1023,8 +1165,10 @@ impl ChanCore {
                     match Self::tab_kind(topo, id) {
                         Some(TabKind::View(ChanRoute::Archive {
                             board_code: ref bf,
+                            site: ref sf,
                         })) => Some((
                             id,
+                            sf.clone(),
                             bf.as_ref().map(|b| b.trim_start_matches('/').to_string()),
                         )),
                         _ => None,
@@ -1032,9 +1176,54 @@ impl ChanCore {
                 } else {
                     None
                 };
-                delete_archived_thread_task(
+                delete_archived_thread_for_site_task(
                     self.repo.maintenance(),
                     active_archive_tab,
+                    None,
+                    board_code,
+                    thread_no,
+                )
+            }
+            ArchiveMessage::DeleteThreadForSite {
+                site,
+                board_code,
+                thread_no,
+            } => {
+                let site_id = self.settings.site_registry.site_for_route_str(&site).id.clone();
+                self.repo
+                    .evict_public_thread_for_site(&site_id, &board_code, thread_no);
+                let active_archive_tab = if let Some(id) = topo.active_tab {
+                    let is_private = self.is_tab_private(tabs, topo, id);
+                    tabs.entry_or_default(id, is_private)
+                        .remove_archived_thread_record_for_site(
+                            Some(site_id.as_str()),
+                            &board_code,
+                            thread_no,
+                            format!(
+                                "Deleted {}:/{}/#{} and local files",
+                                site_id.as_str(),
+                                board_code,
+                                thread_no
+                            ),
+                        );
+                    match Self::tab_kind(topo, id) {
+                        Some(TabKind::View(ChanRoute::Archive {
+                            board_code: ref bf,
+                            site: ref sf,
+                        })) => Some((
+                            id,
+                            sf.clone(),
+                            bf.as_ref().map(|b| b.trim_start_matches('/').to_string()),
+                        )),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                delete_archived_thread_for_site_task(
+                    self.repo.maintenance(),
+                    active_archive_tab,
+                    Some(site_id.as_str().to_string()),
                     board_code,
                     thread_no,
                 )
@@ -1054,10 +1243,90 @@ impl ChanCore {
                 }
                 PluginTask::none()
             }
+            ArchiveMessage::ToggleSitePicker => {
+                if let Some(id) = topo.active_tab {
+                    let current_site = match Self::tab_kind(topo, id) {
+                        Some(TabKind::View(ChanRoute::Archive { site, .. })) => site,
+                        _ => None,
+                    };
+                    let is_private = self.is_tab_private(tabs, topo, id);
+                    tabs.entry_or_default(id, is_private)
+                        .toggle_archive_site_picker(current_site.as_deref());
+                }
+                PluginTask::none()
+            }
+            ArchiveMessage::CloseSitePicker => {
+                if let Some(id) = topo.active_tab
+                    && let Some(state) = tabs.get_mut(id)
+                {
+                    state.close_archive_site_picker();
+                }
+                PluginTask::none()
+            }
+            ArchiveMessage::SiteSelected(selected) => {
+                let site = if selected == "All Sites" || selected == "All" || selected.trim().is_empty()
+                {
+                    None
+                } else {
+                    Some(selected.trim().to_string())
+                };
+                if let Some(id) = topo.active_tab {
+                    let (current_site, current_board) = match Self::tab_kind(topo, id) {
+                        Some(TabKind::View(ChanRoute::Archive { board_code, site })) => (
+                            site.filter(|s| !s.trim().is_empty()),
+                            board_code.map(|b| b.trim_start_matches('/').to_lowercase()),
+                        ),
+                        _ => (None, None),
+                    };
+                    let is_private = self.is_tab_private(tabs, topo, id);
+                    let already_loaded = {
+                        let state = tabs.entry_or_default(id, is_private);
+                        state.close_archive_site_picker();
+                        current_site == site && state.archive_threads().is_some()
+                    };
+                    if already_loaded {
+                        return PluginTask::none();
+                    }
+                    let base_title = if let Some(ref b) = current_board {
+                        format!("/{}/ - Archive", b)
+                    } else {
+                        "Local Archive".to_string()
+                    };
+                    let new_title = match &site {
+                        Some(s) => format!("[{s}] {base_title}"),
+                        None => base_title,
+                    };
+                    let new_route = ChanRoute::Archive {
+                        board_code: current_board.clone(),
+                        site: site.clone(),
+                    };
+                    out.route_updates.push(RouteInPlaceUpdate {
+                        tab_id: id,
+                        route: new_route,
+                        new_title: Some(new_title),
+                        record_history: true,
+                    });
+                    out.scroll_intents.push(ScrollIntent {
+                        tab_id: id,
+                        scroller: StreamScrollerKind::Archive,
+                        op: ScrollOp::ScrollToY(0.0),
+                    });
+                    if current_site == site {
+                        self.is_refreshing = true;
+                        return fetch_archive_threads_filtered(
+                            self.repo.maintenance(),
+                            id,
+                            site,
+                            current_board,
+                        );
+                    }
+                }
+                PluginTask::none()
+            }
             ArchiveMessage::ToggleBoardPicker => {
                 if let Some(id) = topo.active_tab {
                     let current_board = match Self::tab_kind(topo, id) {
-                        Some(TabKind::View(ChanRoute::Archive { board_code })) => board_code
+                        Some(TabKind::View(ChanRoute::Archive { board_code, .. })) => board_code
                             .as_ref()
                             .map(|b| b.trim_start_matches('/').to_string()),
                         _ => None,
@@ -1083,11 +1352,14 @@ impl ChanCore {
                     Some(selected.trim_start_matches('/').to_lowercase())
                 };
                 if let Some(id) = topo.active_tab {
-                    let current_board = match Self::tab_kind(topo, id) {
-                        Some(TabKind::View(ChanRoute::Archive { board_code })) => board_code
-                            .as_ref()
-                            .map(|b| b.trim_start_matches('/').to_lowercase()),
-                        _ => None,
+                    let (current_site, current_board) = match Self::tab_kind(topo, id) {
+                        Some(TabKind::View(ChanRoute::Archive { board_code, site })) => (
+                            site.filter(|s| !s.trim().is_empty()),
+                            board_code
+                                .as_ref()
+                                .map(|b| b.trim_start_matches('/').to_lowercase()),
+                        ),
+                        _ => (None, None),
                     };
                     let is_private = self.is_tab_private(tabs, topo, id);
                     let already_loaded = {
@@ -1098,13 +1370,18 @@ impl ChanCore {
                     if already_loaded {
                         return PluginTask::none();
                     }
-                    let new_title = if let Some(ref b) = board_code {
+                    let base_title = if let Some(ref b) = board_code {
                         format!("/{}/ - Archive", b)
                     } else {
                         "Local Archive".to_string()
                     };
+                    let new_title = match &current_site {
+                        Some(s) => format!("[{s}] {base_title}"),
+                        None => base_title,
+                    };
                     let new_route = ChanRoute::Archive {
                         board_code: board_code.clone(),
+                        site: current_site.clone(),
                     };
                     out.route_updates.push(RouteInPlaceUpdate {
                         tab_id: id,
@@ -1119,34 +1396,55 @@ impl ChanCore {
                     });
                     if current_board == board_code {
                         self.is_refreshing = true;
-                        return fetch_archive_threads(self.repo.maintenance(), id, board_code);
+                        return fetch_archive_threads_filtered(
+                            self.repo.maintenance(),
+                            id,
+                            current_site,
+                            board_code,
+                        );
                     }
                 }
                 PluginTask::none()
             }
             ArchiveMessage::RescanArchive => {
                 if let Some(id) = topo.active_tab {
-                    let board_code = match Self::tab_kind(topo, id) {
-                        Some(TabKind::View(ChanRoute::Archive { board_code })) => board_code,
-                        _ => None,
+                    let (site, board_code) = match Self::tab_kind(topo, id) {
+                        Some(TabKind::View(ChanRoute::Archive { board_code, site })) => {
+                            (site, board_code)
+                        }
+                        _ => (None, None),
                     };
                     let is_private = self.is_tab_private(tabs, topo, id);
                     tabs.entry_or_default(id, is_private)
                         .begin_archive_scan("Scanning archive directory...".to_string());
-                    return rescan_archive_task(self.repo.maintenance(), id, board_code, false);
+                    return rescan_archive_filtered_task(
+                        self.repo.maintenance(),
+                        id,
+                        site,
+                        board_code,
+                        false,
+                    );
                 }
                 PluginTask::none()
             }
             ArchiveMessage::RebuildDatabase => {
                 if let Some(id) = topo.active_tab {
-                    let board_code = match Self::tab_kind(topo, id) {
-                        Some(TabKind::View(ChanRoute::Archive { board_code })) => board_code,
-                        _ => None,
+                    let (site, board_code) = match Self::tab_kind(topo, id) {
+                        Some(TabKind::View(ChanRoute::Archive { board_code, site })) => {
+                            (site, board_code)
+                        }
+                        _ => (None, None),
                     };
                     let is_private = self.is_tab_private(tabs, topo, id);
                     tabs.entry_or_default(id, is_private)
                         .begin_archive_scan("Rebuilding archive database...".to_string());
-                    return rescan_archive_task(self.repo.maintenance(), id, board_code, true);
+                    return rescan_archive_filtered_task(
+                        self.repo.maintenance(),
+                        id,
+                        site,
+                        board_code,
+                        true,
+                    );
                 }
                 PluginTask::none()
             }
@@ -1370,16 +1668,17 @@ impl ChanCore {
     ) {
         let is_private = self.is_tab_private(tabs, topo, tab_id);
         if !is_private {
-            for (b_code, t_no, arc_t) in &prepared.public_threads {
-                self.index_public_thread(b_code, *t_no, arc_t);
+            for (site_id, b_code, t_no, arc_t) in &prepared.public_threads {
+                self.repo
+                    .index_public_thread_for_site(site_id, b_code, *t_no, arc_t);
             }
         }
-        self.apply_prepared_multi_board_you_posts(
+        self.apply_prepared_site_board_you_posts(
             tabs,
             topo,
             out,
             tab_id,
-            prepared.per_board_you_posts,
+            prepared.per_site_board_you_posts,
         );
         let scroll_y = {
             let state = tabs.entry_or_default(tab_id, is_private);
@@ -1413,7 +1712,8 @@ impl ChanCore {
         let post_no = spec.post_no;
         let resolved_thread_no = spec.resolved_thread_no;
         let clean_b = ChanRepository::clean_board(spec.board_code);
-        let lookup_key = (clean_b.clone(), post_no);
+        let site_id = self.tab_site_id(topo, Some(tab_id));
+        let lookup_key = (site_id.clone(), clean_b.clone(), post_no);
         let route_matches = match Self::tab_kind(topo, tab_id) {
             Some(TabKind::View(ChanRoute::Thread {
                 board_code: ref cur_b,
@@ -1458,10 +1758,11 @@ impl ChanCore {
             _ => post_no,
         };
         if resolved_thread_no != post_no {
-            let new_title = match &result {
+            let base_title = match &result {
                 Ok(prep) => prep.thread.default_tab_title(&clean_b, resolved_thread_no),
                 Err(_) => format!("/{clean_b}/ - #{resolved_thread_no}"),
             };
+            let new_title = self.format_site_tab_title(&site_id, &base_title);
             tabs.entry_or_default(tab_id, is_private)
                 .set_last_auto_thread_title(Some(new_title.clone()));
             out.route_updates.push(RouteInPlaceUpdate {
@@ -1470,7 +1771,7 @@ impl ChanCore {
                     board_code: clean_b.clone(),
                     thread_no: resolved_thread_no,
                     title: String::new(),
-                    site: self.settings.site.name.clone(),
+                    site: site_id.as_str().to_string(),
                 },
                 new_title: Some(new_title),
                 record_history: false,

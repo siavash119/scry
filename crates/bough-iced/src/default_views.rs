@@ -5,6 +5,11 @@ use bough_core::{
     CardWidthMode, ContainerViewMode, FeedItem, ImageScalingMode, RouteMeta, TabId, TabTree,
     matching_feed_item_indices,
 };
+use bough_runtime::{
+    BlankTabViewModel, ContainerModeBarViewModel, DormantPluginViewModel, FolderOverviewChildModel,
+    SidebarBadgeKind, UnclaimedUrlViewModel, project_blank_tab_model, project_container_mode_bar,
+    project_dormant_plugin_model, project_folder_overview_rows, project_unclaimed_url_model,
+};
 use iced::widget::{Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Widget};
 
@@ -69,25 +74,19 @@ pub enum DefaultViewMessage {
     OpenExplicitFallbackBrowser(String),
 }
 
-/// Built-in default surface for a `ShellTabKind::Blank` tab.
-pub fn view_blank_tab<'a>(
-    is_private: bool,
-    url_hint: &'a str,
+/// Built-in default surface for a `ShellTabKind::Blank` tab rendered from a [`BlankTabViewModel`].
+pub fn view_blank_tab_from_model<'a>(
+    model: &BlankTabViewModel,
     palette: &AppPalette,
 ) -> Element<'a, DefaultViewMessage> {
     let p = *palette;
-    let heading = if is_private {
-        "🕶️ Private Tab"
-    } else {
-        "New Tab"
-    };
-    let subtitle = if is_private {
-        "Ephemeral session — closed tabs stay out of persistent history."
-    } else {
-        url_hint
-    };
-
-    let open_url_btn = toolbar_button("Open URL Bar", &p, DefaultViewMessage::FocusUrlBar);
+    let heading = model.heading;
+    let subtitle = model.subtitle.clone();
+    let open_url_btn = toolbar_button(
+        model.open_url_label,
+        &p,
+        DefaultViewMessage::FocusUrlBar,
+    );
 
     let card = container(
         column![
@@ -122,31 +121,32 @@ pub fn view_blank_tab<'a>(
         .boxed()
 }
 
-/// Non-destructive dormant tab placeholder rendered when a tab's owning plugin is disabled.
-pub fn view_dormant_plugin_tab<'a>(
-    plugin_id: &str,
-    plugin_name: &str,
-    tab_title: &str,
+/// Built-in default surface for a `ShellTabKind::Blank` tab.
+pub fn view_blank_tab<'a>(
+    is_private: bool,
+    url_hint: &'a str,
+    palette: &AppPalette,
+) -> Element<'a, DefaultViewMessage> {
+    let model = project_blank_tab_model(is_private, url_hint);
+    view_blank_tab_from_model(&model, palette)
+}
+
+/// Non-destructive dormant tab placeholder rendered from a [`DormantPluginViewModel`].
+pub fn view_dormant_plugin_tab_from_model<'a>(
+    model: &DormantPluginViewModel,
     palette: &AppPalette,
 ) -> Element<'a, DefaultViewMessage> {
     let p = *palette;
-    let pid = plugin_id.to_string();
-    let title_line = format!("Plugin \"{}\" ({}) is currently disabled", plugin_name, plugin_id);
-    let sub_line = format!(
-        "\"{}\" is preserved in your tab tree and will resume as soon as the plugin is re-enabled.",
-        tab_title
-    );
-
     let actions = row![
         toolbar_button(
-            "Enable Plugin",
+            model.enable_label,
             &p,
-            DefaultViewMessage::EnablePlugin(pid),
+            DefaultViewMessage::EnablePlugin(model.plugin_id.clone()),
         ),
         toolbar_button(
-            "Manage Plugins",
+            model.manage_label,
             &p,
-            DefaultViewMessage::OpenSettingsSection("plugins".to_string()),
+            DefaultViewMessage::OpenSettingsSection(model.manage_section.to_string()),
         ),
     ]
     .spacing(8)
@@ -154,9 +154,9 @@ pub fn view_dormant_plugin_tab<'a>(
 
     let card = container(
         column![
-            text("⏸ Dormant Tab").size(20).color(p.accent_orange),
-            text(title_line).size(15).color(p.text_primary),
-            text(sub_line).size(13).color(p.text_secondary),
+            text(model.heading).size(20).color(p.accent_orange),
+            text(model.headline.clone()).size(15).color(p.text_primary),
+            text(model.subtitle.clone()).size(13).color(p.text_secondary),
             Space::new().height(Length::Fixed(8.0)),
             actions,
         ]
@@ -187,49 +187,50 @@ pub fn view_dormant_plugin_tab<'a>(
         .boxed()
 }
 
-/// Safe fallback tab rendered when CLI/IPC opens a URL unclaimed by any enabled plugin and no
-/// explicit fallback browser binary is configured (preventing OS default-browser spawn loops).
-pub fn view_unclaimed_url_tab<'a>(
-    url: &str,
-    has_explicit_fallback: bool,
-    is_standalone: bool,
+/// Non-destructive dormant tab placeholder rendered when a tab's owning plugin is disabled.
+pub fn view_dormant_plugin_tab<'a>(
+    plugin_id: &str,
+    plugin_name: &str,
+    tab_title: &str,
+    palette: &AppPalette,
+) -> Element<'a, DefaultViewMessage> {
+    let model = project_dormant_plugin_model(plugin_id, plugin_name, tab_title);
+    view_dormant_plugin_tab_from_model(&model, palette)
+}
+
+/// Safe fallback tab rendered from an [`UnclaimedUrlViewModel`].
+pub fn view_unclaimed_url_tab_from_model<'a>(
+    model: &UnclaimedUrlViewModel,
     palette: &AppPalette,
 ) -> Element<'a, DefaultViewMessage> {
     let p = *palette;
-    let url_owned = url.to_string();
-    let msg_line = format!("No enabled plugin claims: {}", url);
-
     let mut action_row: iced::widget::Row<Element<'_, DefaultViewMessage>> =
         row![].spacing(8).align_y(Alignment::Center);
-    if has_explicit_fallback {
+    if model.has_explicit_fallback {
         action_row = action_row.push(toolbar_button(
-            "Open in Fallback Browser",
+            model.open_fallback_label,
             &p,
-            DefaultViewMessage::OpenExplicitFallbackBrowser(url_owned),
+            DefaultViewMessage::OpenExplicitFallbackBrowser(model.url.clone()),
         ));
     }
     action_row = action_row.push(toolbar_button(
-        "Configure Fallback Browser",
+        model.configure_fallback_label,
         &p,
-        DefaultViewMessage::OpenSettingsSection("privacy".to_string()),
+        DefaultViewMessage::OpenSettingsSection(model.privacy_section.to_string()),
     ));
-    if !is_standalone {
+    if model.show_manage_plugins {
         action_row = action_row.push(toolbar_button(
-            "Manage Plugins",
+            model.manage_plugins_label,
             &p,
-            DefaultViewMessage::OpenSettingsSection("plugins".to_string()),
+            DefaultViewMessage::OpenSettingsSection(model.plugins_section.to_string()),
         ));
     }
 
     let card = container(
         column![
-            text("🌐 Unclaimed External Link")
-                .size(20)
-                .color(p.text_primary),
-            text(msg_line).size(14).color(p.text_secondary),
-            text("Configure an explicit fallback browser command in Settings to open unclaimed links safely without OS default-browser loops.")
-                .size(12)
-                .color(p.text_muted),
+            text(model.heading).size(20).color(p.text_primary),
+            text(model.headline.clone()).size(14).color(p.text_secondary),
+            text(model.hint).size(12).color(p.text_muted),
             Space::new().height(Length::Fixed(8.0)),
             action_row,
         ]
@@ -260,15 +261,21 @@ pub fn view_unclaimed_url_tab<'a>(
         .boxed()
 }
 
-/// Renders a mode-switcher header bar for `Container` tabs (`Auto`, `Merged Stream`,
-/// `Unified Feed`, and `Folder Overview`).
-pub fn build_container_mode_bar<'a>(
-    container_id: TabId,
-    configured_mode: ContainerViewMode,
-    resolved_mode: ContainerViewMode,
-    can_plugin_merge: bool,
-    has_feed_items: bool,
-    unprojected_plugin_count: usize,
+/// Safe fallback tab rendered when CLI/IPC opens a URL unclaimed by any enabled plugin and no
+/// explicit fallback browser binary is configured (preventing OS default-browser spawn loops).
+pub fn view_unclaimed_url_tab<'a>(
+    url: &str,
+    has_explicit_fallback: bool,
+    is_standalone: bool,
+    palette: &AppPalette,
+) -> Element<'a, DefaultViewMessage> {
+    let model = project_unclaimed_url_model(url, has_explicit_fallback, is_standalone);
+    view_unclaimed_url_tab_from_model(&model, palette)
+}
+
+/// Renders a mode-switcher header bar from a [`ContainerModeBarViewModel`].
+pub fn build_container_mode_bar_from_model<'a>(
+    model: &ContainerModeBarViewModel,
     palette: &AppPalette,
 ) -> Element<'a, DefaultViewMessage> {
     let p = *palette;
@@ -277,42 +284,17 @@ pub fn build_container_mode_bar<'a>(
             .spacing(6)
             .align_y(Alignment::Center);
 
-    bar = bar.push(toolbar_toggle_button(
-        "Auto",
-        configured_mode == ContainerViewMode::Auto,
-        &p,
-        DefaultViewMessage::SetContainerMode(container_id, ContainerViewMode::Auto),
-    ));
-    if can_plugin_merge {
+    for btn in &model.buttons {
         bar = bar.push(toolbar_toggle_button(
-            "Merged Stream",
-            configured_mode == ContainerViewMode::PluginMerged,
+            btn.label,
+            btn.is_selected,
             &p,
-            DefaultViewMessage::SetContainerMode(container_id, ContainerViewMode::PluginMerged),
+            DefaultViewMessage::SetContainerMode(model.container_id, btn.mode),
         ));
     }
-    if has_feed_items || !can_plugin_merge {
-        bar = bar.push(toolbar_toggle_button(
-            "Unified Feed",
-            configured_mode == ContainerViewMode::UnifiedFeed,
-            &p,
-            DefaultViewMessage::SetContainerMode(container_id, ContainerViewMode::UnifiedFeed),
-        ));
-    }
-    bar = bar.push(toolbar_toggle_button(
-        "Folder Overview",
-        configured_mode == ContainerViewMode::FolderOverview,
-        &p,
-        DefaultViewMessage::SetContainerMode(container_id, ContainerViewMode::FolderOverview),
-    ));
-
-    if resolved_mode == ContainerViewMode::UnifiedFeed && unprojected_plugin_count > 0 {
-        let note = format!(
-            "{} child tab(s) have no feed items yet",
-            unprojected_plugin_count
-        );
+    if let Some(ref note) = model.unprojected_note {
         bar = bar.push(Space::new().width(Length::Fixed(8.0)).boxed());
-        bar = bar.push(text(note).size(11).color(p.text_muted).boxed());
+        bar = bar.push(text(note.clone()).size(11).color(p.text_muted).boxed());
     }
 
     container(bar)
@@ -328,6 +310,31 @@ pub fn build_container_mode_bar<'a>(
             ..Default::default()
         })
         .boxed()
+}
+
+/// Renders a mode-switcher header bar for `Container` tabs (`Auto`, `Merged Stream`,
+/// `Unified Feed`, and `Folder Overview`).
+pub fn build_container_mode_bar<'a>(
+    container_id: TabId,
+    configured_mode: ContainerViewMode,
+    resolved_mode: ContainerViewMode,
+    can_plugin_merge: bool,
+    has_feed_items: bool,
+    unprojected_plugin_count: usize,
+    palette: &AppPalette,
+) -> Element<'a, DefaultViewMessage> {
+    let mut model = project_container_mode_bar(
+        container_id,
+        configured_mode,
+        can_plugin_merge,
+        has_feed_items,
+        unprojected_plugin_count,
+    );
+    model.resolved_mode = resolved_mode;
+    model.unprojected_note = (resolved_mode == ContainerViewMode::UnifiedFeed
+        && unprojected_plugin_count > 0)
+        .then(|| format!("{unprojected_plugin_count} child tab(s) have no feed items yet"));
+    build_container_mode_bar_from_model(&model, palette)
 }
 
 fn unified_feed_header_text(item: &FeedItem) -> String {
@@ -399,7 +406,7 @@ fn unified_feed_card_spec<'a>(
             horizontal_padding: 16.0,
         }],
         is_matched,
-        media,
+        media_items: UniversalCardSpec::media_items_from_single(media),
         body_text: Some(Cow::Borrowed(&item.body_summary)),
         ..UniversalCardSpec::default()
     }
@@ -743,30 +750,21 @@ pub fn view_container_overview_with_bar<'a, R: RouteMeta + Clone>(
     view_container_overview_with_bar_and_scroll(container_id, tab_tree, mode_bar, false, palette)
 }
 
-pub fn view_container_overview_with_bar_and_scroll<'a, R: RouteMeta + Clone>(
-    container_id: TabId,
-    tab_tree: &'a TabTree<R>,
+pub fn view_container_overview_from_rows<'a>(
+    folder_title: &str,
+    rows: &[FolderOverviewChildModel],
     mode_bar: Option<Element<'a, DefaultViewMessage>>,
     smooth_wheel_scrolling: bool,
     palette: &AppPalette,
 ) -> Element<'a, DefaultViewMessage> {
     let p = *palette;
-    let folder_title = tab_tree
-        .nodes
-        .get(&container_id)
-        .map(|n| n.title.clone())
-        .unwrap_or_else(|| "Container".to_string());
-
-    let mut descendants = Vec::new();
-    collect_descendants_with_depth(tab_tree, container_id, 0, &mut descendants);
-
     let toolbar = Toolbar::new(palette)
         .title(format!("📁 {}", folder_title))
-        .push_pill(format!("{} child tabs", descendants.len()))
+        .push_pill(format!("{} child tabs", rows.len()))
         .push_right_button("+ New Child Tab", DefaultViewMessage::OpenNewChildTab)
         .view();
 
-    let content_body: Element<'a, DefaultViewMessage> = if descendants.is_empty() {
+    let content_body: Element<'a, DefaultViewMessage> = if rows.is_empty() {
         container(
             column![
                 text("Empty Container").size(16).color(p.text_primary),
@@ -786,28 +784,25 @@ pub fn view_container_overview_with_bar_and_scroll<'a, R: RouteMeta + Clone>(
         let mut list_col: iced::widget::Column<Element<'_, DefaultViewMessage>> =
             column![].spacing(6).padding(16);
 
-        for (child_id, rel_depth) in descendants {
-            let Some(node) = tab_tree.nodes.get(&child_id) else {
-                continue;
-            };
-            let icon = node.kind.default_icon().to_string();
-            let uri_hint = node.kind.canonical_uri().unwrap_or_default();
+        for child in rows {
+            let child_id = child.tab_id;
+            let uri_hint = child.canonical_uri.clone().unwrap_or_default();
 
             let mut row_items: iced::widget::Row<Element<'_, DefaultViewMessage>> =
                 row![].spacing(8).align_y(Alignment::Center);
 
-            if rel_depth > 0 {
+            if child.depth > 0 {
                 row_items = row_items.push(
                     Space::new()
-                        .width(Length::Fixed((rel_depth as f32) * 16.0))
+                        .width(Length::Fixed((child.depth as f32) * 16.0))
                         .boxed(),
                 );
             }
 
             let focus_btn = button(
                 row![
-                    text(icon).size(14),
-                    text(node.title.clone()).size(14).color(p.text_primary),
+                    text(child.icon.clone()).size(14),
+                    text(child.title.clone()).size(14).color(p.text_primary),
                     text(uri_hint).size(12).color(p.text_muted),
                 ]
                 .spacing(8)
@@ -839,34 +834,13 @@ pub fn view_container_overview_with_bar_and_scroll<'a, R: RouteMeta + Clone>(
 
             row_items = row_items.push(focus_btn.boxed());
 
-            if let Some(alert) = &node.badge.alert_label {
-                let pill = container(text(alert.clone()).size(11).color(p.text_primary))
-                    .padding([3, 7])
-                    .style(move |_theme| iced::widget::container::Style {
-                        background: Some(p.danger.into()),
-                        border: iced::Border {
-                            radius: 10.0.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    });
-                row_items = row_items.push(pill.boxed());
-            } else if node.badge.primary_count > 0 {
-                let label = if node.badge.highlight_count > 0 {
-                    let hl = node.badge.highlight_label.as_deref().unwrap_or("You");
-                    format!(
-                        "+{} ({} {})",
-                        node.badge.primary_count, node.badge.highlight_count, hl
-                    )
-                } else {
-                    format!("+{}", node.badge.primary_count)
+            if let Some(ref badge) = child.badge {
+                let bg = match badge.kind {
+                    SidebarBadgeKind::Alert => p.danger,
+                    SidebarBadgeKind::Highlight => p.accent_orange,
+                    SidebarBadgeKind::Unread => p.accent,
                 };
-                let bg = if node.badge.highlight_count > 0 {
-                    p.accent_orange
-                } else {
-                    p.accent
-                };
-                let pill = container(text(label).size(11).color(p.text_primary))
+                let pill = container(text(badge.label.clone()).size(11).color(p.text_primary))
                     .padding([3, 7])
                     .style(move |_theme| iced::widget::container::Style {
                         background: Some(bg.into()),
@@ -922,16 +896,24 @@ pub fn view_container_overview_with_bar_and_scroll<'a, R: RouteMeta + Clone>(
     PageLayout::view(toolbar, full_body, palette)
 }
 
-fn collect_descendants_with_depth<R: RouteMeta + Clone>(
-    tab_tree: &TabTree<R>,
-    parent_id: TabId,
-    depth: usize,
-    out: &mut Vec<(TabId, usize)>,
-) {
-    if let Some(node) = tab_tree.nodes.get(&parent_id) {
-        for &child_id in &node.children {
-            out.push((child_id, depth));
-            collect_descendants_with_depth(tab_tree, child_id, depth + 1, out);
-        }
-    }
+pub fn view_container_overview_with_bar_and_scroll<'a, R: RouteMeta + Clone>(
+    container_id: TabId,
+    tab_tree: &'a TabTree<R>,
+    mode_bar: Option<Element<'a, DefaultViewMessage>>,
+    smooth_wheel_scrolling: bool,
+    palette: &AppPalette,
+) -> Element<'a, DefaultViewMessage> {
+    let folder_title = tab_tree
+        .nodes
+        .get(&container_id)
+        .map(|n| n.title.clone())
+        .unwrap_or_else(|| "Container".to_string());
+    let rows = project_folder_overview_rows(tab_tree, container_id);
+    view_container_overview_from_rows(
+        &folder_title,
+        &rows,
+        mode_bar,
+        smooth_wheel_scrolling,
+        palette,
+    )
 }

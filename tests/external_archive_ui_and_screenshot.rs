@@ -287,12 +287,12 @@ fn test_egui_external_archive_404_provenance_subposts_toggle_readonly_destinatio
             .plugin_mut::<ChanPlugin>(CHAN_PLUGIN_ID)
             .expect("chan plugin");
         chan.settings.enforce_rate_limits = false;
-        chan.settings.site = ChanSite::custom(
+        chan.settings.set_default_site_config(ChanSite::custom(
             "loopback",
             &rig.chan_base,
             &rig.chan_base,
             &rig.chan_base,
-        );
+        ));
         chan.settings.external_archives = vec![loopback_desu_provider(&rig.archive_base)];
         chan.settings_state.sync_from_settings(&chan.settings);
         chan.rebuild_repo_transport();
@@ -520,12 +520,12 @@ fn test_egui_external_archive_404_provenance_subposts_toggle_readonly_destinatio
         enforce_rate_limits: false,
         storage_directory: cli_sandbox.path().join("archives"),
         screenshots_directory: cli_sandbox.path().join("screenshots"),
-        site: ChanSite::custom(
+        site_registry: rschan::model::api::SiteRegistry::with_default_site(ChanSite::custom(
             "loopback",
             &rig.chan_base,
             &rig.chan_base,
             &rig.chan_base,
-        ),
+        )),
         external_archives: vec![loopback_desu_provider(&rig.archive_base)],
         ..Default::default()
     };
@@ -579,7 +579,7 @@ async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_dest
     use rschan::bough_iced::scroll_ops::find_bounds;
     use rschan::cli::{CliArgs, CliCommand};
     use rschan::core::{PostStreamMessage, QuickReplyMessage};
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::SettingsMessage;
     use rschan::model::command::AppCommand;
     use rschan::gui::components::thread_view::post_card_id;
     use rschan::model::session::{PostDestination, ThreadViewMode};
@@ -594,12 +594,12 @@ async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_dest
     {
         let chan = app.chan_mut();
         chan.settings.enforce_rate_limits = false;
-        chan.settings.site = ChanSite::custom(
+        chan.settings.set_default_site_config(ChanSite::custom(
             "loopback",
             &rig.chan_base,
             &rig.chan_base,
             &rig.chan_base,
-        );
+        ));
         chan.settings.external_archives = vec![loopback_desu_provider(&rig.archive_base)];
         chan.settings_state.sync_from_settings(&chan.settings);
         chan.rebuild_repo_transport();
@@ -757,12 +757,12 @@ async fn test_iced_external_archive_404_provenance_subposts_toggle_readonly_dest
         enforce_rate_limits: false,
         storage_directory: cli_sandbox.path().join("archives"),
         screenshots_directory: cli_sandbox.path().join("screenshots"),
-        site: ChanSite::custom(
+        site_registry: rschan::model::api::SiteRegistry::with_default_site(ChanSite::custom(
             "loopback",
             &rig.chan_base,
             &rig.chan_base,
             &rig.chan_base,
-        ),
+        )),
         external_archives: vec![loopback_desu_provider(&rig.archive_base)],
         ..Default::default()
     };
@@ -840,12 +840,12 @@ async fn test_cli_screenshot_warm_404_catchup_finds_tail_post_and_honors_auto_ar
         enforce_rate_limits: false,
         storage_directory: warm_storage_dir.clone(),
         screenshots_directory: warm_sandbox.path().join("screenshots"),
-        site: ChanSite::custom(
+        site_registry: rschan::model::api::SiteRegistry::with_default_site(ChanSite::custom(
             "loopback",
             &rig.chan_base,
             &rig.chan_base,
             &rig.chan_base,
-        ),
+        )),
         external_archives: vec![loopback_desu_provider(&rig.archive_base)],
         ..Default::default()
     };
@@ -888,12 +888,12 @@ async fn test_cli_screenshot_warm_404_catchup_finds_tail_post_and_honors_auto_ar
         enforce_rate_limits: false,
         storage_directory: untouched_storage_dir.clone(),
         screenshots_directory: eph_sandbox.path().join("screenshots"),
-        site: ChanSite::custom(
+        site_registry: rschan::model::api::SiteRegistry::with_default_site(ChanSite::custom(
             "loopback",
             &rig.chan_base,
             &rig.chan_base,
             &rig.chan_base,
-        ),
+        )),
         external_archives: vec![loopback_desu_provider(&rig.archive_base)],
         ..Default::default()
     };

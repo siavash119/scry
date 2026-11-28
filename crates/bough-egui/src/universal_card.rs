@@ -8,8 +8,8 @@ use egui::{
 
 pub use bough_core::{
     CardMediaSpec, CardOuterWidth, CardPadding, CardWidthMode, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL,
-    DEFAULT_COLLAPSIBLE_EXPAND_LABEL, HeaderItemSpec, TextMeasurer, UniversalCardSpec,
-    WrappedPillsSpec,
+    DEFAULT_COLLAPSIBLE_EXPAND_LABEL, HeaderItemSpec, MULTI_MEDIA_ITEM_GAP, TextMeasurer,
+    UniversalCardSpec, WrappedPillsSpec,
 };
 
 use crate::theme::{AppPalette, EguiTextMeasurer, contrast_text_on_highlight};
@@ -418,6 +418,7 @@ pub struct UniversalCardResponse {
     pub card_rect: Rect,
     pub body_rect: Rect,
     pub media_rect: Option<Rect>,
+    pub attachment_clicked: Option<usize>,
     pub clicked: bool,
     pub middle_clicked: bool,
     pub secondary_clicked: bool,
@@ -425,6 +426,12 @@ pub struct UniversalCardResponse {
 }
 
 type UiSlot<'a> = Box<dyn FnOnce(&mut Ui) + 'a>;
+
+struct EguiMediaItem<'a> {
+    should_push_down: bool,
+    is_active: bool,
+    render: UiSlot<'a>,
+}
 
 enum CardBodySlot<'a> {
     None,
@@ -463,7 +470,7 @@ pub struct UniversalCard<'a> {
     header_left: Option<UiSlot<'a>>,
     header_right: Option<UiSlot<'a>>,
     sub_headers: Vec<UiSlot<'a>>,
-    media: Option<(bool, UiSlot<'a>)>,
+    media_items: Vec<EguiMediaItem<'a>>,
     media_after_body: Option<UiSlot<'a>>,
     heading: Option<(String, Option<Color32>)>,
     pills_row: Option<UiSlot<'a>>,
@@ -500,7 +507,7 @@ impl<'a> UniversalCard<'a> {
             header_left: None,
             header_right: None,
             sub_headers: Vec::new(),
-            media: None,
+            media_items: Vec::new(),
             media_after_body: None,
             heading: None,
             pills_row: None,
@@ -606,7 +613,26 @@ impl<'a> UniversalCard<'a> {
     }
 
     pub fn media(mut self, should_push_down: bool, f: impl FnOnce(&mut Ui) + 'a) -> Self {
-        self.media = Some((should_push_down, Box::new(f)));
+        self.media_items.clear();
+        self.media_items.push(EguiMediaItem {
+            should_push_down,
+            is_active: false,
+            render: Box::new(f),
+        });
+        self
+    }
+
+    pub fn push_media_item(
+        mut self,
+        should_push_down: bool,
+        is_active: bool,
+        f: impl FnOnce(&mut Ui) + 'a,
+    ) -> Self {
+        self.media_items.push(EguiMediaItem {
+            should_push_down,
+            is_active,
+            render: Box::new(f),
+        });
         self
     }
 
@@ -739,8 +765,10 @@ impl<'a> UniversalCard<'a> {
 
         let mut media_rect: Option<Rect> = None;
         let mut after_body_media_rect: Option<Rect> = None;
+        let mut media_slot_rects: Vec<(usize, Rect)> = Vec::new();
         let mut body_toggle_clicked = false;
         let mut body_content_bottom_y: Option<f32> = None;
+        let for_screenshot = self.for_screenshot;
 
         let header_left_fn = self.header_left;
         let header_right_fn = self.header_right;
@@ -750,7 +778,7 @@ impl<'a> UniversalCard<'a> {
         let mut body_slot = self.body;
         let mut media_after_body = self.media_after_body;
         let mut footer = self.footer;
-        let media_slot = self.media;
+        let media_items = self.media_items;
         let extra_children = self.extra_children;
         let had_extra_children = extra_children.is_some();
 
@@ -881,7 +909,9 @@ impl<'a> UniversalCard<'a> {
                     || media_after_body.is_some()
                     || footer.is_some();
 
-                if (has_header || has_sub_headers) && (media_slot.is_some() || has_right_items) {
+                if (has_header || has_sub_headers)
+                    && (!media_items.is_empty() || has_right_items)
+                {
                     cui.add_space(header_body_gap);
                 }
 
@@ -953,18 +983,66 @@ impl<'a> UniversalCard<'a> {
                     }
                 };
 
-                if let Some((push_down, media_fn)) = media_slot {
+                if !media_items.is_empty() {
+                    let push_down = media_items.iter().any(|m| m.should_push_down);
+                    let render_media_stack = |ui: &mut Ui| -> Option<Rect> {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        let mut active_slot_rect: Option<Rect> = None;
+                        let multi_count = media_items.len();
+                        for (slot_idx, slot) in media_items.into_iter().enumerate() {
+                            if slot_idx > 0 {
+                                ui.add_space(MULTI_MEDIA_ITEM_GAP);
+                            }
+                            let slot_rect = if multi_count == 1 && !slot.is_active {
+                                let top = ui.cursor().min;
+                                (slot.render)(ui);
+                                let mx = ui.min_rect().max;
+                                Rect::from_min_max(
+                                    top,
+                                    Pos2::new(
+                                        mx.x.max(top.x + 1.0),
+                                        ui.cursor().min.y.max(top.y + 1.0),
+                                    ),
+                                )
+                            } else {
+                                let inner = ui
+                                    .push_id(("bough_uc_media_slot", slot_idx), |slot_ui| {
+                                        slot_ui.vertical(|vui| {
+                                            vui.spacing_mut().item_spacing.y = 0.0;
+                                            (slot.render)(vui);
+                                        })
+                                    })
+                                    .inner;
+                                inner.response.rect
+                            };
+                            if slot.is_active && !for_screenshot {
+                                ui.painter().rect_stroke(
+                                    slot_rect,
+                                    CornerRadius::same(4),
+                                    Stroke::new(2.0, p.accent),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            if slot.is_active {
+                                active_slot_rect = Some(slot_rect);
+                            }
+                            media_slot_rects.push((slot_idx, slot_rect));
+                        }
+                        active_slot_rect
+                    };
+
                     if push_down {
                         let m_top = cui.cursor().min;
-                        media_fn(cui);
+                        let active_slot_rect = render_media_stack(cui);
                         let m_max = cui.min_rect().max;
-                        media_rect = Some(Rect::from_min_max(
+                        let zone_rect = Rect::from_min_max(
                             m_top,
                             Pos2::new(
                                 m_max.x.max(m_top.x + 1.0),
                                 cui.cursor().min.y.max(m_top.y + 1.0),
                             ),
-                        ));
+                        );
+                        media_rect = active_slot_rect.or(Some(zone_rect));
                         if has_right_items {
                             cui.add_space(header_body_gap);
                             render_right_column(cui);
@@ -972,11 +1050,11 @@ impl<'a> UniversalCard<'a> {
                     } else if has_right_items {
                         cui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(col_gap, 0.0);
+                            let mut active_slot_rect = None;
                             let m_resp = ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                media_fn(ui);
+                                active_slot_rect = render_media_stack(ui);
                             });
-                            media_rect = Some(m_resp.response.rect);
+                            media_rect = active_slot_rect.or(Some(m_resp.response.rect));
                             let rem_w = ui.available_width().max(40.0);
                             ui.vertical(|ui| {
                                 ui.set_min_width(rem_w);
@@ -985,11 +1063,11 @@ impl<'a> UniversalCard<'a> {
                             });
                         });
                     } else {
+                        let mut active_slot_rect = None;
                         let m_resp = cui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            media_fn(ui);
+                            active_slot_rect = render_media_stack(ui);
                         });
-                        media_rect = Some(m_resp.response.rect);
+                        media_rect = active_slot_rect.or(Some(m_resp.response.rect));
                     }
                 } else if has_right_items {
                     render_right_column(cui);
@@ -1078,10 +1156,25 @@ impl<'a> UniversalCard<'a> {
             }
         }
 
+        let mut attachment_clicked: Option<usize> = None;
+        if !for_screenshot
+            && !media_slot_rects.is_empty()
+            && ctx.input(|i| i.pointer.button_pressed(PointerButton::Primary))
+            && let Some(ptr) = ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()))
+        {
+            for &(slot_idx, srect) in &media_slot_rects {
+                if srect.contains(ptr) {
+                    attachment_clicked = Some(slot_idx);
+                    break;
+                }
+            }
+        }
+
         UniversalCardResponse {
             card_rect,
             body_rect,
             media_rect,
+            attachment_clicked,
             clicked,
             middle_clicked,
             secondary_clicked,

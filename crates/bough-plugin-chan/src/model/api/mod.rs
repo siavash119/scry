@@ -5,6 +5,7 @@ pub(crate) mod client;
 pub mod endpoint;
 pub mod external_archive;
 pub mod index;
+pub(crate) mod lynxchan;
 pub mod post;
 pub mod posting;
 pub mod rate_limiter;
@@ -16,7 +17,11 @@ pub(crate) use client::ChanClient;
 pub use client::{
     EphemeralMediaBytes, TransportOutcome, log_web_error, log_web_request, log_web_response,
 };
-pub use endpoint::ChanSite;
+pub use endpoint::{
+    BoardCode, BoardSpec, BoardTarget, ChanDialect, ChanSite, EIGHT_CHAN_MOE_SITE_ID,
+    FOUR_CHAN_SITE_ID, OverboardKind, SiteId, SiteParsedTarget, SiteRegistry, ThreadKey,
+    strip_site_title_prefix,
+};
 pub use external_archive::{
     ArchivesImportReport, ExternalArchiveKind, ExternalArchiveProvider,
     default_external_archive_providers, extract_domain_from_url, format_board_csv,
@@ -26,12 +31,14 @@ pub use rate_limiter::{RateLimitConfig, RateLimitOrigin, RateLimiter, RequestPri
 pub use index::{IndexPage, PageThread, PageThreadStub, ThreadsIndexResponse, ThreadsPage};
 pub use post::{
     annotate_you_quotes, clean_html_comment, decode_html_entities, extract_html_quote_targets,
-    merge_thread_posts, quote_target_at_col, tokenize_comment_line, tokenize_comment_spans,
-    CommentSpan, CommentToken, Post, QuoteLinkTarget, ResolvedQuote, Thread,
+    merge_thread_posts, quote_target_at_col, sanitize_flag_id, sanitize_markup_for_lynxchan,
+    tokenize_comment_line, tokenize_comment_spans, tokenize_rich_comment_line, tokenize_rich_line,
+    CommentSpan, CommentToken, LynxChanAttachmentSpec, MediaRef, Post, PostAttachment,
+    QuoteLinkTarget, ResolvedQuote, RichCommentSpan, RichCommentStyle, Thread,
 };
 pub use posting::{
-    CaptchaChallenge, CaptchaTask, DeletePostRequest, PassAuthOutcome, PostSubmissionOutcome,
-    PostSubmissionRequest,
+    BypassRenewOutcome, CaptchaChallenge, CaptchaTask, DeletePostRequest, ImageTextCaptcha,
+    PassAuthOutcome, PostSubmissionOutcome, PostSubmissionRequest, PostWriteError,
 };
 
 use std::fmt;
@@ -226,4 +233,79 @@ pub fn parse_index_page(json_str: &str) -> Result<IndexPage, ApiError> {
 pub fn parse_threads_index(json_str: &str) -> Result<ThreadsIndexResponse, ApiError> {
     let pages: ThreadsIndexResponse = serde_json::from_str(json_str)?;
     Ok(pages)
+}
+
+pub(crate) fn parse_site_boards(json_str: &str, site: &ChanSite) -> Result<BoardsResponse, ApiError> {
+    match site.dialect {
+        ChanDialect::FourChan => parse_boards(json_str),
+        ChanDialect::LynxChan => lynxchan::parse_lynxchan_boards(json_str),
+    }
+}
+
+pub(crate) fn parse_site_catalog(
+    json_str: &str,
+    site: &ChanSite,
+    board: &str,
+) -> Result<CatalogResponse, ApiError> {
+    match site.dialect {
+        ChanDialect::FourChan => {
+            let mut pages = parse_catalog(json_str)?;
+            let clean_b = board.trim_matches('/').to_ascii_lowercase();
+            for page in &mut pages {
+                for ct in &mut page.threads {
+                    ct.site_id = Some(site.id.clone());
+                    if ct.origin_board.is_none() && !clean_b.is_empty() && !clean_b.contains('+') {
+                        ct.origin_board = Some(clean_b.clone());
+                    }
+                }
+            }
+            Ok(pages)
+        }
+        ChanDialect::LynxChan => lynxchan::parse_lynxchan_catalog(json_str, &site.id, board),
+    }
+}
+
+pub(crate) fn parse_site_thread(
+    json_str: &str,
+    site: &ChanSite,
+    board: &str,
+    thread_no: u64,
+) -> Result<Thread, ApiError> {
+    match site.dialect {
+        ChanDialect::FourChan => {
+            let mut thread = parse_thread(json_str)?;
+            thread.stamp_context(&site.id, board, thread_no);
+            Ok(thread)
+        }
+        ChanDialect::LynxChan => lynxchan::parse_lynxchan_thread(json_str, &site.id, board),
+    }
+}
+
+pub(crate) fn parse_site_index_page(
+    json_str: &str,
+    site: &ChanSite,
+    board: &str,
+) -> Result<IndexPage, ApiError> {
+    match site.dialect {
+        ChanDialect::FourChan => {
+            let mut page = parse_index_page(json_str)?;
+            let clean_b = board.trim_matches('/').to_ascii_lowercase();
+            for pt in &mut page.threads {
+                let tno = pt.op().map(|op| op.no).unwrap_or(0);
+                for p in &mut pt.posts {
+                    p.stamp_context(&site.id, &clean_b, tno);
+                }
+            }
+            Ok(page)
+        }
+        ChanDialect::LynxChan => lynxchan::parse_lynxchan_index_page(json_str, &site.id, board),
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn parse_site_archive(json_str: &str, site: &ChanSite) -> Result<Archive, ApiError> {
+    match site.dialect {
+        ChanDialect::FourChan => parse_archive(json_str),
+        ChanDialect::LynxChan => lynxchan::parse_lynxchan_archive(json_str),
+    }
 }

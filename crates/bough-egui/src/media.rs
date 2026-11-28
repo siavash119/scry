@@ -336,6 +336,18 @@ impl CardMedia {
         Self::new(("vs_egui_media", clamp_stream_item_key(item_key)))
     }
 
+    pub fn for_item_attachment(item_key: u64, attachment_idx: usize) -> Self {
+        if attachment_idx == 0 {
+            Self::for_item(item_key)
+        } else {
+            Self::new((
+                "vs_egui_media_att",
+                clamp_stream_item_key(item_key),
+                attachment_idx,
+            ))
+        }
+    }
+
     pub fn tab_id(mut self, tab_id: Option<TabId>) -> Self {
         self.tab_id = tab_id;
         self

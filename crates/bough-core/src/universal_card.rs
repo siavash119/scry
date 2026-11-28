@@ -33,6 +33,9 @@ pub const DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT: f32 = 320.0;
 /// `CardMediaGrid` is expanded inline.
 pub const EXPANDED_GRID_SIBLING_THUMB_BOX: f32 = 120.0;
 
+/// Vertical spacing (`8.0`px) between stacked media slots when a `UniversalCard` has `>= 2` attachments.
+pub const MULTI_MEDIA_ITEM_GAP: f32 = 8.0;
+
 /// Toolkit-free 2D floating-point size (`width × height`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Size2D {
@@ -809,7 +812,7 @@ pub struct UniversalCardSpec<'a> {
     pub is_matched: bool,
     pub sub_header_texts: Vec<Cow<'a, str>>,
     pub extra_header_height: f32,
-    pub media: CardMediaSpec,
+    pub media_items: Vec<CardMediaSpec>,
     pub heading_text: Option<Cow<'a, str>>,
     pub wrapped_pills: Option<WrappedPillsSpec<'a>>,
     pub body_text: Option<Cow<'a, str>>,
@@ -837,7 +840,7 @@ impl<'a> Default for UniversalCardSpec<'a> {
             is_matched: false,
             sub_header_texts: Vec::new(),
             extra_header_height: 0.0,
-            media: CardMediaSpec::None,
+            media_items: Vec::new(),
             heading_text: None,
             wrapped_pills: None,
             body_text: None,
@@ -848,6 +851,98 @@ impl<'a> Default for UniversalCardSpec<'a> {
             extra_children_height: 0.0,
             min_inner_width: 0.0,
         }
+    }
+}
+
+impl<'a> UniversalCardSpec<'a> {
+    /// Converts a single [`CardMediaSpec`] into a `0..=1`-item `Vec<CardMediaSpec>`
+    /// (returning an empty `Vec` for [`CardMediaSpec::None`]).
+    pub fn media_items_from_single(media: CardMediaSpec) -> Vec<CardMediaSpec> {
+        if matches!(media, CardMediaSpec::None) {
+            Vec::new()
+        } else {
+            vec![media]
+        }
+    }
+
+    /// Replaces the card's media specification with a single [`CardMediaSpec`].
+    pub fn with_media(mut self, media: CardMediaSpec) -> Self {
+        self.set_media(media);
+        self
+    }
+
+    /// Mutably sets the card's media specification to a single [`CardMediaSpec`].
+    pub fn set_media(&mut self, media: CardMediaSpec) {
+        self.media_items = Self::media_items_from_single(media);
+    }
+
+    /// Returns the primary (first active) [`CardMediaSpec`] on this card, or [`CardMediaSpec::None`].
+    pub fn primary_media(&self) -> CardMediaSpec {
+        self.media_items
+            .iter()
+            .copied()
+            .find(|m| !matches!(m, CardMediaSpec::None))
+            .unwrap_or(CardMediaSpec::None)
+    }
+
+    /// Replaces the card's media specification with `0..N` [`CardMediaSpec`] items.
+    pub fn with_media_items(mut self, items: Vec<CardMediaSpec>) -> Self {
+        self.media_items = items;
+        self
+    }
+
+    /// Returns the number of active (non-`None`) media entries on this card specification.
+    pub fn active_media_count(&self) -> usize {
+        self.media_items
+            .iter()
+            .filter(|m| !matches!(m, CardMediaSpec::None))
+            .count()
+    }
+
+    /// Resolves `(has_media, media_zone_width, media_zone_height, should_push_down)` across `0..N`
+    /// media items, preserving bit-identical `0`/`1`-item metrics and vertically stacking `>= 2`
+    /// items separated by [`MULTI_MEDIA_ITEM_GAP`].
+    pub fn resolve_media_zone_dims(
+        &self,
+        max_inner_w: f32,
+        col_gap: f32,
+        font_scale: f32,
+        min_inner_w: f32,
+    ) -> (bool, f32, f32, bool) {
+        let mut active_count = 0usize;
+        let mut first_active = CardMediaSpec::None;
+        for &m in &self.media_items {
+            if !matches!(m, CardMediaSpec::None) {
+                if active_count == 0 {
+                    first_active = m;
+                }
+                active_count += 1;
+            }
+        }
+        if active_count == 0 {
+            return (false, 0.0, 0.0, false);
+        }
+        if active_count == 1 {
+            return resolve_media_dims(first_active, max_inner_w, col_gap, font_scale, min_inner_w);
+        }
+        let mut max_w = 0.0_f32;
+        let mut total_h = 0.0_f32;
+        let mut any_push_down = false;
+        let mut seen = 0usize;
+        for &m in &self.media_items {
+            let (has, w, h, pd) =
+                resolve_media_dims(m, max_inner_w, col_gap, font_scale, min_inner_w);
+            if has {
+                if seen > 0 {
+                    total_h += MULTI_MEDIA_ITEM_GAP;
+                }
+                max_w = max_w.max(w);
+                total_h += h;
+                any_push_down |= pd;
+                seen += 1;
+            }
+        }
+        (seen > 0, max_w, total_h, any_push_down)
     }
 }
 
@@ -1020,8 +1115,7 @@ pub fn compute_universal_card_width_with_spacing(
     }
 
     // 2. Media + right-hand column natural width
-    let (has_media, media_w, _, push_down) = resolve_media_dims(
-        spec.media,
+    let (has_media, media_w, _, push_down) = spec.resolve_media_zone_dims(
         max_inner_w,
         col_gap,
         scale,
@@ -1206,21 +1300,28 @@ pub fn compute_universal_card_geometry(
     }
 
     // 2. Media + right column height
+    let primary_media = spec.primary_media();
     let is_after_body_grid = matches!(
-        spec.media,
+        primary_media,
         CardMediaSpec::Grid(ref g) if g.after_body && g.tile_count > 0
     );
-    let media_avail_w = match spec.media {
-        CardMediaSpec::Grid(_) => inner_width,
-        _ => max_inner_w,
-    };
-    let (raw_has_media, media_w, media_h, push_down) = resolve_media_dims(
-        spec.media,
-        media_avail_w,
-        col_gap,
-        scale,
-        spec.footer_min_width,
-    );
+    let (raw_has_media, media_w, media_h, push_down) =
+        if matches!(primary_media, CardMediaSpec::Grid(_)) {
+            resolve_media_dims(
+                primary_media,
+                inner_width,
+                col_gap,
+                scale,
+                spec.footer_min_width,
+            )
+        } else {
+            spec.resolve_media_zone_dims(
+                max_inner_w,
+                col_gap,
+                scale,
+                spec.footer_min_width,
+            )
+        };
     let has_media = raw_has_media && !is_after_body_grid;
     let right_col_w = if has_media && !push_down {
         (inner_width - media_w - col_gap).max(40.0)

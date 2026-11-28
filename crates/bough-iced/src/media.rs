@@ -1950,6 +1950,26 @@ impl<Message> CardMedia<Message> {
             .hscroll_id(stream_media_hscroll_id(item_key))
     }
 
+    /// Creates a [`CardMedia`] pre-tagged with per-attachment widget/scroll IDs for multi-media
+    /// cards (`attachment_idx == 0` delegates to [`Self::for_item`]).
+    pub fn for_item_attachment(item_key: u64, attachment_idx: usize) -> Self {
+        if attachment_idx == 0 {
+            Self::for_item(item_key)
+        } else {
+            let safe = bough_core::clamp_stream_item_key(item_key);
+            Self::new()
+                .id(iced::widget::Id::from(format!(
+                    "vs_media_{safe}_{attachment_idx}"
+                )))
+                .zoom_button_id(iced::widget::Id::from(format!(
+                    "vs_media_zoom_{safe}_{attachment_idx}"
+                )))
+                .hscroll_id(iced::widget::Id::from(format!(
+                    "vs_media_hscroll_{safe}_{attachment_idx}"
+                )))
+        }
+    }
+
     /// Creates a turnkey [`CardMedia`] wired to `stream`'s [`MediaExpansionMode`] (`Thumbnail`,
     /// `Fit`, `FullResolution`), [`crate::virtual_stream::VirtualStreamMessage::ToggleMedia`], and
     /// [`crate::virtual_stream::VirtualStreamMessage::ToggleMediaZoom`].

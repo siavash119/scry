@@ -91,42 +91,53 @@ impl ChanCore {
             AppCommand::OpenSelected => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let (view_mode, gallery_post_no, action) = {
+                    let (view_mode, gallery_target, action) = {
                         let state = tabs.entry_or_default(id, is_priv);
                         let view_mode = state.view_mode();
-                        let gallery_post_no = if view_mode == ThreadViewMode::Gallery
+                        let gallery_target = if view_mode == ThreadViewMode::Gallery
                             && state.focused_nested_path().is_none()
                             && matches!(
                                 tab_kind,
                                 TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
                             ) {
                             state
-                                .focused_post_with_context(&tab_kind, &self.compiled_filters)
-                                .filter(|(p, _, _)| p.has_file())
-                                .map(|(p, _, _)| p.no)
+                                .focused_active_attachment_post(&tab_kind, &self.compiled_filters)
+                                .map(|(p, att_idx, _, _)| (p.no, att_idx))
                         } else {
                             None
                         };
-                        let action = if gallery_post_no.is_some() {
+                        let action = if gallery_target.is_some() {
                             SelectionAction::None
                         } else {
                             state.activate_selected(&tab_kind, &self.compiled_filters)
                         };
-                        (view_mode, gallery_post_no, action)
+                        (view_mode, gallery_target, action)
                     };
                     if view_mode == ThreadViewMode::Gallery
-                        && let Some(p_no) = gallery_post_no
+                        && let Some((p_no, att_idx)) = gallery_target
                     {
                         return self.update_inner(
                             tabs,
                             media,
                             topo,
                             out,
-                            Message::PostStream(PostStreamMessage::OpenMediaExternal(p_no)),
+                            Message::PostStream(PostStreamMessage::OpenAttachmentExternal {
+                                post_no: p_no,
+                                attachment_idx: att_idx,
+                            }),
                         );
                     }
                     match action {
                         SelectionAction::None => {}
+                        SelectionAction::SelectArchiveSite(choice) => {
+                            let label = choice.unwrap_or_else(|| "All Sites".to_string());
+                            return self.handle_archive_message(
+                                tabs,
+                                topo,
+                                out,
+                                ArchiveMessage::SiteSelected(label),
+                            );
+                        }
                         SelectionAction::SelectArchiveBoard(choice) => {
                             let label = choice.unwrap_or_else(|| "All Boards".to_string());
                             return self.handle_archive_message(
@@ -137,11 +148,28 @@ impl ChanCore {
                             );
                         }
                         SelectionAction::OpenThread {
+                            site,
                             board_code,
                             thread_no,
                             subject,
                         } => {
                             let title = format!("/{}/ - {}", board_code, subject);
+                            if let Some(s) = site.filter(|s| !s.trim().is_empty()) {
+                                let site_id = self
+                                    .settings
+                                    .site_registry
+                                    .site_for_route_str(&s)
+                                    .id
+                                    .clone();
+                                return self.open_child_thread_tab_from_site(
+                                    topo.active_tab,
+                                    site_id,
+                                    out,
+                                    board_code,
+                                    thread_no,
+                                    title,
+                                );
+                            }
                             return self.open_child_thread_tab(
                                 topo, out, board_code, thread_no, title,
                             );
@@ -157,9 +185,25 @@ impl ChanCore {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let target = tabs
                         .entry_or_default(id, is_priv)
-                        .resolve_open_thread_target(&tab_kind, &self.compiled_filters);
-                    if let Some((board_code, thread_no, subject)) = target {
+                        .resolve_open_thread_target_with_site(&tab_kind, &self.compiled_filters);
+                    if let Some((site, board_code, thread_no, subject)) = target {
                         let title = format!("/{}/ - {}", board_code, subject);
+                        if let Some(s) = site.filter(|s| !s.trim().is_empty()) {
+                            let site_id = self
+                                .settings
+                                .site_registry
+                                .site_for_route_str(&s)
+                                .id
+                                .clone();
+                            return self.open_child_thread_tab_in_background_from_site(
+                                topo.active_tab,
+                                site_id,
+                                out,
+                                board_code,
+                                thread_no,
+                                title,
+                            );
+                        }
                         return self.open_child_thread_tab_in_background(
                             topo, out, board_code, thread_no, title,
                         );
@@ -196,11 +240,24 @@ impl ChanCore {
                                 .post_stream(&tab_kind)
                                 .and_then(|s| s.get(state.focused_idx()))
                                 .map(|item| {
-                                    (item.board_code.to_string(), item.thread_no, item.post.no)
+                                    (
+                                        item.site_id.cloned(),
+                                        item.board_code.to_string(),
+                                        item.thread_no,
+                                        item.post.no,
+                                    )
                                 })
                         };
-                        if let Some((b_code, t_no, p_no)) = target {
-                            return self.open_cross_thread_tab(topo, out, b_code, t_no, Some(p_no));
+                        if let Some((site_opt, b_code, t_no, p_no)) = target {
+                            return self.open_cross_thread_tab_for_site(
+                                topo,
+                                out,
+                                topo.active_tab,
+                                site_opt,
+                                b_code,
+                                t_no,
+                                Some(p_no),
+                            );
                         }
                         return PluginTask::none();
                     }
@@ -235,13 +292,21 @@ impl ChanCore {
                     match ext_action {
                         ExternalAction::None => {}
                         ExternalAction::VisitOriginThread {
+                            site,
                             board_code,
                             thread_no,
                             post_no,
                         } => {
-                            return self.open_cross_thread_tab(
+                            let explicit_site = site
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(|s| self.settings.site_registry.site_for_route_str(s).id.clone());
+                            return self.open_cross_thread_tab_for_site(
                                 topo,
                                 out,
+                                topo.active_tab,
+                                explicit_site,
                                 board_code,
                                 thread_no,
                                 Some(post_no),
@@ -253,7 +318,14 @@ impl ChanCore {
                             board_code,
                         } => {
                             let is_sandboxed = self.is_sandboxed();
-                            let scoped_repo = self.repo.scoped(is_priv);
+                            let scoped_repo = self.scoped_repo_for_post(
+                                tabs,
+                                topo,
+                                id,
+                                &board_code,
+                                thread_no,
+                                Some(&post),
+                            );
                             if let Some(target) =
                                 scoped_repo.resolve_thread_media(&board_code, thread_no, &post)
                             {
@@ -261,7 +333,15 @@ impl ChanCore {
                                     scoped_repo.open_resolved_media_in_player(&target, is_sandboxed);
                             } else {
                                 let open_repo = scoped_repo.clone();
-                                let op_time = self.op_time_for_tab(tabs, id, post.time);
+                                let op_time = self.op_time_for_post(
+                                    tabs,
+                                    topo,
+                                    id,
+                                    &board_code,
+                                    thread_no,
+                                    Some(&post),
+                                    post.time,
+                                );
                                 return PluginTask::perform(
                                     async move {
                                         scoped_repo
@@ -408,6 +488,66 @@ impl ChanCore {
                     }
                 }
             }
+            AppCommand::NavigateNextAttachment | AppCommand::NavigatePrevAttachment => {
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let forward = cmd == AppCommand::NavigateNextAttachment;
+                    let tr = tabs
+                        .entry_or_default(id, is_priv)
+                        .cycle_active_attachment(&tab_kind, &self.compiled_filters, forward);
+                    return self.apply_session_transition(tabs, topo, out, &tab_kind, tr);
+                }
+            }
+            AppCommand::TogglePostAttachmentsExpand => {
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let to_download = tabs
+                        .entry_or_default(id, is_priv)
+                        .toggle_focused_post_all_attachments(&tab_kind, &self.compiled_filters);
+                    if !to_download.is_empty() {
+                        let tasks: Vec<_> = to_download
+                            .into_iter()
+                            .map(|(post, t_no, b_code)| {
+                                let scoped_repo = self.scoped_repo_for_post(
+                                    tabs,
+                                    topo,
+                                    id,
+                                    &b_code,
+                                    t_no,
+                                    Some(&post),
+                                );
+                                let op_time = self.op_time_for_post(
+                                    tabs,
+                                    topo,
+                                    id,
+                                    &b_code,
+                                    t_no,
+                                    Some(&post),
+                                    post.time,
+                                );
+                                PluginTask::perform(
+                                    async move {
+                                        scoped_repo
+                                            .download_thread_post_original(
+                                                b_code,
+                                                t_no,
+                                                op_time,
+                                                post,
+                                            )
+                                            .await
+                                    },
+                                    move |(p_no, result)| Message::OriginalMediaDownloaded {
+                                        tab_id: id,
+                                        post_no: p_no,
+                                        result,
+                                    },
+                                )
+                            })
+                            .collect();
+                        return PluginTask::batch(tasks);
+                    }
+                }
+            }
             AppCommand::ToggleAllInlineExpand => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
@@ -415,12 +555,26 @@ impl ChanCore {
                         .entry_or_default(id, is_priv)
                         .toggle_all_inline_media(&tab_kind);
                     if !to_download.is_empty() {
-                        let scoped_template = self.repo.scoped(is_priv);
                         let tasks: Vec<_> = to_download
                             .into_iter()
                             .map(|(post, t_no, b_code)| {
-                                let scoped_repo = scoped_template.clone();
-                                let op_time = self.op_time_for_tab(tabs, id, post.time);
+                                let scoped_repo = self.scoped_repo_for_post(
+                                    tabs,
+                                    topo,
+                                    id,
+                                    &b_code,
+                                    t_no,
+                                    Some(&post),
+                                );
+                                let op_time = self.op_time_for_post(
+                                    tabs,
+                                    topo,
+                                    id,
+                                    &b_code,
+                                    t_no,
+                                    Some(&post),
+                                    post.time,
+                                );
                                 PluginTask::perform(
                                     async move {
                                         scoped_repo
@@ -531,7 +685,7 @@ impl ChanCore {
             AppCommand::ArchiveCycleBoard => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    if let TabKind::View(ChanRoute::Archive { board_code }) = &tab_kind {
+                    if let TabKind::View(ChanRoute::Archive { board_code, .. }) = &tab_kind {
                         let current = board_code
                             .as_ref()
                             .map(|b| b.trim_start_matches('/').to_string());
@@ -726,12 +880,19 @@ impl ChanCore {
                     let target = {
                         let state = tabs.entry_or_default(id, is_priv);
                         state
-                            .focused_post_with_context(&tab_kind, &self.compiled_filters)
-                            .filter(|(p, _, _)| p.has_file())
+                            .focused_active_attachment_post(&tab_kind, &self.compiled_filters)
+                            .map(|(ap, _, t_no, b_code)| (ap, t_no, b_code))
                     };
 
                     if let Some((post, thread_no, board_code)) = target {
-                        let scoped_repo = self.repo.scoped(is_priv);
+                        let scoped_repo = self.scoped_repo_for_post(
+                            tabs,
+                            topo,
+                            id,
+                            &board_code,
+                            thread_no,
+                            Some(&post),
+                        );
 
                         if let Some(target_path) =
                             scoped_repo.resolve_thread_media(&board_code, thread_no, &post)
@@ -744,7 +905,15 @@ impl ChanCore {
                                 return PluginTask::none();
                             }
                         } else {
-                            let op_time = self.op_time_for_tab(tabs, id, post.time);
+                            let op_time = self.op_time_for_post(
+                                tabs,
+                                topo,
+                                id,
+                                &board_code,
+                                thread_no,
+                                Some(&post),
+                                post.time,
+                            );
                             return PluginTask::perform(
                                 async move {
                                     scoped_repo
@@ -875,7 +1044,7 @@ impl ChanCore {
                         let state = tabs.entry_or_default(id, is_priv);
                         state
                             .focused_post_with_context(&tab_kind, &self.compiled_filters)
-                            .filter(|(p, _, _)| state.is_you_post(p.no))
+                            .filter(|(p, _, b)| state.is_post_you(b, p))
                             .map(|(p, _, b)| (p.no, b, p.has_file()))
                     };
                     if let Some((post_no, board_code, has_file)) = target {
@@ -1011,16 +1180,18 @@ impl ChanCore {
         use crate::model::api::RequestPriority;
 
         let is_priv = self.is_tab_private(tabs, topo, tab_id);
+        let focus_site = self.resolve_path_site_id(tabs, topo, tab_id, &[]);
         let cross_requests = tabs
             .entry_or_default(tab_id, is_priv)
             .toggle_post_nesting_resolved(tab_kind, sub_only);
 
         let mut tasks = Vec::new();
         for (b, t_opt, pk) in cross_requests {
-            let t = self.request_cross_quote_resolution(
+            let t = self.request_cross_quote_resolution_for_site(
                 tabs,
                 topo,
                 tab_id,
+                Some(focus_site.clone()),
                 b,
                 t_opt,
                 pk,

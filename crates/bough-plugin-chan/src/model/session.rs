@@ -17,7 +17,6 @@ pub use crate::model::screenshot_filename::{
     DEFAULT_SCREENSHOT_THREAD_TEMPLATE, ScreenshotFilenameConfig, ScreenshotPlan,
     ScreenshotScope, sanitize_filename_slug,
 };
-pub use crate::model::settings::CommentContent;
 use crate::model::tab::{ChanRoute, TabKind};
 
 /// View mode for thread and merged container post streams.
@@ -52,9 +51,10 @@ pub enum CatalogSort {
 }
 
 /// A post item in a chronological multi-thread container merged stream,
-/// pairing a `Post` with its origin `board_code` and `thread_no`.
-#[derive(Debug, Clone)]
+/// pairing a `Post` with its origin `site_id`, `board_code`, and `thread_no`.
+#[derive(Debug, Clone, Default)]
 pub struct MergedPostItem {
+    pub site_id: crate::model::api::SiteId,
     pub post: Post,
     pub board_code: String,
     pub thread_no: u64,
@@ -268,10 +268,12 @@ pub enum PendingFrameRequest {
 pub enum SelectionAction {
     None,
     OpenThread {
+        site: Option<String>,
         board_code: String,
         thread_no: u64,
         subject: String,
     },
+    SelectArchiveSite(Option<String>),
     SelectArchiveBoard(Option<String>),
     MediaToggled(MediaToggleOutcome),
 }
@@ -287,6 +289,7 @@ pub enum ExternalAction {
         board_code: String,
     },
     VisitOriginThread {
+        site: Option<String>,
         board_code: String,
         thread_no: u64,
         post_no: u64,
@@ -297,15 +300,91 @@ pub enum ExternalAction {
 #[derive(Debug, Clone, Default)]
 pub struct ContainerUnreadProgress {
     pub is_at_bottom: bool,
-    pub remaining_in_container: HashMap<(String, u64), usize>,
-    pub max_seen_per_thread: HashMap<(String, u64), u64>,
+    pub remaining_in_container: HashMap<(crate::model::api::SiteId, String, u64), usize>,
+    pub max_seen_per_thread: HashMap<(crate::model::api::SiteId, String, u64), u64>,
 }
 
-/// Uniform borrowed view of a post and its board/thread origin inside a `PostStream`
+/// Parameters for [`TabSession::ingest_thread`] and [`TabSession::ingest_thread_error`],
+/// consolidating `CachedDisk`, `RemoteSynced`, `DirectSeed`, and error/404 transitions.
+#[derive(Debug, Clone, Copy)]
+pub struct ThreadIngestParams<'a> {
+    pub tab_kind: &'a TabKind,
+    pub actual_thread_no: Option<u64>,
+    pub phase: crate::model::repository::IngestionPhase,
+    pub merge_ghosts: bool,
+    pub is_active_tab: bool,
+    pub is_auto_update: bool,
+    pub is_private: bool,
+    pub extra_dead: bool,
+    pub node_unread: usize,
+    pub show_archive_subposts: bool,
+    pub auto_scroll_at_bottom: bool,
+    pub auto_scroll_background_at_bottom: bool,
+    pub filters: &'a [FilterRule],
+}
+
+/// Cohesive `(SiteId, BoardCode)`-qualified `(You)` tracker consolidating per-site/per-board
+/// SQLite `(You)` maps, explicit session marks/unmarks, and `GhostPost` retention.
+#[derive(Debug, Clone)]
+pub struct YouPostMap {
+    active_site: crate::model::api::SiteId,
+    by_site_board:
+        HashMap<(crate::model::api::SiteId, String), std::sync::Arc<HashMap<u64, String>>>,
+    db_synced: std::collections::HashSet<(crate::model::api::SiteId, String, u64)>,
+    explicitly_marked:
+        HashMap<(crate::model::api::SiteId, Option<String>, u64), String>,
+    explicitly_unmarked:
+        std::collections::HashSet<(crate::model::api::SiteId, Option<String>, u64)>,
+    flat_you_posts: HashMap<u64, String>,
+    empty_map: std::sync::Arc<HashMap<u64, String>>,
+}
+
+impl Default for YouPostMap {
+    fn default() -> Self {
+        Self {
+            active_site: crate::model::api::SiteId::four_chan(),
+            by_site_board: HashMap::new(),
+            db_synced: std::collections::HashSet::new(),
+            explicitly_marked: HashMap::new(),
+            explicitly_unmarked: std::collections::HashSet::new(),
+            flat_you_posts: HashMap::new(),
+            empty_map: std::sync::Arc::new(HashMap::new()),
+        }
+    }
+}
+
+impl YouPostMap {
+    pub fn by_site_board(
+        &self,
+    ) -> &HashMap<(crate::model::api::SiteId, String), std::sync::Arc<HashMap<u64, String>>> {
+        &self.by_site_board
+    }
+
+    pub fn has_boards_for_site(&self, site: &crate::model::api::SiteId) -> bool {
+        self.by_site_board.keys().any(|(s, _)| s == site)
+    }
+
+    pub fn is_unmarked(
+        &self,
+        site: &crate::model::api::SiteId,
+        board: Option<&str>,
+        post_no: u64,
+    ) -> bool {
+        self.explicitly_unmarked
+            .contains(&(site.clone(), None, post_no))
+            || board.is_some_and(|b| {
+                self.explicitly_unmarked
+                    .contains(&(site.clone(), Some(b.to_string()), post_no))
+            })
+    }
+}
+
+/// Uniform borrowed view of a post and its site/board/thread origin inside a `PostStream`
 /// (`Thread` or `Container`).
 #[derive(Debug, Clone, Copy)]
 pub struct StreamPostRef<'a> {
     pub index: usize,
+    pub site_id: Option<&'a crate::model::api::SiteId>,
     pub post: &'a Post,
     pub board_code: &'a str,
     pub thread_no: u64,
@@ -342,12 +421,14 @@ impl<'a> PostStream<'a> {
                 thread,
             } => thread.posts.get(index).map(|post| StreamPostRef {
                 index,
+                site_id: post.site_id.as_ref(),
                 post,
                 board_code,
                 thread_no: *thread_no,
             }),
             Self::MergedContainer(items) => items.get(index).map(|item| StreamPostRef {
                 index,
+                site_id: Some(&item.site_id),
                 post: &item.post,
                 board_code: &item.board_code,
                 thread_no: item.thread_no,
@@ -363,6 +444,7 @@ impl<'a> PostStream<'a> {
                 thread,
             } => thread.find_post_with_index(post_no).map(|(index, post)| StreamPostRef {
                 index,
+                site_id: post.site_id.as_ref(),
                 post,
                 board_code,
                 thread_no: *thread_no,
@@ -541,12 +623,15 @@ pub struct CatalogSession {
     pub sort: CatalogSort,
 }
 
-/// Route-specific archive browser records, board filter dropdown, and scan status.
+/// Route-specific archive browser records, site/board filter dropdowns, and scan status.
 #[derive(Debug, Clone, Default)]
 pub struct ArchiveSession {
     pub threads: Option<Vec<ArchivedThreadRecord>>,
+    pub sites: Vec<String>,
     pub boards: Vec<String>,
     pub full_media_only: bool,
+    pub site_picker_open: bool,
+    pub site_picker_idx: usize,
     pub board_picker_open: bool,
     pub board_picker_idx: usize,
     pub is_scanning: bool,
@@ -558,6 +643,15 @@ pub struct ArchiveSession {
 pub struct ContainerMergedSession {
     pub posts: Vec<MergedPostItem>,
     pub thread_ids: Vec<u64>,
+}
+
+/// Projected single-attachment tile inside `ThreadViewMode::Gallery` (`1` tile per `PostAttachment`).
+#[derive(Debug, Clone, Copy)]
+pub struct GalleryTileRef<'a> {
+    pub item: StreamPostRef<'a>,
+    pub attachment_idx: usize,
+    pub attachment_count: usize,
+    pub tile_key: u64,
 }
 
 /// Mutually exclusive route-typed payload owned by a [`TabSession`].
@@ -584,6 +678,7 @@ pub struct TabSession {
     search_filter: String,
     view_mode: ThreadViewMode,
     nested_quotes: Vec<(NestedReplyPath, u64)>,
+    active_attachments: HashMap<NestedReplyPath, usize>,
     unread_count: usize,
     in_page_search_query: String,
     in_page_search_highlight: bool,
@@ -592,11 +687,7 @@ pub struct TabSession {
     followed_bottom_on_refresh: bool,
     pending_snap_bottom_on_activate: bool,
     jump_list: JumpList,
-    you_posts: HashMap<u64, String>,
-    cross_board_you_posts: HashMap<String, std::sync::Arc<HashMap<u64, String>>>,
-    db_synced_you_posts: std::collections::HashSet<u64>,
-    explicitly_marked_you: HashMap<u64, (Option<String>, String)>,
-    explicitly_unmarked_you: std::collections::HashSet<u64>,
+    you_map: YouPostMap,
     you_posts_loaded: bool,
     unread_you_count: usize,
     selected_posts: std::collections::BTreeSet<u64>,
@@ -630,6 +721,7 @@ impl Default for TabSession {
             search_filter: String::new(),
             view_mode: ThreadViewMode::All,
             nested_quotes: Vec::new(),
+            active_attachments: HashMap::new(),
             unread_count: 0,
             in_page_search_query: String::new(),
             in_page_search_highlight: false,
@@ -638,11 +730,7 @@ impl Default for TabSession {
             followed_bottom_on_refresh: false,
             pending_snap_bottom_on_activate: false,
             jump_list: JumpList::default(),
-            you_posts: HashMap::new(),
-            cross_board_you_posts: HashMap::new(),
-            db_synced_you_posts: std::collections::HashSet::new(),
-            explicitly_marked_you: HashMap::new(),
-            explicitly_unmarked_you: std::collections::HashSet::new(),
+            you_map: YouPostMap::default(),
             you_posts_loaded: false,
             unread_you_count: 0,
             selected_posts: std::collections::BTreeSet::new(),
@@ -772,14 +860,28 @@ impl TabSession {
         &self.jump_list
     }
 
-    pub fn you_posts(&self) -> &HashMap<u64, String> {
-        &self.you_posts
+    pub fn active_site_id(&self) -> &crate::model::api::SiteId {
+        &self.you_map.active_site
     }
 
-    pub fn cross_board_you_posts(
+    pub fn set_active_site(&mut self, site_id: crate::model::api::SiteId) {
+        if self.you_map.active_site != site_id {
+            self.you_map.active_site = site_id;
+        }
+    }
+
+    pub fn you_posts(&self) -> &HashMap<u64, String> {
+        &self.you_map.flat_you_posts
+    }
+
+    pub fn site_board_you_posts(
         &self,
-    ) -> &HashMap<String, std::sync::Arc<HashMap<u64, String>>> {
-        &self.cross_board_you_posts
+    ) -> &HashMap<(crate::model::api::SiteId, String), std::sync::Arc<HashMap<u64, String>>> {
+        &self.you_map.by_site_board
+    }
+
+    pub fn you_map(&self) -> &YouPostMap {
+        &self.you_map
     }
 
     pub fn you_posts_loaded(&self) -> bool {
@@ -969,6 +1071,7 @@ impl TabSession {
         self.stream.scroll_y = 0.0;
         self.stream.focused_idx = 0;
         self.stream.sub_focus = None;
+        self.active_attachments.clear();
         self.bump_focus_epoch();
     }
 
@@ -1224,14 +1327,27 @@ impl TabSession {
         board_code: &str,
         map: std::sync::Arc<HashMap<u64, String>>,
     ) {
+        let site = self.you_map.active_site.clone();
+        self.sync_site_board_you_arc(&site, board_code, map);
+    }
+
+    pub fn sync_site_board_you_arc(
+        &mut self,
+        site_id: &crate::model::api::SiteId,
+        board_code: &str,
+        map: std::sync::Arc<HashMap<u64, String>>,
+    ) {
         let clean_b = crate::model::archive_store::ArchiveStore::clean_board(board_code);
         if clean_b.is_empty() {
             return;
         }
-        let prev = self.cross_board_you_posts.insert(clean_b, std::sync::Arc::clone(&map));
-        let same = prev.as_ref().is_some_and(|p| {
-            std::sync::Arc::ptr_eq(p, &map) || **p == *map
-        });
+        let prev = self
+            .you_map
+            .by_site_board
+            .insert((site_id.clone(), clean_b), std::sync::Arc::clone(&map));
+        let same = prev
+            .as_ref()
+            .is_some_and(|p| std::sync::Arc::ptr_eq(p, &map) || **p == *map);
         if !same {
             self.bump_all_comments_and_layouts();
         }
@@ -1244,18 +1360,33 @@ impl TabSession {
         password: Option<String>,
         shared_arc: Option<std::sync::Arc<HashMap<u64, String>>>,
     ) {
+        let site = self.you_map.active_site.clone();
+        self.update_cross_board_you_post_for_site(&site, board_code, post_no, password, shared_arc);
+    }
+
+    pub fn update_cross_board_you_post_for_site(
+        &mut self,
+        site_id: &crate::model::api::SiteId,
+        board_code: &str,
+        post_no: u64,
+        password: Option<String>,
+        shared_arc: Option<std::sync::Arc<HashMap<u64, String>>>,
+    ) {
         let clean_b = crate::model::archive_store::ArchiveStore::clean_board(board_code);
+        let key = (site_id.clone(), clean_b.clone());
         if let Some(arc_map) = shared_arc {
-            if self.cross_board_you_posts.contains_key(&clean_b) {
-                let prev = self.cross_board_you_posts.insert(clean_b.clone(), std::sync::Arc::clone(&arc_map));
-                let changed = prev.as_ref().is_none_or(|p| **p != *arc_map);
+            if let std::collections::hash_map::Entry::Occupied(mut entry) =
+                self.you_map.by_site_board.entry(key)
+            {
+                let prev = entry.insert(std::sync::Arc::clone(&arc_map));
+                let changed = *prev != *arc_map;
                 if changed || self.cross_quote_states.values().any(|cs| cs.board_code() == clean_b) {
                     self.bump_all_comments_and_layouts();
                 }
             }
             return;
         }
-        if let Some(bm_arc) = self.cross_board_you_posts.get_mut(&clean_b) {
+        if let Some(bm_arc) = self.you_map.by_site_board.get_mut(&key) {
             let bm = std::sync::Arc::make_mut(bm_arc);
             let changed = match password {
                 Some(pwd) => bm.insert(post_no, pwd).is_none(),
@@ -1598,15 +1729,6 @@ impl TabSession {
             None
         }
     }
-    fn path_to_stream_key(path: &[u64]) -> Option<bough_core::StreamItemKey<NestedReplyPath>> {
-        let &root_no = path.first()?;
-        if path.len() == 1 {
-            Some(bough_core::StreamItemKey::root(root_no))
-        } else {
-            Some(bough_core::StreamItemKey::sub(root_no, path.to_vec()))
-        }
-    }
-
     fn stream_key_to_path(key: &bough_core::StreamItemKey<NestedReplyPath>) -> NestedReplyPath {
         match &key.sub_key {
             Some(sub) => sub.clone(),
@@ -1625,16 +1747,77 @@ impl TabSession {
         }
     }
 
+    /// Deterministic widget/scroll item key for a `Gallery` attachment tile (`post_key` when
+    /// `attachment_idx == 0` for 100% single-file compatibility, hashed `< VIRTUAL_STREAM_SENTINEL_START`
+    /// when `attachment_idx >= 1`).
+    pub fn gallery_tile_item_key(post_key: u64, attachment_idx: usize) -> u64 {
+        if attachment_idx == 0 {
+            return post_key;
+        }
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        "gallery_tile".hash(&mut h);
+        post_key.hash(&mut h);
+        attachment_idx.hash(&mut h);
+        bough_core::clamp_stream_item_key(h.finish())
+    }
+
+    /// Returns the active attachment index (`0..attachment_count`) at `path`, defaulting to `0`.
+    pub fn active_attachment_at_path(&self, path: &[u64], attachment_count: usize) -> usize {
+        if attachment_count <= 1 {
+            return 0;
+        }
+        self.active_attachments
+            .get(path)
+            .copied()
+            .unwrap_or(0)
+            .min(attachment_count - 1)
+    }
+
+    /// Sets the active attachment index at `path`, bumping `focus_epoch` and invalidating `root_no` layout.
+    pub fn set_active_attachment_at_path(
+        &mut self,
+        path: NestedReplyPath,
+        attachment_idx: usize,
+    ) -> bool {
+        let prev = self.active_attachments.get(&path).copied().unwrap_or(0);
+        if prev == attachment_idx {
+            return false;
+        }
+        let root_no = path.first().copied();
+        if attachment_idx == 0 {
+            self.active_attachments.remove(&path);
+        } else {
+            self.active_attachments.insert(path, attachment_idx);
+        }
+        self.bump_focus_epoch();
+        if let Some(r_no) = root_no {
+            self.invalidate_post_layout(r_no);
+        }
+        true
+    }
+
     pub fn is_media_expansion_empty(&self) -> bool {
         self.stream.expanded_media.is_empty()
     }
 
     pub fn set_media_expanded_at_path(&mut self, path: &[u64], expanded: bool) -> bool {
+        self.set_attachment_expanded_at_path(path, 0, expanded)
+    }
+
+    pub fn set_attachment_expanded_at_path(
+        &mut self,
+        path: &[u64],
+        attachment_idx: usize,
+        expanded: bool,
+    ) -> bool {
         let Some(&root_no) = path.first() else {
             return false;
         };
         let sub_key = (path.len() > 1).then(|| path.to_vec());
-        let changed = self.stream.set_media_expanded(root_no, sub_key, expanded);
+        let changed = self
+            .stream
+            .set_attachment_expanded(root_no, sub_key, attachment_idx, expanded);
         if changed {
             self.invalidate_post_layout(root_no);
         }
@@ -1649,6 +1832,7 @@ impl TabSession {
             .map(Self::stream_key_to_path)
             .collect();
         paths.sort();
+        paths.dedup();
         paths
     }
 
@@ -1660,54 +1844,70 @@ impl TabSession {
             return false;
         }
         let is_gif_ext = |ext: Option<&str>| ext.is_some_and(|e| e.eq_ignore_ascii_case(".gif"));
-        let target_nos: std::collections::HashSet<u64> = self
+        let post_att_is_gif = |p: &Post, att_idx: usize| -> bool {
+            if let Some(att) = p.attachments.get(att_idx) {
+                is_gif_ext(Some(att.ext.as_str()))
+            } else {
+                att_idx == 0 && is_gif_ext(p.ext.as_deref())
+            }
+        };
+        let targets: Vec<(u64, usize)> = self
             .stream
             .expanded_media
             .iter()
             .filter_map(|k| {
                 let raw = Self::stream_key_to_path(k).last().copied()?;
-                Some(
-                    self.cross_quote_states
-                        .get(&raw)
-                        .map_or(raw, |cs| cs.post_key()),
-                )
+                let resolved = self
+                    .cross_quote_states
+                    .get(&raw)
+                    .map_or(raw, |cs| cs.post_key());
+                Some((resolved, k.attachment_idx))
             })
             .collect();
 
         if let Some(thread) = self.thread_data()
-            && thread
-                .posts
-                .iter()
-                .any(|p| target_nos.contains(&p.no) && is_gif_ext(p.ext.as_deref()))
+            && thread.posts.iter().any(|p| {
+                targets.iter().any(|&(t_no, att_idx)| {
+                    (p.no == t_no || p.stream_key() == t_no) && post_att_is_gif(p, att_idx)
+                })
+            })
         {
             return true;
         }
         if self.merged_posts().iter().any(|item| {
-            (target_nos.contains(&item.post.no) || target_nos.contains(&item.post.stream_key()))
-                && is_gif_ext(item.post.ext.as_deref())
+            targets.iter().any(|&(t_no, att_idx)| {
+                (item.post.no == t_no || item.post.stream_key() == t_no)
+                    && post_att_is_gif(&item.post, att_idx)
+            })
         }) {
             return true;
         }
         if self.cross_threads.values().any(|ct| {
-            ct.posts
-                .iter()
-                .any(|p| target_nos.contains(&p.no) && is_gif_ext(p.ext.as_deref()))
+            ct.posts.iter().any(|p| {
+                targets
+                    .iter()
+                    .any(|&(t_no, att_idx)| p.no == t_no && post_att_is_gif(p, att_idx))
+            })
         }) {
             return true;
         }
         if let Some(board) = self.board_data()
             && board.threads.iter().any(|t| {
-                t.posts
-                    .iter()
-                    .any(|p| target_nos.contains(&p.no) && is_gif_ext(p.ext.as_deref()))
+                t.posts.iter().any(|p| {
+                    targets
+                        .iter()
+                        .any(|&(t_no, att_idx)| p.no == t_no && post_att_is_gif(p, att_idx))
+                })
             })
         {
             return true;
         }
         if let Some(records) = self.archive_threads()
-            && records
-                .iter()
-                .any(|r| target_nos.contains(&r.thread_no) && is_gif_ext(r.op_media_ext.as_deref()))
+            && records.iter().any(|r| {
+                targets.iter().any(|&(t_no, att_idx)| {
+                    att_idx == 0 && r.thread_no == t_no && is_gif_ext(r.op_media_ext.as_deref())
+                })
+            })
         {
             return true;
         }
@@ -1721,6 +1921,7 @@ impl TabSession {
         self.stream
             .zoomed_media
             .retain(|k| pred(&Self::stream_key_to_path(k)));
+        self.active_attachments.retain(|path, _| pred(path));
     }
 
     pub fn set_pending_scroll_target(&mut self, post_no: u64) {
@@ -2121,8 +2322,24 @@ impl TabSession {
         threads: Vec<ArchivedThreadRecord>,
         boards: Vec<String>,
     ) {
+        let mut sites: Vec<String> = threads
+            .iter()
+            .map(|r| r.effective_site().to_string())
+            .collect();
+        sites.sort();
+        sites.dedup();
+        self.set_archive_loaded_with_sites(threads, sites, boards);
+    }
+
+    pub fn set_archive_loaded_with_sites(
+        &mut self,
+        threads: Vec<ArchivedThreadRecord>,
+        sites: Vec<String>,
+        boards: Vec<String>,
+    ) {
         let arch = self.archive_session_mut();
         arch.threads = Some(threads);
+        arch.sites = sites;
         arch.boards = boards;
         self.bump_route_epoch();
     }
@@ -2137,11 +2354,29 @@ impl TabSession {
         &mut self,
         result: Result<(Vec<ArchivedThreadRecord>, Vec<String>, String), String>,
     ) {
+        let mapped = result.map(|(threads, boards, status)| {
+            let mut sites: Vec<String> = threads
+                .iter()
+                .map(|r| r.effective_site().to_string())
+                .collect();
+            sites.sort();
+            sites.dedup();
+            (threads, sites, boards, status)
+        });
+        self.complete_archive_scan_with_sites(mapped);
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub fn complete_archive_scan_with_sites(
+        &mut self,
+        result: Result<(Vec<ArchivedThreadRecord>, Vec<String>, Vec<String>, String), String>,
+    ) {
         let arch = self.archive_session_mut();
         arch.is_scanning = false;
         match result {
-            Ok((threads, boards, status)) => {
+            Ok((threads, sites, boards, status)) => {
                 arch.threads = Some(threads);
+                arch.sites = sites;
                 arch.boards = boards;
                 arch.scan_status_message = Some(status);
                 self.bump_route_epoch();
@@ -2158,9 +2393,22 @@ impl TabSession {
         thread_no: u64,
         status_message: String,
     ) {
+        self.remove_archived_thread_record_for_site(None, board_code, thread_no, status_message);
+    }
+
+    pub fn remove_archived_thread_record_for_site(
+        &mut self,
+        site: Option<&str>,
+        board_code: &str,
+        thread_no: u64,
+        status_message: String,
+    ) {
         let arch = self.archive_session_mut();
         if let Some(ref mut threads) = arch.threads {
-            threads.retain(|t| !(t.board == board_code && t.thread_no == thread_no));
+            threads.retain(|t| {
+                let site_matches = site.is_none_or(|s| t.effective_site().eq_ignore_ascii_case(s));
+                !(site_matches && t.board == board_code && t.thread_no == thread_no)
+            });
         }
         arch.scan_status_message = Some(status_message);
         self.bump_stream_items_epoch();
@@ -2183,10 +2431,22 @@ impl TabSession {
         next
     }
 
+    pub fn close_archive_site_picker(&mut self) {
+        if let RouteSession::Archive(ref mut s) = self.route {
+            s.site_picker_open = false;
+        }
+    }
+
     pub fn close_archive_board_picker(&mut self) {
         if let RouteSession::Archive(ref mut s) = self.route {
             s.board_picker_open = false;
         }
+    }
+
+    pub fn archive_sites(&self) -> &[String] {
+        self.archive_session()
+            .map(|s| s.sites.as_slice())
+            .unwrap_or(&[])
     }
 
     pub fn archive_boards(&self) -> &[String] {
@@ -2197,6 +2457,14 @@ impl TabSession {
 
     pub fn archive_full_media_only(&self) -> bool {
         self.archive_session().is_some_and(|s| s.full_media_only)
+    }
+
+    pub fn archive_site_picker_open(&self) -> bool {
+        self.archive_session().is_some_and(|s| s.site_picker_open)
+    }
+
+    pub fn archive_site_picker_idx(&self) -> usize {
+        self.archive_session().map(|s| s.site_picker_idx).unwrap_or(0)
     }
 
     pub fn archive_board_picker_open(&self) -> bool {
@@ -2245,12 +2513,18 @@ impl TabSession {
             if prev.is_empty() || posts.is_empty() {
                 (true, None, false, None)
             } else {
-                let focused_identity = prev
-                    .get(self.stream.focused_idx)
-                    .map(|it| (it.board_code.clone(), it.thread_no, it.post.stream_key()));
+                let focused_identity = prev.get(self.stream.focused_idx).map(|it| {
+                    (
+                        it.site_id.clone(),
+                        it.board_code.clone(),
+                        it.thread_no,
+                        it.post.stream_key(),
+                    )
+                });
                 let exact_same_keys = prev.len() == posts.len()
                     && prev.iter().zip(&posts).all(|(a, b)| {
-                        a.board_code == b.board_code
+                        a.site_id == b.site_id
+                            && a.board_code == b.board_code
                             && a.thread_no == b.thread_no
                             && a.post.stream_key() == b.post.stream_key()
                     });
@@ -2284,11 +2558,16 @@ impl TabSession {
                         if overflow { None } else { Some(dirty) },
                     )
                 } else {
-                    let prev_map: std::collections::HashMap<(&str, u64, u64), &Post> = prev
+                    let prev_map: std::collections::HashMap<(&str, &str, u64, u64), &Post> = prev
                         .iter()
                         .map(|it| {
                             (
-                                (it.board_code.as_str(), it.thread_no, it.post.stream_key()),
+                                (
+                                    it.site_id.as_str(),
+                                    it.board_code.as_str(),
+                                    it.thread_no,
+                                    it.post.stream_key(),
+                                ),
                                 &it.post,
                             )
                         })
@@ -2297,6 +2576,7 @@ impl TabSession {
                     let mut overflow = false;
                     for new_it in &posts {
                         let key_tuple = (
+                            new_it.site_id.as_str(),
                             new_it.board_code.as_str(),
                             new_it.thread_no,
                             new_it.post.stream_key(),
@@ -2352,9 +2632,12 @@ impl TabSession {
             return;
         }
 
-        if let Some((ref fb, ft, fk)) = prev_focused_key {
+        if let Some((ref fs, ref fb, ft, fk)) = prev_focused_key {
             if let Some(new_idx) = self.merged_posts().iter().position(|it| {
-                it.board_code == *fb && it.thread_no == ft && it.post.stream_key() == fk
+                it.site_id == *fs
+                    && it.board_code == *fb
+                    && it.thread_no == ft
+                    && it.post.stream_key() == fk
             }) {
                 if new_idx != self.stream.focused_idx {
                     self.stream.focused_idx = new_idx;
@@ -2631,7 +2914,7 @@ impl TabSession {
             let post = item.post;
             let p_key = post.stream_key();
             if post.has_file() {
-                total_images += 1;
+                total_images += post.attachment_count().max(1);
             }
             post_index_by_no.insert(p_key, item.index);
             if single_thread_replies.is_none() {
@@ -2717,10 +3000,21 @@ impl TabSession {
         };
         let you_sig = {
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            self.you_posts.len().hash(&mut h);
+            self.you_map.flat_you_posts.len().hash(&mut h);
+            self.you_map.by_site_board.len().hash(&mut h);
             let mut xor_keys = 0u64;
-            for &no in self.you_posts.keys() {
+            for &no in self.you_map.flat_you_posts.keys() {
                 xor_keys ^= no.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            }
+            for ((s, b), map) in &self.you_map.by_site_board {
+                let mut kh = std::collections::hash_map::DefaultHasher::new();
+                s.hash(&mut kh);
+                b.hash(&mut kh);
+                map.len().hash(&mut kh);
+                for &no in map.keys() {
+                    kh.write_u64(no);
+                }
+                xor_keys ^= kh.finish();
             }
             xor_keys.hash(&mut h);
             h.finish()
@@ -2757,7 +3051,8 @@ impl TabSession {
 
         let mut visible_indices = Vec::with_capacity(stream.len());
         let mut visible_you_reply_indices = Vec::new();
-        let check_you = !self.you_posts.is_empty();
+        let check_you =
+            !self.you_map.flat_you_posts.is_empty() || !self.you_map.by_site_board.is_empty();
         let compiled_search = CompiledSearchFilter::new(&self.search_filter);
 
         for item in stream.iter() {
@@ -2773,7 +3068,10 @@ impl TabSession {
                 continue;
             }
             visible_indices.push(item.index);
-            if check_you && (self.is_you_post(item.post.no) || self.quotes_you_post(item.post)) {
+            if check_you
+                && (self.is_post_you(item.board_code, item.post)
+                    || self.post_quotes_you(item.board_code, item.post))
+            {
                 visible_you_reply_indices.push(item.index);
             }
         }
@@ -2838,13 +3136,14 @@ impl TabSession {
             if self.view_mode == ThreadViewMode::Gallery {
                 let cols =
                     (((self.stream.viewport_width - 32.0).max(200.0) / 202.0).floor() as usize).max(1);
-                for (vis_i, &orig_idx) in vis.visible_indices.iter().enumerate() {
-                    let row_idx = vis_i / cols;
+                let tiles = self.visible_gallery_tiles(&stream, default_board, filters);
+                for (tile_i, tile) in tiles.iter().enumerate() {
+                    let row_idx = tile_i / cols;
                     let top = 16.0 + (row_idx as f32) * 232.0;
                     let bottom = top + 220.0;
-                    raw_bounds.push((orig_idx, top, bottom));
+                    raw_bounds.push((tile.item.index, top, bottom));
                 }
-                let total_rows = vis.visible_indices.len().div_ceil(cols);
+                let total_rows = tiles.len().div_ceil(cols);
                 raw_total_h = (32.0 + (total_rows as f32) * 232.0).max(1.0);
             } else {
                 let stream_index = self.stream_index();
@@ -2907,9 +3206,96 @@ impl TabSession {
         self.clamp_focus_to_bounds(&raw_bounds, raw_total_h)
     }
 
-    /// Returns `true` if `post_no` is tracked as a `(You)` post in this tab session.
+    /// Returns `true` if `post_no` is tracked as a `(You)` post on the active site in this tab session.
     pub fn is_you_post(&self, post_no: u64) -> bool {
-        self.you_posts.contains_key(&post_no)
+        self.you_map.flat_you_posts.contains_key(&post_no)
+    }
+
+    /// Returns the `(SiteId, BoardCode)`-qualified `(You)` map when present.
+    pub fn you_posts_for_site_board<'a>(
+        &'a self,
+        site_id: &crate::model::api::SiteId,
+        board_code: &str,
+    ) -> Option<&'a HashMap<u64, String>> {
+        let clean_b = crate::model::archive_store::ArchiveStore::clean_board(board_code);
+        self.you_map
+            .by_site_board
+            .get(&(site_id.clone(), clean_b))
+            .map(std::sync::Arc::as_ref)
+    }
+
+    /// Returns the `(SiteId, BoardCode)`-qualified `(You)` map for `post`, preventing cross-site
+    /// and cross-board post number collisions (e.g. `4chan:/v/#500` vs `8chan.moe:/v/#500`).
+    pub fn you_posts_for_post<'a>(
+        &'a self,
+        fallback_board: &str,
+        post: &Post,
+    ) -> &'a HashMap<u64, String> {
+        let clean_b = crate::model::archive_store::ArchiveStore::clean_board(
+            post.effective_board(fallback_board),
+        );
+        if let Some(ref post_site) = post.site_id {
+            if !clean_b.is_empty()
+                && let Some(m) = self
+                    .you_map
+                    .by_site_board
+                    .get(&(post_site.clone(), clean_b))
+            {
+                return m.as_ref();
+            }
+            if post_site == &self.you_map.active_site && self.you_map.by_site_board.is_empty() {
+                return &self.you_map.flat_you_posts;
+            }
+            return self.you_map.empty_map.as_ref();
+        }
+        self.you_posts_for_board("", &clean_b)
+            .unwrap_or(&self.you_map.flat_you_posts)
+    }
+
+    /// `(SiteId, BoardCode)`-qualified `(You)` check for `post`.
+    pub fn is_post_you(&self, fallback_board: &str, post: &Post) -> bool {
+        self.you_posts_for_post(fallback_board, post)
+            .contains_key(&post.no)
+    }
+
+    /// `(SiteId, BoardCode)`-qualified `↩ (You)` quote check for `post`.
+    pub fn post_quotes_you(&self, fallback_board: &str, post: &Post) -> bool {
+        if post.com.is_none() {
+            return false;
+        }
+        let local_you = self.you_posts_for_post(fallback_board, post);
+        let eff_site = post.site_id.as_ref().unwrap_or(&self.you_map.active_site);
+        for target in post.extract_quote_targets() {
+            match target {
+                QuoteTarget::Local(q_no) => {
+                    let raw_q = crate::model::api::post::decode_archive_subpost_key(q_no)
+                        .map(|(n, _)| n)
+                        .unwrap_or(q_no);
+                    if local_you.contains_key(&q_no) || local_you.contains_key(&raw_q) {
+                        return true;
+                    }
+                }
+                QuoteTarget::CrossThread {
+                    board_code: ref qb,
+                    thread_no: qt,
+                    post_no: qp_opt,
+                } => {
+                    let q_target = qp_opt.unwrap_or(qt);
+                    if post.site_id.is_some() {
+                        if self
+                            .you_posts_for_site_board(eff_site, qb)
+                            .is_some_and(|m| m.contains_key(&q_target))
+                        {
+                            return true;
+                        }
+                    } else if self.is_you_post_on_board(fallback_board, qb, q_target) {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// Returns the `(You)` map for `target_board` when known (`Some(&self.you_posts)` when `target_board`
@@ -2923,20 +3309,22 @@ impl TabSession {
         let clean_host = crate::model::archive_store::ArchiveStore::clean_board(host_board);
         let clean_target = crate::model::archive_store::ArchiveStore::clean_board(target_board);
         if clean_target.is_empty() {
-            return Some(&self.you_posts);
+            return Some(&self.you_map.flat_you_posts);
         }
+        let active_key = (self.you_map.active_site.clone(), clean_target);
         if !clean_host.is_empty() {
-            if clean_host == clean_target {
-                Some(&self.you_posts)
+            if clean_host == active_key.1 {
+                Some(&self.you_map.flat_you_posts)
             } else {
-                self.cross_board_you_posts
-                    .get(&clean_target)
+                self.you_map
+                    .by_site_board
+                    .get(&active_key)
                     .map(std::sync::Arc::as_ref)
             }
-        } else if let Some(board_map) = self.cross_board_you_posts.get(&clean_target) {
+        } else if let Some(board_map) = self.you_map.by_site_board.get(&active_key) {
             Some(board_map.as_ref())
-        } else if self.cross_board_you_posts.is_empty() {
-            Some(&self.you_posts)
+        } else if !self.you_map.has_boards_for_site(&self.you_map.active_site) {
+            Some(&self.you_map.flat_you_posts)
         } else {
             None
         }
@@ -2955,6 +3343,9 @@ impl TabSession {
         post_board: &str,
         post: &Post,
     ) -> bool {
+        if post.site_id.is_some() {
+            return self.post_quotes_you(post_board, post);
+        }
         let clean_host = crate::model::archive_store::ArchiveStore::clean_board(host_board);
         let clean_post_board = crate::model::archive_store::ArchiveStore::clean_board(post_board);
         if clean_post_board.is_empty()
@@ -2994,7 +3385,10 @@ impl TabSession {
 
     /// Returns `true` if `post` contains a local quote (`>>123456`) referencing any `(You)` post.
     pub fn quotes_you_post(&self, post: &Post) -> bool {
-        if self.you_posts.is_empty() {
+        if post.site_id.is_some() && !self.you_map.by_site_board.is_empty() {
+            return self.post_quotes_you("", post);
+        }
+        if self.you_map.flat_you_posts.is_empty() {
             return false;
         }
         if post.com.is_none() {
@@ -3002,19 +3396,22 @@ impl TabSession {
         }
         let idx = self.stream_index();
         if idx.post_index_by_no.contains_key(&post.no) {
-            return idx
-                .local_quotes_by_post
-                .get(&post.no)
-                .is_some_and(|quotes| quotes.iter().any(|q_no| self.you_posts.contains_key(q_no)));
+            return idx.local_quotes_by_post.get(&post.no).is_some_and(|quotes| {
+                quotes
+                    .iter()
+                    .any(|q_no| self.you_map.flat_you_posts.contains_key(q_no))
+            });
         }
         post.extract_quote_targets()
             .into_iter()
-            .any(|target| matches!(target, QuoteTarget::Local(q_no) if self.you_posts.contains_key(&q_no)))
+            .any(|target| matches!(target, QuoteTarget::Local(q_no) if self.you_map.flat_you_posts.contains_key(&q_no)))
     }
 
     /// Recomputes `unread_you_count` among the currently unread posts at the tail of `thread_data`.
     pub fn recalculate_unread_you_count(&mut self) -> usize {
-        if self.unread_count == 0 || self.you_posts.is_empty() {
+        if self.unread_count == 0
+            || (self.you_map.flat_you_posts.is_empty() && self.you_map.by_site_board.is_empty())
+        {
             self.unread_you_count = 0;
             return 0;
         }
@@ -3026,7 +3423,7 @@ impl TabSession {
         let start_idx = total.saturating_sub(self.unread_count);
         let mut count = 0;
         for post in &thread.posts[start_idx..] {
-            if self.quotes_you_post(post) {
+            if self.post_quotes_you("", post) {
                 count += 1;
             }
         }
@@ -3143,7 +3540,43 @@ impl TabSession {
         has_file: bool,
         default_password: &str,
     ) {
-        if !self.is_you_post(post_no) {
+        self.open_delete_confirmation_with_context(
+            None,
+            None,
+            post_no,
+            board_code,
+            has_file,
+            default_password,
+        );
+    }
+
+    /// Opens the inline post deletion confirmation bar with explicit `(site_id, thread_no)` context
+    /// so `8chan.moe` replies in `PrivateTab`s or mixed-site `Container`s retain their parent `thread_no`
+    /// and `(SiteId, BoardCode)`-qualified `(You)` password.
+    pub fn open_delete_confirmation_with_context(
+        &mut self,
+        site_id: Option<crate::model::api::SiteId>,
+        thread_no: Option<u64>,
+        post_no: u64,
+        board_code: &str,
+        has_file: bool,
+        default_password: &str,
+    ) {
+        let clean_b = crate::model::archive_store::ArchiveStore::clean_board(board_code);
+        let eff_site = site_id
+            .clone()
+            .unwrap_or_else(|| self.you_map.active_site.clone());
+        let site_board_pwd = (!clean_b.is_empty())
+            .then(|| {
+                self.you_map
+                    .by_site_board
+                    .get(&(eff_site.clone(), clean_b.clone()))
+                    .and_then(|m| m.get(&post_no).cloned())
+            })
+            .flatten();
+        let is_you = site_board_pwd.is_some()
+            || (eff_site == self.you_map.active_site && self.is_you_post(post_no));
+        if !is_you {
             return;
         }
         if let Some(prev) = self.delete_confirm.as_ref().map(|d| d.post_no)
@@ -3151,13 +3584,24 @@ impl TabSession {
         {
             self.invalidate_post_layout(prev);
         }
-        let pwd = self
-            .you_posts
-            .get(&post_no)
+        let pwd = site_board_pwd
             .filter(|s| !s.trim().is_empty())
-            .cloned()
+            .or_else(|| {
+                (eff_site == self.you_map.active_site)
+                    .then(|| {
+                        self.you_map
+                            .flat_you_posts
+                            .get(&post_no)
+                            .filter(|s| !s.trim().is_empty())
+                            .cloned()
+                    })
+                    .flatten()
+            })
             .unwrap_or_else(|| default_password.to_string());
+        let resolved_thread = thread_no.or_else(|| self.lookup_loaded_thread_no_for_post(post_no));
         self.delete_confirm = Some(DeleteConfirmationState {
+            site_id,
+            thread_no: resolved_thread,
             post_no,
             board_code: board_code.trim_matches('/').to_string(),
             has_file,
@@ -3166,6 +3610,28 @@ impl TabSession {
             error: None,
         });
         self.invalidate_post_layout(post_no);
+    }
+
+    fn lookup_loaded_thread_no_for_post(&self, post_no: u64) -> Option<u64> {
+        match &self.route {
+            RouteSession::Thread(ts) => ts.thread.as_ref().and_then(|t| {
+                t.find_post(post_no)
+                    .map(|p| if p.resto > 0 { p.resto } else { p.no })
+                    .or_else(|| t.op().map(|op| op.no))
+            }),
+            RouteSession::ContainerMerged(ms) => ms
+                .posts
+                .iter()
+                .find(|i| i.post.no == post_no || i.post.stream_key() == post_no)
+                .map(|i| i.thread_no),
+            RouteSession::Board(bs) => bs.page.as_ref().and_then(|idx| {
+                idx.threads.iter().find_map(|pt| {
+                    pt.find_post(post_no)
+                        .and_then(|_| pt.op().map(|op| op.no))
+                })
+            }),
+            _ => None,
+        }
     }
 
     pub fn cancel_delete_confirmation(&mut self) {
@@ -3186,12 +3652,16 @@ impl TabSession {
         if self.delete_confirm.as_ref().is_some_and(|d| d.is_deleting) {
             return None;
         }
+        let fallback_thread_no = self.lookup_loaded_thread_no_for_post(post_no);
         let req = {
             let del = self.delete_confirm.as_mut()?;
             del.is_deleting = true;
             del.error = None;
+            let eff_thread = del.thread_no.or(fallback_thread_no);
+            del.thread_no = eff_thread;
             DeletePostRequest {
                 board: del.board_code.clone(),
+                thread_no: eff_thread,
                 post_no: del.post_no,
                 password: del.password.clone(),
                 image_only: image_only && del.has_file,
@@ -3257,16 +3727,65 @@ impl TabSession {
         post_no: u64,
         password: &str,
     ) {
+        let site = self.you_map.active_site.clone();
+        self.record_live_you_post_for_site(&site, board_code, post_no, password);
+    }
+
+    pub fn record_live_you_post_for_site(
+        &mut self,
+        site_id: &crate::model::api::SiteId,
+        board_code: Option<&str>,
+        post_no: u64,
+        password: &str,
+    ) {
         let clean_b = board_code
             .map(crate::model::archive_store::ArchiveStore::clean_board)
-            .filter(|s| !s.is_empty());
-        self.explicitly_unmarked_you.remove(&post_no);
-        self.explicitly_marked_you
-            .insert(post_no, (clean_b.clone(), password.to_string()));
-        self.you_posts.insert(post_no, password.to_string());
-        if let Some(ref cb) = clean_b
-            && let Some(bm_arc) = self.cross_board_you_posts.get_mut(cb)
-        {
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.thread_data()
+                    .and_then(|t| t.find_post(post_no).or_else(|| t.op()))
+                    .and_then(|p| {
+                        (p.site_id.as_ref().is_none_or(|s| s == site_id))
+                            .then_some(p.origin_board.as_deref())
+                            .flatten()
+                    })
+                    .map(crate::model::archive_store::ArchiveStore::clean_board)
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| {
+                let mut iter = self
+                    .you_map
+                    .by_site_board
+                    .keys()
+                    .filter(|(s, _)| s == site_id)
+                    .map(|(_, b)| b.clone());
+                let first = iter.next()?;
+                iter.next().is_none().then_some(first)
+            });
+        self.you_map
+            .explicitly_unmarked
+            .remove(&(site_id.clone(), None, post_no));
+        if let Some(ref cb) = clean_b {
+            self.you_map
+                .explicitly_unmarked
+                .remove(&(site_id.clone(), Some(cb.clone()), post_no));
+        }
+        self.you_map.explicitly_marked.insert(
+            (site_id.clone(), clean_b.clone(), post_no),
+            password.to_string(),
+        );
+        if site_id == &self.you_map.active_site {
+            self.you_map
+                .flat_you_posts
+                .insert(post_no, password.to_string());
+        }
+        if let Some(ref cb) = clean_b {
+            let key = (site_id.clone(), cb.clone());
+            let bm_arc = self
+                .you_map
+                .by_site_board
+                .entry(key)
+                .or_insert_with(|| std::sync::Arc::new(HashMap::new()));
             std::sync::Arc::make_mut(bm_arc).insert(post_no, password.to_string());
         }
         if let Some(affected) = self.affected_posts_for_you_change(post_no) {
@@ -3319,22 +3838,51 @@ impl TabSession {
         is_you: bool,
         password: &str,
     ) {
+        let site = self.you_map.active_site.clone();
+        self.apply_you_post_toggle_for_site(&site, board_code, post_no, is_you, password);
+    }
+
+    pub fn apply_you_post_toggle_for_site(
+        &mut self,
+        site_id: &crate::model::api::SiteId,
+        board_code: Option<&str>,
+        post_no: u64,
+        is_you: bool,
+        password: &str,
+    ) {
         if is_you {
-            self.record_live_you_post(board_code, post_no, password);
+            self.record_live_you_post_for_site(site_id, board_code, post_no, password);
         } else {
-            self.you_posts.remove(&post_no);
-            self.explicitly_marked_you.remove(&post_no);
-            self.explicitly_unmarked_you.insert(post_no);
             let clean_b = board_code
                 .map(crate::model::archive_store::ArchiveStore::clean_board)
                 .filter(|s| !s.is_empty());
+            if site_id == &self.you_map.active_site {
+                self.you_map.flat_you_posts.remove(&post_no);
+            }
+            self.you_map
+                .explicitly_marked
+                .remove(&(site_id.clone(), None, post_no));
+            if let Some(ref cb) = clean_b {
+                self.you_map
+                    .explicitly_marked
+                    .remove(&(site_id.clone(), Some(cb.clone()), post_no));
+            } else {
+                self.you_map
+                    .explicitly_marked
+                    .retain(|(s, _, no), _| !(s == site_id && *no == post_no));
+            }
+            self.you_map
+                .explicitly_unmarked
+                .insert((site_id.clone(), clean_b.clone(), post_no));
+
             if let Some(cb) = clean_b {
-                if let Some(bm_arc) = self.cross_board_you_posts.get_mut(&cb) {
+                let key = (site_id.clone(), cb);
+                if let Some(bm_arc) = self.you_map.by_site_board.get_mut(&key) {
                     std::sync::Arc::make_mut(bm_arc).remove(&post_no);
                 }
             } else {
-                for bm_arc in self.cross_board_you_posts.values_mut() {
-                    if bm_arc.contains_key(&post_no) {
+                for ((s, _cb), bm_arc) in &mut self.you_map.by_site_board {
+                    if s == site_id && bm_arc.contains_key(&post_no) {
                         std::sync::Arc::make_mut(bm_arc).remove(&post_no);
                     }
                 }
@@ -3370,57 +3918,84 @@ impl TabSession {
         self.merge_background_you_posts(per_board)
     }
 
-    /// Merges per-board background SQLite `(You)` maps into `self.you_posts` and `self.cross_board_you_posts`
-    /// while preserving live `ToggleYou` additions/removals, in-flight post submissions, and `GhostPost`s.
-    /// Returns `true` if `self.you_posts` or `self.cross_board_you_posts` changed.
+    /// Merges per-board background SQLite `(You)` maps for `active_site` into `self.you_map`.
     pub fn merge_background_you_posts(
         &mut self,
         per_board_db_you: HashMap<String, HashMap<u64, String>>,
     ) -> bool {
-        let mut ghost_ids = std::collections::HashSet::new();
+        let active_site = self.you_map.active_site.clone();
+        let mapped: HashMap<(crate::model::api::SiteId, String), HashMap<u64, String>> =
+            per_board_db_you
+                .into_iter()
+                .map(|(b, m)| ((active_site.clone(), b), m))
+                .collect();
+        self.merge_site_board_you_posts(mapped)
+    }
+
+    /// Merges `(SiteId, BoardCode)`-qualified SQLite `(You)` maps into [`YouPostMap`] while
+    /// preserving live `ToggleYou` additions/removals, in-flight post submissions, and `GhostPost`s.
+    pub fn merge_site_board_you_posts(
+        &mut self,
+        per_site_board_db_you: HashMap<
+            (crate::model::api::SiteId, String),
+            HashMap<u64, String>,
+        >,
+    ) -> bool {
+        let active_site = self.you_map.active_site.clone();
+        let mut ghost_ids: std::collections::HashSet<(crate::model::api::SiteId, u64)> =
+            std::collections::HashSet::new();
         if let Some(td) = self.thread_data() {
             for p in &td.posts {
                 if p.is_deleted() {
-                    ghost_ids.insert(p.no);
+                    let s = p.site_id.clone().unwrap_or_else(|| active_site.clone());
+                    ghost_ids.insert((s, p.no));
                 }
             }
         }
         for item in self.merged_posts() {
             if item.post.is_deleted() {
-                ghost_ids.insert(item.post.no);
+                ghost_ids.insert((item.site_id.clone(), item.post.no));
             }
         }
 
-        let mut next_you_posts = HashMap::new();
-        for (&no, pwd) in &self.you_posts {
-            if (!self.db_synced_you_posts.contains(&no) || ghost_ids.contains(&no))
-                && !self.explicitly_unmarked_you.contains(&no)
+        let mut next_flat = HashMap::new();
+        for (&no, pwd) in &self.you_map.flat_you_posts {
+            let was_db = self
+                .you_map
+                .db_synced
+                .iter()
+                .any(|(s, _, dno)| s == &active_site && *dno == no);
+            if (!was_db || ghost_ids.contains(&(active_site.clone(), no)))
+                && !self.you_map.is_unmarked(&active_site, None, no)
             {
-                next_you_posts.insert(no, pwd.clone());
+                next_flat.insert(no, pwd.clone());
             }
         }
 
         let mut new_db_synced = std::collections::HashSet::new();
         let mut cross_changed = false;
 
-        for (board, db_map) in per_board_db_you {
+        for ((site, board), db_map) in per_site_board_db_you {
             let clean_b = crate::model::archive_store::ArchiveStore::clean_board(&board);
             if clean_b.is_empty() {
                 continue;
             }
             for &no in db_map.keys() {
-                new_db_synced.insert(no);
+                new_db_synced.insert((site.clone(), clean_b.clone(), no));
             }
             let mut effective_board_map = HashMap::with_capacity(db_map.len());
-            if let Some(prev_bm) = self.cross_board_you_posts.get(&clean_b) {
+            if let Some(prev_bm) = self.you_map.by_site_board.get(&(site.clone(), clean_b.clone()))
+            {
                 for (&no, pwd) in prev_bm.as_ref() {
-                    if ghost_ids.contains(&no) && !self.explicitly_unmarked_you.contains(&no) {
+                    if ghost_ids.contains(&(site.clone(), no))
+                        && !self.you_map.is_unmarked(&site, Some(&clean_b), no)
+                    {
                         effective_board_map.insert(no, pwd.clone());
                     }
                 }
             }
             for (no, pwd) in db_map {
-                if !self.explicitly_unmarked_you.contains(&no) {
+                if !self.you_map.is_unmarked(&site, Some(&clean_b), no) {
                     effective_board_map
                         .entry(no)
                         .and_modify(|existing| {
@@ -3431,40 +4006,49 @@ impl TabSession {
                         .or_insert(pwd);
                 }
             }
-            for (&no, (opt_b, pwd)) in &self.explicitly_marked_you {
-                if opt_b.as_deref().is_none_or(|eb| eb == clean_b) {
-                    effective_board_map.insert(no, pwd.clone());
+            for ((msite, opt_b, mno), pwd) in &self.you_map.explicitly_marked {
+                if msite == &site && opt_b.as_deref().is_none_or(|eb| eb == clean_b) {
+                    effective_board_map.insert(*mno, pwd.clone());
                 }
             }
-            for (&no, pwd) in &effective_board_map {
-                next_you_posts
-                    .entry(no)
-                    .and_modify(|existing| {
-                        if existing.is_empty() && !pwd.is_empty() {
-                            *existing = pwd.clone();
-                        }
-                    })
-                    .or_insert_with(|| pwd.clone());
+            if site == active_site {
+                for (&no, pwd) in &effective_board_map {
+                    if !self.you_map.is_unmarked(&site, Some(&clean_b), no) {
+                        next_flat
+                            .entry(no)
+                            .and_modify(|existing| {
+                                if existing.is_empty() && !pwd.is_empty() {
+                                    *existing = pwd.clone();
+                                }
+                            })
+                            .or_insert_with(|| pwd.clone());
+                    }
+                }
             }
             let effective_arc = std::sync::Arc::new(effective_board_map);
             let prev = self
-                .cross_board_you_posts
-                .insert(clean_b, std::sync::Arc::clone(&effective_arc));
+                .you_map
+                .by_site_board
+                .insert((site.clone(), clean_b), std::sync::Arc::clone(&effective_arc));
             if prev.as_ref().is_none_or(|p| **p != *effective_arc) {
                 cross_changed = true;
             }
         }
 
-        for (&no, (_opt_b, pwd)) in &self.explicitly_marked_you {
-            next_you_posts.insert(no, pwd.clone());
+        for ((msite, _opt_b, mno), pwd) in &self.you_map.explicitly_marked {
+            if msite == &active_site {
+                next_flat.insert(*mno, pwd.clone());
+            }
         }
-        for no in &self.explicitly_unmarked_you {
-            next_you_posts.remove(no);
+        for (usite, _opt_b, uno) in &self.you_map.explicitly_unmarked {
+            if usite == &active_site {
+                next_flat.remove(uno);
+            }
         }
 
-        self.db_synced_you_posts = new_db_synced;
-        let you_changed = self.you_posts != next_you_posts;
-        self.you_posts = next_you_posts;
+        self.you_map.db_synced = new_db_synced;
+        let you_changed = self.you_map.flat_you_posts != next_flat;
+        self.you_map.flat_you_posts = next_flat;
         self.you_posts_loaded = true;
         self.recalculate_unread_you_count();
         if you_changed || cross_changed {
@@ -3571,15 +4155,21 @@ impl TabSession {
             return stream.get(idx).map(|item| item.post.stream_key());
         }
         match tab_kind {
-            TabKind::View(ChanRoute::Board { .. }) => self
+            TabKind::View(ChanRoute::Board { board_code, .. }) => self
                 .board_data()
                 .and_then(|index| index.threads.get(idx))
                 .and_then(|t| t.op())
-                .map(|op| op.no),
+                .map(|op| {
+                    crate::core::geometry::stream_item_cache_key(
+                        crate::model::api::BoardSpec::is_multiboard_code(board_code),
+                        op.effective_board(board_code),
+                        op.no,
+                    )
+                }),
             TabKind::View(ChanRoute::Catalog { board_code, .. }) => self
                 .visible_catalog_threads(board_code, filters)
                 .get(idx)
-                .map(|t| t.no),
+                .map(|t| t.stream_item_key(board_code)),
             TabKind::View(ChanRoute::Archive { .. }) => self
                 .archive_threads()
                 .and_then(|records| records.get(idx))
@@ -3649,8 +4239,10 @@ impl TabSession {
                 let index = self.board_data()?;
                 index.threads.iter().find_map(|t| {
                     let op_no = t.op().map(|o| o.no).unwrap_or(post_no);
-                    t.find_post(post_no)
-                        .map(|p| (p.clone(), op_no, board_code.clone()))
+                    t.find_post(post_no).map(|p| {
+                        let eff_b = p.effective_board(board_code).to_string();
+                        (p.clone(), op_no, eff_b)
+                    })
                 })
             }
             TabKind::View(ChanRoute::Archive { .. }) => {
@@ -3774,13 +4366,15 @@ impl TabSession {
                 } else {
                     op
                 };
-                Some((post.clone(), op.no, board_code.clone()))
+                let eff_b = post.effective_board(op.effective_board(board_code)).to_string();
+                Some((post.clone(), op.no, eff_b))
             }
             TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                 let visible = self.visible_catalog_threads(board_code, filters);
                 let ct = visible
                     .get(self.stream.focused_idx)
                     .or_else(|| visible.first())?;
+                let eff_b = ct.effective_board(board_code).to_string();
                 let post = Post {
                     no: ct.no,
                     tim: ct.tim,
@@ -3788,9 +4382,11 @@ impl TabSession {
                     time: ct.time,
                     com: ct.com.clone(),
                     sub: ct.sub.clone(),
+                    site_id: ct.site_id.clone(),
+                    origin_board: Some(eff_b.clone()),
                     ..Default::default()
                 };
-                Some((post, ct.no, board_code.clone()))
+                Some((post, ct.no, eff_b))
             }
             TabKind::View(ChanRoute::Archive { .. }) => {
                 let records = self.archive_threads()?;
@@ -3841,7 +4437,23 @@ impl TabSession {
 
     /// Returns `true` when `path` is currently expanded in `self.stream.expanded_media`.
     pub fn is_media_path_expanded(&self, path: &[u64]) -> bool {
-        Self::path_to_stream_key(path).is_some_and(|k| self.stream.expanded_media.contains(&k))
+        let Some(&root_no) = path.first() else {
+            return false;
+        };
+        let sub_key = (path.len() > 1).then(|| path.to_vec());
+        let active_idx = self.active_attachments.get(path).copied().unwrap_or(0);
+        self.stream
+            .is_attachment_expanded(root_no, sub_key.as_ref(), active_idx)
+    }
+
+    /// Returns `true` when `attachment_idx` at `path` is currently expanded in `self.stream.expanded_media`.
+    pub fn is_attachment_path_expanded(&self, path: &[u64], attachment_idx: usize) -> bool {
+        let Some(&root_no) = path.first() else {
+            return false;
+        };
+        let sub_key = (path.len() > 1).then(|| path.to_vec());
+        self.stream
+            .is_attachment_expanded(root_no, sub_key.as_ref(), attachment_idx)
     }
 
     /// Extracts the cleaned comment text of the currently focused item across all 5 `TabKind` views.
@@ -3899,6 +4511,43 @@ impl TabSession {
         }
     }
 
+    /// Returns the list of site options in the Archive site picker (`"All Sites"` followed by `archive_sites`).
+    pub fn archive_site_picker_options(&self) -> Vec<String> {
+        let mut options = vec!["All Sites".to_string()];
+        for s in self.archive_sites() {
+            options.push(s.clone());
+        }
+        options
+    }
+
+    /// Toggles the Archive site picker dropdown and aligns `archive_site_picker_idx` with `current_site`.
+    pub fn toggle_archive_site_picker(&mut self, current_site: Option<&str>) {
+        let next_open = !self.archive_site_picker_open();
+        let options = self.archive_site_picker_options();
+        let s = self.archive_session_mut();
+        s.site_picker_open = next_open;
+        if next_open {
+            s.board_picker_open = false;
+            s.site_picker_idx = current_site
+                .and_then(|site| options.iter().position(|opt| opt == site))
+                .unwrap_or(0);
+        }
+    }
+
+    /// Returns the currently highlighted site in the Archive site picker (`None` for `"All Sites"`).
+    pub fn selected_archive_site_choice(&self) -> Option<String> {
+        let options = self.archive_site_picker_options();
+        let choice = options
+            .get(self.archive_site_picker_idx())
+            .cloned()
+            .unwrap_or_else(|| "All Sites".to_string());
+        if choice == "All Sites" || choice == "All" {
+            None
+        } else {
+            Some(choice)
+        }
+    }
+
     /// Returns the list of board options in the Archive board picker (`"All"` followed by `archive_boards`).
     pub fn archive_board_picker_options(&self) -> Vec<String> {
         let mut options = vec!["All".to_string()];
@@ -3915,6 +4564,7 @@ impl TabSession {
         let s = self.archive_session_mut();
         s.board_picker_open = next_open;
         if next_open {
+            s.site_picker_open = false;
             s.board_picker_idx = current_board
                 .and_then(|b| options.iter().position(|opt| opt == b))
                 .unwrap_or(0);
@@ -3941,8 +4591,20 @@ impl TabSession {
         tab_kind: &TabKind,
         filters: &[FilterRule],
     ) -> Option<(String, u64, String)> {
+        self.resolve_open_thread_target_with_site(tab_kind, filters)
+            .map(|(_, b, t, s)| (b, t, s))
+    }
+
+    /// Resolves `(site, board_code, thread_no, subject)` for the focused thread item across `Board`, `Catalog`, or `Archive`.
+    pub fn resolve_open_thread_target_with_site(
+        &self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+    ) -> Option<(Option<String>, String, u64, String)> {
         match tab_kind {
-            TabKind::View(ChanRoute::Board { board_code, .. }) => {
+            TabKind::View(ChanRoute::Board {
+                board_code, site, ..
+            }) => {
                 let index = self.board_data()?;
                 let thread = index
                     .threads
@@ -3955,14 +4617,28 @@ impl TabSession {
                             .find(|t| is_thread_visible(t, board_code, &self.search_filter, filters))
                     })?;
                 let op = thread.op()?;
-                Some((board_code.clone(), op.no, op.tab_title()))
+                let eff_b = op.effective_board(board_code).to_string();
+                let eff_site = op
+                    .site_id
+                    .as_ref()
+                    .map(|s| s.as_str().to_string())
+                    .or_else(|| (!site.trim().is_empty()).then(|| site.clone()));
+                Some((eff_site, eff_b, op.no, op.tab_title()))
             }
-            TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
+            TabKind::View(ChanRoute::Catalog {
+                board_code, site, ..
+            }) => {
                 let visible = self.visible_catalog_threads(board_code, filters);
                 let ct = visible
                     .get(self.stream.focused_idx)
                     .or_else(|| visible.first())?;
-                Some((board_code.clone(), ct.no, ct.display_title().to_string()))
+                let eff_b = ct.effective_board(board_code).to_string();
+                let eff_site = ct
+                    .site_id
+                    .as_ref()
+                    .map(|s| s.as_str().to_string())
+                    .or_else(|| (!site.trim().is_empty()).then(|| site.clone()));
+                Some((eff_site, eff_b, ct.no, ct.display_title().to_string()))
             }
             TabKind::View(ChanRoute::Archive { .. }) => {
                 let records = self.archive_threads()?;
@@ -4001,35 +4677,50 @@ impl TabSession {
                     }
                 })
                 .unwrap_or_else(|| format!("#{}", record.thread_no));
-                Some((record.board.clone(), record.thread_no, subject))
+                Some((
+                    Some(record.effective_site().to_string()),
+                    record.board.clone(),
+                    record.thread_no,
+                    subject,
+                ))
             }
             _ => None,
         }
     }
 
     /// Activates the currently focused item (`Enter`/`o`) across all 5 `TabKind` views,
-    /// including the Archive board picker, thread opening, and root/nested media toggling.
+    /// including the Archive site/board pickers, thread opening, and root/nested media toggling.
     pub fn activate_selected(
         &mut self,
         tab_kind: &TabKind,
         filters: &[FilterRule],
     ) -> SelectionAction {
-        if matches!(tab_kind, TabKind::View(ChanRoute::Archive { .. }))
-            && self.archive_board_picker_open()
-        {
-            let choice = self.selected_archive_board_choice();
-            if let RouteSession::Archive(s) = &mut self.route {
-                s.board_picker_open = false;
+        if matches!(tab_kind, TabKind::View(ChanRoute::Archive { .. })) {
+            if self.archive_site_picker_open() {
+                let choice = self.selected_archive_site_choice();
+                if let RouteSession::Archive(s) = &mut self.route {
+                    s.site_picker_open = false;
+                }
+                return SelectionAction::SelectArchiveSite(choice);
             }
-            return SelectionAction::SelectArchiveBoard(choice);
+            if self.archive_board_picker_open() {
+                let choice = self.selected_archive_board_choice();
+                if let RouteSession::Archive(s) = &mut self.route {
+                    s.board_picker_open = false;
+                }
+                return SelectionAction::SelectArchiveBoard(choice);
+            }
         }
 
         match tab_kind {
-            TabKind::View(ChanRoute::Board { .. }) | TabKind::View(ChanRoute::Catalog { .. }) | TabKind::View(ChanRoute::Archive { .. }) => {
-                if let Some((board_code, thread_no, subject)) =
-                    self.resolve_open_thread_target(tab_kind, filters)
+            TabKind::View(ChanRoute::Board { .. })
+            | TabKind::View(ChanRoute::Catalog { .. })
+            | TabKind::View(ChanRoute::Archive { .. }) => {
+                if let Some((site, board_code, thread_no, subject)) =
+                    self.resolve_open_thread_target_with_site(tab_kind, filters)
                 {
                     SelectionAction::OpenThread {
+                        site,
                         board_code,
                         thread_no,
                         subject,
@@ -4057,6 +4748,30 @@ impl TabSession {
         }
     }
 
+    /// Resolves the currently focused post narrowed to its active [`PostAttachment`] (`0..N`)
+    /// along with `(attachment_idx, thread_no, board_code)`.
+    pub fn focused_active_attachment_post(
+        &self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+    ) -> Option<(Post, usize, u64, String)> {
+        let (post, thread_no, board_code) = self.focused_post_with_context(tab_kind, filters)?;
+        let count = post.attachment_count();
+        if count == 0 {
+            return None;
+        }
+        let path: NestedReplyPath = if let Some(nested) = self.focused_nested_path() {
+            nested.to_vec()
+        } else if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. })) {
+            vec![post.no]
+        } else {
+            vec![post.stream_key()]
+        };
+        let att_idx = self.active_attachment_at_path(&path, count);
+        let narrowed = post.single_attachment_post(att_idx)?;
+        Some((narrowed, att_idx, thread_no, board_code))
+    }
+
     /// Resolves the external media viewer or container origin-thread jump action (`O`) for the focused item.
     pub fn activate_external_or_origin(
         &mut self,
@@ -4068,13 +4783,23 @@ impl TabSession {
             return ExternalAction::None;
         };
         if post.has_file() {
+            let target_post = self
+                .focused_active_attachment_post(tab_kind, filters)
+                .map(|(ap, _, _, _)| ap)
+                .unwrap_or(post);
             ExternalAction::OpenMedia {
-                post,
+                post: target_post,
                 thread_no,
                 board_code,
             }
         } else if matches!(tab_kind, TabKind::Container) {
+            let site = post.site_id.as_ref().map(|s| s.as_str().to_string()).or_else(|| {
+                self.merged_posts()
+                    .get(self.stream.focused_idx)
+                    .map(|it| it.site_id.as_str().to_string())
+            });
             ExternalAction::VisitOriginThread {
+                site,
                 board_code,
                 thread_no,
                 post_no: post.no,
@@ -4084,26 +4809,31 @@ impl TabSession {
         }
     }
 
-    /// Dismisses high-priority per-tab modal/dropdown overlays (`delete_confirm`, `archive_board_picker_open`).
+    /// Dismisses high-priority per-tab modal/dropdown overlays (`delete_confirm`, `archive_site_picker_open`, `archive_board_picker_open`).
     /// Returns `true` if a modal/dropdown overlay was dismissed.
     pub fn dismiss_modal_overlay(&mut self) -> bool {
         if let Some(prev) = self.delete_confirm.take() {
             self.invalidate_post_layout(prev.post_no);
             return true;
         }
-        if let RouteSession::Archive(s) = &mut self.route
-            && s.board_picker_open
-        {
-            s.board_picker_open = false;
-            return true;
+        if let RouteSession::Archive(s) = &mut self.route {
+            if s.site_picker_open {
+                s.site_picker_open = false;
+                return true;
+            }
+            if s.board_picker_open {
+                s.board_picker_open = false;
+                return true;
+            }
         }
         false
     }
 
-    /// Returns `true` if any active per-tab overlay (`archive_board_picker_open`, `in_page_search_highlight`,
+    /// Returns `true` if any active per-tab overlay (`archive_site_picker_open`, `archive_board_picker_open`, `in_page_search_highlight`,
     /// `screenshot_status`, `selected_posts`, `expanded_media`, `expanded_bodies`, or filtered `view_mode`) is open.
     pub fn has_active_overlay(&self) -> bool {
-        self.archive_board_picker_open()
+        self.archive_site_picker_open()
+            || self.archive_board_picker_open()
             || self.in_page_search_highlight
             || self.screenshot_status.is_some()
             || !self.selected_posts.is_empty()
@@ -4121,6 +4851,7 @@ impl TabSession {
         was_search_open: bool,
     ) {
         if let RouteSession::Archive(s) = &mut self.route {
+            s.site_picker_open = false;
             s.board_picker_open = false;
         }
         let had_highlight = self.in_page_search_highlight;
@@ -4367,23 +5098,61 @@ impl TabSession {
         width: f32,
         filename_config: &ScreenshotFilenameConfig,
     ) -> Result<(Self, TabKind, ScreenshotPlan), String> {
+        let inferred_site = thread
+            .posts
+            .first()
+            .and_then(|p| p.site_id.clone())
+            .unwrap_or_else(crate::model::api::SiteId::four_chan);
+        Self::from_cli_screenshot_request_for_site(
+            &inferred_site,
+            board,
+            thread_no,
+            thread,
+            posts,
+            mode,
+            expand_images,
+            width,
+            filename_config,
+        )
+    }
+
+    /// Constructs a site-qualified `TabSession`, `TabKind::Thread`, and resolved `ScreenshotPlan`
+    /// from CLI screenshot arguments.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_cli_screenshot_request_for_site(
+        site_id: &crate::model::api::SiteId,
+        board: &str,
+        thread_no: u64,
+        thread: Thread,
+        posts: &[u64],
+        mode: ThreadViewMode,
+        expand_images: bool,
+        width: f32,
+        filename_config: &ScreenshotFilenameConfig,
+    ) -> Result<(Self, TabKind, ScreenshotPlan), String> {
         let mut session = Self {
             view_mode: mode,
             ..Default::default()
         };
+        session.set_active_site(site_id.clone());
         session.stream.viewport_width = width;
         session.stream.viewport_height = 900.0;
         let tab_kind = TabKind::View(ChanRoute::Thread {
             board_code: board.to_string(),
             thread_no,
             title: String::new(),
-            site: "4chan".to_string(),
+            site: site_id.as_str().to_string(),
         });
 
         if expand_images {
             for p in &thread.posts {
-                if p.has_file() && !p.is_video() {
-                    session.stream.set_media_expanded(p.no, None, true);
+                let count = p.attachment_count();
+                for att_idx in 0..count {
+                    if p.attachment_at(att_idx).is_some_and(|a| !a.is_video()) {
+                        session
+                            .stream
+                            .set_attachment_expanded(p.no, None, att_idx, true);
+                    }
                 }
             }
         }
@@ -4406,24 +5175,35 @@ impl TabSession {
         Ok((session, tab_kind, plan))
     }
 
-    /// Returns the posts included in `plan` (and any nested quoted posts under them) that have media attachments.
+    /// Returns the per-attachment narrowed [`Post`]s included in `plan` that have media attachments.
     pub fn required_media_posts(&self, tab_kind: &TabKind, plan: &ScreenshotPlan) -> Vec<Post> {
         let Some(stream) = self.post_stream(tab_kind) else {
             return Vec::new();
         };
-        stream
-            .iter()
-            .filter(|item| plan.post_nos.contains(&item.post.no) && item.post.has_file())
-            .map(|item| item.post.clone())
-            .collect()
+        let mut out = Vec::new();
+        for item in stream.iter() {
+            if plan.post_nos.contains(&item.post.no) && item.post.has_file() {
+                let count = item.post.attachment_count();
+                if count <= 1 {
+                    out.push(item.post.clone());
+                } else {
+                    for att_idx in 0..count {
+                        if let Some(ap) = item.post.single_attachment_post(att_idx) {
+                            out.push(ap);
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Annotates local quotes referencing `(You)` posts in `clean` comment text.
     pub fn annotate_clean_com(&self, clean: String) -> String {
-        if self.you_posts.is_empty() {
+        if self.you_map.flat_you_posts.is_empty() {
             clean
         } else {
-            crate::model::api::annotate_you_quotes(&clean, &self.you_posts)
+            crate::model::api::annotate_you_quotes(&clean, &self.you_map.flat_you_posts)
         }
     }
 
@@ -4762,12 +5542,35 @@ impl TabSession {
         ))
     }
 
-    /// Toggles media expansion at `path` across `Thread`, `Container`, `Board`, and `Archive` views.
+    /// Toggles media expansion for the active attachment at `path` across `Thread`, `Container`, `Board`, and `Archive` views.
     /// Videos always return `MediaToggleOutcome::OpenVideo` without entering `stream.expanded_media`.
     pub fn toggle_media_at_path(
         &mut self,
         tab_kind: &TabKind,
         path: NestedReplyPath,
+        filters: &[FilterRule],
+        require_visible_if_root: bool,
+    ) -> MediaToggleOutcome {
+        let att_idx = path
+            .last()
+            .and_then(|&post_no| self.post_with_context_by_no(tab_kind, post_no))
+            .map(|(p, _, _)| self.active_attachment_at_path(&path, p.attachment_count()))
+            .unwrap_or(0);
+        self.toggle_attachment_at_path(
+            tab_kind,
+            path,
+            att_idx,
+            filters,
+            require_visible_if_root,
+        )
+    }
+
+    /// Toggles media expansion for `attachment_idx` at `path`, selecting `attachment_idx` as active when `>= 2` files exist.
+    pub fn toggle_attachment_at_path(
+        &mut self,
+        tab_kind: &TabKind,
+        path: NestedReplyPath,
+        attachment_idx: usize,
         filters: &[FilterRule],
         require_visible_if_root: bool,
     ) -> MediaToggleOutcome {
@@ -4784,14 +5587,16 @@ impl TabSession {
                 && self.thread_data().is_none()
                 && self.merged_posts().is_empty()
             {
-                self.stream.toggle_media_expanded(root_no, sub_key);
+                self.stream
+                    .toggle_attachment_expanded(root_no, sub_key, attachment_idx);
                 self.invalidate_post_layout(root_no);
                 return MediaToggleOutcome::Collapsed;
             }
             return MediaToggleOutcome::None;
         };
 
-        if !post.has_file() {
+        let att_count = post.attachment_count();
+        if att_count == 0 {
             return MediaToggleOutcome::None;
         }
 
@@ -4803,20 +5608,30 @@ impl TabSession {
             return MediaToggleOutcome::None;
         }
 
-        if post.is_video() {
+        let clamped_idx = attachment_idx.min(att_count - 1);
+        if att_count >= 2 {
+            self.set_active_attachment_at_path(path.clone(), clamped_idx);
+        }
+        let Some(att_post) = post.single_attachment_post(clamped_idx) else {
+            return MediaToggleOutcome::None;
+        };
+
+        if att_post.is_video() {
             return MediaToggleOutcome::OpenVideo {
-                post,
+                post: att_post,
                 thread_no,
                 board_code,
             };
         }
 
-        let is_now_expanded = self.stream.toggle_media_expanded(root_no, sub_key);
+        let is_now_expanded = self
+            .stream
+            .toggle_attachment_expanded(root_no, sub_key, clamped_idx);
         self.invalidate_post_layout(root_no);
         self.set_pending_media_check(path);
         if is_now_expanded {
             MediaToggleOutcome::ExpandedImage {
-                post,
+                post: att_post,
                 thread_no,
                 board_code,
             }
@@ -4825,26 +5640,60 @@ impl TabSession {
         }
     }
 
-    /// Returns the active [`bough_core::MediaExpansionMode`] (`Thumbnail`, `Fit`, or `FullResolution`)
-    /// for `path`.
+    /// Returns the [`bough_core::MediaExpansionMode`] (`Thumbnail`, `Fit`, or `FullResolution`)
+    /// for attachment `0` at `path`.
     pub fn media_expansion_mode_at_path(&self, path: &[u64]) -> bough_core::MediaExpansionMode {
+        self.attachment_expansion_mode_at_path(path, 0)
+    }
+
+    /// Returns the [`bough_core::MediaExpansionMode`] (`Thumbnail`, `Fit`, or `FullResolution`)
+    /// for `attachment_idx` at `path`.
+    pub fn attachment_expansion_mode_at_path(
+        &self,
+        path: &[u64],
+        attachment_idx: usize,
+    ) -> bough_core::MediaExpansionMode {
         let Some(&root_no) = path.first() else {
             return bough_core::MediaExpansionMode::Thumbnail;
         };
         if path.len() == 1 {
-            self.stream.root_media_expansion_mode(root_no)
+            self.stream
+                .attachment_expansion_mode(root_no, None, attachment_idx)
         } else {
             self.stream
-                .media_expansion_mode(root_no, Some(&path.to_vec()))
+                .attachment_expansion_mode(root_no, Some(&path.to_vec()), attachment_idx)
         }
     }
 
-    /// Toggles `Fit ↔ FullResolution` (`1:1`) zoom for `path` (expanding directly to
-    /// `FullResolution` if currently a `Thumbnail`) on `Thread`, `Container`, and `Archive` tabs.
+    /// Toggles `Fit ↔ FullResolution` (`1:1`) zoom for the active attachment at `path` (expanding
+    /// directly to `FullResolution` if currently a `Thumbnail`) on `Thread`, `Container`, and `Archive` tabs.
     pub fn toggle_media_zoom_at_path(
         &mut self,
         tab_kind: &TabKind,
         path: NestedReplyPath,
+        filters: &[FilterRule],
+        require_visible_if_root: bool,
+    ) -> MediaToggleOutcome {
+        let att_idx = path
+            .last()
+            .and_then(|&post_no| self.post_with_context_by_no(tab_kind, post_no))
+            .map(|(p, _, _)| self.active_attachment_at_path(&path, p.attachment_count()))
+            .unwrap_or(0);
+        self.toggle_attachment_zoom_at_path(
+            tab_kind,
+            path,
+            att_idx,
+            filters,
+            require_visible_if_root,
+        )
+    }
+
+    /// Toggles `Fit ↔ FullResolution` (`1:1`) zoom for `attachment_idx` at `path`.
+    pub fn toggle_attachment_zoom_at_path(
+        &mut self,
+        tab_kind: &TabKind,
+        path: NestedReplyPath,
+        attachment_idx: usize,
         filters: &[FilterRule],
         require_visible_if_root: bool,
     ) -> MediaToggleOutcome {
@@ -4866,14 +5715,8 @@ impl TabSession {
         else {
             return MediaToggleOutcome::None;
         };
-        if !post.has_file() || post.is_video() {
-            return MediaToggleOutcome::None;
-        }
-        let is_gif = post
-            .ext
-            .as_deref()
-            .is_some_and(|e| e.eq_ignore_ascii_case(".gif"));
-        if is_gif {
+        let att_count = post.attachment_count();
+        if att_count == 0 {
             return MediaToggleOutcome::None;
         }
         if require_visible_if_root
@@ -4884,13 +5727,33 @@ impl TabSession {
             return MediaToggleOutcome::None;
         }
 
+        let clamped_idx = attachment_idx.min(att_count - 1);
+        if att_count >= 2 {
+            self.set_active_attachment_at_path(path.clone(), clamped_idx);
+        }
+        let Some(att_post) = post.single_attachment_post(clamped_idx) else {
+            return MediaToggleOutcome::None;
+        };
+        if att_post.is_video() {
+            return MediaToggleOutcome::None;
+        }
+        let is_gif = att_post
+            .ext
+            .as_deref()
+            .is_some_and(|e| e.eq_ignore_ascii_case(".gif"));
+        if is_gif {
+            return MediaToggleOutcome::None;
+        }
+
         let sub_key = (path.len() > 1).then(|| path.clone());
-        let mode = self.stream.toggle_media_zoom(root_no, sub_key);
+        let mode = self
+            .stream
+            .toggle_attachment_zoom(root_no, sub_key, clamped_idx);
         self.invalidate_post_layout(root_no);
         self.set_pending_media_check(path);
         match mode {
             bough_core::MediaExpansionMode::FullResolution => MediaToggleOutcome::ExpandedImage {
-                post,
+                post: att_post,
                 thread_no,
                 board_code,
             },
@@ -4898,19 +5761,138 @@ impl TabSession {
         }
     }
 
-    /// Toggles inline expansion for all non-video image/GIF posts in the active `Thread`, `Container`, or `Archive`.
+    /// Cycles the active [`PostAttachment`] (`0..N`) on the focused post or inline nested reply
+    /// (`}` / `{` / `Shift+]` / `Shift+[` / `Shift+Right` / `Shift+Left`), or steps to the next/prev
+    /// `Gallery` attachment tile when in `Gallery` mode.
+    pub fn cycle_active_attachment(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        forward: bool,
+    ) -> SessionTransition {
+        if self.view_mode == ThreadViewMode::Gallery
+            && matches!(
+                tab_kind,
+                TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
+            )
+        {
+            return if forward {
+                self.navigate_next(tab_kind, filters)
+            } else {
+                self.navigate_prev(tab_kind, filters)
+            };
+        }
+
+        let Some((post, _, _)) = self.focused_post_with_context(tab_kind, filters) else {
+            return SessionTransition::default();
+        };
+        let count = post.attachment_count();
+        if count < 2 {
+            return SessionTransition::default();
+        }
+        let path: NestedReplyPath = if let Some(nested) = self.focused_nested_path() {
+            nested.to_vec()
+        } else if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. })) {
+            vec![post.no]
+        } else {
+            vec![post.stream_key()]
+        };
+        let cur = self.active_attachment_at_path(&path, count);
+        let next = if forward {
+            (cur + 1) % count
+        } else {
+            cur.checked_sub(1).unwrap_or(count - 1)
+        };
+        self.set_active_attachment_at_path(path, next);
+        SessionTransition::default()
+    }
+
+    /// Expands or collapses all non-video image/GIF attachments (`0..N`) on the currently focused
+    /// post or inline nested reply (`Alt+e`), returning narrowed `(Post, thread_no, board_code)`
+    /// entries for newly expanded attachments that require original downloads.
+    pub fn toggle_focused_post_all_attachments(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+    ) -> Vec<(Post, u64, String)> {
+        let Some((post, thread_no, board_code)) = self.focused_post_with_context(tab_kind, filters)
+        else {
+            return Vec::new();
+        };
+        let count = post.attachment_count();
+        if count == 0 {
+            return Vec::new();
+        }
+        let path: NestedReplyPath = if let Some(nested) = self.focused_nested_path() {
+            nested.to_vec()
+        } else if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. })) {
+            vec![post.no]
+        } else {
+            vec![post.stream_key()]
+        };
+        let Some(&root_no) = path.first() else {
+            return Vec::new();
+        };
+        let sub_key = (path.len() > 1).then(|| path.clone());
+        let non_video_indices: Vec<usize> = (0..count)
+            .filter(|&idx| post.attachment_at(idx).is_some_and(|a| !a.is_video()))
+            .collect();
+        if non_video_indices.is_empty() {
+            return Vec::new();
+        }
+        let all_expanded = non_video_indices
+            .iter()
+            .all(|&idx| self.stream.is_attachment_expanded(root_no, sub_key.as_ref(), idx));
+
+        let mut downloads = Vec::new();
+        if all_expanded {
+            for idx in non_video_indices {
+                self.stream
+                    .set_attachment_expanded(root_no, sub_key.clone(), idx, false);
+            }
+        } else {
+            for idx in non_video_indices {
+                self.stream
+                    .set_attachment_expanded(root_no, sub_key.clone(), idx, true);
+                if let Some(ap) = post.single_attachment_post(idx) {
+                    downloads.push((ap, thread_no, board_code.clone()));
+                }
+            }
+        }
+        self.invalidate_post_layout(root_no);
+        self.set_pending_media_check(path);
+        downloads
+    }
+
+    /// Toggles inline expansion for all non-video image/GIF attachments across the active `Thread`, `Container`, or `Archive`.
     /// Returns the list of `(Post, thread_no, board_code)` that need original downloads.
     pub fn toggle_all_inline_media(&mut self, tab_kind: &TabKind) -> Vec<(Post, u64, String)> {
         if let Some(stream) = self.post_stream(tab_kind) {
-            let all_images: Vec<u64> = stream
-                .iter()
-                .filter(|item| item.post.has_file() && !item.post.is_video())
-                .map(|item| item.post.stream_key())
-                .collect();
-            let all_already_expanded = !all_images.is_empty()
-                && all_images
+            let mut expandable_slots: Vec<(u64, usize)> = Vec::new();
+            let mut all_download_slots: Vec<(Post, u64, String)> = Vec::new();
+            for item in stream.iter() {
+                let count = item.post.attachment_count();
+                if count == 0 {
+                    continue;
+                }
+                let pk = item.post.stream_key();
+                for att_idx in 0..count {
+                    if item
+                        .post
+                        .attachment_at(att_idx)
+                        .is_some_and(|a| !a.is_video())
+                    {
+                        expandable_slots.push((pk, att_idx));
+                    }
+                    if let Some(ap) = item.post.single_attachment_post(att_idx) {
+                        all_download_slots.push((ap, item.thread_no, item.board_code.to_string()));
+                    }
+                }
+            }
+            let all_already_expanded = !expandable_slots.is_empty()
+                && expandable_slots
                     .iter()
-                    .all(|&no| self.stream.is_root_media_expanded(no));
+                    .all(|&(no, att_idx)| self.stream.is_attachment_expanded(no, None, att_idx));
             let focused_post_no = self
                 .focused_nested_path()
                 .and_then(|p| p.first().copied())
@@ -4920,29 +5902,16 @@ impl TabSession {
                         .map(|item| item.post.stream_key())
                 })
                 .or_else(|| stream.get(0).map(|item| item.post.stream_key()));
+
             let downloads: Vec<(Post, u64, String)> = if all_already_expanded {
+                self.stream.clear_expanded_media();
                 Vec::new()
             } else {
-                stream
-                    .iter()
-                    .filter(|item| item.post.has_file())
-                    .map(|item| {
-                        (
-                            item.post.clone(),
-                            item.thread_no,
-                            item.board_code.to_string(),
-                        )
-                    })
-                    .collect()
-            };
-
-            if all_already_expanded {
-                self.stream.clear_expanded_media();
-            } else {
-                for no in all_images {
-                    self.stream.set_media_expanded(no, None, true);
+                for (no, att_idx) in expandable_slots {
+                    self.stream.set_attachment_expanded(no, None, att_idx, true);
                 }
-            }
+                all_download_slots
+            };
             self.invalidate_all_layouts();
 
             if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container)
@@ -5172,13 +6141,18 @@ impl TabSession {
         match self.catalog_sort() {
             CatalogSort::BumpOrder => {}
             CatalogSort::Date => {
-                list.sort_by_key(|a| std::cmp::Reverse(a.time));
+                list.sort_by_key(|a| {
+                    std::cmp::Reverse((
+                        if a.time_is_bump_fallback { 0 } else { a.time },
+                        a.no,
+                    ))
+                });
             }
             CatalogSort::Replies => {
-                list.sort_by_key(|a| std::cmp::Reverse(a.replies.unwrap_or(0)));
+                list.sort_by_key(|a| std::cmp::Reverse((a.replies.unwrap_or(0), a.no)));
             }
             CatalogSort::Images => {
-                list.sort_by_key(|a| std::cmp::Reverse(a.images.unwrap_or(0)));
+                list.sort_by_key(|a| std::cmp::Reverse((a.images.unwrap_or(0), a.no)));
             }
         }
 
@@ -5298,8 +6272,45 @@ impl TabSession {
         }
     }
 
+    /// Projects visible `Gallery` tiles (`1` tile per [`crate::model::api::post::PostAttachment`])
+    /// across `stream`.
+    pub fn visible_gallery_tiles<'a>(
+        &self,
+        stream: &'a PostStream<'a>,
+        default_board: &str,
+        filters: &[FilterRule],
+    ) -> Vec<GalleryTileRef<'a>> {
+        let vis = self.stream_visibility(default_board, filters);
+        let mut tiles = Vec::with_capacity(vis.visible_indices.len());
+        for &idx in &vis.visible_indices {
+            let Some(item) = stream.get(idx) else {
+                continue;
+            };
+            let count = item.post.attachment_count();
+            if count == 0 {
+                continue;
+            }
+            let pk = item.post.stream_key();
+            for att_idx in 0..count {
+                tiles.push(GalleryTileRef {
+                    item,
+                    attachment_idx: att_idx,
+                    attachment_count: count,
+                    tile_key: Self::gallery_tile_item_key(pk, att_idx),
+                });
+            }
+        }
+        tiles
+    }
+
     /// Advances focus to the next visible item in the active `PostStream` or `Catalog` (`j`).
     pub fn navigate_next(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> SessionTransition {
+        if self.archive_site_picker_open() {
+            let total = 1 + self.archive_sites().len();
+            let s = self.archive_session_mut();
+            s.site_picker_idx = (s.site_picker_idx + 1) % total;
+            return SessionTransition::default();
+        }
         if self.archive_board_picker_open() {
             let total = 1 + self.archive_boards().len();
             let s = self.archive_session_mut();
@@ -5321,6 +6332,40 @@ impl TabSession {
             };
         }
         let cur_i = self.stream.focused_idx.min(total_items - 1);
+        if self.view_mode == ThreadViewMode::Gallery
+            && matches!(
+                tab_kind,
+                TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
+            )
+        {
+            let default_board = match tab_kind {
+                TabKind::View(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
+                _ => "",
+            };
+            let vis = self.stream_visibility(default_board, filters);
+            let cur_vis = vis.visible_indices.binary_search(&cur_i).is_ok();
+            if cur_vis
+                && let Some((pk, count)) = self
+                    .post_stream(tab_kind)
+                    .and_then(|s| s.get(cur_i))
+                    .map(|it| (it.post.stream_key(), it.post.attachment_count()))
+            {
+                let cur_att = self.active_attachment_at_path(&[pk], count);
+                if cur_att + 1 < count {
+                    let next_att = cur_att + 1;
+                    self.set_active_attachment_at_path(vec![pk], next_att);
+                    let tile_key = Self::gallery_tile_item_key(pk, next_att);
+                    return self.apply_scroll_target_transition(
+                        tab_kind,
+                        bough_core::StreamScrollTarget::FocusStep {
+                            index: tile_key as usize,
+                            sub_key: None,
+                            is_down: true,
+                        },
+                    );
+                }
+            }
+        }
         let next_idx = if matches!(
             tab_kind,
             TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
@@ -5348,6 +6393,14 @@ impl TabSession {
         };
         if let Some(idx) = next_idx {
             self.stream.focused_idx = idx;
+            if self.view_mode == ThreadViewMode::Gallery
+                && let Some(pk) = self
+                    .post_stream(tab_kind)
+                    .and_then(|s| s.get(idx))
+                    .map(|it| it.post.stream_key())
+            {
+                self.set_active_attachment_at_path(vec![pk], 0);
+            }
             if !matches!(
                 tab_kind,
                 TabKind::View(ChanRoute::Catalog { .. }) | TabKind::View(ChanRoute::Archive { .. })
@@ -5363,10 +6416,15 @@ impl TabSession {
                 }
             }
             if let Some(item_no) = self.stream_item_id_at(idx, tab_kind, filters) {
+                let target_no = if self.view_mode == ThreadViewMode::Gallery {
+                    Self::gallery_tile_item_key(item_no, 0)
+                } else {
+                    item_no
+                };
                 return self.apply_scroll_target_transition(
                     tab_kind,
                     bough_core::StreamScrollTarget::FocusStep {
-                        index: item_no as usize,
+                        index: target_no as usize,
                         sub_key: None,
                         is_down: true,
                     },
@@ -5389,6 +6447,15 @@ impl TabSession {
 
     /// Moves focus to the previous visible item in the active `PostStream` or `Catalog` (`k`).
     pub fn navigate_prev(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> SessionTransition {
+        if self.archive_site_picker_open() {
+            let total = 1 + self.archive_sites().len();
+            let s = self.archive_session_mut();
+            s.site_picker_idx = s
+                .site_picker_idx
+                .checked_sub(1)
+                .unwrap_or(total.saturating_sub(1));
+            return SessionTransition::default();
+        }
         if self.archive_board_picker_open() {
             let total = 1 + self.archive_boards().len();
             let s = self.archive_session_mut();
@@ -5411,6 +6478,41 @@ impl TabSession {
             return SessionTransition::default();
         }
         let total_items = self.stream_item_len(tab_kind, filters);
+        if total_items > 0
+            && self.view_mode == ThreadViewMode::Gallery
+            && matches!(
+                tab_kind,
+                TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
+            )
+        {
+            let cur_i = self.stream.focused_idx.min(total_items - 1);
+            let default_board = match tab_kind {
+                TabKind::View(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
+                _ => "",
+            };
+            let vis = self.stream_visibility(default_board, filters);
+            if vis.visible_indices.binary_search(&cur_i).is_ok()
+                && let Some((pk, count)) = self
+                    .post_stream(tab_kind)
+                    .and_then(|s| s.get(cur_i))
+                    .map(|it| (it.post.stream_key(), it.post.attachment_count()))
+            {
+                let cur_att = self.active_attachment_at_path(&[pk], count);
+                if cur_att > 0 {
+                    let prev_att = cur_att - 1;
+                    self.set_active_attachment_at_path(vec![pk], prev_att);
+                    let tile_key = Self::gallery_tile_item_key(pk, prev_att);
+                    return self.apply_scroll_target_transition(
+                        tab_kind,
+                        bough_core::StreamScrollTarget::FocusStep {
+                            index: tile_key as usize,
+                            sub_key: None,
+                            is_down: false,
+                        },
+                    );
+                }
+            }
+        }
         let bound = self.stream.focused_idx.min(total_items);
         let prev_idx = if total_items > 0 && self.stream.focused_idx > 0 {
             if matches!(
@@ -5433,6 +6535,16 @@ impl TabSession {
         };
         if let Some(idx) = prev_idx {
             self.stream.focused_idx = idx;
+            let mut gallery_last_att = 0usize;
+            if self.view_mode == ThreadViewMode::Gallery
+                && let Some((pk, count)) = self
+                    .post_stream(tab_kind)
+                    .and_then(|s| s.get(idx))
+                    .map(|it| (it.post.stream_key(), it.post.attachment_count()))
+            {
+                gallery_last_att = count.saturating_sub(1);
+                self.set_active_attachment_at_path(vec![pk], gallery_last_att);
+            }
             if !matches!(
                 tab_kind,
                 TabKind::View(ChanRoute::Catalog { .. }) | TabKind::View(ChanRoute::Archive { .. })
@@ -5440,10 +6552,15 @@ impl TabSession {
                 self.set_focused_nested_path(None);
             }
             if let Some(item_no) = self.stream_item_id_at(idx, tab_kind, filters) {
+                let target_no = if self.view_mode == ThreadViewMode::Gallery {
+                    Self::gallery_tile_item_key(item_no, gallery_last_att)
+                } else {
+                    item_no
+                };
                 return self.apply_scroll_target_transition(
                     tab_kind,
                     bough_core::StreamScrollTarget::FocusStep {
-                        index: item_no as usize,
+                        index: target_no as usize,
                         sub_key: None,
                         is_down: false,
                     },
@@ -5473,6 +6590,14 @@ impl TabSession {
         }
         if let Some(first_idx) = self.first_visible_stream_idx(tab_kind, filters) {
             self.stream.focused_idx = first_idx;
+            if self.view_mode == ThreadViewMode::Gallery
+                && let Some(pk) = self
+                    .post_stream(tab_kind)
+                    .and_then(|s| s.get(first_idx))
+                    .map(|it| it.post.stream_key())
+            {
+                self.set_active_attachment_at_path(vec![pk], 0);
+            }
         } else if matches!(
             tab_kind,
             TabKind::Container
@@ -5497,6 +6622,14 @@ impl TabSession {
                 }
                 if let Some(idx) = self.last_visible_stream_idx(tab_kind, filters) {
                     self.stream.focused_idx = idx;
+                    if self.view_mode == ThreadViewMode::Gallery
+                        && let Some((pk, count)) = self
+                            .post_stream(tab_kind)
+                            .and_then(|s| s.get(idx))
+                            .map(|it| (it.post.stream_key(), it.post.attachment_count()))
+                    {
+                        self.set_active_attachment_at_path(vec![pk], count.saturating_sub(1));
+                    }
                 }
                 self.unread_count = 0;
                 self.unread_you_count = 0;
@@ -5508,6 +6641,14 @@ impl TabSession {
             TabKind::Container => {
                 if let Some(idx) = self.last_visible_stream_idx(tab_kind, filters) {
                     self.stream.focused_idx = idx;
+                    if self.view_mode == ThreadViewMode::Gallery
+                        && let Some((pk, count)) = self
+                            .post_stream(tab_kind)
+                            .and_then(|s| s.get(idx))
+                            .map(|it| (it.post.stream_key(), it.post.attachment_count()))
+                    {
+                        self.set_active_attachment_at_path(vec![pk], count.saturating_sub(1));
+                    }
                 } else if !self.merged_posts().is_empty() {
                     self.stream.focused_idx = self.merged_posts().len() - 1;
                 }
@@ -6149,7 +7290,7 @@ impl TabSession {
 
     /// Returns all visible post indices in the active Thread or Container stream that are `(You)` posts or quote a `(You)` post.
     pub fn visible_you_reply_indices(&self, tab_kind: &TabKind, filters: &[FilterRule]) -> Vec<usize> {
-        if self.you_posts.is_empty() {
+        if self.you_map.flat_you_posts.is_empty() && self.you_map.by_site_board.is_empty() {
             return Vec::new();
         }
         if !matches!(
@@ -6498,10 +7639,163 @@ impl TabSession {
         (is_dead, self.unread_count, None, is_initial_load)
     }
 
-    /// Consumes the one-shot flag indicating that the most recent thread refresh advanced
-    /// `focused_idx` to the new tail because bottom auto-scroll was enabled and the tab was at the bottom.
-    pub fn take_followed_bottom_on_refresh(&mut self) -> bool {
-        std::mem::take(&mut self.followed_bottom_on_refresh)
+    /// Unified thread ingestion domain transition consolidating `CachedDisk`, `RemoteSynced`, and
+    /// `DirectSeed` phases into a single cohesive [`TabSession`] method returning [`SessionTransition`].
+    pub fn ingest_thread(
+        &mut self,
+        incoming: Thread,
+        params: ThreadIngestParams<'_>,
+    ) -> SessionTransition {
+        use bough_runtime::ScrollOp;
+        use crate::model::repository::IngestionPhase;
+
+        let thread = if params.merge_ghosts {
+            self.merge_in_flight_ghost_posts(incoming)
+        } else {
+            incoming
+        };
+
+        self.set_cf_challenge(None);
+        self.set_show_archive_subposts(params.show_archive_subposts);
+
+        let route_board_tno = match params.tab_kind {
+            TabKind::View(ChanRoute::Thread {
+                board_code,
+                thread_no,
+                ..
+            }) => Some((board_code.as_str(), params.actual_thread_no.unwrap_or(*thread_no))),
+            _ => None,
+        };
+        let auto_title = route_board_tno.map(|(b, tno)| thread.default_tab_title(b, tno));
+
+        match params.phase {
+            IngestionPhase::CachedDisk {
+                needs_remote_catchup,
+            } => {
+                if thread.is_dead() {
+                    self.mark_dead();
+                }
+                self.set_thread_data(Some(thread));
+                let pending_target_post = self.pending_target_post();
+                let target_idx = pending_target_post.and_then(|target_post| {
+                    self.thread_data()
+                        .and_then(|t| t.find_post_with_index(target_post))
+                        .map(|(idx, _)| (target_post, idx))
+                });
+                let scroll = if let Some((target_post, idx)) = target_idx {
+                    let _ = self.take_pending_target_post();
+                    self.focus_item(idx);
+                    let tr =
+                        self.focus_and_align_post_body(params.tab_kind, target_post, None, false);
+                    self.ensure_focused_visible(params.tab_kind, params.filters);
+                    tr.scroll
+                } else {
+                    if !needs_remote_catchup {
+                        let _ = self.take_pending_target_post();
+                    }
+                    self.ensure_focused_visible(params.tab_kind, params.filters);
+                    params
+                        .is_active_tab
+                        .then(|| ScrollOp::ScrollToY(self.scroll_y()))
+                };
+                SessionTransition {
+                    scroll,
+                    badge: Some(self.tab_badge(params.extra_dead)),
+                    auto_title,
+                }
+            }
+            IngestionPhase::RemoteSynced | IngestionPhase::DirectSeed => {
+                let (_is_dead, _unread, target_post, is_initial_load) = self
+                    .apply_loaded_thread_with_scroll_prefs(
+                        thread,
+                        params.is_active_tab,
+                        params.node_unread,
+                        params.auto_scroll_at_bottom,
+                        params.auto_scroll_background_at_bottom,
+                    );
+                let followed_bottom = std::mem::take(&mut self.followed_bottom_on_refresh);
+                let badge = Some(self.tab_badge(params.extra_dead));
+                if !params.is_auto_update
+                    && let Some(item_no) = target_post
+                {
+                    let scroll = self
+                        .focus_and_align_post_body(params.tab_kind, item_no, None, false)
+                        .scroll;
+                    return SessionTransition {
+                        scroll,
+                        badge,
+                        auto_title,
+                    };
+                }
+                self.ensure_focused_visible(params.tab_kind, params.filters);
+                let scroll = if followed_bottom {
+                    Some(ScrollOp::SnapBottom)
+                } else if !params.is_auto_update && is_initial_load {
+                    Some(ScrollOp::ScrollToY(0.0))
+                } else {
+                    None
+                };
+                SessionTransition {
+                    scroll,
+                    badge,
+                    auto_title,
+                }
+            }
+        }
+    }
+
+    /// Unified thread fetch error transition handling `CloudflareChallenge` banners, `404` dead marking,
+    /// and local cache fallback when no thread is loaded yet.
+    pub fn ingest_thread_error(
+        &mut self,
+        error: &crate::model::api::ChanTaskError,
+        fallback_cached: Option<Thread>,
+        params: ThreadIngestParams<'_>,
+    ) -> SessionTransition {
+        self.set_is_auto_updating(false);
+        self.reset_refresh_timer();
+
+        if let crate::model::api::ChanTaskError::CloudflareChallenge {
+            domain,
+            url,
+            message,
+        } = error
+        {
+            self.set_cf_challenge(Some(CloudflareChallengeBanner {
+                domain: domain.clone(),
+                url: url.clone(),
+                message: message.clone(),
+            }));
+            return SessionTransition::default();
+        }
+
+        let is_404 = error.is_not_found();
+        if is_404 {
+            self.mark_dead();
+        }
+
+        let mut auto_title = None;
+        if !params.is_private
+            && self.thread_data().is_none()
+            && let Some(cached) = fallback_cached
+        {
+            if let TabKind::View(ChanRoute::Thread {
+                board_code,
+                thread_no,
+                ..
+            }) = params.tab_kind
+            {
+                let actual_tno = params.actual_thread_no.unwrap_or(*thread_no);
+                auto_title = Some(cached.default_tab_title(board_code, actual_tno));
+            }
+            self.set_thread_data(Some(cached));
+        }
+
+        SessionTransition {
+            scroll: None,
+            badge: is_404.then(|| self.tab_badge(params.extra_dead)),
+            auto_title,
+        }
     }
 
     /// Consumes the deferred snap-to-bottom flag set when a background tab followed new posts at
@@ -6515,10 +7809,29 @@ impl TabSession {
     pub fn build_merged_posts(
         threads: impl IntoIterator<Item = (String, u64, Thread)>,
     ) -> Vec<MergedPostItem> {
+        Self::build_merged_posts_with_sites(threads.into_iter().map(|(board_code, thread_no, t)| {
+            let site_id = t
+                .posts
+                .first()
+                .and_then(|p| p.site_id.clone())
+                .unwrap_or_else(crate::model::api::SiteId::four_chan);
+            (site_id, board_code, thread_no, t)
+        }))
+    }
+
+    /// Chronologically merges and deduplicates posts from mixed-site child threads into `Vec<MergedPostItem>`.
+    pub fn build_merged_posts_with_sites(
+        threads: impl IntoIterator<Item = (crate::model::api::SiteId, String, u64, Thread)>,
+    ) -> Vec<MergedPostItem> {
         let mut combined: Vec<MergedPostItem> = Vec::new();
-        for (board_code, thread_no, thread) in threads {
-            for post in thread.posts {
+        for (site_id, board_code, thread_no, thread) in threads {
+            for mut post in thread.posts {
+                let eff_site = post.site_id.clone().unwrap_or_else(|| site_id.clone());
+                if post.site_id.is_none() {
+                    post.site_id = Some(eff_site.clone());
+                }
                 combined.push(MergedPostItem {
+                    site_id: eff_site,
                     post,
                     board_code: board_code.clone(),
                     thread_no,
@@ -6526,7 +7839,14 @@ impl TabSession {
             }
         }
         combined.sort_by_key(|i| (i.post.time, i.post.no, i.post.subnum));
-        combined.dedup_by_key(|i| (i.board_code.clone(), i.thread_no, i.post.stream_key()));
+        combined.dedup_by_key(|i| {
+            (
+                i.site_id.clone(),
+                i.board_code.clone(),
+                i.thread_no,
+                i.post.stream_key(),
+            )
+        });
         combined
     }
 
@@ -6561,17 +7881,19 @@ impl TabSession {
             reached.min(total_posts.saturating_sub(1))
         };
 
-        let mut remaining_in_container: HashMap<(String, u64), usize> = HashMap::new();
+        let mut remaining_in_container: HashMap<(crate::model::api::SiteId, String, u64), usize> =
+            HashMap::new();
         if max_reached + 1 < total_posts {
             for item in &merged_posts[(max_reached + 1)..] {
-                let key = (item.board_code.clone(), item.thread_no);
+                let key = (item.site_id.clone(), item.board_code.clone(), item.thread_no);
                 *remaining_in_container.entry(key).or_insert(0) += 1;
             }
         }
 
-        let mut max_seen_per_thread: HashMap<(String, u64), u64> = HashMap::new();
+        let mut max_seen_per_thread: HashMap<(crate::model::api::SiteId, String, u64), u64> =
+            HashMap::new();
         for item in &merged_posts[..=max_reached] {
-            let key = (item.board_code.clone(), item.thread_no);
+            let key = (item.site_id.clone(), item.board_code.clone(), item.thread_no);
             let entry = max_seen_per_thread.entry(key).or_insert(item.post.no);
             if item.post.no > *entry {
                 *entry = item.post.no;
@@ -6913,11 +8235,13 @@ pub(crate) fn is_catalog_thread_visible_compiled(
             deleted: None,
             archived: None,
             archived_on: None,
+            site_id: thread.site_id.clone(),
+            origin_board: thread.origin_board.clone(),
             ..Default::default()
         };
 
         for rule in filters {
-            if rule.hide && rule.matches(&dummy_op, board_code) {
+            if rule.hide && rule.matches(&dummy_op, thread.effective_board(board_code)) {
                 return false;
             }
         }
@@ -7207,13 +8531,17 @@ mod tests {
             .expect("progress should exist");
         assert!(!progress.is_at_bottom);
         assert_eq!(
-            progress.max_seen_per_thread.get(&("g".to_string(), 100)),
+            progress.max_seen_per_thread.get(&(
+                crate::model::api::SiteId::four_chan(),
+                "g".to_string(),
+                100,
+            )),
             Some(&101)
         );
         assert_eq!(
             progress
                 .remaining_in_container
-                .get(&("g".to_string(), 100)),
+                .get(&(crate::model::api::SiteId::four_chan(), "g".to_string(), 100)),
             Some(&2)
         );
 
@@ -7566,7 +8894,10 @@ mod tests {
         session.set_archive_full_media_only(true);
         session.set_in_page_search_query("match token".to_string());
         session.focus_item(0); // #500 is hidden when archive_full_media_only == true
-        let kind = TabKind::View(ChanRoute::Archive { board_code: None });
+        let kind = TabKind::View(ChanRoute::Archive {
+            board_code: None,
+            site: None,
+        });
 
         session.ensure_focused_visible(&kind, &[]);
         assert_eq!(session.focused_idx(), 1);
@@ -7830,7 +9161,12 @@ mod tests {
             set_cookies: Vec::new(),
         };
         session.apply_submission_outcome(Ok(&sub_outcome), "pw_sub", false);
-        session.you_posts.insert(104, "pw_ghost".to_string());
+        session.record_live_you_post_for_site(
+            &crate::model::api::SiteId::four_chan(),
+            Some("g"),
+            104,
+            "pw_ghost",
+        );
 
         // Remote update arrives without GhostPost #104 and with new reply #106 quoting >>102 (manual You)
         let mut remote_update = sample_thread();

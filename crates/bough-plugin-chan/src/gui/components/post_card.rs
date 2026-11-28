@@ -10,8 +10,8 @@ pub use bough_iced::media::{
 };
 use bough_iced::theme::{AppPalette, contrast_text_on_color};
 use bough_iced::{
-    IcedTextMeasurer, UniversalCard, UniversalCardSpec, compute_universal_card_geometry,
-    compute_universal_card_width, measure_exact_text_size,
+    IcedMediaItem, IcedTextMeasurer, UniversalCard, UniversalCardSpec,
+    compute_universal_card_geometry, compute_universal_card_width, measure_exact_text_size,
 };
 use iced::Widget;
 use iced::widget::text::Wrapping;
@@ -22,7 +22,8 @@ pub use crate::core::geometry::{
     POST_BADGE_BASE_FONT_PT, POST_BADGE_BASE_H_PADDING_PX, PostBadgeKind, PostCardSpecParams,
     PostHeaderBadge, PostHeaderSpecParams, StreamPostGeometryParams, build_post_header_specs,
     build_post_universal_card_spec, compute_stream_post_card_geometry_with_measurer,
-    format_filesize, format_post_file_info, post_badge_metrics, post_media_spec_from_metadata,
+    format_filesize, format_post_all_file_infos, format_post_file_info, format_post_file_infos,
+    post_all_media_specs_from_session, post_badge_metrics, post_media_spec_from_metadata,
     project_post_status_badges, source_thread_badge, stream_item_cache_key,
 };
 use crate::gui::components::ViewContext;
@@ -32,32 +33,65 @@ use crate::model::settings::PostCardWidthMode;
 
 /// Unique widget ID for a post's media element to allow accurate viewport targeting and auto-scrolling.
 pub fn post_media_id(path: &[u64]) -> Id {
+    post_attachment_media_id(path, 0)
+}
+
+/// Unique widget ID for `attachment_idx` (`0..N`) on a post's media slot.
+pub fn post_attachment_media_id(path: &[u64], attachment_idx: usize) -> Id {
     let path_str = path
         .iter()
         .map(u64::to_string)
         .collect::<Vec<_>>()
         .join("_");
-    Id::from(format!("post_media_{}", path_str))
+    if attachment_idx == 0 {
+        Id::from(format!("post_media_{}", path_str))
+    } else {
+        Id::from(format!("post_media_{}_att_{}", path_str, attachment_idx))
+    }
 }
 
 /// Unique widget ID for a post's `[1:1]` / `[Fit]` media zoom button.
 pub fn post_media_zoom_id(path: &[u64]) -> Id {
+    post_attachment_media_zoom_id(path, 0)
+}
+
+/// Unique widget ID for `attachment_idx`'s `[1:1]` / `[Fit]` media zoom button.
+pub fn post_attachment_media_zoom_id(path: &[u64], attachment_idx: usize) -> Id {
     let path_str = path
         .iter()
         .map(u64::to_string)
         .collect::<Vec<_>>()
         .join("_");
-    Id::from(format!("post_media_zoom_{}", path_str))
+    if attachment_idx == 0 {
+        Id::from(format!("post_media_zoom_{}", path_str))
+    } else {
+        Id::from(format!(
+            "post_media_zoom_{}_att_{}",
+            path_str, attachment_idx
+        ))
+    }
 }
 
 /// Unique widget ID for a post's media-scoped horizontal `Scrollable` in `1:1` full-resolution mode.
 pub fn post_media_hscroll_id(path: &[u64]) -> Id {
+    post_attachment_media_hscroll_id(path, 0)
+}
+
+/// Unique widget ID for `attachment_idx`'s horizontal `Scrollable` in `1:1` full-resolution mode.
+pub fn post_attachment_media_hscroll_id(path: &[u64], attachment_idx: usize) -> Id {
     let path_str = path
         .iter()
         .map(u64::to_string)
         .collect::<Vec<_>>()
         .join("_");
-    Id::from(format!("post_media_hscroll_{}", path_str))
+    if attachment_idx == 0 {
+        Id::from(format!("post_media_hscroll_{}", path_str))
+    } else {
+        Id::from(format!(
+            "post_media_hscroll_{}_att_{}",
+            path_str, attachment_idx
+        ))
+    }
 }
 
 /// Unique widget ID for a `(You)` post's `🗑` delete button container.
@@ -180,27 +214,34 @@ pub fn configure_post_card_media<Message>(
     ctx: ViewContext<'_, '_>,
     req: PostMediaRequest<'_, Message>,
 ) -> CardMedia<Message> {
+    configure_post_attachment_card_media(ctx, req, 0)
+}
+
+/// Configures a [`bough_iced::media::CardMedia`] builder for attachment `attachment_idx` on `req.post`.
+pub fn configure_post_attachment_card_media<Message>(
+    ctx: ViewContext<'_, '_>,
+    req: PostMediaRequest<'_, Message>,
+    attachment_idx: usize,
+) -> CardMedia<Message> {
     let post = req.post;
     let board_code = req.board_code;
     let thread_no = req.thread_no;
     let current_path = req.current_path;
     let expansion_mode = req.expansion_mode;
     let layout_cfg = req.layout;
-    let is_video = post.is_video();
-    let is_gif = post
-        .ext
-        .as_deref()
-        .is_some_and(|e| e.eq_ignore_ascii_case(".gif"));
+
+    let Some(att) = post.attachment_at(attachment_idx) else {
+        return CardMedia::new();
+    };
+    let is_video = att.is_video();
+    let is_gif = att.ext.eq_ignore_ascii_case(".gif") || att.ext.eq_ignore_ascii_case("gif");
     let kind = if is_video {
-        let badge_label = if post
-            .ext
-            .as_deref()
-            .is_some_and(|e| e.eq_ignore_ascii_case(".mp4"))
-        {
-            "▶ MP4".to_string()
-        } else {
-            "▶ WEBM".to_string()
-        };
+        let badge_label =
+            if att.ext.eq_ignore_ascii_case(".mp4") || att.ext.eq_ignore_ascii_case("mp4") {
+                "▶ MP4".to_string()
+            } else {
+                "▶ WEBM".to_string()
+            };
         CardMediaKind::Video { badge_label }
     } else if is_gif {
         CardMediaKind::AnimatedGif
@@ -210,32 +251,24 @@ pub fn configure_post_card_media<Message>(
 
     let thumb_key = ctx.repo.peek_media(
         ctx.is_private,
-        crate::model::repository::MediaQuery::ThreadThumbnail {
-            board: board_code,
-            thread_no,
-            post,
-        },
+        &post.thread_thumb_ref_at(board_code, thread_no, attachment_idx),
     );
     let full_key = if expansion_mode.is_expanded() && !is_video {
         ctx.repo.peek_media(
             ctx.is_private,
-            crate::model::repository::MediaQuery::ThreadOriginal {
-                board: board_code,
-                thread_no,
-                post,
-            },
+            &post.thread_original_ref_at(board_code, thread_no, attachment_idx),
         )
     } else {
         None
     };
 
-    let tn_dims = post.tn_w.zip(post.tn_h).filter(|&(w, h)| w > 0 && h > 0);
-    let natural_dims = post.w.zip(post.h).filter(|&(w, h)| w > 0 && h > 0);
+    let tn_dims = att.tn_w.zip(att.tn_h).filter(|&(w, h)| w > 0 && h > 0);
+    let natural_dims = att.w.zip(att.h).filter(|&(w, h)| w > 0 && h > 0);
 
     CardMedia::new()
-        .id(post_media_id(current_path))
-        .zoom_button_id(post_media_zoom_id(current_path))
-        .hscroll_id(post_media_hscroll_id(current_path))
+        .id(post_attachment_media_id(current_path, attachment_idx))
+        .zoom_button_id(post_attachment_media_zoom_id(current_path, attachment_idx))
+        .hscroll_id(post_attachment_media_hscroll_id(current_path, attachment_idx))
         .thumbnail_maybe(thumb_key)
         .full_media_maybe(full_key)
         .thumbnail_dims(tn_dims)
@@ -258,6 +291,198 @@ pub fn configure_post_card_media<Message>(
         .on_secondary_press_maybe(req.on_open_external)
 }
 
+/// Builds `0..N` file-info sub-header elements and [`IcedMediaItem`] slots across all attachments on `post`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_thread_post_media_items_with_zoom<'a, Message: 'a + Clone>(
+    ctx: ViewContext<'a, '_>,
+    board_code: &str,
+    thread_no: u64,
+    post: &Post,
+    current_path: &[u64],
+    layout: PostMediaLayoutConfig,
+    is_card_focused: bool,
+    for_screenshot: bool,
+    mut make_callbacks: impl FnMut(usize) -> (Option<Message>, Option<Message>, Option<Message>, Option<Message>),
+) -> (Vec<Element<'a, Message>>, Vec<IcedMediaItem<'a, Message>>) {
+    let scale = ctx.font_scale.clamp(0.5, 3.0);
+    let file_infos: Vec<Element<'a, Message>> = format_post_all_file_infos(post)
+        .into_iter()
+        .map(|info_str| {
+            text(info_str)
+                .size((11.0 * scale).round())
+                .color(ctx.palette.text_muted)
+                .boxed()
+        })
+        .collect();
+
+    let att_count = post.attachment_count();
+    if att_count == 0 {
+        return (file_infos, Vec::new());
+    }
+    let active_idx = ctx
+        .tab_state
+        .active_attachment_at_path(current_path, att_count);
+    let mut media_items = Vec::with_capacity(att_count);
+    for att_idx in 0..att_count {
+        let mode = ctx
+            .tab_state
+            .attachment_expansion_mode_at_path(current_path, att_idx);
+        let (on_toggle_media, on_toggle_zoom, on_open_external, on_select) =
+            make_callbacks(att_idx);
+        let card_media = configure_post_attachment_card_media(
+            ctx,
+            PostMediaRequest {
+                board_code,
+                thread_no,
+                post,
+                current_path,
+                expansion_mode: mode,
+                on_toggle_media,
+                on_toggle_zoom,
+                on_open_external,
+                layout,
+            },
+            att_idx,
+        );
+        let built = card_media.build(ctx.media, ctx.palette);
+        let is_active =
+            !for_screenshot && att_count >= 2 && is_card_focused && active_idx == att_idx;
+        media_items.push(IcedMediaItem {
+            element: built.element,
+            should_push_down: built.should_push_down,
+            is_active,
+            on_select: if for_screenshot { None } else { on_select },
+        });
+    }
+    (file_infos, media_items)
+}
+
+/// Builds all `0..N` file-info sub-header elements and [`bough_iced::IcedMediaItem`] slots for
+/// `post` at `current_path`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_post_all_media_items<'a, Message: 'a + Clone>(
+    ctx: ViewContext<'a, '_>,
+    board_code: &'a str,
+    thread_no: u64,
+    post: &Post,
+    current_path: &[u64],
+    layout_cfg: PostMediaLayoutConfig,
+    is_card_focused: bool,
+    for_screenshot: bool,
+    show_file_info: bool,
+    on_toggle_att: impl Fn(usize) -> Option<Message>,
+    on_zoom_att: impl Fn(usize) -> Option<Message>,
+    on_open_external_att: impl Fn(usize) -> Option<Message>,
+    on_select_att: impl Fn(usize) -> Option<Message>,
+) -> (
+    Vec<Element<'a, Message>>,
+    Vec<bough_iced::IcedMediaItem<'a, Message>>,
+) {
+    let scale = ctx.font_scale.clamp(0.5, 3.0);
+    let file_info_els: Vec<Element<'a, Message>> = if show_file_info {
+        format_post_file_infos(post)
+            .into_iter()
+            .map(|s| {
+                text(s)
+                    .size((11.0 * scale).round())
+                    .color(ctx.palette.text_muted)
+                    .boxed()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let atts = post.effective_attachments();
+    let att_count = atts.len();
+    if att_count == 0 {
+        return (file_info_els, Vec::new());
+    }
+
+    let active_att = ctx
+        .tab_state
+        .active_attachment_at_path(current_path, att_count);
+    let mut items = Vec::with_capacity(att_count);
+
+    for (att_idx, att) in atts.iter().enumerate() {
+        let expansion_mode = ctx
+            .tab_state
+            .attachment_expansion_mode_at_path(current_path, att_idx);
+        let is_video = att.is_video();
+        let is_gif = att.ext.eq_ignore_ascii_case(".gif");
+        let kind = if is_video {
+            let badge_label = if att.ext.eq_ignore_ascii_case(".mp4") {
+                "▶ MP4".to_string()
+            } else {
+                "▶ WEBM".to_string()
+            };
+            CardMediaKind::Video { badge_label }
+        } else if is_gif {
+            CardMediaKind::AnimatedGif
+        } else {
+            CardMediaKind::StaticImage
+        };
+
+        let thumb_key = ctx.repo.peek_media(
+            ctx.is_private,
+            &post.thread_thumb_ref_at(board_code, thread_no, att_idx),
+        );
+        let full_key = if expansion_mode.is_expanded() && !is_video {
+            ctx.repo.peek_media(
+                ctx.is_private,
+                &post.thread_original_ref_at(board_code, thread_no, att_idx),
+            )
+        } else {
+            None
+        };
+        let tn_dims = att.tn_w.zip(att.tn_h).filter(|&(w, h)| w > 0 && h > 0);
+        let natural_dims = att.w.zip(att.h).filter(|&(w, h)| w > 0 && h > 0);
+
+        let cm = CardMedia::new()
+            .id(post_attachment_media_id(current_path, att_idx))
+            .zoom_button_id(post_attachment_media_zoom_id(current_path, att_idx))
+            .hscroll_id(post_attachment_media_hscroll_id(current_path, att_idx))
+            .thumbnail_maybe(thumb_key)
+            .full_media_maybe(full_key)
+            .thumbnail_dims(tn_dims)
+            .natural_dims(natural_dims)
+            .kind(kind)
+            .expansion_mode(expansion_mode)
+            .max_thumbnail_box(ctx.max_thumbnail_size)
+            .layout_bounds(
+                layout_cfg.max_inner_width.max(160.0),
+                layout_cfg.max_expanded_height.max(200.0),
+            )
+            .col_gap(layout_cfg.col_gap)
+            .font_scale(ctx.font_scale)
+            .extra_min_text_width(layout_cfg.extra_min_text_width)
+            .image_scaling_mode(ctx.image_scaling_mode)
+            .scale_factor(ctx.scale_factor)
+            .modifiers(ctx.modifiers)
+            .on_toggle_maybe((!for_screenshot).then(|| on_toggle_att(att_idx)).flatten())
+            .on_toggle_zoom_maybe((!for_screenshot).then(|| on_zoom_att(att_idx)).flatten())
+            .on_secondary_press_maybe(
+                (!for_screenshot)
+                    .then(|| on_open_external_att(att_idx))
+                    .flatten(),
+            );
+        let built = cm.build(ctx.media, ctx.palette);
+        items.push(bough_iced::IcedMediaItem {
+            element: built.element,
+            should_push_down: built.should_push_down,
+            is_active: !for_screenshot
+                && is_card_focused
+                && att_count >= 2
+                && att_idx == active_att,
+            on_select: (!for_screenshot && att_count >= 2)
+                .then(|| on_select_att(att_idx))
+                .flatten(),
+        });
+    }
+
+    (file_info_els, items)
+}
+
 /// Imageboard post card specialization delegating structural card layout, alternating backgrounds,
 /// `body_id` split-padding, semantic borders, and mouse interaction to [`bough_iced::UniversalCard`].
 pub struct PostCard<'p, 'a, Message> {
@@ -278,7 +503,9 @@ pub struct PostCard<'p, 'a, Message> {
     trailing_header_items: Vec<Element<'a, Message>>,
     right_header_items: Vec<Element<'a, Message>>,
     file_info: Option<Element<'a, Message>>,
+    sub_header_items: Vec<Element<'a, Message>>,
     media: Option<Element<'a, Message>>,
+    media_items: Vec<bough_iced::IcedMediaItem<'a, Message>>,
     should_push_down: bool,
     replies_row: Option<Element<'a, Message>>,
     comment: Option<Element<'a, Message>>,
@@ -325,7 +552,9 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             trailing_header_items: Vec::new(),
             right_header_items: Vec::new(),
             file_info: None,
+            sub_header_items: Vec::new(),
             media: None,
+            media_items: Vec::new(),
             should_push_down: false,
             replies_row: None,
             comment: None,
@@ -354,9 +583,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
     }
 
     pub fn flag_from_ctx(mut self, ctx: ViewContext<'_, '_>) -> Self {
-        if let Some(code) = &self.post.country {
-            self.flag_handle = ctx.resolve_flag_handle(code);
-        }
+        self.flag_handle = ctx.resolve_post_flag_handle(self.post);
         self
     }
 
@@ -425,9 +652,24 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
         self
     }
 
+    pub fn file_infos(mut self, items: Vec<Element<'a, Message>>) -> Self {
+        self.sub_header_items = items;
+        self
+    }
+
+    pub fn sub_headers(mut self, items: Vec<Element<'a, Message>>) -> Self {
+        self.sub_header_items = items;
+        self
+    }
+
     pub fn media(mut self, element: Option<Element<'a, Message>>, push_down: bool) -> Self {
         self.media = element;
         self.should_push_down = push_down;
+        self
+    }
+
+    pub fn media_items(mut self, items: Vec<bough_iced::IcedMediaItem<'a, Message>>) -> Self {
+        self.media_items = items;
         self
     }
 
@@ -565,6 +807,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             .font_scale(scale)
             .focused(is_focused)
             .matched(is_matched)
+            .for_screenshot(self.for_screenshot)
             .semantic_border(semantic_border)
             .background_override(self.background_override)
             .on_press_maybe((!self.for_screenshot).then_some(self.on_press).flatten())
@@ -797,8 +1040,13 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
         if let Some(f_info) = self.file_info {
             card = card.push_sub_header(f_info);
         }
+        for sub_hdr in self.sub_header_items {
+            card = card.push_sub_header(sub_hdr);
+        }
 
-        if let Some(media_el) = self.media {
+        if !self.media_items.is_empty() {
+            card = card.media_items(self.media_items);
+        } else if let Some(media_el) = self.media {
             card = card.media(media_el, self.should_push_down);
         }
 
@@ -1043,8 +1291,12 @@ pub fn resolve_post_card_width_with_mode(
             ..*spec
         }
         .to_universal_card_spec();
-        u_spec.media =
-            post_media_spec_from_metadata(spec.post, spec.max_thumb_box, max_exp_h, media_mode);
+        u_spec.set_media(post_media_spec_from_metadata(
+            spec.post,
+            spec.max_thumb_box,
+            max_exp_h,
+            media_mode,
+        ));
         u_spec
     }, spec.max_outer_width, spec.max_stream_width)
 }

@@ -15,10 +15,14 @@ use crate::gui::components::container_merged_view::{
     container_gallery_post_card_id, container_post_body_card_id, container_post_card_id,
     CONTAINER_SCROLLABLE_ID,
 };
+use crate::core::geometry::{
+    GalleryTileRef, project_gallery_tiles, project_stream_gallery_tiles_for_posts,
+};
 use crate::gui::components::post_card::{
-    build_thread_post_media_with_zoom, compute_stream_post_card_geometry,
-    resolve_post_card_width_with_mode, stream_item_cache_key, HeaderItemSpec, PostCard,
-    PostCardWidthSpec, PostMediaLayoutConfig, PostMediaRequest, StreamPostGeometryParams,
+    HeaderItemSpec, PostCard, PostCardWidthSpec, PostMediaLayoutConfig, StreamPostGeometryParams,
+    build_stream_post_universal_card_spec, build_thread_post_media_items_with_zoom,
+    compute_stream_post_card_geometry, resolve_post_card_width_with_mode,
+    resolve_universal_post_card_width, stream_item_cache_key,
 };
 use crate::gui::components::rich_comment::{render_selectable_comment, QuoteAction};
 use crate::gui::components::thread_view::{
@@ -585,25 +589,28 @@ impl PostStreamView {
                     let vis = ctx
                         .tab_state
                         .stream_visibility(variant.default_board(), ctx.filters);
-                    let gallery_items: Vec<StreamPostRef<'a>> = stream
+                    let gallery_tiles: Vec<GalleryTileRef<'a>> = stream
                         .as_ref()
-                        .map(|s| {
-                            vis.visible_indices
-                                .iter()
-                                .filter_map(|&idx| s.get(idx))
-                                .filter(|it| it.post.has_file())
-                                .collect()
-                        })
+                        .map(|s| project_gallery_tiles(s, &vis.visible_indices))
                         .unwrap_or_default();
 
-                    let cols = ((ctx.viewport_width - 32.0 + 12.0).max(190.0) / (190.0 + 12.0))
-                        .floor()
-                        .max(1.0) as usize;
-                    let row_count = gallery_items.len().div_ceil(cols);
+                    let cols = bough_core::compute_uniform_grid_columns(
+                        ctx.viewport_width - 2.0 * crate::core::geometry::GRID_VIEWPORT_PADDING,
+                        crate::core::geometry::GALLERY_CARD_OUTER_WIDTH,
+                        crate::core::geometry::GRID_CARD_GAP,
+                    );
+                    let row_count = gallery_tiles.len().div_ceil(cols);
                     let vstream = ctx.tab_state.stream();
-                    let focused_row_idx = gallery_items
+                    let focused_row_idx = gallery_tiles
                         .iter()
-                        .position(|it| it.index == vstream.focused_idx)
+                        .position(|tile| {
+                            let pk = tile.item.post.stream_key();
+                            let active_att = ctx
+                                .tab_state
+                                .active_attachment_at_path(&[pk], tile.attachment_count);
+                            tile.item.index == vstream.focused_idx
+                                && tile.attachment_idx == active_att
+                        })
                         .map(|pos| pos / cols);
 
                     let gal_state_hash = ((cols as u64) << 8)
@@ -625,8 +632,8 @@ impl PostStreamView {
                         Arc::clone(&ctx.view_cache.gallery_layout_cache),
                         gal_geom_key,
                     )
-                    .spacing(12.0)
-                    .padding(16.0)
+                    .spacing(crate::core::geometry::GRID_CARD_GAP)
+                    .padding(crate::core::geometry::GRID_VIEWPORT_PADDING)
                     .cache_item_layouts(false);
 
                     mount_virtual_stream_slice(
@@ -637,29 +644,32 @@ impl PostStreamView {
                             geometry_key: gal_geom_key,
                             len: row_count,
                             focused_vis_idx: focused_row_idx,
-                            spacing: 12.0,
+                            spacing: crate::core::geometry::GRID_CARD_GAP,
                             unvirtualized: row_count <= 20,
                             skip_premeasure_below_threshold: false,
                             viewport_height_override: Some(ctx.viewport_height),
                         },
                         |row_i| {
-                            let first_item = &gallery_items[row_i * cols];
+                            let first_tile = &gallery_tiles[row_i * cols];
                             stream_item_cache_key(
                                 variant.is_container(),
-                                first_item.board_code,
-                                first_item.post.stream_key(),
+                                first_tile.item.board_code,
+                                first_tile.tile_key,
                             ) ^ ((cols as u64) << 48)
                         },
                         |row_i, _| {
                             let start = row_i * cols;
-                            let end = (start + cols).min(gallery_items.len());
-                            let row_w =
-                                (end - start) as f32 * 190.0 + ((end - start).saturating_sub(1) as f32) * 12.0;
-                            let row_h = gallery_items[start..end]
+                            let end = (start + cols).min(gallery_tiles.len());
+                            let row_w = (end - start) as f32
+                                * crate::core::geometry::GALLERY_CARD_OUTER_WIDTH
+                                + ((end - start).saturating_sub(1) as f32)
+                                    * crate::core::geometry::GRID_CARD_GAP;
+                            let row_h = gallery_tiles[start..end]
                                 .iter()
-                                .map(|it| {
-                                    crate::gui::components::gallery_card::GalleryCard::<ChanIcedEvent>::exact_card_height(
-                                        it.post,
+                                .map(|tile| {
+                                    crate::gui::components::gallery_card::GalleryCard::<ChanIcedEvent>::exact_attachment_card_height(
+                                        tile.item.post,
+                                        tile.attachment_idx,
                                         ctx.font_scale,
                                         ctx.gallery_layout_mode,
                                     )
@@ -669,11 +679,10 @@ impl PostStreamView {
                         },
                         |row_i, _| {
                             let start = row_i * cols;
-                            let end = (start + cols).min(gallery_items.len());
-                            let row_cards: Vec<Element<'a, ChanIcedEvent>> = gallery_items[start..end]
+                            let end = (start + cols).min(gallery_tiles.len());
+                            let row_cards: Vec<Element<'a, ChanIcedEvent>> = gallery_tiles[start..end]
                                 .iter()
-                                .copied()
-                                .map(|it| Self::view_gallery_card(variant, it, false, ctx))
+                                .map(|tile| Self::view_gallery_tile(variant, tile, false, ctx))
                                 .collect();
                             row(row_cards).spacing(12).align_y(Alignment::Start).boxed()
                         },
@@ -902,14 +911,8 @@ impl PostStreamView {
         if view_mode == ThreadViewMode::Gallery {
             let mut cards = Vec::new();
             if let Some(ref stream) = stream {
-                for item in stream.iter() {
-                    if (!post_nos.contains(&item.post.stream_key())
-                        && !post_nos.contains(&item.post.no))
-                        || !item.post.has_file()
-                    {
-                        continue;
-                    }
-                    cards.push(Self::view_gallery_card(variant, item, true, ctx));
+                for tile in project_stream_gallery_tiles_for_posts(stream, post_nos) {
+                    cards.push(Self::view_gallery_tile(variant, &tile, true, ctx));
                 }
             }
             let gallery_grid = row(cards).spacing(12).wrap().vertical_spacing(12);
@@ -1002,36 +1005,48 @@ impl PostStreamView {
             .max(160.0);
         let max_exp_h = (ctx.viewport_height - 140.0).max(120.0);
         let media_mode = ctx.tab_state.media_expansion_mode_at_path(&current_path);
-        let (file_info_element, media_element, should_push_down, _) =
-            build_thread_post_media_with_zoom(
-                ctx.with_thumbnail_size(thumb_size),
-                PostMediaRequest {
-                    board_code,
-                    thread_no,
-                    post,
-                    current_path: &current_path,
-                    expansion_mode: media_mode,
-                    on_toggle_media: (!for_screenshot).then(|| {
-                        post_stream_event(PostStreamMessage::ToggleExpandMedia(
-                            current_path.clone(),
-                        ))
-                    }),
-                    on_toggle_zoom: (!for_screenshot).then(|| {
-                        post_stream_event(PostStreamMessage::ToggleZoomMedia(
-                            current_path.clone(),
-                        ))
-                    }),
-                    on_open_external: (!for_screenshot).then(|| {
-                        post_stream_event(PostStreamMessage::OpenMediaExternal(post.no))
-                    }),
-                    layout: PostMediaLayoutConfig {
-                        max_inner_width: max_card_inner_w,
-                        max_expanded_height: max_exp_h,
-                        col_gap: 12.0,
-                        extra_min_text_width: 0.0,
-                    },
-                },
-            );
+        let is_root_focused = is_focused && ctx.tab_state.focused_nested_path().is_none();
+        let (file_info_elements, media_items) = build_thread_post_media_items_with_zoom(
+            ctx.with_thumbnail_size(thumb_size),
+            board_code,
+            thread_no,
+            post,
+            &current_path,
+            PostMediaLayoutConfig {
+                max_inner_width: max_card_inner_w,
+                max_expanded_height: max_exp_h,
+                col_gap: 12.0,
+                extra_min_text_width: 0.0,
+            },
+            is_root_focused,
+            for_screenshot,
+            |att_idx| {
+                if for_screenshot {
+                    (None, None, None, None)
+                } else {
+                    (
+                        Some(post_stream_event(
+                            PostStreamMessage::ToggleExpandAttachment {
+                                path: current_path.clone(),
+                                attachment_idx: att_idx,
+                            },
+                        )),
+                        Some(post_stream_event(PostStreamMessage::ToggleZoomAttachment {
+                            path: current_path.clone(),
+                            attachment_idx: att_idx,
+                        })),
+                        Some(post_stream_event(PostStreamMessage::OpenAttachmentExternal {
+                            post_no: post.no,
+                            attachment_idx: att_idx,
+                        })),
+                        Some(post_stream_event(PostStreamMessage::SelectAttachment {
+                            path: current_path.clone(),
+                            attachment_idx: att_idx,
+                        })),
+                    )
+                }
+            },
+        );
 
         let empty_replies = Vec::new();
         let replies_to_this = replies_map.get(&post_key).unwrap_or(&empty_replies);
@@ -1067,9 +1082,8 @@ impl PostStreamView {
             ctx,
         );
 
-        let is_root_focused = is_focused && ctx.tab_state.focused_nested_path().is_none();
-        let is_you = ctx.tab_state.is_you_post(post.no);
-        let quotes_you = ctx.tab_state.quotes_you_post(post);
+        let is_you = ctx.tab_state.is_post_you(board_code, post);
+        let quotes_you = ctx.tab_state.post_quotes_you(board_code, post);
         let is_selected = !for_screenshot && ctx.tab_state.is_post_selected(post_key);
         let avail_stream_w = (ctx.viewport_width - 24.0).max(200.0);
         let (card_width_len, card_outer_w) = match ctx.post_card_width_mode {
@@ -1097,10 +1111,44 @@ impl PostStreamView {
                 };
                 let tight_w = if let Some(w) = cached_w {
                     w
+                } else if post.attachment_count() >= 2 {
+                    let mut u_spec = build_stream_post_universal_card_spec(
+                        ctx.tab_state,
+                        &item,
+                        stream_index,
+                        StreamPostGeometryParams {
+                            is_container: variant.is_container(),
+                            font_scale: ctx.font_scale,
+                            viewport_width: ctx.viewport_width,
+                            viewport_height: ctx.viewport_height,
+                            width_mode: ctx.post_card_width_mode,
+                            max_card_width: ctx.post_card_max_width,
+                        },
+                        is_matched,
+                    );
+                    u_spec.min_inner_width = nested_max_row_w;
+                    let (_, w) = resolve_universal_post_card_width(
+                        ctx,
+                        avail_stream_w,
+                        &u_spec,
+                        ctx.effective_max_card_width(avail_stream_w),
+                        avail_stream_w,
+                    );
+                    if !for_screenshot
+                        && nested_max_row_w <= 0.0
+                        && let Some(expected_geom) = geometry_key
+                        && let Ok(mut guard) = ctx.view_cache.measured_layout_cache.write()
+                    {
+                        guard.ensure_key(expected_geom);
+                        guard.card_widths.insert(cache_key, w);
+                    }
+                    w
                 } else {
                     let is_expanded_media = media_mode.is_expanded();
                     let source_badge_desc = variant.is_container().then(|| {
-                        crate::core::geometry::source_thread_badge(
+                        crate::core::geometry::source_thread_badge_for_site(
+                            post.site_id.as_ref(),
+                            &ctx.repo.site().id,
                             board_code,
                             thread_no,
                             ctx.font_scale,
@@ -1190,8 +1238,8 @@ impl PostStreamView {
             .quotes_you(quotes_you)
             .font_scale(ctx.font_scale)
             .show_badges(true, true, true)
-            .file_info(file_info_element)
-            .media(media_element, should_push_down)
+            .file_infos(file_info_elements)
+            .media_items(media_items)
             .replies_row(reply_buttons)
             .comment(com_element)
             .delete_bar(delete_bar);
@@ -1214,7 +1262,9 @@ impl PostStreamView {
         }
 
         if variant.is_container() {
-            let src_b = crate::core::geometry::source_thread_badge(
+            let src_b = crate::core::geometry::source_thread_badge_for_site(
+                post.site_id.as_ref(),
+                &ctx.repo.site().id,
                 board_code,
                 thread_no,
                 ctx.font_scale,
@@ -1239,7 +1289,8 @@ impl PostStreamView {
                 post_card = post_card.push_leading_header(source_badge_inner);
             } else {
                 let source_badge = mouse_area(source_badge_inner)
-                    .on_press(post_stream_event(PostStreamMessage::OpenThread {
+                    .on_press(post_stream_event(PostStreamMessage::OpenThreadOnSite {
+                        site: post.site_id.as_ref().map(|s| s.as_str().to_string()),
                         board_code: board_code.to_string(),
                         thread_no,
                         post_no: post_key,
@@ -1295,23 +1346,31 @@ impl PostStreamView {
         )
     }
 
-    fn view_gallery_card<'a>(
+    fn view_gallery_tile<'a>(
         variant: PostStreamVariant<'a>,
-        item: StreamPostRef<'a>,
+        tile: &GalleryTileRef<'a>,
         for_screenshot: bool,
         ctx: ViewContext<'a, '_>,
     ) -> Element<'a, ChanIcedEvent> {
         let p = *ctx.palette;
+        let item = tile.item;
         let post = item.post;
         let p_no = post.no;
+        let p_key = post.stream_key();
         let orig_idx = item.index;
+        let att_idx = tile.attachment_idx;
         let board_code = item.board_code;
         let thread_no = item.thread_no;
-        let is_focused = !for_screenshot && orig_idx == ctx.tab_state.focused_idx();
+        let active_att = ctx
+            .tab_state
+            .active_attachment_at_path(&[p_key], tile.attachment_count);
+        let is_focused =
+            !for_screenshot && orig_idx == ctx.tab_state.focused_idx() && att_idx == active_att;
         let is_selected = !for_screenshot && ctx.tab_state.is_post_selected(p_no);
 
         let right_click_msg = if variant.is_container() {
-            post_stream_event(PostStreamMessage::OpenThread {
+            post_stream_event(PostStreamMessage::OpenThreadOnSite {
+                site: item.site_id.map(|s| s.as_str().to_string()),
                 board_code: board_code.to_string(),
                 thread_no,
                 post_no: p_no,
@@ -1328,19 +1387,38 @@ impl PostStreamView {
             board_code,
             thread_no,
             ctx,
-            variant.gallery_card_id(p_no),
+            variant.gallery_card_id(tile.tile_key),
         )
+        .attachment(att_idx, tile.attachment_count)
         .font_scale(ctx.font_scale)
         .layout_mode(ctx.gallery_layout_mode)
         .focused(is_focused)
         .selected(is_selected)
-        .on_focus(post_stream_event(PostStreamMessage::PostFocused(orig_idx)))
-        .on_open_media(post_stream_event(PostStreamMessage::OpenMediaExternal(p_no)))
+        .on_focus(post_stream_event(
+            PostStreamMessage::FocusGalleryAttachment {
+                post_idx: orig_idx,
+                post_key: p_key,
+                attachment_idx: att_idx,
+            },
+        ))
+        .on_open_media(post_stream_event(
+            PostStreamMessage::OpenAttachmentExternal {
+                post_no: p_no,
+                attachment_idx: att_idx,
+            },
+        ))
         .on_right_click(right_click_msg);
 
         if variant.is_container() {
+            let src_b = crate::core::geometry::source_thread_badge_for_site(
+                item.site_id,
+                &ctx.repo.site().id,
+                board_code,
+                thread_no,
+                ctx.font_scale,
+            );
             let source_badge = container(
-                text(format!("/{}/#{}", board_code, thread_no))
+                text(src_b.label.into_owned())
                     .size(10)
                     .color(p.accent)
                     .wrapping(Wrapping::None)

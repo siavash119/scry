@@ -6,6 +6,14 @@ Offline-first desktop imageboard `ViewPlugin` (`ChanPlugin`) and local media arc
 
 ### Post Streams & Navigation
 
+**MultiBoard**:
+A single-site composite board view combining two or more boards (or a site-defined overboard) from the same `ChanSite` into one sorted Board Index or Catalog stream with per-board source badges.
+_Avoid_: CrossSiteFeed, CombinedBoard, SuperBoard
+
+**PostAttachment**:
+An individual uploaded media or file entry belonging to a post (zero, one, or many per post), carrying its own preview thumbnail, original media locator, dimensions, file metadata, spoiler state, and inline expansion/zoom state.
+_Avoid_: PostFile, MediaSlot, UploadItem
+
 **TabSession**:
 The per-tab imageboard browsing state holding loaded board, thread, catalog, or archive data, `PostFocus`, `PostSelection`, inline nested reply expansion paths, expanded media state, unread and `(You)` tracking, per-thread auto-refresh state, and `JumpList` history.
 _Avoid_: TabViewState, TabContext, ViewModel
@@ -19,7 +27,7 @@ An imageboard specialization of Bough's `UniversalCard` presenting post numbers,
 _Avoid_: ChanCard, PostBox
 
 **MergedPostItem**:
-A post from a child thread tab projected into a parent Container folder's chronological stream, tagged with its originating board code and thread number.
+A post from a child thread tab projected into a parent Container folder's chronological stream, tagged with its originating site, board code, and thread number.
 _Avoid_: ContainerPost, FlattenedPost
 
 **PostFocus**:
@@ -67,11 +75,11 @@ The unified imageboard data and ingestion authority that satisfies board, catalo
 _Avoid_: ChanDataService, FetchManager, ThreadLoader
 
 **ChanSite**:
-The configured remote imageboard identity defining the base endpoints for board and thread data, uploaded media, static assets, and post submission, along with URL matching and generation rules.
+A registered remote imageboard identity in `ChanPlugin`'s site registry defining its wire dialect, base origins for board and thread data, uploaded media, static assets, and post submission, and URL matching and canonicalization rules.
 _Avoid_: EndpointConfig, BoardHost, SiteUrls
 
 **ArchiveStore**:
-The local storage authority owning the per-board/per-thread archive directory hierarchy, verified media downloads, and local thread indexing.
+The local storage authority owning the site-and-board-namespaced thread archive hierarchy, verified multi-attachment media downloads, and local thread indexing.
 _Avoid_: StorageManager, FileCache, DiskHelper
 
 **ExternalArchive**:

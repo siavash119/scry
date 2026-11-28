@@ -374,7 +374,9 @@ async fn test_chan_client_loopback_cf_challenge_multi_archive_fallback_private_i
 
     let chan_base = chan_server.base_url();
     let site = ChanSite {
+        id: bough_plugin_chan::model::api::SiteId::parse("loopbackchan").unwrap(),
         name: "LoopbackChan".to_string(),
+        dialect: bough_plugin_chan::model::api::ChanDialect::FourChan,
         api_base: chan_base.clone(),
         image_base: chan_base.clone(),
         static_base: chan_base.clone(),
@@ -696,13 +698,15 @@ fn test_cli_import_cookies_file_browser_curl_and_cf_gated_download() {
         chan_ctx.default_data_subdir("storage"),
         chan_ctx.default_data_subdir("screenshots"),
     );
-    settings.site = ChanSite {
+    settings.set_default_site_config(ChanSite {
+        id: bough_plugin_chan::model::api::SiteId::parse("loopbackchan").unwrap(),
         name: "LoopbackChan".to_string(),
+        dialect: bough_plugin_chan::model::api::ChanDialect::FourChan,
         api_base: chan_server.base_url(),
         image_base: chan_server.base_url(),
         static_base: chan_server.base_url(),
         sys_base: chan_server.base_url(),
-    };
+    });
     settings.external_archives = vec![ExternalArchiveProvider {
         id: "desu-cli".to_string(),
         name: "DesuCLI".to_string(),
@@ -803,9 +807,9 @@ fn test_cli_import_cookies_file_browser_curl_and_cf_gated_download() {
     execute_plugin_cli(&profile, "import-cookies", &[curl_arg])
         .expect("CLI import-cookies <raw_curl>");
 
-    let reloaded = ChanCookieStore::load_from_path_with_site(
+    let reloaded = ChanCookieStore::load_from_path_with_registry(
         &cookie_json_path,
-        &settings.site,
+        &settings.site_registry,
         &settings.external_archives,
     );
     assert_eq!(
@@ -1424,10 +1428,11 @@ async fn test_global_ua_two_tier_precedence_login_pass_reset_all_and_request_coo
         let chan_mut = router
             .plugin_mut::<ChanCore>(CHAN_PLUGIN_ID)
             .expect("chan_mut");
-        chan_mut.settings.site.api_base = auth_server.base_url();
-        chan_mut.settings.site.sys_base = auth_server.base_url();
-        chan_mut.settings.site.image_base = auth_server.base_url();
-        chan_mut.settings.site.static_base = auth_server.base_url();
+        let def_site = chan_mut.settings.default_site_config_mut();
+        def_site.api_base = auth_server.base_url();
+        def_site.sys_base = auth_server.base_url();
+        def_site.image_base = auth_server.base_url();
+        def_site.static_base = auth_server.base_url();
         chan_mut.settings.enforce_rate_limits = false;
         chan_mut.rebuild_repo_transport();
         chan_mut

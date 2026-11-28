@@ -1,5 +1,6 @@
 //! Toolkit-independent runtime services for Bough browser shells.
 
+pub mod chrome_models;
 pub mod cookies;
 pub mod ipc;
 pub mod media;
@@ -14,6 +15,16 @@ pub mod settings_spec;
 pub mod shell_core;
 pub mod workspace;
 
+pub use chrome_models::{
+    BlankTabViewModel, ClosedTabHistoryRowModel, ClosedWindowHistoryRowModel,
+    ContainerModeBarViewModel, ContainerModeButtonModel, ContainerSurfaceViewModel,
+    DormantPluginViewModel, FolderOverviewChildModel, SidebarBadgeKind, SidebarBadgeModel,
+    SidebarClosedHistoryModel, SidebarContextMenuModel, SidebarHeaderButtonModel, SidebarRowModel,
+    SidebarViewModel, UnclaimedUrlViewModel, project_badge_model, project_blank_tab_model,
+    project_closed_history, project_container_mode_bar, project_dormant_plugin_model,
+    project_folder_overview_rows, project_node_badge_model, project_sidebar_header_buttons,
+    project_sidebar_rows, project_tab_context_menu, project_unclaimed_url_model,
+};
 pub use cookies::{
     BrowserCookieImportReport, BrowserKind, PluginCookieTarget, SharedCookieStore,
     browser_root_candidates_for_os, current_unix_timestamp, derive_chromium_user_agent_for_os,
@@ -41,12 +52,13 @@ pub use player::{
 };
 pub use plugin::{
     ClipboardPayload, ClipboardReadData, ClipboardReadKind, ClipboardReadRequest, CrossUrlMode,
-    CrossUrlRequest, FocusCycleIntent, FocusTarget, LivePluginTab, OpenPanelInfo, PluginBoxFuture,
-    PluginCore, PluginEvent, PluginHeaderContext, PluginInputEvent, PluginInputRole, PluginOutcome,
-    PluginPanelAction, PluginScreenshotRequest, PluginSnapshot, PluginStateRef,
-    PluginSubscriptions, PluginTask, PluginTimerSpec, PluginTopology, PluginUpdateContext,
-    PluginWakeupSpec, RegisteredPluginTypes, RenderedScreenshot, RouteInPlaceUpdate,
-    ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, ScreenshotWorkerPool, SearchMatchStatus,
+    CrossUrlRequest, FocusCycleIntent, FocusTarget, InFlightTaskGuard, InFlightTracker,
+    LivePluginTab, OpenPanelInfo, PluginBoxFuture, PluginCore, PluginEvent, PluginHeaderContext,
+    PluginInputEvent, PluginInputRole, PluginOutcome, PluginPanelAction, PluginScreenshotRequest,
+    PluginSnapshot, PluginStateRef, PluginSubscriptions, PluginTask, PluginTimerSpec,
+    PluginTopology, PluginUpdateContext, PluginWakeupSpec, RegisteredPluginTypes,
+    RenderedScreenshot, RouteInPlaceUpdate, ScreenshotCancelToken, ScreenshotJobTicket,
+    ScreenshotWorkerPool, ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, SearchMatchStatus,
     SearchStatus, StreamScrollerKind, TabSearchState, default_io_worker_threads,
     screenshot_worker_concurrency,
 };
@@ -622,14 +634,12 @@ mod tests {
         let active_now = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let peak_seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let persist_peak = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
         for idx in 0..6u32 {
             let active_render = std::sync::Arc::clone(&active_now);
             let active_persist = std::sync::Arc::clone(&active_now);
             let peak_render = std::sync::Arc::clone(&peak_seen);
             let peak_persist = std::sync::Arc::clone(&persist_peak);
-            let tx = done_tx.clone();
-            let fallback = pool.dispatch(
+            let submitted = pool.submit(
                 Box::new(move |res| {
                     // Verify `on_complete` (buffer persistence) runs BEFORE releasing the worker slot!
                     let cur = active_persist.load(std::sync::atomic::Ordering::SeqCst);
@@ -642,7 +652,10 @@ mod tests {
                         .to_string();
                     (idx, res.is_ok(), tname)
                 }),
-                move || {
+                move |cancel| {
+                    if cancel.is_aborted() {
+                        return None;
+                    }
                     let cur = active_render.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                     peak_render.fetch_max(cur, std::sync::atomic::Ordering::SeqCst);
                     std::thread::sleep(Duration::from_millis(8));
@@ -653,17 +666,14 @@ mod tests {
                         png_bytes: vec![1, 2, 3],
                     }))
                 },
-                move |maybe_reply| {
-                    if let Some(r) = maybe_reply {
-                        let _ = tx.send(r);
-                    }
-                },
+                || {},
             );
-            assert!(fallback.is_none());
+            assert!(submitted.is_ok());
         }
-        drop(done_tx);
-        let mut completed = Vec::new();
-        while let Ok(item) = done_rx.recv_timeout(Duration::from_secs(5)) {
+        assert!(pool.wait_idle(Duration::from_secs(5)));
+        let drained = pool.drain_ready::<(u32, bool, String)>();
+        let mut completed = Vec::with_capacity(drained.len());
+        for item in drained {
             assert!(item.1);
             assert!(
                 item.2.starts_with("bough-screenshot-worker-"),
@@ -672,7 +682,7 @@ mod tests {
             );
             completed.push(item.0);
         }
-        assert_eq!(completed.len(), 6);
+        assert_eq!(completed, vec![0, 1, 2, 3, 4, 5]);
         assert!(
             peak_seen.load(std::sync::atomic::Ordering::SeqCst) <= 2,
             "ScreenshotWorkerPool peak render+persist concurrency must never exceed 2"
@@ -681,17 +691,15 @@ mod tests {
             persist_peak.load(std::sync::atomic::Ordering::SeqCst) <= 2,
             "on_complete persistence must execute inside the bounded worker slot"
         );
-        // Failed-enqueue safety: once shut down, dispatch synchronously invokes `on_complete(Err(...))`
+        // Failed-enqueue safety: once shut down, submit synchronously invokes `on_complete(Err(...))`
         pool.shutdown();
-        let shut_fallback = pool.dispatch(
+        let shut_fallback = pool.submit(
             Box::new(|res| res.err().unwrap_or_default()),
-            || None,
-            |_| {},
+            |_| None,
+            || {},
         );
         assert!(
-            shut_fallback
-                .as_deref()
-                .is_some_and(|e| e.contains("unavailable")),
+            matches!(shut_fallback, Err(ref e) if e.contains("unavailable")),
             "Shut-down ScreenshotWorkerPool must synchronously fire on_complete(Err(...))"
         );
         assert!(!store.has_cached_full_media(&secret_img_key));
@@ -700,6 +708,134 @@ mod tests {
         assert!(store.get_gif(&priv_gif_key).is_none());
         // Public disk image inside "__private__" folder remains cached & valid!
         assert!(store.has_cached_tiled_render(&pub_key, 900, 600));
+    }
+
+    #[tokio::test]
+    async fn test_screenshot_worker_pool_sequence_ordered_drain_wait_idle_and_abort() {
+        use std::sync::{Arc, Barrier, Condvar, Mutex};
+        use std::time::Duration;
+
+        let pool = ScreenshotWorkerPool::new(2);
+        assert_eq!(pool.in_flight_count(), 0);
+        assert_eq!(pool.pending_count(), 0);
+        assert!(!pool.is_aborted());
+
+        // 1. Out-of-order worker completion: seq 1 blocks until seq 2 finishes, yet `drain_ready`
+        // holds seq 2 behind seq 1 and yields `[1, 2]` in strict monotonic dispatch order!
+        let seq1_entered = Arc::new(Barrier::new(2));
+        let release_seq1 = Arc::new((Mutex::new(false), Condvar::new()));
+        let seq2_done = Arc::new((Mutex::new(false), Condvar::new()));
+
+        let s1_enter_worker = Arc::clone(&seq1_entered);
+        let s1_rel_worker = Arc::clone(&release_seq1);
+        let ticket1 = pool
+            .submit(
+                Box::new(|res: Result<RenderedScreenshot, String>| (1_u64, res.is_ok())),
+                move |cancel| {
+                    s1_enter_worker.wait();
+                    let (lock, cvar) = &*s1_rel_worker;
+                    let mut go = lock.lock().expect("lock");
+                    while !*go && !cancel.is_aborted() {
+                        go = cvar.wait(go).expect("wait");
+                    }
+                    (!cancel.is_aborted()).then_some(Ok(RenderedScreenshot {
+                        width: 10,
+                        height: 10,
+                        rgba: Arc::new(vec![0; 400]),
+                        png_bytes: vec![1],
+                    }))
+                },
+                || {},
+            )
+            .expect("submit seq 1");
+        assert_eq!(ticket1.seq(), 1);
+
+        let s2_done_worker = Arc::clone(&seq2_done);
+        let ticket2 = pool
+            .submit(
+                Box::new(|res: Result<RenderedScreenshot, String>| (2_u64, res.is_ok())),
+                move |cancel| {
+                    (!cancel.is_aborted()).then_some(Ok(RenderedScreenshot {
+                        width: 20,
+                        height: 20,
+                        rgba: Arc::new(vec![0; 1600]),
+                        png_bytes: vec![2],
+                    }))
+                },
+                move || {
+                    let (lock, cvar) = &*s2_done_worker;
+                    *lock.lock().expect("lock") = true;
+                    cvar.notify_all();
+                },
+            )
+            .expect("submit seq 2");
+        assert_eq!(ticket2.seq(), 2);
+
+        seq1_entered.wait();
+        {
+            let (lock, cvar) = &*seq2_done;
+            let mut done = lock.lock().expect("lock");
+            while !*done {
+                done = cvar.wait(done).expect("wait seq 2");
+            }
+        }
+
+        // Seq 2 has completed on worker 1, while seq 1 is still in-flight on worker 0:
+        assert_eq!(pool.in_flight_count(), 1);
+        assert_eq!(pool.pending_count(), 2);
+        assert!(!pool.wait_idle(Duration::from_millis(15)));
+        assert_eq!(
+            pool.drain_ready::<(u64, bool)>(),
+            Vec::<(u64, bool)>::new(),
+            "Seq 2 must NOT drain ahead of still-in-flight seq 1"
+        );
+
+        // Release seq 1 and await async ticket wakeup: must yield `[(1, true), (2, true)]` in order!
+        {
+            let (lock, cvar) = &*release_seq1;
+            *lock.lock().expect("lock") = true;
+            cvar.notify_all();
+        }
+        let mut batch = ticket1.wait_ready_batch::<(u64, bool)>().await;
+        batch.extend(ticket2.wait_ready_batch::<(u64, bool)>().await);
+        assert_eq!(batch, vec![(1, true), (2, true)]);
+        assert_eq!(pool.in_flight_count(), 0);
+        assert_eq!(pool.pending_count(), 0);
+        assert!(pool.wait_idle(Duration::from_secs(1)));
+
+        // 2. `abort_and_wait` cancels in-flight/queued jobs, discards unconsumed completions,
+        // unblocks async tickets cleanly, and rejects subsequent submissions synchronously.
+        let abort_entered = Arc::new(Barrier::new(2));
+        let ae_worker = Arc::clone(&abort_entered);
+        let abort_ticket = pool
+            .submit(
+                Box::new(|_| 99_u64),
+                move |cancel| {
+                    ae_worker.wait();
+                    while !cancel.is_aborted() {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    None
+                },
+                || {},
+            )
+            .expect("submit abortable job");
+        abort_entered.wait();
+        pool.abort_and_wait();
+        assert!(pool.is_aborted());
+        assert_eq!(pool.in_flight_count(), 0);
+        assert_eq!(pool.pending_count(), 0);
+        assert_eq!(abort_ticket.wait_ready_batch::<u64>().await, Vec::<u64>::new());
+
+        let rejected = pool.submit(
+            Box::new(|res| res.err().unwrap_or_default()),
+            |_| None,
+            || {},
+        );
+        assert!(
+            matches!(rejected, Err(ref msg) if msg.contains("unavailable")),
+            "Aborted pool must synchronously return Err(fallback_reply)"
+        );
     }
 
     #[tokio::test]
@@ -2815,14 +2951,16 @@ mod tests {
 
         // Per-instance `ScreenshotWorkerPool` executes jobs and shuts down deterministically when `ShellCore` drops!
         let ran_job = Arc::new(AtomicBool::new(false));
-        let delivered_count = Arc::new(AtomicUsize::new(0));
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let woke_count = Arc::new(AtomicUsize::new(0));
         {
             let ran_c = Arc::clone(&ran_job);
-            let deliv_c = Arc::clone(&delivered_count);
-            let fallback = live_core.screenshot_pool().dispatch(
+            let woke_c = Arc::clone(&woke_count);
+            let submitted = live_core.screenshot_pool().submit(
                 Box::new(|res| res.map(|r| r.width)),
-                move || {
+                move |cancel| {
+                    if cancel.is_aborted() {
+                        return None;
+                    }
                     ran_c.store(true, Ordering::SeqCst);
                     Some(Ok(RenderedScreenshot {
                         width: 64,
@@ -2831,20 +2969,26 @@ mod tests {
                         png_bytes: Vec::new(),
                     }))
                 },
-                move |reply| {
-                    if reply == Some(Ok(64)) {
-                        deliv_c.fetch_add(1, Ordering::SeqCst);
-                    }
-                    let _ = done_tx.send(());
+                move || {
+                    woke_c.fetch_add(1, Ordering::SeqCst);
                 },
             );
-            assert!(fallback.is_none());
+            assert!(submitted.is_ok());
         }
-        done_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("screenshot worker completed");
+        assert!(
+            live_core
+                .screenshot_pool()
+                .wait_idle(std::time::Duration::from_secs(5)),
+            "screenshot worker completed"
+        );
         assert!(ran_job.load(Ordering::SeqCst));
-        assert_eq!(delivered_count.load(Ordering::SeqCst), 1);
+        assert_eq!(woke_count.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            live_core
+                .screenshot_pool()
+                .drain_ready::<Result<u32, String>>(),
+            vec![Ok(64)]
+        );
         drop(live_core); // Joins worker threads deterministically on Drop!
 
         // 2. Verify `native_file_dialogs: false`, `image_clipboard: false`, and `offscreen_capture: false`!
@@ -3251,5 +3395,308 @@ mod tests {
         by_task.await.expect("woken immediately by live bypass");
         assert_eq!(bypass_done.load(Ordering::SeqCst), 1);
         assert!(!limiter.enforce_rate_limits());
+    }
+
+    #[test]
+    fn test_shell_core_sidebar_and_default_tab_view_models() {
+        use bough_core::{
+            ContainerViewMode, FeedItem, NavAction, ShellTabKind, TabBadge, TabId, TabModifyOp,
+        };
+        use crate::{
+            PluginCore, PluginOutcome, PluginRouteMeta, PluginSnapshot, PluginStateRef, PluginTask,
+            PluginUpdateContext,
+        };
+
+        #[derive(Default)]
+        struct ProjPlugin {
+            mergeable: bool,
+            emit_feed: bool,
+            id_str: &'static str,
+            name_str: &'static str,
+        }
+
+        impl PluginCore for ProjPlugin {
+            type Route = String;
+            type Settings = ();
+            type Message = ();
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                self.id_str
+            }
+            fn name(&self) -> &'static str {
+                self.name_str
+            }
+            fn supports_custom_container(&self) -> bool {
+                self.mergeable
+            }
+            fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("{}://{route}", self.id_str)),
+                    default_title: format!("{}: {route}", self.name_str),
+                    icon: "📌".to_string(),
+                    display_type: self.name_str.to_string(),
+                }
+            }
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                let prefix = format!("{}://", self.id_str);
+                let slug = input.strip_prefix(&prefix)?;
+                Some((
+                    NavAction::OpenNew {
+                        route: slug.to_string(),
+                        title: format!("{}: {slug}", self.name_str),
+                    },
+                    PluginTask::none(),
+                ))
+            }
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                PluginOutcome::none()
+            }
+            fn feed_items(
+                &self,
+                tab_id: TabId,
+                route: &Self::Route,
+                _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+            ) -> Vec<FeedItem> {
+                if !self.emit_feed {
+                    return Vec::new();
+                }
+                vec![FeedItem {
+                    id: format!("{}:{route}", self.id_str),
+                    plugin_id: self.id_str.to_string(),
+                    plugin_badge: "📌".to_string(),
+                    source_tab_id: tab_id,
+                    source_label: route.clone(),
+                    author: Some("Alice".to_string()),
+                    timestamp_unix: 1_700_000_100,
+                    timestamp_display: "now".to_string(),
+                    title: Some(format!("Entry {route}")),
+                    body_summary: "Projected summary".to_string(),
+                    thumbnail_path: None,
+                    target_url: format!("{}://{route}", self.id_str),
+                    is_unread: true,
+                    is_highlighted: false,
+                }]
+            }
+        }
+
+        let router = RuntimeRouter::new()
+            .with_plugin(ProjPlugin {
+                mergeable: true,
+                emit_feed: true,
+                id_str: "alpha",
+                name_str: "Alpha",
+            })
+            .with_plugin(ProjPlugin {
+                mergeable: false,
+                emit_feed: false,
+                id_str: "beta",
+                name_str: "Beta",
+            });
+        let (_sandbox, mut core) = ShellCore::sandboxed("sidebar_and_default_vms", router);
+        let wid = core.workspace().focused_id().expect("primary wid");
+
+        // 1. Default-tab view models: Blank, DormantPlugin, UnclaimedUrl
+        let pub_blank = core.blank_tab_view_model(false);
+        assert_eq!(pub_blank.heading, "New Tab");
+        let priv_blank = core.blank_tab_view_model(true);
+        assert_eq!(priv_blank.heading, "🕶️ Private Tab");
+        assert!(priv_blank.subtitle.contains("Ephemeral session"));
+
+        let dormant = core.dormant_plugin_view_model("alpha", "Alpha: doc1");
+        assert_eq!(dormant.heading, "⏸ Dormant Tab");
+        assert_eq!(
+            dormant.headline,
+            "Plugin \"Alpha\" (alpha) is currently disabled"
+        );
+        assert!(dormant.subtitle.contains("\"Alpha: doc1\""));
+        assert_eq!(dormant.manage_section, "plugins");
+
+        let unclaimed_no_fb = core.unclaimed_url_view_model("https://example.org/x");
+        assert!(!unclaimed_no_fb.has_explicit_fallback);
+        assert!(unclaimed_no_fb.show_manage_plugins);
+        assert_eq!(
+            unclaimed_no_fb.headline,
+            "No enabled plugin claims: https://example.org/x"
+        );
+        core.settings_mut().set_fallback_browser("firefox %u");
+        let unclaimed_with_fb = core.unclaimed_url_view_model("https://example.org/x");
+        assert!(unclaimed_with_fb.has_explicit_fallback);
+
+        // 2. Build hierarchical tree with Container + children + badges + 404 alert + closed tab
+        let _ = core.dispatch(ShellAction::SubmitUrl {
+            window_id: Some(wid),
+            url: Some("alpha://root-one".to_string()),
+        });
+        let root_one = core
+            .workspace()
+            .window(wid)
+            .and_then(|w| w.active_tab_id())
+            .expect("root_one");
+
+        let ws_fx = core.workspace_mut().modify_tab(
+            wid,
+            TabModifyOp::AddContainer {
+                parent_id: None,
+                title: "Mixed Folder".to_string(),
+                select: true,
+            },
+        );
+        let folder_id = ws_fx.affected_tab.expect("folder_id");
+        let _ = core.commit_workspace(ws_fx);
+
+        let ws_c1 = core.workspace_mut().modify_tab(
+            wid,
+            TabModifyOp::AddTab {
+                parent_id: Some(folder_id),
+                title: "Alpha Child".to_string(),
+                kind: ShellTabKind::View(
+                    PluginRoute::from_typed(
+                        "alpha",
+                        PluginRouteMeta {
+                            canonical_uri: Some("alpha://c1".to_string()),
+                            default_title: "Alpha Child".to_string(),
+                            icon: "📌".to_string(),
+                            display_type: "Alpha".to_string(),
+                        },
+                        &"c1".to_string(),
+                    )
+                    .expect("route"),
+                ),
+                force_private: false,
+                select: false,
+            },
+        );
+        let child_alpha = ws_c1.affected_tab.expect("child_alpha");
+        let _ = core.commit_workspace(ws_c1);
+
+        let ws_c2 = core.workspace_mut().modify_tab(
+            wid,
+            TabModifyOp::AddTab {
+                parent_id: Some(folder_id),
+                title: "Beta Dead Child".to_string(),
+                kind: ShellTabKind::View(
+                    PluginRoute::from_typed(
+                        "beta",
+                        PluginRouteMeta {
+                            canonical_uri: Some("beta://c2".to_string()),
+                            default_title: "Beta Dead Child".to_string(),
+                            icon: "📌".to_string(),
+                            display_type: "Beta".to_string(),
+                        },
+                        &"c2".to_string(),
+                    )
+                    .expect("route"),
+                ),
+                force_private: true,
+                select: false,
+            },
+        );
+        let child_beta = ws_c2.affected_tab.expect("child_beta");
+        let _ = core.commit_workspace(ws_c2);
+
+        // Set unread+highlight badge on child_alpha and 404 alert on child_beta
+        let fx_b1 = core.workspace_mut().modify_tab(
+            wid,
+            TabModifyOp::SetBadge {
+                tab_id: child_alpha,
+                badge: TabBadge {
+                    primary_count: 4,
+                    highlight_count: 2,
+                    highlight_label: Some("You".to_string()),
+                    alert_label: None,
+                },
+            },
+        );
+        let _ = core.commit_workspace(fx_b1);
+        let fx_b2 = core.workspace_mut().modify_tab(
+            wid,
+            TabModifyOp::SetBadge {
+                tab_id: child_beta,
+                badge: TabBadge {
+                    primary_count: 0,
+                    highlight_count: 0,
+                    highlight_label: None,
+                    alert_label: Some("404".to_string()),
+                },
+            },
+        );
+        let _ = core.commit_workspace(fx_b2);
+
+        // Container surface VM: heterogeneous plugins (`alpha` + `beta`) -> Auto resolves to UnifiedFeed
+        // with `unprojected_tab_count == 1` (`beta` has no feed items)!
+        let cont_vm = core
+            .container_surface_view_model(wid, folder_id)
+            .expect("container surface vm");
+        assert!(!cont_vm.mode_bar.can_plugin_merge);
+        assert_eq!(cont_vm.mode_bar.resolved_mode, ContainerViewMode::UnifiedFeed);
+        assert_eq!(cont_vm.mode_bar.unprojected_tab_count, 1);
+        assert_eq!(
+            cont_vm.mode_bar.unprojected_note.as_deref(),
+            Some("1 child tab(s) have no feed items yet")
+        );
+        assert_eq!(
+            cont_vm
+                .mode_bar
+                .buttons
+                .iter()
+                .map(|b| b.label)
+                .collect::<Vec<_>>(),
+            vec!["Auto", "Unified Feed", "Folder Overview"]
+        );
+        assert_eq!(core.folder_overview_rows(wid, folder_id).len(), 2);
+
+        // Context-menu enablement on `folder_id` vs leaf `root_one`
+        let folder_menu = core
+            .tab_context_menu_model(wid, folder_id)
+            .expect("folder menu");
+        assert!(folder_menu.can_close_child_tabs);
+        assert!(folder_menu.can_close_dead_tabs);
+        assert!(folder_menu.can_move_up);
+        assert!(!folder_menu.can_move_down);
+        assert!(folder_menu.can_move_to_new_window);
+
+        let root_menu = core
+            .tab_context_menu_model(wid, root_one)
+            .expect("root_one menu");
+        assert!(!root_menu.can_close_child_tabs);
+        assert!(!root_menu.can_close_dead_tabs);
+        assert!(!root_menu.can_move_up);
+        assert!(root_menu.can_move_down);
+
+        // Close `root_one`, open history popover, and collapse `folder_id` -> inspect `sidebar_view_model`
+        let _ = core.dispatch(ShellAction::CloseTab(root_one));
+        let _ = core.dispatch(ShellAction::ToggleHistoryPopover(wid));
+        let fx_col = core
+            .workspace_mut()
+            .modify_tab(wid, TabModifyOp::ToggleCollapse(folder_id));
+        let _ = core.commit_workspace(fx_col);
+
+        let sb = core.sidebar_view_model(wid).expect("sidebar vm");
+        assert!(sb.is_history_open);
+        let hist = sb.closed_history.expect("closed history when open");
+        assert_eq!(hist.tabs.len(), 1);
+        assert!(hist.tabs[0].display_label.contains("Alpha: root-one"));
+
+        assert_eq!(sb.rows.len(), 1);
+        assert_eq!(sb.rows[0].id, folder_id);
+        assert_eq!(sb.rows[0].prefix, "📁 ▶ ");
+        assert_eq!(
+            sb.rows[0].badge,
+            Some(crate::SidebarBadgeModel {
+                kind: crate::SidebarBadgeKind::Highlight,
+                label: "+4 (2 You)".to_string(),
+            })
+        );
     }
 }

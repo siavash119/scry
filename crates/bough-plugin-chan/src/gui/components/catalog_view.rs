@@ -4,6 +4,13 @@ use iced::Widget;
 use iced::widget::{column, container, image, mouse_area, rich_text, row, scrollable, text};
 use iced::{Alignment, ContentFit, Element, Length, Pixels};
 
+use crate::core::geometry::{
+    CATALOG_CARD_INNER_WIDTH as CATALOG_CARD_INNER_W,
+    CATALOG_CARD_OUTER_WIDTH as CATALOG_CARD_OUTER_W,
+    CATALOG_MAX_SUBJECT_ROWS as MAX_SUBJECT_ROWS,
+    CATALOG_MAX_TEASER_ROWS as MAX_TEASER_ROWS,
+    GRID_CARD_GAP, GRID_VIEWPORT_PADDING, compute_catalog_thread_card_metrics,
+};
 use crate::gui::app::state::CatalogSort;
 use bough_iced::{PageLayout, Toolbar, toolbar_button, toolbar_toggle_button};
 use crate::gui::components::rich_comment::build_highlighted_comment_spans;
@@ -12,11 +19,6 @@ use crate::model::api::catalog::CatalogThread;
 use crate::model::settings::GalleryLayoutMode;
 
 pub const CATALOG_SCROLLABLE_ID: &str = "catalog_scrollable";
-
-const CATALOG_CARD_OUTER_W: f32 = 186.0;
-const CATALOG_CARD_INNER_W: f32 = 170.0;
-const MAX_SUBJECT_ROWS: usize = 3;
-const MAX_TEASER_ROWS: usize = 6;
 
 pub fn catalog_thread_card_id(thread_no: u64) -> iced::widget::Id {
     iced::widget::Id::from(format!("catalog_thread_{}", thread_no))
@@ -143,47 +145,20 @@ impl CatalogView {
     ) -> Element<'a, CatalogMessage> {
         let palette = ctx.palette;
         let p = *palette;
-        let scale = ctx.font_scale.clamp(0.5, 3.0);
-        let s_title = (12.0 * scale).round();
-        let s_com = (11.0 * scale).round();
-        let s_stats = (10.0 * scale).round();
-        let stats_h = (16.0 * scale).round().max(14.0);
-        let teaser_row_h = (16.0 * scale).round().max(11.0);
-        let max_text_h = (MAX_TEASER_ROWS as f32) * teaser_row_h;
         let layout_mode = ctx.gallery_layout_mode;
+        let metrics = compute_catalog_thread_card_metrics(thread, ctx.font_scale, layout_mode, None);
+        let s_title = metrics.s_title;
+        let s_com = metrics.s_com;
+        let s_stats = metrics.s_stats;
+        let stats_h = metrics.stats_h;
+        let teaser_row_h = metrics.teaser_row_h;
+        let max_text_h = metrics.max_text_h;
 
-        let thumb_key = ctx.repo.peek_media(
-            ctx.is_private,
-            crate::model::repository::MediaQuery::CatalogThumbnail {
-                board: board_code,
-                thread,
-            },
-        );
+        let thumb_key = ctx
+            .repo
+            .peek_media(ctx.is_private, &thread.thumb_ref(board_code));
 
-        let (tw, th) = if thread.has_file() {
-            crate::gui::media::compute_thumbnail_pixel_dims(
-                thread.tn_w,
-                thread.tn_h,
-                thread.w,
-                thread.h,
-                150.0,
-            )
-        } else {
-            match layout_mode {
-                GalleryLayoutMode::Tight => (150.0, 64.0),
-                GalleryLayoutMode::Fixed => (150.0, 150.0),
-            }
-        };
-        let slot_h = match layout_mode {
-            GalleryLayoutMode::Tight => {
-                if thread.has_file() {
-                    th.max(28.0)
-                } else {
-                    64.0
-                }
-            }
-            GalleryLayoutMode::Fixed => 150.0,
-        };
+        let (tw, th, slot_h) = (metrics.thumb_w, metrics.thumb_h, metrics.slot_h);
 
         let media_inner: Element<'a, CatalogMessage> = if let Some(ref key) = thumb_key {
             image(ctx.media.resolve_handle(key))
@@ -221,20 +196,43 @@ impl CatalogView {
             .center_y(Length::Fixed(slot_h))
             .boxed();
 
-        // 2. Fixed single-line stats row: R: 123 / I: 45 + inline 📌 / 🔒 / MATCH
+        // 2. Fixed single-line stats row: optional `/board/` pill + R: 123 / I: 45 + inline 📌 / 🔒 / MATCH
+        let eff_board = thread.effective_board(board_code);
+        let is_multiboard = crate::model::api::BoardSpec::is_multiboard_code(board_code);
         let replies_count = thread.replies.unwrap_or(0);
         let images_count = thread.images.unwrap_or(0);
         let stats_text = format!("R: {} / I: {}", replies_count, images_count);
 
-        let mut stats_row = row![
+        let mut stats_row = row![].spacing(4).align_y(Alignment::Center);
+        if is_multiboard {
+            stats_row = stats_row.push(
+                container(
+                    text(format!("/{eff_board}/"))
+                        .size((s_stats - 1.0).max(8.0))
+                        .color(p.accent)
+                        .wrapping(Wrapping::None),
+                )
+                .padding([1, 4])
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.bg_input.into()),
+                    border: iced::Border {
+                        color: p.border_subtle,
+                        width: 1.0,
+                        radius: 2.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .boxed(),
+            );
+        }
+        stats_row = stats_row.push(
             text(stats_text)
                 .size(s_stats)
                 .color(p.text_muted)
                 .wrapping(Wrapping::None)
                 .ellipsis(Ellipsis::End)
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center);
+                .boxed(),
+        );
 
         if thread.is_sticky() {
             stats_row = stats_row.push(text("📌").size(10).wrapping(Wrapping::None).boxed());
@@ -376,11 +374,12 @@ impl CatalogView {
             .clip(true);
 
         let thread_no = thread.no;
-        let b_code = board_code.to_string();
-        let open_title = format!("/{}/ - {}", board_code, thread.display_title());
+        let card_item_key = thread.stream_item_key(board_code);
+        let b_code = eff_board.to_string();
+        let open_title = format!("/{}/ - {}", eff_board, thread.display_title());
 
         let card_container = container(card_content)
-            .id(catalog_thread_card_id(thread_no))
+            .id(catalog_thread_card_id(card_item_key))
             .padding(8)
             .width(Length::Fixed(CATALOG_CARD_OUTER_W))
             .clip(true)
@@ -481,8 +480,11 @@ impl CatalogView {
             .center_y(Length::Fill)
             .boxed()
         } else {
-            let grid = row(cards).spacing(12).wrap().vertical_spacing(12);
-            scrollable(container(grid).padding(16).center_x(Length::Fill))
+            let grid = row(cards)
+                .spacing(GRID_CARD_GAP)
+                .wrap()
+                .vertical_spacing(GRID_CARD_GAP);
+            scrollable(container(grid).padding(GRID_VIEWPORT_PADDING).center_x(Length::Fill))
                 .id(iced::widget::Id::new(CATALOG_SCROLLABLE_ID))
                 .auto_scroll(true)
                 .smooth_scroll(ctx.smooth_wheel_scrolling)

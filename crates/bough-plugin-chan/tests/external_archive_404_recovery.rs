@@ -487,11 +487,13 @@ async fn test_direct_archive_url_routing_cold_404_fallback_foolfuuka_subposts_an
     let sandbox = TestSandbox::new("cold_404_and_direct_routing");
     let settings = AppSettings {
         enforce_rate_limits: false,
-        site: bough_plugin_chan::model::api::ChanSite::custom(
-            "loopback",
-            &chan_base,
-            &chan_base,
-            &chan_base,
+        site_registry: bough_plugin_chan::model::api::SiteRegistry::with_default_site(
+            bough_plugin_chan::model::api::ChanSite::custom(
+                "loopback",
+                &chan_base,
+                &chan_base,
+                &chan_base,
+            ),
         ),
         storage_directory: sandbox.path().join("archives"),
         external_archives: vec![
@@ -957,11 +959,13 @@ async fn test_warm_404_catchup_ghost_preservation_files_fallback_null_media_and_
     let profile = ShellProfile::sandboxed("rschan", "rschan", false, &sandbox);
     let settings = AppSettings {
         enforce_rate_limits: false,
-        site: bough_plugin_chan::model::api::ChanSite::custom(
-            "loopback",
-            &chan_base,
-            &chan_base,
-            &chan_base,
+        site_registry: bough_plugin_chan::model::api::SiteRegistry::with_default_site(
+            bough_plugin_chan::model::api::ChanSite::custom(
+                "loopback",
+                &chan_base,
+                &chan_base,
+                &chan_base,
+            ),
         ),
         storage_directory: sandbox.path().join("archives"),
         external_archives: vec![
@@ -1527,14 +1531,7 @@ async fn test_warm_404_catchup_ghost_preservation_files_fallback_null_media_and_
         .cloned()
         .expect("private 99000 loaded in RAM");
     let eph_orig = repo_ref
-        .peek_media(
-            true,
-            bough_plugin_chan::model::repository::MediaQuery::ThreadOriginal {
-                board: "g",
-                thread_no: 99000,
-                post: &priv_post,
-            },
-        )
+        .peek_media(true, &priv_post.thread_original_ref("g", 99000))
         .expect("private original must be cached in MediaKey::Ephemeral");
     assert!(eph_orig.is_ephemeral());
 
@@ -1556,14 +1553,7 @@ async fn test_warm_404_catchup_ghost_preservation_files_fallback_null_media_and_
     pump_all(&mut router, &mut workspace, &mut media, win_id, false, outs_close_priv).await;
     assert!(
         repo_ref
-            .peek_media(
-                true,
-                bough_plugin_chan::model::repository::MediaQuery::ThreadOriginal {
-                    board: "g",
-                    thread_no: 99000,
-                    post: &priv_post,
-                },
-            )
+            .peek_media(true, &priv_post.thread_original_ref("g", 99000))
             .is_none(),
         "AllPrivateClosed must purge ExternalArchive ephemeral media bytes"
     );
@@ -1871,7 +1861,11 @@ async fn test_quote_right_click_deadlink_resolves_post_index_asynchronously_off_
         other => panic!("unexpected nav action: {other:?}"),
     }
     assert_eq!(
-        core.pending_route_target_posts.get(&("g".to_string(), 700)),
+        core.pending_route_target_posts.get(&(
+            bough_plugin_chan::model::api::SiteId::four_chan(),
+            "g".to_string(),
+            700,
+        )),
         Some(&705)
     );
 }
@@ -2046,13 +2040,17 @@ async fn test_warm_404_catchup_in_private_tab_and_without_auto_archive_preserves
             auto_archive,
             enforce_rate_limits: false,
             storage_directory: storage_dir,
-            site: ChanSite {
-                name: "4chan".into(),
-                api_base: chan_base.to_string(),
-                image_base: chan_base.to_string(),
-                static_base: chan_base.to_string(),
-                sys_base: chan_base.to_string(),
-            },
+            site_registry: bough_plugin_chan::model::api::SiteRegistry::with_default_site(
+                ChanSite {
+                    id: bough_plugin_chan::model::api::SiteId::four_chan(),
+                    name: "4chan".into(),
+                    dialect: bough_plugin_chan::model::api::ChanDialect::FourChan,
+                    api_base: chan_base.to_string(),
+                    image_base: chan_base.to_string(),
+                    static_base: chan_base.to_string(),
+                    sys_base: chan_base.to_string(),
+                },
+            ),
             external_archives: vec![ExternalArchiveProvider {
                 id: "arch-local".into(),
                 name: "ArchLocal".into(),

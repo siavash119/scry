@@ -1,3 +1,5 @@
+#![cfg(feature = "iced")]
+
 mod common;
 use common::create_test_app;
 
@@ -11,7 +13,7 @@ use rschan::bough_iced::{
 use rschan::gui::app::{CHAN_PLUGIN_ID, Message};
 use rschan::gui::components::PostStreamMessage;
 use rschan::gui::components::board_view::BoardMessage;
-use rschan::gui::components::chan_settings::SettingsMessage;
+use rschan::model::settings::{SettingsMessage, SettingsNumericField};
 use rschan::gui::components::thread_view::ThreadViewMode;
 use rschan::model::command::{AppCommand, parse_key_command};
 use rschan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
@@ -1623,6 +1625,7 @@ fn test_regex_filtering_across_views() {
         has_original_media: true,
         is_fully_archived: true,
         scanned_at: 1700000000,
+        ..Default::default()
     };
     let no_str = record.thread_no.to_string();
     assert!(matches_filter(
@@ -1752,7 +1755,11 @@ fn test_active_target_archive_dir_resolution() {
     };
     assert_eq!(
         thread_dir,
-        base_storage.join("g").join("2024-10").join("110111460")
+        base_storage
+            .join("4chan")
+            .join("g")
+            .join("2024-10")
+            .join("110111460")
     );
 
     // 2. Thread tab with slash-padded board code: /vt/
@@ -1773,7 +1780,11 @@ fn test_active_target_archive_dir_resolution() {
     };
     assert_eq!(
         vt_dir,
-        base_storage.join("vt").join("2024-10").join("55555")
+        base_storage
+            .join("4chan")
+            .join("vt")
+            .join("2024-10")
+            .join("55555")
     );
 
     // 3. Board tab active: resolves to board archive folder
@@ -1787,7 +1798,7 @@ fn test_active_target_archive_dir_resolution() {
         let (chan, tabs) = app.chan_with_tabs();
         chan.active_target_archive_dir(tabs, app.chan_topology())
     };
-    assert_eq!(board_dir, base_storage.join("v"));
+    assert_eq!(board_dir, base_storage.join("4chan").join("v"));
 
     // 4. Blank tab or root tab: falls back to base storage directory
     let blank_tab_id = app.add_tab(None, "New Tab".to_string(), TabKind::Blank);
@@ -1807,7 +1818,10 @@ fn test_archive_view_rendering_and_filtering() {
     let tab_id = app.add_tab(
         None,
         "Local Archive".to_string(),
-        TabKind::View(ChanRoute::Archive { board_code: None }),
+        TabKind::View(ChanRoute::Archive {
+            board_code: None,
+            site: None,
+        }),
     );
     let _ = app.select_tab(tab_id);
 
@@ -1840,6 +1854,7 @@ fn test_archive_view_rendering_and_filtering() {
             has_original_media: true,
             is_fully_archived: true,
             scanned_at: 1700002000,
+            ..Default::default()
         },
         rschan::model::db::ArchivedThreadRecord {
             board: "v".to_string(),
@@ -1867,6 +1882,7 @@ fn test_archive_view_rendering_and_filtering() {
             has_original_media: false,
             is_fully_archived: false,
             scanned_at: 1700007000,
+            ..Default::default()
         },
     ];
 
@@ -1909,7 +1925,10 @@ fn test_archive_view_in_page_search_and_keyboard_expansion() {
     let tab_id = app.add_tab(
         None,
         "Local Archive".to_string(),
-        TabKind::View(ChanRoute::Archive { board_code: None }),
+        TabKind::View(ChanRoute::Archive {
+            board_code: None,
+            site: None,
+        }),
     );
     let _ = app.select_tab(tab_id);
 
@@ -1940,6 +1959,7 @@ fn test_archive_view_in_page_search_and_keyboard_expansion() {
             has_original_media: false,
             is_fully_archived: false,
             scanned_at: 1700002000,
+            ..Default::default()
         },
         rschan::model::db::ArchivedThreadRecord {
             board: "v".to_string(),
@@ -1967,6 +1987,7 @@ fn test_archive_view_in_page_search_and_keyboard_expansion() {
             has_original_media: false,
             is_fully_archived: false,
             scanned_at: 1700007000,
+            ..Default::default()
         },
     ];
 
@@ -2011,7 +2032,7 @@ fn test_archive_view_delete_thread_and_files() {
     let temp_dir = app.chan().settings.storage_directory.clone();
     let _ = std::fs::create_dir_all(&temp_dir);
 
-    let thread_dir = temp_dir.join("g").join("2024-05").join("8888");
+    let thread_dir = temp_dir.join("4chan").join("g").join("2024-05").join("8888");
     std::fs::create_dir_all(&thread_dir).unwrap();
     std::fs::write(
         thread_dir.join("thread.json"),
@@ -2042,11 +2063,12 @@ fn test_archive_view_delete_thread_and_files() {
         op_media_h: None,
         op_media_size: None,
         op_media_md5: None,
-        folder_path: "g/2024-05/8888".to_string(),
+        folder_path: "4chan/g/2024-05/8888".to_string(),
         has_thumbnail: false,
         has_original_media: false,
         is_fully_archived: false,
         scanned_at: 1715000000,
+        ..Default::default()
     };
     db.upsert_thread(&record).unwrap();
     drop(db);
@@ -2054,7 +2076,10 @@ fn test_archive_view_delete_thread_and_files() {
     let tab_id = app.add_tab(
         None,
         "Local Archive".to_string(),
-        TabKind::View(ChanRoute::Archive { board_code: None }),
+        TabKind::View(ChanRoute::Archive {
+            board_code: None,
+            site: None,
+        }),
     );
     let _ = app.select_tab(tab_id);
     app.tab_mut(tab_id).set_archive_threads(Some(vec![record]));
@@ -2087,7 +2112,10 @@ fn test_archive_url_shorthand_and_navbar_routing() {
     let _ = app.sidebar(SidebarMessage::UrlSubmitted);
     assert!(matches!(
         app.active_chan_route(),
-        Some(ChanRoute::Archive { board_code: None })
+        Some(ChanRoute::Archive {
+            board_code: None,
+            ..
+        })
     ));
 
     // 2. URL bar shorthand "/g/archive"
@@ -2095,7 +2123,10 @@ fn test_archive_url_shorthand_and_navbar_routing() {
     let _ = app.sidebar(SidebarMessage::UrlSubmitted);
     assert!(matches!(
         app.active_chan_route(),
-        Some(ChanRoute::Archive { board_code: Some(ref b) }) if b == "g"
+        Some(ChanRoute::Archive {
+            board_code: Some(ref b),
+            ..
+        }) if b == "g"
     ));
 
     // 3. Navbar OpenArchive message
@@ -2104,7 +2135,10 @@ fn test_archive_url_shorthand_and_navbar_routing() {
     });
     assert!(matches!(
         app.active_chan_route(),
-        Some(ChanRoute::Archive { board_code: Some(ref b) }) if b == "pol"
+        Some(ChanRoute::Archive {
+            board_code: Some(ref b),
+            ..
+        }) if b == "pol"
     ));
 
     // 4. BoardView OpenArchive
@@ -2112,7 +2146,10 @@ fn test_archive_url_shorthand_and_navbar_routing() {
     let v_arch_1 = app.active_tab_id().unwrap();
     assert!(matches!(
         app.active_chan_route(),
-        Some(ChanRoute::Archive { board_code: Some(ref b) }) if b == "v"
+        Some(ChanRoute::Archive {
+            board_code: Some(ref b),
+            ..
+        }) if b == "v"
     ));
 
     // 5. Duplicate archive view tabs are allowed via OpenArchive and URL bar
@@ -2123,7 +2160,10 @@ fn test_archive_url_shorthand_and_navbar_routing() {
     assert_ne!(active5, v_arch_1);
     assert!(matches!(
         app.active_chan_route(),
-        Some(ChanRoute::Archive { board_code: Some(ref b) }) if b == "v"
+        Some(ChanRoute::Archive {
+            board_code: Some(ref b),
+            ..
+        }) if b == "v"
     ));
 
     let _ = app.sidebar(SidebarMessage::UrlInputChanged("/g/archive".to_string()));
@@ -2356,7 +2396,10 @@ fn test_background_thread_open_and_blink_in_archive_view() {
     let archive_tab_id = app.add_tab(
         None,
         "Local Archive Explorer".to_string(),
-        TabKind::View(ChanRoute::Archive { board_code: None }),
+        TabKind::View(ChanRoute::Archive {
+            board_code: None,
+            site: None,
+        }),
     );
     let _ = app.select_tab(archive_tab_id);
 
@@ -2387,6 +2430,7 @@ fn test_background_thread_open_and_blink_in_archive_view() {
             has_original_media: false,
             is_fully_archived: false,
             scanned_at: 1700000000,
+            ..Default::default()
         },
         rschan::model::db::ArchivedThreadRecord {
             board: "g".to_string(),
@@ -2414,6 +2458,7 @@ fn test_background_thread_open_and_blink_in_archive_view() {
             has_original_media: false,
             is_fully_archived: false,
             scanned_at: 1700000000,
+            ..Default::default()
         },
     ];
     app.tab_mut(archive_tab_id)
@@ -2529,7 +2574,7 @@ fn test_archive_view_configurable_keybinds() {
     // 1. OpenArchive command opens the local archive tab
     let _ = app.cmd(AppCommand::OpenArchive);
     let archive_id = app.active_tab_id().expect("Must switch to archive tab");
-    if let Some(ChanRoute::Archive { board_code }) = app.active_chan_route() {
+    if let Some(ChanRoute::Archive { board_code, .. }) = app.active_chan_route() {
         assert_eq!(
             board_code.as_deref(),
             Some("g"),
@@ -2586,7 +2631,7 @@ fn test_archive_view_configurable_keybinds() {
         !app.tab(archive_id).archive_board_picker_open(),
         "Selecting board must close dropdown"
     );
-    if let Some(ChanRoute::Archive { board_code }) = app.active_chan_route() {
+    if let Some(ChanRoute::Archive { board_code, .. }) = app.active_chan_route() {
         assert_eq!(board_code.as_deref(), Some("v"), "Must select /v/");
     } else {
         panic!("Active tab must remain Archive");
@@ -2843,6 +2888,7 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
             has_original_media: false,
             is_fully_archived: false,
             scanned_at: 1700000000,
+            ..Default::default()
         },
         ArchivedThreadRecord {
             board: "g".to_string(),
@@ -2870,6 +2916,7 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
             has_original_media: false,
             is_fully_archived: false,
             scanned_at: 1700000000,
+            ..Default::default()
         },
     ]));
     app.tab_mut(archive_id).focus_item(0);
@@ -3009,6 +3056,7 @@ fn test_board_and_archive_op_comment_max_height_and_expansion() {
             has_original_media: false,
             is_fully_archived: false,
             scanned_at: 1700000000,
+            ..Default::default()
         }]));
         arch_state.focus_item(0);
     }
@@ -3028,15 +3076,23 @@ fn test_board_and_archive_op_comment_max_height_and_expansion() {
     assert!(app.tab(archive_id).is_comment_expanded(6001));
 
     // 4. Verify Settings OP Post Max Height configuration
-    let _ = app.send(Message::Settings(SettingsMessage::IncreaseOpCommentMaxHeight));
+    let op_h_field = SettingsNumericField::OpCommentMaxHeightPx;
+    let _ = app.send(Message::Settings(SettingsMessage::StepNumeric {
+        field: op_h_field,
+        steps: 1,
+    }));
     assert_eq!(app.chan().settings.effective_op_comment_max_height(), 200.0);
-    let _ = app.send(Message::Settings(SettingsMessage::DecreaseOpCommentMaxHeight));
+    let _ = app.send(Message::Settings(SettingsMessage::StepNumeric {
+        field: op_h_field,
+        steps: -1,
+    }));
     assert_eq!(app.chan().settings.effective_op_comment_max_height(), 180.0);
-    let _ = app.send(Message::Settings(
-        SettingsMessage::OpCommentMaxHeightInputChanged("240".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: op_h_field,
+        value: "240".to_string(),
+    }));
     assert_eq!(app.chan().settings.effective_op_comment_max_height(), 240.0);
-    let _ = app.send(Message::Settings(SettingsMessage::ResetOpCommentMaxHeight));
+    let _ = app.send(Message::Settings(SettingsMessage::ResetNumeric(op_h_field)));
     assert_eq!(app.chan().settings.effective_op_comment_max_height(), 180.0);
 }
 
@@ -3352,6 +3408,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
             has_original_media: false,
             is_fully_archived: true,
             scanned_at: 1700000000,
+            ..Default::default()
         }]));
         arch_state.focus_item(0);
         arch_state.set_body_expanded(9001, true);
@@ -3526,6 +3583,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
                 has_original_media: false,
                 is_fully_archived: true,
                 scanned_at: 1700000000,
+                ..Default::default()
             }],
             vec!["g".to_string(), "v".to_string()],
         );
@@ -3659,6 +3717,7 @@ fn test_archive_view_large_thread_list_virtualization_and_fast_jk_navigation() {
                 has_original_media: true,
                 is_fully_archived: true,
                 scanned_at: op_time,
+                ..Default::default()
             }
         })
         .collect();
@@ -3742,7 +3801,7 @@ fn test_archive_view_large_thread_list_virtualization_and_fast_jk_navigation() {
 fn test_chan_post_card_width_mode_uses_bough_core_card_width_mode_and_roundtrips_settings_bundle() {
     use rschan::bough_core::{CardWidthMode, SettingsBundle};
     use rschan::gui::app::CHAN_PLUGIN_ID;
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::{SettingsMessage, SettingsNumericField};
     use rschan::model::settings::{AppSettings, PostCardWidthMode, TestSandbox};
 
     // 1. Existing JSON config files ("tight", "fixed", "expand") deserialize directly into bough_core::CardWidthMode
@@ -3766,9 +3825,10 @@ fn test_chan_post_card_width_mode_uses_bough_core_card_width_mode_and_roundtrips
     let _ = app.send(Message::Settings(
         SettingsMessage::PostCardWidthModeSelected(CardWidthMode::Fixed),
     ));
-    let _ = app.send(Message::Settings(
-        SettingsMessage::PostCardMaxWidthInputChanged("680".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: SettingsNumericField::PostCardMaxWidthPx,
+        value: "680".to_string(),
+    }));
     let active_mode: CardWidthMode = app.chan().settings.post_card_width_mode;
     assert_eq!(active_mode, PostCardWidthMode::Fixed);
     assert_eq!(app.chan().settings.post_card_max_width, 680.0);
@@ -3920,6 +3980,7 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
                 has_original_media: i == 0,
                 is_fully_archived: i == 0,
                 scanned_at: op_time,
+                ..Default::default()
             }
         })
         .collect();
@@ -4201,8 +4262,8 @@ async fn test_chan_declarative_settings_sections_text_area_and_sandboxed_browse_
 
     let mut app = create_test_app();
 
-    // 1. Verify ChanSettingsState uses plain String buffers (`ChanSettingsState<String>`)
-    let _: &rschan::model::settings::ChanSettingsState<String> = &app.chan().settings_state;
+    // 1. Verify ChanSettingsState is concrete (`ChanSettingsState`, no CommentContent generic)
+    let _: &rschan::model::settings::ChanSettingsState = &app.chan().settings_state;
 
     // 2. Open both SettingsWindow and `bough://settings` across all 5 chan sections and verify identical non-empty layout
     let _ = app.open_settings(Some("chan:filters"));
@@ -4340,18 +4401,22 @@ async fn test_iced_external_archives_and_network_settings_section_renders_and_mu
     }
 
     let _ = app.send(Message::Settings(SettingsMessage::ToggleEnforceRateLimits));
-    let _ = app.send(Message::Settings(
-        SettingsMessage::ChanApiMinIntervalInputChanged("750".to_string()),
-    ));
-    let _ = app.send(Message::Settings(
-        SettingsMessage::ChanMediaMaxConcurrentInputChanged("9".to_string()),
-    ));
-    let _ = app.send(Message::Settings(
-        SettingsMessage::ArchiveApiMinIntervalInputChanged("1800".to_string()),
-    ));
-    let _ = app.send(Message::Settings(
-        SettingsMessage::ArchiveMediaMaxConcurrentInputChanged("5".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: SettingsNumericField::ChanApiMinIntervalMs,
+        value: "750".to_string(),
+    }));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: SettingsNumericField::ChanMediaMaxConcurrent,
+        value: "9".to_string(),
+    }));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: SettingsNumericField::ArchiveApiMinIntervalMs,
+        value: "1800".to_string(),
+    }));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: SettingsNumericField::ArchiveMediaMaxConcurrent,
+        value: "5".to_string(),
+    }));
 
     assert!(!app.chan().settings.enforce_rate_limits);
     assert_eq!(app.chan().settings.chan_api_min_interval_ms, 750);
@@ -4377,6 +4442,137 @@ async fn test_iced_external_archives_and_network_settings_section_renders_and_mu
         );
         assert!(tab_tree.size.width > 400.0 && tab_tree.size.height > 200.0);
     }
+}
+
+#[tokio::test]
+async fn test_iced_multi_site_registry_responsive_layout_and_crud_workflow() {
+    use std::collections::HashMap;
+
+    use iced::Size;
+    use iced::advanced::Widget as _;
+    use iced::advanced::layout;
+    use iced::advanced::renderer::{self, Headless};
+    use iced::advanced::widget::tree::Tree;
+    use rschan::bough_iced::DARK_PALETTE;
+    use rschan::bough_iced::settings_form::render_settings_section_spec;
+    use rschan::model::api::{ChanDialect, SiteId};
+    use rschan::model::settings::{
+        AppSettings, ChanSettingsState, ScreenshotStorageMode, chan_settings_section_spec,
+    };
+
+    let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+        .await
+        .expect("headless renderer");
+
+    // 1. Responsive layout pass at 380px & 760px across all 6 ChanSettingsSections
+    let default_storage = std::path::PathBuf::from("/tmp/rschan-test-default/archives");
+    let default_screenshots = std::path::PathBuf::from("/tmp/rschan-test-default/screenshots");
+    let mut settings = AppSettings::default();
+    let state = ChanSettingsState::new(&settings);
+    let text_areas: HashMap<String, (String, iced::widget::text_editor::Content)> = HashMap::new();
+    let fallback_editor = iced::widget::text_editor::Content::new();
+
+    for storage_mode in [
+        ScreenshotStorageMode::HardPath,
+        ScreenshotStorageMode::RelativeToData,
+    ] {
+        settings.screenshot_storage_mode = storage_mode;
+        for detail_w in [380.0_f32, 760.0_f32] {
+            for section_id in [
+                "general",
+                "auth",
+                "storage",
+                "external_archives",
+                "screenshots",
+                "filters",
+            ] {
+                let spec = chan_settings_section_spec(
+                    section_id,
+                    &state,
+                    &settings,
+                    &default_storage,
+                    &default_screenshots,
+                );
+                let mut root = render_settings_section_spec(
+                    spec,
+                    &text_areas,
+                    &fallback_editor,
+                    Size::new(detail_w, 640.0),
+                    &DARK_PALETTE,
+                );
+                let mut tree = Tree::empty();
+                tree.diff(&mut root);
+                let limits = layout::Limits::new(Size::ZERO, Size::new(detail_w, f32::INFINITY));
+                root.layout(&mut tree, &renderer, &limits);
+                assert!(
+                    tree.size.width <= detail_w + 0.5
+                        && tree.size.height.is_finite()
+                        && tree.size.height > 0.0,
+                    "Plugin section '{section_id}' ({storage_mode:?}) at width {detail_w} overflowed: {:?}",
+                    tree.size
+                );
+            }
+        }
+    }
+
+    // 2. End-to-end Iced shell multi-site inspection, default_site switch, endpoint edit/reset, and custom site add/delete
+    let mut app = create_test_app();
+    let _ = app.open_settings(Some("chan:general"));
+    let settings_wid = app.settings_window_id().expect("settings wid");
+
+    // Inspect 8chan.moe, edit API base, save, then reset back to https://8chan.moe
+    for msg in [
+        SettingsMessage::SelectSite(SiteId::eight_chan_moe()),
+        SettingsMessage::SiteApiBaseChanged("http://127.0.0.1:9".to_string()),
+        SettingsMessage::SaveSiteConfig,
+        SettingsMessage::SetDefaultSite(SiteId::eight_chan_moe()),
+    ] {
+        let _ = app.send(Message::Settings(msg));
+    }
+    assert_eq!(
+        app.chan().settings.site_registry.default_site,
+        SiteId::eight_chan_moe()
+    );
+    assert_eq!(app.chan().settings.default_site_config().api_base, "http://127.0.0.1:9");
+    assert_eq!(app.chan().repo.site().api_base, "http://127.0.0.1:9");
+
+    let _ = app.send(Message::Settings(SettingsMessage::ResetSiteConfig));
+    assert_eq!(
+        app.chan().settings.default_site_config().api_base,
+        "https://8chan.moe"
+    );
+
+    // Add custom site, set as default, lay out SettingsWindow + bough://settings, then delete -> falls back to 4chan
+    for msg in [
+        SettingsMessage::NewSiteIdChanged("iced-custom".to_string()),
+        SettingsMessage::NewSiteNameChanged("Iced Custom".to_string()),
+        SettingsMessage::NewSiteDialectSelected(ChanDialect::LynxChan),
+        SettingsMessage::NewSiteApiBaseChanged("http://127.0.0.1:9".to_string()),
+        SettingsMessage::AddCustomSite,
+        SettingsMessage::SetDefaultSite(SiteId::parse("iced-custom").unwrap()),
+    ] {
+        let _ = app.send(Message::Settings(msg));
+    }
+    assert_eq!(app.chan().settings.site_registry.default_site, "iced-custom");
+
+    let _ = app.open_settings_tab(Some("chan:general"));
+    for mut el in [app.view_window(settings_wid), app.view()] {
+        let mut tree = Tree::empty();
+        tree.diff(&mut el);
+        el.layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(960.0, 720.0)),
+        );
+        assert!(tree.size.width > 400.0 && tree.size.height > 200.0);
+    }
+
+    let _ = app.send(Message::Settings(SettingsMessage::DeleteSelectedCustomSite));
+    assert!(app.chan().settings.site_registry.get("iced-custom").is_none());
+    assert_eq!(
+        app.chan().settings.site_registry.default_site,
+        SiteId::four_chan()
+    );
 }
 
 

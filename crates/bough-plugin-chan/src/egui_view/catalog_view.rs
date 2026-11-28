@@ -3,12 +3,13 @@
 //! and `MiddleClickAutoScroll`.
 
 use std::collections::BTreeSet;
+use std::hash::{Hash, Hasher};
 
-use bough_core::TabId;
+use bough_core::{TabId, UniformGridLayout};
 use bough_egui::{
-    EguiViewContext, PluginSnapshot, compute_thumbnail_pixel_dims, contrast_text_on_highlight,
-    mark_card_pointer_consumed, mark_middle_press_consumed, media_key_to_uri,
-    record_tab_private_media, reset_card_interaction_flags, trilinear_mipmap_texture_options,
+    EguiViewContext, PluginSnapshot, contrast_text_on_highlight, mark_card_pointer_consumed,
+    mark_middle_press_consumed, media_key_to_uri, record_tab_private_media,
+    reset_card_interaction_flags, show_virtual_uniform_grid_rows, trilinear_mipmap_texture_options,
     was_card_pointer_consumed, was_middle_press_consumed,
 };
 use bough_runtime::MediaStore;
@@ -17,6 +18,10 @@ use egui::{
     RichText, ScrollArea, Sense, Stroke, Ui, UiBuilder, Vec2,
 };
 
+use crate::core::geometry::{
+    CATALOG_CARD_OUTER_WIDTH, CATALOG_MAX_SUBJECT_ROWS, CATALOG_MAX_TEASER_ROWS, GRID_CARD_GAP,
+    GRID_VIEWPORT_PADDING, compute_catalog_thread_card_metrics,
+};
 use crate::core::{CatalogMessage, ChanCore, Message, TabSession};
 use crate::egui_view::rich_comment::build_comment_layout_job;
 use crate::egui_view::state::ChanEguiTabCache;
@@ -25,13 +30,10 @@ use crate::egui_view::{
     ui_toolbar_pill, ui_toolbar_refresh_button, ui_toolbar_toggle_button,
 };
 use crate::model::api::catalog::CatalogThread;
-use crate::model::repository::{ChanRepository, MediaQuery};
+use crate::model::repository::ChanRepository;
 use crate::model::session::CatalogSort;
 use crate::model::settings::GalleryLayoutMode;
 use crate::model::tab::ChanRoute;
-
-const MAX_SUBJECT_ROWS: usize = 3;
-const MAX_TEASER_ROWS: usize = 6;
 
 #[allow(clippy::too_many_arguments)]
 pub fn ui_catalog_view(
@@ -112,6 +114,19 @@ pub fn ui_catalog_view(
     };
 
     reset_card_interaction_flags(ui.ctx());
+    let pre_vp_rect = ui.available_rect_before_wrap();
+    let vp_h = pre_vp_rect.height().max(200.0);
+    let gallery_layout_mode = core.settings.gallery_layout_mode;
+
+    let mut cat_key_hasher = std::collections::hash_map::DefaultHasher::new();
+    ((scale * 1000.0).round() as u32).hash(&mut cat_key_hasher);
+    (gallery_layout_mode as u8).hash(&mut cat_key_hasher);
+    ((ui.ctx().pixels_per_point() * 1000.0).round() as u32).hash(&mut cat_key_hasher);
+    let cat_geom_key = cat_key_hasher.finish();
+    if tab_cache.catalog_geom_key != cat_geom_key {
+        tab_cache.catalog_geom_key = cat_geom_key;
+        tab_cache.catalog_measured_heights.clear();
+    }
 
     let scroll_id_salt = ("chan_egui_catalog_scroll", tab_id);
     let scroll_id = ui.make_persistent_id(scroll_id_salt);
@@ -136,9 +151,14 @@ pub fn ui_catalog_view(
         sa = sa.vertical_scroll_offset(y);
     }
 
-    let sa_out = sa.show(ui, |ui| {
+    let mut deferred_scroll_issued = false;
+    let mut newly_measured: Vec<(u64, f32)> = Vec::new();
+    let measured_map = &tab_cache.catalog_measured_heights;
+    let pad_i8 = GRID_VIEWPORT_PADDING.round() as i8;
+
+    let sa_out = sa.show_viewport(ui, |ui, rel_viewport| {
         scroll_plan.begin_content(ui);
-        Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
+        Frame::NONE.inner_margin(Margin::same(pad_i8)).show(ui, |ui| {
             if threads.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(36.0);
@@ -151,43 +171,80 @@ pub fn ui_catalog_view(
                 return;
             }
 
-            let card_outer_w = 186.0_f32;
-            let gap = 12.0_f32;
-            let avail_w = ui.available_width().max(card_outer_w);
-            let cols = ((avail_w + gap) / (card_outer_w + gap)).floor().max(1.0) as usize;
-
-            ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
-            for (row_idx, chunk) in threads.chunks(cols).enumerate() {
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    for (col_idx, thread) in chunk.iter().enumerate() {
-                        let idx = row_idx * cols + col_idx;
-                        let is_focused = idx == session.focused_idx();
-                        let is_matched = highlight_matches.contains(&idx);
-                        let rect = render_catalog_card(
-                            ui,
-                            tab_id,
-                            board_code,
-                            thread,
-                            is_focused,
-                            is_matched,
-                            scale,
-                            core.settings.gallery_layout_mode,
-                            &core.repo,
-                            is_private,
-                            snap.media,
-                            &p,
-                            out_messages,
-                        );
-                        if scroll_plan.target_sub_path(thread.no).is_some() {
-                            scroll_plan.record_aligned_rect(rect);
-                        }
+            let avail_w = ui.available_width().max(CATALOG_CARD_OUTER_WIDTH);
+            let card_keys: Vec<u64> = threads
+                .iter()
+                .map(|t| t.stream_item_key(board_code))
+                .collect();
+            let card_heights: Vec<f32> = threads
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    if gallery_layout_mode == GalleryLayoutMode::Tight
+                        && let Some(&mh) = measured_map.get(&card_keys[i])
+                    {
+                        mh
+                    } else {
+                        compute_catalog_thread_card_metrics(t, scale, gallery_layout_mode, None)
+                            .egui_outer_height
                     }
-                });
-            }
+                })
+                .collect();
+            let grid_layout = UniformGridLayout::from_item_heights(
+                threads.len(),
+                avail_w,
+                CATALOG_CARD_OUTER_WIDTH,
+                GRID_CARD_GAP,
+                GRID_CARD_GAP,
+                |idx| card_heights[idx],
+            );
+
+            let _ = show_virtual_uniform_grid_rows(
+                ui,
+                rel_viewport,
+                GRID_VIEWPORT_PADDING,
+                vp_h,
+                avail_w,
+                &grid_layout,
+                6,
+                &mut scroll_plan,
+                |idx| card_keys[idx],
+                |idx| card_heights[idx],
+                |row_ui, idx| {
+                    let thread = threads[idx];
+                    let is_focused = idx == session.focused_idx();
+                    let is_matched = highlight_matches.contains(&idx);
+                    let rect = render_catalog_card(
+                        row_ui,
+                        tab_id,
+                        board_code,
+                        thread,
+                        is_focused,
+                        is_matched,
+                        scale,
+                        gallery_layout_mode,
+                        &core.repo,
+                        is_private,
+                        snap.media,
+                        &p,
+                        out_messages,
+                    );
+                    if rect.height() > 0.0 {
+                        newly_measured.push((card_keys[idx], rect.height()));
+                    }
+                    rect
+                },
+            );
         });
-        scroll_plan.end_content(ui, ctx.smooth_keyboard_scrolling);
+        deferred_scroll_issued = scroll_plan.end_content(ui, ctx.smooth_keyboard_scrolling);
     });
+
+    for (t_no, h) in newly_measured {
+        tab_cache.catalog_measured_heights.insert(t_no, h);
+    }
+    if deferred_scroll_issued {
+        ui.ctx().request_repaint();
+    }
 
     let max_y = bough_egui::store_known_max_scroll_y(
         ui.ctx(),
@@ -219,12 +276,14 @@ fn render_catalog_card(
     out_messages: &mut Vec<Message>,
 ) -> Rect {
     let p = *palette;
-    let s_title = (12.0 * scale).round();
-    let s_com = (11.0 * scale).round();
-    let s_stats = (10.0 * scale).round();
-    let stats_h = (16.0 * scale).round().max(14.0);
-    let teaser_row_h = (16.0 * scale).round().max(11.0);
-    let max_text_h = (MAX_TEASER_ROWS as f32) * teaser_row_h;
+    let metrics =
+        compute_catalog_thread_card_metrics(thread, scale, gallery_layout_mode, None);
+    let s_title = metrics.s_title;
+    let s_com = metrics.s_com;
+    let s_stats = metrics.s_stats;
+    let stats_h = metrics.stats_h;
+    let teaser_row_h = metrics.teaser_row_h;
+    let max_text_h = metrics.max_text_h;
 
     let border_col = if is_matched {
         p.match_highlight
@@ -250,7 +309,7 @@ fn render_catalog_card(
         .inner_margin(Margin::same(8))
         .begin(ui);
 
-    let inner_w: f32 = 186.0 - 16.0 - 2.0;
+    let inner_w: f32 = metrics.outer_width - 16.0 - 2.0;
     let text_wrap_w = (inner_w - 4.0).max(140.0);
 
     {
@@ -268,31 +327,8 @@ fn render_catalog_card(
             cui.spacing_mut().item_spacing.y = 4.0;
 
             // 1. Thumbnail Slot (`Tight` hugs proportional `th`; `Fixed` locks uniform `150x150` slot)
-            let thumb_key = repo.peek_media(
-                is_private,
-                MediaQuery::CatalogThumbnail {
-                    board: board_code,
-                    thread,
-                },
-            );
-            let (tw, th) = if thread.has_file() {
-                compute_thumbnail_pixel_dims(thread.tn_w, thread.tn_h, thread.w, thread.h, 150.0)
-            } else {
-                match gallery_layout_mode {
-                    GalleryLayoutMode::Tight => (150.0, 64.0),
-                    GalleryLayoutMode::Fixed => (150.0, 150.0),
-                }
-            };
-            let slot_h = match gallery_layout_mode {
-                GalleryLayoutMode::Tight => {
-                    if thread.has_file() {
-                        th.max(28.0)
-                    } else {
-                        64.0
-                    }
-                }
-                GalleryLayoutMode::Fixed => 150.0,
-            };
+            let thumb_key = repo.peek_media(is_private, &thread.thumb_ref(board_code));
+            let (tw, th, slot_h) = (metrics.thumb_w, metrics.thumb_h, metrics.slot_h);
 
             let (slot_rect, _) = cui.allocate_exact_size(Vec2::new(inner_w, slot_h), Sense::hover());
             if let Some(ref key) = thumb_key
@@ -336,7 +372,9 @@ fn render_catalog_card(
                 );
             }
 
-            // 2. Fixed single-line Stats row: R: X / I: Y + inline 📌 / 🔒 / MATCH
+            // 2. Fixed single-line Stats row: optional `/board/` pill + R: X / I: Y + inline 📌 / 🔒 / MATCH
+            let eff_board = thread.effective_board(board_code);
+            let is_multiboard = crate::model::api::BoardSpec::is_multiboard_code(board_code);
             let replies_count = thread.replies.unwrap_or(0);
             let images_count = thread.images.unwrap_or(0);
             let mut stats_text = format!("R: {replies_count} / I: {images_count}");
@@ -349,6 +387,18 @@ fn render_catalog_card(
 
             let (stats_rect, _) =
                 cui.allocate_exact_size(Vec2::new(inner_w, stats_h), Sense::hover());
+            let board_galley = is_multiboard.then(|| {
+                cui.fonts_mut(|f| {
+                    f.layout_no_wrap(
+                        format!("/{eff_board}/"),
+                        egui::FontId::proportional((s_stats - 1.0).max(8.0)),
+                        p.accent,
+                    )
+                })
+            });
+            let board_pill_w = board_galley
+                .as_ref()
+                .map_or(0.0, |g| (g.size().x + 6.0).ceil() + 4.0);
             let match_galley = is_matched.then(|| {
                 let fg = contrast_text_on_highlight(&p);
                 cui.fonts_mut(|f| {
@@ -362,7 +412,7 @@ fn render_catalog_card(
             let match_pill_w = match_galley
                 .as_ref()
                 .map_or(0.0, |g| (g.size().x + 8.0).ceil() + 4.0);
-            let avail_stats_w = (text_wrap_w - match_pill_w).max(40.0);
+            let avail_stats_w = (text_wrap_w - board_pill_w - match_pill_w).max(40.0);
 
             let mut stats_job = egui::text::LayoutJob::single_section(
                 stats_text,
@@ -376,11 +426,36 @@ fn render_catalog_card(
             stats_job.wrap.max_rows = 1;
             stats_job.wrap.overflow_character = Some('…');
             let stats_galley = cui.fonts_mut(|f| f.layout_job(stats_job));
-            let group_w = stats_galley.size().x + match_pill_w;
+            let group_w = board_pill_w + stats_galley.size().x + match_pill_w;
             let group_left = (stats_rect.center().x - group_w * 0.5).max(stats_rect.min.x);
+            let mut cursor_x = group_left;
+            if let Some(bg) = board_galley {
+                let pill_w = (bg.size().x + 6.0).ceil();
+                let pill_h = (bg.size().y + 2.0).ceil().min(stats_h);
+                let pill_rect = Rect::from_min_size(
+                    Pos2::new(cursor_x, stats_rect.center().y - pill_h * 0.5),
+                    Vec2::new(pill_w, pill_h),
+                );
+                cui.painter_at(stats_rect).rect(
+                    pill_rect,
+                    CornerRadius::same(2),
+                    p.bg_input,
+                    Stroke::new(1.0, p.border_subtle),
+                    egui::StrokeKind::Inside,
+                );
+                cui.painter_at(pill_rect).galley(
+                    Pos2::new(
+                        pill_rect.center().x - bg.size().x * 0.5,
+                        pill_rect.center().y - bg.size().y * 0.5,
+                    ),
+                    bg,
+                    p.accent,
+                );
+                cursor_x += pill_w + 4.0;
+            }
             let stats_y = stats_rect.min.y + ((stats_h - stats_galley.size().y) * 0.5).max(0.0);
             cui.painter_at(stats_rect).galley(
-                Pos2::new(group_left, stats_y),
+                Pos2::new(cursor_x, stats_y),
                 stats_galley.clone(),
                 p.text_muted,
             );
@@ -390,7 +465,7 @@ fn render_catalog_card(
                 let pill_h = (mg.size().y + 2.0).ceil().min(stats_h);
                 let pill_rect = Rect::from_min_size(
                     Pos2::new(
-                        (group_left + stats_galley.size().x + 4.0).min(stats_rect.max.x - pill_w),
+                        (cursor_x + stats_galley.size().x + 4.0).min(stats_rect.max.x - pill_w),
                         stats_rect.center().y - pill_h * 0.5,
                     ),
                     Vec2::new(pill_w, pill_h),
@@ -420,7 +495,7 @@ fn render_catalog_card(
                     },
                 );
                 sub_job.wrap.max_width = text_wrap_w;
-                sub_job.wrap.max_rows = MAX_SUBJECT_ROWS;
+                sub_job.wrap.max_rows = CATALOG_MAX_SUBJECT_ROWS;
                 sub_job.wrap.overflow_character = Some('…');
                 sub_job.halign = Align::Center;
                 let mut galley = cui.fonts_mut(|f| f.layout_job(sub_job.clone()));
@@ -428,13 +503,13 @@ fn render_catalog_card(
                     sub_job.wrap.break_anywhere = true;
                     galley = cui.fonts_mut(|f| f.layout_job(sub_job));
                 }
-                let rows = galley.rows.len().clamp(1, MAX_SUBJECT_ROWS);
+                let rows = galley.rows.len().clamp(1, CATALOG_MAX_SUBJECT_ROWS);
                 (galley, rows, (rows as f32) * teaser_row_h)
             });
 
             let sub_rows = sub_galley_and_h.as_ref().map_or(0, |(_, r, _)| *r);
             let sub_h = sub_galley_and_h.as_ref().map_or(0.0, |(_, _, h)| *h);
-            let max_com_rows = MAX_TEASER_ROWS.saturating_sub(sub_rows);
+            let max_com_rows = CATALOG_MAX_TEASER_ROWS.saturating_sub(sub_rows);
 
             let clean_com = thread.clean_com();
             let com_galley_and_h = (!clean_com.is_empty() && max_com_rows > 0).then(|| {
@@ -498,19 +573,20 @@ fn render_catalog_card(
             egui::StrokeKind::Inside,
         );
     }
-    let cid = egui_catalog_card_id(tab_id, thread.no);
+    let eff_board = thread.effective_board(board_code);
+    let cid = egui_catalog_card_id(tab_id, thread.stream_item_key(board_code));
     ui.ctx().data_mut(|d| d.insert_temp(cid, card_rect));
 
     if ui.rect_contains_pointer(card_rect) && !was_card_pointer_consumed(ui.ctx()) {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        let open_title = format!("/{board_code}/ - {}", thread.display_title());
+        let open_title = format!("/{eff_board}/ - {}", thread.display_title());
         if ui
             .ctx()
             .input(|i| i.pointer.button_clicked(PointerButton::Primary))
         {
             mark_card_pointer_consumed(ui.ctx());
             out_messages.push(Message::Catalog(CatalogMessage::OpenThread {
-                board_code: board_code.to_string(),
+                board_code: eff_board.to_string(),
                 thread_no: thread.no,
                 title: open_title,
             }));
@@ -526,7 +602,7 @@ fn render_catalog_card(
                 .input(|i| i.pointer.button_clicked(PointerButton::Middle))
             {
                 out_messages.push(Message::Catalog(CatalogMessage::OpenThreadBackground {
-                    board_code: board_code.to_string(),
+                    board_code: eff_board.to_string(),
                     thread_no: thread.no,
                     title: open_title,
                 }));

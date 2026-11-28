@@ -1,3 +1,5 @@
+#![cfg(feature = "iced")]
+
 mod common;
 use common::{create_test_app, TestApp};
 
@@ -1698,6 +1700,7 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
             board_code: "g".to_string(),
             thread_no: 100,
             post: p100.clone(),
+            ..Default::default()
         }]),
     );
     let _ = app.send(rschan::ChanViewMessage::PostStreamCommentAction {
@@ -2101,7 +2104,7 @@ fn test_quick_reply_detached_window_and_auth_settings() {
     use rschan::bough_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
     use rschan::gui::app::{CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY};
     use rschan::gui::components::quick_reply::QuickReplyMessage;
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::SettingsMessage;
     use rschan::model::api::PassAuthOutcome;
 
     let mut app = create_test_app();
@@ -2280,7 +2283,7 @@ fn test_new_thread_submission_auto_opens_child_thread_tab() {
 #[test]
 fn test_kuroba_multi_task_captcha_ticket_and_firefox_headers_import() {
     use rschan::gui::components::quick_reply::QuickReplyMessage;
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::SettingsMessage;
     use rschan::model::api::posting::parse_captcha_json;
 
     let mut app = create_test_app();
@@ -3105,7 +3108,7 @@ fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
 fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_setting() {
     use iced::keyboard::{key::Code, Key, Modifiers};
     use rschan::bough_iced::key_press_input_from_iced;
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::SettingsMessage;
     use rschan::gui::components::PostStreamMessage;
     use rschan::model::command::{parse_key_command, AppCommand};
     use std::time::{Duration, Instant};
@@ -3209,32 +3212,37 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
     assert!(app.tab(t2).thread_session().unwrap().last_refresh_at > past + Duration::from_secs(15));
 
     // 7. User-configurable auto_update_interval_secs in Settings (clamped 10..=3600)
-    let _ = app.send(Message::Settings(
-        SettingsMessage::AutoUpdateIntervalInputChanged("45".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: rschan::model::settings::SettingsNumericField::AutoUpdateIntervalSecs,
+        value: "45".to_string(),
+    }));
     assert_eq!(app.chan().settings.effective_auto_update_interval_secs(), 45);
 
-    let _ = app.send(Message::Settings(
-        SettingsMessage::IncreaseAutoUpdateInterval,
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::StepNumeric {
+        field: rschan::model::settings::SettingsNumericField::AutoUpdateIntervalSecs,
+        steps: 1,
+    }));
     assert_eq!(app.chan().settings.effective_auto_update_interval_secs(), 50);
 
-    let _ = app.send(Message::Settings(
-        SettingsMessage::AutoUpdateIntervalInputChanged("3".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: rschan::model::settings::SettingsNumericField::AutoUpdateIntervalSecs,
+        value: "3".to_string(),
+    }));
     assert_eq!(
         app.chan().settings.effective_auto_update_interval_secs(),
         10,
         "Interval must clamp to minimum 10s"
     );
 
-    let _ = app.send(Message::Settings(SettingsMessage::ResetAutoUpdateInterval));
+    let _ = app.send(Message::Settings(SettingsMessage::ResetNumeric(
+        rschan::model::settings::SettingsNumericField::AutoUpdateIntervalSecs,
+    )));
     assert_eq!(app.chan().settings.effective_auto_update_interval_secs(), 30);
 }
 
 #[test]
 fn test_post_and_thread_screenshots_across_modes_and_selection() {
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::SettingsMessage;
     use rschan::gui::components::PostStreamMessage;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
@@ -3455,6 +3463,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
                     com: Some("From thread 5000".to_string()),
                     ..Default::default()
                 },
+                ..Default::default()
             },
             rschan::model::session::MergedPostItem {
                 board_code: "g".to_string(),
@@ -3465,6 +3474,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
                     com: Some("From thread 6000".to_string()),
                     ..Default::default()
                 },
+                ..Default::default()
             },
         ]));
     let container_filename = run_async_screenshot(
@@ -4190,7 +4200,7 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     use iced::advanced::Widget;
     use rschan::bough_iced::ShellMessage;
     use rschan::gui::app::state::ScreenshotScope;
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::SettingsMessage;
     use rschan::gui::screenshot::capture_tab_screenshot;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
@@ -4211,31 +4221,43 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
 
     // 2. Test SettingsModal messages: steppers (±40px), custom input, no upper limit, 0 (No Cap), Reset
     // Stepping up from 0px starts at 800px
-    let _ = app.send(Message::Settings(SettingsMessage::IncreasePostCardMaxWidth));
+    let w_field = rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx;
+    let _ = app.send(Message::Settings(SettingsMessage::StepNumeric {
+        field: w_field,
+        steps: 1,
+    }));
     assert_eq!(app.chan().settings.post_card_max_width, 800.0);
-    let _ = app.send(Message::Settings(SettingsMessage::DecreasePostCardMaxWidth));
+    let _ = app.send(Message::Settings(SettingsMessage::StepNumeric {
+        field: w_field,
+        steps: -1,
+    }));
     assert_eq!(app.chan().settings.post_card_max_width, 760.0);
 
     // Entering any arbitrarily large number has no upper limit
-    let _ = app.send(Message::Settings(
-        SettingsMessage::PostCardMaxWidthInputChanged("10000".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: w_field,
+        value: "10000".to_string(),
+    }));
     assert_eq!(app.chan().settings.post_card_max_width, 10000.0);
     assert_eq!(app.chan().settings.effective_post_card_max_width(), 10000.0);
-    let _ = app.send(Message::Settings(SettingsMessage::IncreasePostCardMaxWidth));
+    let _ = app.send(Message::Settings(SettingsMessage::StepNumeric {
+        field: w_field,
+        steps: 1,
+    }));
     assert_eq!(app.chan().settings.post_card_max_width, 10040.0);
 
     // Clamping below minimum non-zero width (240px)
-    let _ = app.send(Message::Settings(
-        SettingsMessage::PostCardMaxWidthInputChanged("120".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: w_field,
+        value: "120".to_string(),
+    }));
     assert_eq!(
         app.chan().settings.post_card_max_width,
         MIN_POST_CARD_MAX_WIDTH
     );
 
     // Reset chip restores default 0px (No Cap)
-    let _ = app.send(Message::Settings(SettingsMessage::ResetPostCardMaxWidth));
+    let _ = app.send(Message::Settings(SettingsMessage::ResetNumeric(w_field)));
     assert_eq!(app.chan().settings.post_card_max_width, 0.0);
     assert_eq!(app.chan().settings.effective_post_card_max_width(), 0.0);
 
@@ -4330,9 +4352,10 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     );
 
     // Case B: Tight mode with 800px cap
-    let _ = app.send(Message::Settings(
-        SettingsMessage::PostCardMaxWidthInputChanged("800".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: w_field,
+        value: "800".to_string(),
+    }));
     let (w100_tight, w101_tight, w102_tight) = measure_card_widths(&app);
     assert!(
         (w102_tight - w102_uncapped).abs() < 1.0,
@@ -4357,7 +4380,9 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     let settings_win_id = app
         .settings_window_id()
         .expect("Dedicated settings window should be open");
-    let _ = app.send(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
+    let _ = app.send(Message::Settings(SettingsMessage::SetNumericZero(
+        rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+    )));
     let (_, w101_in_settings, _) = measure_card_widths(&app);
     assert!(w101_in_settings > 850.0);
 
@@ -4390,16 +4415,19 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     let _ = app.send(Message::Settings(
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Fixed),
     ));
-    let _ = app.send(Message::Settings(
-        SettingsMessage::PostCardMaxWidthInputChanged("600".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+        value: "600".to_string(),
+    }));
     let (w100_fixed, w101_fixed, w102_fixed) = measure_card_widths(&app);
     assert!((w100_fixed - 600.0).abs() < 1.0);
     assert!((w101_fixed - 600.0).abs() < 1.0);
     assert!((w102_fixed - 600.0).abs() < 1.0);
 
     // Case D: Fixed mode with `post_card_max_width = 0` behaves like Expand
-    let _ = app.send(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
+    let _ = app.send(Message::Settings(SettingsMessage::SetNumericZero(
+        rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+    )));
     let (w100_fixed_zero, w101_fixed_zero, w102_fixed_zero) = measure_card_widths(&app);
     assert!(
         w100_fixed_zero > 900.0
@@ -4412,7 +4440,7 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     );
 
     // Case E: Expand mode stretches all cards across full stream width regardless of `post_card_max_width`
-    let _ = app.send(Message::Settings(SettingsMessage::ResetPostCardMaxWidth));
+    let _ = app.send(Message::Settings(SettingsMessage::ResetNumeric(w_field)));
     let _ = app.send(Message::Settings(
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Expand),
     ));
@@ -4459,7 +4487,7 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
 fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertical_blank_space() {
     use iced::advanced::Widget;
     use rschan::gui::app::state::ScreenshotScope;
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::SettingsMessage;
     use rschan::gui::screenshot::capture_tab_screenshot;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
@@ -4573,9 +4601,10 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
     let _ = app.send(Message::Settings(
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
     ));
-    let _ = app.send(Message::Settings(
-        SettingsMessage::PostCardMaxWidthInputChanged("600".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+        value: "600".to_string(),
+    }));
     let ((w100_tight, h100_tight), (w101_tight, h101_tight)) = measure_cards(&app);
     assert!(
         (580.0..=600.0).contains(&w100_tight),
@@ -4678,7 +4707,9 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
 
     // Uncapped Tight(0) on 1600x1400 window: scroll viewport below wrapped toolbar is ~1308px,
     // available_h = 1308 - 140 = 1168px => 1080x1920 scales to 657x1168; card = ~674x1223px
-    let _ = app.send(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
+    let _ = app.send(Message::Settings(SettingsMessage::SetNumericZero(
+        rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+    )));
     {
         let mut elem = app.view();
         let mut tree = iced::advanced::widget::Tree::empty();
@@ -4707,9 +4738,10 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
 
     // Tight(400) on 1600x1400 window: inner width = 384px => 1080x1920 scales to 384x683,
     // so card height must shrink to ~738px (NOT stay at 1315px with 577px of blank padding!)
-    let _ = app.send(Message::Settings(
-        SettingsMessage::PostCardMaxWidthInputChanged("400".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+        value: "400".to_string(),
+    }));
     {
         let mut elem = app.view();
         let mut tree = iced::advanced::widget::Tree::empty();
@@ -4736,7 +4768,7 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
 #[test]
 fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
     use iced::advanced::Widget;
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::SettingsMessage;
     use rschan::gui::components::PostStreamMessage;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
@@ -4857,7 +4889,9 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
     let _ = app.send(Message::Settings(
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
     ));
-    let _ = app.send(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
+    let _ = app.send(Message::Settings(SettingsMessage::SetNumericZero(
+        rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+    )));
     let tight_zero_metrics = measure_tab(&app, thread_tab, 1400.0, 900.0);
     for ((no, w_exp, h_exp), (_, w_tight, h_tight)) in
         expand_metrics.iter().zip(tight_zero_metrics.iter())
@@ -4881,9 +4915,10 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
 
     // 2. Tight(260) (narrow max width cap) on a wide 1400px window must STILL expand just enough
     // to keep each post header on one row rather than wrapping timestamps/badges to a second row!
-    let _ = app.send(Message::Settings(
-        SettingsMessage::PostCardMaxWidthInputChanged("260".to_string()),
-    ));
+    let _ = app.send(Message::Settings(SettingsMessage::NumericInputChanged {
+        field: rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+        value: "260".to_string(),
+    }));
     let tight_260_metrics = measure_tab(&app, thread_tab, 1400.0, 900.0);
     for ((no, _, h_exp), (_, w_tight, h_tight)) in
         expand_metrics.iter().zip(tight_260_metrics.iter())
@@ -4905,7 +4940,9 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
     }
 
     // 3. ContainerMergedView (adds leading `/{board}/#{thread}` badge)
-    let _ = app.send(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
+    let _ = app.send(Message::Settings(SettingsMessage::SetNumericZero(
+        rschan::model::settings::SettingsNumericField::PostCardMaxWidthPx,
+    )));
     let _ = app.select_tab(container_tab);
     {
         let state = app.tab_mut(container_tab);
@@ -7048,14 +7085,7 @@ async fn test_fast_auto_scroll_on_large_thread_never_exceeds_single_redraw_inval
             .filter(|p| {
                 app.chan()
                     .repo
-                    .peek_media(
-                        false,
-                        rschan::model::repository::MediaQuery::ThreadThumbnail {
-                            board: "g",
-                            thread_no,
-                            post: p,
-                        },
-                    )
+                    .peek_media(false, &p.thread_thumb_ref("g", thread_no))
                     .is_some()
             })
             .count();
@@ -8330,7 +8360,7 @@ async fn test_iced_one_to_one_expanded_image_2d_middle_click_autoscroll() {
 
 #[test]
 fn test_iced_async_screenshot_shows_immediate_in_progress_status_then_drains_png_and_clipboard() {
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::SettingsMessage;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
     use rschan::model::command::AppCommand;
@@ -8431,7 +8461,7 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
     };
     use rschan::core::ChanCore;
     use rschan::gui::app::{CHAN_PLUGIN_ID, ChanIcedView, ChanViewMessage, TabSession};
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::SettingsMessage;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
     use rschan::model::command::AppCommand;
@@ -8633,7 +8663,7 @@ fn test_iced_out_of_order_overlapping_screenshots_preserve_newer_clipboard_and_b
 #[test]
 fn test_iced_private_tab_in_flight_screenshot_cancelled_on_all_private_closed_without_leak() {
     use rschan::bough_core::ShellCommand;
-    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::SettingsMessage;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
     use rschan::model::tab::ChanTabKindExt;
@@ -8809,6 +8839,479 @@ fn test_iced_quick_reply_min_dimensions_and_dismissible_notifications() {
         "Dismissing notifications must leave Quick Reply open"
     );
 }
+
+#[tokio::test]
+async fn test_iced_multi_attachment_post_cards_keybinds_gallery_tiles_and_screenshots() {
+    use std::io::Cursor;
+    use iced::advanced::layout;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::Operation;
+    use iced::advanced::widget::operation::Outcome;
+    use iced::advanced::widget::tree::Tree;
+    use iced::advanced::{Layout, Widget};
+    use iced::{Rectangle, Size};
+    use rschan::bough_core::{
+        KeybindAction, MediaExpansionMode, ShellCommand, compile_action_map,
+    };
+    use rschan::bough_iced::ClipboardPayload;
+    use rschan::gui::components::post_card::{
+        post_attachment_media_hscroll_id, post_attachment_media_id, post_attachment_media_zoom_id,
+    };
+    use rschan::gui::components::thread_view::gallery_post_card_id;
+    use rschan::gui::screenshot::ScreenshotRenderJob;
+    use rschan::model::api::endpoint::SiteId;
+    use rschan::model::api::post::{Post, PostAttachment};
+    use rschan::model::archive_store::ArchiveStore;
+    use rschan::model::command::{AppCommand, default_keybinds};
+    use rschan::model::session::{ScreenshotScope, TabSession, ThreadViewMode};
+
+    // 1. Verify multi-attachment keybinds exist and have ZERO chord collisions with ShellCommand
+    let chan_kb = default_keybinds();
+    assert_eq!(
+        chan_kb.get("navigate_next_attachment").cloned(),
+        Some(vec![
+            "}".to_string(),
+            "Shift+]".to_string(),
+            "Shift+Right".to_string(),
+        ])
+    );
+    assert_eq!(
+        chan_kb.get("navigate_prev_attachment").cloned(),
+        Some(vec![
+            "{".to_string(),
+            "Shift+[".to_string(),
+            "Shift+Left".to_string(),
+        ])
+    );
+    assert_eq!(
+        chan_kb.get("toggle_post_attachments_expand").cloned(),
+        Some(vec!["Alt+e".to_string()])
+    );
+    let compiled_chan = compile_action_map::<AppCommand>(&chan_kb);
+    let compiled_shell = compile_action_map::<ShellCommand>(&ShellCommand::default_keybinds());
+    for action_key in [
+        "navigate_next_attachment",
+        "navigate_prev_attachment",
+        "toggle_post_attachments_expand",
+    ] {
+        for seq_str in chan_kb.get(action_key).unwrap() {
+            let chord = rschan::bough_core::KeybindChord::parse(seq_str)
+                .unwrap_or_else(|| panic!("valid chord {seq_str}"));
+            assert!(
+                compiled_chan.contains_key(&chord),
+                "AppCommand keybinds must compile {seq_str}"
+            );
+            assert!(
+                !compiled_shell.contains_key(&chord),
+                "Attachment keybind '{seq_str}' must NOT collide with any ShellCommand"
+            );
+        }
+    }
+
+    // 2. Seed an 8chan.moe `/tech/` thread with 3 attachments on OP #4400 and 2 attachments on reply #4401
+    let mut app = create_test_app();
+    let site_id = SiteId::eight_chan_moe();
+    let store = ArchiveStore::with_site(app.temp_dir.join("archives"), site_id.clone());
+    let op_time = 1_725_000_000_u64;
+
+    let make_png = |w: u32, h: u32, rgba: [u8; 4]| -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(w, h, image::Rgba(rgba));
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)
+            .unwrap();
+        buf
+    };
+    let make_sha = |ch: char| -> String { std::iter::repeat_n(ch, 64).collect() };
+
+    let sha_a = make_sha('a');
+    let sha_b = make_sha('b');
+    let sha_c = make_sha('c');
+    let sha_d = make_sha('d');
+    let sha_e = make_sha('e');
+
+    let att_0 = PostAttachment::from_lynxchan_sha256(rschan::model::api::LynxChanAttachmentSpec {
+        site_id: &site_id,
+        board: "tech",
+        thread_no: 4400,
+        post_time: op_time,
+        index: 0,
+        sha256: &sha_a,
+        filename: "diagram_red",
+        ext: ".png",
+        mime: Some("image/png".to_string()),
+        fsize: 42_000,
+        w: Some(1800),
+        h: Some(1200),
+        tn_w: Some(220),
+        tn_h: Some(146),
+        spoiler: false,
+        remote_url: format!("/.media/{sha_a}.png"),
+        remote_thumb_url: format!("/.media/t_{sha_a}"),
+    });
+    let att_1 = PostAttachment::from_lynxchan_sha256(rschan::model::api::LynxChanAttachmentSpec {
+        site_id: &site_id,
+        board: "tech",
+        thread_no: 4400,
+        post_time: op_time,
+        index: 1,
+        sha256: &sha_b,
+        filename: "chart_green",
+        ext: ".png",
+        mime: Some("image/png".to_string()),
+        fsize: 38_000,
+        w: Some(1600),
+        h: Some(1200),
+        tn_w: Some(220),
+        tn_h: Some(165),
+        spoiler: false,
+        remote_url: format!("/.media/{sha_b}.png"),
+        remote_thumb_url: format!("/.media/t_{sha_b}"),
+    });
+    let att_2 = PostAttachment::from_lynxchan_sha256(rschan::model::api::LynxChanAttachmentSpec {
+        site_id: &site_id,
+        board: "tech",
+        thread_no: 4400,
+        post_time: op_time,
+        index: 2,
+        sha256: &sha_c,
+        filename: "trace_blue",
+        ext: ".png",
+        mime: Some("image/png".to_string()),
+        fsize: 31_000,
+        w: Some(1400),
+        h: Some(900),
+        tn_w: Some(220),
+        tn_h: Some(141),
+        spoiler: true,
+        remote_url: format!("/.media/{sha_c}.png"),
+        remote_thumb_url: "/spoiler.png".to_string(),
+    });
+
+    let mut op_post = Post {
+        no: 4400,
+        resto: 0,
+        time: op_time,
+        name: "Anonymous".to_string(),
+        sub: Some("Multi-Attachment Architecture".to_string()),
+        com: Some(
+            "<span class=\"pinkText\">&lt;three files on OP</span>\n<span class=\"diceRoll\" title=\"6, 6\">2d6 = 12</span>"
+                .to_string(),
+        ),
+        attachments: vec![att_0, att_1, att_2],
+        site_id: Some(site_id.clone()),
+        origin_board: Some("tech".to_string()),
+        ..Default::default()
+    };
+    op_post.sync_legacy_fields_from_primary_attachment();
+
+    let rep_att_0 = PostAttachment::from_lynxchan_sha256(rschan::model::api::LynxChanAttachmentSpec {
+        site_id: &site_id,
+        board: "tech",
+        thread_no: 4400,
+        post_time: op_time + 10,
+        index: 0,
+        sha256: &sha_d,
+        filename: "reply_one",
+        ext: ".png",
+        mime: Some("image/png".to_string()),
+        fsize: 20_000,
+        w: Some(800),
+        h: Some(600),
+        tn_w: Some(200),
+        tn_h: Some(150),
+        spoiler: false,
+        remote_url: format!("/.media/{sha_d}.png"),
+        remote_thumb_url: format!("/.media/t_{sha_d}"),
+    });
+    let rep_att_1 = PostAttachment::from_lynxchan_sha256(rschan::model::api::LynxChanAttachmentSpec {
+        site_id: &site_id,
+        board: "tech",
+        thread_no: 4400,
+        post_time: op_time + 10,
+        index: 1,
+        sha256: &sha_e,
+        filename: "reply_two",
+        ext: ".png",
+        mime: Some("image/png".to_string()),
+        fsize: 22_000,
+        w: Some(900),
+        h: Some(600),
+        tn_w: Some(200),
+        tn_h: Some(133),
+        spoiler: false,
+        remote_url: format!("/.media/{sha_e}.png"),
+        remote_thumb_url: format!("/.media/t_{sha_e}"),
+    });
+    let mut reply_post = Post {
+        no: 4401,
+        resto: 4400,
+        time: op_time + 10,
+        name: "Anonymous".to_string(),
+        com: Some(
+            "<a class=\"quoteLink\" href=\"/tech/res/4400.html#4400\">&gt;&gt;4400</a>\n<span class=\"redText\">two reply files</span>"
+                .to_string(),
+        ),
+        attachments: vec![rep_att_0, rep_att_1],
+        site_id: Some(site_id.clone()),
+        origin_board: Some("tech".to_string()),
+        ..Default::default()
+    };
+    reply_post.sync_legacy_fields_from_primary_attachment();
+
+    let mut thread = rschan::model::api::Thread::new(vec![op_post, reply_post]);
+    thread.stamp_context(&site_id, "tech", 4400);
+    store.save_thread("tech", 4400, &thread).unwrap();
+
+    let tdir = store.thread_dir("tech", op_time, 4400);
+    let thumb_dir = store.thread_thumbnails_dir("tech", op_time, 4400);
+    for (sha, w, h, col) in [
+        (&sha_a, 1800, 1200, [220, 40, 40, 255]),
+        (&sha_b, 1600, 1200, [40, 210, 60, 255]),
+        (&sha_c, 1400, 900, [40, 90, 230, 255]),
+        (&sha_d, 800, 600, [200, 180, 40, 255]),
+        (&sha_e, 900, 600, [180, 50, 210, 255]),
+    ] {
+        let orig_bytes = make_png(w, h, col);
+        let thumb_bytes = make_png(120, 90, col);
+        store
+            .write_media_file(&tdir.join(format!("{sha}.png")), &orig_bytes)
+            .unwrap();
+        store
+            .write_media_file(&thumb_dir.join(format!("t_{sha}.png")), &thumb_bytes)
+            .unwrap();
+    }
+    app.chan().repo.maintenance().invalidate_negative_caches();
+
+    let tid = app.add_tab(
+        None,
+        "[8chan.moe] /tech/ - #4400".to_string(),
+        TabKind::thread("tech", 4400, "Multi-Attachment Architecture", "8chan.moe"),
+    );
+    let _ = app.select_tab(tid);
+    let _ = app.send_thread_loaded(tid, Ok(thread.clone()));
+    app.tabs_mut()
+        .entry_or_default(tid, false)
+        .set_viewport_size(1100.0, 820.0);
+
+    // 3. Cycle active attachment via `NavigateNextAttachment` (`}`) and `NavigatePrevAttachment` (`{`)
+    assert_eq!(app.tab(tid).active_attachment_at_path(&[4400], 3), 0);
+    let _ = app.send(Message::CommandTriggered(AppCommand::NavigateNextAttachment));
+    assert_eq!(app.tab(tid).active_attachment_at_path(&[4400], 3), 1);
+    let _ = app.send(Message::CommandTriggered(AppCommand::NavigateNextAttachment));
+    assert_eq!(app.tab(tid).active_attachment_at_path(&[4400], 3), 2);
+    let _ = app.send(Message::CommandTriggered(AppCommand::NavigateNextAttachment));
+    assert_eq!(app.tab(tid).active_attachment_at_path(&[4400], 3), 0);
+    let _ = app.send(Message::CommandTriggered(AppCommand::NavigatePrevAttachment));
+    assert_eq!(app.tab(tid).active_attachment_at_path(&[4400], 3), 2);
+    let _ = app.send(Message::CommandTriggered(AppCommand::NavigatePrevAttachment));
+    assert_eq!(app.tab(tid).active_attachment_at_path(&[4400], 3), 1);
+
+    // 4. `e` (`ToggleInlineExpand`) expands ONLY active attachment `1`, leaving `0` and `2` as `Thumbnail`
+    let _ = app.send(Message::CommandTriggered(AppCommand::ToggleInlineExpand));
+    assert_eq!(
+        app.tab(tid).attachment_expansion_mode_at_path(&[4400], 0),
+        MediaExpansionMode::Thumbnail
+    );
+    assert_eq!(
+        app.tab(tid).attachment_expansion_mode_at_path(&[4400], 1),
+        MediaExpansionMode::Fit
+    );
+    assert_eq!(
+        app.tab(tid).attachment_expansion_mode_at_path(&[4400], 2),
+        MediaExpansionMode::Thumbnail
+    );
+
+    // 5. `z` (`ToggleMediaZoom`) switches ONLY active attachment `1` to `1:1` `FullResolution`
+    let _ = app.send(Message::CommandTriggered(AppCommand::ToggleMediaZoom));
+    assert_eq!(
+        app.tab(tid).attachment_expansion_mode_at_path(&[4400], 1),
+        MediaExpansionMode::FullResolution
+    );
+
+    // 6. `p` (`CopyPostMedia`) copies active attachment `1` (`1600x1200` green), NOT attachment `0` (`1800x1200` red)!
+    let _ = app.send(Message::CommandTriggered(AppCommand::CopyPostMedia));
+    match app.chan().last_clipboard_payload.as_ref() {
+        Some(ClipboardPayload::RgbaImage { width, height, .. }) => {
+            assert_eq!((*width, *height), (1600, 1200));
+        }
+        other => panic!("Expected 1600x1200 RgbaImage clipboard payload for attachment 1, got {other:?}"),
+    }
+
+    // Verify Iced headless widget tree mounts all 3 attachment media IDs and attachment 1's zoom/hscroll widgets!
+    let renderer = <iced::Renderer as Headless>::new(
+        iced::advanced::renderer::Settings::default(),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("tiny-skia");
+    let has_widget_id = |mut el: iced::Element<'_, _>, target: iced::widget::Id| -> bool {
+        struct ContainsId {
+            target: iced::widget::Id,
+            found: bool,
+        }
+        impl Operation<bool> for ContainsId {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<bool>)) {
+                operate(self);
+            }
+            fn container(
+                &mut self,
+                id: Option<&iced::widget::Id>,
+                _bounds: Rectangle,
+                _viewport: &Rectangle,
+            ) {
+                if id == Some(&self.target) {
+                    self.found = true;
+                }
+            }
+            fn scrollable(
+                &mut self,
+                id: Option<&iced::widget::Id>,
+                _bounds: Rectangle,
+                _content_bounds: Size,
+                _translation: iced::Vector,
+                _state: &mut dyn iced::advanced::widget::operation::scrollable::Scrollable,
+            ) {
+                if id == Some(&self.target) {
+                    self.found = true;
+                }
+            }
+            fn finish(&self) -> Outcome<bool> {
+                Outcome::Some(self.found)
+            }
+        }
+        let limits = layout::Limits::new(Size::ZERO, Size::new(1280.0, 2400.0));
+        let vp = Rectangle::with_size(Size::new(1280.0, 2400.0));
+        let mut tree = Tree::empty();
+        tree.diff(&mut el);
+        el.layout(&mut tree, &renderer, &limits);
+        let sz = tree.size;
+        let mut op = ContainsId {
+            target,
+            found: false,
+        };
+        el.operate(
+            &mut tree,
+            Layout::new(sz),
+            &vp,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op),
+        );
+        matches!(op.finish(), Outcome::Some(true))
+    };
+
+    assert!(has_widget_id(app.view(), post_attachment_media_id(&[4400], 0)));
+    assert!(has_widget_id(app.view(), post_attachment_media_id(&[4400], 1)));
+    assert!(has_widget_id(app.view(), post_attachment_media_id(&[4400], 2)));
+    assert!(has_widget_id(
+        app.view(),
+        post_attachment_media_zoom_id(&[4400], 1)
+    ));
+    assert!(has_widget_id(
+        app.view(),
+        post_attachment_media_hscroll_id(&[4400], 1)
+    ));
+
+    // 7. `Alt+e` (`TogglePostAttachmentsExpand`) expands all 3 attachments on #4400 (leaving #4401 unexpanded), then collapses all 3
+    let _ = app.send(Message::CommandTriggered(
+        AppCommand::TogglePostAttachmentsExpand,
+    ));
+    for idx in 0..3 {
+        assert!(
+            app.tab(tid)
+                .attachment_expansion_mode_at_path(&[4400], idx)
+                .is_expanded(),
+            "Alt+e must expand attachment {idx} on focused post #4400"
+        );
+    }
+    assert_eq!(
+        app.tab(tid).attachment_expansion_mode_at_path(&[4401], 0),
+        MediaExpansionMode::Thumbnail
+    );
+
+    let _ = app.send(Message::CommandTriggered(
+        AppCommand::TogglePostAttachmentsExpand,
+    ));
+    for idx in 0..3 {
+        assert_eq!(
+            app.tab(tid).attachment_expansion_mode_at_path(&[4400], idx),
+            MediaExpansionMode::Thumbnail
+        );
+    }
+
+    // 8. `E` (`ToggleAllInlineExpand`) expands all attachments across both #4400 (3) and #4401 (2);
+    //    `c` (`TogglePostNesting`) nests #4401 under #4400 with both nested attachments mounted!
+    let _ = app.send(Message::CommandTriggered(AppCommand::ToggleAllInlineExpand));
+    assert_eq!(
+        app.tab(tid).attachment_expansion_mode_at_path(&[4400], 2),
+        MediaExpansionMode::Fit
+    );
+    assert_eq!(
+        app.tab(tid).attachment_expansion_mode_at_path(&[4401], 1),
+        MediaExpansionMode::Fit
+    );
+    let _ = app.send(Message::CommandTriggered(AppCommand::TogglePostNesting));
+    assert!(has_widget_id(
+        app.view(),
+        post_attachment_media_id(&[4400, 4401], 0)
+    ));
+    assert!(has_widget_id(
+        app.view(),
+        post_attachment_media_id(&[4400, 4401], 1)
+    ));
+
+    // 9. Offscreen Iced `ScreenshotRenderJob` in `All` mode & `Gallery` mode (5 tiles across 2 posts)
+    let ws = app.workspace().clone();
+    let topo = rschan::bough_iced::PluginTopology::new(&ws, rschan::CHAN_PLUGIN_ID, Some(tid), &[]);
+    let all_shot = {
+        let (chan, tabs) = app.chan_with_tabs_mut();
+        let mut job =
+            ScreenshotRenderJob::from_tab_session(chan, tabs, topo, tid, ScreenshotScope::EntireThread)
+                .expect("prepare All screenshot job");
+        job.save_dest = None;
+        job.execute().expect("execute Iced multi-attachment All screenshot")
+    };
+    assert!(all_shot.width >= 600 && all_shot.height >= 400);
+    assert!(!all_shot.png_bytes.is_empty());
+
+    // Switch to `Gallery` mode -> 5 distinct gallery tile IDs (3 for #4400 + 2 for #4401)
+    let _ = app.send(Message::CommandTriggered(AppCommand::ToggleGallery));
+    for att_idx in 0..3 {
+        let tile_key = TabSession::gallery_tile_item_key(4400, att_idx);
+        assert!(
+            has_widget_id(app.view(), gallery_post_card_id(tile_key)),
+            "Gallery view must mount tile {att_idx} for #4400"
+        );
+    }
+    for att_idx in 0..2 {
+        let tile_key = TabSession::gallery_tile_item_key(4401, att_idx);
+        assert!(
+            has_widget_id(app.view(), gallery_post_card_id(tile_key)),
+            "Gallery view must mount tile {att_idx} for #4401"
+        );
+    }
+
+    let topo_gal =
+        rschan::bough_iced::PluginTopology::new(&ws, rschan::CHAN_PLUGIN_ID, Some(tid), &[]);
+    let gal_shot = {
+        let (chan, tabs) = app.chan_with_tabs_mut();
+        let mut job = ScreenshotRenderJob::from_tab_session(
+            chan,
+            tabs,
+            topo_gal,
+            tid,
+            ScreenshotScope::EntireThread,
+        )
+        .expect("prepare Gallery screenshot job");
+        assert_eq!(job.plan.view_mode, ThreadViewMode::Gallery);
+        job.save_dest = None;
+        job.execute()
+            .expect("execute Iced multi-attachment Gallery screenshot")
+    };
+    assert!(gal_shot.width >= 600 && gal_shot.height >= 200);
+    assert!(!gal_shot.png_bytes.is_empty());
+}
+
 
 
 

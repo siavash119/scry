@@ -257,7 +257,6 @@ pub fn create_test_app() -> TestApp {
 
     let profile = ShellProfile::sandboxed("rschan", "rschan", true, &temp_dir);
     let mut router = ViewRouter::new();
-    router.enable_headless_task_capture();
     router.register_plugin(ChanPlugin::new_plugin());
 
     let mut tree = TabTree::new();
@@ -289,7 +288,6 @@ pub fn create_test_app_with_shell_tree(
 ) -> TestApp {
     let profile = ShellProfile::sandboxed("rschan", "rschan", true, &temp_dir);
     let mut router = ViewRouter::new();
-    router.enable_headless_task_capture();
     router.register_plugin(ChanPlugin::new_plugin());
     let (mut shell, _) = BrowserShell::new_with_tree(profile, router, tree);
     configure_sandboxed_chan(&mut shell, &temp_dir);
@@ -476,7 +474,6 @@ impl TestApp {
     pub fn reset_empty_tree(&mut self) {
         let profile = ShellProfile::sandboxed("rschan", "rschan", true, &self.temp_dir);
         let mut router = ViewRouter::new();
-        router.enable_headless_task_capture();
         router.register_plugin(ChanPlugin::new_plugin());
         let (mut shell, _) = BrowserShell::new_with_tree(profile, router, TabTree::new());
         configure_sandboxed_chan(&mut shell, &self.temp_dir);
