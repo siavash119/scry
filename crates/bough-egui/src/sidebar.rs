@@ -6,7 +6,9 @@
 use bough_core::{
     HistoryPruneOp, ShellCommand, SidebarTabStyle, SubtreeDropPos, TabId, TabModifyOp, TreeArrange,
 };
-use bough_runtime::{RouterHeaderAction, RuntimeWindowId, ShellAction};
+use bough_runtime::{
+    RouterHeaderAction, RuntimeWindowId, ShellAction, SidebarBadgeKind, SidebarHeaderButtonModel,
+};
 use egui::{
     Align, CornerRadius, CursorIcon, Frame, Id, Layout, Margin, Order, RichText, ScrollArea, Sense,
     Stroke, StrokeKind, TextEdit,
@@ -71,28 +73,14 @@ pub fn ui_sidebar_for_window(
     let p = *palette;
     let mut ops: Vec<DeferredSidebarOp> = Vec::new();
 
-    let (can_go_back, can_go_fwd, active_route_opt, is_priv_win, visible_items) = {
-        let Some(win) = shell.core.workspace().window(wid) else {
-            return;
-        };
-        let tree = win.tab_tree();
-        let can_back = tree.active_tab_id.is_some_and(|id| tree.can_go_back(id));
-        let can_fwd = tree.active_tab_id.is_some_and(|id| tree.can_go_forward(id));
-        let act_route = tree
-            .active_tab_id
-            .and_then(|id| tree.nodes.get(&id))
-            .and_then(|n| n.kind.as_view().cloned());
-        let flat = tree.flatten_visible();
-        (can_back, can_fwd, act_route, tree.is_private_window, flat)
+    let Some(sb_model) = shell.core.sidebar_view_model(wid) else {
+        return;
     };
 
     // 1. Navigation & Address Bar Row (`◀`, `▶`, URL TextEdit, `→`)
-    let tab_pt = f32::from(bough_core::normalize_tab_font_size(
-        shell.core.settings().shell_settings().tab_font_size,
-    ));
+    let tab_pt = f32::from(bough_core::normalize_tab_font_size(sb_model.tab_font_size));
     let tab_icon_pt = (tab_pt - 1.0).max(9.0);
     let tab_small_pt = (tab_pt - 2.0).max(8.0);
-    let url_placeholder = shell.core.settings().profile().url_placeholder.clone();
     let url_id = sidebar_url_input_id(wid);
     {
         let ch = shell.core.window_chrome_mut(wid);
@@ -101,7 +89,7 @@ pub fn ui_sidebar_for_window(
             ui.spacing_mut().item_spacing.x = 4.0;
             if ui
                 .add_enabled(
-                    can_go_back,
+                    sb_model.can_go_back,
                     egui::Button::new(RichText::new("◀").size(tab_icon_pt)),
                 )
                 .on_hover_text("Back")
@@ -111,7 +99,7 @@ pub fn ui_sidebar_for_window(
             }
             if ui
                 .add_enabled(
-                    can_go_fwd,
+                    sb_model.can_go_forward,
                     egui::Button::new(RichText::new("▶").size(tab_icon_pt)),
                 )
                 .on_hover_text("Forward")
@@ -134,7 +122,7 @@ pub fn ui_sidebar_for_window(
                     TextEdit::singleline(&mut ch.sidebar_url_input)
                         .id(url_id)
                         .font(egui::FontId::proportional(tab_pt))
-                        .hint_text(url_placeholder)
+                        .hint_text(&sb_model.url_placeholder)
                         .desired_width(avail),
                 );
                 if request_url_focus {
@@ -151,70 +139,52 @@ pub fn ui_sidebar_for_window(
     ui.add_space(4.0);
 
     // 2. Top Action Row (Plugin Header Actions, `🕓 History`, `⚙ Settings`)
-    let ui_pt = f32::from(bough_core::normalize_ui_font_size(
-        shell.core.settings().shell_settings().ui_font_size,
-    ));
+    let ui_pt = f32::from(bough_core::normalize_ui_font_size(sb_model.ui_font_size));
     let ui_small_pt = (ui_pt - 2.0).max(8.0);
-    let plugin_actions = shell.core.router().sidebar_header_actions(
-        active_route_opt.as_ref(),
-        shell.core.settings(),
-        shell.core.settings().profile().is_standalone,
-    );
-    let is_history_open = shell.core.window_chrome(wid).is_history_open;
-    let is_settings_active = shell.core.settings().is_window_open()
-        || active_route_opt
-            .as_ref()
-            .is_some_and(bough_runtime::PluginRoute::is_settings);
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-        for (pid, act) in plugin_actions {
-            let label = format!("{} {}", act.icon, act.label);
-            if render_header_action_button(ui, &label, ui_small_pt, act.is_active, &p).clicked() {
-                ops.push(DeferredSidebarOp::PluginHeaderAction {
-                    plugin_id: pid,
-                    action_id: act.action_id,
-                });
+        for slot in &sb_model.header_buttons {
+            match slot {
+                SidebarHeaderButtonModel::Plugin {
+                    plugin_id,
+                    action_id,
+                    icon,
+                    label,
+                    is_active,
+                } => {
+                    let full_lbl = format!("{icon} {label}");
+                    if render_header_action_button(ui, &full_lbl, ui_small_pt, *is_active, &p)
+                        .clicked()
+                    {
+                        ops.push(DeferredSidebarOp::PluginHeaderAction {
+                            plugin_id: plugin_id.clone(),
+                            action_id: action_id.clone(),
+                        });
+                    }
+                }
+                SidebarHeaderButtonModel::HistoryToggle { is_active } => {
+                    if render_header_action_button(ui, "🕓 History", ui_small_pt, *is_active, &p)
+                        .clicked()
+                    {
+                        ops.push(DeferredSidebarOp::ToggleHistory);
+                    }
+                }
+                SidebarHeaderButtonModel::OpenSettings { is_active } => {
+                    if render_header_action_button(ui, "⚙ Settings", ui_small_pt, *is_active, &p)
+                        .on_hover_text("Open Settings")
+                        .clicked()
+                    {
+                        ops.push(DeferredSidebarOp::OpenSettings);
+                    }
+                }
             }
-        }
-        if render_header_action_button(ui, "🕓 History", ui_small_pt, is_history_open, &p).clicked()
-        {
-            ops.push(DeferredSidebarOp::ToggleHistory);
-        }
-        if render_header_action_button(ui, "⚙ Settings", ui_small_pt, is_settings_active, &p)
-            .on_hover_text("Open Settings")
-            .clicked()
-        {
-            ops.push(DeferredSidebarOp::OpenSettings);
         }
     });
 
     // Optional Closed-Tabs / Closed-Windows History Drawer
-    if is_history_open {
+    if let Some(ref hist) = sb_model.closed_history {
         ui.add_space(4.0);
-        let hist = shell.core.workspace().closed_history(Some(wid));
-        let closed_tabs: Vec<(usize, String)> = hist
-            .tabs
-            .iter()
-            .enumerate()
-            .map(|(idx, entry)| {
-                let root_title = entry
-                    .subtree
-                    .nodes
-                    .iter()
-                    .find(|n| n.id == entry.subtree.root_id)
-                    .map(|n| n.title.clone())
-                    .unwrap_or_else(|| "Closed Tab".to_string());
-                (idx, root_title)
-            })
-            .collect();
-        let closed_wins: Vec<(usize, usize)> = hist
-            .windows
-            .iter()
-            .enumerate()
-            .map(|(idx, w)| (idx, w.window.nodes.len()))
-            .collect();
-
         Frame::NONE
             .fill(p.bg_card)
             .stroke(Stroke::new(1.0, p.border_color))
@@ -229,7 +199,7 @@ pub fn ui_sidebar_for_window(
                             .color(p.text_secondary),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if (!closed_tabs.is_empty() || !closed_wins.is_empty())
+                        if !hist.is_empty()
                             && ui
                                 .small_button(RichText::new("Clear All").color(p.danger))
                                 .clicked()
@@ -238,14 +208,15 @@ pub fn ui_sidebar_for_window(
                         }
                     });
                 });
-                if closed_tabs.is_empty() && closed_wins.is_empty() {
+                if hist.is_empty() {
                     ui.label(
                         RichText::new("No closed tabs or windows.")
                             .size(11.0)
                             .color(p.text_muted),
                     );
                 } else {
-                    for (idx, title) in closed_tabs {
+                    for entry in &hist.tabs {
+                        let idx = entry.index;
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             if ui.small_button("✕").clicked() {
@@ -255,7 +226,9 @@ pub fn ui_sidebar_for_window(
                             if ui
                                 .add_sized(
                                     [avail, 20.0],
-                                    egui::Button::new(format!("↩ {title}")).small().truncate(),
+                                    egui::Button::new(format!("↩ {}", entry.display_label))
+                                        .small()
+                                        .truncate(),
                                 )
                                 .clicked()
                             {
@@ -263,7 +236,9 @@ pub fn ui_sidebar_for_window(
                             }
                         });
                     }
-                    for (idx, count) in closed_wins {
+                    for win_entry in &hist.windows {
+                        let idx = win_entry.index;
+                        let count = win_entry.tab_count;
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             if ui.small_button("✕").clicked() {
@@ -290,14 +265,13 @@ pub fn ui_sidebar_for_window(
     ui.add_space(6.0);
 
     // 3. Tabs Section Header (`TABS` + `+` / `📁` / `🕶️` sibling creation buttons)
-    let tab_style = shell.core.settings().shell_settings().sidebar_tab_style;
+    let tab_style = sb_model.tab_style;
     ui.horizontal(|ui| {
-        let hdr = if is_priv_win {
-            "🕶️ TABS [PRIVATE]"
-        } else {
-            "TABS"
-        };
-        ui.label(RichText::new(hdr).size(10.0).color(p.text_muted));
+        ui.label(
+            RichText::new(sb_model.tabs_header_label)
+                .size(10.0)
+                .color(p.text_muted),
+        );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             if ui
@@ -323,7 +297,8 @@ pub fn ui_sidebar_for_window(
     ui.add_space(4.0);
 
     // 4. Tree Style Tab Hierarchy List + Drag-and-Drop Hit-Testing
-    let renaming_tab = shell.core.window_chrome(wid).renaming_tab;
+    let renaming_tab = sb_model.renaming_tab;
+    let visible_items = &sb_model.rows;
     let pending_focus_rename =
         std::mem::take(&mut shell.core.window_chrome_mut(wid).pending_focus_rename);
     let mut dragged_id = shell.drag_state.map(|d| d.dragged_tab);
@@ -382,7 +357,7 @@ pub fn ui_sidebar_for_window(
             let target_ui: &mut egui::Ui = slice_ui.as_mut().unwrap_or(ui);
 
             for item in &visible_items[start_idx..end_idx] {
-                let indent_px = (item.depth as f32) * 12.0;
+                let indent_px = item.indent_px;
 
                 let rect = if renaming_tab == Some(item.id) {
                     let row_avail_w = target_ui.available_width().max(48.0);
@@ -440,29 +415,7 @@ pub fn ui_sidebar_for_window(
                     .response
                     .rect
                 } else {
-                    let tree_prefix = if item.is_container {
-                        if item.is_collapsed {
-                            "📁 ▶ "
-                        } else {
-                            "📁 ▼ "
-                        }
-                    } else if item.has_children {
-                        if item.is_collapsed {
-                            "▶ "
-                        } else {
-                            "▼ "
-                        }
-                    } else if item.depth > 0 {
-                        "↳ "
-                    } else {
-                        ""
-                    };
-                    let prefix = if item.is_private {
-                        format!("{tree_prefix}🕶️ ")
-                    } else {
-                        tree_prefix.to_string()
-                    };
-                    let display_label = format!("{prefix}{}", item.title);
+                    let display_label = item.display_label.clone();
 
                     target_ui
                         .horizontal(|ui| {
@@ -565,42 +518,23 @@ pub fn ui_sidebar_for_window(
 
                         // Paint right-aligned rolled-up TabBadge pills to the left of the `'✕'` close button
                         let mut badges_left_x = close_rect.min.x - 3.0;
-                        if let Some(ref alert) = item.badge.alert_label {
-                            badges_left_x = paint_badge_pill_right(
-                                &painter,
-                                badges_left_x,
-                                row_rect.center().y,
-                                alert,
-                                tab_small_pt,
-                                p.danger,
-                                contrast_text_on_color(&p, p.danger),
-                            ) - 4.0;
-                        } else if item.total_primary_count > 0 || item.total_highlight_count > 0 {
-                            let has_hl = item.total_highlight_count > 0;
-                            let badge_lbl = if has_hl {
-                                let hl_lbl =
-                                    item.effective_highlight_label.as_deref().unwrap_or("You");
-                                if item.total_primary_count > 0 {
-                                    format!(
-                                        "+{} ({} {hl_lbl})",
-                                        item.total_primary_count, item.total_highlight_count
-                                    )
-                                } else {
-                                    format!("{} {hl_lbl}", item.total_highlight_count)
+                        if let Some(ref badge) = item.badge {
+                            let (badge_bg, badge_fg) = match badge.kind {
+                                SidebarBadgeKind::Alert => {
+                                    (p.danger, contrast_text_on_color(&p, p.danger))
                                 }
-                            } else {
-                                format!("+{}", item.total_primary_count)
-                            };
-                            let (badge_bg, badge_fg) = if has_hl {
-                                (p.match_highlight, contrast_text_on_highlight(&p))
-                            } else {
-                                (p.accent, contrast_text_on_color(&p, p.accent))
+                                SidebarBadgeKind::Highlight => {
+                                    (p.match_highlight, contrast_text_on_highlight(&p))
+                                }
+                                SidebarBadgeKind::Unread => {
+                                    (p.accent, contrast_text_on_color(&p, p.accent))
+                                }
                             };
                             badges_left_x = paint_badge_pill_right(
                                 &painter,
                                 badges_left_x,
                                 row_rect.center().y,
-                                &badge_lbl,
+                                &badge.label,
                                 tab_small_pt,
                                 badge_bg,
                                 badge_fg,
@@ -697,7 +631,10 @@ pub fn ui_sidebar_for_window(
         });
 
     if let Some(&(ctx_tid, ctx_pos_opt)) = shell.context_menus.get(&wid) {
-        if let Some(ctx_item) = visible_items.iter().find(|it| it.id == ctx_tid) {
+        if let (Some(ctx_item), Some(ctx_menu)) = (
+            visible_items.iter().find(|it| it.id == ctx_tid),
+            shell.core.tab_context_menu_model(wid, ctx_tid),
+        ) {
             let fallback_pos = row_rects
                 .iter()
                 .find(|(id, _)| *id == ctx_tid)
@@ -718,57 +655,102 @@ pub fn ui_sidebar_for_window(
                     Frame::popup(area_ui.style()).show(area_ui, |menu_ui| {
                         menu_ui.set_min_width(180.0);
                         menu_ui.with_layout(Layout::top_down_justified(Align::Min), |menu_ui| {
-                            if menu_ui.button("New Child Tab").clicked() {
+                            if menu_ui
+                                .add_enabled(
+                                    ctx_menu.can_new_child_tab,
+                                    egui::Button::new("New Child Tab"),
+                                )
+                                .clicked()
+                            {
                                 ops.push(DeferredSidebarOp::AddChildBlank {
                                     parent: Some(ctx_item.id),
                                     is_private: false,
                                 });
                                 close_menu = true;
                             }
-                            if menu_ui.button("New Private Child Tab").clicked() {
+                            if menu_ui
+                                .add_enabled(
+                                    ctx_menu.can_new_private_child_tab,
+                                    egui::Button::new("New Private Child Tab"),
+                                )
+                                .clicked()
+                            {
                                 ops.push(DeferredSidebarOp::AddChildBlank {
                                     parent: Some(ctx_item.id),
                                     is_private: true,
                                 });
                                 close_menu = true;
                             }
-                            if menu_ui.button("New Private Window").clicked() {
+                            if menu_ui
+                                .add_enabled(
+                                    ctx_menu.can_new_private_window,
+                                    egui::Button::new("New Private Window"),
+                                )
+                                .clicked()
+                            {
                                 ops.push(DeferredSidebarOp::ShellCmd(
                                     ShellCommand::NewPrivateWindow,
                                 ));
                                 close_menu = true;
                             }
-                            if menu_ui.button("Rename Tab").clicked() {
+                            if menu_ui
+                                .add_enabled(
+                                    ctx_menu.can_rename,
+                                    egui::Button::new("Rename Tab"),
+                                )
+                                .clicked()
+                            {
                                 ops.push(DeferredSidebarOp::StartRename(
                                     ctx_item.id,
                                     ctx_item.title.clone(),
                                 ));
                                 close_menu = true;
                             }
-                            if menu_ui.button("Move Subtree to New Window").clicked() {
+                            if menu_ui
+                                .add_enabled(
+                                    ctx_menu.can_move_to_new_window,
+                                    egui::Button::new("Move Subtree to New Window"),
+                                )
+                                .clicked()
+                            {
                                 ops.push(DeferredSidebarOp::TearOffSubtree(ctx_item.id));
                                 close_menu = true;
                             }
                             menu_ui.separator();
-                            if menu_ui.button("Move Up").clicked() {
+                            if menu_ui
+                                .add_enabled(ctx_menu.can_move_up, egui::Button::new("Move Up"))
+                                .clicked()
+                            {
                                 ops.push(DeferredSidebarOp::Arrange(TreeArrange::MoveUp(
                                     ctx_item.id,
                                 )));
                                 close_menu = true;
                             }
-                            if menu_ui.button("Move Down").clicked() {
+                            if menu_ui
+                                .add_enabled(ctx_menu.can_move_down, egui::Button::new("Move Down"))
+                                .clicked()
+                            {
                                 ops.push(DeferredSidebarOp::Arrange(TreeArrange::MoveDown(
                                     ctx_item.id,
                                 )));
                                 close_menu = true;
                             }
-                            if menu_ui.button("Indent (Make Child)").clicked() {
+                            if menu_ui
+                                .add_enabled(
+                                    ctx_menu.can_increase_indent,
+                                    egui::Button::new("Indent (Make Child)"),
+                                )
+                                .clicked()
+                            {
                                 ops.push(DeferredSidebarOp::Arrange(TreeArrange::IncreaseIndent(
                                     ctx_item.id,
                                 )));
                                 close_menu = true;
                             }
-                            if menu_ui.button("Outdent").clicked() {
+                            if menu_ui
+                                .add_enabled(ctx_menu.can_decrease_indent, egui::Button::new("Outdent"))
+                                .clicked()
+                            {
                                 ops.push(DeferredSidebarOp::Arrange(TreeArrange::DecreaseIndent(
                                     ctx_item.id,
                                 )));
@@ -777,9 +759,9 @@ pub fn ui_sidebar_for_window(
                             menu_ui.separator();
                             if menu_ui
                                 .add_enabled(
-                                    ctx_item.has_children,
+                                    ctx_menu.can_close_child_tabs,
                                     egui::Button::new(RichText::new("Close Child Tabs").color(
-                                        if ctx_item.has_children {
+                                        if ctx_menu.can_close_child_tabs {
                                             p.danger
                                         } else {
                                             p.text_muted
@@ -793,9 +775,9 @@ pub fn ui_sidebar_for_window(
                             }
                             if menu_ui
                                 .add_enabled(
-                                    ctx_item.has_dead_in_subtree,
+                                    ctx_menu.can_close_dead_tabs,
                                     egui::Button::new(RichText::new("Close 404'd Threads").color(
-                                        if ctx_item.has_dead_in_subtree {
+                                        if ctx_menu.can_close_dead_tabs {
                                             p.danger
                                         } else {
                                             p.text_muted
@@ -808,7 +790,10 @@ pub fn ui_sidebar_for_window(
                                 close_menu = true;
                             }
                             if menu_ui
-                                .button(RichText::new("Close Tab").color(p.danger))
+                                .add_enabled(
+                                    ctx_menu.can_close_tab,
+                                    egui::Button::new(RichText::new("Close Tab").color(p.danger)),
+                                )
                                 .clicked()
                             {
                                 ops.push(DeferredSidebarOp::CloseTab(ctx_item.id));

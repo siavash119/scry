@@ -15,77 +15,14 @@ pub use bough_runtime::{
 };
 
 use crate::input_capture::capture_focused_keyboard;
-use crate::media::MediaCache;
-use crate::plugin::{PluginOutcome, PluginRoute, PluginUpdateContext};
 use crate::profile::{
     pick_directory, pick_open_cookie_import_file, pick_open_settings_file, pick_save_file,
     pick_save_settings_file,
 };
-use crate::router::{RouterMessage, ViewRouter, ViewRouterMut, ViewRouterRef};
+use crate::router::{RouterMessage, ViewRouterMut, ViewRouterRef};
 use crate::settings_form::render_stateless_settings_section_spec;
 use crate::settings_view::{SettingsViewContext, settings_detail_pane_size, view_settings_tab};
 use crate::theme::{AppPalette, CustomColorsExt};
-use crate::workspace::ShellWorkspace;
-
-/// Read-only router adapter accepted by [`SettingsControllerIcedExt::view`], implemented for both
-/// standalone [`ViewRouter`] and [`ViewRouterRef`].
-pub trait IcedSettingsViewRouter<'a>: Copy {
-    fn runtime_host(self) -> &'a bough_runtime::RuntimeRouter;
-    fn view_plugin_section(
-        self,
-        section: &str,
-        detail_size: Size,
-        palette: AppPalette,
-        shell_settings: &'a bough_core::ShellSettings,
-        is_standalone: bool,
-    ) -> Option<Element<'a, RouterMessage>>;
-}
-
-impl<'a> IcedSettingsViewRouter<'a> for &'a ViewRouter {
-    fn runtime_host(self) -> &'a bough_runtime::RuntimeRouter {
-        self.runtime()
-    }
-
-    fn view_plugin_section(
-        self,
-        section: &str,
-        detail_size: Size,
-        palette: AppPalette,
-        shell_settings: &'a bough_core::ShellSettings,
-        is_standalone: bool,
-    ) -> Option<Element<'a, RouterMessage>> {
-        self.view_plugin_settings_section(
-            section,
-            detail_size,
-            palette,
-            shell_settings,
-            is_standalone,
-        )
-    }
-}
-
-impl<'a> IcedSettingsViewRouter<'a> for ViewRouterRef<'a> {
-    fn runtime_host(self) -> &'a bough_runtime::RuntimeRouter {
-        self.runtime()
-    }
-
-    fn view_plugin_section(
-        self,
-        section: &str,
-        detail_size: Size,
-        palette: AppPalette,
-        shell_settings: &'a bough_core::ShellSettings,
-        is_standalone: bool,
-    ) -> Option<Element<'a, RouterMessage>> {
-        self.view_plugin_settings_section(
-            section,
-            detail_size,
-            palette,
-            shell_settings,
-            is_standalone,
-        )
-    }
-}
 
 /// Identifies which settings surface [`SettingsControllerIcedExt::view`] is rendering.
 #[derive(Debug, Clone, Copy)]
@@ -104,18 +41,10 @@ pub trait SettingsControllerIcedExt {
     fn global_palette(&self) -> AppPalette;
     fn content_palette(&self, plugin_id: Option<&str>) -> AppPalette;
     fn sidebar_palette(&self, plugin_id: Option<&str>) -> AppPalette;
-    fn rebind_plugins(
-        &self,
-        workspace: &ShellWorkspace,
-        router: &mut ViewRouter,
-        ctx: PluginUpdateContext,
-        media: &mut MediaCache,
-        persist_settings: bool,
-    ) -> Vec<(String, PluginOutcome<PluginRoute, RouterMessage>)>;
-    fn view<'a, R: IcedSettingsViewRouter<'a>, M: Clone + 'static>(
+    fn view<'a, M: Clone + 'static>(
         &'a self,
         surface: SettingsSurface<'a>,
-        router: R,
+        router: ViewRouterRef<'a>,
         global_palette: AppPalette,
         map_event: fn(SettingsEvent) -> M,
         map_plugin: fn(RouterMessage) -> M,
@@ -135,29 +64,10 @@ impl SettingsControllerIcedExt for SettingsController {
         self.sidebar_colors(plugin_id).to_palette()
     }
 
-    fn rebind_plugins(
-        &self,
-        workspace: &ShellWorkspace,
-        router: &mut ViewRouter,
-        ctx: PluginUpdateContext,
-        media: &mut MediaCache,
-        persist_settings: bool,
-    ) -> Vec<(String, PluginOutcome<PluginRoute, RouterMessage>)> {
-        router.rebind_profile_with_writer(
-            workspace,
-            self.profile(),
-            self.shell_settings(),
-            ctx,
-            media,
-            persist_settings,
-            |path, json| self.write_file_via_io(path, json),
-        )
-    }
-
-    fn view<'a, R: IcedSettingsViewRouter<'a>, M: Clone + 'static>(
+    fn view<'a, M: Clone + 'static>(
         &'a self,
         surface: SettingsSurface<'a>,
-        router: R,
+        router: ViewRouterRef<'a>,
         global_palette: AppPalette,
         map_event: fn(SettingsEvent) -> M,
         map_plugin: fn(RouterMessage) -> M,
@@ -183,7 +93,7 @@ impl SettingsControllerIcedExt for SettingsController {
 
         let p = global_palette;
         let detail_size = settings_detail_pane_size(surface_size);
-        let runtime_host = router.runtime_host();
+        let runtime_host = router.runtime();
         let summaries =
             runtime_host.settings_summaries(self.shell_settings(), self.profile().is_standalone);
         let active_plugin = runtime_host.active_plugin_for_settings_section(
@@ -192,7 +102,7 @@ impl SettingsControllerIcedExt for SettingsController {
             self.profile().is_standalone,
         );
         let section_body: Element<'a, M> = if let Some(plugin_el) = router
-            .view_plugin_section(
+            .view_plugin_settings_section(
                 sec,
                 detail_size,
                 p,
@@ -410,105 +320,6 @@ pub(crate) fn run_settings_picker_task(req: SettingsPickerKind) -> Task<Settings
     }
 }
 
-impl SettingsPluginHost for ViewRouter {
-    fn registered_ids(&self) -> Vec<&str> {
-        self.runtime().registered_ids()
-    }
-
-    fn settings_summaries(
-        &self,
-        settings: &bough_core::ShellSettings,
-        is_standalone: bool,
-    ) -> Vec<PluginSettingsSummary> {
-        self.runtime().settings_summaries(settings, is_standalone)
-    }
-
-    fn plugin_keybind_specs(&self, plugin_id: &str) -> Vec<bough_core::PluginKeybindSpec> {
-        self.runtime().plugin_keybind_specs(plugin_id)
-    }
-
-    fn recompile_plugin_keybinds(&mut self, settings: &bough_core::ShellSettings) {
-        self.runtime_mut().recompile_plugin_keybinds(settings);
-    }
-
-    fn export_all_plugin_settings(&self) -> HashMap<String, serde_json::Value> {
-        self.runtime().export_all_plugin_settings()
-    }
-
-    fn import_all_plugin_settings_with_writer(
-        &mut self,
-        plugins: &HashMap<String, serde_json::Value>,
-        profile: &crate::profile::ShellProfile,
-        settings: &bough_core::ShellSettings,
-        write_fn: &mut dyn FnMut(&Path, &str),
-    ) -> Result<usize, String> {
-        self.import_all_plugin_settings_with_writer(plugins, profile, settings, |p, j| {
-            write_fn(p, j);
-        })
-    }
-
-    fn save_plugin_settings_with_writer(
-        &self,
-        plugin_id: &str,
-        profile: &crate::profile::ShellProfile,
-        settings: &bough_core::ShellSettings,
-        write_fn: &mut dyn FnMut(&Path, &str),
-    ) {
-        self.runtime()
-            .save_plugin_settings_with_writer(plugin_id, profile, settings, |p, j| {
-                write_fn(p, j);
-            });
-    }
-
-    fn reset_plugin_settings_with_writer(
-        &mut self,
-        plugin_id: &str,
-        profile: &crate::profile::ShellProfile,
-        settings: &bough_core::ShellSettings,
-        write_fn: &mut dyn FnMut(&Path, &str),
-    ) -> bool {
-        self.reset_plugin_settings_with_writer(plugin_id, profile, settings, |p, j| {
-            write_fn(p, j);
-        })
-    }
-
-    fn reset_all_plugin_settings_with_writer(
-        &mut self,
-        profile: &crate::profile::ShellProfile,
-        settings: &bough_core::ShellSettings,
-        write_fn: &mut dyn FnMut(&Path, &str),
-    ) {
-        self.reset_all_plugin_settings_with_writer(profile, settings, |p, j| {
-            write_fn(p, j);
-        });
-    }
-
-    fn plugin_cookie_store(&self, plugin_id: &str) -> Option<bough_runtime::SharedCookieStore> {
-        self.runtime().plugin_cookie_store(plugin_id)
-    }
-
-    fn plugin_cookie_domains(&self, plugin_id: &str) -> Vec<bough_core::CookieDomainSpec> {
-        self.runtime().plugin_cookie_domains(plugin_id)
-    }
-
-    fn notify_plugin_cookies_updated(&mut self, plugin_id: &str) {
-        self.notify_plugin_cookies_updated(plugin_id);
-    }
-
-    fn sync_shell_settings(&mut self, settings: &bough_core::ShellSettings) {
-        self.sync_shell_settings(settings);
-    }
-
-    fn enabled_plugin_cookie_targets(
-        &self,
-        settings: &bough_core::ShellSettings,
-        is_standalone: bool,
-    ) -> Vec<bough_runtime::PluginCookieTarget> {
-        self.runtime()
-            .enabled_plugin_cookie_targets(settings, is_standalone)
-    }
-}
-
 impl SettingsPluginHost for ViewRouterMut<'_> {
     fn registered_ids(&self) -> Vec<&str> {
         self.runtime().registered_ids()
@@ -621,7 +432,6 @@ mod tests {
         SettingsBundle, TabId, TestSandbox,
     };
     use serde::{Deserialize, Serialize};
-    use std::path::PathBuf;
 
     #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
     struct MockPluginSettings {
@@ -788,60 +598,75 @@ mod tests {
 
     #[test]
     fn test_in_memory_keybind_editing_malformed_draft_conflict_stripping_and_reset() {
-        let mut ctrl = SettingsController::in_memory();
-        let mut router = ViewRouter::new().with_plugin((MockPlugin::default(), MockPluginView));
+        use crate::profile::ShellProfile;
+        use crate::router::ViewRouter;
+        use crate::shell::BrowserShell;
 
-        ctrl.set_shell_keybind("new_tab", "Ctrl+NotARealKey!!!");
-        assert_eq!(
-            ctrl.shell_keybind_draft("new_tab"),
-            Some("Ctrl+NotARealKey!!!")
-        );
-        assert!(!ctrl.shell_keybinds.contains_key("new_tab"));
-
-        ctrl.set_shell_keybind("new_tab", "Ctrl+B");
-        assert_eq!(
-            ctrl.shell_keybinds.get("new_tab"),
-            Some(&vec!["Ctrl+B".to_string()])
-        );
-        ctrl.set_shell_keybind("open_search", "Ctrl+B");
-        assert_eq!(
-            ctrl.shell_keybinds.get("open_search"),
-            Some(&vec!["Ctrl+B".to_string()])
-        );
-        assert_eq!(ctrl.shell_keybinds.get("new_tab"), Some(&Vec::new()));
-        assert_eq!(ctrl.shell_keybind_draft("new_tab"), None);
-
-        ctrl.set_plugin_keybind("mock", "bookmark", "r", &mut router);
-        assert_eq!(
-            ctrl.plugin_keybinds
-                .get("mock")
-                .and_then(|m| m.get("bookmark")),
-            Some(&vec!["r".to_string()])
-        );
-        assert_eq!(
-            ctrl.plugin_keybinds
-                .get("mock")
-                .and_then(|m| m.get("refresh")),
-            Some(&Vec::new())
+        let sandbox = TestSandbox::new("settings-ctrl-keybinds");
+        let profile = ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
+        let (mut shell, _) = BrowserShell::new(
+            profile,
+            ViewRouter::new().with_plugin((MockPlugin::default(), MockPluginView)),
         );
 
-        ctrl.set_stream_keybind("stream_next", "d");
+        let _ = shell.apply_settings(|ctrl, router| {
+            ctrl.set_shell_keybind("new_tab", "Ctrl+NotARealKey!!!");
+            assert_eq!(
+                ctrl.shell_keybind_draft("new_tab"),
+                Some("Ctrl+NotARealKey!!!")
+            );
+            assert!(!ctrl.shell_keybinds.contains_key("new_tab"));
+
+            ctrl.set_shell_keybind("new_tab", "Ctrl+B");
+            assert_eq!(
+                ctrl.shell_keybinds.get("new_tab"),
+                Some(&vec!["Ctrl+B".to_string()])
+            );
+            ctrl.set_shell_keybind("open_search", "Ctrl+B");
+            assert_eq!(
+                ctrl.shell_keybinds.get("open_search"),
+                Some(&vec!["Ctrl+B".to_string()])
+            );
+            assert_eq!(ctrl.shell_keybinds.get("new_tab"), Some(&Vec::new()));
+            assert_eq!(ctrl.shell_keybind_draft("new_tab"), None);
+
+            ctrl.set_plugin_keybind("mock", "bookmark", "r", router);
+            assert_eq!(
+                ctrl.plugin_keybinds
+                    .get("mock")
+                    .and_then(|m| m.get("bookmark")),
+                Some(&vec!["r".to_string()])
+            );
+            assert_eq!(
+                ctrl.plugin_keybinds
+                    .get("mock")
+                    .and_then(|m| m.get("refresh")),
+                Some(&Vec::new())
+            );
+
+            ctrl.set_stream_keybind("stream_next", "d");
+            assert_eq!(
+                ctrl.stream_keybinds.get("stream_next"),
+                Some(&vec!["d".to_string()])
+            );
+            ctrl.reset_all_keybinds(router);
+            SettingsOutcome::none()
+        });
+
+        assert!(shell.settings().shell_keybinds.is_empty());
+        assert!(shell.settings().stream_keybinds.is_empty());
+        assert!(shell.settings().plugin_keybinds.is_empty());
+        assert_eq!(shell.settings().shell_keybind_draft("open_search"), None);
         assert_eq!(
-            ctrl.stream_keybinds.get("stream_next"),
-            Some(&vec!["d".to_string()])
+            shell.settings().plugin_keybind_draft("mock", "bookmark"),
+            None
         );
-        ctrl.reset_all_keybinds(&mut router);
-        assert!(ctrl.shell_keybinds.is_empty());
-        assert!(ctrl.stream_keybinds.is_empty());
-        assert!(ctrl.plugin_keybinds.is_empty());
-        assert_eq!(ctrl.shell_keybind_draft("open_search"), None);
-        assert_eq!(ctrl.plugin_keybind_draft("mock", "bookmark"), None);
     }
 
     #[test]
     fn test_stream_keybinds_customization_conflict_stripping_persistence_and_reset() {
         let mut ctrl = SettingsController::in_memory();
-        let router = ViewRouter::new();
+        let router = bough_runtime::RuntimeRouter::new();
         let mut seq = KeySequenceState::default();
 
         ctrl.set_stream_keybind("stream_next", "Ctrl+NotARealKey!!!");
@@ -906,48 +731,80 @@ mod tests {
 
     #[test]
     fn test_unified_pending_reset_confirmation_and_escape_cancellation() {
-        let mut ctrl = SettingsController::in_memory();
-        let mut router = ViewRouter::new().with_plugin((
-            MockPlugin {
-                settings: MockPluginSettings {
-                    font_size: 22,
-                    tag: "edited".to_string(),
+        use crate::profile::ShellProfile;
+        use crate::router::ViewRouter;
+        use crate::shell::BrowserShell;
+
+        let sandbox = TestSandbox::new("settings-ctrl-reset");
+        let profile = ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
+        let (mut shell, _) = BrowserShell::new(
+            profile,
+            ViewRouter::new().with_plugin((
+                MockPlugin {
+                    settings: MockPluginSettings {
+                        font_size: 22,
+                        tag: "edited".to_string(),
+                    },
                 },
-            },
-            MockPluginView,
-        ));
-        let _ = ctrl.set_global_theme("dracula");
+                MockPluginView,
+            )),
+        );
+        // Seed modified plugin settings inside ShellCore after boot
+        if let Some(p) = shell.plugin_mut::<MockPlugin>("mock") {
+            p.settings = MockPluginSettings {
+                font_size: 22,
+                tag: "edited".to_string(),
+            };
+        }
+        let _ = shell.settings_mut().set_global_theme("dracula");
 
-        assert_eq!(ctrl.pending_reset(), None);
-        assert!(!ctrl.cancel_pending_reset());
+        assert_eq!(shell.settings().pending_reset(), None);
+        assert!(!shell.settings_mut().cancel_pending_reset());
 
-        ctrl.request_reset(PendingSettingsReset::AllSettings);
-        assert_eq!(ctrl.pending_reset(), Some(&PendingSettingsReset::AllSettings));
-        assert!(ctrl.cancel_pending_reset());
-        assert_eq!(ctrl.pending_reset(), None);
-        assert_eq!(ctrl.theme, "dracula");
-
-        let _ = ctrl.set_plugin_theme_override("mock", Some("nord".to_string()));
-        ctrl.request_reset(PendingSettingsReset::PluginSettings {
-            plugin_id: "mock".to_string(),
-            plugin_name: "Mock Plugin".to_string(),
-        });
-        let out = ctrl.confirm_pending_reset(&mut router);
-        assert!(out.activate_current_tab);
-        assert_eq!(ctrl.pending_reset(), None);
-        assert!(!ctrl.plugin_themes.contains_key("mock"));
+        shell
+            .settings_mut()
+            .request_reset(PendingSettingsReset::AllSettings);
         assert_eq!(
-            router.plugin::<MockPlugin>("mock").map(|p| p.settings.font_size),
+            shell.settings().pending_reset(),
+            Some(&PendingSettingsReset::AllSettings)
+        );
+        assert!(shell.settings_mut().cancel_pending_reset());
+        assert_eq!(shell.settings().pending_reset(), None);
+        assert_eq!(shell.settings().theme, "dracula");
+
+        let _ = shell
+            .settings_mut()
+            .set_plugin_theme_override("mock", Some("nord".to_string()));
+        shell
+            .settings_mut()
+            .request_reset(PendingSettingsReset::PluginSettings {
+                plugin_id: "mock".to_string(),
+                plugin_name: "Mock Plugin".to_string(),
+            });
+        let _ = shell.apply_settings(|ctrl, router| {
+            let out = ctrl.confirm_pending_reset(router);
+            assert!(out.activate_current_tab);
+            out
+        });
+        assert_eq!(shell.settings().pending_reset(), None);
+        assert!(!shell.settings().plugin_themes.contains_key("mock"));
+        assert_eq!(
+            shell.plugin::<MockPlugin>("mock").map(|p| p.settings.font_size),
             Some(0)
         );
-        assert_eq!(ctrl.theme, "dracula");
+        assert_eq!(shell.settings().theme, "dracula");
 
-        ctrl.request_reset(PendingSettingsReset::AllSettings);
-        let out_all = ctrl.confirm_pending_reset(&mut router);
-        assert!(out_all.activate_current_tab);
-        assert!(out_all.save_session);
-        assert_eq!(ctrl.theme, "dark");
-        assert_eq!(ctrl.pending_reset(), None);
+        shell
+            .settings_mut()
+            .request_reset(PendingSettingsReset::AllSettings);
+        let _ = shell.apply_settings(|ctrl, router| {
+            let out_all = ctrl.confirm_pending_reset(router);
+            assert!(out_all.activate_current_tab);
+            assert!(out_all.save_session);
+            out_all
+        });
+        assert_eq!(shell.settings().theme, "dark");
+        assert_eq!(shell.settings().pending_reset(), None);
     }
 
     #[test]
@@ -988,49 +845,65 @@ mod tests {
 
     #[test]
     fn test_portable_settings_bundle_export_import_preserves_local_path_overrides() {
-        let mut src_ctrl = SettingsController::in_memory();
-        let src_router = ViewRouter::new().with_plugin((
-            MockPlugin {
-                settings: MockPluginSettings {
-                    font_size: 18,
-                    tag: "portable".to_string(),
-                },
-            },
-            MockPluginView,
-        ));
-        let _ = src_ctrl.relocate_profile_path(
-            ProfilePathKind::DataDir,
-            Some(PathBuf::from("/machine-a/data")),
-        );
-        let _ = src_ctrl.set_global_theme("tokyo_night");
-        src_ctrl.set_fallback_browser("firefox --new-tab %u");
+        use crate::profile::ShellProfile;
+        use crate::router::ViewRouter;
+        use crate::shell::BrowserShell;
 
-        let bundle_path = PathBuf::from("/bough-in-memory/exported-bundle.json");
-        let _ = src_ctrl.export_to_path(&bundle_path, &src_router);
-        let raw_json = src_ctrl
-            .virtual_file(&bundle_path)
-            .expect("virtual bundle written");
+        let sandbox = TestSandbox::new("settings-ctrl-bundle");
+        let src_profile =
+            ShellProfile::sandboxed("bough", "Bough", false, sandbox.path().join("src"));
+        let (mut src_shell, _) = BrowserShell::new(
+            src_profile,
+            ViewRouter::new().with_plugin((MockPlugin::default(), MockPluginView)),
+        );
+        if let Some(p) = src_shell.plugin_mut::<MockPlugin>("mock") {
+            p.settings = MockPluginSettings {
+                font_size: 18,
+                tag: "portable".to_string(),
+            };
+        }
+        let src_data = sandbox.path().join("machine-a-data");
+        let _ = src_shell.apply_settings(|ctrl, _router| {
+            let out = ctrl.relocate_profile_path(ProfilePathKind::DataDir, Some(src_data.clone()));
+            let _ = ctrl.set_global_theme("tokyo_night");
+            ctrl.set_fallback_browser("firefox --new-tab %u");
+            out
+        });
+
+        let bundle_path = sandbox.path().join("exported-bundle.json");
+        let _ = src_shell.apply_settings(|ctrl, router| {
+            let _ = ctrl.export_to_path(&bundle_path, router);
+            SettingsOutcome::none()
+        });
+        let raw_json = std::fs::read_to_string(&bundle_path).expect("bundle written");
         let exported = SettingsBundle::from_json_str(&raw_json).expect("valid bundle");
         assert_eq!(exported.shell.custom_data_dir, None);
 
-        let mut dst_ctrl = SettingsController::in_memory();
-        let mut dst_router =
-            ViewRouter::new().with_plugin((MockPlugin::default(), MockPluginView));
-        let machine_b_data = PathBuf::from("/machine-b/local-data");
-        let _ = dst_ctrl
-            .relocate_profile_path(ProfilePathKind::DataDir, Some(machine_b_data.clone()));
+        let dst_profile =
+            ShellProfile::sandboxed("bough", "Bough", false, sandbox.path().join("dst"));
+        let (mut dst_shell, _) = BrowserShell::new(
+            dst_profile,
+            ViewRouter::new().with_plugin((MockPlugin::default(), MockPluginView)),
+        );
+        let machine_b_data = sandbox.path().join("machine-b-local-data");
+        let _ = dst_shell.apply_settings(|ctrl, _router| {
+            ctrl.relocate_profile_path(ProfilePathKind::DataDir, Some(machine_b_data.clone()))
+        });
 
-        let out = dst_ctrl.import_bundle(&bundle_path, exported, &mut dst_router);
-        assert_eq!(out.rebind_plugins, Some(true));
-        assert!(out.activate_current_tab);
-        assert_eq!(dst_ctrl.theme, "tokyo_night");
+        let _ = dst_shell.apply_settings(|ctrl, router| {
+            let out = ctrl.import_bundle(&bundle_path, exported, router);
+            assert_eq!(out.rebind_plugins, Some(true));
+            assert!(out.activate_current_tab);
+            out
+        });
+        assert_eq!(dst_shell.settings().theme, "tokyo_night");
         assert_eq!(
-            dst_ctrl.fallback_browser_command.as_deref(),
+            dst_shell.settings().fallback_browser_command.as_deref(),
             Some("firefox --new-tab %u")
         );
-        assert_eq!(dst_ctrl.profile().data_dir, machine_b_data);
+        assert_eq!(dst_shell.profile().data_dir, machine_b_data);
         assert_eq!(
-            dst_router.plugin::<MockPlugin>("mock").map(|p| &p.settings),
+            dst_shell.plugin::<MockPlugin>("mock").map(|p| &p.settings),
             Some(&MockPluginSettings {
                 font_size: 18,
                 tag: "portable".to_string(),
@@ -1040,10 +913,11 @@ mod tests {
 
     #[test]
     fn test_iced_view_router_cookie_hooks_and_all_private_closed_overlay_purge() {
-        use crate::media::MediaCache;
-        use crate::plugin::{PluginEvent, PluginUpdateContext};
-        use crate::workspace::ShellWorkspace;
-        use bough_core::{CookieDomainSpec, ShellSettings, ShellTabKind, TabTree, WindowGeometry};
+        use crate::profile::ShellProfile;
+        use crate::router::ViewRouter;
+        use crate::shell::{BrowserShell, ShellMessage};
+        use crate::sidebar::SidebarMessage;
+        use bough_core::{CookieDomainSpec, ShellSettings};
         use bough_runtime::SharedCookieStore;
 
         struct IcedCookieCore {
@@ -1113,9 +987,26 @@ mod tests {
             }
         }
 
-        struct IcedCookieView;
+        #[derive(Default)]
+        struct IcedCookieView {
+            settings_changed_calls: usize,
+            private_purged_calls: usize,
+        }
         impl PluginView<IcedCookieCore> for IcedCookieView {
             type ViewMessage = ();
+
+            fn on_settings_changed(
+                &mut self,
+                _core: &IcedCookieCore,
+                _tabs: &bough_core::PluginTabStore<()>,
+            ) {
+                self.settings_changed_calls += 1;
+            }
+
+            fn on_all_private_closed(&mut self) {
+                self.private_purged_calls += 1;
+            }
+
             fn view<'a>(
                 &'a self,
                 _core: &'a IcedCookieCore,
@@ -1128,6 +1019,8 @@ mod tests {
             }
         }
 
+        let sandbox = TestSandbox::new("iced-cookie-shell-core");
+        let profile = ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
         let specs = vec![CookieDomainSpec::new("iced.example")];
         let store = SharedCookieStore::in_memory_with_specs("iced.example", &specs);
         let _ = store.import_from_str(
@@ -1149,49 +1042,64 @@ mod tests {
             Some("__cf_bm=priv_bm; cf_clearance=persisted_cf")
         );
 
-        let mut router = ViewRouter::new().with_core_and_view(
+        let router = ViewRouter::new().with_core_and_view(
             IcedCookieCore {
                 store: store.clone(),
                 domains: specs,
                 updated: 0,
             },
-            IcedCookieView,
+            IcedCookieView::default(),
+        );
+        let (mut shell, _) = BrowserShell::new(profile, router);
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::NewPrivateWindow));
+        let priv_tab_id = shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("active private window tab");
+        assert!(
+            shell
+                .focused_tree()
+                .is_some_and(|t| t.is_private_window)
         );
         assert_eq!(
-            router
+            shell
+                .router()
                 .enabled_plugin_cookie_targets(&ShellSettings::default(), false)
                 .len(),
             1
         );
-        router.notify_plugin_cookies_updated("iced_cookie");
+        shell
+            .router_mut()
+            .notify_plugin_cookies_updated("iced_cookie");
         assert_eq!(
-            router.plugin::<IcedCookieCore>("iced_cookie").unwrap().updated,
+            shell
+                .plugin::<IcedCookieCore>("iced_cookie")
+                .unwrap()
+                .updated,
+            1
+        );
+        assert_eq!(
+            shell
+                .plugin_view::<IcedCookieView>("iced_cookie")
+                .unwrap()
+                .settings_changed_calls,
             1
         );
 
-        let wid = bough_runtime::RuntimeWindowId::unique();
-        let mut tree = TabTree::new();
-        tree.add_tab(None, "Blank".to_string(), ShellTabKind::Blank);
-        let (ws, _) = ShellWorkspace::from_single_tree(wid, tree, WindowGeometry::default());
-        let mut media = MediaCache::new();
-        let _ = router.dispatch_event(
-            &ws,
-            "iced_cookie",
-            PluginUpdateContext {
-                active_tab: None,
-                is_private: false,
-                current_window: Some(wid),
-                window_size: iced::Size::new(1280.0, 800.0),
-                modifiers: iced::keyboard::Modifiers::empty(),
-            },
-            &mut media,
-            PluginEvent::AllPrivateClosed,
-        );
+        // Closing the last private tab through ShellCore purges private cookies and view overlays
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::CloseTab(priv_tab_id)));
         assert_eq!(
             store
                 .cookie_header_for_url("https://iced.example/", true, false)
                 .as_deref(),
             Some("cf_clearance=persisted_cf")
+        );
+        assert_eq!(
+            shell
+                .plugin_view::<IcedCookieView>("iced_cookie")
+                .unwrap()
+                .private_purged_calls,
+            1
         );
     }
 }

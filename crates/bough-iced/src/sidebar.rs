@@ -7,6 +7,11 @@ use iced::widget::{
 use iced::{Alignment, Element, Length, Widget};
 
 use bough_core::{RouteMeta, SidebarTabStyle, TabId, TabTree};
+use bough_runtime::{
+    RouterHeaderAction, SidebarBadgeKind, SidebarClosedHistoryModel, SidebarContextMenuModel,
+    SidebarHeaderButtonModel, SidebarRowModel, SidebarViewModel, project_closed_history,
+    project_sidebar_rows, project_tab_context_menu,
+};
 use crate::theme::{AppPalette, contrast_text_on_color, text_input_style};
 use crate::toolbar::{toolbar_button_style, toolbar_disabled_button_style};
 
@@ -197,6 +202,65 @@ pub fn is_tab_title_cut_off(
     truncate_tab_title(title, depth, has_prefix, has_badge, sidebar_width).1
 }
 
+struct RenderedSidebarSpec<A> {
+    window_id: Option<iced::window::Id>,
+    tabs_header_label: &'static str,
+    can_go_back: bool,
+    can_go_forward: bool,
+    url_input: String,
+    url_placeholder: String,
+    header_buttons: Vec<SidebarHeaderButton<A>>,
+    rows: Vec<SidebarRowModel>,
+    context_menu: Option<SidebarContextMenuModel>,
+    closed_history: Option<SidebarClosedHistoryModel>,
+    dragged_tab: Option<TabId>,
+    drop_target: Option<DropTarget>,
+    is_targeting_own_descendant: bool,
+    renaming_tab: Option<TabId>,
+    renaming_title: String,
+    is_history_open: bool,
+    smooth_wheel_scrolling: bool,
+    ui_font_size: u16,
+    tab_font_size: u16,
+    tab_style: SidebarTabStyle,
+    palette: AppPalette,
+    tab_blink: Option<TabBlinkState>,
+}
+
+fn header_buttons_from_model(
+    model_buttons: &[SidebarHeaderButtonModel],
+) -> Vec<SidebarHeaderButton<RouterHeaderAction>> {
+    model_buttons
+        .iter()
+        .map(|slot| match slot {
+            SidebarHeaderButtonModel::Plugin {
+                plugin_id,
+                action_id,
+                icon,
+                label,
+                is_active,
+            } => SidebarHeaderButton::Host(SidebarActionSpec {
+                icon: icon.clone(),
+                label: label.clone(),
+                is_active: *is_active,
+                action: RouterHeaderAction::PluginAction {
+                    plugin_id: plugin_id.clone(),
+                    action_id: action_id.clone(),
+                },
+            }),
+            SidebarHeaderButtonModel::HistoryToggle { .. } => SidebarHeaderButton::HistoryToggle,
+            SidebarHeaderButtonModel::OpenSettings { is_active } => {
+                SidebarHeaderButton::Host(SidebarActionSpec {
+                    icon: "⚙".to_string(),
+                    label: "Settings".to_string(),
+                    is_active: *is_active,
+                    action: RouterHeaderAction::OpenSettings,
+                })
+            }
+        })
+        .collect()
+}
+
 impl Sidebar {
     pub fn hit_test_drop_target<R: RouteMeta + Clone>(
         tab_tree: &TabTree<R>,
@@ -255,38 +319,137 @@ impl Sidebar {
         })
     }
 
+    /// Renders a window's `Sidebar` directly from a [`SidebarViewModel`] projected by `ShellCore`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn view_from_model<'a, R: RouteMeta + Clone>(
+        model: &SidebarViewModel,
+        tab_tree: &TabTree<R>,
+        window_id: Option<iced::window::Id>,
+        dragged_tab: Option<TabId>,
+        drop_target: Option<DropTarget>,
+        palette: AppPalette,
+        tab_blink: Option<&TabBlinkState>,
+        width: f32,
+    ) -> Element<'a, SidebarMessage<RouterHeaderAction>> {
+        let is_targeting_own_descendant =
+            dragged_tab.zip(drop_target).is_some_and(|(d, dt)| {
+                dt.position != DropPosition::RootEnd && tab_tree.is_descendant(d, dt.target_id)
+            });
+        Self::render_sidebar_spec(
+            RenderedSidebarSpec {
+                window_id,
+                tabs_header_label: model.tabs_header_label,
+                can_go_back: model.can_go_back,
+                can_go_forward: model.can_go_forward,
+                url_input: model.url_input.clone(),
+                url_placeholder: model.url_placeholder.clone(),
+                header_buttons: header_buttons_from_model(&model.header_buttons),
+                rows: model.rows.clone(),
+                context_menu: model.context_menu,
+                closed_history: model.closed_history.clone(),
+                dragged_tab,
+                drop_target,
+                is_targeting_own_descendant,
+                renaming_tab: model.renaming_tab,
+                renaming_title: model.renaming_title.clone(),
+                is_history_open: model.is_history_open,
+                smooth_wheel_scrolling: model.smooth_wheel_scrolling,
+                ui_font_size: model.ui_font_size,
+                tab_font_size: model.tab_font_size,
+                tab_style: model.tab_style,
+                palette,
+                tab_blink: tab_blink.cloned(),
+            },
+            |d, id| tab_tree.is_descendant(d, id),
+            width,
+        )
+    }
+
     pub fn view_for_window<'a, R, A>(
-        params: SidebarViewParams<'a, R, A>,
+        params: SidebarViewParams<'_, R, A>,
         width: f32,
     ) -> Element<'a, SidebarMessage<A>>
     where
         R: RouteMeta + Clone,
         A: Clone + 'a,
     {
-        let window_id = params.window_id;
         let tab_tree = params.tab_tree;
-        let closed_history = params.closed_history;
-        let url_input = params.url_input;
-        let ui_pt = f32::from(bough_core::normalize_ui_font_size(params.ui_font_size));
-        let ui_small_pt = (ui_pt - 2.0).max(8.0);
-        let tab_pt = f32::from(bough_core::normalize_tab_font_size(params.tab_font_size));
-        let tab_style = params.tab_style;
-        let dragged_tab = params.dragged_tab;
-        let drop_target = params.drop_target;
-        let context_menu_tab = params.context_menu_tab;
-        let renaming_tab = params.renaming_tab;
-        let renaming_title = params.renaming_title;
-        let is_history_open = params.is_history_open;
-        let smooth_wheel_scrolling = params.smooth_wheel_scrolling;
-        let p = params.palette;
-        let tab_blink = params.tab_blink;
-
         let can_go_back = tab_tree
             .active_tab_id
             .is_some_and(|id| tab_tree.can_go_back(id));
         let can_go_forward = tab_tree
             .active_tab_id
             .is_some_and(|id| tab_tree.can_go_forward(id));
+        let is_targeting_own_descendant =
+            params.dragged_tab.zip(params.drop_target).is_some_and(|(d, dt)| {
+                dt.position != DropPosition::RootEnd && tab_tree.is_descendant(d, dt.target_id)
+            });
+        let rows = project_sidebar_rows(tab_tree);
+        let context_menu = params
+            .context_menu_tab
+            .and_then(|tid| project_tab_context_menu(tab_tree, tid, true));
+        let closed_history = params
+            .is_history_open
+            .then(|| project_closed_history(params.closed_history));
+        let tabs_header_label = if tab_tree.is_private_window {
+            "🕶️ TABS [PRIVATE]"
+        } else {
+            "TABS"
+        };
+
+        Self::render_sidebar_spec(
+            RenderedSidebarSpec {
+                window_id: params.window_id,
+                tabs_header_label,
+                can_go_back,
+                can_go_forward,
+                url_input: params.url_input.to_string(),
+                url_placeholder: params.url_placeholder.to_string(),
+                header_buttons: params.header_buttons,
+                rows,
+                context_menu,
+                closed_history,
+                dragged_tab: params.dragged_tab,
+                drop_target: params.drop_target,
+                is_targeting_own_descendant,
+                renaming_tab: params.renaming_tab,
+                renaming_title: params.renaming_title.to_string(),
+                is_history_open: params.is_history_open,
+                smooth_wheel_scrolling: params.smooth_wheel_scrolling,
+                ui_font_size: params.ui_font_size,
+                tab_font_size: params.tab_font_size,
+                tab_style: params.tab_style,
+                palette: params.palette,
+                tab_blink: params.tab_blink.cloned(),
+            },
+            |d, id| tab_tree.is_descendant(d, id),
+            width,
+        )
+    }
+
+    fn render_sidebar_spec<'a, A: Clone + 'a>(
+        spec: RenderedSidebarSpec<A>,
+        is_descendant_of: impl Fn(TabId, TabId) -> bool,
+        width: f32,
+    ) -> Element<'a, SidebarMessage<A>> {
+        let window_id = spec.window_id;
+        let url_input = spec.url_input;
+        let url_placeholder = spec.url_placeholder;
+        let ui_pt = f32::from(bough_core::normalize_ui_font_size(spec.ui_font_size));
+        let ui_small_pt = (ui_pt - 2.0).max(8.0);
+        let tab_pt = f32::from(bough_core::normalize_tab_font_size(spec.tab_font_size));
+        let tab_style = spec.tab_style;
+        let dragged_tab = spec.dragged_tab;
+        let drop_target = spec.drop_target;
+        let context_menu = spec.context_menu;
+        let renaming_tab = spec.renaming_tab;
+        let renaming_title = spec.renaming_title;
+        let is_history_open = spec.is_history_open;
+        let smooth_wheel_scrolling = spec.smooth_wheel_scrolling;
+        let p = spec.palette;
+        let tab_blink = spec.tab_blink.as_ref();
+        let can_go_back = spec.can_go_back;
+        let can_go_forward = spec.can_go_forward;
 
         let back_btn_base = button(text("◀").size(10))
             .padding([4, 6])
@@ -318,7 +481,7 @@ impl Sidebar {
             fwd_btn_base
         };
 
-        let input_widget = text_input(params.url_placeholder, url_input)
+        let input_widget = text_input(url_placeholder, url_input)
             .id(sidebar_url_input_id(window_id))
             .on_input(SidebarMessage::UrlInputChanged)
             .on_submit(SidebarMessage::UrlSubmitted)
@@ -346,10 +509,10 @@ impl Sidebar {
             .align_y(Alignment::Center);
 
         let default_buttons = [SidebarHeaderButton::HistoryToggle];
-        let buttons_slice = if params.header_buttons.is_empty() {
+        let buttons_slice = if spec.header_buttons.is_empty() {
             &default_buttons[..]
         } else {
-            params.header_buttons.as_slice()
+            spec.header_buttons.as_slice()
         };
 
         let mut top_actions: iced::widget::Row<Element<'_, SidebarMessage<A>>> =
@@ -357,21 +520,21 @@ impl Sidebar {
 
         for slot in buttons_slice {
             match slot {
-                SidebarHeaderButton::Host(spec) => {
-                    let is_active = spec.is_active;
+                SidebarHeaderButton::Host(btn_spec) => {
+                    let is_active = btn_spec.is_active;
                     let btn = button(
                         row![
-                            text(spec.icon.clone())
+                            text(btn_spec.icon.clone())
                                 .size(ui_small_pt)
                                 .wrapping(iced::widget::text::Wrapping::None),
-                            text(spec.label.clone())
+                            text(btn_spec.label.clone())
                                 .size(ui_small_pt)
                                 .wrapping(iced::widget::text::Wrapping::None),
                         ]
                         .spacing(3)
                         .align_y(Alignment::Center),
                     )
-                    .on_press(SidebarMessage::HeaderAction(spec.action.clone()))
+                    .on_press(SidebarMessage::HeaderAction(btn_spec.action.clone()))
                     .padding([4, 6])
                     .style(move |_theme, status| iced::widget::button::Style {
                         background: if is_active {
@@ -434,55 +597,26 @@ impl Sidebar {
         let mut tab_list: iced::widget::Column<Element<'_, SidebarMessage<A>>> =
             column![].spacing(TAB_LIST_SPACING);
 
-        let is_targeting_own_descendant =
-            dragged_tab.zip(drop_target).is_some_and(|(d, dt)| {
-                dt.position != DropPosition::RootEnd && tab_tree.is_descendant(d, dt.target_id)
-            });
+        let is_targeting_own_descendant = spec.is_targeting_own_descendant;
 
-        for tab in tab_tree.flatten_visible() {
+        for tab in &spec.rows {
             let is_active = tab.is_active;
             let id = tab.id;
             let is_drag_root = dragged_tab == Some(id);
             let is_drag_child = !is_targeting_own_descendant
-                && dragged_tab
-                    .map(|d| tab_tree.is_descendant(d, id))
-                    .unwrap_or(false);
+                && dragged_tab.is_some_and(|d| is_descendant_of(d, id));
             let is_dragging = dragged_tab.is_some();
             let is_renaming = renaming_tab == Some(id);
 
-            let tree_prefix = if tab.is_container {
-                if tab.is_collapsed {
-                    "📁 ▶ "
-                } else {
-                    "📁 ▼ "
-                }
-            } else if tab.has_children {
-                if tab.is_collapsed {
-                    "▶ "
-                } else {
-                    "▼ "
-                }
-            } else if tab.depth > 0 {
-                "↳ "
-            } else {
-                ""
-            };
-            let prefix = if tab.is_private {
-                format!("{}🕶️ ", tree_prefix)
-            } else {
-                tree_prefix.to_string()
-            };
-
-            let has_badge = tab.total_primary_count > 0 || tab.badge.alert_label.is_some();
+            let has_badge = tab.badge.is_some();
             let is_cut_off = is_tab_title_cut_off(
                 &tab.title,
                 tab.depth,
-                !prefix.is_empty(),
+                !tab.prefix.is_empty(),
                 has_badge,
                 width,
             );
-
-            let label = format!("{}{}", prefix, tab.title);
+            let label = tab.display_label.clone();
 
             let is_target_before = drop_target
                 == Some(DropTarget {
@@ -533,7 +667,7 @@ impl Sidebar {
                 let desc_count = if is_targeting_own_descendant {
                     0
                 } else {
-                    tab_tree.count_descendants(id)
+                    tab.descendant_count
                 };
                 Some(
                     container(
@@ -580,48 +714,24 @@ impl Sidebar {
                         .boxed(),
                 )
             } else if show_close_btn {
-                if let Some(alert) = &tab.badge.alert_label {
-                    Some(
-                        container(text(alert.clone()).size(9).color(p.text_primary))
-                            .padding([1, 5])
-                            .style(move |_theme| iced::widget::container::Style {
-                                background: Some(p.danger.into()),
-                                border: iced::Border {
-                                    radius: 10.0.into(),
-                                    ..Default::default()
-                                },
-                                ..Default::default()
-                            })
-                            .boxed(),
-                    )
-                } else if tab.total_primary_count > 0 {
-                    let has_hl = tab.total_highlight_count > 0;
-                    let badge_label = if has_hl {
-                        let hl_lbl = tab.effective_highlight_label.as_deref().unwrap_or("You");
-                        format!(
-                            "+{} ({} {})",
-                            tab.total_primary_count, tab.total_highlight_count, hl_lbl
-                        )
-                    } else {
-                        format!("+{}", tab.total_primary_count)
+                tab.badge.as_ref().map(|badge| {
+                    let (font_sz, badge_bg) = match badge.kind {
+                        SidebarBadgeKind::Alert => (9, p.danger),
+                        SidebarBadgeKind::Highlight => (10, p.accent_orange),
+                        SidebarBadgeKind::Unread => (10, p.accent),
                     };
-                    let badge_bg = if has_hl { p.accent_orange } else { p.accent };
-                    Some(
-                        container(text(badge_label).size(10).color(p.text_primary))
-                            .padding([1, 5])
-                            .style(move |_theme| iced::widget::container::Style {
-                                background: Some(badge_bg.into()),
-                                border: iced::Border {
-                                    radius: 10.0.into(),
-                                    ..Default::default()
-                                },
+                    container(text(badge.label.clone()).size(font_sz).color(p.text_primary))
+                        .padding([1, 5])
+                        .style(move |_theme| iced::widget::container::Style {
+                            background: Some(badge_bg.into()),
+                            border: iced::Border {
+                                radius: 10.0.into(),
                                 ..Default::default()
-                            })
-                            .boxed(),
-                    )
-                } else {
-                    None
-                }
+                            },
+                            ..Default::default()
+                        })
+                        .boxed()
+                })
             } else {
                 None
             };
@@ -739,7 +849,7 @@ impl Sidebar {
             }
 
             if is_renaming {
-                let rename_input = text_input("Tab title...", renaming_title)
+                let rename_input = text_input("Tab title...", renaming_title.clone())
                     .id(tab_rename_input_id(window_id))
                     .on_input(SidebarMessage::RenameInputChanged)
                     .on_submit(SidebarMessage::RenameSubmitted)
@@ -947,16 +1057,9 @@ impl Sidebar {
             } else if is_renaming {
                 tab_entry.boxed()
             } else {
-                let popup_menu = (context_menu_tab == Some(id)).then(|| {
-                    build_tab_context_menu_popup(
-                        id,
-                        tab.has_children,
-                        tab.has_dead_in_subtree,
-                        tab_tree,
-                        ui_small_pt.max(11.0),
-                        &p,
-                    )
-                });
+                let popup_menu = context_menu
+                    .filter(|cm| cm.tab_id == id)
+                    .map(|cm| build_tab_context_menu_popup(&cm, ui_small_pt.max(11.0), &p));
                 TabRowMouseArea {
                     content: tab_entry.boxed(),
                     context_menu: popup_menu,
@@ -1025,25 +1128,18 @@ impl Sidebar {
                 .spacing(6)
                 .padding(8);
 
-        if is_history_open {
-            let closed_tabs = closed_history.tabs;
-            let closed_windows = closed_history.windows;
-            let hist_header = if closed_history.is_private_scope {
-                "🕶️ RECENTLY CLOSED PRIVATE"
-            } else {
-                "RECENTLY CLOSED"
-            };
+        if let Some(ref hist) = spec.closed_history {
             let mut hist_col: iced::widget::Column<Element<'_, SidebarMessage<A>>> =
                 column![].spacing(4);
 
             let mut header_row = row![
-                text(hist_header).size(10).color(p.accent),
+                text(hist.header_label).size(10).color(p.accent),
                 Space::new().width(Length::Fill),
             ]
             .spacing(4)
             .align_y(Alignment::Center);
 
-            if !closed_tabs.is_empty() || !closed_windows.is_empty() {
+            if !hist.is_empty() {
                 let clear_all_btn = button(text("Clear All").size(10).color(p.danger))
                     .padding([1, 5])
                     .style(move |_theme, _status| iced::widget::button::Style {
@@ -1068,7 +1164,7 @@ impl Sidebar {
             header_row = header_row.push(close_hist_btn.boxed());
             hist_col = hist_col.push(header_row.boxed());
 
-            if closed_tabs.is_empty() && closed_windows.is_empty() {
+            if hist.is_empty() {
                 hist_col = hist_col.push(
                     text("No recently closed tabs or windows")
                         .size(11)
@@ -1076,7 +1172,7 @@ impl Sidebar {
                         .boxed(),
                 );
             } else {
-                if !closed_windows.is_empty() {
+                if !hist.windows.is_empty() {
                     let clear_win_btn = button(text("Clear").size(9).color(p.text_muted))
                         .padding([1, 4])
                         .style(move |_theme, _status| iced::widget::button::Style {
@@ -1098,10 +1194,10 @@ impl Sidebar {
                         .boxed(),
                     );
 
-                    for (idx, entry) in closed_windows.iter().enumerate().rev().take(15) {
-                        let label = format!("🪟 {}", entry.display_title());
+                    for entry in &hist.windows {
+                        let idx = entry.index;
                         let open_btn = button(
-                            text(label)
+                            text(entry.display_label.clone())
                                 .size(11)
                                 .wrapping(iced::widget::text::Wrapping::None)
                                 .ellipsis(Ellipsis::End)
@@ -1140,7 +1236,7 @@ impl Sidebar {
                     }
                 }
 
-                if !closed_tabs.is_empty() {
+                if !hist.tabs.is_empty() {
                     let clear_tabs_btn = button(text("Clear").size(9).color(p.text_muted))
                         .padding([1, 4])
                         .style(move |_theme, _status| iced::widget::button::Style {
@@ -1162,20 +1258,10 @@ impl Sidebar {
                         .boxed(),
                     );
 
-                    for (idx, entry) in closed_tabs.iter().enumerate().rev().take(25) {
-                        let icon = entry
-                            .subtree
-                            .root_node()
-                            .map(|n| n.kind.default_icon())
-                            .unwrap_or("📄");
-                        let desc = entry.descendant_count();
-                        let label = if desc > 0 {
-                            format!("{} {} (+{})", icon, entry.title(), desc)
-                        } else {
-                            format!("{} {}", icon, entry.title())
-                        };
+                    for entry in &hist.tabs {
+                        let idx = entry.index;
                         let open_btn = button(
-                            text(label)
+                            text(entry.display_label.clone())
                                 .size(11)
                                 .wrapping(iced::widget::text::Wrapping::None)
                                 .ellipsis(Ellipsis::End)
@@ -1221,26 +1307,22 @@ impl Sidebar {
                     .smooth_scroll(smooth_wheel_scrolling)
                     .height(Length::Shrink),
             )
-                .height(Length::Shrink)
-                .width(Length::Fill)
-                .padding(6)
-                .style(move |_theme| iced::widget::container::Style {
-                    background: Some(p.bg_card.into()),
-                    border: iced::Border {
-                        color: p.accent,
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    ..Default::default()
-                });
+            .height(Length::Shrink)
+            .width(Length::Fill)
+            .padding(6)
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.bg_card.into()),
+                border: iced::Border {
+                    color: p.accent,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            });
             content = content.push(hist_panel.boxed());
         }
 
-        let tabs_header_label = if tab_tree.is_private_window {
-            "🕶️ TABS [PRIVATE]"
-        } else {
-            "TABS"
-        };
+        let tabs_header_label = spec.tabs_header_label;
         let new_tab_btn = make_tabs_header_icon_button(
             SIDEBAR_NEW_TAB_BTN_ID,
             "+",
@@ -1355,14 +1437,12 @@ fn make_tabs_header_icon_button<'a, A: Clone + 'a>(
         .boxed()
 }
 
-fn build_tab_context_menu_popup<'a, R, A: Clone + 'a>(
-    id: TabId,
-    has_children: bool,
-    has_dead_in_subtree: bool,
-    tab_tree: &TabTree<R>,
+fn build_tab_context_menu_popup<'a, A: Clone + 'a>(
+    menu: &SidebarContextMenuModel,
     font_pt: f32,
     palette: &AppPalette,
 ) -> Element<'a, SidebarMessage<A>> {
+    let id = menu.tab_id;
     let p = *palette;
     let make_item = |label: &'static str,
                      enabled: bool,
@@ -1419,57 +1499,81 @@ fn build_tab_context_menu_popup<'a, R, A: Clone + 'a>(
         .boxed()
     };
 
-    let can_move_win = tab_tree.can_move_to_new_window(id);
-    let can_up = tab_tree.can_move_up(id);
-    let can_down = tab_tree.can_move_down(id);
-    let can_indent = tab_tree.can_increase_indent(id);
-    let can_outdent = tab_tree.can_decrease_indent(id);
-
     let items = column![
-        make_item("New Child Tab", true, false, Some(SidebarMessage::NewTab(Some(id)))),
+        make_item(
+            "New Child Tab",
+            menu.can_new_child_tab,
+            false,
+            Some(SidebarMessage::NewTab(Some(id))),
+        ),
         make_item(
             "New Private Child Tab",
-            true,
+            menu.can_new_private_child_tab,
             false,
             Some(SidebarMessage::NewPrivateTab(Some(id))),
         ),
         make_item(
             "New Private Window",
-            true,
+            menu.can_new_private_window,
             false,
             Some(SidebarMessage::NewPrivateWindow),
         ),
-        make_item("Rename Tab", true, false, Some(SidebarMessage::StartRename(id))),
+        make_item(
+            "Rename Tab",
+            menu.can_rename,
+            false,
+            Some(SidebarMessage::StartRename(id)),
+        ),
         make_item(
             "Move Subtree to New Window",
-            can_move_win,
+            menu.can_move_to_new_window,
             false,
             Some(SidebarMessage::MoveTabToNewWindow(id)),
         ),
         make_sep(),
-        make_item("Move Up", can_up, false, Some(SidebarMessage::MoveTabUp(id))),
-        make_item("Move Down", can_down, false, Some(SidebarMessage::MoveTabDown(id))),
+        make_item(
+            "Move Up",
+            menu.can_move_up,
+            false,
+            Some(SidebarMessage::MoveTabUp(id)),
+        ),
+        make_item(
+            "Move Down",
+            menu.can_move_down,
+            false,
+            Some(SidebarMessage::MoveTabDown(id)),
+        ),
         make_item(
             "Indent (Make Child)",
-            can_indent,
+            menu.can_increase_indent,
             false,
             Some(SidebarMessage::IncreaseIndent(id)),
         ),
-        make_item("Outdent", can_outdent, false, Some(SidebarMessage::DecreaseIndent(id))),
+        make_item(
+            "Outdent",
+            menu.can_decrease_indent,
+            false,
+            Some(SidebarMessage::DecreaseIndent(id)),
+        ),
         make_sep(),
         make_item(
             "Close Child Tabs",
-            has_children,
+            menu.can_close_child_tabs,
             true,
             Some(SidebarMessage::CloseChildTabs(id)),
         ),
         make_item(
             "Close 404'd Threads",
-            has_dead_in_subtree,
+            menu.can_close_dead_tabs,
             true,
             Some(SidebarMessage::CloseSubtreeDeadTabs(id)),
         ),
-        make_item("Close Tab", true, true, Some(SidebarMessage::CloseTab(id))),
+        make_item(
+            "Close Tab",
+            menu.can_close_tab,
+            true,
+            Some(SidebarMessage::CloseTab(id)),
+        ),
     ]
     .spacing(2)
     .padding(4)

@@ -21,6 +21,13 @@ use bough_core::{
     matching_feed_item_indices, sort_feed_items_chronologically,
 };
 
+use crate::chrome_models::{
+    BlankTabViewModel, ContainerSurfaceViewModel, DormantPluginViewModel, FolderOverviewChildModel,
+    SidebarContextMenuModel, SidebarViewModel, UnclaimedUrlViewModel, project_blank_tab_model,
+    project_closed_history, project_container_mode_bar, project_dormant_plugin_model,
+    project_folder_overview_rows, project_sidebar_header_buttons, project_sidebar_rows,
+    project_tab_context_menu, project_unclaimed_url_model,
+};
 use crate::media::MediaStore;
 use crate::plugin::{
     ClipboardPayload, ClipboardReadData, ClipboardReadKind, ClipboardReadRequest, CrossUrlMode,
@@ -1137,6 +1144,215 @@ where
             self.settings.profile().is_standalone,
             |pid| custom.as_ref().is_none_or(|s| s.contains(pid)),
         )
+    }
+
+    /// Projects the toolkit-free [`SidebarViewModel`] for browser window `wid`.
+    pub fn sidebar_view_model(&self, wid: RuntimeWindowId) -> Option<SidebarViewModel> {
+        let win = self.workspace.window(wid)?;
+        let tree = win.tab_tree();
+        let active_id = tree.active_tab_id;
+        let can_go_back = active_id.is_some_and(|tid| tree.can_go_back(tid));
+        let can_go_forward = active_id.is_some_and(|tid| tree.can_go_forward(tid));
+        let active_route = active_id
+            .and_then(|tid| tree.nodes.get(&tid))
+            .and_then(|n| n.kind.as_view());
+        let is_standalone = self.settings.profile().is_standalone;
+        let plugin_actions = self.router.as_ref().sidebar_header_actions(
+            active_route,
+            &self.settings,
+            is_standalone,
+        );
+        let chrome = self.window_chrome(wid);
+        let is_settings_active = self.settings.is_window_open()
+            || active_route.is_some_and(PluginRoute::is_settings);
+        let header_buttons = project_sidebar_header_buttons(
+            plugin_actions,
+            chrome.is_history_open,
+            is_settings_active,
+        );
+        let closed_history = chrome
+            .is_history_open
+            .then(|| project_closed_history(self.workspace.closed_history(Some(wid))));
+        let rows = project_sidebar_rows(tree);
+        let context_menu = chrome.context_menu_tab.and_then(|tid| {
+            project_tab_context_menu(tree, tid, self.capabilities.multi_window)
+        });
+        let shell_settings = self.settings.shell_settings();
+
+        Some(SidebarViewModel {
+            window_id: wid,
+            is_private_window: tree.is_private_window,
+            tabs_header_label: if tree.is_private_window {
+                "🕶️ TABS [PRIVATE]"
+            } else {
+                "TABS"
+            },
+            can_go_back,
+            can_go_forward,
+            url_input: chrome.sidebar_url_input.clone(),
+            url_placeholder: self.settings.profile().url_placeholder.clone(),
+            header_buttons,
+            is_history_open: chrome.is_history_open,
+            closed_history,
+            rows,
+            context_menu,
+            renaming_tab: chrome.renaming_tab,
+            renaming_title: chrome.renaming_title.clone(),
+            ui_font_size: shell_settings.ui_font_size,
+            tab_font_size: shell_settings.tab_font_size,
+            tab_style: shell_settings.sidebar_tab_style,
+            smooth_wheel_scrolling: shell_settings.smooth_wheel_scrolling,
+        })
+    }
+
+    /// Projects right-click context-menu enablement for `tab_id` inside browser window `wid`.
+    pub fn tab_context_menu_model(
+        &self,
+        wid: RuntimeWindowId,
+        tab_id: TabId,
+    ) -> Option<SidebarContextMenuModel> {
+        let win = self.workspace.window(wid)?;
+        project_tab_context_menu(win.tab_tree(), tab_id, self.capabilities.multi_window)
+    }
+
+    /// Projects the toolkit-free [`BlankTabViewModel`] for a public or `PrivateTab` blank surface.
+    pub fn blank_tab_view_model(&self, is_private: bool) -> BlankTabViewModel {
+        project_blank_tab_model(is_private, &self.settings.profile().url_placeholder)
+    }
+
+    /// Projects the toolkit-free [`DormantPluginViewModel`] for a disabled plugin's preserved tab.
+    pub fn dormant_plugin_view_model(
+        &self,
+        plugin_id: &str,
+        tab_title: &str,
+    ) -> DormantPluginViewModel {
+        let plugin_name = self
+            .router
+            .as_ref()
+            .plugin_name(plugin_id)
+            .unwrap_or(plugin_id);
+        project_dormant_plugin_model(plugin_id, plugin_name, tab_title)
+    }
+
+    /// Projects the toolkit-free [`UnclaimedUrlViewModel`] for an unclaimed external link tab.
+    pub fn unclaimed_url_view_model(&self, url: &str) -> UnclaimedUrlViewModel {
+        let has_explicit_fallback = self
+            .settings
+            .fallback_browser_command
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        project_unclaimed_url_model(
+            url,
+            has_explicit_fallback,
+            self.settings.profile().is_standalone,
+        )
+    }
+
+    /// Projects the toolkit-free [`ContainerSurfaceViewModel`] (lazy feed probing, mode-bar buttons,
+    /// `unprojected_note`, and sorted `UnifiedFeed` items when active) for `container_id` in `wid`.
+    pub fn container_surface_view_model(
+        &self,
+        wid: RuntimeWindowId,
+        container_id: TabId,
+    ) -> Option<ContainerSurfaceViewModel> {
+        let win = self.workspace.window(wid)?;
+        let tree = win.tab_tree();
+        let node = tree.nodes.get(&container_id)?;
+        let configured_mode = node.container_view_mode;
+        let folder_title = node.title.clone();
+        let is_private = tree.is_private_window || node.is_private;
+        let is_standalone = self.settings.profile().is_standalone;
+        let newest_first = self.settings.unified_feed_newest_first;
+
+        let merge_plugin_id = self
+            .homogeneous_container_plugin(tree, container_id)
+            .map(|(pid, _)| pid);
+        let can_plugin_merge = merge_plugin_id.is_some();
+        let needs_eager_feed = matches!(configured_mode, ContainerViewMode::UnifiedFeed)
+            || (!can_plugin_merge
+                && matches!(
+                    configured_mode,
+                    ContainerViewMode::Auto | ContainerViewMode::PluginMerged
+                ));
+
+        let (mut feed_items, mut unprojected_count, has_feed_items) = if needs_eager_feed {
+            let (items, unproj) = self.router.as_ref().collect_feed_items(
+                &self.workspace,
+                tree,
+                container_id,
+                &self.media,
+                &self.settings,
+                is_standalone,
+            );
+            let non_empty = !items.is_empty();
+            (items, unproj, non_empty)
+        } else {
+            let any = self.router.as_ref().has_any_feed_items(
+                &self.workspace,
+                tree,
+                container_id,
+                &self.media,
+                &self.settings,
+                is_standalone,
+            );
+            (Vec::new(), 0, any)
+        };
+
+        let mut mode_bar = project_container_mode_bar(
+            container_id,
+            configured_mode,
+            can_plugin_merge,
+            has_feed_items,
+            unprojected_count,
+        );
+        if mode_bar.resolved_mode == ContainerViewMode::UnifiedFeed
+            && feed_items.is_empty()
+            && has_feed_items
+        {
+            let (items, unproj) = self.router.as_ref().collect_feed_items(
+                &self.workspace,
+                tree,
+                container_id,
+                &self.media,
+                &self.settings,
+                is_standalone,
+            );
+            feed_items = items;
+            unprojected_count = unproj;
+            mode_bar = project_container_mode_bar(
+                container_id,
+                configured_mode,
+                can_plugin_merge,
+                has_feed_items,
+                unprojected_count,
+            );
+        }
+        if mode_bar.resolved_mode == ContainerViewMode::UnifiedFeed && !feed_items.is_empty() {
+            sort_feed_items_chronologically(&mut feed_items, newest_first);
+        }
+
+        Some(ContainerSurfaceViewModel {
+            container_id,
+            folder_title,
+            is_private,
+            mode_bar,
+            merge_plugin_id,
+            feed_items,
+            newest_first,
+        })
+    }
+
+    /// Projects recursive descendant rows for a `Container`'s `FolderOverview` surface.
+    pub fn folder_overview_rows(
+        &self,
+        wid: RuntimeWindowId,
+        container_id: TabId,
+    ) -> Vec<FolderOverviewChildModel> {
+        let Some(win) = self.workspace.window(wid) else {
+            return Vec::new();
+        };
+        project_folder_overview_rows(win.tab_tree(), container_id)
     }
 
     pub fn commit_workspace(

@@ -5,14 +5,13 @@ use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 
 use bough_core::{
-    CardMediaSpec, CardWidthMode, ContainerViewMode, FeedItem, HeaderItemSpec, RouteMeta,
-    ShellTabKind, TabId, TabModifyOp, UniversalCardSpec, VIRTUAL_STREAM_CARD_SPACING,
-    clamp_stream_item_key, compute_universal_card_geometry, is_within_geometry_lookahead,
-    matching_feed_item_indices, sort_feed_items_chronologically,
+    CardMediaSpec, CardWidthMode, ContainerViewMode, FeedItem, HeaderItemSpec, TabId, TabModifyOp,
+    UniversalCardSpec, VIRTUAL_STREAM_CARD_SPACING, clamp_stream_item_key,
+    compute_universal_card_geometry, is_within_geometry_lookahead, matching_feed_item_indices,
 };
 use bough_runtime::{
-    CrossUrlMode, CrossUrlRequest, RuntimeWindowId, ScrollAlignMode, ScrollOp, ScrollSlot,
-    ShellAction, collect_view_descendants,
+    CrossUrlMode, CrossUrlRequest, FolderOverviewChildModel, RuntimeWindowId, ScrollAlignMode,
+    ScrollOp, ScrollSlot, ShellAction, collect_view_descendants,
 };
 use egui::{Align, CornerRadius, Frame, Id, Label, Layout, Margin, RichText, ScrollArea, Stroke};
 
@@ -44,20 +43,10 @@ pub fn ui_blank_tab(
     ui: &mut egui::Ui,
     wid: RuntimeWindowId,
     is_private: bool,
-    url_hint: &str,
     palette: &AppPalette,
 ) {
     let p = *palette;
-    let heading = if is_private {
-        "🕶️ Private Tab"
-    } else {
-        "New Tab"
-    };
-    let subtitle = if is_private {
-        "Ephemeral session — closed tabs stay out of persistent history."
-    } else {
-        url_hint
-    };
+    let model = shell.core.blank_tab_view_model(is_private);
 
     let mut focus_url = false;
     ui.vertical_centered(|ui| {
@@ -70,11 +59,19 @@ pub fn ui_blank_tab(
             .show(ui, |ui| {
                 ui.set_max_width(480.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new(heading).size(22.0).color(p.text_primary));
+                    ui.label(
+                        RichText::new(model.heading)
+                            .size(22.0)
+                            .color(p.text_primary),
+                    );
                     ui.add_space(4.0);
-                    ui.label(RichText::new(subtitle).size(13.0).color(p.text_secondary));
+                    ui.label(
+                        RichText::new(&model.subtitle)
+                            .size(13.0)
+                            .color(p.text_secondary),
+                    );
                     ui.add_space(12.0);
-                    if ui.button("Open URL Bar").clicked() {
+                    if ui.button(model.open_url_label).clicked() {
                         focus_url = true;
                     }
                 });
@@ -92,11 +89,11 @@ pub fn ui_dormant_plugin_tab(
     shell: &mut BrowserShell,
     ui: &mut egui::Ui,
     plugin_id: &str,
-    plugin_name: &str,
     tab_title: &str,
     palette: &AppPalette,
 ) {
     let p = *palette;
+    let model = shell.core.dormant_plugin_view_model(plugin_id, tab_title);
     let mut enable_clicked = false;
     let mut manage_clicked = false;
 
@@ -111,32 +108,28 @@ pub fn ui_dormant_plugin_tab(
                 ui.set_max_width(540.0);
                 ui.vertical_centered(|ui| {
                     ui.label(
-                        RichText::new("⏸ Dormant Tab")
+                        RichText::new(model.heading)
                             .size(20.0)
                             .color(p.accent_orange),
                     );
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new(format!(
-                            "Plugin \"{plugin_name}\" ({plugin_id}) is currently disabled"
-                        ))
-                        .size(15.0)
-                        .color(p.text_primary),
+                        RichText::new(&model.headline)
+                            .size(15.0)
+                            .color(p.text_primary),
                     );
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new(format!(
-                            "\"{tab_title}\" is preserved in your tab tree and will resume as soon as the plugin is re-enabled."
-                        ))
-                        .size(13.0)
-                        .color(p.text_secondary),
+                        RichText::new(&model.subtitle)
+                            .size(13.0)
+                            .color(p.text_secondary),
                     );
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Enable Plugin").clicked() {
+                        if ui.button(model.enable_label).clicked() {
                             enable_clicked = true;
                         }
-                        if ui.button("Manage Plugins").clicked() {
+                        if ui.button(model.manage_label).clicked() {
                             manage_clicked = true;
                         }
                     });
@@ -145,11 +138,14 @@ pub fn ui_dormant_plugin_tab(
     });
 
     if enable_clicked {
-        let out = shell.core.settings_mut().set_plugin_enabled(plugin_id, true);
+        let out = shell
+            .core
+            .settings_mut()
+            .set_plugin_enabled(&model.plugin_id, true);
         let fx = shell.core.apply_settings_outcome(out);
         shell.apply_host_effects(fx);
     } else if manage_clicked {
-        shell.open_settings(Some("plugins"));
+        shell.open_settings(Some(model.manage_section));
     }
 }
 
@@ -160,14 +156,7 @@ pub fn ui_unclaimed_url_tab(
     palette: &AppPalette,
 ) {
     let p = *palette;
-    let has_fallback = shell
-        .core
-        .settings()
-        .fallback_browser_command
-        .as_deref()
-        .map(str::trim)
-        .is_some_and(|s| !s.is_empty());
-    let is_standalone = shell.core.settings().profile().is_standalone;
+    let model = shell.core.unclaimed_url_view_model(url);
 
     let mut open_fallback = false;
     let mut open_privacy = false;
@@ -184,31 +173,30 @@ pub fn ui_unclaimed_url_tab(
                 ui.set_max_width(580.0);
                 ui.vertical_centered(|ui| {
                     ui.label(
-                        RichText::new("🌐 Unclaimed External Link")
+                        RichText::new(model.heading)
                             .size(20.0)
                             .color(p.text_primary),
                     );
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new(format!("No enabled plugin claims: {url}"))
+                        RichText::new(&model.headline)
                             .size(14.0)
                             .color(p.text_secondary),
                     );
                     ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("Configure an explicit fallback browser command in Settings to open unclaimed links safely.")
-                            .size(12.0)
-                            .color(p.text_muted),
-                    );
+                    ui.label(RichText::new(model.hint).size(12.0).color(p.text_muted));
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        if has_fallback && ui.button("Open in Fallback Browser").clicked() {
+                        if model.has_explicit_fallback
+                            && ui.button(model.open_fallback_label).clicked()
+                        {
                             open_fallback = true;
                         }
-                        if ui.button("Configure Fallback Browser").clicked() {
+                        if ui.button(model.configure_fallback_label).clicked() {
                             open_privacy = true;
                         }
-                        if !is_standalone && ui.button("Manage Plugins").clicked() {
+                        if model.show_manage_plugins && ui.button(model.manage_plugins_label).clicked()
+                        {
                             open_plugins = true;
                         }
                     });
@@ -219,13 +207,13 @@ pub fn ui_unclaimed_url_tab(
     if open_fallback {
         let _ = shell.dispatch_shell(ShellAction::CrossUrl(CrossUrlRequest {
             source_tab: None,
-            url: url.to_string(),
+            url: model.url,
             mode: CrossUrlMode::ForceExternal,
         }));
     } else if open_privacy {
-        shell.open_settings(Some("privacy"));
+        shell.open_settings(Some(model.privacy_section));
     } else if open_plugins {
-        shell.open_settings(Some("plugins"));
+        shell.open_settings(Some(model.plugins_section));
     }
 }
 
@@ -234,67 +222,12 @@ pub fn ui_container_tab(
     ui: &mut egui::Ui,
     wid: RuntimeWindowId,
     container_id: TabId,
-    configured_mode: ContainerViewMode,
     view_ctx: &EguiViewContext<'_>,
 ) {
     let p = view_ctx.palette;
-    let is_standalone = shell.core.settings().profile().is_standalone;
-
-    let (can_plugin_merge, merge_pid, mut feed_items, mut unprojected_count, has_feed_items) = {
-        let Some(win) = shell.core.workspace().window(wid) else {
-            return;
-        };
-        let tree = win.tab_tree();
-        let hom = shell
-            .core
-            .homogeneous_container_plugin(tree, container_id)
-            .map(|(pid, _)| pid.to_string());
-        let can_merge = hom.is_some();
-        let needs_eager_feed = configured_mode == ContainerViewMode::UnifiedFeed
-            || (!can_merge && configured_mode == ContainerViewMode::Auto);
-        if needs_eager_feed {
-            let (items, unproj) = shell.core.router().collect_feed_items(
-                shell.core.workspace(),
-                tree,
-                container_id,
-                shell.core.media_store(),
-                shell.core.settings(),
-                is_standalone,
-            );
-            let non_empty = !items.is_empty();
-            (can_merge, hom, items, unproj, non_empty)
-        } else {
-            let any = shell.core.router().has_any_feed_items(
-                shell.core.workspace(),
-                tree,
-                container_id,
-                shell.core.media_store(),
-                shell.core.settings(),
-                is_standalone,
-            );
-            (can_merge, hom, Vec::new(), 0, any)
-        }
+    let Some(surface_vm) = shell.core.container_surface_view_model(wid, container_id) else {
+        return;
     };
-
-    let resolved_mode =
-        resolve_container_view_mode(configured_mode, can_plugin_merge, has_feed_items);
-
-    if resolved_mode == ContainerViewMode::UnifiedFeed
-        && feed_items.is_empty()
-        && has_feed_items
-        && let Some(win) = shell.core.workspace().window(wid)
-    {
-        let (items, unproj) = shell.core.router().collect_feed_items(
-            shell.core.workspace(),
-            win.tab_tree(),
-            container_id,
-            shell.core.media_store(),
-            shell.core.settings(),
-            is_standalone,
-        );
-        feed_items = items;
-        unprojected_count = unproj;
-    }
 
     // Container View Mode Switcher Bar
     let mut new_mode: Option<ContainerViewMode> = None;
@@ -305,45 +238,13 @@ pub fn ui_container_tab(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("View:").size(12.0).color(p.text_muted));
-                if mode_button(ui, "Auto", configured_mode == ContainerViewMode::Auto, &p) {
-                    new_mode = Some(ContainerViewMode::Auto);
+                for btn in &surface_vm.mode_bar.buttons {
+                    if mode_button(ui, btn.label, btn.is_selected, &p) {
+                        new_mode = Some(btn.mode);
+                    }
                 }
-                if can_plugin_merge
-                    && mode_button(
-                        ui,
-                        "Merged Stream",
-                        configured_mode == ContainerViewMode::PluginMerged,
-                        &p,
-                    )
-                {
-                    new_mode = Some(ContainerViewMode::PluginMerged);
-                }
-                if (has_feed_items || !can_plugin_merge)
-                    && mode_button(
-                        ui,
-                        "Unified Feed",
-                        configured_mode == ContainerViewMode::UnifiedFeed,
-                        &p,
-                    )
-                {
-                    new_mode = Some(ContainerViewMode::UnifiedFeed);
-                }
-                if mode_button(
-                    ui,
-                    "Folder Overview",
-                    configured_mode == ContainerViewMode::FolderOverview,
-                    &p,
-                ) {
-                    new_mode = Some(ContainerViewMode::FolderOverview);
-                }
-                if resolved_mode == ContainerViewMode::UnifiedFeed && unprojected_count > 0 {
-                    ui.label(
-                        RichText::new(format!(
-                            "{unprojected_count} child tab(s) have no feed items yet"
-                        ))
-                        .size(11.0)
-                        .color(p.text_muted),
-                    );
+                if let Some(ref note) = surface_vm.mode_bar.unprojected_note {
+                    ui.label(RichText::new(note).size(11.0).color(p.text_muted));
                 }
             });
         });
@@ -356,9 +257,9 @@ pub fn ui_container_tab(
         return;
     }
 
-    match resolved_mode {
+    match surface_vm.mode_bar.resolved_mode {
         ContainerViewMode::PluginMerged => {
-            if let Some(pid) = merge_pid {
+            if let Some(pid) = surface_vm.merge_plugin_id {
                 let mut out_msgs = Vec::new();
                 let rendered = {
                     let core_ref = &shell.core;
@@ -371,7 +272,7 @@ pub fn ui_container_tab(
                             core_ref.router(),
                             core_ref.workspace(),
                             core_ref.media_store(),
-                            &pid,
+                            pid,
                             container_id,
                             &desc,
                             view_ctx,
@@ -392,97 +293,44 @@ pub fn ui_container_tab(
                     return;
                 }
             }
-            let (folder_title, child_rows) =
-                collect_container_folder_overview_rows(shell, wid, container_id);
+            let child_rows = shell.core.folder_overview_rows(wid, container_id);
             render_folder_overview(
                 shell,
                 ui,
                 wid,
                 container_id,
                 view_ctx.is_private,
-                &folder_title,
+                &surface_vm.folder_title,
                 &child_rows,
                 &p,
             );
         }
         ContainerViewMode::UnifiedFeed => {
-            let folder_title = shell
-                .core
-                .workspace()
-                .window(wid)
-                .and_then(|win| win.tab_tree().nodes.get(&container_id))
-                .map(|n| n.title.clone())
-                .unwrap_or_else(|| "Container".to_string());
-            let newest_first = shell.core.settings().unified_feed_newest_first;
-            sort_feed_items_chronologically(&mut feed_items, newest_first);
             render_unified_feed(
                 shell,
                 ui,
                 wid,
                 container_id,
-                &folder_title,
-                &feed_items,
-                newest_first,
+                &surface_vm.folder_title,
+                &surface_vm.feed_items,
+                surface_vm.newest_first,
                 view_ctx,
             );
         }
         ContainerViewMode::FolderOverview | ContainerViewMode::Auto => {
-            let (folder_title, child_rows) =
-                collect_container_folder_overview_rows(shell, wid, container_id);
+            let child_rows = shell.core.folder_overview_rows(wid, container_id);
             render_folder_overview(
                 shell,
                 ui,
                 wid,
                 container_id,
                 view_ctx.is_private,
-                &folder_title,
+                &surface_vm.folder_title,
                 &child_rows,
                 &p,
             );
         }
     }
-}
-
-type FolderChildRow = (TabId, String, String, Option<String>);
-
-fn collect_container_folder_overview_rows(
-    shell: &BrowserShell,
-    wid: RuntimeWindowId,
-    container_id: TabId,
-) -> (String, Vec<FolderChildRow>) {
-    let Some(win) = shell.core.workspace().window(wid) else {
-        return ("Container".to_string(), Vec::new());
-    };
-    let tree = win.tab_tree();
-    let folder_title = tree
-        .nodes
-        .get(&container_id)
-        .map(|n| n.title.clone())
-        .unwrap_or_else(|| "Container".to_string());
-    let child_rows = tree
-        .nodes
-        .get(&container_id)
-        .map(|n| {
-            n.children
-                .iter()
-                .filter_map(|cid| {
-                    let cnode = tree.nodes.get(cid)?;
-                    let icon = match &cnode.kind {
-                        ShellTabKind::Blank => "📄".to_string(),
-                        ShellTabKind::Container => "📁".to_string(),
-                        ShellTabKind::View(r) => r.default_icon().to_string(),
-                    };
-                    Some((
-                        *cid,
-                        icon,
-                        cnode.title.clone(),
-                        cnode.kind.canonical_uri(),
-                    ))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    (folder_title, child_rows)
 }
 
 pub use bough_runtime::resolve_container_view_mode;
@@ -962,7 +810,7 @@ fn render_folder_overview(
     container_id: TabId,
     is_private: bool,
     folder_title: &str,
-    child_rows: &[(TabId, String, String, Option<String>)],
+    child_rows: &[FolderOverviewChildModel],
     p: &AppPalette,
 ) {
     let mut focus_child: Option<TabId> = None;
@@ -1013,7 +861,8 @@ fn render_folder_overview(
                                 .color(p.text_muted),
                         );
                     } else {
-                        for (cid, icon, title, uri_opt) in child_rows {
+                        for row_model in child_rows {
+                            let cid = row_model.tab_id;
                             Frame::NONE
                                 .fill(p.bg_card)
                                 .stroke(Stroke::new(1.0, p.border_subtle))
@@ -1021,18 +870,21 @@ fn render_folder_overview(
                                 .inner_margin(Margin::symmetric(12, 8))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new(icon).size(body_pt));
+                                        if row_model.depth > 0 {
+                                            ui.add_space((row_model.depth as f32) * 16.0);
+                                        }
+                                        ui.label(RichText::new(&row_model.icon).size(body_pt));
                                         if ui
                                             .link(
-                                                RichText::new(title)
+                                                RichText::new(&row_model.title)
                                                     .size(body_pt)
                                                     .color(p.text_primary),
                                             )
                                             .clicked()
                                         {
-                                            focus_child = Some(*cid);
+                                            focus_child = Some(cid);
                                         }
-                                        if let Some(uri) = uri_opt {
+                                        if let Some(ref uri) = row_model.canonical_uri {
                                             ui.label(
                                                 RichText::new(uri).size(small_pt).color(p.text_muted),
                                             );
@@ -1041,10 +893,10 @@ fn render_folder_overview(
                                             Layout::right_to_left(Align::Center),
                                             |ui| {
                                                 if ui.small_button("✕").clicked() {
-                                                    close_child = Some(*cid);
+                                                    close_child = Some(cid);
                                                 }
                                                 if ui.small_button("Open").clicked() {
-                                                    focus_child = Some(*cid);
+                                                    focus_child = Some(cid);
                                                 }
                                             },
                                         );
