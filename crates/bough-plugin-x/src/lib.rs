@@ -34,7 +34,7 @@ pub use self::model::post::{
 pub use self::model::route::{
     ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute,
 };
-pub use self::model::settings::XSettings;
+pub use self::model::settings::{XExternalPlaybackMode, XSettings};
 pub use self::model::store::{CachedThreadRecord, RetentionPolicy, XStore, XStoreStats};
 pub use self::model::timeline::{
     TimelineData, TimelinePage, TrendLocation, TrendsFetchOutcome, UserProfileFetchOutcome,

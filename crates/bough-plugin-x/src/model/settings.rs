@@ -8,9 +8,43 @@ use super::store::{
 };
 
 pub const DEFAULT_AUTO_REFRESH_INTERVAL_SECS: u32 = 60;
+pub const DEFAULT_YT_DLP_COMMAND: &str = "yt-dlp";
+pub const DEFAULT_EXTERNAL_PLAYER_COMMAND: &str = "";
+
+/// How `XPlugin` handles opening post videos, GIFs, or posts in the user's native media player (`O` / `▶ Play` / video tile click).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum XExternalPlaybackMode {
+    /// Download with `yt-dlp` (with HTTP `.mp4` fallback), archive into `XStore` (`orig/` + SQLite `media_assets` on normal tabs, or `0700` `tmpfs` RAM in `PrivateTab`s), then open the local file in the native media player.
+    #[default]
+    DownloadArchiveThenPlay,
+    /// Pass the post or media URL directly to the native media player without downloading/archiving first.
+    OpenLinkInPlayer,
+}
+
+impl XExternalPlaybackMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::DownloadArchiveThenPlay => "Download & Archive (yt-dlp), then Open",
+            Self::OpenLinkInPlayer => "Open Link in Native Player",
+        }
+    }
+}
 
 const fn default_auto_refresh_interval_secs() -> u32 {
     DEFAULT_AUTO_REFRESH_INTERVAL_SECS
+}
+
+fn default_yt_dlp_command() -> String {
+    DEFAULT_YT_DLP_COMMAND.to_string()
+}
+
+fn default_external_player_command() -> String {
+    DEFAULT_EXTERNAL_PLAYER_COMMAND.to_string()
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 const fn default_rolling_max_age_days() -> u32 {
@@ -52,6 +86,14 @@ pub struct XSettings {
     pub filter_rules: Vec<XFilterRule>,
     #[serde(default = "default_auto_refresh_interval_secs")]
     pub auto_refresh_interval_secs: u32,
+    #[serde(default)]
+    pub external_playback_mode: XExternalPlaybackMode,
+    #[serde(default = "default_yt_dlp_command")]
+    pub yt_dlp_command: String,
+    #[serde(default = "default_external_player_command")]
+    pub external_player_command: String,
+    #[serde(default = "default_true")]
+    pub prefer_status_url_for_player: bool,
 }
 
 impl Default for XSettings {
@@ -70,6 +112,10 @@ impl Default for XSettings {
             rolling_max_size_mib: DEFAULT_ROLLING_MAX_SIZE_MIB,
             filter_rules: Vec::new(),
             auto_refresh_interval_secs: DEFAULT_AUTO_REFRESH_INTERVAL_SECS,
+            external_playback_mode: XExternalPlaybackMode::DownloadArchiveThenPlay,
+            yt_dlp_command: default_yt_dlp_command(),
+            external_player_command: default_external_player_command(),
+            prefer_status_url_for_player: true,
         }
     }
 }

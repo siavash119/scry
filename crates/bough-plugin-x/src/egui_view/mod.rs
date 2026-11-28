@@ -17,11 +17,16 @@ use egui::{
 };
 
 use crate::core::card_spec::{
-    build_stream_item_card_spec, card_padding_for_depth, format_compact_count,
+    build_stream_item_card_spec_with_index, card_padding_for_depth, format_compact_count,
     format_poll_option_line, to_core_tile_kind,
 };
+use crate::core::nested_replies::{
+    ProjectedXNestedNode, XReplyBacklink, build_tab_reply_index, project_x_nested_replies,
+};
 use crate::core::{X_COMPOSER_PANEL_KEY, XCore, XMessage, XTabState};
-use crate::model::post::{ConversationDisplayMode, XPoll, XPost, XStreamItem, XSubKey};
+use crate::model::post::{
+    ConversationDisplayMode, XNestedPath, XPoll, XPost, XStreamItem, XSubKey,
+};
 use crate::model::route::{
     ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute,
 };
@@ -168,19 +173,28 @@ impl XEguiView {
         let query = ctx.search.map(|s| s.query.as_str()).unwrap_or("");
         let highlight_on = ctx.search.map(|s| s.highlight_enabled).unwrap_or(true);
         let match_indices = core.matching_indices_for_tab(tab, query);
+        let (by_id, backlinks_map) = build_tab_reply_index(tab);
+        let mut own_author_ids = HashSet::new();
+        if let Some(twid) = core.cookie_store.logged_in_twid(ctx.is_private) {
+            own_author_ids.insert(twid);
+        }
 
         let specs: Vec<_> = items
             .iter()
             .enumerate()
             .map(|(idx, item)| {
                 let is_hit = highlight_on && match_indices.contains(&idx);
-                build_stream_item_card_spec(
+                build_stream_item_card_spec_with_index(
                     item,
                     tab,
                     &core.settings,
                     scale,
                     is_hit,
-                    |mid| {
+                    &by_id,
+                    &backlinks_map,
+                    &own_author_ids,
+                    ctx.is_private,
+                    &|mid| {
                         tab.media_origs
                             .get(mid)
                             .is_some_and(|fk| snap.media.is_media_available(fk.clone()))
@@ -526,12 +540,81 @@ impl XEguiView {
                             });
                         }
                         if let Some(ref r_handle) = post.in_reply_to_handle {
-                            let reply_txt = format!("↩ Replying to @{r_handle}");
-                            card = card.push_sub_header(move |ui| {
-                                ui.label(
-                                    RichText::new(reply_txt)
-                                        .size((11.5 * scale).round())
-                                        .color(p.text_muted),
+                            let r_handle_cl = r_handle.clone();
+                            let root_path = XNestedPath::root(post.status_id);
+                            if let Some(parent_sid) = post.in_reply_to_status_id {
+                                let is_open = tab
+                                    .nested_expansions
+                                    .iter()
+                                    .any(|&(pp, s)| pp == root_path && s == parent_sid);
+                                let row_emits_ref = &row_emits;
+                                card = card.push_sub_header(move |ui| {
+                                    let lbl = if is_open {
+                                        format!("↩ @{r_handle_cl} ▾")
+                                    } else {
+                                        format!("↩ Replying to @{r_handle_cl}")
+                                    };
+                                    let fg = if is_open { p.accent } else { p.text_secondary };
+                                    let btn = ui.small_button(
+                                        RichText::new(lbl).size((11.0 * scale).round()).color(fg),
+                                    );
+                                    note_inner_response_consumption(ui.ctx(), &btn);
+                                    if btn.clicked() {
+                                        row_emits_ref.borrow_mut().push(
+                                            XMessage::ToggleNestedTarget {
+                                                tab_id,
+                                                parent_path: root_path,
+                                                target_status_id: parent_sid,
+                                            },
+                                        );
+                                    } else if btn.secondary_clicked() {
+                                        row_emits_ref.borrow_mut().push(
+                                            XMessage::ActivateQuotedPost {
+                                                tab_id,
+                                                origin_status_id: post.status_id,
+                                                quoted_status_id: parent_sid,
+                                                quoted_author_handle: r_handle_cl,
+                                            },
+                                        );
+                                    }
+                                });
+                            } else {
+                                let reply_txt = format!("↩ Replying to @{r_handle_cl}");
+                                card = card.push_sub_header(move |ui| {
+                                    ui.label(
+                                        RichText::new(reply_txt)
+                                            .size((11.5 * scale).round())
+                                            .color(p.text_muted),
+                                    );
+                                });
+                            }
+                        }
+
+                        let root_path = XNestedPath::root(post.status_id);
+                        let backlinks = backlinks_map
+                            .get(&post.status_id)
+                            .cloned()
+                            .unwrap_or_default();
+                        let unloaded_replies = if backlinks.is_empty() && tab.thread.is_none() {
+                            post.reply_count
+                        } else {
+                            0
+                        };
+                        if !backlinks.is_empty() || unloaded_replies > 0 {
+                            let row_emits_ref = &row_emits;
+                            let origin_sid = post.status_id;
+                            card = card.pills_row(move |ui| {
+                                render_egui_reply_pills_row(
+                                    ui,
+                                    tab_id,
+                                    origin_sid,
+                                    root_path,
+                                    &backlinks,
+                                    unloaded_replies,
+                                    tab,
+                                    scale,
+                                    &p,
+                                    row_emits_ref,
                                 );
                             });
                         }
@@ -652,8 +735,15 @@ impl XEguiView {
 
                         let has_inline_confirm = tab.pending_repost_confirm == Some(post.status_id)
                             || tab.pending_delete_confirm == Some(post.status_id);
-                        if post.poll.is_some() || post.quoted_post.is_some() || has_inline_confirm {
+                        let nested_nodes =
+                            project_x_nested_replies(tab, post.status_id, &by_id, &backlinks_map);
+                        if post.poll.is_some()
+                            || post.quoted_post.is_some()
+                            || has_inline_confirm
+                            || !nested_nodes.is_empty()
+                        {
                             let row_emits_ref = &row_emits;
+                            let is_priv_extra = ctx.is_private;
                             card = card.extra_children(move |ui| {
                                 ui.spacing_mut().item_spacing.y = 6.0;
                                 if let Some(ref poll) = post.poll {
@@ -683,12 +773,27 @@ impl XEguiView {
                                     );
                                     row_emits_ref.borrow_mut().extend(conf_msgs);
                                 }
+                                if !nested_nodes.is_empty() {
+                                    render_egui_nested_nodes(
+                                        ui,
+                                        tab_id,
+                                        &nested_nodes,
+                                        core,
+                                        tab,
+                                        store,
+                                        is_priv_extra,
+                                        scale,
+                                        &p,
+                                        row_emits_ref,
+                                    );
+                                }
                             });
                         }
 
                         let is_own = core.is_own_post(post, ctx.is_private);
                         let is_post_pinned =
                             tab.is_pinned || tab.pinned_post_ids.contains(&post.status_id);
+                        let is_dl_play = tab.downloading_player_posts.contains(&post.status_id);
                         let is_priv = ctx.is_private;
                         let row_emits_ref = &row_emits;
                         card = card.footer(move |ui| {
@@ -700,6 +805,7 @@ impl XEguiView {
                                 is_own,
                                 is_priv,
                                 is_post_pinned,
+                                is_dl_play,
                                 scale,
                                 &p,
                                 &mut footer_msgs,
@@ -775,6 +881,9 @@ impl XEguiView {
         tab.trend_locations.len().hash(&mut h);
         tab.pending_repost_confirm.hash(&mut h);
         tab.pending_delete_confirm.hash(&mut h);
+        tab.nested_expansions.hash(&mut h);
+        tab.inline_resolved_posts.len().hash(&mut h);
+        tab.loading_inline_threads.len().hash(&mut h);
         tab.stream.expansion_state_hash().hash(&mut h);
         if let Some(ref th) = tab.thread {
             th.ancestors.len().hash(&mut h);
@@ -796,6 +905,595 @@ impl IntoRegisteredPlugin for XCore {
     fn into_registered_plugin(self) -> RegisteredPluginBundle {
         RegisteredPluginBundle::from_core_and_view(self, XEguiView::new())
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_egui_reply_pills_row(
+    ui: &mut egui::Ui,
+    tab_id: TabId,
+    origin_status_id: u64,
+    parent_path: XNestedPath,
+    backlinks: &[XReplyBacklink],
+    unloaded_replies: u64,
+    tab: &XTabState,
+    scale: f32,
+    p: &AppPalette,
+    row_emits_ref: &std::cell::RefCell<Vec<XMessage>>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+        if backlinks.is_empty() {
+            if unloaded_replies > 0 {
+                let is_fetching = tab.loading_inline_threads.contains(&parent_path.leaf_id());
+                let lbl = if is_fetching {
+                    "⏳ Loading replies…".to_string()
+                } else {
+                    format!("💬 Show {} replies", format_compact_count(unloaded_replies))
+                };
+                let btn = ui.small_button(
+                    RichText::new(lbl)
+                        .size((11.0 * scale).round())
+                        .color(p.accent),
+                );
+                note_inner_response_consumption(ui.ctx(), &btn);
+                if btn.clicked() {
+                    row_emits_ref.borrow_mut().push(XMessage::ExpandAllRepliesInline {
+                        tab_id,
+                        parent_path,
+                    });
+                }
+            }
+            return;
+        }
+        ui.label(
+            RichText::new("Replies:")
+                .size((11.0 * scale).round())
+                .color(p.text_muted),
+        );
+        for bl in backlinks {
+            let is_open = tab
+                .nested_expansions
+                .iter()
+                .any(|&(pp, s)| pp == parent_path && s == bl.status_id);
+            let icon = if bl.is_quote { "❝" } else { "↪" };
+            let lbl = format!("{icon} @{}", bl.author_handle);
+            let fg = if is_open { p.accent } else { p.text_secondary };
+            let btn = ui.small_button(RichText::new(lbl).size((11.0 * scale).round()).color(fg));
+            note_inner_response_consumption(ui.ctx(), &btn);
+            if btn.clicked() {
+                row_emits_ref.borrow_mut().push(XMessage::ToggleNestedTarget {
+                    tab_id,
+                    parent_path,
+                    target_status_id: bl.status_id,
+                });
+            } else if btn.secondary_clicked() {
+                row_emits_ref.borrow_mut().push(XMessage::ActivateQuotedPost {
+                    tab_id,
+                    origin_status_id,
+                    quoted_status_id: bl.status_id,
+                    quoted_author_handle: bl.author_handle.clone(),
+                });
+            }
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_egui_nested_nodes(
+    ui: &mut egui::Ui,
+    tab_id: TabId,
+    nodes: &[ProjectedXNestedNode],
+    core: &XCore,
+    tab: &XTabState,
+    store: &MediaStore,
+    is_private: bool,
+    scale: f32,
+    p: &AppPalette,
+    row_emits_ref: &std::cell::RefCell<Vec<XMessage>>,
+) {
+    Frame::NONE
+        .inner_margin(Margin {
+            left: 12,
+            right: 0,
+            top: 4,
+            bottom: 0,
+        })
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                for node in nodes {
+                    let depth = node.path.depth();
+                    let bg_color = if depth.is_multiple_of(2) {
+                        p.bg_input_alt
+                    } else {
+                        p.bg_input
+                    };
+                    let is_sub_focused = matches!(
+                        tab.stream.sub_focus,
+                        Some(XSubKey::NestedPost { path, .. }) if path == node.path
+                    );
+                    let path_copy = node.path;
+
+                    let Some(ref post) = node.post else {
+                        let lbl = if node.is_loading {
+                            format!("⏳ Loading post #{}…", node.status_id)
+                        } else {
+                            format!("Post #{} unavailable", node.status_id)
+                        };
+                        let _ = UniversalCard::new(depth, p)
+                            .id(Id::unique(("x_egui_nested_placeholder", tab_id, path_copy)))
+                            .background_override(Some(bg_color))
+                            .padding([8.0, 12.0])
+                            .compact(true)
+                            .font_scale(scale)
+                            .focused(is_sub_focused)
+                            .header_left(|ui| {
+                                ui.label(
+                                    RichText::new(lbl)
+                                        .size((12.0 * scale).round())
+                                        .color(p.text_muted),
+                                );
+                            })
+                            .header_right(|ui| {
+                                let x_btn = ui.small_button(RichText::new("✕").color(p.text_muted));
+                                note_inner_response_consumption(ui.ctx(), &x_btn);
+                                if x_btn.clicked() {
+                                    row_emits_ref.borrow_mut().push(XMessage::UnnestPath {
+                                        tab_id,
+                                        path: path_copy,
+                                    });
+                                }
+                            })
+                            .show(ui);
+                        continue;
+                    };
+
+                    let inner_emits = std::cell::RefCell::new(Vec::<XMessage>::new());
+                    let mut card = UniversalCard::new(depth, p)
+                        .id(Id::unique(("x_egui_nested_card", tab_id, path_copy)))
+                        .background_override(Some(bg_color))
+                        .padding([8.0, 12.0])
+                        .font_scale(scale)
+                        .focused(is_sub_focused)
+                        .sense_click(true)
+                        .header_left(|ui| {
+                            let author_lbl = if post.author.verified {
+                                format!("{} ✓", post.author.name)
+                            } else if post.author.protected {
+                                format!("{} 🔒", post.author.name)
+                            } else {
+                                post.author.name.clone()
+                            };
+                            ui.label(
+                                RichText::new(author_lbl)
+                                    .size((13.0 * scale).round())
+                                    .strong()
+                                    .color(p.text_primary),
+                            );
+                            ui.label(
+                                RichText::new(format!("@{}", post.author.handle))
+                                    .size((12.0 * scale).round())
+                                    .color(p.text_secondary),
+                            );
+                            if !post.created_at_display.is_empty() {
+                                ui.label(
+                                    RichText::new(&post.created_at_display)
+                                        .size((11.0 * scale).round())
+                                        .color(p.text_muted),
+                                );
+                            }
+                            if post.deleted {
+                                universal_card_colored_pill(
+                                    ui,
+                                    "👻 Deleted",
+                                    (10.5 * scale).round(),
+                                    Vec2::new(5.0, 1.0),
+                                    4,
+                                    p.bg_card,
+                                    Stroke::new(1.0, p.danger),
+                                    p.danger,
+                                );
+                            }
+                        })
+                        .header_right(|ui| {
+                            let x_btn = ui.small_button(RichText::new("✕").color(p.text_muted));
+                            note_inner_response_consumption(ui.ctx(), &x_btn);
+                            if x_btn.clicked() {
+                                inner_emits.borrow_mut().push(XMessage::UnnestPath {
+                                    tab_id,
+                                    path: path_copy,
+                                });
+                            }
+                        });
+
+                    if let Some(ref r_handle) = post.in_reply_to_handle {
+                        let r_cl = r_handle.clone();
+                        if let Some(parent_sid) = post.in_reply_to_status_id
+                            && !path_copy.contains(parent_sid)
+                        {
+                            let is_open = tab
+                                .nested_expansions
+                                .iter()
+                                .any(|&(pp, s)| pp == path_copy && s == parent_sid);
+                            let inner_ref = &inner_emits;
+                            card = card.push_sub_header(move |ui| {
+                                let lbl = if is_open {
+                                    format!("↩ @{r_cl} ▾")
+                                } else {
+                                    format!("↩ Replying to @{r_cl}")
+                                };
+                                let fg = if is_open { p.accent } else { p.text_secondary };
+                                let btn = ui.small_button(
+                                    RichText::new(lbl).size((11.0 * scale).round()).color(fg),
+                                );
+                                note_inner_response_consumption(ui.ctx(), &btn);
+                                if btn.clicked() {
+                                    inner_ref.borrow_mut().push(XMessage::ToggleNestedTarget {
+                                        tab_id,
+                                        parent_path: path_copy,
+                                        target_status_id: parent_sid,
+                                    });
+                                }
+                            });
+                        } else {
+                            card = card.push_sub_header(move |ui| {
+                                ui.label(
+                                    RichText::new(format!("↩ Replying to @{r_cl}"))
+                                        .size((11.0 * scale).round())
+                                        .color(p.text_muted),
+                                );
+                            });
+                        }
+                    }
+
+                    let unloaded_replies = if node.backlinks.is_empty() {
+                        post.reply_count
+                    } else {
+                        0
+                    };
+                    if !node.backlinks.is_empty() || unloaded_replies > 0 {
+                        let inner_ref = &inner_emits;
+                        let bl_slice = node.backlinks.as_slice();
+                        let origin_sid = post.status_id;
+                        card = card.pills_row(move |ui| {
+                            render_egui_reply_pills_row(
+                                ui,
+                                tab_id,
+                                origin_sid,
+                                path_copy,
+                                bl_slice,
+                                unloaded_replies,
+                                tab,
+                                scale,
+                                p,
+                                inner_ref,
+                            );
+                        });
+                    }
+
+                    if !post.text.is_empty() {
+                        let urls = scan_urls_simple(&post.text);
+                        let body_txt = post.text.clone();
+                        let inner_ref = &inner_emits;
+                        card = card.body(move |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&body_txt)
+                                        .size((13.0 * scale).round())
+                                        .color(p.text_primary),
+                                )
+                                .selectable(true),
+                            );
+                            if !urls.is_empty() {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    for u in &urls {
+                                        let short_lbl = if u.chars().count() > 50 {
+                                            let s: String = u.chars().take(48).collect();
+                                            format!("🔗 {s}…")
+                                        } else {
+                                            format!("🔗 {u}")
+                                        };
+                                        let btn_resp = ui.button(
+                                            RichText::new(short_lbl)
+                                                .size((11.0 * scale).round())
+                                                .color(p.accent),
+                                        );
+                                        note_inner_response_consumption(ui.ctx(), &btn_resp);
+                                        if btn_resp.clicked() {
+                                            inner_ref.borrow_mut().push(
+                                                XMessage::OpenOutboundUrl {
+                                                    tab_id,
+                                                    url: u.clone(),
+                                                },
+                                            );
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                    }
+
+                    if !post.media.is_empty() {
+                        let inner_ref = &inner_emits;
+                        let root_id = path_copy.root_id();
+                        card = card.media_after_body(move |ui| {
+                            let avail_w = ui.available_width().max(140.0);
+                            let mut grid = CardMediaGrid::for_item(post.status_id)
+                                .tab_id(Some(tab_id))
+                                .layout_bounds(avail_w, 480.0)
+                                .after_body(true);
+                            for (t_idx, att) in post.media.iter().take(4).enumerate() {
+                                let tile_u8 = t_idx as u8;
+                                let sub = XSubKey::NestedPost {
+                                    path: path_copy,
+                                    media_tile: Some(tile_u8),
+                                };
+                                let exp = tab.stream.media_expansion_mode(root_id, Some(&sub));
+                                let blurred = post.possibly_sensitive
+                                    && core.settings.blur_sensitive_media
+                                    && !tab.stream.is_sensitive_revealed(root_id, Some(&sub));
+                                let is_tile_focused = tab.stream.sub_focus == Some(sub);
+                                let dims =
+                                    att.width.zip(att.height).filter(|&(w, h)| w > 0 && h > 0);
+                                let tk = tab.media_thumbs.get(&att.media_id).cloned();
+                                let fk = tab.media_origs.get(&att.media_id).cloned();
+                                grid = grid.push_tile(
+                                    CardMediaGridTile::new()
+                                        .thumbnail_maybe(tk)
+                                        .full_media_maybe(fk)
+                                        .thumbnail_dims(dims)
+                                        .natural_dims(dims)
+                                        .kind(to_core_tile_kind(att.kind))
+                                        .expansion_mode(exp)
+                                        .sensitive_blurred(blurred)
+                                        .sub_focused(is_tile_focused),
+                                );
+                            }
+                            let g_resp = grid.show(ui, store, p);
+                            for t_resp in g_resp.tiles {
+                                let tile_u8 = t_resp.tile_index as u8;
+                                if t_resp.reveal_sensitive_clicked {
+                                    inner_ref.borrow_mut().push(
+                                        XMessage::RevealNestedSensitiveTile {
+                                            tab_id,
+                                            path: path_copy,
+                                            tile_idx: tile_u8,
+                                        },
+                                    );
+                                } else if t_resp.toggle_zoom_clicked {
+                                    inner_ref.borrow_mut().push(
+                                        XMessage::ToggleNestedMediaZoom {
+                                            tab_id,
+                                            path: path_copy,
+                                            tile_idx: tile_u8,
+                                        },
+                                    );
+                                } else if t_resp.clicked {
+                                    inner_ref.borrow_mut().push(
+                                        XMessage::ActivateNestedMediaTile {
+                                            tab_id,
+                                            path: path_copy,
+                                            tile_idx: tile_u8,
+                                        },
+                                    );
+                                }
+                            }
+                        });
+                    }
+
+                    let has_conf = tab.pending_repost_confirm == Some(post.status_id)
+                        || tab.pending_delete_confirm == Some(post.status_id);
+                    if post.poll.is_some()
+                        || post.quoted_post.is_some()
+                        || has_conf
+                        || !node.children.is_empty()
+                    {
+                        let inner_ref = &inner_emits;
+                        let child_slice = node.children.as_slice();
+                        card = card.extra_children(move |ui| {
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            if let Some(ref poll) = post.poll {
+                                render_egui_poll(ui, poll, scale, p);
+                            }
+                            if let Some(ref qp) = post.quoted_post
+                                && render_egui_quoted_post(ui, qp, scale, p)
+                            {
+                                inner_ref.borrow_mut().push(XMessage::ActivateQuotedPost {
+                                    tab_id,
+                                    origin_status_id: post.status_id,
+                                    quoted_status_id: qp.status_id,
+                                    quoted_author_handle: qp.author.handle.clone(),
+                                });
+                            }
+                            if has_conf {
+                                let mut conf_msgs = Vec::new();
+                                render_egui_inline_confirmations(
+                                    ui,
+                                    tab_id,
+                                    post,
+                                    tab,
+                                    p,
+                                    &mut conf_msgs,
+                                );
+                                inner_ref.borrow_mut().extend(conf_msgs);
+                            }
+                            if !child_slice.is_empty() {
+                                render_egui_nested_nodes(
+                                    ui,
+                                    tab_id,
+                                    child_slice,
+                                    core,
+                                    tab,
+                                    store,
+                                    is_private,
+                                    scale,
+                                    p,
+                                    inner_ref,
+                                );
+                            }
+                        });
+                    }
+
+                    let is_own = core.is_own_post(post, is_private);
+                    let is_pinned =
+                        tab.is_pinned || tab.pinned_post_ids.contains(&post.status_id);
+                    let is_dl_play = tab.downloading_player_posts.contains(&post.status_id);
+                    let inner_ref = &inner_emits;
+                    card = card.footer(move |ui| {
+                        let mut footer_msgs = Vec::new();
+                        render_egui_post_footer(
+                            ui,
+                            tab_id,
+                            post,
+                            is_own,
+                            is_private,
+                            is_pinned,
+                            is_dl_play,
+                            scale,
+                            p,
+                            &mut footer_msgs,
+                        );
+                        inner_ref.borrow_mut().extend(footer_msgs);
+                    });
+
+                    let resp = card.show(ui);
+                    let emitted = inner_emits.into_inner();
+                    let child_acted = !emitted.is_empty();
+                    row_emits_ref.borrow_mut().extend(emitted);
+                    if !child_acted && resp.clicked {
+                        mark_nested_click_consumed(ui.ctx());
+                        row_emits_ref.borrow_mut().push(XMessage::StreamFocusSynced {
+                            tab_id,
+                            focused_idx: tab.stream.focused_idx,
+                            sub_focus: Some(XSubKey::NestedPost {
+                                path: path_copy,
+                                media_tile: None,
+                            }),
+                            scroll_y: tab.stream.scroll_y,
+                        });
+                    }
+                }
+            });
+        });
+}
+
+fn mark_nested_click_consumed(ctx: &egui::Context) {
+    bough_egui::mark_card_pointer_consumed(ctx);
+}
+
+/// Responsive wrapping view header for `XEguiView` matching `bough-iced`'s `ResponsiveToolbarRow`:
+/// lays out title, count pill, and route/filter/action buttons in natural left-to-right wrapping
+/// flow so controls never collide with or overlap the header title at any window width.
+pub fn ui_x_responsive_toolbar(
+    ui: &mut egui::Ui,
+    id_salt: impl Hash + std::fmt::Debug,
+    title: &str,
+    pill_text: Option<&str>,
+    p: &AppPalette,
+    render_controls: impl FnOnce(&mut egui::Ui, &mut dyn FnMut(&egui::Response)),
+) -> egui::Rect {
+    let widths_id = ui.make_persistent_id(("x_egui_toolbar_widths", id_salt));
+    let frame_resp = Frame::NONE
+        .fill(p.bg_surface)
+        .stroke(Stroke::new(1.0, p.border_subtle))
+        .inner_margin(Margin::symmetric(14, 8))
+        .show(ui, |ui| {
+            let total_w = ui.available_width().max(160.0);
+            ui.set_min_width(total_w);
+            let top_left = ui.cursor().min;
+            let spacing_x = 6.0_f32;
+            let spacing_y = 6.0_f32;
+
+            let mut recorded_widths: Vec<f32> = Vec::new();
+            let cached_widths = ui.ctx().data(|d| d.get_temp::<Vec<f32>>(widths_id));
+
+            let mut row_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(egui::Rect::from_min_size(
+                        top_left,
+                        Vec2::new(total_w, 26.0),
+                    ))
+                    .layout(Layout::left_to_right(Align::Center).with_main_wrap(true)),
+            );
+            row_ui.spacing_mut().item_spacing = Vec2::new(spacing_x, spacing_y);
+            row_ui.add(
+                egui::Label::new(
+                    RichText::new(title)
+                        .size(15.0)
+                        .strong()
+                        .color(p.text_primary),
+                )
+                .wrap(),
+            );
+            if let Some(lbl) = pill_text {
+                universal_card_colored_pill(
+                    &mut row_ui,
+                    lbl,
+                    11.0,
+                    Vec2::new(7.0, 2.0),
+                    8,
+                    p.bg_input,
+                    Stroke::new(1.0, p.border_subtle),
+                    p.text_secondary,
+                );
+            }
+
+            let cursor_after_left = row_ui.cursor().min;
+            let same_first_line = (cursor_after_left.y - top_left.y).abs() < 12.0;
+            if same_first_line && let Some(ref cw) = cached_widths {
+                let avail_rem = (top_left.x + total_w - cursor_after_left.x).max(0.0);
+                let mut fit_used = 0.0_f32;
+                let mut fit_count = 0usize;
+                for &w in cw {
+                    let needed = if fit_count == 0 { w } else { spacing_x + w };
+                    if fit_used + needed + 2.0 <= avail_rem {
+                        fit_used += needed;
+                        fit_count += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if fit_count == cw.len() && fit_count > 0 {
+                    let slack = (avail_rem - fit_used - 2.0).floor().max(0.0);
+                    if slack > 1.0 {
+                        row_ui.add_space(slack);
+                    }
+                }
+            }
+
+            render_controls(&mut row_ui, &mut |resp: &egui::Response| {
+                recorded_widths.push(resp.rect.width());
+            });
+
+            let widths_changed = match &cached_widths {
+                None => !recorded_widths.is_empty(),
+                Some(prev) => {
+                    prev.len() != recorded_widths.len()
+                        || prev
+                            .iter()
+                            .zip(&recorded_widths)
+                            .any(|(a, b)| (a - b).abs() > 1.0)
+                }
+            };
+            if widths_changed {
+                row_ui
+                    .ctx()
+                    .data_mut(|d| d.insert_temp(widths_id, recorded_widths));
+                row_ui
+                    .ctx()
+                    .request_discard("x egui toolbar control widths updated");
+            }
+
+            let row_rect = row_ui.min_rect();
+            let bottom_y = row_rect.max.y.max(top_left.y + 26.0);
+            let used_h = (bottom_y - top_left.y).max(26.0);
+            ui.advance_cursor_after_rect(egui::Rect::from_min_size(
+                top_left,
+                Vec2::new(total_w, used_h),
+            ));
+        });
+    frame_resp.response.rect
 }
 
 fn render_egui_poll(ui: &mut egui::Ui, poll: &XPoll, scale: f32, p: &AppPalette) {
@@ -1107,214 +1805,212 @@ impl PluginView<XCore> for XEguiView {
             .map(|t| t.display_mode)
             .unwrap_or(core.settings.default_conversation_mode);
 
-        // Top Toolbar
-        Frame::NONE
-            .fill(p.bg_surface)
-            .stroke(Stroke::new(1.0, p.border_subtle))
-            .inner_margin(Margin::symmetric(14, 8))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("𝕏 {}", route.default_title()))
-                            .size(15.0)
-                            .strong()
-                            .color(p.text_primary),
-                    );
-                    if let Some(tab) = tab_opt {
-                        let pill_txt = if let Some(ref th) = tab.thread {
-                            let total_posts = th.ancestors.len()
-                                + usize::from(th.focal_post.is_some())
-                                + th.replies.len();
-                            Some(format!("{total_posts} posts"))
-                        } else if let Some(ref tl) = tab.timeline {
-                            if !tl.trends.is_empty() && tl.posts.is_empty() {
-                                Some(format!("{} trends", tl.trends.len()))
+        let pill_txt = tab_opt.and_then(|tab| {
+            if let Some(ref th) = tab.thread {
+                let total_posts =
+                    th.ancestors.len() + usize::from(th.focal_post.is_some()) + th.replies.len();
+                Some(format!("{total_posts} posts"))
+            } else if let Some(ref tl) = tab.timeline {
+                if !tl.trends.is_empty() && tl.posts.is_empty() {
+                    Some(format!("{} trends", tl.trends.len()))
+                } else {
+                    Some(format!("{} posts", tl.posts.len()))
+                }
+            } else {
+                None
+            }
+        });
+
+        ui_x_responsive_toolbar(
+            ui,
+            ("x_route_toolbar", tab_id),
+            &format!("𝕏 {}", route.default_title()),
+            pill_txt.as_deref(),
+            &p,
+            |ui, record_w| {
+                match route {
+                    XRoute::ConversationThread { .. } => {
+                        if !snap.is_tab_private(tab_id) {
+                            let is_pinned = tab_opt.is_some_and(|t| t.is_pinned);
+                            let pin_lbl = if is_pinned {
+                                "📌 Pinned"
                             } else {
-                                Some(format!("{} posts", tl.posts.len()))
+                                "📌 Pin / Archive"
+                            };
+                            let r = ui.selectable_label(is_pinned, pin_lbl);
+                            record_w(&r);
+                            if r.clicked() {
+                                emit(XMessage::TogglePinThread(tab_id));
                             }
-                        } else {
-                            None
-                        };
-                        if let Some(lbl) = pill_txt {
-                            Frame::NONE
-                                .fill(p.bg_input)
-                                .stroke(Stroke::new(1.0, p.border_subtle))
-                                .corner_radius(CornerRadius::same(8))
-                                .inner_margin(Margin::symmetric(7, 2))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(lbl)
-                                            .size(11.0)
-                                            .color(p.text_secondary),
-                                    );
-                                });
+                        }
+                        let threaded_active = mode == ConversationDisplayMode::ThreadedTree;
+                        let r1 = ui.selectable_label(threaded_active, "🌳 Threaded");
+                        record_w(&r1);
+                        if r1.clicked() && !threaded_active {
+                            emit(XMessage::ToggleConversationMode(tab_id));
+                        }
+                        let flat_active = mode == ConversationDisplayMode::FlatChronological;
+                        let r2 = ui.selectable_label(flat_active, "🕒 Flat");
+                        record_w(&r2);
+                        if r2.clicked() && !flat_active {
+                            emit(XMessage::ToggleConversationMode(tab_id));
                         }
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let refresh_lbl = if tab_opt.is_some_and(|t| t.loading) {
-                            "⏳ Refreshing"
-                        } else {
-                            "↻ Refresh"
-                        };
-                        if ui.button(refresh_lbl).clicked() {
-                            emit(XMessage::RefreshTab(tab_id));
+                    XRoute::HomeTimeline { mode: hmode } => {
+                        let fl_active = *hmode == HomeTimelineMode::Following;
+                        let r1 = ui.selectable_label(fl_active, "Following");
+                        record_w(&r1);
+                        if r1.clicked() && !fl_active {
+                            emit(XMessage::SwitchHomeMode {
+                                tab_id,
+                                mode: HomeTimelineMode::Following,
+                            });
                         }
-                        let compose_open = snap.is_panel_open(X_COMPOSER_PANEL_KEY);
-                        let compose_lbl = if compose_open {
-                            RichText::new("✍ Compose").color(p.accent).strong()
-                        } else {
-                            RichText::new("✍ Compose").color(p.text_primary)
-                        };
-                        if ui.button(compose_lbl).clicked() {
-                            emit(XMessage::ToggleComposerPanel);
+                        let fy_active = *hmode == HomeTimelineMode::ForYou;
+                        let r2 = ui.selectable_label(fy_active, "For You");
+                        record_w(&r2);
+                        if r2.clicked() && !fy_active {
+                            emit(XMessage::SwitchHomeMode {
+                                tab_id,
+                                mode: HomeTimelineMode::ForYou,
+                            });
                         }
-                        let auto_on = tab_opt.is_some_and(|t| t.auto_refresh);
-                        if ui.selectable_label(auto_on, "🔄 Auto").clicked() {
-                            emit(XMessage::ToggleAutoRefresh(tab_id));
+                    }
+                    XRoute::UserProfile { tab: ptab, .. } => {
+                        for (t_val, lbl) in [
+                            (UserProfileTab::Posts, "Posts"),
+                            (UserProfileTab::Replies, "Replies"),
+                            (UserProfileTab::Media, "Media"),
+                        ] {
+                            let active = *ptab == t_val;
+                            let r = ui.selectable_label(active, lbl);
+                            record_w(&r);
+                            if r.clicked() && !active {
+                                emit(XMessage::SwitchUserProfileTab {
+                                    tab_id,
+                                    tab: t_val,
+                                });
+                            }
                         }
-                        if !matches!(route, XRoute::Trends { explore_tab: None, .. }) {
-                            let mo = tab_opt.is_some_and(|t| t.media_only);
-                            if ui.selectable_label(mo, "🖼 Media Only").clicked() {
-                                emit(XMessage::ToggleMediaOnly(tab_id));
-                            }
-                            let hr = tab_opt.is_some_and(|t| t.hide_reposts);
-                            if ui.selectable_label(hr, "🔁 Hide Reposts").clicked() {
-                                emit(XMessage::ToggleHideReposts(tab_id));
+                    }
+                    XRoute::Search { tab: stab, .. } => {
+                        for (s_val, lbl) in [
+                            (SearchTab::Top, "Top"),
+                            (SearchTab::Latest, "Latest"),
+                            (SearchTab::Media, "Media"),
+                        ] {
+                            let active = *stab == s_val;
+                            let r = ui.selectable_label(active, lbl);
+                            record_w(&r);
+                            if r.clicked() && !active {
+                                emit(XMessage::SwitchSearchTab {
+                                    tab_id,
+                                    tab: s_val,
+                                });
                             }
                         }
-                        match route {
-                            XRoute::ConversationThread { .. } => {
-                                let flat_active = mode == ConversationDisplayMode::FlatChronological;
-                                let threaded_active = mode == ConversationDisplayMode::ThreadedTree;
-                                if ui.selectable_label(flat_active, "🕒 Flat").clicked()
-                                    && !flat_active
-                                {
-                                    emit(XMessage::ToggleConversationMode(tab_id));
-                                }
-                                if ui.selectable_label(threaded_active, "🌳 Threaded").clicked()
-                                    && !threaded_active
-                                {
-                                    emit(XMessage::ToggleConversationMode(tab_id));
-                                }
-                                if !snap.is_tab_private(tab_id) {
-                                    let is_pinned = tab_opt.is_some_and(|t| t.is_pinned);
-                                    let pin_lbl = if is_pinned {
-                                        "📌 Pinned"
-                                    } else {
-                                        "📌 Pin / Archive"
-                                    };
-                                    if ui.selectable_label(is_pinned, pin_lbl).clicked() {
-                                        emit(XMessage::TogglePinThread(tab_id));
-                                    }
-                                }
-                            }
-                            XRoute::HomeTimeline { mode: hmode } => {
-                                let fy_active = *hmode == HomeTimelineMode::ForYou;
-                                let fl_active = *hmode == HomeTimelineMode::Following;
-                                if ui.selectable_label(fy_active, "For You").clicked() && !fy_active
-                                {
-                                    emit(XMessage::SwitchHomeMode {
-                                        tab_id,
-                                        mode: HomeTimelineMode::ForYou,
-                                    });
-                                }
-                                if ui.selectable_label(fl_active, "Following").clicked()
-                                    && !fl_active
-                                {
-                                    emit(XMessage::SwitchHomeMode {
-                                        tab_id,
-                                        mode: HomeTimelineMode::Following,
-                                    });
-                                }
-                            }
-                            XRoute::UserProfile { tab: ptab, .. } => {
-                                for (t_val, lbl) in [
-                                    (UserProfileTab::Media, "Media"),
-                                    (UserProfileTab::Replies, "Replies"),
-                                    (UserProfileTab::Posts, "Posts"),
-                                ] {
-                                    let active = *ptab == t_val;
-                                    if ui.selectable_label(active, lbl).clicked() && !active {
-                                        emit(XMessage::SwitchUserProfileTab {
-                                            tab_id,
-                                            tab: t_val,
-                                        });
-                                    }
-                                }
-                            }
-                            XRoute::Search { tab: stab, .. } => {
-                                for (s_val, lbl) in [
-                                    (SearchTab::Media, "Media"),
-                                    (SearchTab::Latest, "Latest"),
-                                    (SearchTab::Top, "Top"),
-                                ] {
-                                    let active = *stab == s_val;
-                                    if ui.selectable_label(active, lbl).clicked() && !active {
-                                        emit(XMessage::SwitchSearchTab {
-                                            tab_id,
-                                            tab: s_val,
-                                        });
-                                    }
-                                }
-                            }
-                            XRoute::Trends { woeid, explore_tab } => {
-                                for cat in ExploreCategory::ALL.into_iter().rev() {
-                                    let active = *explore_tab == Some(cat);
-                                    if ui.selectable_label(active, cat.label()).clicked() && !active
-                                    {
-                                        emit(XMessage::SwitchExploreCategory {
-                                            tab_id,
-                                            category: Some(cat),
-                                        });
-                                    }
-                                }
-                                let reg_active = explore_tab.is_none();
-                                if ui.selectable_label(reg_active, "📍 Regional").clicked()
-                                    && !reg_active
-                                {
-                                    emit(XMessage::SwitchExploreCategory {
-                                        tab_id,
-                                        category: None,
-                                    });
-                                }
-                                if reg_active {
-                                    let loc_name = tab_opt
-                                        .and_then(|t| {
-                                            t.timeline
-                                                .as_ref()
-                                                .and_then(|tl| tl.resolved_location_name.clone())
-                                                .or_else(|| {
-                                                    t.trend_locations
-                                                        .iter()
-                                                        .find(|l| l.woeid == *woeid)
-                                                        .map(|l| l.name.clone())
-                                                })
+                    }
+                    XRoute::Trends { woeid, explore_tab } => {
+                        let reg_active = explore_tab.is_none();
+                        if reg_active {
+                            let loc_name = tab_opt
+                                .and_then(|t| {
+                                    t.timeline
+                                        .as_ref()
+                                        .and_then(|tl| tl.resolved_location_name.clone())
+                                        .or_else(|| {
+                                            t.trend_locations
+                                                .iter()
+                                                .find(|l| l.woeid == *woeid)
+                                                .map(|l| l.name.clone())
                                         })
-                                        .unwrap_or_else(|| {
-                                            if *woeid == 1 {
-                                                "Worldwide".to_string()
-                                            } else {
-                                                format!("WOEID {woeid}")
-                                            }
-                                        });
-                                    let picker_open =
-                                        tab_opt.is_some_and(|t| t.location_picker_open);
-                                    if ui
-                                        .selectable_label(
-                                            picker_open,
-                                            format!("🌐 Location: {loc_name}"),
-                                        )
-                                        .clicked()
-                                    {
-                                        emit(XMessage::ToggleTrendLocationPicker(tab_id));
+                                })
+                                .unwrap_or_else(|| {
+                                    if *woeid == 1 {
+                                        "Worldwide".to_string()
+                                    } else {
+                                        format!("WOEID {woeid}")
                                     }
-                                }
+                                });
+                            let picker_open = tab_opt.is_some_and(|t| t.location_picker_open);
+                            let r = ui.selectable_label(
+                                picker_open,
+                                format!("🌐 Location: {loc_name}"),
+                            );
+                            record_w(&r);
+                            if r.clicked() {
+                                emit(XMessage::ToggleTrendLocationPicker(tab_id));
                             }
-                            XRoute::Bookmarks | XRoute::List { .. } => {}
                         }
-                    });
-                });
-            });
+                        let r_reg = ui.selectable_label(reg_active, "📍 Regional");
+                        record_w(&r_reg);
+                        if r_reg.clicked() && !reg_active {
+                            emit(XMessage::SwitchExploreCategory {
+                                tab_id,
+                                category: None,
+                            });
+                        }
+                        for cat in ExploreCategory::ALL {
+                            let active = *explore_tab == Some(cat);
+                            let r = ui.selectable_label(active, cat.label());
+                            record_w(&r);
+                            if r.clicked() && !active {
+                                emit(XMessage::SwitchExploreCategory {
+                                    tab_id,
+                                    category: Some(cat),
+                                });
+                            }
+                        }
+                    }
+                    XRoute::Bookmarks | XRoute::List { .. } => {}
+                }
+
+                if !matches!(route, XRoute::Trends { explore_tab: None, .. }) {
+                    let hr = tab_opt.is_some_and(|t| t.hide_reposts);
+                    let r_hr = ui.selectable_label(hr, "🔁 Hide Reposts");
+                    record_w(&r_hr);
+                    if r_hr.clicked() {
+                        emit(XMessage::ToggleHideReposts(tab_id));
+                    }
+                    let mo = tab_opt.is_some_and(|t| t.media_only);
+                    let r_mo = ui.selectable_label(mo, "🖼 Media Only");
+                    record_w(&r_mo);
+                    if r_mo.clicked() {
+                        emit(XMessage::ToggleMediaOnly(tab_id));
+                    }
+                }
+
+                let auto_on = tab_opt.is_some_and(|t| t.auto_refresh);
+                let r_auto = ui.selectable_label(auto_on, "🔄 Auto");
+                record_w(&r_auto);
+                if r_auto.clicked() {
+                    emit(XMessage::ToggleAutoRefresh(tab_id));
+                }
+
+                let compose_open = snap.is_panel_open(X_COMPOSER_PANEL_KEY);
+                let compose_lbl = if compose_open {
+                    RichText::new("✍ Compose").color(p.accent).strong()
+                } else {
+                    RichText::new("✍ Compose").color(p.text_primary)
+                };
+                let r_comp = ui.button(compose_lbl);
+                record_w(&r_comp);
+                if r_comp.clicked() {
+                    emit(XMessage::ToggleComposerPanel);
+                }
+
+                let refresh_lbl = if tab_opt.is_some_and(|t| t.loading) {
+                    "⏳ Refreshing"
+                } else {
+                    "↻ Refresh"
+                };
+                let r_ref = ui.button(refresh_lbl);
+                record_w(&r_ref);
+                if r_ref.clicked() {
+                    emit(XMessage::RefreshTab(tab_id));
+                }
+            },
+        );
 
         if let Some(tab) = tab_opt
             && matches!(route, XRoute::UserProfile { .. })
@@ -1353,70 +2049,58 @@ impl PluginView<XCore> for XEguiView {
         let p = ctx.palette;
         let tab_opt = snap.tab(container_id);
 
-        Frame::NONE
-            .fill(p.bg_surface)
-            .stroke(Stroke::new(1.0, p.border_subtle))
-            .inner_margin(Margin::symmetric(14, 8))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "𝕏 Merged Stream ({} tabs)",
-                            descendants.len()
-                        ))
-                        .size(15.0)
-                        .strong()
-                        .color(p.text_primary),
-                    );
-                    if let Some(tab) = tab_opt
-                        && let Some(ref tl) = tab.timeline
-                    {
-                        Frame::NONE
-                            .fill(p.bg_input)
-                            .stroke(Stroke::new(1.0, p.border_subtle))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(7, 2))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(format!("{} posts", tl.posts.len()))
-                                        .size(11.0)
-                                        .color(p.text_secondary),
-                                );
-                            });
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let refresh_lbl = if tab_opt.is_some_and(|t| t.loading) {
-                            "⏳ Refreshing"
-                        } else {
-                            "↻ Refresh"
-                        };
-                        if ui.button(refresh_lbl).clicked() {
-                            emit(XMessage::RefreshTab(container_id));
-                        }
-                        let compose_open = snap.is_panel_open(X_COMPOSER_PANEL_KEY);
-                        let compose_lbl = if compose_open {
-                            RichText::new("✍ Compose").color(p.accent).strong()
-                        } else {
-                            RichText::new("✍ Compose").color(p.text_primary)
-                        };
-                        if ui.button(compose_lbl).clicked() {
-                            emit(XMessage::ToggleComposerPanel);
-                        }
-                        let mo = tab_opt.is_some_and(|t| t.media_only);
-                        if ui.selectable_label(mo, "🖼 Media Only").clicked() {
-                            emit(XMessage::ToggleMediaOnly(container_id));
-                        }
-                        let auto_on = tab_opt.is_some_and(|t| t.auto_refresh);
-                        if ui.selectable_label(auto_on, "🔄 Auto").clicked() {
-                            emit(XMessage::ToggleAutoRefresh(container_id));
-                        }
-                        let hr = tab_opt.is_some_and(|t| t.hide_reposts);
-                        if ui.selectable_label(hr, "🔁 Hide Reposts").clicked() {
-                            emit(XMessage::ToggleHideReposts(container_id));
-                        }
-                    });
-                });
-            });
+        let container_pill = tab_opt
+            .and_then(|t| t.timeline.as_ref())
+            .map(|tl| format!("{} posts", tl.posts.len()));
+
+        ui_x_responsive_toolbar(
+            ui,
+            ("x_container_toolbar", container_id),
+            &format!("𝕏 Merged Stream ({} tabs)", descendants.len()),
+            container_pill.as_deref(),
+            &p,
+            |ui, record_w| {
+                let hr = tab_opt.is_some_and(|t| t.hide_reposts);
+                let r_hr = ui.selectable_label(hr, "🔁 Hide Reposts");
+                record_w(&r_hr);
+                if r_hr.clicked() {
+                    emit(XMessage::ToggleHideReposts(container_id));
+                }
+                let mo = tab_opt.is_some_and(|t| t.media_only);
+                let r_mo = ui.selectable_label(mo, "🖼 Media Only");
+                record_w(&r_mo);
+                if r_mo.clicked() {
+                    emit(XMessage::ToggleMediaOnly(container_id));
+                }
+                let auto_on = tab_opt.is_some_and(|t| t.auto_refresh);
+                let r_auto = ui.selectable_label(auto_on, "🔄 Auto");
+                record_w(&r_auto);
+                if r_auto.clicked() {
+                    emit(XMessage::ToggleAutoRefresh(container_id));
+                }
+                let compose_open = snap.is_panel_open(X_COMPOSER_PANEL_KEY);
+                let compose_lbl = if compose_open {
+                    RichText::new("✍ Compose").color(p.accent).strong()
+                } else {
+                    RichText::new("✍ Compose").color(p.text_primary)
+                };
+                let r_comp = ui.button(compose_lbl);
+                record_w(&r_comp);
+                if r_comp.clicked() {
+                    emit(XMessage::ToggleComposerPanel);
+                }
+                let refresh_lbl = if tab_opt.is_some_and(|t| t.loading) {
+                    "⏳ Refreshing"
+                } else {
+                    "↻ Refresh"
+                };
+                let r_ref = ui.button(refresh_lbl);
+                record_w(&r_ref);
+                if r_ref.clicked() {
+                    emit(XMessage::RefreshTab(container_id));
+                }
+            },
+        );
 
         self.render_egui_stream_surface(ui, core, container_id, tab_opt, snap, ctx, emit);
         true

@@ -18,11 +18,16 @@ use iced::widget::{Id, Space, button, column, container, image, row, text, text_
 use iced::{Alignment, Element, Length, Padding, Task, Widget};
 
 use crate::core::card_spec::{
-    build_stream_item_card_spec, card_padding_for_depth, format_compact_count,
-    format_poll_option_line, to_core_tile_kind,
+    build_stream_item_card_spec, build_stream_item_card_spec_with_index, card_padding_for_depth,
+    format_compact_count, format_poll_option_line, to_core_tile_kind,
+};
+use crate::core::nested_replies::{
+    ProjectedXNestedNode, XReplyBacklink, build_tab_reply_index, project_x_nested_replies,
 };
 use crate::core::{X_COMPOSER_PANEL_KEY, XCore, XMessage, XTabState};
-use crate::model::post::{ConversationDisplayMode, XPoll, XPost, XStreamItem, XSubKey};
+use crate::model::post::{
+    ConversationDisplayMode, XNestedPath, XPoll, XPost, XStreamItem, XSubKey,
+};
 use crate::model::route::{
     ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute,
 };
@@ -54,6 +59,15 @@ fn x_card_id(tab_id: TabId, item_key: u64) -> Id {
         tab_id,
         clamp_stream_item_key(item_key)
     ))
+}
+
+fn x_nested_card_id(tab_id: TabId, path_slice: &[u64]) -> Id {
+    let mut s = format!("x_nested_card_{tab_id}");
+    for &id in path_slice {
+        s.push('_');
+        s.push_str(&id.to_string());
+    }
+    Id::from(s)
 }
 
 #[derive(Debug, Default)]
@@ -175,6 +189,19 @@ impl XIcedView {
         let items_for_specs = items.clone();
         let match_for_specs = match_indices.clone();
         let media_cache = snap.media;
+        let is_priv = ctx.is_private;
+        let (by_id_rc, backlinks_rc) = {
+            let (b, bl) = build_tab_reply_index(tab);
+            (std::rc::Rc::new(b), std::rc::Rc::new(bl))
+        };
+        let by_id_for_specs = std::rc::Rc::clone(&by_id_rc);
+        let backlinks_for_specs = std::rc::Rc::clone(&backlinks_rc);
+        let mut own_ids = HashSet::new();
+        if let Some(twid) = core.cookie_store.logged_in_twid(is_priv) {
+            own_ids.insert(twid);
+        }
+        let own_ids_rc = std::rc::Rc::new(own_ids);
+        let own_for_specs = std::rc::Rc::clone(&own_ids_rc);
 
         let stream_el = ctrl.view_cards_with_keys(
             items.len(),
@@ -182,13 +209,17 @@ impl XIcedView {
             move |idx| items_for_keys[idx].stream_key(),
             move |idx| {
                 let is_hit = highlight_on && match_for_specs.contains(&idx);
-                build_stream_item_card_spec(
+                build_stream_item_card_spec_with_index(
                     &items_for_specs[idx],
                     tab,
                     &core.settings,
                     scale,
                     is_hit,
-                    |mid| {
+                    &by_id_for_specs,
+                    &backlinks_for_specs,
+                    &own_for_specs,
+                    is_priv,
+                    &|mid| {
                         tab.media_origs
                             .get(mid)
                             .is_some_and(|fk| media_cache.store().is_media_available(fk.clone()))
@@ -421,12 +452,51 @@ impl XIcedView {
                             );
                         }
                         if let Some(ref r_handle) = post.in_reply_to_handle {
-                            card = card.push_sub_header(
-                                text(format!("↩ Replying to @{r_handle}"))
-                                    .size((11.5 * scale).round())
-                                    .color(p.text_muted)
-                                    .boxed(),
-                            );
+                            let root_path = XNestedPath::root(post.status_id);
+                            if let Some(parent_sid) = post.in_reply_to_status_id {
+                                let is_parent_open = tab
+                                    .nested_expansions
+                                    .iter()
+                                    .any(|&(pp, s)| pp == root_path && s == parent_sid);
+                                card = card.push_sub_header(render_iced_reply_to_chip(
+                                    tab_id,
+                                    root_path,
+                                    parent_sid,
+                                    r_handle,
+                                    is_parent_open,
+                                    scale,
+                                    &p,
+                                ));
+                            } else {
+                                card = card.push_sub_header(
+                                    text(format!("↩ Replying to @{r_handle}"))
+                                        .size((11.5 * scale).round())
+                                        .color(p.text_muted)
+                                        .boxed(),
+                                );
+                            }
+                        }
+
+                        let root_path = XNestedPath::root(post.status_id);
+                        let backlinks = backlinks_rc
+                            .get(&post.status_id)
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]);
+                        let unloaded_replies = if backlinks.is_empty() && tab.thread.is_none() {
+                            post.reply_count
+                        } else {
+                            0
+                        };
+                        if let Some(pills_el) = render_iced_reply_pills_row(
+                            tab_id,
+                            root_path,
+                            backlinks,
+                            unloaded_replies,
+                            tab,
+                            scale,
+                            &p,
+                        ) {
+                            card = card.pills_row(pills_el);
                         }
 
                         if !post.text.is_empty() {
@@ -508,15 +578,38 @@ impl XIcedView {
                         let is_own = core.is_own_post(post, ctx.is_private);
                         let is_post_pinned =
                             tab.is_pinned || tab.pinned_post_ids.contains(&post.status_id);
+                        let is_dl_play = tab.downloading_player_posts.contains(&post.status_id);
                         card = card.footer(render_iced_post_footer(
                             tab_id,
                             post,
                             is_own,
                             ctx.is_private,
                             is_post_pinned,
+                            is_dl_play,
                             scale,
                             &p,
                         ));
+
+                        let nested_nodes = project_x_nested_replies(
+                            tab,
+                            post.status_id,
+                            &by_id_rc,
+                            &backlinks_rc,
+                        );
+                        if !nested_nodes.is_empty() {
+                            card = card.push_extra_child(render_iced_nested_nodes(
+                                tab_id,
+                                &nested_nodes,
+                                core,
+                                tab,
+                                &ctx,
+                                media_cache,
+                                (inner_w - 16.0).max(160.0),
+                                scale,
+                                &p,
+                            ));
+                        }
+
                         card.into_element()
                     }
                 }
@@ -562,6 +655,9 @@ impl XIcedView {
         tab.trend_locations.len().hash(&mut h);
         tab.pending_repost_confirm.hash(&mut h);
         tab.pending_delete_confirm.hash(&mut h);
+        tab.nested_expansions.hash(&mut h);
+        tab.inline_resolved_posts.len().hash(&mut h);
+        tab.loading_inline_threads.len().hash(&mut h);
         if let Some(ref th) = tab.thread {
             th.ancestors.len().hash(&mut h);
             th.focal_post.as_ref().map(|p| p.deleted).hash(&mut h);
@@ -699,6 +795,470 @@ fn render_poll_element<'a>(
     column(rows).spacing(4).width(Length::Fill).boxed()
 }
 
+fn render_iced_reply_to_chip<'a>(
+    tab_id: TabId,
+    parent_path: XNestedPath,
+    parent_status_id: u64,
+    reply_handle: &str,
+    is_open: bool,
+    scale: f32,
+    p: &AppPalette,
+) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
+    let p_copy = *p;
+    let lbl = if is_open {
+        format!("↩ @{reply_handle} ▾")
+    } else {
+        format!("↩ Replying to @{reply_handle}")
+    };
+    button(text(lbl).size((11.0 * scale).round()))
+        .padding([2, 6])
+        .style(move |_theme, status| {
+            let hov = matches!(status, iced::widget::button::Status::Hovered);
+            iced::widget::button::Style {
+                background: Some(
+                    if hov {
+                        p_copy.bg_card_hover
+                    } else {
+                        p_copy.bg_input
+                    }
+                    .into(),
+                ),
+                text_color: if is_open || hov {
+                    p_copy.accent
+                } else {
+                    p_copy.text_secondary
+                },
+                border: iced::Border {
+                    color: if is_open || hov {
+                        p_copy.accent
+                    } else {
+                        p_copy.border_subtle
+                    },
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            }
+        })
+        .on_press(ViewEvent::Core(XMessage::ToggleNestedTarget {
+            tab_id,
+            parent_path,
+            target_status_id: parent_status_id,
+        }))
+        .boxed()
+}
+
+fn render_iced_reply_pills_row<'a>(
+    tab_id: TabId,
+    parent_path: XNestedPath,
+    backlinks: &[XReplyBacklink],
+    unloaded_replies: u64,
+    tab: &XTabState,
+    scale: f32,
+    p: &AppPalette,
+) -> Option<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> {
+    let p_copy = *p;
+    if backlinks.is_empty() {
+        if unloaded_replies == 0 {
+            return None;
+        }
+        let is_fetching = tab.loading_inline_threads.contains(&parent_path.leaf_id());
+        let lbl = if is_fetching {
+            "⏳ Loading replies…".to_string()
+        } else {
+            format!("💬 Show {} replies", format_compact_count(unloaded_replies))
+        };
+        let chip = button(text(lbl).size((11.0 * scale).round()))
+            .padding([2, 7])
+            .style(move |_theme, status| {
+                let hov = matches!(status, iced::widget::button::Status::Hovered);
+                iced::widget::button::Style {
+                    background: Some(
+                        if hov {
+                            p_copy.bg_card_hover
+                        } else {
+                            p_copy.bg_input
+                        }
+                        .into(),
+                    ),
+                    text_color: p_copy.accent,
+                    border: iced::Border {
+                        color: if hov {
+                            p_copy.accent
+                        } else {
+                            p_copy.border_subtle
+                        },
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                }
+            })
+            .on_press(ViewEvent::Core(XMessage::ExpandAllRepliesInline {
+                tab_id,
+                parent_path,
+            }))
+            .boxed();
+        return Some(chip);
+    }
+
+    let mut pills: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> = Vec::with_capacity(backlinks.len() + 1);
+    pills.push(
+        text("Replies:")
+            .size((11.0 * scale).round())
+            .color(p.text_muted)
+            .boxed(),
+    );
+    for bl in backlinks {
+        let is_open = tab
+            .nested_expansions
+            .iter()
+            .any(|&(pp, s)| pp == parent_path && s == bl.status_id);
+        let icon = if bl.is_quote { "❝" } else { "↪" };
+        let lbl = format!("{icon} @{}", bl.author_handle);
+        let target_sid = bl.status_id;
+        pills.push(
+            button(
+                text(lbl)
+                    .size((11.0 * scale).round())
+                    .wrapping(iced::widget::text::Wrapping::None),
+            )
+            .padding([2, 6])
+            .style(move |_theme, status| {
+                let hov = matches!(status, iced::widget::button::Status::Hovered);
+                iced::widget::button::Style {
+                    background: Some(
+                        if hov {
+                            p_copy.bg_card_hover
+                        } else {
+                            p_copy.bg_card_alt
+                        }
+                        .into(),
+                    ),
+                    text_color: if is_open || hov {
+                        p_copy.accent
+                    } else {
+                        p_copy.text_secondary
+                    },
+                    border: iced::Border {
+                        color: if is_open || hov {
+                            p_copy.accent
+                        } else {
+                            p_copy.border_subtle
+                        },
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                }
+            })
+            .on_press(ViewEvent::Core(XMessage::ToggleNestedTarget {
+                tab_id,
+                parent_path,
+                target_status_id: target_sid,
+            }))
+            .boxed(),
+        );
+    }
+    Some(
+        row(pills)
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .wrap()
+            .boxed(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_iced_nested_nodes<'a>(
+    tab_id: TabId,
+    nodes: &[ProjectedXNestedNode],
+    core: &'a XCore,
+    tab: &'a XTabState,
+    ctx: &PluginViewContext<'a>,
+    media_cache: &'a MediaCache,
+    avail_inner_w: f32,
+    scale: f32,
+    p: &AppPalette,
+) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
+    let p_copy = *p;
+    let mut cards: Vec<Element<'a, ViewEvent<XMessage, XIcedViewMsg>>> =
+        Vec::with_capacity(nodes.len());
+
+    for node in nodes {
+        let depth = node.path.depth();
+        let bg_color = if depth.is_multiple_of(2) {
+            p.bg_input_alt
+        } else {
+            p.bg_input
+        };
+        let is_sub_focused = matches!(
+            tab.stream.sub_focus,
+            Some(XSubKey::NestedPost { path, .. }) if path == node.path
+        );
+        let unnest_btn = button(text("✕").size((11.0 * scale).round()))
+            .padding([1, 6])
+            .style(move |_theme, status| {
+                let hov = matches!(status, iced::widget::button::Status::Hovered);
+                iced::widget::button::Style {
+                    background: Some(
+                        if hov {
+                            p_copy.bg_card_hover
+                        } else {
+                            p_copy.bg_card
+                        }
+                        .into(),
+                    ),
+                    text_color: if hov { p_copy.danger } else { p_copy.text_muted },
+                    border: iced::Border {
+                        color: if hov {
+                            p_copy.danger
+                        } else {
+                            p_copy.border_subtle
+                        },
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                }
+            })
+            .on_press(ViewEvent::Core(XMessage::UnnestPath {
+                tab_id,
+                path: node.path,
+            }))
+            .boxed();
+
+        let Some(ref post) = node.post else {
+            let lbl = if node.is_loading {
+                format!("⏳ Loading post #{}…", node.status_id)
+            } else {
+                format!("Post #{} unavailable", node.status_id)
+            };
+            cards.push(
+                UniversalCard::new(depth, p)
+                    .id(x_nested_card_id(tab_id, node.path.as_slice()))
+                    .background_override(Some(bg_color))
+                    .padding(Padding::from([8.0, 12.0]))
+                    .compact(true)
+                    .font_scale(scale)
+                    .focused(is_sub_focused)
+                    .push_header_item(
+                        text(lbl)
+                            .size((12.0 * scale).round())
+                            .color(p.text_muted)
+                            .boxed(),
+                    )
+                    .push_right_header_item(unnest_btn)
+                    .into_element(),
+            );
+            continue;
+        };
+
+        let author_lbl = if post.author.verified {
+            format!("{} ✓", post.author.name)
+        } else if post.author.protected {
+            format!("{} 🔒", post.author.name)
+        } else {
+            post.author.name.clone()
+        };
+
+        let mut card = UniversalCard::new(depth, p)
+            .id(x_nested_card_id(tab_id, node.path.as_slice()))
+            .background_override(Some(bg_color))
+            .padding(Padding::from([8.0, 12.0]))
+            .font_scale(scale)
+            .focused(is_sub_focused)
+            .push_header_item(
+                text(author_lbl)
+                    .size((13.0 * scale).round())
+                    .color(p.text_primary)
+                    .boxed(),
+            )
+            .push_header_item(
+                text(format!("@{}", post.author.handle))
+                    .size((12.0 * scale).round())
+                    .color(p.text_secondary)
+                    .boxed(),
+            )
+            .push_right_header_item(unnest_btn)
+            .on_press(ViewEvent::Core(XMessage::StreamFocusSynced {
+                tab_id,
+                focused_idx: tab.stream.focused_idx,
+                sub_focus: Some(XSubKey::NestedPost {
+                    path: node.path,
+                    media_tile: None,
+                }),
+                scroll_y: tab.stream.scroll_y,
+            }));
+
+        if !post.created_at_display.is_empty() {
+            card = card.push_header_item(
+                text(post.created_at_display.clone())
+                    .size((11.0 * scale).round())
+                    .color(p.text_muted)
+                    .boxed(),
+            );
+        }
+        if post.deleted {
+            card = card.push_header_item(universal_card_pill("👻 Deleted", p));
+        }
+
+        if let Some(ref r_handle) = post.in_reply_to_handle {
+            if let Some(parent_sid) = post.in_reply_to_status_id
+                && !node.path.contains(parent_sid)
+            {
+                let is_open = tab
+                    .nested_expansions
+                    .iter()
+                    .any(|&(pp, s)| pp == node.path && s == parent_sid);
+                card = card.push_sub_header(render_iced_reply_to_chip(
+                    tab_id,
+                    node.path,
+                    parent_sid,
+                    r_handle,
+                    is_open,
+                    scale,
+                    p,
+                ));
+            } else {
+                card = card.push_sub_header(
+                    text(format!("↩ Replying to @{r_handle}"))
+                        .size((11.0 * scale).round())
+                        .color(p.text_muted)
+                        .boxed(),
+                );
+            }
+        }
+
+        let unloaded_replies = if node.backlinks.is_empty() {
+            post.reply_count
+        } else {
+            0
+        };
+        if let Some(pills_el) = render_iced_reply_pills_row(
+            tab_id,
+            node.path,
+            &node.backlinks,
+            unloaded_replies,
+            tab,
+            scale,
+            p,
+        ) {
+            card = card.pills_row(pills_el);
+        }
+
+        if !post.text.is_empty() {
+            card = card.body(render_clickable_body(tab_id, &post.text, scale, p));
+        }
+
+        if !post.media.is_empty() {
+            let root_id = node.path.root_id();
+            let mut grid = CardMediaGrid::for_item(post.status_id)
+                .layout_bounds((avail_inner_w - 24.0).max(140.0), 480.0)
+                .after_body(true)
+                .view_context(ctx);
+            for (t_idx, att) in post.media.iter().take(4).enumerate() {
+                let tile_u8 = t_idx as u8;
+                let sub = XSubKey::NestedPost {
+                    path: node.path,
+                    media_tile: Some(tile_u8),
+                };
+                let exp = tab.stream.media_expansion_mode(root_id, Some(&sub));
+                let blurred = post.possibly_sensitive
+                    && core.settings.blur_sensitive_media
+                    && !tab.stream.is_sensitive_revealed(root_id, Some(&sub));
+                let is_tile_focused = tab.stream.sub_focus == Some(sub);
+                let dims = att.width.zip(att.height).filter(|&(w, h)| w > 0 && h > 0);
+                let tk = tab.media_thumbs.get(&att.media_id).cloned();
+                let fk = tab.media_origs.get(&att.media_id).cloned();
+
+                let tile = CardMediaGridTile::for_item_tile(post.status_id, t_idx)
+                    .thumbnail_maybe(tk)
+                    .full_media_maybe(fk)
+                    .thumbnail_dims(dims)
+                    .natural_dims(dims)
+                    .kind(to_core_tile_kind(att.kind))
+                    .expansion_mode(exp)
+                    .sensitive_blurred(blurred)
+                    .sub_focused(is_tile_focused)
+                    .on_press(ViewEvent::Core(XMessage::ActivateNestedMediaTile {
+                        tab_id,
+                        path: node.path,
+                        tile_idx: tile_u8,
+                    }))
+                    .on_toggle_zoom(ViewEvent::Core(XMessage::ToggleNestedMediaZoom {
+                        tab_id,
+                        path: node.path,
+                        tile_idx: tile_u8,
+                    }))
+                    .on_reveal_sensitive(ViewEvent::Core(XMessage::RevealNestedSensitiveTile {
+                        tab_id,
+                        path: node.path,
+                        tile_idx: tile_u8,
+                    }));
+                grid = grid.push_tile(tile);
+            }
+            card = card.card_media_grid(grid.build(media_cache, p));
+        }
+
+        if let Some(ref poll) = post.poll {
+            card = card.push_extra_child(render_poll_element(poll, scale, p));
+        }
+        if let Some(ref qp) = post.quoted_post {
+            card = card.push_extra_child(render_quoted_post_element(
+                tab_id,
+                post.status_id,
+                qp,
+                scale,
+                p,
+            ));
+        }
+        if let Some(confirm_bar) = render_iced_inline_confirmations(tab_id, post, tab, p) {
+            card = card.push_extra_child(confirm_bar);
+        }
+
+        let is_own = core.is_own_post(post, ctx.is_private);
+        let is_pinned = tab.is_pinned || tab.pinned_post_ids.contains(&post.status_id);
+        let is_dl_play = tab.downloading_player_posts.contains(&post.status_id);
+        card = card.footer(render_iced_post_footer(
+            tab_id,
+            post,
+            is_own,
+            ctx.is_private,
+            is_pinned,
+            is_dl_play,
+            scale,
+            p,
+        ));
+
+        if !node.children.is_empty() {
+            card = card.push_extra_child(render_iced_nested_nodes(
+                tab_id,
+                &node.children,
+                core,
+                tab,
+                ctx,
+                media_cache,
+                (avail_inner_w - 20.0).max(140.0),
+                scale,
+                p,
+            ));
+        }
+
+        cards.push(card.into_element());
+    }
+
+    container(column(cards).spacing(6).width(Length::Fill))
+        .padding(Padding {
+            top: 4.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 12.0,
+        })
+        .width(Length::Fill)
+        .boxed()
+}
+
 fn render_quoted_post_element<'a>(
     tab_id: TabId,
     origin_status_id: u64,
@@ -720,6 +1280,7 @@ fn render_quoted_post_element<'a>(
         ]
         .spacing(6)
         .align_y(Alignment::Center)
+        .wrap()
         .boxed(),
         text(qp.text.clone())
             .size((12.5 * scale).round())
@@ -838,6 +1399,7 @@ fn render_user_profile_header<'a>(
         ]
         .spacing(8)
         .align_y(Alignment::Center)
+        .wrap()
         .boxed(),
         text(stats_lbl)
             .size((12.0 * scale).round())
@@ -964,6 +1526,7 @@ fn render_trend_location_picker<'a>(
         ]
         .spacing(10)
         .align_y(Alignment::Center)
+        .wrap()
         .boxed(),
         row(chips).spacing(6).wrap().boxed(),
     ]
@@ -1440,6 +2003,13 @@ impl PluginView<XCore> for XIcedView {
                         .and_then(|p| p.first().copied())
                         .unwrap_or(0) as usize;
                     stream_media_tile_id(item_key, tile)
+                }
+                | bough_runtime::ScrollSlot::Card => {
+                    if let Some(p) = sub_path.filter(|s| s.len() >= 2) {
+                        x_nested_card_id(tid, p)
+                    } else {
+                        x_card_id(tid, item_key)
+                    }
                 }
                 _ => x_card_id(tid, item_key),
             },

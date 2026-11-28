@@ -27,11 +27,107 @@ impl ConversationDisplayMode {
     }
 }
 
+/// Maximum path length (`root` + up to `7` nested levels) for inline nested replies on an `XCard`.
+pub const MAX_X_NESTED_DEPTH: usize = 8;
+
+/// Copyable fixed-capacity inline reply expansion path (`[root_status_id, child_id, ...]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct XNestedPath {
+    pub ids: [u64; MAX_X_NESTED_DEPTH],
+    pub len: u8,
+}
+
+impl Default for XNestedPath {
+    fn default() -> Self {
+        Self {
+            ids: [0; MAX_X_NESTED_DEPTH],
+            len: 0,
+        }
+    }
+}
+
+impl XNestedPath {
+    pub const fn root(status_id: u64) -> Self {
+        let mut ids = [0; MAX_X_NESTED_DEPTH];
+        ids[0] = status_id;
+        Self { ids, len: 1 }
+    }
+
+    pub fn from_slice(slice: &[u64]) -> Option<Self> {
+        if slice.is_empty() || slice.len() > MAX_X_NESTED_DEPTH {
+            return None;
+        }
+        let mut ids = [0; MAX_X_NESTED_DEPTH];
+        ids[..slice.len()].copy_from_slice(slice);
+        Some(Self {
+            ids,
+            len: slice.len() as u8,
+        })
+    }
+
+    pub fn as_slice(&self) -> &[u64] {
+        let n = usize::from(self.len).min(MAX_X_NESTED_DEPTH);
+        &self.ids[..n]
+    }
+
+    pub fn root_id(&self) -> u64 {
+        self.ids[0]
+    }
+
+    pub fn leaf_id(&self) -> u64 {
+        let n = usize::from(self.len).min(MAX_X_NESTED_DEPTH);
+        if n == 0 { 0 } else { self.ids[n - 1] }
+    }
+
+    /// Nesting depth (`0` for root card, `1..=7` for inline nested cards).
+    pub fn depth(&self) -> usize {
+        usize::from(self.len)
+            .min(MAX_X_NESTED_DEPTH)
+            .saturating_sub(1)
+    }
+
+    pub fn contains(&self, status_id: u64) -> bool {
+        self.as_slice().contains(&status_id)
+    }
+
+    pub fn starts_with(&self, prefix: &Self) -> bool {
+        let ps = prefix.as_slice();
+        let ss = self.as_slice();
+        ss.len() >= ps.len() && &ss[..ps.len()] == ps
+    }
+
+    pub fn push(&self, child_status_id: u64) -> Option<Self> {
+        let n = usize::from(self.len);
+        if n == 0 || n >= MAX_X_NESTED_DEPTH || self.contains(child_status_id) {
+            return None;
+        }
+        let mut next = *self;
+        next.ids[n] = child_status_id;
+        next.len = (n + 1) as u8;
+        Some(next)
+    }
+
+    pub fn parent(&self) -> Option<Self> {
+        let n = usize::from(self.len).min(MAX_X_NESTED_DEPTH);
+        if n <= 1 {
+            return None;
+        }
+        let mut p = *self;
+        p.ids[n - 1] = 0;
+        p.len = (n - 1) as u8;
+        Some(p)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum XSubKey {
     MediaTile(u8),
     QuotedPost(u64),
+    NestedPost {
+        path: XNestedPath,
+        media_tile: Option<u8>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

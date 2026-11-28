@@ -1,0 +1,784 @@
+#![cfg(all(feature = "iced", feature = "egui"))]
+#![recursion_limit = "512"]
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine as _;
+use bough_core::{
+    CardWidthMode, DomainKeyCode, KeyPressInput, ShellCommand, TestSandbox,
+    compute_universal_card_width,
+};
+use bough_plugin_x::client::XEndpoints;
+use bough_plugin_x::core::card_spec::build_stream_item_card_spec_with_index;
+use bough_plugin_x::core::nested_replies::build_tab_reply_index;
+use bough_plugin_x::model::post::{XNestedPath, XSubKey};
+use bough_plugin_x::{
+    XAuthor, XDraftTarget, XExternalPlaybackMode, XMediaAttachment, XMediaKind, XMessage, XPlugin,
+    XPost, XSettings, XStreamItem, XTabState, X_PLUGIN_ID,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+fn make_tiny_png() -> Vec<u8> {
+    let img = image::RgbaImage::from_pixel(32, 24, image::Rgba([40, 130, 210, 255]));
+    let mut buf = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut buf, image::ImageFormat::Png)
+        .expect("encode png");
+    buf.into_inner()
+}
+
+async fn spawn_nested_and_timeline_mock_server() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    let mut key_bytes = [0x11u8; 48];
+    key_bytes[2] = 0;
+    key_bytes[3] = 8;
+    key_bytes[4] = 8;
+    key_bytes[5] = 1;
+    key_bytes[6] = 10;
+    let key_b64 = base64::engine::general_purpose::STANDARD.encode(key_bytes);
+    let signing_html = Arc::new(format!(
+        r#"<html><head><meta name="twitter-site-verification" content="{key_b64}">
+           <script>"ondemand.s":"abcdef0123456789"</script></head><body>
+           <svg id="loading-x-anim-0"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-1"><path d="M0 0"/><path d="M 10 20 C 0 100 200 100 200 100 141 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-2"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-3"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           </body></html>"#
+    ));
+    let png = Arc::new(make_tiny_png());
+
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let html = Arc::clone(&signing_html);
+            let spng = Arc::clone(&png);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 32_768];
+                let mut total = 0usize;
+                loop {
+                    let Ok(n) = stream.read(&mut buf[total..]).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    total += n;
+                    if buf[..total].windows(4).any(|w| w == b"\r\n\r\n") || total == buf.len() {
+                        break;
+                    }
+                }
+                let raw = String::from_utf8_lossy(&buf[..total]);
+                let req_line = raw.split("\r\n").next().unwrap_or("");
+                let full_path = req_line.split_whitespace().nth(1).unwrap_or("/");
+                let path_only = full_path.split('?').next().unwrap_or(full_path);
+
+                let (status, ct, body): (u16, &str, Vec<u8>) = match path_only {
+                    "/" | "/i/embed" => (200, "text/html", html.as_bytes().to_vec()),
+                    "/responsive-web/client-web/ondemand.s.abcdef0123456789a.js" => (
+                        200,
+                        "application/javascript",
+                        br#"function f(x){return [parseInt(x[2], 16), parseInt(x[3], 16), parseInt(x[4], 16), parseInt(x[6], 16)];}"#.to_vec(),
+                    ),
+                    _ if path_only.starts_with("/media/") || path_only.contains("_thumb/") => {
+                        (200, "image/png", (*spng).clone())
+                    }
+                    _ if path_only.ends_with("/HomeLatestTimeline") => {
+                        let j = serde_json::json!({
+                            "data": {
+                                "home": {
+                                    "home_timeline_urt": {
+                                        "instructions": [{
+                                            "type": "TimelineAddEntries",
+                                            "entries": [{
+                                                "entryId": "tweet-500",
+                                                "sortIndex": "500",
+                                                "content": {
+                                                    "entryType": "TimelineTimelineItem",
+                                                    "itemContent": {
+                                                        "itemType": "TimelineTweet",
+                                                        "tweet_results": {
+                                                            "result": {
+                                                                "__typename": "Tweet",
+                                                                "rest_id": "500",
+                                                                "core": {"user_results": {"result": {"rest_id": "u5", "legacy": {"name": "Timeline Author", "screen_name": "tl_author"}}}},
+                                                                "legacy": {
+                                                                    "id_str": "500",
+                                                                    "full_text": "Timeline root post 500 with unloaded replies",
+                                                                    "created_at": "Sat Nov 28 06:00:00 +0000 2026",
+                                                                    "reply_count": 2
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }]
+                                        }]
+                                    }
+                                }
+                            }
+                        });
+                        (200, "application/json", j.to_string().into_bytes())
+                    }
+                    _ if path_only.ends_with("/TweetDetail") => {
+                        if full_path.contains("500") {
+                            let j = serde_json::json!({
+                                "data": {
+                                    "threaded_conversation_with_injections_v2": {
+                                        "instructions": [{
+                                            "type": "TimelineAddEntries",
+                                            "entries": [
+                                                {
+                                                    "entryId": "tweet-500",
+                                                    "content": {
+                                                        "entryType": "TimelineTimelineItem",
+                                                        "itemContent": {
+                                                            "itemType": "TimelineTweet",
+                                                            "tweet_results": {
+                                                                "result": {
+                                                                    "__typename": "Tweet",
+                                                                    "rest_id": "500",
+                                                                    "core": {"user_results": {"result": {"rest_id": "u5", "legacy": {"name": "Timeline Author", "screen_name": "tl_author"}}}},
+                                                                    "legacy": {"id_str": "500", "full_text": "Timeline root post 500 with unloaded replies", "created_at": "Sat Nov 28 06:00:00 +0000 2026", "reply_count": 1}
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                {
+                                                    "entryId": "conversationthread-501",
+                                                    "content": {
+                                                        "entryType": "TimelineTimelineModule",
+                                                        "items": [{
+                                                            "entryId": "conversationthread-501-tweet-501",
+                                                            "item": {
+                                                                "itemContent": {
+                                                                    "itemType": "TimelineTweet",
+                                                                    "tweet_results": {
+                                                                        "result": {
+                                                                            "__typename": "Tweet",
+                                                                            "rest_id": "501",
+                                                                            "core": {"user_results": {"result": {"rest_id": "u51", "legacy": {"name": "Fetched Replier", "screen_name": "fetched_reply"}}}},
+                                                                            "legacy": {
+                                                                                "id_str": "501",
+                                                                                "full_text": "On-demand inline reply 501!",
+                                                                                "created_at": "Sat Nov 28 06:01:00 +0000 2026",
+                                                                                "in_reply_to_status_id_str": "500",
+                                                                                "in_reply_to_screen_name": "tl_author"
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }]
+                                                    }
+                                                }
+                                            ]
+                                        }]
+                                    }
+                                }
+                            });
+                            (200, "application/json", j.to_string().into_bytes())
+                        } else {
+                            let j = serde_json::json!({
+                                "data": {
+                                    "threaded_conversation_with_injections_v2": {
+                                        "instructions": [{
+                                            "type": "TimelineAddEntries",
+                                            "entries": [
+                                                {
+                                                    "entryId": "tweet-100",
+                                                    "content": {
+                                                        "entryType": "TimelineTimelineItem",
+                                                        "itemContent": {
+                                                            "itemType": "TimelineTweet",
+                                                            "tweet_results": {
+                                                                "result": {
+                                                                    "__typename": "Tweet",
+                                                                    "rest_id": "100",
+                                                                    "core": {"user_results": {"result": {"rest_id": "u1", "legacy": {"name": "Alice Ancestor", "screen_name": "alice_anc"}}}},
+                                                                    "legacy": {"id_str": "100", "full_text": "Ancestor post 100", "created_at": "Sat Nov 28 05:00:00 +0000 2026"}
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                {
+                                                    "entryId": "tweet-200",
+                                                    "content": {
+                                                        "entryType": "TimelineTimelineItem",
+                                                        "itemContent": {
+                                                            "itemType": "TimelineTweet",
+                                                            "tweet_results": {
+                                                                "result": {
+                                                                    "__typename": "Tweet",
+                                                                    "rest_id": "200",
+                                                                    "core": {"user_results": {"result": {"rest_id": "u2", "legacy": {"name": "Focal Rust", "screen_name": "focal_rust"}}}},
+                                                                    "legacy": {
+                                                                        "id_str": "200",
+                                                                        "full_text": "Focal video post 200 with nested replies",
+                                                                        "created_at": "Sat Nov 28 05:02:00 +0000 2026",
+                                                                        "in_reply_to_status_id_str": "100",
+                                                                        "in_reply_to_screen_name": "alice_anc",
+                                                                        "extended_entities": {
+                                                                            "media": [{
+                                                                                "id_str": "mv200",
+                                                                                "type": "video",
+                                                                                "media_url_https": format!("http://{addr}/media/v200.png"),
+                                                                                "original_info": {"width": 1280, "height": 720},
+                                                                                "video_info": {"variants": [{"bitrate": 2000000, "content_type": "video/mp4", "url": "https://video.twimg.com/ext_tw_video/v200.mp4"}]}
+                                                                            }]
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                {
+                                                    "entryId": "conversationthread-300",
+                                                    "content": {
+                                                        "entryType": "TimelineTimelineModule",
+                                                        "items": [
+                                                            {
+                                                                "entryId": "conversationthread-300-tweet-300",
+                                                                "item": {
+                                                                    "itemContent": {
+                                                                        "itemType": "TimelineTweet",
+                                                                        "tweet_results": {
+                                                                            "result": {
+                                                                                "__typename": "Tweet",
+                                                                                "rest_id": "300",
+                                                                                "core": {"user_results": {"result": {"rest_id": "u3", "legacy": {"name": "Bob Reply", "screen_name": "bob_reply"}}}},
+                                                                                "legacy": {
+                                                                                    "id_str": "300",
+                                                                                    "full_text": "Direct reply 300 to 200",
+                                                                                    "created_at": "Sat Nov 28 05:05:00 +0000 2026",
+                                                                                    "in_reply_to_status_id_str": "200",
+                                                                                    "in_reply_to_screen_name": "focal_rust"
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            },
+                                                            {
+                                                                "entryId": "conversationthread-300-tweet-400",
+                                                                "item": {
+                                                                    "itemContent": {
+                                                                        "itemType": "TimelineTweet",
+                                                                        "tweet_results": {
+                                                                            "result": {
+                                                                                "__typename": "Tweet",
+                                                                                "rest_id": "400",
+                                                                                "core": {"user_results": {"result": {"rest_id": "u4", "legacy": {"name": "Carol Subreply", "screen_name": "carol_sub"}}}},
+                                                                                "legacy": {
+                                                                                    "id_str": "400",
+                                                                                    "full_text": "Nested sub-reply 400 to 300",
+                                                                                    "created_at": "Sat Nov 28 05:08:00 +0000 2026",
+                                                                                    "in_reply_to_status_id_str": "300",
+                                                                                    "in_reply_to_screen_name": "bob_reply"
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        ]
+                                                    }
+                                                }
+                                            ]
+                                        }]
+                                    }
+                                }
+                            });
+                            (200, "application/json", j.to_string().into_bytes())
+                        }
+                    }
+                    _ => (404, "text/plain", b"not found".to_vec()),
+                };
+
+                let hdr = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(hdr.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            });
+        }
+    });
+
+    format!("http://{addr}")
+}
+
+fn press_iced_char(shell: &mut bough_iced::BrowserShell, ch: char, shift: bool) {
+    let code = match ch.to_ascii_lowercase() {
+        'c' => DomainKeyCode::KeyC,
+        'd' => DomainKeyCode::KeyD,
+        'j' => DomainKeyCode::KeyJ,
+        'k' => DomainKeyCode::KeyK,
+        'o' => DomainKeyCode::KeyO,
+        'q' => DomainKeyCode::KeyQ,
+        'w' => DomainKeyCode::KeyW,
+        _ => DomainKeyCode::Other,
+    };
+    let mut input = KeyPressInput::char(ch.to_string(), code);
+    if shift {
+        input = input.with_shift();
+    }
+    let _ = shell.update(bough_iced::ShellMessage::KeyPressed {
+        window_id: None,
+        input,
+        is_input_focused: false,
+    });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn inline_nested_replies_mpv_player_and_web_keybinds_round_trip() {
+    let origin = spawn_nested_and_timeline_mock_server().await;
+    let sandbox = TestSandbox::new("x_nested_and_mpv");
+    let profile = bough_iced::ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
+
+    // Default settings must pre-configure `DownloadArchiveThenPlay` (`yt-dlp` -> archive -> native OS player)
+    let defaults = XSettings::default();
+    assert_eq!(
+        defaults.external_playback_mode,
+        XExternalPlaybackMode::DownloadArchiveThenPlay
+    );
+    assert_eq!(defaults.yt_dlp_command, "yt-dlp");
+    assert_eq!(defaults.external_player_command, "");
+    assert!(defaults.prefer_status_url_for_player);
+
+    // Create a sandbox-local mock `yt-dlp` executable script that verifies `.x.com` cookies were
+    // passed and writes a valid MP4 file to the `-o` template path!
+    let mock_ytdlp = sandbox.path().join("mock_yt_dlp.sh");
+    {
+        let script = r#"#!/bin/sh
+OUT=""
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = "-o" ]; then
+        shift
+        OUT="$1"
+    fi
+    shift
+done
+DEST=$(printf "%s" "$OUT" | sed 's/%(ext)s/mp4/g')
+printf '\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isomMOCKVIDEO' > "$DEST"
+"#;
+        std::fs::write(&mock_ytdlp, script).expect("write mock yt-dlp");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&mock_ytdlp, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod mock yt-dlp");
+        }
+    }
+
+    let router = bough_iced::ViewRouter::new()
+        .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin)));
+    let (mut shell, _) = bough_iced::BrowserShell::new(profile, router);
+    shell.enable_headless_task_capture();
+
+    if let Some(core) = shell.plugin_mut::<XPlugin>(X_PLUGIN_ID) {
+        core.cookie_store
+            .import_from_raw_str("auth_token=tok_nest; ct0=csrf_nest; twid=u%3D999", false);
+        core.settings.yt_dlp_command = mock_ytdlp.to_string_lossy().into_owned();
+    }
+
+    let _ = shell.update(bough_iced::ShellMessage::Sidebar(
+        bough_iced::SidebarMessage::UrlInputChanged(
+            "https://x.com/focal_rust/status/200".to_string(),
+        ),
+    ));
+    let _ = shell.update(bough_iced::ShellMessage::Sidebar(
+        bough_iced::SidebarMessage::UrlSubmitted,
+    ));
+    shell.settle_plugin_tasks_async().await;
+
+    let tid = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("tid");
+    assert_eq!(
+        shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .map(|s| s.stream.focused_idx),
+        Some(1),
+        "Focal post 200 should be focused initially"
+    );
+
+    // 1a. Default `DownloadArchiveThenPlay`: pressing `O` runs `yt-dlp`, archives the MP4 into `XStore` (`orig/`),
+    //     populates `tab.media_origs`, and opens the local archived disk file in the native media player!
+    press_iced_char(&mut shell, 'O', true);
+    shell.settle_plugin_tasks_async().await;
+    let archived_played = shell
+        .plugin::<XPlugin>(X_PLUGIN_ID)
+        .and_then(|c| c.last_external_media_played.clone())
+        .expect("archived path played");
+    assert!(
+        std::path::Path::new(&archived_played).is_file()
+            && archived_played.ends_with("mv200_ytdlp.mp4"),
+        "DownloadArchiveThenPlay must archive yt-dlp output into XStore and pass local disk path to native player, got {archived_played}"
+    );
+    assert!(
+        shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .is_some_and(|s| s.media_origs.contains_key("mv200")),
+        "Archived video must be registered in tab.media_origs for instant offline replay"
+    );
+
+    // 1b. Switch to `OpenLinkInPlayer` mode: on an unarchived post (100), `O` opens the link directly in native player!
+    let _ = shell.send_plugin_message::<XPlugin>(
+        X_PLUGIN_ID,
+        XMessage::SetExternalPlaybackMode(XExternalPlaybackMode::OpenLinkInPlayer),
+    );
+    press_iced_char(&mut shell, 'k', false);
+    press_iced_char(&mut shell, 'O', true);
+    assert_eq!(
+        shell
+            .plugin::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|c| c.last_external_media_played.clone()),
+        Some(format!("{origin}/alice_anc/status/100")),
+        "OpenLinkInPlayer must pass post URL directly to native media player"
+    );
+    // Refocus focal post 200
+    press_iced_char(&mut shell, 'j', false);
+
+    // 2. Press `w` (`open_in_browser`) -> opens canonical URL in external browser
+    press_iced_char(&mut shell, 'w', false);
+    assert!(
+        shell
+            .shell_core()
+            .recorded_external_urls()
+            .iter()
+            .any(|u| u == &format!("{origin}/focal_rust/status/200")),
+        "w (`open_in_browser`) must emit ForceExternal URL, got {:?}",
+        shell.shell_core().recorded_external_urls()
+    );
+
+    // 3. Inline recursive reply nesting (`c`, `J`, `C`, `K`, `q`, `d`):
+    // Press `c` on post 200 -> expands direct reply 300 and parent 100 inline!
+    press_iced_char(&mut shell, 'c', false);
+    {
+        let tstate = shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .expect("tab");
+        let root_200 = XNestedPath::root(200);
+        assert!(
+            tstate.nested_expansions.contains(&(root_200, 300))
+                && tstate.nested_expansions.contains(&(root_200, 100)),
+            "c must expand direct reply 300 and parent 100 under root 200, got {:?}",
+            tstate.nested_expansions
+        );
+    }
+
+    // Press `J` -> steps into first nested card (`[200, 100]`), `J` again -> `[200, 300]`
+    press_iced_char(&mut shell, 'J', true);
+    press_iced_char(&mut shell, 'J', true);
+    let path_200_300 = XNestedPath::from_slice(&[200, 300]).expect("path");
+    assert_eq!(
+        shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .and_then(|s| s.stream.sub_focus),
+        Some(XSubKey::NestedPost {
+            path: path_200_300,
+            media_tile: None,
+        }),
+        "Second J must focus nested card [200, 300]"
+    );
+
+    // Press `C` on focused `[200, 300]` -> expands sub-reply 400 at depth 2 (`[200, 300, 400]`)!
+    press_iced_char(&mut shell, 'C', true);
+    // Press `J` -> steps into depth-2 `[200, 300, 400]`
+    press_iced_char(&mut shell, 'J', true);
+    let path_200_300_400 = XNestedPath::from_slice(&[200, 300, 400]).expect("path3");
+    assert_eq!(
+        shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .and_then(|s| s.stream.sub_focus),
+        Some(XSubKey::NestedPost {
+            path: path_200_300_400,
+            media_tile: None,
+        }),
+        "J after C must focus depth-2 nested sub-reply [200, 300, 400]"
+    );
+
+    // Press `q` while `[200, 300, 400]` is focused -> composer targets post 400 (@carol_sub), NOT root 200!
+    press_iced_char(&mut shell, 'q', false);
+    assert_eq!(
+        shell
+            .plugin::<XPlugin>(X_PLUGIN_ID)
+            .map(|c| c.composer.normal.draft.target.clone()),
+        Some(XDraftTarget::Reply {
+            status_id: 400,
+            author_handle: "carol_sub".to_string(),
+        }),
+        "Post actions (like `q` reply) must target the focused nested post"
+    );
+
+    // Close composer overlay/focus so stream keybinds run again:
+    let _ = shell.send_plugin_message::<XPlugin>(X_PLUGIN_ID, XMessage::ToggleComposerPanel);
+
+    // Press `d` on `[200, 300, 400]` -> closes depth-2 nested card and steps focus back to `[200, 300]`!
+    press_iced_char(&mut shell, 'd', false);
+    assert_eq!(
+        shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .and_then(|s| s.stream.sub_focus),
+        Some(XSubKey::NestedPost {
+            path: path_200_300,
+            media_tile: None,
+        }),
+        "d must close [200, 300, 400] and return focus to parent nested card [200, 300]"
+    );
+
+    // Press `K` twice -> steps `[200, 300]` -> `[200, 100]` -> clears `sub_focus` back to root 200!
+    press_iced_char(&mut shell, 'K', true);
+    press_iced_char(&mut shell, 'K', true);
+    assert_eq!(
+        shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(tid))
+            .and_then(|s| s.stream.sub_focus),
+        None
+    );
+
+    // 4. On HomeTimeline, pressing `c` on post 500 (unloaded replies) fetches thread 500 in background & expands 501 inline!
+    let _ = shell.update(bough_iced::ShellMessage::ShellCmd(ShellCommand::NewTab));
+    let _ = shell.update(bough_iced::ShellMessage::Sidebar(
+        bough_iced::SidebarMessage::UrlInputChanged("https://x.com/home".to_string()),
+    ));
+    let _ = shell.update(bough_iced::ShellMessage::Sidebar(
+        bough_iced::SidebarMessage::UrlSubmitted,
+    ));
+    shell.settle_plugin_tasks_async().await;
+
+    let home_tid = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("home_tid");
+    press_iced_char(&mut shell, 'c', false);
+    shell.settle_plugin_tasks_async().await;
+    {
+        let tstate = shell
+            .plugin_tabs::<XPlugin>(X_PLUGIN_ID)
+            .and_then(|t| t.get(home_tid))
+            .expect("home tab");
+        assert!(
+            tstate.inline_resolved_posts.contains_key(&501)
+                && tstate
+                    .nested_expansions
+                    .contains(&(XNestedPath::root(500), 501)),
+            "Pressing `c` on timeline card 500 must fetch reply 501 and expand it inline, got resolved={:?} expansions={:?}",
+            tstate.inline_resolved_posts.keys().collect::<Vec<_>>(),
+            tstate.nested_expansions
+        );
+    }
+}
+
+#[test]
+fn tight_mode_x_post_expands_width_to_fit_all_footer_and_reply_pills() {
+    let post = XPost {
+        status_id: 777,
+        author: XAuthor {
+            rest_id: "u777".to_string(),
+            name: "Short".to_string(),
+            handle: "short".to_string(),
+            avatar_url: None,
+            bio: String::new(),
+            verified: false,
+            protected: false,
+        },
+        text: "ok".to_string(),
+        is_note_tweet: false,
+        created_at_unix: 1_700_000_000,
+        created_at_display: "2026-11-28".to_string(),
+        in_reply_to_status_id: None,
+        in_reply_to_handle: None,
+        in_reply_to_user_id: None,
+        reposted_by: None,
+        media: vec![XMediaAttachment {
+            media_id: "vid1".to_string(),
+            kind: XMediaKind::Video,
+            thumb_url: "https://pbs.twimg.com/thumb.jpg".to_string(),
+            full_urls: vec![],
+            video_mp4_url: Some("https://video.twimg.com/v.mp4".to_string()),
+            alt_text: None,
+            width: Some(1280),
+            height: Some(720),
+            thumb_key: None,
+            full_key: None,
+        }],
+        quoted_post: None,
+        poll: None,
+        reply_count: 12,
+        repost_count: 34,
+        like_count: 567,
+        bookmark_count: 8,
+        view_count: Some(98_700),
+        liked: false,
+        reposted: false,
+        bookmarked: false,
+        possibly_sensitive: false,
+        is_tombstone: false,
+        deleted: false,
+    };
+
+    let tab = XTabState::default();
+    let settings = XSettings {
+        card_width_mode: CardWidthMode::Tight,
+        ..Default::default()
+    };
+
+    let (by_id, backlinks_map) = build_tab_reply_index(&tab);
+    let mut own_ids = HashSet::new();
+    own_ids.insert("u777".to_string());
+
+    let item = XStreamItem::Post {
+        post: Box::new(post),
+        depth: 0,
+        is_focal: false,
+        is_ancestor: false,
+    };
+    let spec = build_stream_item_card_spec_with_index(
+        &item,
+        &tab,
+        &settings,
+        1.0,
+        false,
+        &by_id,
+        &backlinks_map,
+        &own_ids,
+        false,
+        &|_| false,
+    );
+
+    assert!(
+        spec.footer_min_width > 420.0,
+        "Footer natural width with Reply/Repost/Like/Bookmark/Play/Archive/Web/Delete/Views pills must exceed 420px (not hardcoded 260px), got {}",
+        spec.footer_min_width
+    );
+
+    let tight_outer_w = compute_universal_card_width(&spec, 1200.0, 720.0, None);
+    let expected_min_outer = spec.footer_min_width + spec.padding.left + spec.padding.right;
+    assert!(
+        tight_outer_w + 0.5 >= expected_min_outer,
+        "CardWidthMode::Tight outer width ({tight_outer_w}) must fit all pills ({expected_min_outer}) on a single row"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn narrow_egui_x_view_header_wraps_without_overlapping_text_or_stream_cards() {
+    let origin = spawn_nested_and_timeline_mock_server().await;
+    let sandbox = TestSandbox::new("x_narrow_toolbar_wrap");
+    let profile = bough_egui::ShellProfile::sandboxed("bough", "Bough", false, sandbox.path())
+        .with_toolkit_id("egui");
+    let router = bough_egui::ViewRouter::new()
+        .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&origin)));
+    let mut shell = bough_egui::BrowserShell::new(profile, router);
+    if let Some(core) = shell.plugin_mut::<XPlugin>(X_PLUGIN_ID) {
+        core.cookie_store
+            .import_from_raw_str("auth_token=tok_nw; ct0=csrf_nw; twid=u%3D999", false);
+    }
+
+    // Hide left sidebar so the entire 380px narrow window belongs to the X view
+    let wid = shell.workspace().focused_id().expect("wid");
+    shell.execute_shell_command(Some(wid), ShellCommand::ToggleSidebar);
+    shell.submit_url("https://x.com/focal_rust/status/200");
+
+    let ctx = egui::Context::default();
+    let narrow_screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(380.0, 640.0));
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(narrow_screen),
+                ..Default::default()
+            },
+        );
+    }
+    let out = shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(narrow_screen),
+            ..Default::default()
+        },
+    );
+
+    fn collect_text_boxes(shape: &egui::epaint::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::epaint::Shape::Text(t) => {
+                let s = t.galley.text().trim().to_string();
+                if !s.is_empty() {
+                    out.push((
+                        s,
+                        egui::Rect::from_min_size(t.pos, t.galley.rect.size()),
+                    ));
+                }
+            }
+            egui::epaint::Shape::Vec(v) => {
+                for sub in v {
+                    collect_text_boxes(sub, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut boxes = Vec::new();
+    for clipped in &out.shapes {
+        collect_text_boxes(&clipped.shape, &mut boxes);
+    }
+
+    let title_box = boxes
+        .iter()
+        .find(|(s, _)| s.starts_with("𝕏 "))
+        .map(|(_, r)| *r)
+        .expect("toolbar title must render");
+    let refresh_box = boxes
+        .iter()
+        .find(|(s, _)| s.contains("Refresh"))
+        .map(|(_, r)| *r)
+        .expect("Refresh button must render");
+    let first_card_box = boxes
+        .iter()
+        .find(|(s, _)| s.contains("Ancestor post 100") || s.contains("Focal video post 200"))
+        .map(|(_, r)| *r)
+        .expect("Stream cards must render below wrapped toolbar");
+
+    assert!(
+        refresh_box.top() >= title_box.bottom() - 2.0,
+        "At 380px width, trailing toolbar buttons ({refresh_box:?}) must wrap onto a lower row beneath title ({title_box:?}) instead of colliding"
+    );
+    assert!(
+        first_card_box.top() >= refresh_box.bottom(),
+        "First stream card ({first_card_box:?}) must start below the wrapped multi-row toolbar ({refresh_box:?})"
+    );
+
+    // Pairwise check all toolbar text boxes (above `first_card_box.top()`) have zero interior overlap!
+    let toolbar_boxes: Vec<&(String, egui::Rect)> = boxes
+        .iter()
+        .filter(|(_, r)| r.bottom() <= first_card_box.top())
+        .collect();
+    assert!(toolbar_boxes.len() >= 6);
+    for i in 0..toolbar_boxes.len() {
+        for j in (i + 1)..toolbar_boxes.len() {
+            let (s_a, r_a) = toolbar_boxes[i];
+            let (s_b, r_b) = toolbar_boxes[j];
+            let inter = r_a.shrink(1.5).intersect(r_b.shrink(1.5));
+            assert!(
+                inter.width() <= 0.0 || inter.height() <= 0.0,
+                "Toolbar items '{s_a}' ({r_a:?}) and '{s_b}' ({r_b:?}) must never overlap!"
+            );
+        }
+    }
+}

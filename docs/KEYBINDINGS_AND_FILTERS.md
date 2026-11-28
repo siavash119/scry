@@ -102,10 +102,16 @@ Includes all 8 `default_stream_keybind_specs()` actions (`j`/`k`, `g g`/`G`, `En
 ### X Stream & Media (`category: "X Stream & Media"`, blocked while input focused)
 | Action ID | Default Sequence | Behavior |
 | :--- | :--- | :--- |
-| `media_tile_1` .. `media_tile_4` | `["1"]` .. `["4"]` | Focuses and expands/collapses media grid tile `1`–`4` on the focused `XCard` (or launches `.mp4` externally) |
+| `media_tile_1` .. `media_tile_4` | `["1"]` .. `["4"]` | Focuses and expands/collapses media grid tile `1`–`4` on the focused `XCard` or focused inline nested post (or launches `.mp4`/GIF in configured external player) |
 | `media_tile_prev` / `media_tile_next` | `["{"]` / `["}"]` | Cycles intra-card tile focus backward / forward across `1`–`4` media attachments |
 | `toggle_inline_expand` | `["e"]` | Expands/collapses the focused media tile, collapsed filter stub, or `[Show more replies]` cursor |
-| `activate_quoted_post` | `["J"]` | Jumps inline to the quoted post (recording `StreamJumpList` entry) if present in the stream, else opens a child `ConversationThread` tab |
+| `toggle_post_nesting` | `["c"]` | Expands/collapses all direct reply backlinks (and parent target) inline beneath the focused root `XCard` (fetches missing thread replies on demand) |
+| `toggle_sub_nesting` | `["C"]` | Expands/collapses sub-replies inline beneath the currently focused inline nested post (`XSubKey::NestedPost`, up to depth 8) |
+| `navigate_next_nested` / `navigate_prev_nested` | `["J", "Shift+Down"]` / `["K", "Shift+Up"]` | Steps `sub_focus` DFS forward / backward through open inline nested cards (`J` falls back to activating `quoted_post` when no nested cards are open) |
+| `close_focused_nested_post` | `["d"]` | Collapses the currently focused inline nested card (`XNestedPath`) and advances focus to the next sibling or parent |
+| `activate_quoted_post` | `["Alt+q"]` | Jumps inline to the quoted post (recording `StreamJumpList` entry) if present in the stream, else opens a child `ConversationThread` tab |
+| `open_external_player` | `["O"]` | In `DownloadArchiveThenPlay` mode (default), downloads & muxes the post's media via `yt-dlp` (with HTTP `.mp4` fallback), archives it into `XStore` (`orig/`, or `0700` `tmpfs` RAM in `PrivateTab`s), and opens the local file in the native media player; in `OpenLinkInPlayer` mode, opens the link directly in the native media player |
+| `open_in_browser` | `["w"]` | Opens the focused post's canonical URL in the external web browser (`CrossUrlMode::ForceExternal`) |
 | `toggle_hide_reposts` | `["H"]` | Toggles hiding pure reposts (`reposted_by.is_some()`) on the active tab |
 | `toggle_media_only` | `["i"]` | Toggles filtering the active tab to posts with media attachments |
 | `toggle_thread_mode` | `["t"]` | Toggles `ConversationThread` between `Threaded` tree view and `Flat` chronological view |

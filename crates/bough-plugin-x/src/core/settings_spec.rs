@@ -6,7 +6,10 @@ use bough_runtime::{
 
 use crate::model::filter::{XFilterAction, XFilterKind};
 use crate::model::post::ConversationDisplayMode;
-use crate::model::settings::DEFAULT_AUTO_REFRESH_INTERVAL_SECS;
+use crate::model::settings::{
+    DEFAULT_AUTO_REFRESH_INTERVAL_SECS, DEFAULT_EXTERNAL_PLAYER_COMMAND, DEFAULT_YT_DLP_COMMAND,
+    XExternalPlaybackMode,
+};
 use crate::model::store::{
     DEFAULT_ROLLING_MAX_AGE_DAYS, DEFAULT_ROLLING_MAX_SIZE_MIB, RetentionPolicy,
 };
@@ -422,7 +425,93 @@ impl XCore {
                         ),
                     ],
                 );
-                SettingsSectionSpec::new(vec![card])
+                let mut player_controls = vec![
+                    SettingsControlSpec::SegmentedChoices {
+                        label: Some("External Video & Media Action".to_string()),
+                        description: Some(
+                            "Choose whether opening X videos/GIFs downloads & archives via yt-dlp before launching your native media player, or opens the link directly in your native media player."
+                                .to_string(),
+                        ),
+                        options: vec![
+                            SettingsChoiceOption::new(
+                                "download_archive_then_play",
+                                XExternalPlaybackMode::DownloadArchiveThenPlay.label(),
+                                self.settings.external_playback_mode
+                                    == XExternalPlaybackMode::DownloadArchiveThenPlay,
+                                XMessage::SetExternalPlaybackMode(
+                                    XExternalPlaybackMode::DownloadArchiveThenPlay,
+                                ),
+                            ),
+                            SettingsChoiceOption::new(
+                                "open_link_in_player",
+                                XExternalPlaybackMode::OpenLinkInPlayer.label(),
+                                self.settings.external_playback_mode
+                                    == XExternalPlaybackMode::OpenLinkInPlayer,
+                                XMessage::SetExternalPlaybackMode(
+                                    XExternalPlaybackMode::OpenLinkInPlayer,
+                                ),
+                            ),
+                        ],
+                        trailing_badges: Vec::new(),
+                        reset: None,
+                    },
+                ];
+                if self.settings.external_playback_mode
+                    == XExternalPlaybackMode::DownloadArchiveThenPlay
+                {
+                    player_controls.push(SettingsControlSpec::TextInput {
+                        label: "yt-dlp Command".to_string(),
+                        description: Some(
+                            "Executable invoked to download & mux full X video+audio into the local archive before opening in your native media player (falls back to direct MP4 fetch if unavailable)."
+                                .to_string(),
+                        ),
+                        value: self.settings.yt_dlp_command.clone(),
+                        placeholder: DEFAULT_YT_DLP_COMMAND.to_string(),
+                        is_password: false,
+                        input_width: None,
+                        on_input: std::sync::Arc::new(XMessage::SetYtDlpCommand),
+                        on_submit: None,
+                        trailing_button: None,
+                        reset: (self.settings.yt_dlp_command != DEFAULT_YT_DLP_COMMAND).then(
+                            || SettingsButtonSpec::secondary("Reset", XMessage::ResetYtDlpCommand),
+                        ),
+                    });
+                } else {
+                    player_controls.push(SettingsControlSpec::toggle(
+                        "Pass Post Status URL to Native Player",
+                        Some(format!(
+                            "Pass {}/<user>/status/<id> instead of raw CDN URL when opening links directly in your native player (recommended for mpv + yt-dlp).",
+                            self.endpoints.web_origin
+                        )),
+                        self.settings.prefer_status_url_for_player,
+                        XMessage::TogglePreferStatusUrlForPlayer,
+                    ));
+                }
+                player_controls.push(SettingsControlSpec::TextInput {
+                    label: "Native Media Player Override (Optional)".to_string(),
+                    description: Some(
+                        "Leave empty to use your OS default native media player, or set a custom player command (e.g. mpv or vlc)."
+                            .to_string(),
+                    ),
+                    value: self.settings.external_player_command.clone(),
+                    placeholder: "OS Default Media Player".to_string(),
+                    is_password: false,
+                    input_width: None,
+                    on_input: std::sync::Arc::new(XMessage::SetExternalPlayerCommand),
+                    on_submit: None,
+                    trailing_button: None,
+                    reset: (self.settings.external_player_command
+                        != DEFAULT_EXTERNAL_PLAYER_COMMAND)
+                        .then(|| {
+                            SettingsButtonSpec::secondary(
+                                "Reset",
+                                XMessage::ResetExternalPlayerCommand,
+                            )
+                        }),
+                });
+                let player_card =
+                    SettingsCardSpec::new("External Video & Media Playback", player_controls);
+                SettingsSectionSpec::new(vec![card, player_card])
             }
         }
     }

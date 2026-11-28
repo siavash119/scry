@@ -6,7 +6,7 @@ use bough_iced::{
 use iced::widget::{Id, button, column, container, row, text, text_editor, text_input};
 use iced::{Alignment, Element, Length, Widget};
 
-use crate::core::card_spec::format_compact_count;
+use crate::core::card_spec::{format_compact_count, post_has_playable_video_or_gif};
 use crate::core::{X_COMPOSER_PANEL_KEY, XCore, XMessage, XTabState};
 use crate::model::draft::{XDraftTarget, format_byte_size};
 use crate::model::post::{XMediaKind, XPost};
@@ -400,12 +400,14 @@ fn compact_action_chip<'a>(
         .boxed()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_iced_post_footer<'a>(
     tab_id: TabId,
     post: &XPost,
     is_own: bool,
     is_private: bool,
     is_post_pinned: bool,
+    is_downloading_player: bool,
     scale: f32,
     p: &AppPalette,
 ) -> Element<'a, ViewEvent<XMessage, XIcedViewMsg>> {
@@ -448,6 +450,22 @@ pub fn render_iced_post_footer<'a>(
             },
         ),
     ];
+    if post_has_playable_video_or_gif(post) {
+        let play_lbl = if is_downloading_player {
+            "⏳ Play"
+        } else {
+            "▶ Play"
+        };
+        items.push(compact_action_chip(
+            play_lbl.to_string(),
+            Some(p.accent),
+            p,
+            XMessage::OpenPostInPlayer {
+                tab_id,
+                status_id: post.status_id,
+            },
+        ));
+    }
     if !is_private {
         let pin_lbl = if is_post_pinned {
             "📌 Pinned"
@@ -464,6 +482,15 @@ pub fn render_iced_post_footer<'a>(
             },
         ));
     }
+    items.push(compact_action_chip(
+        "↗ Web".to_string(),
+        None,
+        p,
+        XMessage::OpenPostInBrowser {
+            tab_id,
+            status_id: post.status_id,
+        },
+    ));
     if is_own {
         items.push(compact_action_chip(
             "🗑 Delete".to_string(),

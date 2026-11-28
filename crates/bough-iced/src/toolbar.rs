@@ -478,7 +478,7 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
     pub fn title(mut self, title: impl Into<String>) -> Self {
         let t = text(title.into())
             .size(18)
-            .wrapping(Wrapping::None)
+            .wrapping(Wrapping::WordOrGlyph)
             .color(self.palette.text_primary);
         self.left_items.push(t.boxed());
         self
