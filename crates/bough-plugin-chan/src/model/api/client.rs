@@ -68,7 +68,10 @@ pub enum TransportOutcome {
 
 #[derive(Debug, Clone)]
 enum HttpTransport {
-    Reqwest(reqwest::Client),
+    Reqwest {
+        client: reqwest::Client,
+        no_redirect: reqwest::Client,
+    },
     Fixture,
 }
 
@@ -193,11 +196,19 @@ impl ChanClient {
             .user_agent(bough_core::DEFAULT_SHELL_USER_AGENT)
             .build()
             .unwrap_or_default();
+        let no_redirect = reqwest::Client::builder()
+            .user_agent(bough_core::DEFAULT_SHELL_USER_AGENT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| client.clone());
         let default_archives = default_external_archive_providers();
         let specs = site.all_cookie_domain_specs(&default_archives);
         let fallback_dom = site.primary_cookie_domain();
         Self {
-            transport: HttpTransport::Reqwest(client),
+            transport: HttpTransport::Reqwest {
+                client,
+                no_redirect,
+            },
             site,
             tracker: Arc::new(DownloadTracker::default()),
             private_bytes: Arc::new(RwLock::new(HashMap::new())),
@@ -242,6 +253,9 @@ impl ChanClient {
     /// sharing all rate-limiters, cookie stores, `User-Agent` state, and media buffers.
     pub fn for_tab(&self, is_private: bool) -> Self {
         let mut cloned = self.clone();
+        if self.is_sandboxed() && !self.site.is_loopback() {
+            cloned.transport = HttpTransport::Fixture;
+        }
         cloned.is_private_scope = is_private;
         cloned
     }
@@ -250,6 +264,9 @@ impl ChanClient {
     /// cookie store, download tracker, and ephemeral media buffers.
     pub fn with_site(&self, site: ChanSite) -> Self {
         let mut cloned = self.clone();
+        if self.is_sandboxed() && !site.is_loopback() {
+            cloned.transport = HttpTransport::Fixture;
+        }
         cloned.site = site;
         cloned
     }
@@ -1169,7 +1186,7 @@ impl ChanClient {
     ) -> TransportOutcome {
         match &self.transport {
             HttpTransport::Fixture => TransportOutcome::Unavailable,
-            HttpTransport::Reqwest(client) => {
+            HttpTransport::Reqwest { client, .. } => {
                 for attempt in 0..2_u8 {
                     if attempt == 0
                         && let Some(handle) = inflight
@@ -2555,7 +2572,7 @@ impl ChanClient {
         priority: RequestPriority,
         archive_source_domain: Option<&str>,
     ) -> Result<MediaKey, ApiError> {
-        let HttpTransport::Reqwest(ref client) = self.transport else {
+        let HttpTransport::Reqwest { ref client, .. } = self.transport else {
             return Err(ApiError::InvalidFormat(
                 "Offline fixture transport".to_string(),
             ));
@@ -3219,7 +3236,7 @@ impl ChanClient {
                 );
                 super::posting::parse_captcha_json(&json)
             }
-            HttpTransport::Reqwest(client) => {
+            HttpTransport::Reqwest { client, .. } => {
                 self.rate_limiter
                     .acquire_api_slot(&self.site_rate_limit_origin(), RequestPriority::Interactive)
                     .await;
@@ -3274,15 +3291,510 @@ impl ChanClient {
         }
     }
 
-    /// Submits a new thread (`resto == 0`) or reply (`resto > 0`) to `{sys_base}/{board}/post`.
-    pub async fn submit_post(
+    fn read_stored_cookie_for_site(&self, cookie_name: &str) -> Option<String> {
+        let dom = self.site.primary_cookie_domain();
+        let allow_acct = self.cookie_store.use_account_cookies_in_private_tabs();
+        let is_priv = self.is_private_scope;
+        self.cookie_store.read(|store| {
+            if is_priv
+                && let Some(ov) = store.private_overlay.get(&dom)
+                && let Some(c) = ov.get(cookie_name)
+            {
+                return Some(c.value.clone());
+            }
+            store
+                .origins
+                .get(&dom)
+                .and_then(|jar| jar.cookies.get(cookie_name))
+                .filter(|c| !is_priv || c.class == bough_core::CookieClass::Access || allow_acct)
+                .map(|c| c.value.clone())
+        })
+    }
+
+    /// Fetches a LynxChan 6-character distorted image CAPTCHA (`GET /captcha.js`), capturing
+    /// `Set-Cookie: captchaid=...` on the `302 Found` redirect before fetching `Location: /.global/captchas/{id}`.
+    pub async fn fetch_lynxchan_captcha(
         &self,
-        post_req: &super::posting::PostSubmissionRequest,
-    ) -> Result<super::posting::PostSubmissionOutcome, String> {
-        let url = self.site.post_url(&post_req.board);
-        let (content_type, body_bytes) = super::posting::build_multipart_post_body(post_req)?;
+    ) -> Result<super::posting::ImageTextCaptcha, super::posting::PostWriteError> {
+        use super::lynxchan::extract_captcha_id_from_redirect_or_cookies;
+        use super::posting::{ImageTextCaptcha, PostWriteError};
+
+        let url = self.site.lynxchan_captcha_url();
+        match &self.transport {
+            HttpTransport::Fixture => {
+                let set_cookies =
+                    vec!["captchaid=65f0a1b2c3d4e5f601234567fixture_session; Path=/".to_string()];
+                self.cookie_store.ingest_set_cookie_headers_for_url(
+                    &url,
+                    &set_cookies,
+                    true,
+                    self.is_private_scope,
+                );
+                Ok(ImageTextCaptcha {
+                    captcha_id: "65f0a1b2c3d4e5f601234567fixture_session".to_string(),
+                    image_bytes: VALID_1X1_PNG.to_vec(),
+                    width: 300,
+                    height: 100,
+                    ttl_secs: 300,
+                    pre_solved: false,
+                    set_cookies,
+                })
+            }
+            HttpTransport::Reqwest {
+                client,
+                no_redirect,
+            } => {
+                self.rate_limiter
+                    .acquire_api_slot(&self.site_rate_limit_origin(), RequestPriority::Interactive)
+                    .await;
+                log_web_request("GET", &url);
+                let eff_ua = self.effective_user_agent_for_url(&url);
+                let eff_cookies = self.effective_cookie_header_for_url(&url);
+                let mut req = no_redirect
+                    .get(&url)
+                    .header("User-Agent", &eff_ua)
+                    .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                    .header("Referer", self.site.board_referer_url(""));
+                if let Some(ref cookies) = eff_cookies
+                    && !cookies.trim().is_empty()
+                {
+                    req = req.header("Cookie", cookies.as_str());
+                }
+                let resp = req.send().await.map_err(|e| {
+                    log_web_error("GET", &url, &e);
+                    PostWriteError::Message(format!("Failed to load /captcha.js: {e}"))
+                })?;
+                let status = resp.status();
+                let headers = resp.headers().clone();
+                log_web_response("GET", &url, status);
+                let mut set_cookies: Vec<String> = headers
+                    .get_all(reqwest::header::SET_COOKIE)
+                    .iter()
+                    .filter_map(|v| v.to_str().ok().map(str::to_string))
+                    .collect();
+
+                if status.is_redirection() {
+                    self.ingest_response_cookies_from_headers(&url, &headers, true);
+                    let location = headers
+                        .get(reqwest::header::LOCATION)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    let Some(loc_str) = location.as_deref().filter(|s| !s.trim().is_empty()) else {
+                        return Err(PostWriteError::Message(
+                            "/captcha.js redirect missing Location header".to_string(),
+                        ));
+                    };
+                    let img_url = self.site.resolve_media_or_static_url(loc_str);
+                    log_web_request("GET", &img_url);
+                    let img_cookies = self.effective_cookie_header_for_url(&img_url);
+                    let mut img_req = client
+                        .get(&img_url)
+                        .header("User-Agent", &eff_ua)
+                        .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                        .header("Referer", self.site.board_referer_url(""));
+                    if let Some(ref cookies) = img_cookies
+                        && !cookies.trim().is_empty()
+                    {
+                        img_req = img_req.header("Cookie", cookies.as_str());
+                    }
+                    let img_resp = img_req.send().await.map_err(|e| {
+                        log_web_error("GET", &img_url, &e);
+                        PostWriteError::Message(format!("Failed to fetch CAPTCHA image: {e}"))
+                    })?;
+                    let img_status = img_resp.status();
+                    let img_headers = img_resp.headers().clone();
+                    log_web_response("GET", &img_url, img_status);
+                    for v in img_headers.get_all(reqwest::header::SET_COOKIE) {
+                        if let Ok(s) = v.to_str() {
+                            set_cookies.push(s.to_string());
+                        }
+                    }
+                    let img_bytes_raw = img_resp.bytes().await.map_err(|e| {
+                        PostWriteError::Message(format!("Failed to read CAPTCHA image bytes: {e}"))
+                    })?;
+                    let probe_str = String::from_utf8_lossy(
+                        &img_bytes_raw[..img_bytes_raw.len().min(2048)],
+                    );
+                    if Self::is_cloudflare_challenge_response(img_status, &img_headers, &probe_str)
+                    {
+                        self.ingest_response_cookies_from_headers(&img_url, &img_headers, false);
+                        let domain = self.cookie_domain_for_url(&img_url);
+                        self.cookie_store.mark_cf_challenged(&domain);
+                        return Err(PostWriteError::BrowserClearanceRequired {
+                            domain,
+                            open_url: self.site.html_base_url(),
+                            message: "Anti-bot challenge (POWBlock / Cloudflare) blocked /captcha.js."
+                                .to_string(),
+                        });
+                    }
+                    if !img_status.is_success() {
+                        return Err(PostWriteError::Message(format!(
+                            "Failed to load CAPTCHA image (HTTP {img_status})"
+                        )));
+                    }
+                    self.ingest_response_cookies_from_headers(&img_url, &img_headers, true);
+                    let image_bytes = img_bytes_raw.to_vec();
+                    let (width, height) = image::load_from_memory(&image_bytes)
+                        .map(|img| (img.width().max(1), img.height().max(1)))
+                        .unwrap_or((300, 100));
+                    let captcha_id =
+                        extract_captcha_id_from_redirect_or_cookies(Some(loc_str), &set_cookies);
+                    return Ok(ImageTextCaptcha {
+                        captcha_id,
+                        image_bytes,
+                        width,
+                        height,
+                        ttl_secs: 300,
+                        pre_solved: false,
+                        set_cookies,
+                    });
+                }
+
+                let raw_bytes = resp.bytes().await.map_err(|e| {
+                    PostWriteError::Message(format!("Failed to read /captcha.js body: {e}"))
+                })?;
+                let probe_str =
+                    String::from_utf8_lossy(&raw_bytes[..raw_bytes.len().min(2048)]);
+                if Self::is_cloudflare_challenge_response(status, &headers, &probe_str) {
+                    self.ingest_response_cookies_from_headers(&url, &headers, false);
+                    let domain = self.cookie_domain_for_url(&url);
+                    self.cookie_store.mark_cf_challenged(&domain);
+                    return Err(PostWriteError::BrowserClearanceRequired {
+                        domain,
+                        open_url: self.site.html_base_url(),
+                        message: "Anti-bot challenge (POWBlock / Cloudflare) blocked /captcha.js."
+                            .to_string(),
+                    });
+                }
+                if !status.is_success() {
+                    return Err(PostWriteError::Message(format!(
+                        "/captcha.js failed with HTTP {status}"
+                    )));
+                }
+                self.ingest_response_cookies_from_headers(&url, &headers, true);
+                let image_bytes = raw_bytes.to_vec();
+                let (width, height) = image::load_from_memory(&image_bytes)
+                    .map(|img| (img.width().max(1), img.height().max(1)))
+                    .unwrap_or((300, 100));
+                let captcha_id = extract_captcha_id_from_redirect_or_cookies(None, &set_cookies);
+                Ok(ImageTextCaptcha {
+                    captcha_id,
+                    image_bytes,
+                    width,
+                    height,
+                    ttl_secs: 300,
+                    pre_solved: false,
+                    set_cookies,
+                })
+            }
+        }
+    }
+
+    /// Pre-validates a LynxChan 6-character CAPTCHA answer via `POST /solveCaptcha.js?json=1`.
+    pub async fn solve_lynxchan_captcha(
+        &self,
+        captcha_id: &str,
+        answer: &str,
+    ) -> Result<Vec<String>, super::posting::PostWriteError> {
+        use super::lynxchan::{build_lynxchan_multipart_fields, parse_lynxchan_form_status};
+        use super::posting::PostWriteError;
+
+        let url = self.site.lynxchan_solve_captcha_url();
+        let eff_id = self
+            .read_stored_cookie_for_site("captchaid")
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| captcha_id.trim().to_string());
+        let (content_type, body_bytes) = build_lynxchan_multipart_fields(&[
+            ("captchaId", eff_id.as_str()),
+            ("answer", answer.trim()),
+        ]);
 
         match &self.transport {
+            HttpTransport::Fixture => {
+                if answer.trim().is_empty() || answer.trim().eq_ignore_ascii_case("wrong") {
+                    return Err(PostWriteError::Message("Wrong captcha.".to_string()));
+                }
+                Ok(Vec::new())
+            }
+            HttpTransport::Reqwest { client, .. } => {
+                self.rate_limiter
+                    .acquire_api_slot(&self.site_rate_limit_origin(), RequestPriority::Interactive)
+                    .await;
+                log_web_request("POST", &url);
+                let eff_ua = self.effective_user_agent_for_url(&url);
+                let eff_cookies = self.effective_cookie_header_for_url(&url);
+                let mut req = client
+                    .post(&url)
+                    .header("User-Agent", eff_ua)
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("Content-Type", content_type)
+                    .header("Origin", self.site.site_origin_url())
+                    .header("Referer", self.site.board_referer_url(""))
+                    .body(body_bytes);
+                if let Some(ref cookies) = eff_cookies
+                    && !cookies.trim().is_empty()
+                {
+                    req = req.header("Cookie", cookies.as_str());
+                }
+                let resp = req.send().await.map_err(|e| {
+                    log_web_error("POST", &url, &e);
+                    PostWriteError::Message(format!("solveCaptcha.js failed: {e}"))
+                })?;
+                let status = resp.status();
+                let headers = resp.headers().clone();
+                log_web_response("POST", &url, status);
+                let set_cookies: Vec<String> = headers
+                    .get_all(reqwest::header::SET_COOKIE)
+                    .iter()
+                    .filter_map(|v| v.to_str().ok().map(str::to_string))
+                    .collect();
+                let body = resp.text().await.map_err(|e| {
+                    PostWriteError::Message(format!("Failed to read solveCaptcha.js response: {e}"))
+                })?;
+                let domain = self.cookie_domain_for_url(&url);
+                if Self::is_cloudflare_challenge_response(status, &headers, &body) {
+                    self.ingest_response_cookies_from_headers(&url, &headers, false);
+                    self.cookie_store.mark_cf_challenged(&domain);
+                    return Err(PostWriteError::BrowserClearanceRequired {
+                        domain,
+                        open_url: self.site.html_base_url(),
+                        message: "Anti-bot challenge blocked solveCaptcha.js.".to_string(),
+                    });
+                }
+                self.ingest_response_cookies_from_headers(&url, &headers, status.is_success());
+                let existing_bypass = self.read_stored_cookie_for_site("bypass");
+                let _ = parse_lynxchan_form_status(
+                    &body,
+                    &domain,
+                    &self.site.html_base_url(),
+                    existing_bypass.as_deref(),
+                )?;
+                Ok(set_cookies)
+            }
+        }
+    }
+
+    /// Renews a LynxChan `bypass` cookie via `POST /renewBypass.js?json=1` using a solved `/captcha.js` answer.
+    /// Never solves attack-mode PoW (`bypass.len() > 372`), returning [`super::posting::BypassRenewOutcome::RequiresBrowserPow`].
+    pub async fn renew_lynxchan_bypass(
+        &self,
+        captcha_answer: &str,
+    ) -> Result<super::posting::BypassRenewOutcome, super::posting::PostWriteError> {
+        use super::lynxchan::{
+            build_lynxchan_multipart_fields, extract_cookie_value_from_set_cookies,
+            parse_lynxchan_form_status,
+        };
+        use super::posting::{BypassRenewOutcome, PostWriteError};
+
+        let url = self.site.lynxchan_renew_bypass_url();
+        let (content_type, body_bytes) =
+            build_lynxchan_multipart_fields(&[("captcha", captcha_answer.trim())]);
+
+        match &self.transport {
+            HttpTransport::Fixture => {
+                if captcha_answer.trim().is_empty()
+                    || captcha_answer.trim().eq_ignore_ascii_case("wrong")
+                {
+                    return Err(PostWriteError::Message("Wrong captcha.".to_string()));
+                }
+                let set_cookies =
+                    vec!["bypass=65f0a1b2c3d4e5f601234567fixture_bypass; Path=/".to_string()];
+                self.cookie_store.ingest_set_cookie_headers_for_url(
+                    &url,
+                    &set_cookies,
+                    true,
+                    self.is_private_scope,
+                );
+                Ok(BypassRenewOutcome::Active { set_cookies })
+            }
+            HttpTransport::Reqwest { client, .. } => {
+                self.rate_limiter
+                    .acquire_api_slot(&self.site_rate_limit_origin(), RequestPriority::Interactive)
+                    .await;
+                log_web_request("POST", &url);
+                let eff_ua = self.effective_user_agent_for_url(&url);
+                let eff_cookies = self.effective_cookie_header_for_url(&url);
+                let mut req = client
+                    .post(&url)
+                    .header("User-Agent", eff_ua)
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("Content-Type", content_type)
+                    .header("Origin", self.site.site_origin_url())
+                    .header("Referer", self.site.board_referer_url(""))
+                    .body(body_bytes);
+                if let Some(ref cookies) = eff_cookies
+                    && !cookies.trim().is_empty()
+                {
+                    req = req.header("Cookie", cookies.as_str());
+                }
+                let resp = req.send().await.map_err(|e| {
+                    log_web_error("POST", &url, &e);
+                    PostWriteError::Message(format!("renewBypass.js failed: {e}"))
+                })?;
+                let status = resp.status();
+                let headers = resp.headers().clone();
+                log_web_response("POST", &url, status);
+                let set_cookies: Vec<String> = headers
+                    .get_all(reqwest::header::SET_COOKIE)
+                    .iter()
+                    .filter_map(|v| v.to_str().ok().map(str::to_string))
+                    .collect();
+                let body = resp.text().await.map_err(|e| {
+                    PostWriteError::Message(format!("Failed to read renewBypass.js response: {e}"))
+                })?;
+                let domain = self.cookie_domain_for_url(&url);
+                let open_url = self.site.html_base_url();
+                if Self::is_cloudflare_challenge_response(status, &headers, &body) {
+                    self.ingest_response_cookies_from_headers(&url, &headers, false);
+                    self.cookie_store.mark_cf_challenged(&domain);
+                    return Err(PostWriteError::BrowserClearanceRequired {
+                        domain,
+                        open_url,
+                        message: "Anti-bot challenge blocked renewBypass.js.".to_string(),
+                    });
+                }
+                self.ingest_response_cookies_from_headers(&url, &headers, status.is_success());
+                let _ = parse_lynxchan_form_status(&body, &domain, &open_url, None)?;
+
+                let bypass_val = extract_cookie_value_from_set_cookies(&set_cookies, "bypass")
+                    .or_else(|| self.read_stored_cookie_for_site("bypass"))
+                    .unwrap_or_default();
+                if bypass_val.len() > 372 {
+                    Ok(BypassRenewOutcome::RequiresBrowserPow {
+                        domain,
+                        open_url,
+                        set_cookies,
+                    })
+                } else {
+                    Ok(BypassRenewOutcome::Active { set_cookies })
+                }
+            }
+        }
+    }
+
+    /// Submits a new thread (`resto == 0`) or reply (`resto > 0`), preserving structured
+    /// [`super::posting::PostWriteError`] variants across both `FourChan` and `LynxChan`.
+    pub async fn submit_post_structured(
+        &self,
+        post_req: &super::posting::PostSubmissionRequest,
+    ) -> Result<super::posting::PostSubmissionOutcome, super::posting::PostWriteError> {
+        use super::posting::{PostSubmissionOutcome, PostWriteError};
+
+        if self.site.dialect == ChanDialect::LynxChan {
+            let url = if post_req.resto == 0 {
+                self.site.lynxchan_new_thread_url()
+            } else {
+                self.site.lynxchan_reply_thread_url()
+            };
+            let stored_cap = self.read_stored_cookie_for_site("captchaid");
+            let (content_type, body_bytes) =
+                super::lynxchan::build_lynxchan_multipart_post_body(post_req, stored_cap.as_deref())?;
+
+            return match &self.transport {
+                HttpTransport::Fixture => {
+                    if post_req.comment.trim().is_empty()
+                        && post_req.effective_attachments().is_empty()
+                    {
+                        return Err(PostWriteError::Message(
+                            "Message or file required.".to_string(),
+                        ));
+                    }
+                    if post_req.resto == 0 && post_req.comment.trim().is_empty() {
+                        return Err(PostWriteError::Message(
+                            "Message is mandatory on new threads.".to_string(),
+                        ));
+                    }
+                    if post_req.captcha_response.trim().eq_ignore_ascii_case("wrong") {
+                        return Err(PostWriteError::Message("Wrong captcha.".to_string()));
+                    }
+                    let id = if post_req.resto == 0 {
+                        888_001
+                    } else {
+                        post_req.resto.saturating_add(42)
+                    };
+                    let thread_no = if post_req.resto == 0 {
+                        id
+                    } else {
+                        post_req.resto
+                    };
+                    Ok(PostSubmissionOutcome {
+                        board: post_req.board.trim_matches('/').to_string(),
+                        thread_no,
+                        post_no: id,
+                        set_cookies: Vec::new(),
+                    })
+                }
+                HttpTransport::Reqwest { client, .. } => {
+                    self.rate_limiter
+                        .acquire_api_slot(
+                            &self.site_rate_limit_origin(),
+                            RequestPriority::Interactive,
+                        )
+                        .await;
+                    log_web_request("POST", &url);
+                    let eff_ua = self.effective_user_agent_for_url(&url);
+                    let eff_cookies = self.effective_cookie_header_for_url(&url);
+                    let mut req = client
+                        .post(&url)
+                        .header("User-Agent", eff_ua)
+                        .header("Accept", "application/json, text/plain, */*")
+                        .header("Accept-Language", "en-US,en;q=0.9")
+                        .header("Content-Type", content_type)
+                        .header("Origin", self.site.site_origin_url())
+                        .header("Referer", self.site.board_referer_url(&post_req.board))
+                        .body(body_bytes);
+                    if let Some(ref cookies) = eff_cookies
+                        && !cookies.trim().is_empty()
+                    {
+                        req = req.header("Cookie", cookies.as_str());
+                    }
+                    let resp = req.send().await.map_err(|e| {
+                        log_web_error("POST", &url, &e);
+                        PostWriteError::Message(format!("Post submission failed: {e}"))
+                    })?;
+                    let status = resp.status();
+                    let headers = resp.headers().clone();
+                    log_web_response("POST", &url, status);
+                    let set_cookies: Vec<String> = headers
+                        .get_all(reqwest::header::SET_COOKIE)
+                        .iter()
+                        .filter_map(|v| v.to_str().ok().map(str::to_string))
+                        .collect();
+                    let body = resp.text().await.map_err(|e| {
+                        PostWriteError::Message(format!("Failed to read post response: {e}"))
+                    })?;
+                    let domain = self.cookie_domain_for_url(&url);
+                    let open_url = self.site.board_referer_url(&post_req.board);
+                    if Self::is_cloudflare_challenge_response(status, &headers, &body) {
+                        self.ingest_response_cookies_from_headers(&url, &headers, false);
+                        self.cookie_store.mark_cf_challenged(&domain);
+                        return Err(PostWriteError::BrowserClearanceRequired {
+                            domain,
+                            open_url,
+                            message: "Anti-bot challenge (POWBlock / Cloudflare) blocked post submission."
+                                .to_string(),
+                        });
+                    }
+                    self.ingest_response_cookies_from_headers(&url, &headers, status.is_success());
+                    let existing_bypass = self.read_stored_cookie_for_site("bypass");
+                    super::lynxchan::parse_lynxchan_post_response(
+                        &post_req.board,
+                        post_req.resto,
+                        &body,
+                        set_cookies,
+                        &domain,
+                        &open_url,
+                        existing_bypass.as_deref(),
+                    )
+                }
+            };
+        }
+
+        let url = self.site.post_url(&post_req.board);
+        let (content_type, body_bytes) =
+            super::posting::build_multipart_post_body(post_req).map_err(PostWriteError::Message)?;
+
+        let fourchan_res = match &self.transport {
             HttpTransport::Fixture => {
                 if post_req.comment.trim().is_empty()
                     && post_req.file_path.is_none()
@@ -3294,7 +3806,8 @@ impl ChanClient {
                         post_req.resto,
                         err_html,
                         Vec::new(),
-                    );
+                    )
+                    .map_err(PostWriteError::Message);
                 }
                 if post_req.captcha_response.trim().eq_ignore_ascii_case("wrong") {
                     let err_html = r#"<html><body><span id="errmsg">Error: You seem to have mistyped the CAPTCHA. Please try again.</span></body></html>"#;
@@ -3303,7 +3816,8 @@ impl ChanClient {
                         post_req.resto,
                         err_html,
                         Vec::new(),
-                    );
+                    )
+                    .map_err(PostWriteError::Message);
                 }
                 let post_no = if post_req.resto == 0 {
                     999001
@@ -3326,7 +3840,7 @@ impl ChanClient {
                     Vec::new(),
                 )
             }
-            HttpTransport::Reqwest(client) => {
+            HttpTransport::Reqwest { client, .. } => {
                 self.rate_limiter
                     .acquire_api_slot(&self.site_rate_limit_origin(), RequestPriority::Interactive)
                     .await;
@@ -3356,7 +3870,7 @@ impl ChanClient {
                 }
                 let resp = req.send().await.map_err(|e| {
                     log_web_error("POST", &url, &e);
-                    format!("Post submission failed: {}", e)
+                    PostWriteError::Message(format!("Post submission failed: {e}"))
                 })?;
                 let status = resp.status();
                 let headers = resp.headers().clone();
@@ -3369,7 +3883,7 @@ impl ChanClient {
                 let html = resp
                     .text()
                     .await
-                    .map_err(|e| format!("Failed to read post response: {}", e))?;
+                    .map_err(|e| PostWriteError::Message(format!("Failed to read post response: {e}")))?;
                 if Self::is_cloudflare_challenge_response(status, &headers, &html) {
                     self.ingest_response_cookies_from_headers(&url, &headers, false);
                     let domain = self.cookie_domain_for_url(&url);
@@ -3384,7 +3898,34 @@ impl ChanClient {
                     set_cookies,
                 )
             }
-        }
+        };
+
+        fourchan_res.map_err(|raw_err| {
+            match crate::model::draft::classify_raw_posting_error(&raw_err, &self.site) {
+                crate::model::draft::QuickReplyErrorKind::EmailVerificationRequired => {
+                    PostWriteError::EmailVerificationRequired { message: raw_err }
+                }
+                crate::model::draft::QuickReplyErrorKind::BrowserClearanceRequired {
+                    domain,
+                    open_url,
+                } => PostWriteError::BrowserClearanceRequired {
+                    domain,
+                    open_url,
+                    message: raw_err,
+                },
+                crate::model::draft::QuickReplyErrorKind::Generic => PostWriteError::Message(raw_err),
+            }
+        })
+    }
+
+    /// Submits a new thread (`resto == 0`) or reply (`resto > 0`) to the configured `ChanSite`.
+    pub async fn submit_post(
+        &self,
+        post_req: &super::posting::PostSubmissionRequest,
+    ) -> Result<super::posting::PostSubmissionOutcome, String> {
+        self.submit_post_structured(post_req)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     /// Authenticates a 4chan Pass Token and PIN against `{sys_base}/auth`.
@@ -3415,7 +3956,7 @@ impl ChanClient {
                     set_cookies,
                 )
             }
-            HttpTransport::Reqwest(client) => {
+            HttpTransport::Reqwest { client, .. } => {
                 self.rate_limiter
                     .acquire_api_slot(&self.site_rate_limit_origin(), RequestPriority::Interactive)
                     .await;
@@ -3464,11 +4005,89 @@ impl ChanClient {
         }
     }
 
-    /// Deletes a post or its file attachment via `{sys_base}/{board}/imgboard.php` (`mode=usrdel`).
+    /// Deletes a post or its file attachment (`mode=usrdel` on `FourChan`, `POST /contentActions.js?json=1` on `LynxChan`).
+    #[allow(dead_code)]
     pub async fn delete_post(
         &self,
         del_req: &super::posting::DeletePostRequest,
     ) -> Result<(), String> {
+        self.delete_post_in_thread(del_req, None).await
+    }
+
+    /// Deletes a post or its file attachment with explicit parent `thread_no` context (`Some(thread_no)` for replies on `LynxChan`).
+    pub async fn delete_post_in_thread(
+        &self,
+        del_req: &super::posting::DeletePostRequest,
+        thread_no: Option<u64>,
+    ) -> Result<(), String> {
+        if self.site.dialect == ChanDialect::LynxChan {
+            let url = self.site.lynxchan_content_actions_url();
+            let (content_type, body_bytes) =
+                super::lynxchan::build_lynxchan_delete_multipart_body(del_req, thread_no);
+
+            return match &self.transport {
+                HttpTransport::Fixture => {
+                    if del_req.password.trim().is_empty() || del_req.password.trim() == "wrong" {
+                        return Err("Could not delete content (wrong password).".to_string());
+                    }
+                    Ok(())
+                }
+                HttpTransport::Reqwest { client, .. } => {
+                    self.rate_limiter
+                        .acquire_api_slot(
+                            &self.site_rate_limit_origin(),
+                            RequestPriority::Interactive,
+                        )
+                        .await;
+                    log_web_request("POST", &url);
+                    let eff_ua = self.effective_user_agent_for_url(&url);
+                    let eff_cookies = self.effective_cookie_header_for_url(&url);
+                    let mut req = client
+                        .post(&url)
+                        .header("User-Agent", eff_ua)
+                        .header("Accept", "application/json, text/plain, */*")
+                        .header("Accept-Language", "en-US,en;q=0.9")
+                        .header("Content-Type", content_type)
+                        .header("Origin", self.site.site_origin_url())
+                        .header("Referer", self.site.board_referer_url(&del_req.board))
+                        .body(body_bytes);
+                    if let Some(ref cookies) = eff_cookies
+                        && !cookies.trim().is_empty()
+                    {
+                        req = req.header("Cookie", cookies.as_str());
+                    }
+                    let resp = req.send().await.map_err(|e| {
+                        log_web_error("POST", &url, &e);
+                        format!("Delete request failed: {e}")
+                    })?;
+                    let status = resp.status();
+                    let headers = resp.headers().clone();
+                    log_web_response("POST", &url, status);
+                    let body = resp
+                        .text()
+                        .await
+                        .map_err(|e| format!("Failed to read contentActions.js response: {e}"))?;
+                    let domain = self.cookie_domain_for_url(&url);
+                    if Self::is_cloudflare_challenge_response(status, &headers, &body) {
+                        self.ingest_response_cookies_from_headers(&url, &headers, false);
+                        self.cookie_store.mark_cf_challenged(&domain);
+                        return Err(format!(
+                            "Anti-bot challenge on {domain} blocked post deletion — import browser cookies in Settings."
+                        ));
+                    }
+                    self.ingest_response_cookies_from_headers(&url, &headers, status.is_success());
+                    super::lynxchan::parse_lynxchan_form_status(
+                        &body,
+                        &domain,
+                        &self.site.board_referer_url(&del_req.board),
+                        None,
+                    )
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+                }
+            };
+        }
+
         let url = self.site.delete_url(&del_req.board);
         let form_body = super::posting::build_delete_form_body(del_req);
 
@@ -3480,7 +4099,7 @@ impl ChanClient {
                 }
                 super::posting::parse_delete_response_html("<html><body></body></html>")
             }
-            HttpTransport::Reqwest(client) => {
+            HttpTransport::Reqwest { client, .. } => {
                 self.rate_limiter
                     .acquire_api_slot(&self.site_rate_limit_origin(), RequestPriority::Interactive)
                     .await;

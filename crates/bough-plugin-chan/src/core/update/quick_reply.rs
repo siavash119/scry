@@ -1,6 +1,6 @@
 use std::io::Cursor;
 use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use bough_core::PluginTabStore;
 use bough_runtime::{
@@ -10,6 +10,10 @@ use bough_runtime::{
 
 use crate::core::message::{Message, QuickReplyMessage};
 use crate::core::{ChanCore, ChanOutcome, ChanTopology, TabSession};
+use crate::model::api::{BypassRenewOutcome, ChanDialect, PostWriteError, SiteId};
+use crate::model::draft::{
+    DraftAttachment, DraftBlockBypassState, QuickReplyErrorKind, QuickReplyViewSpec,
+};
 use crate::model::session::{
     PostDestination, PostDestinationOption, PostDraft, is_thread_visible,
 };
@@ -73,17 +77,81 @@ fn encode_rgba_to_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, S
     Ok(png_bytes)
 }
 
-fn virtual_clipboard_filename() -> PathBuf {
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    PathBuf::from(format!("clipboard_{ts}.png"))
+fn next_clipboard_filename(draft: &PostDraft, max_attachments: usize) -> String {
+    if max_attachments <= 1
+        || !draft
+            .attachments
+            .iter()
+            .any(|a| a.display_name().eq_ignore_ascii_case("clipboard.png"))
+    {
+        return "clipboard.png".to_string();
+    }
+    let mut n = 2usize;
+    loop {
+        let candidate = format!("clipboard_{n}.png");
+        if !draft
+            .attachments
+            .iter()
+            .any(|a| a.display_name().eq_ignore_ascii_case(&candidate))
+        {
+            return candidate;
+        }
+        n += 1;
+    }
 }
 
 impl ChanCore {
     pub fn quick_reply_target_tab_id(topo: ChanTopology<'_>) -> Option<TabId> {
         topo.active_tab
+    }
+
+    pub fn effective_draft_site_id(
+        &self,
+        tabs: &PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        tab_id: TabId,
+    ) -> SiteId {
+        tabs.get(tab_id)
+            .and_then(|s| s.draft().destination_site.clone())
+            .unwrap_or_else(|| self.tab_site_id(topo, Some(tab_id)))
+    }
+
+    pub fn project_quick_reply_view_spec(
+        &self,
+        tabs: &PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        tab_id: TabId,
+    ) -> Option<QuickReplyViewSpec> {
+        let session = tabs.get(tab_id)?;
+        if !session.draft().is_open {
+            return None;
+        }
+        let (options, selected_destination) = self.view_post_destinations(tabs, topo, tab_id);
+        let site_id = selected_destination
+            .as_ref()
+            .map(|o| o.site.clone())
+            .or_else(|| session.draft().destination_site.clone())
+            .unwrap_or_else(|| self.tab_site_id(topo, Some(tab_id)));
+        let chan_site = self
+            .settings
+            .site_registry
+            .get_by_id(&site_id)
+            .cloned()
+            .unwrap_or_else(|| self.repo.resolve_site(&site_id));
+        let is_priv = self.is_tab_private(tabs, topo, tab_id);
+        let has_pass = self
+            .cookie_store
+            .has_active_fourchan_pass_for_site(&chan_site, is_priv);
+        let tab_kind = Self::tab_kind(topo, tab_id).unwrap_or(TabKind::Blank);
+        Some(session.draft().project_view_spec(
+            &chan_site,
+            &self.settings.site_registry.default_site,
+            &tab_kind,
+            options,
+            selected_destination,
+            has_pass,
+            Instant::now(),
+        ))
     }
 
     fn open_quick_reply_panel_and_focus(out: &mut ChanOutcome, tab_id: TabId) {
@@ -155,17 +223,21 @@ impl ChanCore {
             return Vec::new();
         };
         match kind {
-            TabKind::View(ChanRoute::Thread {
-                board_code,
-                thread_no,
-                title,
-                ..
-            }) => {
+            TabKind::View(
+                ref route @ ChanRoute::Thread {
+                    ref board_code,
+                    thread_no,
+                    ref title,
+                    ..
+                },
+            ) => {
+                let site_id = self.route_site_id(route);
                 let b = board_code.trim_matches('/').to_string();
                 let mut opts = Vec::with_capacity(2);
                 if !self.is_thread_tab_dead_or_closed(tabs, topo, tab_id) {
-                    let hint = Self::thread_tab_title_hint(tabs, tab_id, &title);
+                    let hint = Self::thread_tab_title_hint(tabs, tab_id, title);
                     opts.push(PostDestinationOption {
+                        site: site_id.clone(),
                         destination: PostDestination::Reply {
                             board_code: b.clone(),
                             thread_no,
@@ -175,6 +247,7 @@ impl ChanCore {
                     });
                 }
                 opts.push(PostDestinationOption {
+                    site: site_id,
                     destination: PostDestination::NewThread {
                         board_code: b.clone(),
                     },
@@ -187,17 +260,20 @@ impl ChanCore {
                 let container_state = tabs.get(tab_id);
                 let mut reply_opts = Vec::new();
                 let mut seen_threads = std::collections::HashSet::new();
-                let mut seen_boards: Vec<String> = Vec::new();
-                let push_board = |boards: &mut Vec<String>, b: &str| {
+                let mut seen_boards: Vec<(SiteId, String)> = Vec::new();
+                let push_board = |boards: &mut Vec<(SiteId, String)>, sid: &SiteId, b: &str| {
                     let clean = b.trim_matches('/').to_string();
                     if !clean.is_empty()
-                        && !boards.iter().any(|existing| existing.eq_ignore_ascii_case(&clean))
+                        && !boards.iter().any(|(es, eb)| {
+                            es == sid && eb.eq_ignore_ascii_case(&clean)
+                        })
                     {
-                        boards.push(clean);
+                        boards.push((sid.clone(), clean));
                     }
                 };
 
                 for (cid, route) in topo.container_children(tab_id) {
+                    let child_site = self.route_site_id(route);
                     match route {
                         ChanRoute::Thread {
                             board_code,
@@ -206,7 +282,7 @@ impl ChanCore {
                             ..
                         } => {
                             let b = board_code.trim_matches('/').to_string();
-                            push_board(&mut seen_boards, &b);
+                            push_board(&mut seen_boards, &child_site, &b);
 
                             let closed_in_merged = container_state.is_some_and(|cs| {
                                 cs.merged_posts().iter().any(|item| {
@@ -221,7 +297,11 @@ impl ChanCore {
                             {
                                 continue;
                             }
-                            if seen_threads.insert((b.to_ascii_lowercase(), *thread_no)) {
+                            if seen_threads.insert((
+                                child_site.clone(),
+                                b.to_ascii_lowercase(),
+                                *thread_no,
+                            )) {
                                 let mut hint = Self::thread_tab_title_hint(tabs, cid, title);
                                 if clean_thread_label_suffix(&b, *thread_no, &hint).is_empty()
                                     && let Some(cs) = container_state
@@ -248,55 +328,132 @@ impl ChanCore {
                                         }
                                     }
                                 }
+                                let base_lbl = format_reply_destination_label(&b, *thread_no, &hint);
+                                let lbl = self.format_site_tab_title(&child_site, &base_lbl);
                                 reply_opts.push(PostDestinationOption {
+                                    site: child_site,
                                     destination: PostDestination::Reply {
                                         board_code: b.clone(),
                                         thread_no: *thread_no,
                                     },
-                                    label: format_reply_destination_label(&b, *thread_no, &hint),
+                                    label: lbl,
                                     is_dead: false,
                                 });
                             }
                         }
                         ChanRoute::Board { board_code, .. }
                         | ChanRoute::Catalog { board_code, .. } => {
-                            push_board(&mut seen_boards, board_code);
+                            let dialect = self
+                                .settings
+                                .site_registry
+                                .get_by_id(&child_site)
+                                .map_or(ChanDialect::FourChan, |s| s.dialect);
+                            if let Some(spec) =
+                                crate::model::api::BoardSpec::parse_for_dialect(board_code, dialect)
+                            {
+                                for bc in spec.boards() {
+                                    push_board(&mut seen_boards, &child_site, bc.as_str());
+                                }
+                            }
                         }
                         _ => {}
                     }
                 }
 
-                for b in seen_boards {
+                for (sid, b) in seen_boards {
+                    let base_lbl = format_new_thread_destination_label(&b);
+                    let lbl = self.format_site_tab_title(&sid, &base_lbl);
                     reply_opts.push(PostDestinationOption {
+                        site: sid,
                         destination: PostDestination::NewThread {
                             board_code: b.clone(),
                         },
-                        label: format_new_thread_destination_label(&b),
+                        label: lbl,
                         is_dead: false,
                     });
                 }
                 reply_opts
             }
-            TabKind::View(ChanRoute::Board { board_code, .. }) => {
+            TabKind::View(ref route @ ChanRoute::Board { ref board_code, .. }) => {
+                let site_id = self.route_site_id(route);
+                let dialect = self
+                    .settings
+                    .site_registry
+                    .get_by_id(&site_id)
+                    .map_or(ChanDialect::FourChan, |s| s.dialect);
                 let b = board_code.trim_matches('/').to_string();
-                let mut opts = vec![PostDestinationOption {
-                    destination: PostDestination::NewThread {
-                        board_code: b.clone(),
-                    },
-                    label: format_new_thread_destination_label(&b),
-                    is_dead: false,
-                }];
+                let mut opts = Vec::new();
+                let mut new_thread_boards: Vec<String> = Vec::new();
+                let push_unique_board = |vec: &mut Vec<String>, cand: &str| {
+                    let clean = cand.trim().trim_matches('/');
+                    if !clean.is_empty()
+                        && !crate::model::api::BoardSpec::is_multiboard_code(clean)
+                        && !vec.iter().any(|e| e.eq_ignore_ascii_case(clean))
+                    {
+                        vec.push(clean.to_string());
+                    }
+                };
+
+                match crate::model::api::BoardSpec::parse_for_dialect(&b, dialect) {
+                    Some(crate::model::api::BoardSpec::Multi(boards)) => {
+                        for bc in boards {
+                            push_unique_board(&mut new_thread_boards, bc.as_str());
+                        }
+                    }
+                    Some(crate::model::api::BoardSpec::Overboard(_)) => {
+                        if let Some(state) = tabs.get(tab_id)
+                            && let Some(index) = state.board_data()
+                        {
+                            for t in &index.threads {
+                                if let Some(op) = t.op() {
+                                    push_unique_board(
+                                        &mut new_thread_boards,
+                                        op.effective_board(""),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Some(crate::model::api::BoardSpec::Single(bc)) => {
+                        push_unique_board(&mut new_thread_boards, bc.as_str());
+                    }
+                    None => {
+                        push_unique_board(&mut new_thread_boards, &b);
+                    }
+                }
+
+                for nb in new_thread_boards {
+                    opts.push(PostDestinationOption {
+                        site: site_id.clone(),
+                        destination: PostDestination::NewThread {
+                            board_code: nb.clone(),
+                        },
+                        label: format_new_thread_destination_label(&nb),
+                        is_dead: false,
+                    });
+                }
+
                 if let Some(state) = tabs.get(tab_id)
                     && let Some(index) = state.board_data()
                 {
                     for t in &index.threads {
-                        if !is_thread_visible(t, &b, state.search_filter(), &self.compiled_filters)
-                        {
-                            continue;
-                        }
                         let Some(op) = t.op() else {
                             continue;
                         };
+                        let eff_b = op.effective_board(&b).trim().trim_matches('/').to_string();
+                        if eff_b.is_empty()
+                            || crate::model::api::BoardSpec::is_multiboard_code(&eff_b)
+                        {
+                            continue;
+                        }
+                        if !is_thread_visible(
+                            t,
+                            &eff_b,
+                            state.search_filter(),
+                            &self.compiled_filters,
+                        ) {
+                            continue;
+                        }
                         if op.is_archived() || op.closed == Some(1) {
                             continue;
                         }
@@ -308,47 +465,97 @@ impl ChanCore {
                             .map(str::to_string)
                             .unwrap_or_else(|| op.clean_comment());
                         opts.push(PostDestinationOption {
+                            site: site_id.clone(),
                             destination: PostDestination::Reply {
-                                board_code: b.clone(),
+                                board_code: eff_b.clone(),
                                 thread_no: op.no,
                             },
-                            label: format_reply_destination_label(&b, op.no, &hint),
+                            label: format_reply_destination_label(&eff_b, op.no, &hint),
                             is_dead: false,
                         });
                     }
                 }
                 opts
             }
-            TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
+            TabKind::View(ref route @ ChanRoute::Catalog { ref board_code, .. }) => {
+                let site_id = self.route_site_id(route);
+                let dialect = self
+                    .settings
+                    .site_registry
+                    .get_by_id(&site_id)
+                    .map_or(ChanDialect::FourChan, |s| s.dialect);
                 let b = board_code.trim_matches('/').to_string();
-                let mut opts = vec![PostDestinationOption {
-                    destination: PostDestination::NewThread {
-                        board_code: b.clone(),
-                    },
-                    label: format_new_thread_destination_label(&b),
-                    is_dead: false,
-                }];
-                if let Some(state) = tabs.get(tab_id) {
-                    for ct in state.visible_catalog_threads(&b, &self.compiled_filters) {
-                        if ct.is_closed() {
-                            continue;
-                        }
-                        let hint = ct
-                            .sub
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string)
-                            .unwrap_or_else(|| ct.clean_com().to_string());
-                        opts.push(PostDestinationOption {
-                            destination: PostDestination::Reply {
-                                board_code: b.clone(),
-                                thread_no: ct.no,
-                            },
-                            label: format_reply_destination_label(&b, ct.no, &hint),
-                            is_dead: false,
-                        });
+                let mut opts = Vec::new();
+                let mut new_thread_boards: Vec<String> = Vec::new();
+                let push_unique_board = |vec: &mut Vec<String>, cand: &str| {
+                    let clean = cand.trim().trim_matches('/');
+                    if !clean.is_empty()
+                        && !crate::model::api::BoardSpec::is_multiboard_code(clean)
+                        && !vec.iter().any(|e| e.eq_ignore_ascii_case(clean))
+                    {
+                        vec.push(clean.to_string());
                     }
+                };
+
+                let visible_cts = tabs
+                    .get(tab_id)
+                    .map(|state| state.visible_catalog_threads(&b, &self.compiled_filters))
+                    .unwrap_or_default();
+
+                match crate::model::api::BoardSpec::parse_for_dialect(&b, dialect) {
+                    Some(crate::model::api::BoardSpec::Multi(boards)) => {
+                        for bc in boards {
+                            push_unique_board(&mut new_thread_boards, bc.as_str());
+                        }
+                    }
+                    Some(crate::model::api::BoardSpec::Overboard(_)) => {
+                        for ct in &visible_cts {
+                            push_unique_board(&mut new_thread_boards, ct.effective_board(""));
+                        }
+                    }
+                    Some(crate::model::api::BoardSpec::Single(bc)) => {
+                        push_unique_board(&mut new_thread_boards, bc.as_str());
+                    }
+                    None => {
+                        push_unique_board(&mut new_thread_boards, &b);
+                    }
+                }
+
+                for nb in new_thread_boards {
+                    opts.push(PostDestinationOption {
+                        site: site_id.clone(),
+                        destination: PostDestination::NewThread {
+                            board_code: nb.clone(),
+                        },
+                        label: format_new_thread_destination_label(&nb),
+                        is_dead: false,
+                    });
+                }
+
+                for ct in visible_cts {
+                    if ct.is_closed() {
+                        continue;
+                    }
+                    let eff_b = ct.effective_board(&b).trim().trim_matches('/').to_string();
+                    if eff_b.is_empty() || crate::model::api::BoardSpec::is_multiboard_code(&eff_b) {
+                        continue;
+                    }
+                    let hint = ct
+                        .sub
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| ct.clean_com().to_string());
+                    opts.push(PostDestinationOption {
+                        site: site_id.clone(),
+                        destination: PostDestination::Reply {
+                            board_code: eff_b.clone(),
+                            thread_no: ct.no,
+                        },
+                        label: format_reply_destination_label(&eff_b, ct.no, &hint),
+                        is_dead: false,
+                    });
                 }
                 opts
             }
@@ -366,18 +573,73 @@ impl ChanCore {
         if opts.is_empty() {
             return None;
         }
-        if matches!(Self::tab_kind(topo, tab_id), Some(TabKind::Container))
-            && let Some(state) = tabs.get(tab_id)
-            && let Some((_post, focused_thread_no, focused_board)) =
-                state.focused_post_with_context(&TabKind::Container, &self.compiled_filters)
-        {
-            let target = PostDestination::Reply {
-                board_code: focused_board,
-                thread_no: focused_thread_no,
-            };
-            if let Some(found) = opts.iter().find(|o| o.destination.same_target(&target)) {
-                return Some(found.destination.clone());
+        match Self::tab_kind(topo, tab_id) {
+            Some(TabKind::Container) => {
+                if let Some(state) = tabs.get(tab_id)
+                    && let Some((_post, focused_thread_no, focused_board)) =
+                        state.focused_post_with_context(&TabKind::Container, &self.compiled_filters)
+                {
+                    let target = PostDestination::Reply {
+                        board_code: focused_board,
+                        thread_no: focused_thread_no,
+                    };
+                    if let Some(found) = opts.iter().find(|o| o.destination.same_target(&target)) {
+                        return Some(found.destination.clone());
+                    }
+                }
             }
+            Some(TabKind::View(ChanRoute::Board { ref board_code, .. }))
+                if crate::model::api::BoardSpec::is_multiboard_code(board_code) =>
+            {
+                if let Some(state) = tabs.get(tab_id)
+                    && let Some(index) = state.board_data()
+                {
+                    let visible: Vec<_> = index
+                        .threads
+                        .iter()
+                        .filter(|t| {
+                            let eff = t
+                                .op()
+                                .map_or(board_code.as_str(), |op| op.effective_board(board_code));
+                            is_thread_visible(t, eff, state.search_filter(), &self.compiled_filters)
+                        })
+                        .collect();
+                    if let Some(op) = visible.get(state.focused_idx()).and_then(|t| t.op()) {
+                        let fb = op.effective_board("").trim().trim_matches('/');
+                        if !fb.is_empty() && !crate::model::api::BoardSpec::is_multiboard_code(fb) {
+                            let target = PostDestination::NewThread {
+                                board_code: fb.to_string(),
+                            };
+                            if let Some(found) =
+                                opts.iter().find(|o| o.destination.same_target(&target))
+                            {
+                                return Some(found.destination.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            Some(TabKind::View(ChanRoute::Catalog { ref board_code, .. }))
+                if crate::model::api::BoardSpec::is_multiboard_code(board_code) =>
+            {
+                if let Some(state) = tabs.get(tab_id) {
+                    let visible = state.visible_catalog_threads(board_code, &self.compiled_filters);
+                    if let Some(ct) = visible.get(state.focused_idx()) {
+                        let fb = ct.effective_board("").trim().trim_matches('/');
+                        if !fb.is_empty() && !crate::model::api::BoardSpec::is_multiboard_code(fb) {
+                            let target = PostDestination::NewThread {
+                                board_code: fb.to_string(),
+                            };
+                            if let Some(found) =
+                                opts.iter().find(|o| o.destination.same_target(&target))
+                            {
+                                return Some(found.destination.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
         opts.first().map(|o| o.destination.clone())
     }
@@ -396,13 +658,21 @@ impl ChanCore {
         let Some(dest) = desired else {
             return (options, None);
         };
+        let desired_site = tabs
+            .get(tab_id)
+            .and_then(|s| s.draft().destination_site.clone());
         if let Some(found) = options
             .iter()
-            .find(|o| o.destination.same_target(&dest))
+            .find(|o| {
+                o.destination.same_target(&dest)
+                    && desired_site.as_ref().is_none_or(|ds| ds == &o.site)
+            })
+            .or_else(|| options.iter().find(|o| o.destination.same_target(&dest)))
             .cloned()
         {
             return (options, Some(found));
         }
+        let fallback_site = desired_site.unwrap_or_else(|| self.tab_site_id(topo, Some(tab_id)));
         let dead_label = match &dest {
             PostDestination::Reply {
                 board_code,
@@ -418,6 +688,7 @@ impl ChanCore {
             ),
         };
         let dead_opt = PostDestinationOption {
+            site: fallback_site,
             destination: dest,
             label: dead_label,
             is_dead: true,
@@ -596,11 +867,14 @@ impl ChanCore {
         tabs: &PluginTabStore<TabSession>,
         topo: ChanTopology<'_>,
         tab_id: TabId,
-    ) -> Result<(String, Option<u64>), String> {
+    ) -> Result<(SiteId, String, Option<u64>), String> {
         let options = self.available_post_destinations(tabs, topo, tab_id);
         if options.is_empty() {
             return Err("Posting is not available on this tab.".to_string());
         }
+        let desired_site = tabs
+            .get(tab_id)
+            .and_then(|s| s.draft().destination_site.clone());
         let desired = tabs
             .get(tab_id)
             .and_then(|s| s.draft().destination.clone())
@@ -610,9 +884,19 @@ impl ChanCore {
         };
         if let Some(live_opt) = options
             .iter()
-            .find(|o| !o.is_dead && o.destination.same_target(&dest))
+            .find(|o| {
+                !o.is_dead
+                    && o.destination.same_target(&dest)
+                    && desired_site.as_ref().is_none_or(|ds| ds == &o.site)
+            })
+            .or_else(|| {
+                options
+                    .iter()
+                    .find(|o| !o.is_dead && o.destination.same_target(&dest))
+            })
         {
             Ok((
+                live_opt.site.clone(),
                 live_opt.destination.board_code().to_string(),
                 live_opt.destination.thread_no(),
             ))
@@ -633,6 +917,15 @@ impl ChanCore {
             return false;
         }
         let default_dest = self.default_post_destination(tabs, topo, tab_id);
+        let default_site = default_dest
+            .as_ref()
+            .and_then(|dd| {
+                options
+                    .iter()
+                    .find(|o| o.destination.same_target(dd))
+                    .map(|o| o.site.clone())
+            })
+            .unwrap_or_else(|| self.tab_site_id(topo, Some(tab_id)));
         let is_priv = self.is_tab_private(tabs, topo, tab_id);
         let state = tabs.entry_or_default(tab_id, is_priv);
         let needs_default = match &state.draft().destination {
@@ -648,7 +941,9 @@ impl ChanCore {
             }
         };
         if needs_default && let Some(dest) = default_dest {
-            state.update_draft(|d| d.set_destination(dest));
+            state.update_draft(|d| d.set_destination_for_site(default_site, dest));
+        } else if state.draft().destination_site.is_none() {
+            state.update_draft(|d| d.destination_site = Some(default_site));
         }
         true
     }
@@ -699,20 +994,21 @@ impl ChanCore {
             return PluginTask::none();
         }
 
-        let (needs_load, is_legacy_text) = {
+        let (needs_load, is_text_input) = {
             let state = tabs.entry_or_default(tab_id, is_priv);
-            let needs_load =
-                state.draft().captcha_challenge.is_none() && !state.draft().is_loading_captcha;
-            let is_legacy_text = state
-                .draft()
-                .captcha_challenge
-                .as_ref()
-                .map(|c| c.tasks.is_empty() && !c.is_noop())
-                .unwrap_or(false);
+            let needs_load = !state.draft().has_any_captcha_loaded()
+                && !state.draft().is_loading_captcha;
+            let is_text_input = state.draft().image_text_captcha.is_some()
+                || state
+                    .draft()
+                    .captcha_challenge
+                    .as_ref()
+                    .map(|c| c.tasks.is_empty() && !c.is_noop())
+                    .unwrap_or(false);
             if !needs_load {
                 state.update_draft(|d| d.captcha_focused = true);
             }
-            (needs_load, is_legacy_text)
+            (needs_load, is_text_input)
         };
 
         if needs_load {
@@ -725,7 +1021,7 @@ impl ChanCore {
             );
         }
 
-        let role = if is_legacy_text {
+        let role = if is_text_input {
             PluginInputRole::CaptchaAnswer
         } else {
             PluginInputRole::CaptchaChallenge
@@ -767,7 +1063,9 @@ impl ChanCore {
         let Some((board_code, thread_no)) = resolved else {
             return PluginTask::none();
         };
-        let default_pwd = self.settings.deletion_password.clone();
+        let site_id = self.tab_site_id(topo, Some(tab_id));
+        let caps = self.repo.capabilities(&site_id, Some(&board_code));
+        let default_pwd = caps.cap_deletion_password(&self.settings.deletion_password);
         let is_private = self.is_tab_private(tabs, topo, tab_id);
         let clean_b = crate::model::repository::ChanRepository::clean_board(&board_code);
         let (known_current, optimistic_current) = {
@@ -775,7 +1073,9 @@ impl ChanCore {
             let cur_in_tab = st.is_you_post(post_no);
             if is_private || st.you_posts_loaded() {
                 (Some(cur_in_tab), cur_in_tab)
-            } else if let Some(ram_arc) = self.repo.get_public_board_you_posts_arc(&clean_b) {
+            } else if let Some(ram_arc) =
+                self.repo.get_public_board_you_posts_arc_for_site(&site_id, &clean_b)
+            {
                 let in_ram = ram_arc.contains_key(&post_no) || cur_in_tab;
                 (Some(in_ram), in_ram)
             } else {
@@ -975,8 +1275,19 @@ impl ChanCore {
                 PluginTask::none()
             }
             QuickReplyMessage::DestinationChanged(dest) => {
+                let matched_site = self
+                    .available_post_destinations(tabs, topo, target_id)
+                    .into_iter()
+                    .find(|o| o.destination.same_target(&dest))
+                    .map(|o| o.site)
+                    .unwrap_or_else(|| self.tab_site_id(topo, Some(target_id)));
                 tabs.entry_or_default(target_id, is_priv)
-                    .update_draft(|d| d.set_destination(dest));
+                    .update_draft(|d| d.set_destination_for_site(matched_site, dest));
+                PluginTask::none()
+            }
+            QuickReplyMessage::DestinationOptionSelected { site, destination } => {
+                tabs.entry_or_default(target_id, is_priv)
+                    .update_draft(|d| d.set_destination_for_site(site, destination));
                 PluginTask::none()
             }
             QuickReplyMessage::TogglePreviewMode => {
@@ -1016,8 +1327,10 @@ impl ChanCore {
                 PluginTask::none()
             }
             QuickReplyMessage::ToggleSage => {
+                let target_site = self.effective_draft_site_id(tabs, topo, target_id);
+                let caps = self.repo.capabilities(&target_site, None);
                 tabs.entry_or_default(target_id, is_priv)
-                    .update_draft(|d| d.toggle_sage());
+                    .update_draft(|d| d.toggle_sage_for_site(&caps));
                 PluginTask::none()
             }
             QuickReplyMessage::SubjectChanged(val) => {
@@ -1094,20 +1407,57 @@ impl ChanCore {
                 if opts.is_empty() {
                     return PluginTask::none();
                 }
+                let resolved_board = if board_code.trim().is_empty()
+                    || crate::model::api::BoardSpec::is_multiboard_code(&board_code)
+                {
+                    opts.iter()
+                        .find(|o| o.destination.thread_no() == Some(thread_no))
+                        .map(|o| o.destination.board_code().to_string())
+                        .or_else(|| {
+                            tabs.get(target_id)
+                                .and_then(|s| s.board_data())
+                                .and_then(|idx| {
+                                    idx.threads.iter().find_map(|t| {
+                                        let op = t.op()?;
+                                        (op.no == thread_no || t.find_post(post_no).is_some())
+                                            .then(|| op.effective_board("").to_string())
+                                    })
+                                })
+                                .filter(|b| !b.is_empty())
+                        })
+                        .unwrap_or_else(|| {
+                            opts.first()
+                                .map(|o| o.destination.board_code().to_string())
+                                .unwrap_or(board_code)
+                        })
+                } else {
+                    board_code
+                };
+
                 let default_dest = self.default_post_destination(tabs, topo, target_id);
                 let default_name = self.settings.default_post_name.clone();
                 let reply_candidate = PostDestination::Reply {
-                    board_code: board_code.trim_matches('/').to_string(),
+                    board_code: resolved_board.trim_matches('/').to_string(),
                     thread_no,
                 };
-                let effective_thread_no = if opts
+                let matched_reply_opt = opts
                     .iter()
-                    .any(|o| o.destination.same_target(&reply_candidate))
-                {
+                    .find(|o| o.destination.same_target(&reply_candidate));
+                let effective_thread_no = if matched_reply_opt.is_some() {
                     thread_no
                 } else {
                     0
                 };
+                let target_site = matched_reply_opt
+                    .map(|o| o.site.clone())
+                    .or_else(|| {
+                        default_dest.as_ref().and_then(|dd| {
+                            opts.iter()
+                                .find(|o| o.destination.same_target(dd))
+                                .map(|o| o.site.clone())
+                        })
+                    })
+                    .unwrap_or_else(|| self.tab_site_id(topo, Some(target_id)));
                 {
                     let state = tabs.entry_or_default(target_id, is_priv);
                     let auto_set = !state.draft().is_open || state.draft().is_content_empty();
@@ -1115,11 +1465,13 @@ impl ChanCore {
                         || (auto_set && effective_thread_no == 0))
                         && let Some(dest) = default_dest
                     {
-                        state.update_draft(|d| d.set_destination(dest));
+                        state.update_draft(|d| d.set_destination_for_site(target_site.clone(), dest));
+                    } else if auto_set && effective_thread_no > 0 {
+                        state.update_draft(|d| d.destination_site = Some(target_site.clone()));
                     }
                     state.quote_post_with_context_into_draft(
                         post_no,
-                        &board_code,
+                        &resolved_board,
                         effective_thread_no,
                         None,
                         &default_name,
@@ -1131,15 +1483,26 @@ impl ChanCore {
                 prep_task
             }
             QuickReplyMessage::FilePathChanged(path_str) => {
+                let target_site = self.effective_draft_site_id(tabs, topo, target_id);
+                let caps = self.repo.capabilities(&target_site, None);
+                tabs.entry_or_default(target_id, is_priv)
+                    .update_draft(|d| d.set_file_path_input(&path_str, caps.max_attachments_per_post));
+                PluginTask::none()
+            }
+            QuickReplyMessage::AddAttachmentPath(path_str) => {
                 let trimmed = path_str.trim();
-                tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
-                    d.clipboard_image_png = None;
-                    if trimmed.is_empty() {
-                        d.file_path = None;
-                    } else {
-                        d.file_path = Some(PathBuf::from(trimmed));
-                    }
-                });
+                if !trimmed.is_empty() {
+                    let target_site = self.effective_draft_site_id(tabs, topo, target_id);
+                    let caps = self.repo.capabilities(&target_site, None);
+                    tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                        if d.add_attachment(
+                            DraftAttachment::from_path(PathBuf::from(trimmed)),
+                            caps.max_attachments_per_post,
+                        ) {
+                            d.pending_file_path_input.clear();
+                        }
+                    });
+                }
                 PluginTask::none()
             }
             QuickReplyMessage::BrowseFile => {
@@ -1150,7 +1513,10 @@ impl ChanCore {
                     "Select Media Attachment",
                     start,
                     "Media Files",
-                    ["png", "jpg", "jpeg", "gif", "webp", "webm", "mp4", "pdf"],
+                    [
+                        "png", "jpg", "jpeg", "gif", "webp", "bmp", "ogg", "webm", "mp4", "txt",
+                        "pdf",
+                    ],
                     move |path_opt| {
                         Message::QuickReplyForTab(
                             target_id,
@@ -1162,18 +1528,32 @@ impl ChanCore {
             }
             QuickReplyMessage::FilePicked(path_opt) => {
                 if let Some(p) = path_opt {
+                    let target_site = self.effective_draft_site_id(tabs, topo, target_id);
+                    let caps = self.repo.capabilities(&target_site, None);
                     tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
-                        d.clipboard_image_png = None;
-                        d.file_path = Some(p);
+                        let _ = d.add_attachment(
+                            DraftAttachment::from_path(p),
+                            caps.max_attachments_per_post,
+                        );
                     });
                 }
                 PluginTask::none()
             }
-            QuickReplyMessage::ClearAttachment => {
+            QuickReplyMessage::RemoveAttachment(idx) => {
                 tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
-                    d.file_path = None;
-                    d.clipboard_image_png = None;
+                    let _ = d.remove_attachment(idx);
                 });
+                PluginTask::none()
+            }
+            QuickReplyMessage::MoveAttachment { from, to } => {
+                tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
+                    let _ = d.move_attachment(from, to);
+                });
+                PluginTask::none()
+            }
+            QuickReplyMessage::ClearAttachment => {
+                tabs.entry_or_default(target_id, is_priv)
+                    .update_draft(|d| d.clear_attachments());
                 PluginTask::none()
             }
             QuickReplyMessage::ToggleSpoiler(val) => {
@@ -1188,10 +1568,16 @@ impl ChanCore {
             }
             QuickReplyMessage::ClipboardPngPicked(png_bytes) => {
                 if !png_bytes.is_empty() {
+                    let target_site = self.effective_draft_site_id(tabs, topo, target_id);
+                    let caps = self.repo.capabilities(&target_site, None);
                     tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
-                        d.clipboard_image_png = Some(png_bytes);
-                        d.file_path = Some(virtual_clipboard_filename());
-                        d.status_info = Some("✓ Attached image from clipboard".to_string());
+                        let fname = next_clipboard_filename(d, caps.max_attachments_per_post);
+                        if d.add_attachment(
+                            DraftAttachment::from_clipboard_png(fname, png_bytes),
+                            caps.max_attachments_per_post,
+                        ) {
+                            d.status_info = Some("✓ Attached image from clipboard".to_string());
+                        }
                     });
                 }
                 PluginTask::none()
@@ -1205,10 +1591,16 @@ impl ChanCore {
                     }) = self.last_clipboard_payload
                     && let Ok(png_bytes) = encode_rgba_to_png(width, height, rgba)
                 {
+                    let target_site = self.effective_draft_site_id(tabs, topo, target_id);
+                    let caps = self.repo.capabilities(&target_site, None);
                     tabs.entry_or_default(target_id, is_priv).update_draft(|d| {
-                        d.clipboard_image_png = Some(png_bytes);
-                        d.file_path = Some(virtual_clipboard_filename());
-                        d.status_info = Some("✓ Attached image from clipboard".to_string());
+                        let fname = next_clipboard_filename(d, caps.max_attachments_per_post);
+                        if d.add_attachment(
+                            DraftAttachment::from_clipboard_png(fname, png_bytes),
+                            caps.max_attachments_per_post,
+                        ) {
+                            d.status_info = Some("✓ Attached image from clipboard".to_string());
+                        }
                     });
                     return PluginTask::none();
                 }
@@ -1298,12 +1690,14 @@ impl ChanCore {
                 PluginTask::none()
             }
             QuickReplyMessage::LoadCaptcha => {
-                let (board_code, thread_no_opt) =
+                let (target_site_id, board_code, thread_no_opt) =
                     match self.resolve_live_posting_target(tabs, topo, target_id) {
                         Ok(target) => target,
                         Err(err_msg) => {
                             tabs.entry_or_default(target_id, is_priv)
-                                .update_draft(|d| d.status_error = Some(err_msg));
+                                .update_draft(|d| {
+                                    d.set_structured_error(err_msg, QuickReplyErrorKind::Generic);
+                                });
                             return PluginTask::none();
                         }
                     };
@@ -1316,23 +1710,382 @@ impl ChanCore {
                     return self.set_captcha_focus_for_tab(tabs, topo, out, target_id, true);
                 }
 
-                let thread_no = thread_no_opt.unwrap_or(0);
-                let ticket = self.cookie_store.captcha_ticket_for_tab(is_priv);
-                let scoped_repo = self.repo.scoped(is_priv);
+                let scoped_repo = self.repo.scoped_for_site(&target_site_id, is_priv);
+                let target_dialect = self.repo.resolve_site(&target_site_id).dialect;
+                let tab_id = target_id;
+                if target_dialect == ChanDialect::LynxChan {
+                    PluginTask::perform(
+                        async move { scoped_repo.fetch_lynxchan_captcha().await },
+                        move |result| {
+                            Message::QuickReplyForTab(
+                                tab_id,
+                                QuickReplyMessage::ImageCaptchaLoaded { tab_id, result },
+                            )
+                        },
+                    )
+                } else {
+                    let thread_no = thread_no_opt.unwrap_or(0);
+                    let ticket = self.cookie_store.captcha_ticket_for_tab(is_priv);
+                    PluginTask::perform(
+                        async move {
+                            scoped_repo
+                                .fetch_captcha_with_ticket(&board_code, thread_no, ticket.as_deref())
+                                .await
+                        },
+                        move |result| {
+                            Message::QuickReplyForTab(
+                                tab_id,
+                                QuickReplyMessage::CaptchaLoaded { tab_id, result },
+                            )
+                        },
+                    )
+                }
+            }
+            QuickReplyMessage::ImageCaptchaLoaded { tab_id, result } => {
+                let tab_priv = self.is_tab_private(tabs, topo, tab_id);
+                if let Ok(ref img_cap) = result
+                    && !img_cap.set_cookies.is_empty()
+                {
+                    let site_id = self.effective_draft_site_id(tabs, topo, tab_id);
+                    let site = self.repo.resolve_site(&site_id);
+                    self.cookie_store.shared().ingest_set_cookie_headers_for_url(
+                        &site.lynxchan_captcha_url(),
+                        &img_cap.set_cookies,
+                        true,
+                        tab_priv,
+                    );
+                    if !tab_priv {
+                        self.cookie_store.save_nonblocking(self.is_sandboxed());
+                    }
+                    self.settings_state.sync_cookies(&self.cookie_store);
+                }
+                let now = Instant::now();
+                let loaded_ok = tabs
+                    .entry_or_default(tab_id, tab_priv)
+                    .update_draft(|d| d.apply_image_captcha_loaded(result, now));
+                if loaded_ok {
+                    return self.set_captcha_focus_for_tab(tabs, topo, out, tab_id, true);
+                }
+                PluginTask::none()
+            }
+            QuickReplyMessage::SolveImageCaptcha => {
+                let target_site_id = self.effective_draft_site_id(tabs, topo, target_id);
+                let (captcha_id, answer) = {
+                    let state = tabs.entry_or_default(target_id, is_priv);
+                    let cid = state
+                        .draft()
+                        .image_text_captcha
+                        .as_ref()
+                        .map(|c| c.captcha_id.clone())
+                        .unwrap_or_default();
+                    let ans = state.draft().captcha_response.trim().to_string();
+                    if cid.is_empty() {
+                        state.update_draft(|d| {
+                            d.set_structured_error(
+                                "Load a CAPTCHA challenge first.",
+                                QuickReplyErrorKind::Generic,
+                            );
+                        });
+                        return PluginTask::none();
+                    }
+                    if ans.is_empty() {
+                        state.update_draft(|d| {
+                            d.set_structured_error(
+                                "Enter the CAPTCHA characters before verifying.",
+                                QuickReplyErrorKind::Generic,
+                            );
+                        });
+                        return PluginTask::none();
+                    }
+                    (cid, ans)
+                };
+                let scoped_repo = self.repo.scoped_for_site(&target_site_id, is_priv);
                 let tab_id = target_id;
                 PluginTask::perform(
-                    async move {
-                        scoped_repo
-                            .fetch_captcha_with_ticket(&board_code, thread_no, ticket.as_deref())
-                            .await
-                    },
+                    async move { scoped_repo.solve_lynxchan_captcha(&captcha_id, &answer).await },
                     move |result| {
                         Message::QuickReplyForTab(
                             tab_id,
-                            QuickReplyMessage::CaptchaLoaded { tab_id, result },
+                            QuickReplyMessage::ImageCaptchaSolved { tab_id, result },
                         )
                     },
                 )
+            }
+            QuickReplyMessage::ImageCaptchaSolved { tab_id, result } => {
+                let tab_priv = self.is_tab_private(tabs, topo, tab_id);
+                match result {
+                    Ok(set_cookies) => {
+                        if !set_cookies.is_empty() {
+                            let site_id = self.effective_draft_site_id(tabs, topo, tab_id);
+                            let site = self.repo.resolve_site(&site_id);
+                            self.cookie_store.shared().ingest_set_cookie_headers_for_url(
+                                &site.lynxchan_solve_captcha_url(),
+                                &set_cookies,
+                                true,
+                                tab_priv,
+                            );
+                            if !tab_priv {
+                                self.cookie_store.save_nonblocking(self.is_sandboxed());
+                            }
+                            self.settings_state.sync_cookies(&self.cookie_store);
+                        }
+                        tabs.entry_or_default(tab_id, tab_priv).update_draft(|d| {
+                            if let Some(ref mut img_cap) = d.image_text_captcha {
+                                img_cap.pre_solved = true;
+                                img_cap.ttl_secs = 3600;
+                            }
+                            d.captcha_loaded_at = Some(Instant::now());
+                            d.clear_error();
+                            d.status_info =
+                                Some("✓ CAPTCHA pre-verified (valid for 1 hour).".to_string());
+                        });
+                    }
+                    Err(err) => {
+                        tabs.entry_or_default(tab_id, tab_priv)
+                            .update_draft(|d| d.apply_write_error(err));
+                    }
+                }
+                PluginTask::none()
+            }
+            QuickReplyMessage::RenewBypass => {
+                let target_site_id = self.effective_draft_site_id(tabs, topo, target_id);
+                let answer = {
+                    let state = tabs.entry_or_default(target_id, is_priv);
+                    let d = state.draft();
+                    let pre = d
+                        .image_text_captcha
+                        .as_ref()
+                        .filter(|c| c.pre_solved)
+                        .map(|c| c.captcha_id.clone());
+                    let ans = pre.unwrap_or_else(|| d.captcha_response.trim().to_string());
+                    if ans.is_empty() {
+                        state.update_draft(|d| {
+                            d.set_structured_error(
+                                "Load and solve the bypass CAPTCHA first.",
+                                QuickReplyErrorKind::Generic,
+                            );
+                        });
+                        return PluginTask::none();
+                    }
+                    ans
+                };
+                let scoped_repo = self.repo.scoped_for_site(&target_site_id, is_priv);
+                let tab_id = target_id;
+                PluginTask::perform(
+                    async move { scoped_repo.renew_lynxchan_bypass(&answer).await },
+                    move |result| {
+                        Message::QuickReplyForTab(
+                            tab_id,
+                            QuickReplyMessage::BypassRenewed { tab_id, result },
+                        )
+                    },
+                )
+            }
+            QuickReplyMessage::BypassRenewed { tab_id, result } => {
+                let tab_priv = self.is_tab_private(tabs, topo, tab_id);
+                match result {
+                    Ok(BypassRenewOutcome::Active { set_cookies }) => {
+                        if !set_cookies.is_empty() {
+                            let site_id = self.effective_draft_site_id(tabs, topo, tab_id);
+                            let site = self.repo.resolve_site(&site_id);
+                            self.cookie_store.shared().ingest_set_cookie_headers_for_url(
+                                &site.lynxchan_renew_bypass_url(),
+                                &set_cookies,
+                                true,
+                                tab_priv,
+                            );
+                            if !tab_priv {
+                                self.cookie_store.save_nonblocking(self.is_sandboxed());
+                            }
+                            self.settings_state.sync_cookies(&self.cookie_store);
+                        }
+                        tabs.entry_or_default(tab_id, tab_priv).update_draft(|d| {
+                            d.block_bypass_state = None;
+                            d.clear_captcha_state();
+                            d.clear_error();
+                            d.status_info =
+                                Some("✓ Block bypass renewed! Click Submit to post.".to_string());
+                        });
+                    }
+                    Ok(BypassRenewOutcome::RequiresBrowserPow {
+                        domain,
+                        open_url,
+                        set_cookies,
+                    }) => {
+                        if !set_cookies.is_empty() {
+                            self.cookie_store.shared().ingest_set_cookie_headers_for_url(
+                                &open_url,
+                                &set_cookies,
+                                true,
+                                tab_priv,
+                            );
+                            if !tab_priv {
+                                self.cookie_store.save_nonblocking(self.is_sandboxed());
+                            }
+                            self.settings_state.sync_cookies(&self.cookie_store);
+                        }
+                        tabs.entry_or_default(tab_id, tab_priv).update_draft(|d| {
+                            d.block_bypass_state = Some(DraftBlockBypassState {
+                                can_renew_via_captcha: false,
+                                domain: domain.clone(),
+                            });
+                            d.clear_captcha_state();
+                            d.set_structured_error(
+                                format!(
+                                    "Attack-mode PoW bypass required on {domain}. Validate bypass in your browser and import cookies."
+                                ),
+                                QuickReplyErrorKind::BrowserClearanceRequired { domain, open_url },
+                            );
+                        });
+                    }
+                    Err(err) => {
+                        tabs.entry_or_default(tab_id, tab_priv)
+                            .update_draft(|d| d.apply_write_error(err));
+                    }
+                }
+                PluginTask::none()
+            }
+            QuickReplyMessage::BypassOpenInBrowser { url } => {
+                out.cross_url_actions.push(CrossUrlRequest {
+                    source_tab: Some(target_id),
+                    url,
+                    mode: CrossUrlMode::ForceExternal,
+                });
+                PluginTask::none()
+            }
+            QuickReplyMessage::BypassImportFromBrowser { domain } => {
+                self.sync_cookie_and_privacy_to_repo();
+                if self.is_sandboxed() || !self.sandbox_browser_dirs.is_empty() {
+                    let report = self.cookie_store.import_browser_dirs_for_domain(
+                        &self.sandbox_browser_dirs,
+                        Some(&domain),
+                        is_priv,
+                    );
+                    return self.handle_quick_reply_message_for_tab(
+                        tabs,
+                        topo,
+                        out,
+                        Some(target_id),
+                        QuickReplyMessage::BypassBrowserCookiesImported {
+                            tab_id: target_id,
+                            domain,
+                            report,
+                        },
+                    );
+                }
+                let specs = self.cookie_store.domain_specs_for_target(Some(&domain));
+                let tab_id = target_id;
+                PluginTask::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            bough_runtime::import_from_local_browsers(&specs, false)
+                        })
+                        .await
+                        .unwrap_or_default()
+                    },
+                    move |report| {
+                        Message::QuickReplyForTab(
+                            tab_id,
+                            QuickReplyMessage::BypassBrowserCookiesImported {
+                                tab_id,
+                                domain,
+                                report,
+                            },
+                        )
+                    },
+                )
+            }
+            QuickReplyMessage::BypassPasteFromClipboard { domain } => {
+                let tab_id = target_id;
+                out.clipboard_reads.push(ClipboardReadRequest::new(
+                    ClipboardReadKind::Text,
+                    move |data| {
+                        Message::QuickReplyForTab(
+                            tab_id,
+                            QuickReplyMessage::BypassClipboardRead {
+                                tab_id,
+                                domain: domain.clone(),
+                                text: data.text,
+                            },
+                        )
+                    },
+                ));
+                PluginTask::none()
+            }
+            QuickReplyMessage::BypassClipboardRead {
+                tab_id,
+                domain,
+                text,
+            } => {
+                let tab_priv = self.is_tab_private(tabs, topo, tab_id);
+                let Some(raw) = text.filter(|s| !s.trim().is_empty()) else {
+                    tabs.entry_or_default(tab_id, tab_priv).update_draft(|d| {
+                        d.set_structured_error(
+                            "Clipboard did not contain cookies or headers.",
+                            QuickReplyErrorKind::Generic,
+                        );
+                    });
+                    return PluginTask::none();
+                };
+                let (count, _) =
+                    self.cookie_store
+                        .import_for_domain_with_privacy(&raw, Some(&domain), tab_priv);
+                if count == 0 {
+                    tabs.entry_or_default(tab_id, tab_priv).update_draft(|d| {
+                        d.set_structured_error(
+                            format!("No matching cookies found in clipboard for {domain}."),
+                            QuickReplyErrorKind::Generic,
+                        );
+                    });
+                    return PluginTask::none();
+                }
+                if !tab_priv {
+                    self.cookie_store.save_nonblocking(self.is_sandboxed());
+                }
+                self.settings_state.sync_cookies(&self.cookie_store);
+                tabs.entry_or_default(tab_id, tab_priv).update_draft(|d| {
+                    d.block_bypass_state = None;
+                    d.clear_error();
+                    d.status_info = Some(format!(
+                        "✓ Imported {count} cookie(s) for {domain}! Ready to submit."
+                    ));
+                });
+                PluginTask::none()
+            }
+            QuickReplyMessage::BypassBrowserCookiesImported {
+                tab_id,
+                domain,
+                report,
+            } => {
+                let tab_priv = self.is_tab_private(tabs, topo, tab_id);
+                let specs = self.cookie_store.domain_specs_for_target(Some(&domain));
+                let filtered = report.batch.filtered_to_specs(&specs);
+                let applied = self
+                    .cookie_store
+                    .shared()
+                    .apply_import_batch_with_privacy(&filtered, tab_priv);
+                let total = report.imported_count.max(applied);
+                if total > 0 {
+                    if !tab_priv {
+                        self.cookie_store.save_nonblocking(self.is_sandboxed());
+                    }
+                    self.settings_state.sync_cookies(&self.cookie_store);
+                    tabs.entry_or_default(tab_id, tab_priv).update_draft(|d| {
+                        d.block_bypass_state = None;
+                        d.clear_error();
+                        d.status_info = Some(format!(
+                            "✓ Imported {total} browser cookie(s) for {domain}! Ready to submit."
+                        ));
+                    });
+                } else {
+                    tabs.entry_or_default(tab_id, tab_priv).update_draft(|d| {
+                        d.set_structured_error(
+                            format!("No browser cookies found for {domain}."),
+                            QuickReplyErrorKind::Generic,
+                        );
+                    });
+                }
+                PluginTask::none()
             }
             QuickReplyMessage::CaptchaLoaded { tab_id, result } => {
                 let tab_priv = self.is_tab_private(tabs, topo, tab_id);
@@ -1384,34 +2137,47 @@ impl ChanCore {
                 PluginTask::none()
             }
             QuickReplyMessage::Submit => {
-                let (board_code, thread_no_opt) =
+                let (target_site_id, board_code, thread_no_opt) =
                     match self.resolve_live_posting_target(tabs, topo, target_id) {
                         Ok(target) => target,
                         Err(err_msg) => {
                             tabs.entry_or_default(target_id, is_priv)
-                                .update_draft(|d| d.status_error = Some(err_msg));
+                                .update_draft(|d| {
+                                    d.set_structured_error(err_msg, QuickReplyErrorKind::Generic);
+                                });
                             return PluginTask::none();
                         }
                     };
                 let is_new_thread = thread_no_opt.is_none();
-                let pwd = self.settings.deletion_password.clone();
+                let caps = self.repo.capabilities(&target_site_id, Some(&board_code));
+                let pwd = caps.cap_deletion_password(&self.settings.deletion_password);
 
                 let Some((req, subject_copy, comment_copy)) = tabs
                     .entry_or_default(target_id, is_priv)
-                    .update_draft(|d| d.prepare_submission(&board_code, thread_no_opt, &pwd))
+                    .update_draft(|d| {
+                        d.prepare_submission_for_site(
+                            &target_site_id,
+                            &caps,
+                            &board_code,
+                            thread_no_opt,
+                            &pwd,
+                        )
+                    })
                 else {
                     return PluginTask::none();
                 };
 
-                let scoped_repo = self.repo.scoped(is_priv);
+                let scoped_repo = self.repo.scoped_for_site(&target_site_id, is_priv);
                 let tab_id = target_id;
+                let site_for_msg = target_site_id;
                 PluginTask::perform(
-                    async move { scoped_repo.submit_post(&req).await },
+                    async move { scoped_repo.submit_post_structured(&req).await },
                     move |result| {
                         Message::QuickReplyForTab(
                             tab_id,
-                            QuickReplyMessage::PostSubmitted {
+                            QuickReplyMessage::SitePostSubmitted {
                                 tab_id,
+                                site_id: site_for_msg,
                                 is_new_thread,
                                 password: pwd,
                                 subject: subject_copy,
@@ -1430,11 +2196,57 @@ impl ChanCore {
                 comment,
                 result,
             } => {
+                let site_id = self.effective_draft_site_id(tabs, topo, tab_id);
+                let site = self.repo.resolve_site(&site_id);
+                let mapped = result.map_err(|raw_err| {
+                    match crate::model::draft::classify_raw_posting_error(&raw_err, &site) {
+                        QuickReplyErrorKind::EmailVerificationRequired => {
+                            PostWriteError::EmailVerificationRequired { message: raw_err }
+                        }
+                        QuickReplyErrorKind::BrowserClearanceRequired { domain, open_url } => {
+                            PostWriteError::BrowserClearanceRequired {
+                                domain,
+                                open_url,
+                                message: raw_err,
+                            }
+                        }
+                        QuickReplyErrorKind::Generic => PostWriteError::Message(raw_err),
+                    }
+                });
+                self.handle_quick_reply_message_for_tab(
+                    tabs,
+                    topo,
+                    out,
+                    Some(tab_id),
+                    QuickReplyMessage::SitePostSubmitted {
+                        tab_id,
+                        site_id,
+                        is_new_thread,
+                        password,
+                        subject,
+                        comment,
+                        result: mapped,
+                    },
+                )
+            }
+            QuickReplyMessage::SitePostSubmitted {
+                tab_id,
+                site_id,
+                is_new_thread,
+                password,
+                subject,
+                comment,
+                result,
+            } => {
                 let tab_priv = self.is_tab_private(tabs, topo, tab_id);
+                let caps = self.repo.capabilities(&site_id, None);
+                let effective_pwd = caps.cap_deletion_password(&password);
                 match result {
                     Ok(outcome) => {
                         if !outcome.set_cookies.is_empty() {
-                            self.cookie_store.ingest_response_cookies_for_tab(
+                            let site = self.repo.resolve_site(&site_id);
+                            self.cookie_store.shared().ingest_set_cookie_headers_for_url(
+                                &site.site_origin_url(),
                                 &outcome.set_cookies,
                                 true,
                                 tab_priv,
@@ -1456,17 +2268,17 @@ impl ChanCore {
                                 crate::model::repository::ChanRepository::clean_board(
                                     &outcome.board,
                                 );
-                            let scoped_persist = self.repo.scoped(tab_priv);
+                            let scoped_persist = self.repo.scoped_for_site(&site_id, tab_priv);
                             let (has_board_in_ram, shared_arc) =
                                 scoped_persist.record_user_post_in_ram(
                                     &outcome.board,
                                     outcome.post_no,
-                                    &password,
+                                    &effective_pwd,
                                 );
                             if !tab_priv {
                                 let board_for_db = outcome.board.clone();
                                 let post_no_for_db = outcome.post_no;
-                                let pwd_for_db = password.clone();
+                                let pwd_for_db = effective_pwd.clone();
                                 post_tasks.push(PluginTask::perform(
                                     async move {
                                         scoped_persist
@@ -1488,6 +2300,9 @@ impl ChanCore {
                             for other_id in other_ids {
                                 let other_priv = self.is_tab_private(tabs, topo, other_id);
                                 if other_priv != tab_priv {
+                                    continue;
+                                }
+                                if self.tab_site_id(topo, Some(other_id)) != site_id {
                                     continue;
                                 }
                                 let matches_board = match Self::tab_kind(topo, other_id) {
@@ -1512,7 +2327,7 @@ impl ChanCore {
                                         state.record_live_you_post(
                                             Some(&outcome.board),
                                             outcome.post_no,
-                                            &password,
+                                            &effective_pwd,
                                         );
                                         if !tab_priv && !has_board_in_ram {
                                             state.set_you_posts_loaded(false);
@@ -1521,7 +2336,7 @@ impl ChanCore {
                                         state.update_cross_board_you_post(
                                             &clean_b,
                                             outcome.post_no,
-                                            Some(password.clone()),
+                                            Some(effective_pwd.clone()),
                                             shared_arc.clone(),
                                         );
                                     }
@@ -1531,7 +2346,7 @@ impl ChanCore {
 
                         let keep_open = tabs.get(tab_id).is_some_and(|s| s.draft().keep_open);
                         tabs.entry_or_default(tab_id, tab_priv)
-                            .apply_submission_outcome(Ok(&outcome), &password, keep_open);
+                            .apply_submission_outcome(Ok(&outcome), &effective_pwd, keep_open);
 
                         if !keep_open {
                             Self::close_quick_reply_panel_for_tab(out, tab_id);
@@ -1543,8 +2358,9 @@ impl ChanCore {
                                 &subject,
                                 &comment,
                             );
-                            post_tasks.push(self.open_child_thread_tab_from(
+                            post_tasks.push(self.open_child_thread_tab_from_site(
                                 Some(tab_id),
+                                site_id,
                                 out,
                                 outcome.board,
                                 outcome.thread_no,
@@ -1573,9 +2389,11 @@ impl ChanCore {
                         }
                         PluginTask::batch(post_tasks)
                     }
-                    Err(err) => {
-                        tabs.entry_or_default(tab_id, tab_priv)
-                            .apply_submission_outcome(Err(err), &password, false);
+                    Err(write_err) => {
+                        let raw_msg = write_err.message().to_string();
+                        let state = tabs.entry_or_default(tab_id, tab_priv);
+                        state.apply_submission_outcome(Err(raw_msg), &effective_pwd, false);
+                        state.update_draft(|d| d.apply_write_error(write_err));
                         PluginTask::none()
                     }
                 }
@@ -1585,7 +2403,9 @@ impl ChanCore {
                 board_code,
                 has_file,
             } => {
-                let default_pwd = self.settings.deletion_password.clone();
+                let site_id = self.tab_site_id(topo, Some(target_id));
+                let caps = self.repo.capabilities(&site_id, None);
+                let default_pwd = caps.cap_deletion_password(&self.settings.deletion_password);
                 let tab_kind = Self::tab_kind(topo, target_id);
                 let state = tabs.entry_or_default(target_id, is_priv);
                 let (actual_board, actual_has_file) = tab_kind
@@ -1599,6 +2419,12 @@ impl ChanCore {
                     actual_has_file,
                     &default_pwd,
                 );
+                if let Some(cur_pwd) = state.delete_confirm().map(|d| d.password.clone()) {
+                    let capped = caps.cap_deletion_password(&cur_pwd);
+                    if capped != cur_pwd {
+                        state.set_delete_password(capped);
+                    }
+                }
                 out.focus_target = Some(FocusTarget::PluginInput {
                     role: PluginInputRole::ConfirmationSecret,
                     select_all: false,
@@ -1611,24 +2437,57 @@ impl ChanCore {
                 PluginTask::none()
             }
             QuickReplyMessage::DeletePasswordChanged(pwd) => {
+                let site_id = self.tab_site_id(topo, Some(target_id));
+                let caps = self.repo.capabilities(&site_id, None);
+                let capped: String = pwd
+                    .chars()
+                    .take(caps.max_deletion_password_chars)
+                    .collect();
                 tabs.entry_or_default(target_id, is_priv)
-                    .set_delete_password(pwd);
+                    .set_delete_password(capped);
                 PluginTask::none()
             }
             QuickReplyMessage::ConfirmDelete { image_only } => {
-                let Some(req) = tabs
-                    .entry_or_default(target_id, is_priv)
-                    .prepare_delete_request(image_only)
-                else {
-                    return PluginTask::none();
+                let tab_kind = Self::tab_kind(topo, target_id);
+                let mut req = {
+                    let Some(r) = tabs
+                        .entry_or_default(target_id, is_priv)
+                        .prepare_delete_request(image_only)
+                    else {
+                        return PluginTask::none();
+                    };
+                    r
                 };
                 let post_no = req.post_no;
+                let resolved_ctx = tab_kind
+                    .as_ref()
+                    .and_then(|k| {
+                        tabs.get(target_id)
+                            .and_then(|s| s.post_with_context_by_no(k, post_no))
+                            .map(|(p, t_no, _b)| (p.site_id.clone(), Some(t_no)))
+                    })
+                    .or_else(|| match tab_kind {
+                        Some(TabKind::View(ref r @ ChanRoute::Thread { thread_no, .. })) => {
+                            Some((Some(self.route_site_id(r)), Some(thread_no)))
+                        }
+                        _ => None,
+                    });
+                let site_id = resolved_ctx
+                    .as_ref()
+                    .and_then(|(s, _)| s.clone())
+                    .unwrap_or_else(|| self.tab_site_id(topo, Some(target_id)));
+                let thread_no_opt = resolved_ctx.and_then(|(_, t)| t);
+                let caps = self.repo.capabilities(&site_id, Some(&req.board));
+                req.password = caps.cap_deletion_password(&req.password);
+                if !caps.supports_file_only_delete {
+                    req.image_only = false;
+                }
                 let board_code = req.board.clone();
                 let actual_img_only = req.image_only;
-                let scoped_repo = self.repo.scoped(is_priv);
+                let scoped_repo = self.repo.scoped_for_site(&site_id, is_priv);
                 let tab_id = target_id;
                 PluginTask::perform(
-                    async move { scoped_repo.delete_post(&req).await },
+                    async move { scoped_repo.delete_post_in_thread(&req, thread_no_opt).await },
                     move |result| {
                         Message::QuickReplyForTab(
                             tab_id,
@@ -1745,7 +2604,7 @@ impl ChanCore {
             }
             QuickReplyMessage::DismissStatusError => {
                 tabs.entry_or_default(target_id, is_priv)
-                    .update_draft(|d| d.status_error = None);
+                    .update_draft(|d| d.clear_error());
                 PluginTask::none()
             }
         }

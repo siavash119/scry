@@ -222,6 +222,62 @@ impl ChanCookieStore {
         self.has_active_pass()
     }
 
+    /// Returns `true` if paid 4chan Pass cookies are active for `site` (strictly `ChanDialect::FourChan`)
+    /// under `is_private` tab rules.
+    pub fn has_active_fourchan_pass_for_site(&self, site: &ChanSite, is_private: bool) -> bool {
+        if site.dialect != crate::model::api::ChanDialect::FourChan {
+            return false;
+        }
+        if is_private && !self.shared.use_account_cookies_in_private_tabs() {
+            return false;
+        }
+        let domain = site.primary_cookie_domain();
+        self.shared.read(|store| {
+            let Some(jar) = store.origins.get(&domain) else {
+                return false;
+            };
+            let has_pass_id = jar
+                .cookies
+                .get("pass_id")
+                .is_some_and(|c| !c.value.trim().is_empty() && c.value != "0" && c.value != "deleted");
+            let pass_enabled = jar
+                .cookies
+                .get("pass_enabled")
+                .map(|c| c.value == "1" || c.value.eq_ignore_ascii_case("true"))
+                .unwrap_or(true);
+            has_pass_id && pass_enabled
+        })
+    }
+
+    /// Reads a cookie value for a specific `domain` (checking ephemeral `private_overlay` first when `is_private`).
+    pub fn cookie_value_for_domain(
+        &self,
+        domain: &str,
+        name: &str,
+        is_private: bool,
+    ) -> Option<String> {
+        let norm = bough_core::normalize_cookie_domain(domain);
+        let key = name.trim();
+        self.shared.read(|store| {
+            if is_private
+                && let Some(ov_jar) = store.private_overlay.get(&norm)
+                && let Some(c) = ov_jar.get(key)
+            {
+                return Some(c.value.clone());
+            }
+            store
+                .origins
+                .get(&norm)
+                .and_then(|jar| jar.cookies.get(key))
+                .filter(|c| {
+                    !is_private
+                        || c.class == CookieClass::Access
+                        || self.shared.use_account_cookies_in_private_tabs()
+                })
+                .map(|c| c.value.clone())
+        })
+    }
+
     /// Returns `true` if 4chan's `4chan_pass` posting/email-verification cookie is present.
     pub fn has_posting_cookie(&self) -> bool {
         self.chan_cookie_value("4chan_pass")

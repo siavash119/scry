@@ -25,76 +25,19 @@ use crate::egui_view::state::{
 use crate::egui_view::{
     egui_plugin_input_id, ui_toolbar_button, ui_toolbar_disabled_button, ui_toolbar_toggle_button,
 };
-use crate::model::api::CaptchaChallenge;
 use crate::model::api::post::annotate_you_quotes;
-use crate::model::draft::{DeleteConfirmationState, PostDestination};
+use crate::model::api::{CaptchaChallenge, ImageTextCaptcha};
+use crate::model::draft::{
+    CaptchaPrompt, CaptchaTtlUrgency, DeleteConfirmationState, PostDestination,
+    QuickReplyAttachmentSpec, QuickReplyRecoveryAction, QuickReplyViewSpec,
+    format_quick_reply_header_title,
+};
 use crate::model::tab::{ChanRoute, TabKind};
 
 pub const QUICK_REPLY_COMMENT_MIN_HEIGHT: f32 = 110.0;
 
 pub fn quick_reply_header_title(destination: Option<&PostDestination>, tab_kind: &TabKind) -> String {
-    if let Some(dest) = destination {
-        return match dest {
-            PostDestination::Reply {
-                board_code,
-                thread_no,
-            } => format!("✏ Reply — /{}/ #{}", board_code.trim_matches('/'), thread_no),
-            PostDestination::NewThread { board_code } => {
-                format!("✏ New Thread — /{}/", board_code.trim_matches('/'))
-            }
-        };
-    }
-    match tab_kind {
-        TabKind::View(ChanRoute::Thread {
-            board_code,
-            thread_no,
-            ..
-        }) => format!("✏ Reply — /{}/ #{}", board_code.trim_matches('/'), thread_no),
-        TabKind::View(ChanRoute::Board { board_code, .. })
-        | TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
-            format!("✏ New Thread — /{}/", board_code.trim_matches('/'))
-        }
-        TabKind::Container => "✏ Reply — Container".to_string(),
-        _ => "✏ Quick Reply".to_string(),
-    }
-}
-
-fn compute_preferred_docked_height(
-    draft: &crate::model::draft::PostDraft,
-    is_new_thread: bool,
-    has_active_pass: bool,
-) -> f32 {
-    let mut h = QUICK_REPLY_MIN_HEIGHT;
-    if is_new_thread || draft.show_subject || !draft.subject.is_empty() {
-        h += 30.0;
-    }
-    if !has_active_pass
-        && let Some(ref ch) = draft.captcha_challenge
-        && !ch.is_noop()
-    {
-        if !ch.tasks.is_empty() {
-            h += 255.0;
-        } else {
-            h += 205.0;
-        }
-    }
-    if let Some(ref err) = draft.status_error {
-        let low = err.to_ascii_lowercase();
-        if low.contains("verify")
-            || low.contains("e-mail")
-            || low.contains("email")
-            || low.contains("signin")
-            || low.contains("blocked")
-        {
-            h += 95.0;
-        } else {
-            h += 48.0;
-        }
-    }
-    if draft.status_info.is_some() {
-        h += 40.0;
-    }
-    h.min(800.0)
+    format_quick_reply_header_title(destination, None, None, tab_kind)
 }
 
 /// Computes window metadata for the Quick Reply `DockablePanel` when `panel_key == QUICK_REPLY_PANEL_KEY`.
@@ -104,35 +47,11 @@ pub(crate) fn quick_reply_panel_meta(
     target_tab: Option<TabId>,
 ) -> Option<EguiPanelMeta> {
     let tid = target_tab?;
-    let session = snap.tab(tid)?;
-    if !session.draft().is_open {
-        return None;
-    }
-    let (_options, selected_destination) =
-        core.view_post_destinations(snap.tabs, snap.topology(), tid);
-    let tab_kind = ChanCore::tab_kind(snap.topology(), tid).unwrap_or(TabKind::Blank);
-    let effective_dest = selected_destination
-        .as_ref()
-        .map(|o| &o.destination)
-        .or(session.draft().destination.as_ref());
-    let is_new_thread = effective_dest
-        .map(PostDestination::is_new_thread)
-        .unwrap_or_else(|| {
-            matches!(
-                tab_kind,
-                TabKind::View(ChanRoute::Board { .. }) | TabKind::View(ChanRoute::Catalog { .. })
-            )
-        });
-    let pref_h = compute_preferred_docked_height(
-        session.draft(),
-        is_new_thread,
-        core.cookie_store.has_active_pass(),
-    );
-    let title = quick_reply_header_title(effective_dest, &tab_kind);
+    let spec = core.project_quick_reply_view_spec(snap.tabs, snap.topology(), tid)?;
     Some(
-        EguiPanelMeta::new(title)
+        EguiPanelMeta::new(spec.header_title)
             .with_min_size(QUICK_REPLY_MIN_WIDTH, QUICK_REPLY_MIN_HEIGHT)
-            .with_preferred_docked_height(pref_h)
+            .with_preferred_docked_height(spec.preferred_docked_height)
             .with_window_instance("post"),
     )
 }
@@ -151,60 +70,60 @@ fn qr_role_id(role: PluginInputRole, tab_id: TabId, is_active_tab: bool) -> Id {
 
 fn compute_bottom_layout_sig(
     draft: &crate::model::draft::PostDraft,
-    has_active_pass: bool,
+    spec: &QuickReplyViewSpec,
     inner_w: f32,
 ) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    has_active_pass.hash(&mut h);
     draft.is_loading_captcha.hash(&mut h);
     draft.is_submitting.hash(&mut h);
-    (draft.file_path.is_some() || draft.clipboard_image_png.is_some()).hash(&mut h);
-    if let Some(ref ch) = draft.captcha_challenge {
+    spec.capabilities.max_attachments_per_post.hash(&mut h);
+    spec.attachments.len().hash(&mut h);
+    match &spec.captcha_prompt {
+        CaptchaPrompt::NotRequired { reason } => {
+            0u8.hash(&mut h);
+            reason.hash(&mut h);
+        }
+        CaptchaPrompt::FourChanTwister { challenge } => {
+            1u8.hash(&mut h);
+            if let Some(ch) = challenge {
+                true.hash(&mut h);
+                ch.tasks.len().hash(&mut h);
+                ch.img_height.hash(&mut h);
+            } else {
+                false.hash(&mut h);
+            }
+        }
+        CaptchaPrompt::ImageText { challenge } => {
+            2u8.hash(&mut h);
+            if let Some(ch) = challenge {
+                true.hash(&mut h);
+                ch.height.hash(&mut h);
+                ch.pre_solved.hash(&mut h);
+            } else {
+                false.hash(&mut h);
+            }
+        }
+        CaptchaPrompt::BlockBypassRequired {
+            can_renew_via_captcha,
+            domain,
+            challenge,
+        } => {
+            3u8.hash(&mut h);
+            can_renew_via_captcha.hash(&mut h);
+            domain.hash(&mut h);
+            challenge.is_some().hash(&mut h);
+        }
+    }
+    if let Some(ref banner) = spec.error_banner {
         true.hash(&mut h);
-        ch.is_noop().hash(&mut h);
-        ch.tasks.len().hash(&mut h);
-        ch.img_height.hash(&mut h);
+        banner.message.hash(&mut h);
+        banner.actions.len().hash(&mut h);
     } else {
         false.hash(&mut h);
     }
-    draft.status_error.hash(&mut h);
-    draft.status_info.hash(&mut h);
+    spec.info_banner.hash(&mut h);
     ((inner_w as i32) / 8).hash(&mut h);
     h.finish()
-}
-
-fn estimate_min_bottom_height(
-    draft: &crate::model::draft::PostDraft,
-    has_active_pass: bool,
-) -> f32 {
-    let mut h = 116.0_f32;
-    if !has_active_pass
-        && let Some(ref ch) = draft.captcha_challenge
-        && !ch.is_noop()
-    {
-        if !ch.tasks.is_empty() {
-            h += 240.0;
-        } else {
-            h += 190.0;
-        }
-    }
-    if let Some(ref err) = draft.status_error {
-        let low = err.to_ascii_lowercase();
-        if low.contains("verify")
-            || low.contains("e-mail")
-            || low.contains("email")
-            || low.contains("signin")
-            || low.contains("blocked")
-        {
-            h += 85.0;
-        } else {
-            h += 42.0;
-        }
-    }
-    if draft.status_info.is_some() {
-        h += 36.0;
-    }
-    h
 }
 
 /// Renders the Quick Reply / New Thread composer inside a docked (`egui::Window`) or detached
@@ -225,13 +144,18 @@ pub(crate) fn render_quick_reply_panel(
         return None;
     }
 
+    let spec = core.project_quick_reply_view_spec(snap.tabs, snap.topology(), tid)?;
+
     let p = *palette;
     let draft = session.draft();
-    if draft.clipboard_image_png.is_none() {
+    if !spec.attachments.iter().any(|a| a.is_clipboard_png) {
         tab_cache.qr_clipboard_preview_tex = None;
     }
     if draft.captcha_challenge.is_none() {
         tab_cache.qr_captcha_textures = None;
+    }
+    if draft.image_text_captcha.is_none() {
+        tab_cache.qr_image_captcha_tex = None;
     }
 
     let (pasted_texts, ctrl_v_key) = ui.input(|i| {
@@ -286,33 +210,14 @@ pub(crate) fn render_quick_reply_panel(
         .active_tab
         .is_none_or(|active| active == tid);
 
-    let (destination_options, selected_destination) =
-        core.view_post_destinations(snap.tabs, snap.topology(), tid);
-    let tab_kind = ChanCore::tab_kind(snap.topology(), tid).unwrap_or(TabKind::Blank);
-    let effective_dest = selected_destination
-        .as_ref()
-        .map(|o| &o.destination)
-        .or(draft.destination.as_ref());
-    let is_new_thread = effective_dest
-        .map(PostDestination::is_new_thread)
-        .unwrap_or_else(|| {
-            matches!(
-                tab_kind,
-                TabKind::View(ChanRoute::Board { .. }) | TabKind::View(ChanRoute::Catalog { .. })
-            )
-        });
-    let is_dead_target = selected_destination.as_ref().is_some_and(|o| o.is_dead);
-    let pref_h = compute_preferred_docked_height(
-        draft,
-        is_new_thread,
-        core.cookie_store.has_active_pass(),
-    );
+    let is_new_thread = spec.is_new_thread;
+    let is_dead_target = spec.is_dead_target;
+    let pref_h = spec.preferred_docked_height;
     if !is_detached && (tab_cache.qr_last_docked_pref_h - pref_h).abs() > 1.0 {
         tab_cache.qr_last_docked_pref_h = pref_h;
         ui.ctx().request_discard("quick_reply_docked_pref_height_changed");
     }
-    let header_title = quick_reply_header_title(effective_dest, &tab_kind);
-    let meta = EguiPanelMeta::new(header_title)
+    let meta = EguiPanelMeta::new(spec.header_title.clone())
         .with_min_size(QUICK_REPLY_MIN_WIDTH, QUICK_REPLY_MIN_HEIGHT)
         .with_preferred_docked_height(pref_h)
         .with_window_instance("post");
@@ -329,7 +234,8 @@ pub(crate) fn render_quick_reply_panel(
                 let top_start_y = ui.cursor().min.y;
 
                 // Row 1: PostDestination ComboBox + Keep Open toggle (wraps cleanly when narrow)
-                let sel_label = selected_destination
+                let sel_label = spec
+                    .selected_destination
                     .as_ref()
                     .map(|o| o.label.as_str())
                     .unwrap_or("Select post destination...");
@@ -363,12 +269,15 @@ pub(crate) fn render_quick_reply_panel(
                                             RichText::new(sel_label).size(12.0).color(sel_color),
                                         )
                                         .show_ui(ui, |ui| {
-                                            for opt in &destination_options {
-                                                let is_sel = selected_destination
+                                            for opt in &spec.destination_options {
+                                                let is_sel = spec
+                                                    .selected_destination
                                                     .as_ref()
                                                     .is_some_and(|cur| {
-                                                        cur.destination
-                                                            .same_target(&opt.destination)
+                                                        cur.site == opt.site
+                                                            && cur
+                                                                .destination
+                                                                .same_target(&opt.destination)
                                                     });
                                                 let fg = if opt.is_dead {
                                                     p.danger
@@ -388,9 +297,10 @@ pub(crate) fn render_quick_reply_panel(
                                                     emit_qr(
                                                         out_messages,
                                                         tid,
-                                                        QuickReplyMessage::DestinationChanged(
-                                                            opt.destination.clone(),
-                                                        ),
+                                                        QuickReplyMessage::DestinationOptionSelected {
+                                                            site: opt.site.clone(),
+                                                            destination: opt.destination.clone(),
+                                                        },
                                                     );
                                                 }
                                             }
@@ -405,10 +315,11 @@ pub(crate) fn render_quick_reply_panel(
                         .truncate()
                         .selected_text(RichText::new(sel_label).size(12.0).color(sel_color))
                         .show_ui(ui, |ui| {
-                            for opt in &destination_options {
-                                let is_sel = selected_destination
-                                    .as_ref()
-                                    .is_some_and(|cur| cur.destination.same_target(&opt.destination));
+                            for opt in &spec.destination_options {
+                                let is_sel = spec.selected_destination.as_ref().is_some_and(|cur| {
+                                    cur.site == opt.site
+                                        && cur.destination.same_target(&opt.destination)
+                                });
                                 let fg = if opt.is_dead { p.danger } else { p.text_primary };
                                 if ui
                                     .selectable_label(
@@ -421,9 +332,10 @@ pub(crate) fn render_quick_reply_panel(
                                     emit_qr(
                                         out_messages,
                                         tid,
-                                        QuickReplyMessage::DestinationChanged(
-                                            opt.destination.clone(),
-                                        ),
+                                        QuickReplyMessage::DestinationOptionSelected {
+                                            site: opt.site.clone(),
+                                            destination: opt.destination.clone(),
+                                        },
                                     );
                                 }
                             }
@@ -438,10 +350,7 @@ pub(crate) fn render_quick_reply_panel(
                 }
 
                 // Row 2: Roomy 50%/50% Name + Options inputs
-                let is_sage = draft
-                    .options
-                    .split_whitespace()
-                    .any(|w| w.eq_ignore_ascii_case("sage"));
+                let is_sage = spec.is_sage;
 
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -480,7 +389,7 @@ pub(crate) fn render_quick_reply_panel(
                 });
 
                 // Row 3: Optional Subject input
-                if is_new_thread || draft.show_subject || !draft.subject.is_empty() {
+                if spec.show_subject_row {
                     let mut subj_val = draft.subject.clone();
                     ui.add(
                         TextEdit::singleline(&mut subj_val)
@@ -500,8 +409,8 @@ pub(crate) fn render_quick_reply_panel(
                 }
 
                 // Row 4: Comment header + Sage / Subj on the left, right-aligned Edit / Preview toggles
-                let line_count = draft.comment.lines().count().max(1);
-                let char_count = draft.comment.chars().count();
+                let line_count = spec.comment_line_count;
+                let char_count = spec.comment_char_count;
                 let (_, ctrl_pt, _, _) = bough_egui::ui_chrome_font_sizes(ui);
                 let btn_pad_x = ui.spacing().button_padding.x * 2.0;
                 let edit_w = ui.fonts_mut(|f| {
@@ -633,14 +542,13 @@ pub(crate) fn render_quick_reply_panel(
                 }
 
             let top_h = (ui.cursor().min.y - top_start_y).max(0.0);
-            let has_pass = core.cookie_store.has_active_pass();
-            let bottom_sig = compute_bottom_layout_sig(draft, has_pass, inner_w);
+            let bottom_sig = compute_bottom_layout_sig(draft, &spec, inner_w);
             let bottom_est = if tab_cache.qr_last_bottom_sig == bottom_sig
                 && tab_cache.qr_last_bottom_height > 0.0
             {
                 tab_cache.qr_last_bottom_height
             } else {
-                estimate_min_bottom_height(draft, has_pass)
+                spec.estimated_bottom_height
             };
             let target_comment_h =
                 (panel_avail_h - top_h - bottom_est - 8.0).max(QUICK_REPLY_COMMENT_MIN_HEIGHT);
@@ -664,6 +572,7 @@ pub(crate) fn render_quick_reply_panel(
                                     tab_cache,
                                     tid,
                                     draft,
+                                    &spec.attachments,
                                     is_new_thread,
                                     is_sage,
                                     session.you_posts(),
@@ -821,42 +730,129 @@ pub(crate) fn render_quick_reply_panel(
                 }
             }
 
-            // Bottom Section: File Attachment, Checkboxes, Auth/CAPTCHA, Dismissible Notifications, Submit
+            // Bottom Section: File Attachments, Checkboxes, Auth/CAPTCHA, Structured Notifications, Submit
             let bottom_start_y = ui.cursor().min.y;
 
-            let file_display = if draft.clipboard_image_png.is_some() {
-                "📋 Clipboard PNG attached".to_string()
-            } else if let Some(ref path) = draft.file_path {
-                path.to_string_lossy().into_owned()
-            } else {
-                String::new()
-            };
-            let mut file_val = file_display.clone();
-            let has_attachment = draft.file_path.is_some() || draft.clipboard_image_png.is_some();
+            let mut file_val = spec.file_input_display.clone();
+            let has_attachment = !spec.attachments.is_empty();
+            let multi_files = spec.capabilities.max_attachments_per_post > 1;
 
-            ui.add(
-                TextEdit::singleline(&mut file_val)
-                    .id(Id::unique(("chan_egui_qr_file_input", tid)))
-                    .hint_text("File path (or drop file / paste image)...")
-                    .clip_text(true)
-                    .desired_width(ui.available_width().max(80.0))
-                    .text_color(p.text_primary),
-            );
-            if file_val != file_display {
-                emit_qr(
-                    out_messages,
-                    tid,
-                    QuickReplyMessage::FilePathChanged(file_val),
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let add_btn_w = if multi_files && !file_val.trim().is_empty() {
+                    58.0
+                } else {
+                    0.0
+                };
+                let input_w = (ui.available_width() - add_btn_w).max(80.0);
+                let file_resp = ui.add(
+                    TextEdit::singleline(&mut file_val)
+                        .id(Id::unique(("chan_egui_qr_file_input", tid)))
+                        .hint_text(&spec.file_input_placeholder)
+                        .clip_text(true)
+                        .desired_width(input_w)
+                        .text_color(p.text_primary),
                 );
+                if file_val != spec.file_input_display {
+                    emit_qr(
+                        out_messages,
+                        tid,
+                        QuickReplyMessage::FilePathChanged(file_val.clone()),
+                    );
+                }
+                let enter_in_file = file_resp.lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if multi_files && !file_val.trim().is_empty() {
+                    let clicked_add = ui_toolbar_button(ui, "➕ Add", &p).clicked();
+                    if clicked_add || enter_in_file {
+                        emit_qr(
+                            out_messages,
+                            tid,
+                            QuickReplyMessage::AddAttachmentPath(file_val),
+                        );
+                    }
+                }
+            });
+
+            if multi_files && !spec.attachments.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                    let total_atts = spec.attachments.len();
+                    for att in &spec.attachments {
+                        Frame::NONE
+                            .fill(p.bg_input)
+                            .stroke(Stroke::new(1.0, p.border_subtle))
+                            .corner_radius(CornerRadius::same(4))
+                            .inner_margin(Margin::symmetric(6, 2))
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}. 📁 {}",
+                                        att.index + 1,
+                                        att.display_name
+                                    ))
+                                    .size(11.0)
+                                    .color(p.text_primary),
+                                );
+                                if att.index > 0
+                                    && ui
+                                        .small_button(RichText::new("◀").size(10.0).color(p.text_secondary))
+                                        .on_hover_text("Move attachment earlier")
+                                        .clicked()
+                                {
+                                    emit_qr(
+                                        out_messages,
+                                        tid,
+                                        QuickReplyMessage::MoveAttachment {
+                                            from: att.index,
+                                            to: att.index - 1,
+                                        },
+                                    );
+                                }
+                                if att.index + 1 < total_atts
+                                    && ui
+                                        .small_button(RichText::new("▶").size(10.0).color(p.text_secondary))
+                                        .on_hover_text("Move attachment later")
+                                        .clicked()
+                                {
+                                    emit_qr(
+                                        out_messages,
+                                        tid,
+                                        QuickReplyMessage::MoveAttachment {
+                                            from: att.index,
+                                            to: att.index + 1,
+                                        },
+                                    );
+                                }
+                                if ui
+                                    .small_button(RichText::new("✕").size(10.0).color(p.danger))
+                                    .on_hover_text("Remove attachment")
+                                    .clicked()
+                                {
+                                    emit_qr(
+                                        out_messages,
+                                        tid,
+                                        QuickReplyMessage::RemoveAttachment(att.index),
+                                    );
+                                }
+                            });
+                    }
+                });
             }
 
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                if ui_toolbar_button(ui, "📁 Browse", &p).clicked() {
-                    emit_qr(out_messages, tid, QuickReplyMessage::BrowseFile);
-                }
-                if ui_toolbar_button(ui, "📋 Paste Img", &p).clicked() {
-                    emit_qr(out_messages, tid, QuickReplyMessage::PasteClipboardImage);
+                if multi_files && !spec.can_add_more_attachments {
+                    ui_toolbar_disabled_button(ui, "📁 Browse", &p);
+                    ui_toolbar_disabled_button(ui, "📋 Paste Img", &p);
+                } else {
+                    if ui_toolbar_button(ui, "📁 Browse", &p).clicked() {
+                        emit_qr(out_messages, tid, QuickReplyMessage::BrowseFile);
+                    }
+                    if ui_toolbar_button(ui, "📋 Paste Img", &p).clicked() {
+                        emit_qr(out_messages, tid, QuickReplyMessage::PasteClipboardImage);
+                    }
                 }
                 if has_attachment && ui_toolbar_button(ui, "✕ Clear", &p).clicked() {
                     emit_qr(out_messages, tid, QuickReplyMessage::ClearAttachment);
@@ -881,19 +877,12 @@ pub(crate) fn render_quick_reply_panel(
                 tid,
                 is_active_tab,
                 draft,
-                core.cookie_store.has_active_pass(),
+                &spec,
                 &p,
                 out_messages,
             );
 
-            if let Some(ref err) = draft.status_error {
-                let err_lower = err.to_ascii_lowercase();
-                let needs_email_verification = err_lower.contains("verify")
-                    || err_lower.contains("e-mail")
-                    || err_lower.contains("email")
-                    || err_lower.contains("signin")
-                    || err_lower.contains("blocked");
-
+            if let Some(ref banner) = spec.error_banner {
                 Frame::NONE
                     .fill(p.bg_input)
                     .stroke(Stroke::new(1.0, p.danger))
@@ -914,7 +903,7 @@ pub(crate) fn render_quick_reply_panel(
                                     ui.set_max_width(txt_w);
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(format!("⚠ {err}"))
+                                            RichText::new(format!("⚠ {}", banner.message))
                                                 .size(11.0)
                                                 .color(p.danger),
                                         )
@@ -931,35 +920,32 @@ pub(crate) fn render_quick_reply_panel(
                             }
                         });
 
-                        if needs_email_verification {
+                        if let Some(ref helper) = banner.helper_text {
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(
-                                        "Verify your email or import posting cookies in Auth Settings to bypass IP range blocks & cooldowns.",
-                                    )
-                                    .size(11.0)
-                                    .color(p.text_secondary),
+                                    RichText::new(helper).size(11.0).color(p.text_secondary),
                                 )
                                 .wrap(),
                             );
+                        }
+                        if !banner.actions.is_empty() {
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                                if ui_toolbar_button(ui, "🔐 Auth Settings", &p).clicked() {
-                                    emit_qr(
-                                        out_messages,
+                                for action in &banner.actions {
+                                    render_recovery_action_button(
+                                        ui,
                                         tid,
-                                        QuickReplyMessage::OpenAuthSettings,
+                                        action,
+                                        &p,
+                                        out_messages,
                                     );
-                                }
-                                if ui_toolbar_button(ui, "ℹ More Info", &p).clicked() {
-                                    emit_qr(out_messages, tid, QuickReplyMessage::OpenBlockedFaq);
                                 }
                             });
                         }
                     });
             }
 
-            if let Some(ref info) = draft.status_info {
+            if let Some(ref info) = spec.info_banner {
                 Frame::NONE
                     .fill(p.bg_input)
                     .stroke(Stroke::new(1.0, p.accent_green))
@@ -995,21 +981,15 @@ pub(crate) fn render_quick_reply_panel(
                     });
             }
 
-            let submit_label = if draft.is_submitting {
-                "⏳ Submitting..."
-            } else if is_new_thread {
-                "Create Thread"
-            } else {
-                "Post Reply"
-            };
-
             let submit_row_resp = ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(10.0, 4.0);
-                if draft.is_submitting {
-                    ui_toolbar_disabled_button(ui, submit_label, &p);
+                if !spec.submit_enabled {
+                    ui_toolbar_disabled_button(ui, &spec.submit_button_label, &p);
                 } else {
                     let btn = egui::Button::new(
-                        RichText::new(submit_label).size(12.0).color(p.text_primary),
+                        RichText::new(&spec.submit_button_label)
+                            .size(12.0)
+                            .color(p.text_primary),
                     )
                     .fill(p.accent)
                     .stroke(Stroke::new(1.0, p.accent_hover))
@@ -1104,12 +1084,65 @@ fn insert_text_into_comment(
     comment_val.push_str(insert_str);
 }
 
+fn render_recovery_action_button(
+    ui: &mut Ui,
+    tid: TabId,
+    action: &QuickReplyRecoveryAction,
+    p: &AppPalette,
+    out_messages: &mut Vec<Message>,
+) {
+    match action {
+        QuickReplyRecoveryAction::OpenAuthSettings { label } => {
+            if ui_toolbar_button(ui, label, p).clicked() {
+                emit_qr(out_messages, tid, QuickReplyMessage::OpenAuthSettings);
+            }
+        }
+        QuickReplyRecoveryAction::OpenBlockedFaq { label } => {
+            if ui_toolbar_button(ui, label, p).clicked() {
+                emit_qr(out_messages, tid, QuickReplyMessage::OpenBlockedFaq);
+            }
+        }
+        QuickReplyRecoveryAction::OpenInBrowser { label, url } => {
+            if ui_toolbar_button(ui, label, p).clicked() {
+                emit_qr(
+                    out_messages,
+                    tid,
+                    QuickReplyMessage::BypassOpenInBrowser { url: url.clone() },
+                );
+            }
+        }
+        QuickReplyRecoveryAction::ImportBrowserCookies { label, domain } => {
+            if ui_toolbar_button(ui, label, p).clicked() {
+                emit_qr(
+                    out_messages,
+                    tid,
+                    QuickReplyMessage::BypassImportFromBrowser {
+                        domain: domain.clone(),
+                    },
+                );
+            }
+        }
+        QuickReplyRecoveryAction::PasteClipboardCookies { label, domain } => {
+            if ui_toolbar_button(ui, label, p).clicked() {
+                emit_qr(
+                    out_messages,
+                    tid,
+                    QuickReplyMessage::BypassPasteFromClipboard {
+                        domain: domain.clone(),
+                    },
+                );
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_formatted_preview(
     ui: &mut Ui,
     tab_cache: &mut ChanEguiTabCache,
     tid: TabId,
     draft: &crate::model::draft::PostDraft,
+    attachments: &[QuickReplyAttachmentSpec],
     is_new_thread: bool,
     is_sage: bool,
     you_posts: &std::collections::HashMap<u64, String>,
@@ -1154,26 +1187,20 @@ fn render_formatted_preview(
     ui.add_space(4.0);
 
     let spoiler_tag = if draft.spoiler { " (Spoiler)" } else { "" };
-    if draft.clipboard_image_png.is_some() {
+    for att in attachments {
         ui.label(
-            RichText::new(format!("📁 clipboard.png{spoiler_tag}"))
-                .size(11.0)
-                .color(p.text_muted),
-        );
-    } else if let Some(ref path) = draft.file_path {
-        let fname = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("attachment");
-        ui.label(
-            RichText::new(format!("📁 {fname}{spoiler_tag}"))
+            RichText::new(format!("📁 {}{spoiler_tag}", att.display_name))
                 .size(11.0)
                 .color(p.text_muted),
         );
     }
 
-    let clipboard_tex: Option<TextureHandle> = if let Some(ref png_bytes) = draft.clipboard_image_png
-    {
+    let first_clip = attachments
+        .iter()
+        .find_map(|a| a.clipboard_png.as_deref());
+    let first_disk = attachments.iter().find_map(|a| a.disk_path.as_ref());
+
+    let clipboard_tex: Option<TextureHandle> = if let Some(png_bytes) = first_clip {
         let sig = hash_bytes(png_bytes);
         let existing = tab_cache
             .qr_clipboard_preview_tex
@@ -1198,7 +1225,7 @@ fn render_formatted_preview(
 
     let disk_img_uri: Option<String> = if clipboard_tex.is_none()
         && !tab_cache.is_private
-        && let Some(ref path) = draft.file_path
+        && let Some(path) = first_disk
     {
         let ext = path
             .extension()
@@ -1343,6 +1370,123 @@ fn get_or_build_captcha_textures(
     built
 }
 
+fn get_or_build_image_captcha_texture(
+    ctx: &egui::Context,
+    tab_cache: &mut ChanEguiTabCache,
+    tid: TabId,
+    challenge: &ImageTextCaptcha,
+) -> Option<TextureHandle> {
+    if let Some((ref cid, ref handle)) = tab_cache.qr_image_captcha_tex
+        && cid == &challenge.captcha_id
+    {
+        return Some(handle.clone());
+    }
+    let loaded = load_png_bytes_to_texture(
+        ctx,
+        format!("chan_qr_lynx_captcha_{tid}_{}", challenge.captcha_id),
+        &challenge.image_bytes,
+    )?;
+    tab_cache.qr_image_captcha_tex = Some((challenge.captcha_id.clone(), loaded.clone()));
+    Some(loaded)
+}
+
+fn ttl_urgency_color(urgency: CaptchaTtlUrgency, p: &AppPalette) -> Color32 {
+    match urgency {
+        CaptchaTtlUrgency::Normal => p.text_secondary,
+        CaptchaTtlUrgency::ExpiringSoon => p.accent_orange,
+        CaptchaTtlUrgency::Expired => p.danger,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_lynxchan_image_captcha_body(
+    ui: &mut Ui,
+    tab_cache: &mut ChanEguiTabCache,
+    tid: TabId,
+    is_active_tab: bool,
+    draft: &crate::model::draft::PostDraft,
+    challenge: &ImageTextCaptcha,
+    submit_for_bypass: bool,
+    p: &AppPalette,
+    out_messages: &mut Vec<Message>,
+) {
+    let max_w = (ui.available_width() - 12.0).clamp(140.0, 320.0);
+    let img_w = (challenge.width.max(150) as f32).clamp(140.0, max_w);
+    let img_h = (challenge.height.max(50) as f32).clamp(45.0, 110.0);
+
+    if let Some(tex) = get_or_build_image_captcha_texture(ui.ctx(), tab_cache, tid, challenge) {
+        Frame::NONE
+            .fill(Color32::WHITE)
+            .stroke(Stroke::new(1.0, p.border_color))
+            .corner_radius(CornerRadius::same(4))
+            .inner_margin(Margin::same(4))
+            .show(ui, |ui| {
+                ui.set_min_width((ui.available_width() - 2.0).max(img_w));
+                ui.vertical_centered(|ui| {
+                    ui.add(
+                        Image::from_texture((tex.id(), Vec2::new(img_w, img_h)))
+                            .fit_to_exact_size(Vec2::new(img_w, img_h)),
+                    );
+                });
+            });
+    }
+
+    let answer_id = qr_role_id(PluginInputRole::CaptchaAnswer, tid, is_active_tab);
+    let pending_ans_focus_slot = Id::unique((
+        "chan_egui_pending_focus",
+        egui_plugin_input_id(&PluginInputRole::CaptchaAnswer),
+    ));
+    let mut resp_val = draft.captcha_response.clone();
+    let ans_resp = ui.add(
+        TextEdit::singleline(&mut resp_val)
+            .id(answer_id)
+            .hint_text("Type 6-char CAPTCHA...")
+            .desired_width(ui.available_width().max(100.0))
+            .text_color(p.text_primary),
+    );
+    if is_active_tab
+        && let Some(select_all) = ui
+            .ctx()
+            .data_mut(|d| d.remove_temp::<bool>(pending_ans_focus_slot))
+    {
+        ans_resp.request_focus();
+        if select_all {
+            focus_and_select_all_text_edit(ui.ctx(), answer_id, resp_val.chars().count());
+        }
+    }
+    if resp_val != draft.captcha_response {
+        emit_qr(
+            out_messages,
+            tid,
+            QuickReplyMessage::CaptchaResponseChanged(resp_val),
+        );
+    }
+    let enter_pressed = ui.input(|i| {
+        i.events.iter().any(|ev| {
+            matches!(
+                ev,
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if !modifiers.alt && !modifiers.shift
+            )
+        })
+    });
+    if ans_resp.lost_focus() && enter_pressed {
+        emit_qr(
+            out_messages,
+            tid,
+            if submit_for_bypass {
+                QuickReplyMessage::RenewBypass
+            } else {
+                QuickReplyMessage::Submit
+            },
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_auth_and_captcha_section(
     ui: &mut Ui,
@@ -1350,103 +1494,212 @@ fn render_auth_and_captcha_section(
     tid: TabId,
     is_active_tab: bool,
     draft: &crate::model::draft::PostDraft,
-    has_active_pass: bool,
+    spec: &QuickReplyViewSpec,
     p: &AppPalette,
     out_messages: &mut Vec<Message>,
 ) {
-    if has_active_pass {
-        Frame::NONE
-            .fill(p.bg_input)
-            .stroke(Stroke::new(1.0, p.accent_green))
-            .corner_radius(CornerRadius::same(4))
-            .inner_margin(Margin::symmetric(10, 6))
-            .show(ui, |ui| {
-                ui.set_min_width((ui.available_width() - 2.0).max(80.0));
-                ui.add(
-                    egui::Label::new(
-                        RichText::new("✓ 4chan Pass Active — No CAPTCHA required")
-                            .size(11.0)
-                            .color(p.accent_green),
-                    )
-                    .wrap(),
-                );
-            });
-        return;
-    }
-
-    let now = std::time::Instant::now();
-    let cooldown_rem = draft.captcha_reload_cooldown_remaining(now);
-    let ttl_rem = draft.captcha_ttl_remaining(now);
-    let load_label = if draft.is_loading_captcha {
-        "🔄 Loading CAPTCHA...".to_string()
-    } else if draft.captcha_challenge.is_some() {
-        if cooldown_rem > 0 {
-            format!("🔄 Reload ({cooldown_rem}s)")
-        } else {
-            "🔄 Reload".to_string()
+    match &spec.captcha_prompt {
+        CaptchaPrompt::NotRequired { reason } => {
+            Frame::NONE
+                .fill(p.bg_input)
+                .stroke(Stroke::new(1.0, p.accent_green))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.set_min_width((ui.available_width() - 2.0).max(80.0));
+                    ui.add(
+                        egui::Label::new(RichText::new(reason).size(11.0).color(p.accent_green))
+                            .wrap(),
+                    );
+                });
         }
-    } else {
-        "🔐 Load CAPTCHA".to_string()
-    };
+        CaptchaPrompt::ImageText { challenge } => {
+            Frame::NONE
+                .fill(p.bg_input)
+                .stroke(Stroke::new(1.0, p.border_subtle))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::same(8))
+                .show(ui, |ui| {
+                    ui.set_min_width((ui.available_width() - 2.0).max(120.0));
+                    ui.spacing_mut().item_spacing.y = 6.0;
 
-    Frame::NONE
-        .fill(p.bg_input)
-        .stroke(Stroke::new(1.0, p.border_subtle))
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(Margin::same(8))
-        .show(ui, |ui| {
-            ui.set_min_width((ui.available_width() - 2.0).max(120.0));
-            ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                        if ui_toolbar_button(ui, &spec.captcha_load_button_label, p).clicked() {
+                            emit_qr(out_messages, tid, QuickReplyMessage::LoadCaptcha);
+                        }
+                        if let Some((ref ttl_text, urgency)) = spec.captcha_ttl_badge {
+                            ui.label(
+                                RichText::new(ttl_text)
+                                    .size(11.0)
+                                    .color(ttl_urgency_color(urgency, p)),
+                            );
+                        }
+                        if let Some(ref focus_lbl) = spec.captcha_focus_button_label
+                            && ui_toolbar_toggle_button(ui, focus_lbl, draft.captcha_focused, p)
+                                .clicked()
+                        {
+                            emit_qr(out_messages, tid, QuickReplyMessage::ToggleCaptchaFocus);
+                        }
+                        if let Some(ch) = challenge {
+                            if ch.pre_solved {
+                                ui.label(
+                                    RichText::new("✓ Pre-verified")
+                                        .size(11.0)
+                                        .color(p.accent_green),
+                                );
+                            } else if ui_toolbar_button(ui, "✓ Verify", p).clicked() {
+                                emit_qr(out_messages, tid, QuickReplyMessage::SolveImageCaptcha);
+                            }
+                        }
+                    });
 
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-                if ui_toolbar_button(ui, &load_label, p).clicked() {
-                    emit_qr(out_messages, tid, QuickReplyMessage::LoadCaptcha);
-                }
-                if let Some(ttl) = ttl_rem {
-                    let (ttl_text, ttl_col) = if ttl == 0 {
-                        ("⚠ Expired".to_string(), p.danger)
-                    } else if ttl <= 20 {
-                        (format!("⏱ {ttl}s"), p.accent_orange)
-                    } else {
-                        (format!("⏱ {ttl}s"), p.text_secondary)
-                    };
-                    ui.label(RichText::new(ttl_text).size(11.0).color(ttl_col));
-                }
-                if draft.captcha_challenge.is_some() {
-                    let focus_lbl = if draft.captcha_focused {
-                        "⌨ Solving"
-                    } else {
-                        "⌨ Focus"
-                    };
-                    if ui_toolbar_toggle_button(ui, focus_lbl, draft.captcha_focused, p).clicked() {
-                        emit_qr(out_messages, tid, QuickReplyMessage::ToggleCaptchaFocus);
+                    if let Some(ch) = challenge {
+                        render_lynxchan_image_captcha_body(
+                            ui,
+                            tab_cache,
+                            tid,
+                            is_active_tab,
+                            draft,
+                            ch,
+                            false,
+                            p,
+                            out_messages,
+                        );
                     }
-                }
-            });
-
-            let Some(ref challenge) = draft.captcha_challenge else {
-                return;
+                });
+        }
+        CaptchaPrompt::BlockBypassRequired {
+            can_renew_via_captcha,
+            domain,
+            challenge,
+        } => {
+            let stroke_col = if *can_renew_via_captcha {
+                p.accent_orange
+            } else {
+                p.danger
             };
+            Frame::NONE
+                .fill(p.bg_input)
+                .stroke(Stroke::new(1.0, stroke_col))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::same(8))
+                .show(ui, |ui| {
+                    ui.set_min_width((ui.available_width() - 2.0).max(120.0));
+                    ui.spacing_mut().item_spacing.y = 6.0;
 
-            if challenge.is_noop() {
-                ui.add(
-                    egui::Label::new(
-                        RichText::new("✓ No CAPTCHA required for this post (noop)")
-                            .size(11.0)
-                            .color(p.accent_green),
-                    )
-                    .wrap(),
-                );
-                return;
-            }
+                    let header_note = if *can_renew_via_captcha {
+                        format!(
+                            "🛡 Block bypass required on {domain} — solve CAPTCHA to renew bypass cookie."
+                        )
+                    } else {
+                        format!(
+                            "🛡 Attack-mode PoW bypass required on {domain} — validate in browser and import cookies."
+                        )
+                    };
+                    ui.add(
+                        egui::Label::new(RichText::new(header_note).size(11.0).color(stroke_col))
+                            .wrap(),
+                    );
 
-            let cached = get_or_build_captcha_textures(ui.ctx(), tab_cache, tid, challenge);
-            let solver_id = qr_role_id(PluginInputRole::CaptchaChallenge, tid, is_active_tab);
-            let pending_solver_focus_slot = Id::unique((
-                "chan_egui_pending_focus",
-                egui_plugin_input_id(&PluginInputRole::CaptchaChallenge),
-            ));
+                    if *can_renew_via_captcha {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                            if ui_toolbar_button(ui, &spec.captcha_load_button_label, p).clicked() {
+                                emit_qr(out_messages, tid, QuickReplyMessage::LoadCaptcha);
+                            }
+                            if let Some((ref ttl_text, urgency)) = spec.captcha_ttl_badge {
+                                ui.label(
+                                    RichText::new(ttl_text)
+                                        .size(11.0)
+                                        .color(ttl_urgency_color(urgency, p)),
+                                );
+                            }
+                            if challenge.is_some()
+                                && ui_toolbar_button(ui, "✓ Renew Bypass", p).clicked()
+                            {
+                                emit_qr(out_messages, tid, QuickReplyMessage::RenewBypass);
+                            }
+                        });
+                        if let Some(ch) = challenge {
+                            render_lynxchan_image_captcha_body(
+                                ui,
+                                tab_cache,
+                                tid,
+                                is_active_tab,
+                                draft,
+                                ch,
+                                true,
+                                p,
+                                out_messages,
+                            );
+                        }
+                    } else if spec.error_banner.is_none() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                            if ui_toolbar_button(ui, "📥 Import Cookies", p).clicked() {
+                                emit_qr(
+                                    out_messages,
+                                    tid,
+                                    QuickReplyMessage::BypassImportFromBrowser {
+                                        domain: domain.clone(),
+                                    },
+                                );
+                            }
+                            if ui_toolbar_button(ui, "📋 Paste Cookies", p).clicked() {
+                                emit_qr(
+                                    out_messages,
+                                    tid,
+                                    QuickReplyMessage::BypassPasteFromClipboard {
+                                        domain: domain.clone(),
+                                    },
+                                );
+                            }
+                        });
+                    }
+                });
+        }
+        CaptchaPrompt::FourChanTwister { challenge } => {
+            Frame::NONE
+                .fill(p.bg_input)
+                .stroke(Stroke::new(1.0, p.border_subtle))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(Margin::same(8))
+                .show(ui, |ui| {
+                    ui.set_min_width((ui.available_width() - 2.0).max(120.0));
+                    ui.spacing_mut().item_spacing.y = 6.0;
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                        if ui_toolbar_button(ui, &spec.captcha_load_button_label, p).clicked() {
+                            emit_qr(out_messages, tid, QuickReplyMessage::LoadCaptcha);
+                        }
+                        if let Some((ref ttl_text, urgency)) = spec.captcha_ttl_badge {
+                            ui.label(
+                                RichText::new(ttl_text)
+                                    .size(11.0)
+                                    .color(ttl_urgency_color(urgency, p)),
+                            );
+                        }
+                        if let Some(ref focus_lbl) = spec.captcha_focus_button_label
+                            && ui_toolbar_toggle_button(ui, focus_lbl, draft.captcha_focused, p)
+                                .clicked()
+                        {
+                            emit_qr(out_messages, tid, QuickReplyMessage::ToggleCaptchaFocus);
+                        }
+                    });
+
+                    let Some(challenge) = challenge.as_ref() else {
+                        return;
+                    };
+
+                    let cached = get_or_build_captcha_textures(ui.ctx(), tab_cache, tid, challenge);
+                    let solver_id =
+                        qr_role_id(PluginInputRole::CaptchaChallenge, tid, is_active_tab);
+                    let pending_solver_focus_slot = Id::unique((
+                        "chan_egui_pending_focus",
+                        egui_plugin_input_id(&PluginInputRole::CaptchaChallenge),
+                    ));
 
             if !challenge.tasks.is_empty() {
                 let total_tasks = challenge.tasks.len();
@@ -1897,6 +2150,8 @@ fn render_auth_and_captcha_section(
                 }
             }
         });
+        }
+    }
 }
 
 /// Called by `post_card.rs` and `board_view.rs` when `!for_screenshot` and

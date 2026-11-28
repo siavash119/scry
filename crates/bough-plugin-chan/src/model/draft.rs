@@ -1,8 +1,334 @@
 use std::fmt;
 use std::path::PathBuf;
+use std::time::Instant;
 
-use crate::model::api::CaptchaChallenge;
-use crate::model::api::posting::PostSubmissionRequest;
+use serde::{Deserialize, Serialize};
+
+use crate::model::api::posting::{ImageTextCaptcha, PostSubmissionRequest, PostWriteError};
+use crate::model::api::{CaptchaChallenge, ChanDialect, ChanSite, SiteId};
+use crate::model::tab::{ChanRoute, TabKind};
+
+/// Capability profile of a `ChanSite` / board governing Quick Reply composition and deletion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteCapabilities {
+    pub max_attachments_per_post: usize,
+    pub max_deletion_password_chars: usize,
+    pub requires_new_thread_comment: bool,
+    pub requires_new_thread_file: bool,
+    pub supports_sage_field: bool,
+    pub supports_file_only_delete: bool,
+}
+
+impl Default for SiteCapabilities {
+    fn default() -> Self {
+        Self::four_chan()
+    }
+}
+
+impl SiteCapabilities {
+    pub const fn four_chan() -> Self {
+        Self {
+            max_attachments_per_post: 1,
+            max_deletion_password_chars: 16,
+            requires_new_thread_comment: false,
+            requires_new_thread_file: true,
+            supports_sage_field: false,
+            supports_file_only_delete: true,
+        }
+    }
+
+    pub const fn lynx_chan() -> Self {
+        Self {
+            max_attachments_per_post: 5,
+            max_deletion_password_chars: 8,
+            requires_new_thread_comment: true,
+            requires_new_thread_file: false,
+            supports_sage_field: true,
+            supports_file_only_delete: true,
+        }
+    }
+
+    pub const fn for_dialect(dialect: ChanDialect) -> Self {
+        match dialect {
+            ChanDialect::FourChan => Self::four_chan(),
+            ChanDialect::LynxChan => Self::lynx_chan(),
+        }
+    }
+
+    /// Truncates `raw` cleanly on UTF-8 scalar boundaries to `self.max_deletion_password_chars`.
+    pub fn cap_deletion_password(&self, raw: &str) -> String {
+        raw.trim()
+            .chars()
+            .take(self.max_deletion_password_chars)
+            .collect()
+    }
+}
+
+/// Source payload for an individual file or clipboard image attached to a [`PostDraft`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DraftAttachmentSource {
+    DiskFile(PathBuf),
+    ClipboardPng {
+        filename: String,
+        png_bytes: Vec<u8>,
+    },
+}
+
+/// Individual file attachment staged in a [`PostDraft`] (`0..=max_attachments_per_post`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftAttachment {
+    pub source: DraftAttachmentSource,
+}
+
+impl DraftAttachment {
+    pub fn from_path(path: PathBuf) -> Self {
+        Self {
+            source: DraftAttachmentSource::DiskFile(path),
+        }
+    }
+
+    pub fn from_clipboard_png(filename: impl Into<String>, png_bytes: Vec<u8>) -> Self {
+        let name = filename.into();
+        let clean = if name.trim().is_empty() {
+            "clipboard.png".to_string()
+        } else {
+            name
+        };
+        Self {
+            source: DraftAttachmentSource::ClipboardPng {
+                filename: clean,
+                png_bytes,
+            },
+        }
+    }
+
+    pub fn display_name(&self) -> String {
+        match &self.source {
+            DraftAttachmentSource::DiskFile(path) => path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("attachment")
+                .to_string(),
+            DraftAttachmentSource::ClipboardPng { filename, .. } => filename.clone(),
+        }
+    }
+
+    pub fn is_clipboard_png(&self) -> bool {
+        matches!(self.source, DraftAttachmentSource::ClipboardPng { .. })
+    }
+
+    pub fn disk_path(&self) -> Option<&PathBuf> {
+        match &self.source {
+            DraftAttachmentSource::DiskFile(p) => Some(p),
+            DraftAttachmentSource::ClipboardPng { .. } => None,
+        }
+    }
+
+    pub fn clipboard_png_bytes(&self) -> Option<&[u8]> {
+        match &self.source {
+            DraftAttachmentSource::DiskFile(_) => None,
+            DraftAttachmentSource::ClipboardPng { png_bytes, .. } => Some(png_bytes.as_slice()),
+        }
+    }
+}
+
+/// Active LynxChan block-bypass state tracked on a [`PostDraft`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftBlockBypassState {
+    pub can_renew_via_captcha: bool,
+    pub domain: String,
+}
+
+/// Toolkit-free CAPTCHA / anti-abuse prompt state projected for `QuickReply`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaptchaPrompt {
+    NotRequired {
+        reason: String,
+    },
+    FourChanTwister {
+        challenge: Option<CaptchaChallenge>,
+    },
+    ImageText {
+        challenge: Option<ImageTextCaptcha>,
+    },
+    BlockBypassRequired {
+        can_renew_via_captcha: bool,
+        domain: String,
+        challenge: Option<ImageTextCaptcha>,
+    },
+}
+
+/// Urgency level of the remaining CAPTCHA TTL badge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptchaTtlUrgency {
+    Normal,
+    ExpiringSoon,
+    Expired,
+}
+
+/// Typed recovery action surfaced inside a Quick Reply error or anti-bot banner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuickReplyRecoveryAction {
+    OpenAuthSettings {
+        label: String,
+    },
+    OpenBlockedFaq {
+        label: String,
+    },
+    OpenInBrowser {
+        label: String,
+        url: String,
+    },
+    ImportBrowserCookies {
+        label: String,
+        domain: String,
+    },
+    PasteClipboardCookies {
+        label: String,
+        domain: String,
+    },
+}
+
+/// Structured classification of a Quick Reply error state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuickReplyErrorKind {
+    Generic,
+    EmailVerificationRequired,
+    BrowserClearanceRequired {
+        domain: String,
+        open_url: String,
+    },
+}
+
+/// Projected error banner in [`QuickReplyViewSpec`] (zero error-substring sniffing in UI views).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickReplyErrorBanner {
+    pub message: String,
+    pub helper_text: Option<String>,
+    pub kind: QuickReplyErrorKind,
+    pub actions: Vec<QuickReplyRecoveryAction>,
+}
+
+impl QuickReplyErrorBanner {
+    pub fn from_message_and_kind(message: String, kind: QuickReplyErrorKind) -> Self {
+        match &kind {
+            QuickReplyErrorKind::Generic => Self {
+                message,
+                helper_text: None,
+                kind,
+                actions: Vec::new(),
+            },
+            QuickReplyErrorKind::EmailVerificationRequired => Self {
+                message,
+                helper_text: Some(
+                    "Verify your email or import posting cookies in Auth Settings to bypass IP range blocks & cooldowns."
+                        .to_string(),
+                ),
+                kind,
+                actions: vec![
+                    QuickReplyRecoveryAction::OpenAuthSettings {
+                        label: "🔐 Auth Settings".to_string(),
+                    },
+                    QuickReplyRecoveryAction::OpenBlockedFaq {
+                        label: "ℹ More Info".to_string(),
+                    },
+                ],
+            },
+            QuickReplyErrorKind::BrowserClearanceRequired { domain, open_url } => Self {
+                message,
+                helper_text: Some(format!(
+                    "Complete the browser check for {domain} and import or paste your cookies (Proof-of-Work is never solved automatically)."
+                )),
+                actions: vec![
+                    QuickReplyRecoveryAction::OpenInBrowser {
+                        label: "🌐 Open in Browser".to_string(),
+                        url: open_url.clone(),
+                    },
+                    QuickReplyRecoveryAction::ImportBrowserCookies {
+                        label: "📥 Import Cookies".to_string(),
+                        domain: domain.clone(),
+                    },
+                    QuickReplyRecoveryAction::PasteClipboardCookies {
+                        label: "📋 Paste Cookies".to_string(),
+                        domain: domain.clone(),
+                    },
+                    QuickReplyRecoveryAction::OpenAuthSettings {
+                        label: "🔐 Auth Settings".to_string(),
+                    },
+                ],
+                kind,
+            },
+        }
+    }
+}
+
+/// Classifies a raw server error message at the domain boundary when a caller only supplied a `String`.
+pub fn classify_raw_posting_error(err: &str, site: &ChanSite) -> QuickReplyErrorKind {
+    let low = err.to_ascii_lowercase();
+    if site.dialect == ChanDialect::LynxChan {
+        if low.contains("powblock")
+            || low.contains("cloudflare")
+            || low.contains("validatebypass")
+            || low.contains("attack-mode")
+        {
+            return QuickReplyErrorKind::BrowserClearanceRequired {
+                domain: site.primary_cookie_domain(),
+                open_url: site.html_base_url(),
+            };
+        }
+        return QuickReplyErrorKind::Generic;
+    }
+    if low.contains("verify")
+        || low.contains("e-mail")
+        || low.contains("email")
+        || low.contains("signin")
+        || low.contains("blocked")
+    {
+        QuickReplyErrorKind::EmailVerificationRequired
+    } else {
+        QuickReplyErrorKind::Generic
+    }
+}
+
+/// Projected attachment item for rendering in `QuickReply`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickReplyAttachmentSpec {
+    pub index: usize,
+    pub display_name: String,
+    pub is_clipboard_png: bool,
+    pub disk_path: Option<PathBuf>,
+    pub clipboard_png: Option<Vec<u8>>,
+}
+
+/// Complete toolkit-free projection of the Quick Reply / New Thread composer for a tab.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuickReplyViewSpec {
+    pub site_id: SiteId,
+    pub capabilities: SiteCapabilities,
+    pub header_title: String,
+    pub preferred_docked_height: f32,
+    pub estimated_bottom_height: f32,
+    pub destination_options: Vec<PostDestinationOption>,
+    pub selected_destination: Option<PostDestinationOption>,
+    pub is_new_thread: bool,
+    pub is_dead_target: bool,
+    pub show_subject_row: bool,
+    pub is_sage: bool,
+    pub comment_char_count: usize,
+    pub comment_line_count: usize,
+    pub attachments: Vec<QuickReplyAttachmentSpec>,
+    pub can_add_more_attachments: bool,
+    pub file_input_display: String,
+    pub file_input_placeholder: String,
+    pub captcha_prompt: CaptchaPrompt,
+    pub captcha_load_button_label: String,
+    pub captcha_ttl_badge: Option<(String, CaptchaTtlUrgency)>,
+    pub captcha_focus_button_label: Option<String>,
+    pub error_banner: Option<QuickReplyErrorBanner>,
+    pub info_banner: Option<String>,
+    pub submit_button_label: String,
+    pub submit_enabled: bool,
+}
 
 /// Target board and optional parent thread for a `PostDraft` submission.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +390,7 @@ impl PostDestination {
 /// Formatted item in the Quick Reply `PostDestination` dropdown selector.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PostDestinationOption {
+    pub site: SiteId,
     pub destination: PostDestination,
     pub label: String,
     pub is_dead: bool,
@@ -75,6 +402,51 @@ impl fmt::Display for PostDestinationOption {
     }
 }
 
+/// Canonical header title for Quick Reply / New Thread composer panels.
+pub fn format_quick_reply_header_title(
+    destination: Option<&PostDestination>,
+    site_id: Option<&SiteId>,
+    default_site: Option<&SiteId>,
+    tab_kind: &TabKind,
+) -> String {
+    let site_tag = match (site_id, default_site) {
+        (Some(sid), Some(def)) if sid != def => format!("[{}] ", sid.as_str()),
+        _ => String::new(),
+    };
+    if let Some(dest) = destination {
+        return match dest {
+            PostDestination::Reply {
+                board_code,
+                thread_no,
+            } => format!(
+                "✏ Reply — {site_tag}/{}/ #{}",
+                board_code.trim_matches('/'),
+                thread_no
+            ),
+            PostDestination::NewThread { board_code } => {
+                format!("✏ New Thread — {site_tag}/{}/", board_code.trim_matches('/'))
+            }
+        };
+    }
+    match tab_kind {
+        TabKind::View(ChanRoute::Thread {
+            board_code,
+            thread_no,
+            ..
+        }) => format!(
+            "✏ Reply — {site_tag}/{}/ #{}",
+            board_code.trim_matches('/'),
+            thread_no
+        ),
+        TabKind::View(ChanRoute::Board { board_code, .. })
+        | TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
+            format!("✏ New Thread — {site_tag}/{}/", board_code.trim_matches('/'))
+        }
+        TabKind::Container => "✏ Reply — Container".to_string(),
+        _ => "✏ Quick Reply".to_string(),
+    }
+}
+
 /// Per-tab draft state for the Quick Reply / New Thread composer.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PostDraft {
@@ -82,10 +454,12 @@ pub struct PostDraft {
     pub is_collapsed: bool,
     pub keep_open: bool,
     pub destination: Option<PostDestination>,
+    pub destination_site: Option<SiteId>,
     pub preview_mode: bool,
     pub show_subject: bool,
     pub name: String,
     pub options: String,
+    pub sage: bool,
     pub subject: String,
     pub comment: String,
     /// Optional UTF-8 byte selection/cursor range `(start_byte, end_byte)` within `self.comment`.
@@ -93,10 +467,14 @@ pub struct PostDraft {
     pub comment_cursor: Option<(usize, usize)>,
     pub file_path: Option<PathBuf>,
     pub clipboard_image_png: Option<Vec<u8>>,
+    pub attachments: Vec<DraftAttachment>,
+    pub pending_file_path_input: String,
     pub spoiler: bool,
     pub randomize_filename: bool,
     pub captcha_challenge: Option<CaptchaChallenge>,
-    pub captcha_loaded_at: Option<std::time::Instant>,
+    pub image_text_captcha: Option<ImageTextCaptcha>,
+    pub block_bypass_state: Option<DraftBlockBypassState>,
+    pub captcha_loaded_at: Option<Instant>,
     pub captcha_focused: bool,
     pub active_captcha_task_idx: usize,
     pub focused_captcha_item_idx: usize,
@@ -106,22 +484,206 @@ pub struct PostDraft {
     pub is_loading_captcha: bool,
     pub is_submitting: bool,
     pub status_error: Option<String>,
+    pub error_kind: Option<QuickReplyErrorKind>,
     pub status_info: Option<String>,
 }
 
 impl PostDraft {
     pub const CAPTCHA_RELOAD_COOLDOWN_SECS: u64 = 30;
+    pub const MIN_PANEL_HEIGHT: f32 = 420.0;
+
+    /// Returns the ordered list of `0..N` staged attachments, reconciling legacy single-attachment
+    /// fields (`clipboard_image_png` / `file_path`) when callers mutated them directly.
+    pub fn effective_attachments(&self) -> Vec<DraftAttachment> {
+        if !self.attachments.is_empty() {
+            return self.attachments.clone();
+        }
+        if let Some(ref png) = self.clipboard_image_png {
+            let fname = self
+                .file_path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("clipboard.png");
+            return vec![DraftAttachment::from_clipboard_png(fname, png.clone())];
+        }
+        if let Some(ref p) = self.file_path {
+            return vec![DraftAttachment::from_path(p.clone())];
+        }
+        Vec::new()
+    }
+
+    pub fn has_attachments(&self) -> bool {
+        !self.attachments.is_empty()
+            || self.file_path.is_some()
+            || self.clipboard_image_png.is_some()
+    }
+
+    fn ensure_attachments_hydrated(&mut self) {
+        if self.attachments.is_empty()
+            && (self.file_path.is_some() || self.clipboard_image_png.is_some())
+        {
+            self.attachments = self.effective_attachments();
+        }
+    }
+
+    /// Synchronizes legacy `file_path` and `clipboard_image_png` with `self.attachments.first()`.
+    pub fn sync_legacy_attachment_fields(&mut self) {
+        match self.attachments.first().map(|a| &a.source) {
+            Some(DraftAttachmentSource::DiskFile(path)) => {
+                self.file_path = Some(path.clone());
+                self.clipboard_image_png = None;
+            }
+            Some(DraftAttachmentSource::ClipboardPng {
+                filename,
+                png_bytes,
+            }) => {
+                self.file_path = Some(PathBuf::from(filename));
+                self.clipboard_image_png = Some(png_bytes.clone());
+            }
+            None => {
+                self.file_path = None;
+                self.clipboard_image_png = None;
+            }
+        }
+    }
+
+    /// Adds or replaces an attachment respecting `max_attachments`:
+    /// - When `max_attachments <= 1`: replaces any existing attachment in slot `0`.
+    /// - When `max_attachments > 1`: appends up to `max_attachments`, returning `false` and setting
+    ///   `status_error` if already at capacity.
+    pub fn add_attachment(&mut self, att: DraftAttachment, max_attachments: usize) -> bool {
+        let cap = max_attachments.max(1);
+        self.ensure_attachments_hydrated();
+        if cap == 1 {
+            self.attachments.clear();
+            self.attachments.push(att);
+            self.sync_legacy_attachment_fields();
+            return true;
+        }
+        if self.attachments.len() >= cap {
+            self.set_structured_error(
+                format!("Maximum of {cap} attachments reached for this post."),
+                QuickReplyErrorKind::Generic,
+            );
+            return false;
+        }
+        self.attachments.push(att);
+        self.sync_legacy_attachment_fields();
+        true
+    }
+
+    /// Updates attachment state from the single-line file path text input.
+    pub fn set_file_path_input(&mut self, raw_path: &str, max_attachments: usize) {
+        if max_attachments > 1 {
+            self.pending_file_path_input = raw_path.to_string();
+            return;
+        }
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            self.clear_attachments();
+            return;
+        }
+        let next = DraftAttachment::from_path(PathBuf::from(trimmed));
+        self.attachments = vec![next];
+        self.sync_legacy_attachment_fields();
+    }
+
+    /// Removes the attachment at `idx`, returning `true` if removed.
+    pub fn remove_attachment(&mut self, idx: usize) -> bool {
+        self.ensure_attachments_hydrated();
+        if idx >= self.attachments.len() {
+            return false;
+        }
+        self.attachments.remove(idx);
+        self.sync_legacy_attachment_fields();
+        true
+    }
+
+    /// Moves an attachment from `from` to `to`, returning `true` if reordered.
+    pub fn move_attachment(&mut self, from: usize, to: usize) -> bool {
+        self.ensure_attachments_hydrated();
+        if from >= self.attachments.len() || to >= self.attachments.len() || from == to {
+            return false;
+        }
+        let item = self.attachments.remove(from);
+        self.attachments.insert(to, item);
+        self.sync_legacy_attachment_fields();
+        true
+    }
+
+    /// Clears all staged attachments.
+    pub fn clear_attachments(&mut self) {
+        self.attachments.clear();
+        self.pending_file_path_input.clear();
+        self.file_path = None;
+        self.clipboard_image_png = None;
+    }
 
     /// Returns `true` when no comment text or file/clipboard attachment has been entered.
     pub fn is_content_empty(&self) -> bool {
-        self.comment.trim().is_empty()
-            && self.file_path.is_none()
-            && self.clipboard_image_png.is_none()
+        self.comment.trim().is_empty() && !self.has_attachments()
+    }
+
+    pub fn set_structured_error(&mut self, msg: impl Into<String>, kind: QuickReplyErrorKind) {
+        self.status_error = Some(msg.into());
+        self.error_kind = Some(kind);
+    }
+
+    pub fn clear_error(&mut self) {
+        self.status_error = None;
+        self.error_kind = None;
+    }
+
+    /// Applies a typed [`PostWriteError`] onto the draft, activating `block_bypass_state` or
+    /// structured recovery banners as appropriate.
+    pub fn apply_write_error(&mut self, err: PostWriteError) {
+        self.is_submitting = false;
+        self.is_loading_captcha = false;
+        match err {
+            PostWriteError::BlockBypassRequired {
+                can_renew_via_captcha,
+                domain,
+                open_url,
+                message,
+            } => {
+                self.block_bypass_state = Some(DraftBlockBypassState {
+                    can_renew_via_captcha,
+                    domain: domain.clone(),
+                });
+                if can_renew_via_captcha {
+                    self.set_structured_error(message, QuickReplyErrorKind::Generic);
+                } else {
+                    self.set_structured_error(
+                        message,
+                        QuickReplyErrorKind::BrowserClearanceRequired { domain, open_url },
+                    );
+                }
+            }
+            PostWriteError::BrowserClearanceRequired {
+                domain,
+                open_url,
+                message,
+            } => {
+                self.set_structured_error(
+                    message,
+                    QuickReplyErrorKind::BrowserClearanceRequired { domain, open_url },
+                );
+            }
+            PostWriteError::EmailVerificationRequired { message } => {
+                self.set_structured_error(message, QuickReplyErrorKind::EmailVerificationRequired);
+            }
+            PostWriteError::Message(message) => {
+                self.status_error = Some(message);
+                self.error_kind = None;
+            }
+        }
     }
 
     /// Resets any loaded or in-flight CAPTCHA challenge state.
     pub fn clear_captcha_state(&mut self) {
         self.captcha_challenge = None;
+        self.image_text_captcha = None;
         self.captcha_loaded_at = None;
         self.captcha_focused = false;
         self.active_captcha_task_idx = 0;
@@ -146,33 +708,58 @@ impl PostDraft {
             .as_ref()
             .is_some_and(|prev| prev.same_target(&next))
         {
-            self.status_error = None;
+            self.clear_error();
             self.status_info = None;
         }
         self.destination = Some(next);
     }
 
+    /// Updates both `self.destination_site` and `self.destination`, clearing CAPTCHA/bypass state if the site changed.
+    pub fn set_destination_for_site(&mut self, site: SiteId, next: PostDestination) {
+        if self
+            .destination_site
+            .as_ref()
+            .is_some_and(|prev_site| prev_site != &site)
+        {
+            self.clear_captcha_state();
+            self.block_bypass_state = None;
+            self.clear_error();
+            self.status_info = None;
+        }
+        self.destination_site = Some(site);
+        self.set_destination(next);
+    }
+
     /// Clears the draft fields after a successful post or thread submission while preserving user name,
-    /// `destination`, `keep_open`, and `randomize_filename`.
+    /// `destination`, `destination_site`, `keep_open`, and `randomize_filename`.
     pub fn clear_after_submit(&mut self) {
         self.is_open = self.keep_open;
         self.is_collapsed = false;
         self.preview_mode = false;
         self.options.clear();
+        self.sage = false;
         self.subject.clear();
         self.comment.clear();
         self.comment_cursor = None;
-        self.file_path = None;
-        self.clipboard_image_png = None;
+        self.clear_attachments();
         self.spoiler = false;
         self.clear_captcha_state();
+        self.block_bypass_state = None;
         self.is_submitting = false;
-        self.status_error = None;
+        self.clear_error();
         self.status_info = None;
     }
 
-    /// Returns the remaining seconds on the 30-second CAPTCHA reload cooldown, or `0` if ready to reload.
-    pub fn captcha_reload_cooldown_remaining(&self, now: std::time::Instant) -> u64 {
+    pub fn has_any_captcha_loaded(&self) -> bool {
+        self.captcha_challenge.is_some() || self.image_text_captcha.is_some()
+    }
+
+    /// Returns the remaining seconds on the CAPTCHA reload cooldown, or `0` if ready to reload.
+    pub fn captcha_reload_cooldown_remaining(&self, now: Instant) -> u64 {
+        if self.image_text_captcha.is_some() {
+            // LynxChan `/captcha.js` allows immediate reload without 4chan's 30s penalty.
+            return 0;
+        }
         let Some(loaded_at) = self.captcha_loaded_at else {
             return 0;
         };
@@ -184,23 +771,32 @@ impl PostDraft {
     }
 
     /// Returns the remaining TTL in seconds for the currently loaded CAPTCHA challenge, if any.
-    pub fn captcha_ttl_remaining(&self, now: std::time::Instant) -> Option<u64> {
+    pub fn captcha_ttl_remaining(&self, now: Instant) -> Option<u64> {
+        let loaded_at = self.captcha_loaded_at?;
+        let elapsed = now.saturating_duration_since(loaded_at).as_secs();
+        if let Some(ref img_cap) = self.image_text_captcha {
+            if img_cap.ttl_secs == 0 {
+                return None;
+            }
+            return Some(img_cap.ttl_secs.saturating_sub(elapsed));
+        }
         let ch = self.captcha_challenge.as_ref()?;
         if ch.is_noop() || ch.ttl == 0 {
             return None;
         }
-        let loaded_at = self.captcha_loaded_at?;
-        let elapsed = now.saturating_duration_since(loaded_at).as_secs();
         Some(ch.ttl.saturating_sub(elapsed))
     }
 
     /// Returns `true` if a CAPTCHA challenge was loaded and its `ttl` has elapsed.
-    pub fn is_captcha_expired(&self, now: std::time::Instant) -> bool {
+    pub fn is_captcha_expired(&self, now: Instant) -> bool {
         self.captcha_ttl_remaining(now) == Some(0)
     }
 
     /// Returns `true` if a valid CAPTCHA challenge is present and all required tasks/inputs are filled.
     pub fn is_captcha_complete(&self) -> bool {
+        if let Some(ref img_cap) = self.image_text_captcha {
+            return img_cap.pre_solved || !self.captcha_response.trim().is_empty();
+        }
         let Some(ch) = &self.captcha_challenge else {
             return false;
         };
@@ -216,6 +812,37 @@ impl PostDraft {
                     .all(|s| s.is_some())
         } else {
             !self.captcha_response.trim().is_empty()
+        }
+    }
+
+    pub fn set_image_text_captcha(&mut self, challenge: ImageTextCaptcha, now: Instant) {
+        self.is_loading_captcha = false;
+        self.captcha_challenge = None;
+        self.image_text_captcha = Some(challenge);
+        self.captcha_loaded_at = Some(now);
+        self.captcha_response.clear();
+        self.captcha_focused = true;
+    }
+
+    /// Applies a loaded LynxChan [`ImageTextCaptcha`] or error onto the draft.
+    pub fn apply_image_captcha_loaded(
+        &mut self,
+        result: Result<ImageTextCaptcha, PostWriteError>,
+        now: Instant,
+    ) -> bool {
+        match result {
+            Ok(challenge) => {
+                if self.block_bypass_state.is_none() {
+                    self.clear_error();
+                }
+                self.status_info = None;
+                self.set_image_text_captcha(challenge, now);
+                true
+            }
+            Err(err) => {
+                self.apply_write_error(err);
+                false
+            }
         }
     }
 
@@ -366,7 +993,41 @@ impl PostDraft {
         Some((task_idx, item_idx))
     }
 
-    /// Toggles the `"sage"` option token inside `self.options`.
+    /// Returns `true` if sage is enabled for `caps`.
+    pub fn is_sage_active(&self, caps: &SiteCapabilities) -> bool {
+        let in_options = self
+            .options
+            .split_whitespace()
+            .any(|w| w.eq_ignore_ascii_case("sage"));
+        if caps.supports_sage_field {
+            self.sage || in_options
+        } else {
+            in_options
+        }
+    }
+
+    /// Toggles `"sage"` according to `caps`:
+    /// - When `caps.supports_sage_field` is `true` (`LynxChan`), toggles `self.sage` without
+    ///   inserting `"sage"` into `self.options` (`email`).
+    /// - When `false` (`FourChan`), toggles `"sage"` inside `self.options`.
+    pub fn toggle_sage_for_site(&mut self, caps: &SiteCapabilities) {
+        if caps.supports_sage_field {
+            let currently_active = self.is_sage_active(caps);
+            self.sage = !currently_active;
+            if !self.sage {
+                let filtered: Vec<&str> = self
+                    .options
+                    .split_whitespace()
+                    .filter(|w| !w.eq_ignore_ascii_case("sage"))
+                    .collect();
+                self.options = filtered.join(" ");
+            }
+        } else {
+            self.toggle_sage();
+        }
+    }
+
+    /// Toggles the `"sage"` option token inside `self.options` (4chan style).
     pub fn toggle_sage(&mut self) {
         let tokens: Vec<&str> = self.options.split_whitespace().collect();
         if tokens.iter().any(|w| w.eq_ignore_ascii_case("sage")) {
@@ -375,16 +1036,19 @@ impl PostDraft {
                 .filter(|w| !w.eq_ignore_ascii_case("sage"))
                 .collect();
             self.options = filtered.join(" ");
+            self.sage = false;
         } else if self.options.trim().is_empty() {
             self.options = "sage".to_string();
+            self.sage = true;
         } else {
             self.options = format!("{} sage", self.options.trim());
+            self.sage = true;
         }
     }
 
     /// Validates the 30-second CAPTCHA reload cooldown and transitions the draft into `is_loading_captcha = true`.
     /// Returns `Err(remaining_secs)` and sets `status_info` if a valid non-expired challenge is still in cooldown.
-    pub fn begin_captcha_load(&mut self, now: std::time::Instant) -> Result<(), u64> {
+    pub fn begin_captcha_load(&mut self, now: Instant) -> Result<(), u64> {
         let cooldown_rem = if self.captcha_challenge.is_some() && !self.is_captcha_expired(now) {
             self.captcha_reload_cooldown_remaining(now)
         } else {
@@ -398,18 +1062,18 @@ impl PostDraft {
             return Err(cooldown_rem);
         }
         self.is_loading_captcha = true;
-        self.status_error = None;
+        if self.block_bypass_state.is_none() {
+            self.clear_error();
+        }
         Ok(())
     }
 
     /// Applies a loaded `CaptchaChallenge` or fetch error to the draft.
-    /// Returns `Ok(None)` when a playable challenge was loaded, `Ok(Some(wait_secs))` when a server cooldown
-    /// was returned (`wait_secs > 0` indicates an automatic retry timer should be scheduled), or `Err(err)` on network/parse error.
     pub fn apply_captcha_loaded(
         &mut self,
         result: Result<CaptchaChallenge, String>,
         has_ticket: bool,
-        now: std::time::Instant,
+        now: Instant,
     ) -> Result<Option<u64>, String> {
         match result {
             Ok(challenge) => {
@@ -424,21 +1088,35 @@ impl PostDraft {
                     self.captcha_challenge = None;
                     self.captcha_loaded_at = None;
                     if wait_secs > 0 {
-                        self.status_error = Some(format!(
-                            "⏳ {} (waiting {}s — {}, auto-retrying...)",
-                            cd_msg, wait_secs, ticket_note
-                        ));
+                        self.set_structured_error(
+                            format!(
+                                "⏳ {} (waiting {}s — {}, auto-retrying...)",
+                                cd_msg, wait_secs, ticket_note
+                            ),
+                            QuickReplyErrorKind::Generic,
+                        );
                     } else {
-                        self.status_error = Some(format!(
-                            "⏳ {} ({} — wait ~60s and click Load CAPTCHA, or verify email)",
-                            cd_msg, ticket_note
-                        ));
+                        let kind = if cd_msg.to_ascii_lowercase().contains("verify")
+                            || cd_msg.to_ascii_lowercase().contains("email")
+                        {
+                            QuickReplyErrorKind::EmailVerificationRequired
+                        } else {
+                            QuickReplyErrorKind::Generic
+                        };
+                        self.set_structured_error(
+                            format!(
+                                "⏳ {} ({} — wait ~60s and click Load CAPTCHA, or verify email)",
+                                cd_msg, ticket_note
+                            ),
+                            kind,
+                        );
                     }
                     return Ok(Some(wait_secs));
                 }
                 self.is_loading_captcha = false;
-                self.status_error = None;
+                self.clear_error();
                 self.status_info = None;
+                self.image_text_captcha = None;
                 self.captcha_task_selections = vec![None; challenge.tasks.len()];
                 self.captcha_challenge = Some(challenge);
                 self.captcha_loaded_at = Some(now);
@@ -450,17 +1128,21 @@ impl PostDraft {
             }
             Err(err) => {
                 self.is_loading_captcha = false;
-                self.status_error = Some(format!("Captcha: {}", err));
+                let msg = format!("Captcha: {}", err);
+                self.status_error = Some(msg);
+                self.error_kind = None;
                 Err(err)
             }
         }
     }
 
-    /// Validates draft fields for a reply (`thread_no_opt = Some(no)`) or new thread (`thread_no_opt = None`),
-    /// builds a `PostSubmissionRequest`, and marks `self.is_submitting = true`.
-    /// Populates `self.status_error` and returns `None` when validation fails or a submission is already in flight.
-    pub fn prepare_submission(
+    /// Validates draft fields under `caps` for a reply (`thread_no_opt = Some(no)`) or new thread (`None`),
+    /// caps `password` to `caps.max_deletion_password_chars`, builds a [`PostSubmissionRequest`],
+    /// and marks `self.is_submitting = true`.
+    pub fn prepare_submission_for_site(
         &mut self,
+        _site_id: &SiteId,
+        caps: &SiteCapabilities,
         board_code: &str,
         thread_no_opt: Option<u64>,
         password: &str,
@@ -470,27 +1152,64 @@ impl PostDraft {
         }
         let is_new_thread = thread_no_opt.is_none();
         let resto = thread_no_opt.unwrap_or(0);
-        if self.comment.trim().is_empty()
-            && self.file_path.is_none()
-            && self.clipboard_image_png.is_none()
-        {
-            self.status_error = Some("Please enter a comment or attach a file.".to_string());
+        let eff_atts = self.effective_attachments();
+        if eff_atts.len() > caps.max_attachments_per_post {
+            self.set_structured_error(
+                format!(
+                    "Too many attachments ({} > max {}).",
+                    eff_atts.len(),
+                    caps.max_attachments_per_post
+                ),
+                QuickReplyErrorKind::Generic,
+            );
             return None;
         }
-        if is_new_thread && self.file_path.is_none() && self.clipboard_image_png.is_none() {
-            self.status_error = Some("New threads require a file attachment.".to_string());
+        if self.comment.trim().is_empty() && eff_atts.is_empty() {
+            self.set_structured_error(
+                "Please enter a comment or attach a file.",
+                QuickReplyErrorKind::Generic,
+            );
             return None;
         }
-        let challenge_id = self
-            .captcha_challenge
-            .as_ref()
-            .map(|c| c.challenge.clone())
-            .unwrap_or_default();
+        if is_new_thread && caps.requires_new_thread_file && eff_atts.is_empty() {
+            self.set_structured_error(
+                "New threads require a file attachment.",
+                QuickReplyErrorKind::Generic,
+            );
+            return None;
+        }
+        if is_new_thread && caps.requires_new_thread_comment && self.comment.trim().is_empty() {
+            self.set_structured_error(
+                "New threads on this site require a comment.",
+                QuickReplyErrorKind::Generic,
+            );
+            return None;
+        }
+
+        let (challenge_id, pre_solved) = if let Some(ref img_cap) = self.image_text_captcha {
+            (img_cap.captcha_id.clone(), img_cap.pre_solved)
+        } else {
+            let cid = self
+                .captcha_challenge
+                .as_ref()
+                .map(|c| c.challenge.clone())
+                .unwrap_or_default();
+            (cid, false)
+        };
         let subject_val = if is_new_thread || self.show_subject {
             self.subject.clone()
         } else {
             String::new()
         };
+        let capped_pwd = caps.cap_deletion_password(password);
+        let sage_active = self.is_sage_active(caps);
+        let first_path = eff_atts
+            .first()
+            .and_then(|a| a.disk_path().cloned());
+        let first_clip = eff_atts
+            .first()
+            .and_then(|a| a.clipboard_png_bytes().map(<[u8]>::to_vec));
+
         let req = PostSubmissionRequest {
             board: board_code.trim_matches('/').to_string(),
             resto,
@@ -498,19 +1217,276 @@ impl PostDraft {
             options: self.options.clone(),
             subject: subject_val.clone(),
             comment: self.comment.clone(),
-            password: password.to_string(),
+            password: capped_pwd,
             spoiler: self.spoiler,
+            sage: sage_active,
             randomize_filename: self.randomize_filename,
-            file_path: self.file_path.clone(),
-            clipboard_image_png: self.clipboard_image_png.clone(),
+            file_path: first_path,
+            clipboard_image_png: first_clip,
+            attachments: eff_atts,
             captcha_challenge: challenge_id,
             captcha_response: self.captcha_response.clone(),
+            captcha_pre_solved: pre_solved,
         };
         let comment_val = self.comment.clone();
         self.is_submitting = true;
-        self.status_error = None;
+        self.clear_error();
         self.status_info = None;
         Some((req, subject_val, comment_val))
+    }
+
+    /// Legacy 4chan-defaults wrapper around [`Self::prepare_submission_for_site`].
+    pub fn prepare_submission(
+        &mut self,
+        board_code: &str,
+        thread_no_opt: Option<u64>,
+        password: &str,
+    ) -> Option<(PostSubmissionRequest, String, String)> {
+        self.prepare_submission_for_site(
+            &SiteId::four_chan(),
+            &SiteCapabilities::four_chan(),
+            board_code,
+            thread_no_opt,
+            password,
+        )
+    }
+
+    /// Projects a complete toolkit-free [`QuickReplyViewSpec`] consumed identically by
+    /// `ChanIcedView` and `ChanEguiView`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn project_view_spec(
+        &self,
+        site: &ChanSite,
+        default_site: &SiteId,
+        tab_kind: &TabKind,
+        destination_options: Vec<PostDestinationOption>,
+        selected_destination: Option<PostDestinationOption>,
+        has_active_pass: bool,
+        now: Instant,
+    ) -> QuickReplyViewSpec {
+        let caps = site.capabilities();
+        let effective_dest = selected_destination
+            .as_ref()
+            .map(|o| &o.destination)
+            .or(self.destination.as_ref());
+        let is_new_thread = effective_dest
+            .map(PostDestination::is_new_thread)
+            .unwrap_or_else(|| {
+                matches!(
+                    tab_kind,
+                    TabKind::View(ChanRoute::Board { .. })
+                        | TabKind::View(ChanRoute::Catalog { .. })
+                )
+            });
+        let is_dead_target = selected_destination.as_ref().is_some_and(|o| o.is_dead);
+        let header_title = format_quick_reply_header_title(
+            effective_dest,
+            Some(&site.id),
+            Some(default_site),
+            tab_kind,
+        );
+        let show_subject_row = is_new_thread || self.show_subject || !self.subject.is_empty();
+        let is_sage = self.is_sage_active(&caps);
+        let comment_char_count = self.comment.chars().count();
+        let comment_line_count = self.comment.lines().count().max(1);
+
+        let eff_atts = self.effective_attachments();
+        let can_add_more_attachments = eff_atts.len() < caps.max_attachments_per_post;
+        let attachments: Vec<QuickReplyAttachmentSpec> = eff_atts
+            .into_iter()
+            .enumerate()
+            .map(|(index, att)| QuickReplyAttachmentSpec {
+                index,
+                display_name: att.display_name(),
+                is_clipboard_png: att.is_clipboard_png(),
+                disk_path: att.disk_path().cloned(),
+                clipboard_png: att.clipboard_png_bytes().map(<[u8]>::to_vec),
+            })
+            .collect();
+
+        let file_input_display = if caps.max_attachments_per_post == 1 {
+            if let Some(first) = attachments.first() {
+                if first.is_clipboard_png {
+                    "📋 Clipboard PNG attached".to_string()
+                } else if let Some(ref p) = first.disk_path {
+                    p.to_string_lossy().into_owned()
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            }
+        } else {
+            self.pending_file_path_input.clone()
+        };
+        let file_input_placeholder = if caps.max_attachments_per_post > 1 {
+            format!(
+                "Add file path ({}/{} attached, or Browse / Paste Img)...",
+                attachments.len(),
+                caps.max_attachments_per_post
+            )
+        } else {
+            "File path (or drop file / paste image)...".to_string()
+        };
+
+        let captcha_prompt = if let Some(ref bypass) = self.block_bypass_state {
+            CaptchaPrompt::BlockBypassRequired {
+                can_renew_via_captcha: bypass.can_renew_via_captcha,
+                domain: bypass.domain.clone(),
+                challenge: self.image_text_captcha.clone(),
+            }
+        } else if site.dialect == ChanDialect::FourChan && has_active_pass {
+            CaptchaPrompt::NotRequired {
+                reason: "✓ 4chan Pass Active — No CAPTCHA required".to_string(),
+            }
+        } else if let Some(ref ch) = self.captcha_challenge
+            && ch.is_noop()
+        {
+            CaptchaPrompt::NotRequired {
+                reason: "✓ No CAPTCHA required for this post (noop)".to_string(),
+            }
+        } else if site.dialect == ChanDialect::LynxChan {
+            CaptchaPrompt::ImageText {
+                challenge: self.image_text_captcha.clone(),
+            }
+        } else {
+            CaptchaPrompt::FourChanTwister {
+                challenge: self.captcha_challenge.clone(),
+            }
+        };
+
+        let cooldown_rem = self.captcha_reload_cooldown_remaining(now);
+        let captcha_load_button_label = if self.is_loading_captcha {
+            "🔄 Loading CAPTCHA...".to_string()
+        } else if self.has_any_captcha_loaded() {
+            if cooldown_rem > 0 {
+                format!("🔄 Reload ({cooldown_rem}s)")
+            } else {
+                "🔄 Reload".to_string()
+            }
+        } else if self.block_bypass_state.is_some() {
+            "🔐 Load Bypass CAPTCHA".to_string()
+        } else {
+            "🔐 Load CAPTCHA".to_string()
+        };
+
+        let captcha_ttl_badge = self.captcha_ttl_remaining(now).map(|ttl| {
+            if ttl == 0 {
+                ("⚠ Expired".to_string(), CaptchaTtlUrgency::Expired)
+            } else if ttl <= 20 {
+                (format!("⏱ {ttl}s"), CaptchaTtlUrgency::ExpiringSoon)
+            } else {
+                (format!("⏱ {ttl}s"), CaptchaTtlUrgency::Normal)
+            }
+        });
+
+        let captcha_focus_button_label = self.has_any_captcha_loaded().then(|| {
+            if self.captcha_focused {
+                "⌨ Solving".to_string()
+            } else {
+                "⌨ Focus".to_string()
+            }
+        });
+
+        let error_banner = self.status_error.as_ref().map(|msg| {
+            let kind = self
+                .error_kind
+                .clone()
+                .unwrap_or_else(|| classify_raw_posting_error(msg, site));
+            QuickReplyErrorBanner::from_message_and_kind(msg.clone(), kind)
+        });
+
+        let mut pref_h = Self::MIN_PANEL_HEIGHT;
+        let mut bottom_est = 116.0_f32;
+        if show_subject_row {
+            pref_h += 30.0;
+        }
+        if caps.max_attachments_per_post > 1 && !attachments.is_empty() {
+            let att_extra = ((attachments.len() as f32) * 24.0).min(96.0);
+            pref_h += att_extra;
+            bottom_est += att_extra;
+        }
+        match &captcha_prompt {
+            CaptchaPrompt::NotRequired { .. } => {}
+            CaptchaPrompt::FourChanTwister {
+                challenge: Some(ch),
+            } => {
+                if !ch.tasks.is_empty() {
+                    pref_h += 255.0;
+                    bottom_est += 240.0;
+                } else {
+                    pref_h += 205.0;
+                    bottom_est += 190.0;
+                }
+            }
+            CaptchaPrompt::FourChanTwister { challenge: None } => {}
+            CaptchaPrompt::ImageText {
+                challenge: Some(_),
+            } => {
+                pref_h += 165.0;
+                bottom_est += 155.0;
+            }
+            CaptchaPrompt::ImageText { challenge: None } => {}
+            CaptchaPrompt::BlockBypassRequired { challenge, .. } => {
+                if challenge.is_some() {
+                    pref_h += 210.0;
+                    bottom_est += 195.0;
+                } else {
+                    pref_h += 110.0;
+                    bottom_est += 95.0;
+                }
+            }
+        }
+        if let Some(ref banner) = error_banner {
+            if !banner.actions.is_empty() {
+                pref_h += 95.0;
+                bottom_est += 85.0;
+            } else {
+                pref_h += 48.0;
+                bottom_est += 42.0;
+            }
+        }
+        if self.status_info.is_some() {
+            pref_h += 40.0;
+            bottom_est += 36.0;
+        }
+
+        let submit_button_label = if self.is_submitting {
+            "⏳ Submitting...".to_string()
+        } else if is_new_thread {
+            "Create Thread".to_string()
+        } else {
+            "Post Reply".to_string()
+        };
+        let submit_enabled = !self.is_submitting && !is_dead_target;
+
+        QuickReplyViewSpec {
+            site_id: site.id.clone(),
+            capabilities: caps,
+            header_title,
+            preferred_docked_height: pref_h.min(800.0),
+            estimated_bottom_height: bottom_est,
+            destination_options,
+            selected_destination,
+            is_new_thread,
+            is_dead_target,
+            show_subject_row,
+            is_sage,
+            comment_char_count,
+            comment_line_count,
+            attachments,
+            can_add_more_attachments,
+            file_input_display,
+            file_input_placeholder,
+            captcha_prompt,
+            captcha_load_button_label,
+            captcha_ttl_badge,
+            captcha_focus_button_label,
+            error_banner,
+            info_banner: self.status_info.clone(),
+            submit_button_label,
+            submit_enabled,
+        }
     }
 
     /// Clamps a raw byte offset to a valid UTF-8 character boundary within `0..=comment.len()`.
@@ -536,7 +1512,7 @@ impl PostDraft {
     pub fn set_comment_cursor_bytes(&mut self, a: usize, b: usize) {
         let ca = Self::clamp_comment_byte(&self.comment, a);
         let cb = Self::clamp_comment_byte(&self.comment, b);
-        self.comment_cursor = Some((ca.min(cb), ca.max(cb)));
+        self.comment_cursor = Some((ca.min(cb), cb.max(ca)));
     }
 
     /// Inserts `text` at `self.resolved_comment_byte_range()` (replacing any active selection)
@@ -568,7 +1544,7 @@ impl PostDraft {
     }
 }
 
-/// Per-tab inline post deletion confirmation state (`mode=usrdel`).
+/// Per-tab inline post deletion confirmation state (`mode=usrdel` / `contentActions.js`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeleteConfirmationState {
     pub post_no: u64,

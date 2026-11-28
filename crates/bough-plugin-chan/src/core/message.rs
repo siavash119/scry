@@ -9,7 +9,10 @@ use crate::core::screenshot::{ChanScreenshotJob, RenderedScreenshot};
 use crate::model::api::catalog::CatalogResponse;
 use crate::model::api::index::IndexPage;
 use crate::model::api::post::QuoteTarget;
-use crate::model::api::{CaptchaChallenge, ChanTaskError, PostSubmissionOutcome, Thread};
+use crate::model::api::{
+    BypassRenewOutcome, CaptchaChallenge, ChanTaskError, ImageTextCaptcha, PostSubmissionOutcome,
+    PostWriteError, SiteId, Thread,
+};
 use crate::model::command::AppCommand;
 use crate::model::db::{ArchivedThreadRecord, ScanReport};
 use crate::model::repository::ChanRepository;
@@ -209,6 +212,10 @@ pub enum QuickReplyMessage {
     Close,
     ToggleKeepOpen,
     DestinationChanged(PostDestination),
+    DestinationOptionSelected {
+        site: SiteId,
+        destination: PostDestination,
+    },
     TogglePreviewMode,
     SetPreviewMode(bool),
     ToggleShowSubject,
@@ -229,12 +236,18 @@ pub enum QuickReplyMessage {
         post_no: u64,
     },
     FilePathChanged(String),
+    AddAttachmentPath(String),
     BrowseFile,
     FilePicked(Option<PathBuf>),
     PasteClipboardImage,
     PasteOrAttachClipboard,
     ClipboardTextCheckedForPaste(Option<String>),
     ClipboardPngPicked(Vec<u8>),
+    RemoveAttachment(usize),
+    MoveAttachment {
+        from: usize,
+        to: usize,
+    },
     ClearAttachment,
     ToggleSpoiler(bool),
     ToggleRandomizeFilename(bool),
@@ -252,6 +265,39 @@ pub enum QuickReplyMessage {
         tab_id: TabId,
         result: Result<CaptchaChallenge, String>,
     },
+    ImageCaptchaLoaded {
+        tab_id: TabId,
+        result: Result<ImageTextCaptcha, PostWriteError>,
+    },
+    SolveImageCaptcha,
+    ImageCaptchaSolved {
+        tab_id: TabId,
+        result: Result<Vec<String>, PostWriteError>,
+    },
+    RenewBypass,
+    BypassRenewed {
+        tab_id: TabId,
+        result: Result<BypassRenewOutcome, PostWriteError>,
+    },
+    BypassOpenInBrowser {
+        url: String,
+    },
+    BypassImportFromBrowser {
+        domain: String,
+    },
+    BypassPasteFromClipboard {
+        domain: String,
+    },
+    BypassClipboardRead {
+        tab_id: TabId,
+        domain: String,
+        text: Option<String>,
+    },
+    BypassBrowserCookiesImported {
+        tab_id: TabId,
+        domain: String,
+        report: bough_runtime::BrowserCookieImportReport,
+    },
     CaptchaSliderChanged(f32),
     CaptchaResponseChanged(String),
     CaptchaTaskItemClicked {
@@ -266,6 +312,15 @@ pub enum QuickReplyMessage {
         subject: String,
         comment: String,
         result: Result<PostSubmissionOutcome, String>,
+    },
+    SitePostSubmitted {
+        tab_id: TabId,
+        site_id: SiteId,
+        is_new_thread: bool,
+        password: String,
+        subject: String,
+        comment: String,
+        result: Result<PostSubmissionOutcome, PostWriteError>,
     },
     OpenDeleteConfirm {
         post_no: u64,

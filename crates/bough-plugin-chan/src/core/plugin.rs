@@ -928,11 +928,15 @@ impl PluginCore for ChanCore {
                     let was_open = tabs.get(tid).is_some_and(|s| s.draft().is_open);
                     if self.sync_draft_destination_on_open(tabs, topo, tid, was_open) {
                         let is_priv = self.is_tab_private(tabs, topo, tid);
+                        let target_site = self.effective_draft_site_id(tabs, topo, tid);
+                        let caps = self.repo.capabilities(&target_site, None);
                         tabs.entry_or_default(tid, is_priv).update_draft(|d| {
                             d.is_open = true;
                             d.captcha_focused = false;
-                            d.clipboard_image_png = None;
-                            d.file_path = Some(path);
+                            let _ = d.add_attachment(
+                                crate::model::draft::DraftAttachment::from_path(path),
+                                caps.max_attachments_per_post,
+                            );
                         });
                         let prep_task = self.prepare_quick_reply_for_tab(tabs, topo, tid);
                         PluginOutcome::from_task(prep_task).with_panel_action(
