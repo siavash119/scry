@@ -82,90 +82,6 @@ enum AsyncShellEvent {
     ExternalOpen(ExternalOpenRequest),
 }
 
-#[derive(Default)]
-struct EguiScreenshotTrackerState {
-    in_flight: usize,
-    aborted: bool,
-}
-
-#[derive(Default)]
-struct EguiScreenshotTracker {
-    state: Mutex<EguiScreenshotTrackerState>,
-    cvar: std::sync::Condvar,
-}
-
-impl EguiScreenshotTracker {
-    fn is_aborted(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .aborted
-    }
-
-    fn in_flight(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .in_flight
-    }
-
-    fn abort_and_wait(&self) {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        guard.aborted = true;
-        while guard.in_flight > 0 {
-            guard = self.cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
-        }
-    }
-
-    fn wait_idle(&self, timeout: Duration) -> bool {
-        let deadline = std::time::Instant::now() + timeout;
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        while guard.in_flight > 0 {
-            let now = std::time::Instant::now();
-            if now >= deadline {
-                return false;
-            }
-            let (next_guard, res) = self
-                .cvar
-                .wait_timeout(guard, deadline.saturating_duration_since(now))
-                .unwrap_or_else(|e| e.into_inner());
-            guard = next_guard;
-            if res.timed_out() && guard.in_flight > 0 {
-                return false;
-            }
-        }
-        true
-    }
-}
-
-struct EguiScreenshotInFlightGuard {
-    tracker: Arc<EguiScreenshotTracker>,
-}
-
-impl EguiScreenshotInFlightGuard {
-    fn acquire(tracker: &Arc<EguiScreenshotTracker>) -> Self {
-        let mut guard = tracker.state.lock().unwrap_or_else(|e| e.into_inner());
-        guard.in_flight = guard.in_flight.saturating_add(1);
-        drop(guard);
-        Self {
-            tracker: Arc::clone(tracker),
-        }
-    }
-}
-
-impl Drop for EguiScreenshotInFlightGuard {
-    fn drop(&mut self) {
-        let mut guard = self
-            .tracker
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        guard.in_flight = guard.in_flight.saturating_sub(1);
-        drop(guard);
-        self.tracker.cvar.notify_all();
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ViewportTarget {
     BrowserWindow(RuntimeWindowId),
@@ -297,8 +213,7 @@ pub struct BrowserShell {
     async_tx: tokio::sync::mpsc::UnboundedSender<AsyncShellEvent>,
     async_rx: tokio::sync::mpsc::UnboundedReceiver<AsyncShellEvent>,
     repaint_ctx: Arc<Mutex<RepaintBroadcast>>,
-    screenshot_tracker: Arc<EguiScreenshotTracker>,
-    plugin_task_tracker: Arc<EguiScreenshotTracker>,
+    plugin_task_tracker: bough_runtime::InFlightTracker,
     task_aborts: Vec<tokio::task::AbortHandle>,
     timer_aborts: HashMap<String, tokio::task::AbortHandle>,
     wakeup_aborts: HashMap<String, tokio::task::AbortHandle>,
@@ -319,8 +234,7 @@ impl Drop for BrowserShell {
         for (_, ab) in self.wakeup_aborts.drain() {
             ab.abort();
         }
-        self.screenshot_tracker.abort_and_wait();
-        self.core.screenshot_pool().shutdown();
+        self.core.screenshot_pool().abort_and_wait();
     }
 }
 
@@ -546,8 +460,7 @@ impl BrowserShell {
             async_tx,
             async_rx,
             repaint_ctx: Arc::new(Mutex::new(RepaintBroadcast::default())),
-            screenshot_tracker: Arc::new(EguiScreenshotTracker::default()),
-            plugin_task_tracker: Arc::new(EguiScreenshotTracker::default()),
+            plugin_task_tracker: bough_runtime::InFlightTracker::new(),
             task_aborts: Vec::new(),
             timer_aborts: HashMap::new(),
             wakeup_aborts: HashMap::new(),
@@ -1390,35 +1303,24 @@ impl BrowserShell {
                     let private_snapshot = bough_runtime::snapshot_shared_private_bytes(
                         self.core.media_store().private_bytes(),
                     );
-                    let tx = self.async_tx.clone();
                     let repaint = Arc::clone(&self.repaint_ctx);
-                    let tracker = Arc::clone(&self.screenshot_tracker);
-                    let tracker_for_render = Arc::clone(&tracker);
-                    let in_flight_guard = EguiScreenshotInFlightGuard::acquire(&tracker);
                     let payload = shot_req.payload;
                     let on_complete = shot_req.on_complete;
-                    if let Some(fallback_reply) = self.core.screenshot_pool().dispatch(
+                    if let Err(fallback_reply) = self.core.screenshot_pool().submit(
                         on_complete,
-                        move || {
-                            if tracker_for_render.is_aborted() {
+                        move |cancel| {
+                            if cancel.is_aborted() {
                                 return None;
                             }
                             let res = renderer(payload.as_ref(), &private_snapshot);
-                            if tracker_for_render.is_aborted() {
+                            if cancel.is_aborted() {
                                 return None;
                             }
                             Some(res)
                         },
-                        move |maybe_reply| {
-                            let _guard = in_flight_guard;
-                            if tracker.is_aborted() {
-                                return;
-                            }
-                            if let Some(reply) = maybe_reply {
-                                let _ = tx.send(AsyncShellEvent::Plugin(reply));
-                                if let Ok(guard) = repaint.lock() {
-                                    guard.request_all();
-                                }
+                        move || {
+                            if let Ok(guard) = repaint.lock() {
+                                guard.request_all();
                             }
                         },
                     ) {
@@ -1488,6 +1390,9 @@ impl BrowserShell {
 
     pub fn drain_async_events(&mut self) {
         let _rt_guard = enter_shared_tokio_runtime();
+        for rmsg in self.core.screenshot_pool().drain_ready::<RouterMessage>() {
+            let _ = self.dispatch_shell(ShellAction::PluginMessage(rmsg));
+        }
         let mut batch = Vec::new();
         while let Ok(ev) = self.async_rx.try_recv() {
             batch.push(ev);
@@ -1508,7 +1413,7 @@ impl BrowserShell {
     }
 
     pub fn pending_screenshot_count(&self) -> usize {
-        self.screenshot_tracker.in_flight()
+        self.core.screenshot_pool().pending_count()
     }
 
     pub fn wait_for_pending_screenshots(&mut self, timeout: Duration) -> bool {
@@ -1516,12 +1421,12 @@ impl BrowserShell {
         loop {
             let now = std::time::Instant::now();
             let remaining = deadline.saturating_duration_since(now);
-            if !self.screenshot_tracker.wait_idle(remaining) {
+            if !self.core.screenshot_pool().wait_idle(remaining) {
                 self.drain_async_events();
                 return false;
             }
             self.drain_async_events();
-            if self.screenshot_tracker.in_flight() == 0 {
+            if self.core.screenshot_pool().pending_count() == 0 {
                 return true;
             }
             if std::time::Instant::now() >= deadline {
@@ -1568,7 +1473,7 @@ impl BrowserShell {
         for fut in futures {
             let tx = self.async_tx.clone();
             let repaint = Arc::clone(&self.repaint_ctx);
-            let in_flight_guard = EguiScreenshotInFlightGuard::acquire(&self.plugin_task_tracker);
+            let in_flight_guard = self.plugin_task_tracker.acquire();
             let handle = rt.spawn(async move {
                 let _guard = in_flight_guard;
                 let msg = fut.await;
@@ -2701,18 +2606,12 @@ impl BrowserShell {
         sidebar_width: f32,
         palette: &AppPalette,
     ) {
-        let Some((active_id, kind, tab_title, is_private, container_mode)) =
+        let Some((active_id, kind, tab_title, is_private)) =
             self.core.workspace().window(wid).and_then(|win| {
                 let tid = win.active_tab_id()?;
                 let node = win.tab_tree().nodes.get(&tid)?;
                 let is_priv = win.tab_tree().is_private_context(Some(tid));
-                Some((
-                    tid,
-                    node.kind.clone(),
-                    node.title.clone(),
-                    is_priv,
-                    node.container_view_mode,
-                ))
+                Some((tid, node.kind.clone(), node.title.clone(), is_priv))
             })
         else {
             return;
@@ -2744,8 +2643,7 @@ impl BrowserShell {
 
         match kind {
             ShellTabKind::Blank => {
-                let placeholder = self.core.settings().profile().url_placeholder.clone();
-                crate::default_views::ui_blank_tab(self, ui, wid, is_private, &placeholder, palette);
+                crate::default_views::ui_blank_tab(self, ui, wid, is_private, palette);
             }
             ShellTabKind::View(route) => {
                 if route.is_settings() {
@@ -2763,17 +2661,10 @@ impl BrowserShell {
                     self.core.settings(),
                     self.core.settings().profile().is_standalone,
                 ) {
-                    let pname = self
-                        .core
-                        .router()
-                        .plugin_name(&route.plugin_id)
-                        .unwrap_or("Unknown")
-                        .to_string();
                     crate::default_views::ui_dormant_plugin_tab(
                         self,
                         ui,
                         &route.plugin_id,
-                        &pname,
                         &tab_title,
                         palette,
                     );
@@ -2808,14 +2699,7 @@ impl BrowserShell {
                 }
             }
             ShellTabKind::Container => {
-                crate::default_views::ui_container_tab(
-                    self,
-                    ui,
-                    wid,
-                    active_id,
-                    container_mode,
-                    &view_ctx,
-                );
+                crate::default_views::ui_container_tab(self, ui, wid, active_id, &view_ctx);
             }
         }
     }

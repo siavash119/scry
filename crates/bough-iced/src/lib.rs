@@ -6465,6 +6465,9 @@ mod tests {
             .expect("read bough-iced/src/plugin.rs");
         let router_src = std::fs::read_to_string(manifest_dir.join("src/router.rs"))
             .expect("read bough-iced/src/router.rs");
+        let settings_ctrl_src =
+            std::fs::read_to_string(manifest_dir.join("src/settings_controller.rs"))
+                .expect("read bough-iced/src/settings_controller.rs");
 
         assert!(
             !plugin_src.contains("pub trait ViewPlugin"),
@@ -6473,6 +6476,21 @@ mod tests {
         assert!(
             !router_src.contains("from_legacy") && !router_src.contains("struct PluginWrapper"),
             "Legacy `from_legacy` / `PluginWrapper` scaffolding must be removed from ViewRouter"
+        );
+        assert!(
+            !router_src.contains("HeadlessTaskSink")
+                && !router_src.contains("rebind_profile")
+                && !router_src.contains("fn reconcile(")
+                && !router_src.contains("fn dispatch_event(")
+                && !router_src.contains("fn dispatch_input(")
+                && !router_src.contains("fn update_plugin("),
+            "Legacy pre-ShellCore standalone ViewRouter mutation/rebind shims and HeadlessTaskSink must be deleted"
+        );
+        assert!(
+            !settings_ctrl_src.contains("IcedSettingsViewRouter")
+                && !settings_ctrl_src.contains("fn rebind_plugins(")
+                && !settings_ctrl_src.contains("impl SettingsPluginHost for ViewRouter {"),
+            "Legacy SettingsControllerIcedExt::rebind_plugins, IcedSettingsViewRouter, and SettingsPluginHost for ViewRouter shims must be deleted"
         );
 
         #[derive(Default)]
