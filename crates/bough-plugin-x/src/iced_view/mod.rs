@@ -67,6 +67,7 @@ impl XIcedView {
     fn compute_state_hash(tab: &XTabState) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         tab.display_mode.hash(&mut h);
+        tab.is_pinned.hash(&mut h);
         tab.revealed_sensitive_tiles.len().hash(&mut h);
         tab.media_thumbs.len().hash(&mut h);
         tab.media_origs.len().hash(&mut h);
@@ -74,8 +75,9 @@ impl XIcedView {
         tab.pending_delete_confirm.hash(&mut h);
         if let Some(ref th) = tab.thread {
             th.ancestors.len().hash(&mut h);
-            th.focal_post.is_some().hash(&mut h);
+            th.focal_post.as_ref().map(|p| p.deleted).hash(&mut h);
             th.replies.len().hash(&mut h);
+            th.replies.iter().filter(|(p, _)| p.deleted).count().hash(&mut h);
             th.reply_cursors.len().hash(&mut h);
             if let Some(ref fp) = th.focal_post {
                 (fp.liked, fp.reposted, fp.bookmarked).hash(&mut h);
@@ -314,6 +316,20 @@ impl PluginView<XCore> for XIcedView {
             toolbar = toolbar.push_pill(format!("{total_posts} posts"));
         }
         if matches!(route, XRoute::ConversationThread { .. }) {
+            let is_priv = snap.is_tab_private(tab_id);
+            let is_pinned = tab_opt.is_some_and(|t| t.is_pinned);
+            if !is_priv {
+                let pin_lbl = if is_pinned {
+                    "📌 Pinned"
+                } else {
+                    "📌 Pin / Archive"
+                };
+                toolbar = toolbar.push_toggle_button(
+                    pin_lbl,
+                    is_pinned,
+                    ViewEvent::Core(XMessage::TogglePinThread(tab_id)),
+                );
+            }
             toolbar = toolbar
                 .push_toggle_button(
                     "🌳 Threaded",
@@ -539,6 +555,9 @@ impl PluginView<XCore> for XIcedView {
                         }
                         if post.is_note_tweet {
                             card = card.push_header_item(universal_card_pill("Long-Form", &p));
+                        }
+                        if post.deleted {
+                            card = card.push_header_item(universal_card_pill("👻 Deleted", &p));
                         }
 
                         if let Some(ref reposter) = post.reposted_by {

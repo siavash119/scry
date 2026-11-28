@@ -173,6 +173,13 @@ pub fn build_stream_item_card_spec(
                     horizontal_padding: 8.0,
                 });
             }
+            if post.deleted {
+                header_items.push(HeaderItemSpec {
+                    label: Cow::Borrowed("👻 Deleted"),
+                    font_size: 11.5 * scale,
+                    horizontal_padding: 8.0,
+                });
+            }
 
             let mut sub_headers = Vec::new();
             if let Some(ref reposter) = post.reposted_by {

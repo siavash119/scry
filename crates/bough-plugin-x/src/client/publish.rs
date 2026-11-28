@@ -623,6 +623,7 @@ fn synthesize_fallback_post(status_id: u64, twid: String, draft: &XDraft) -> XPo
         bookmarked: false,
         possibly_sensitive: false,
         is_tombstone: false,
+        deleted: false,
     }
 }
 
