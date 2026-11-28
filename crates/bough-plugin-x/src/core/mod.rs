@@ -21,7 +21,7 @@ use bough_runtime::{
     StreamScrollerKind,
 };
 
-use crate::cli::{X_CLI_SUBCOMMAND_SPECS, execute_x_cli};
+use crate::cli::{X_CLI_SUBCOMMAND_SPECS, execute_x_cli_with_endpoints};
 use crate::client::conversation::{
     ConversationFetchOutcome, fetch_conversation_thread, fetch_reply_cursor_json,
     merge_cursor_expansion_into_thread,
@@ -35,6 +35,11 @@ use crate::model::post::{
 };
 use crate::model::route::{UserProfileTab, XRoute};
 use crate::model::settings::XSettings;
+use crate::model::store::{
+    DEFAULT_ROLLING_MAX_AGE_DAYS, DEFAULT_ROLLING_MAX_SIZE_MIB, RetentionPolicy, XStore,
+    collect_thread_attachments_with_status, fetch_verified_image_bytes, fetch_verified_mp4_bytes,
+    now_unix_secs,
+};
 
 pub const X_PLUGIN_ID: &str = "x";
 
@@ -46,11 +51,13 @@ pub const ACTION_MEDIA_TILE_PREV: &str = "media_tile_prev";
 pub const ACTION_MEDIA_TILE_NEXT: &str = "media_tile_next";
 pub const ACTION_TOGGLE_THREAD_MODE: &str = "toggle_thread_mode";
 pub const ACTION_REFRESH_STREAM: &str = "refresh_stream";
+pub const ACTION_TOGGLE_PIN_THREAD: &str = "toggle_pin_thread";
 
 #[derive(Debug, Clone, Default)]
 pub struct XTabState {
     pub display_mode: ConversationDisplayMode,
     pub thread: Option<ConversationThreadData>,
+    pub is_pinned: bool,
     pub loading: bool,
     pub expanding_cursors: HashSet<String>,
     pub error_message: Option<String>,
@@ -140,6 +147,14 @@ pub enum XMessage {
     ToggleBlurSensitive(bool),
     ToggleEnforceRateLimits(bool),
     SettingsImportBrowserCookies,
+    TogglePinThread(TabId),
+    SetRetentionPolicy(RetentionPolicy),
+    ToggleAutoPinThreads(bool),
+    StepRollingMaxAgeDays(i32),
+    ResetRollingMaxAgeDays,
+    StepRollingMaxSizeMib(i32),
+    ResetRollingMaxSizeMib,
+    SettingsPruneRollingCacheNow,
 }
 
 pub struct XCore {
@@ -149,6 +164,8 @@ pub struct XCore {
     pub ops_registry: GraphQlOpsRegistry,
     pub rate_limiter: EndpointRateLimiter,
     pub client: XClient,
+    pub store: Option<XStore>,
+    pub media_store: Option<bough_runtime::MediaStore>,
     pub data_dir: Option<PathBuf>,
     pub is_sandboxed: bool,
     pub last_external_media_played: Option<String>,
@@ -267,6 +284,8 @@ impl XCore {
             ops_registry,
             rate_limiter,
             client,
+            store: None,
+            media_store: None,
             data_dir: None,
             is_sandboxed: false,
             last_external_media_played: None,
@@ -288,6 +307,32 @@ impl XCore {
         );
     }
 
+    fn purge_private_tab_ephemeral_media(&self, tab_id: TabId) {
+        let Some(ref ms) = self.media_store else {
+            return;
+        };
+        let prefix = format!("x_{tab_id}_");
+        let keys_to_purge: Vec<String> = match ms.private_bytes().read() {
+            Ok(guard) => guard
+                .keys()
+                .filter(|k| k.starts_with(&prefix))
+                .cloned()
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        if keys_to_purge.is_empty() {
+            return;
+        }
+        if let Ok(mut guard) = ms.private_bytes().write() {
+            for k in &keys_to_purge {
+                guard.remove(k);
+            }
+        }
+        for k in keys_to_purge {
+            ms.invalidate_key(MediaKey::ephemeral(k));
+        }
+    }
+
     fn spawn_route_load(
         &self,
         tab_id: TabId,
@@ -295,6 +340,29 @@ impl XCore {
         is_private: bool,
         tab: &mut XTabState,
     ) -> PluginTask<XMessage> {
+        // Offline-first hydration from isolated SQLite WAL store (`x_store.db`) for normal tabs
+        if !is_private
+            && let XRoute::ConversationThread { status_id, .. } = route
+            && tab.thread.is_none()
+            && let Some(ref store) = self.store
+            && let Ok(Some(cached)) = store.load_thread(*status_id)
+        {
+            tab.is_pinned = cached.pinned;
+            tab.media_thumbs.extend(cached.media_thumbs);
+            tab.media_origs.extend(cached.media_origs);
+            tab.thread = Some(cached.thread);
+            let items = tab.projected_items();
+            if !tab.focal_focused_once && !items.is_empty() {
+                tab.focal_focused_once = true;
+                let focal_idx = tab
+                    .thread
+                    .as_ref()
+                    .and_then(|t| t.focal_index_in(&items))
+                    .unwrap_or(0);
+                let _ = tab.stream.set_focus(focal_idx, None);
+            }
+        }
+
         if route_requires_session_immediately(route)
             && !self.cookie_store.has_authenticated_session(is_private)
         {
@@ -333,22 +401,14 @@ impl XCore {
         tab_id: TabId,
         thread: &ConversationThreadData,
         existing_thumbs: &HashMap<String, MediaKey>,
+        persist_to_disk: bool,
+        pinned: bool,
         is_private: bool,
     ) -> PluginTask<XMessage> {
-        let mut attachments: Vec<XMediaAttachment> = Vec::new();
-        for anc in &thread.ancestors {
-            attachments.extend(anc.media.iter().cloned());
-        }
-        if let Some(ref fp) = thread.focal_post {
-            attachments.extend(fp.media.iter().cloned());
-        }
-        for (rep, _) in &thread.replies {
-            attachments.extend(rep.media.iter().cloned());
-        }
-
+        let attachments = collect_thread_attachments_with_status(thread);
         let mut tasks = Vec::new();
         let mut scheduled_ids = HashSet::new();
-        for att in attachments {
+        for (owner_sid, att) in attachments {
             if att.thumb_url.is_empty()
                 || existing_thumbs.contains_key(&att.media_id)
                 || !scheduled_ids.insert(att.media_id.clone())
@@ -358,18 +418,21 @@ impl XCore {
             let client = self.client.clone();
             let media_id = att.media_id.clone();
             let thumb_url = att.thumb_url.clone();
-            let disk_dir = (!is_private)
-                .then(|| self.data_dir.as_ref().map(|d| d.join("media").join("thumbs")))
+            let store_opt = (!is_private && persist_to_disk)
+                .then(|| self.store.clone())
                 .flatten();
 
             tasks.push(PluginTask::future(async move {
-                let Ok(bytes) = client
-                    .download_media_bytes_with_priority(&thumb_url, RequestPriority::Background)
-                    .await
+                let Some((bytes, ext)) = fetch_verified_image_bytes(
+                    &client,
+                    std::slice::from_ref(&thumb_url),
+                    RequestPriority::Background,
+                )
+                .await
                 else {
                     return XMessage::Noop;
                 };
-                if is_private {
+                if is_private || store_opt.is_none() {
                     XMessage::MediaFetched {
                         tab_id,
                         media_id,
@@ -378,30 +441,27 @@ impl XCore {
                         disk_path: None,
                         bytes: Some(bytes),
                     }
-                } else if let Some(dir) = disk_dir {
-                    let _ = std::fs::create_dir_all(&dir);
-                    let path = dir.join(format!("{media_id}_small.img"));
-                    if std::fs::write(&path, &bytes).is_ok() {
-                        XMessage::MediaFetched {
+                } else if let Some(store) = store_opt {
+                    match store.write_thumb_bytes(
+                        owner_sid,
+                        &media_id,
+                        ext,
+                        &bytes,
+                        pinned,
+                        now_unix_secs(),
+                    ) {
+                        Ok(path) => XMessage::MediaFetched {
                             tab_id,
                             media_id,
                             is_orig: false,
                             is_private: false,
                             disk_path: Some(path),
                             bytes: None,
-                        }
-                    } else {
-                        XMessage::Noop
+                        },
+                        Err(_) => XMessage::Noop,
                     }
                 } else {
-                    XMessage::MediaFetched {
-                        tab_id,
-                        media_id,
-                        is_orig: false,
-                        is_private: true,
-                        disk_path: None,
-                        bytes: Some(bytes),
-                    }
+                    XMessage::Noop
                 }
             }));
         }
@@ -411,7 +471,10 @@ impl XCore {
     fn spawn_orig_download(
         &self,
         tab_id: TabId,
+        owner_status_id: u64,
         att: &XMediaAttachment,
+        persist_to_disk: bool,
+        pinned: bool,
         is_private: bool,
     ) -> PluginTask<XMessage> {
         if att.full_urls.is_empty() {
@@ -420,25 +483,17 @@ impl XCore {
         let client = self.client.clone();
         let media_id = att.media_id.clone();
         let urls = att.full_urls.clone();
-        let disk_dir = (!is_private)
-            .then(|| self.data_dir.as_ref().map(|d| d.join("media").join("orig")))
+        let store_opt = (!is_private && persist_to_disk)
+            .then(|| self.store.clone())
             .flatten();
 
         PluginTask::future(async move {
-            let mut fetched_bytes: Option<Vec<u8>> = None;
-            for url in &urls {
-                if let Ok(b) = client
-                    .download_media_bytes_with_priority(url, RequestPriority::Interactive)
-                    .await
-                {
-                    fetched_bytes = Some(b);
-                    break;
-                }
-            }
-            let Some(bytes) = fetched_bytes else {
+            let Some((bytes, ext)) =
+                fetch_verified_image_bytes(&client, &urls, RequestPriority::Interactive).await
+            else {
                 return XMessage::Noop;
             };
-            if is_private {
+            if is_private || store_opt.is_none() {
                 XMessage::MediaFetched {
                     tab_id,
                     media_id,
@@ -447,32 +502,141 @@ impl XCore {
                     disk_path: None,
                     bytes: Some(bytes),
                 }
-            } else if let Some(dir) = disk_dir {
-                let _ = std::fs::create_dir_all(&dir);
-                let path = dir.join(format!("{media_id}_orig.img"));
-                if std::fs::write(&path, &bytes).is_ok() {
-                    XMessage::MediaFetched {
+            } else if let Some(store) = store_opt {
+                let suffix = format!("orig.{ext}");
+                match store.write_orig_bytes(
+                    owner_status_id,
+                    &media_id,
+                    &suffix,
+                    &bytes,
+                    pinned,
+                    now_unix_secs(),
+                ) {
+                    Ok(path) => XMessage::MediaFetched {
                         tab_id,
                         media_id,
                         is_orig: true,
                         is_private: false,
                         disk_path: Some(path),
                         bytes: None,
-                    }
-                } else {
-                    XMessage::Noop
+                    },
+                    Err(_) => XMessage::Noop,
                 }
             } else {
-                XMessage::MediaFetched {
-                    tab_id,
-                    media_id,
-                    is_orig: true,
-                    is_private: true,
-                    disk_path: None,
-                    bytes: Some(bytes),
-                }
+                XMessage::Noop
             }
         })
+    }
+
+    fn spawn_pin_archive_media_downloads(
+        &self,
+        tab_id: TabId,
+        thread: &ConversationThreadData,
+        existing_thumbs: &HashMap<String, MediaKey>,
+        existing_origs: &HashMap<String, MediaKey>,
+    ) -> PluginTask<XMessage> {
+        let Some(ref store_ref) = self.store else {
+            return PluginTask::none();
+        };
+        let attachments = collect_thread_attachments_with_status(thread);
+        let mut tasks = Vec::new();
+
+        for (owner_sid, att) in attachments {
+            let need_thumb = !att.thumb_url.is_empty()
+                && !existing_thumbs
+                    .get(&att.media_id)
+                    .is_some_and(|k| !k.is_ephemeral());
+            if need_thumb {
+                let client = self.client.clone();
+                let store = store_ref.clone();
+                let mid = att.media_id.clone();
+                let turl = att.thumb_url.clone();
+                tasks.push(PluginTask::future(async move {
+                    let Some((bytes, ext)) = fetch_verified_image_bytes(
+                        &client,
+                        std::slice::from_ref(&turl),
+                        RequestPriority::Interactive,
+                    )
+                    .await
+                    else {
+                        return XMessage::Noop;
+                    };
+                    match store.write_thumb_bytes(
+                        owner_sid,
+                        &mid,
+                        ext,
+                        &bytes,
+                        true,
+                        now_unix_secs(),
+                    ) {
+                        Ok(path) => XMessage::MediaFetched {
+                            tab_id,
+                            media_id: mid,
+                            is_orig: false,
+                            is_private: false,
+                            disk_path: Some(path),
+                            bytes: None,
+                        },
+                        Err(_) => XMessage::Noop,
+                    }
+                }));
+            }
+
+            let has_disk_orig = existing_origs
+                .get(&att.media_id)
+                .is_some_and(|k| !k.is_ephemeral());
+            if has_disk_orig {
+                continue;
+            }
+            match att.kind {
+                XMediaKind::Image if !att.full_urls.is_empty() => {
+                    tasks.push(self.spawn_orig_download(
+                        tab_id,
+                        owner_sid,
+                        &att,
+                        true,
+                        true,
+                        false,
+                    ));
+                }
+                XMediaKind::Video | XMediaKind::Gif => {
+                    if let Some(ref mp4_url) = att.video_mp4_url {
+                        let client = self.client.clone();
+                        let store = store_ref.clone();
+                        let mid = att.media_id.clone();
+                        let vurl = mp4_url.clone();
+                        tasks.push(PluginTask::future(async move {
+                            let Some((bytes, suffix)) =
+                                fetch_verified_mp4_bytes(&client, &vurl, RequestPriority::Interactive)
+                                    .await
+                            else {
+                                return XMessage::Noop;
+                            };
+                            match store.write_orig_bytes(
+                                owner_sid,
+                                &mid,
+                                &suffix,
+                                &bytes,
+                                true,
+                                now_unix_secs(),
+                            ) {
+                                Ok(path) => XMessage::MediaFetched {
+                                    tab_id,
+                                    media_id: mid,
+                                    is_orig: true,
+                                    is_private: false,
+                                    disk_path: Some(path),
+                                    bytes: None,
+                                },
+                                Err(_) => XMessage::Noop,
+                            }
+                        }));
+                    }
+                }
+                _ => {}
+            }
+        }
+        PluginTask::batch(tasks)
     }
 
     pub fn matching_indices_for_tab(&self, tab: &XTabState, query: &str) -> Vec<usize> {
@@ -530,15 +694,21 @@ impl XCore {
 
         match att.kind {
             XMediaKind::Video | XMediaKind::Gif => {
-                let target_url = att
-                    .video_mp4_url
-                    .clone()
+                let target = tab
+                    .media_origs
+                    .get(&att.media_id)
+                    .and_then(|k| k.as_disk_path())
+                    .filter(|p| p.is_file())
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .or_else(|| att.video_mp4_url.clone())
                     .unwrap_or_else(|| att.thumb_url.clone());
-                self.last_external_media_played = Some(target_url.clone());
-                let _ = ExternalMediaPlayer::new().play(&target_url, self.is_sandboxed);
+                self.last_external_media_played = Some(target.clone());
+                let _ = ExternalMediaPlayer::new().play(&target, self.is_sandboxed);
                 PluginOutcome::none()
             }
             XMediaKind::Image => {
+                let pinned = tab.is_pinned;
+                let persist = pinned || self.settings.retention_policy.persists_unpinned();
                 let sub = XSubKey::MediaTile(tile_idx);
                 let _ = tab.stream.set_focus(post_idx, Some(sub));
                 let is_expanded = tab
@@ -559,7 +729,9 @@ impl XCore {
                     },
                 });
                 if need_orig {
-                    out = out.with_task(self.spawn_orig_download(tab_id, &att, is_priv));
+                    out = out.with_task(self.spawn_orig_download(
+                        tab_id, status_id, &att, persist, pinned, is_priv,
+                    ));
                 }
                 out
             }
@@ -577,6 +749,8 @@ impl XCore {
         let Some(tab) = state.tab_mut(tab_id) else {
             return PluginOutcome::none();
         };
+        let pinned = tab.is_pinned;
+        let persist = pinned || self.settings.retention_policy.persists_unpinned();
         let Some(post) = tab
             .thread
             .as_ref()
@@ -610,7 +784,9 @@ impl XCore {
             },
         });
         if need_orig {
-            out = out.with_task(self.spawn_orig_download(tab_id, &att, is_priv));
+            out = out.with_task(self.spawn_orig_download(
+                tab_id, status_id, &att, persist, pinned, is_priv,
+            ));
         }
         out
     }
@@ -625,6 +801,8 @@ impl XCore {
         let Some(tab) = state.tab_mut(tab_id) else {
             return PluginOutcome::none();
         };
+        let pinned = tab.is_pinned;
+        let persist = pinned || self.settings.retention_policy.persists_unpinned();
         let items = tab.projected_items();
         let Some(XStreamItem::Post { post, .. }) = items.get(tab.stream.focused_idx).cloned() else {
             return PluginOutcome::none();
@@ -653,7 +831,7 @@ impl XCore {
                 .is_expanded()
         });
         tab.stream.sub_focus = Some(next_sub);
-        let mut need_orig_att: Option<XMediaAttachment> = None;
+        let mut need_orig_att: Option<(u64, XMediaAttachment)> = None;
         if any_was_expanded {
             for i in 0..count {
                 let m = if i == next_tile && matches!(post.media[i].kind, XMediaKind::Image) {
@@ -667,13 +845,15 @@ impl XCore {
             if matches!(post.media[next_tile].kind, XMediaKind::Image)
                 && !tab.media_origs.contains_key(&post.media[next_tile].media_id)
             {
-                need_orig_att = Some(post.media[next_tile].clone());
+                need_orig_att = Some((post.status_id, post.media[next_tile].clone()));
             }
         }
 
         let mut out = PluginOutcome::none();
-        if let Some(att) = need_orig_att {
-            out = out.with_task(self.spawn_orig_download(tab_id, &att, is_priv));
+        if let Some((owner_sid, att)) = need_orig_att {
+            out = out.with_task(self.spawn_orig_download(
+                tab_id, owner_sid, &att, persist, pinned, is_priv,
+            ));
         }
         out
     }
@@ -705,6 +885,7 @@ impl PluginCore for XCore {
     ) -> PluginTask<Self::Message> {
         self.settings = settings;
         self.data_dir = Some(ctx.plugin_data_dir.clone());
+        self.store = Some(XStore::new(&ctx.plugin_data_dir));
         self.is_sandboxed = ctx.is_sandboxed;
         self.cookie_store = XCookieStore::load_from_path(ctx.plugin_data_dir.join("cookies.json"));
         self.cookie_store
@@ -777,6 +958,11 @@ impl PluginCore for XCore {
                 "t",
             ),
             (ACTION_REFRESH_STREAM, "Refresh Current Stream", "r"),
+            (
+                ACTION_TOGGLE_PIN_THREAD,
+                "Pin / Archive Current Thread",
+                "p",
+            ),
         ] {
             specs.push(PluginKeybindSpec {
                 action_id: action_id.to_string(),
@@ -795,6 +981,9 @@ impl PluginCore for XCore {
         mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
         msg: Self::Message,
     ) -> PluginOutcome<Self::Route, Self::Message> {
+        if self.media_store.is_none() {
+            self.media_store = Some(state.media.shallow_static_clone());
+        }
         match msg {
             XMessage::Noop => PluginOutcome::none(),
             XMessage::RefreshTab(tab_id) => {
@@ -855,18 +1044,71 @@ impl PluginCore for XCore {
                 match result {
                     Ok(outcome_box) => {
                         let outcome = *outcome_box;
-                        let existing_thumbs = state
+                        let prior_pinned = state
+                            .tab(tab_id)
+                            .is_some_and(|t| t.is_pinned)
+                            || (!is_priv
+                                && self
+                                    .store
+                                    .as_ref()
+                                    .and_then(|s| s.is_thread_pinned(status_id).ok())
+                                    .unwrap_or(false));
+                        let auto_pin = !is_priv
+                            && (self.settings.retention_policy
+                                == RetentionPolicy::ArchiveEverything
+                                || (self.settings.retention_policy
+                                    == RetentionPolicy::RollingWithPinned
+                                    && self.settings.auto_pin_threads));
+                        let effective_pin = prior_pinned || auto_pin;
+                        let persist_to_disk = !is_priv
+                            && (effective_pin
+                                || self.settings.retention_policy.persists_unpinned());
+
+                        let now = now_unix_secs();
+                        let mut effective_thread = outcome.thread;
+                        let mut cached_thumbs = HashMap::new();
+                        let mut cached_origs = HashMap::new();
+                        if !is_priv
+                            && persist_to_disk
+                            && let Some(ref store) = self.store
+                        {
+                            if let Ok(merged) = store.ingest_thread(
+                                &effective_thread,
+                                self.settings.retention_policy,
+                                effective_pin,
+                                now,
+                            ) {
+                                effective_thread = merged;
+                            }
+                            if self.settings.retention_policy
+                                == RetentionPolicy::RollingWithPinned
+                            {
+                                let _ = store.prune_rolling_cache(
+                                    now,
+                                    self.settings.rolling_max_age_days,
+                                    self.settings.rolling_max_size_mib,
+                                );
+                            }
+                            if let Ok(Some(rec)) = store.load_thread(status_id) {
+                                cached_thumbs = rec.media_thumbs;
+                                cached_origs = rec.media_origs;
+                            }
+                        }
+
+                        let mut existing_thumbs = state
                             .tab(tab_id)
                             .map(|t| t.media_thumbs.clone())
                             .unwrap_or_default();
+                        existing_thumbs.extend(cached_thumbs.clone());
                         let thumb_task = self.spawn_thumbnail_downloads_for_thread(
                             tab_id,
-                            &outcome.thread,
+                            &effective_thread,
                             &existing_thumbs,
+                            persist_to_disk,
+                            effective_pin,
                             is_priv,
                         );
-                        let new_title = outcome
-                            .thread
+                        let new_title = effective_thread
                             .focal_post
                             .as_ref()
                             .map(|fp| {
@@ -877,8 +1119,7 @@ impl PluginCore for XCore {
                                     format!("@{}: {}", fp.author.handle, preview)
                                 }
                             });
-                        let new_author_handle = outcome
-                            .thread
+                        let new_author_handle = effective_thread
                             .focal_post
                             .as_ref()
                             .map(|fp| fp.author.handle.clone())
@@ -888,7 +1129,10 @@ impl PluginCore for XCore {
                         tab.loading = false;
                         tab.error_message = None;
                         tab.auth_recovery = outcome.auth_recovery;
-                        tab.thread = Some(outcome.thread);
+                        tab.is_pinned = effective_pin;
+                        tab.media_thumbs.extend(cached_thumbs);
+                        tab.media_origs.extend(cached_origs);
+                        tab.thread = Some(effective_thread);
 
                         let items = tab.projected_items();
                         let mut out = PluginOutcome::from_task(thumb_task);
@@ -937,10 +1181,27 @@ impl PluginCore for XCore {
                             author_hint: author_hint.clone(),
                         }
                         .canonical_url();
+                        if !is_priv
+                            && matches!(err, XClientError::NotFound)
+                            && let Some(ref store) = self.store
+                            && let Ok(Some(preserved)) =
+                                store.mark_pinned_thread_remotely_deleted(status_id, now_unix_secs())
+                        {
+                            let tab = state.tab_or_default(tab_id, false);
+                            tab.loading = false;
+                            tab.error_message = None;
+                            tab.is_pinned = true;
+                            tab.media_thumbs.extend(preserved.media_thumbs);
+                            tab.media_origs.extend(preserved.media_origs);
+                            tab.thread = Some(preserved.thread);
+                            return PluginOutcome::none();
+                        }
                         let tab = state.tab_or_default(tab_id, is_priv);
                         tab.loading = false;
                         tab.auth_recovery = err.to_auth_recovery(&canonical);
-                        tab.error_message = Some(format!("{err:?}"));
+                        if tab.thread.is_none() {
+                            tab.error_message = Some(format!("{err:?}"));
+                        }
                         PluginOutcome::none()
                     }
                 }
@@ -987,6 +1248,9 @@ impl PluginCore for XCore {
                     tab.expanding_cursors.remove(&cursor);
                     match result {
                         Ok(json) => {
+                            let pinned = tab.is_pinned;
+                            let persist = !is_priv
+                                && (pinned || self.settings.retention_policy.persists_unpinned());
                             if let Some(ref mut thread) = tab.thread {
                                 merge_cursor_expansion_into_thread(
                                     thread,
@@ -994,11 +1258,21 @@ impl PluginCore for XCore {
                                     &json,
                                     &endpoints,
                                 );
+                                if persist && let Some(ref store) = self.store {
+                                    let _ = store.ingest_thread(
+                                        thread,
+                                        self.settings.retention_policy,
+                                        pinned,
+                                        now_unix_secs(),
+                                    );
+                                }
                                 let existing = tab.media_thumbs.clone();
                                 thumb_task = self.spawn_thumbnail_downloads_for_thread(
                                     tab_id,
                                     thread,
                                     &existing,
+                                    persist,
+                                    pinned,
                                     is_priv,
                                 );
                             }
@@ -1201,6 +1475,94 @@ impl PluginCore for XCore {
                     ))
                 }
             }
+            XMessage::TogglePinThread(tab_id) => {
+                if state.is_tab_private(tab_id) {
+                    return PluginOutcome::none();
+                }
+                let Some((new_pin, thread_opt, existing_thumbs, existing_origs)) =
+                    state.tab_mut(tab_id).map(|tab| {
+                        tab.is_pinned = !tab.is_pinned;
+                        (
+                            tab.is_pinned,
+                            tab.thread.clone(),
+                            tab.media_thumbs.clone(),
+                            tab.media_origs.clone(),
+                        )
+                    })
+                else {
+                    return PluginOutcome::none();
+                };
+                let Some(thread) = thread_opt else {
+                    return PluginOutcome::none();
+                };
+                if let Some(ref store) = self.store {
+                    let _ = store.set_thread_pinned(
+                        thread.focal_status_id,
+                        new_pin,
+                        Some(&thread),
+                        now_unix_secs(),
+                    );
+                }
+                if new_pin {
+                    let dl_task = self.spawn_pin_archive_media_downloads(
+                        tab_id,
+                        &thread,
+                        &existing_thumbs,
+                        &existing_origs,
+                    );
+                    return PluginOutcome::from_task(dl_task);
+                }
+                PluginOutcome::none()
+            }
+            XMessage::SetRetentionPolicy(policy) => {
+                self.settings.retention_policy = policy;
+                PluginOutcome::none().with_save_settings()
+            }
+            XMessage::ToggleAutoPinThreads(val) => {
+                self.settings.auto_pin_threads = val;
+                PluginOutcome::none().with_save_settings()
+            }
+            XMessage::StepRollingMaxAgeDays(delta) => {
+                let cur = i64::from(self.settings.rolling_max_age_days);
+                self.settings.rolling_max_age_days =
+                    (cur + i64::from(delta)).clamp(1, 3650) as u32;
+                PluginOutcome::none().with_save_settings()
+            }
+            XMessage::ResetRollingMaxAgeDays => {
+                self.settings.rolling_max_age_days = DEFAULT_ROLLING_MAX_AGE_DAYS;
+                PluginOutcome::none().with_save_settings()
+            }
+            XMessage::StepRollingMaxSizeMib(delta) => {
+                let cur = i64::from(self.settings.rolling_max_size_mib);
+                self.settings.rolling_max_size_mib =
+                    (cur + i64::from(delta)).clamp(64, 65_536) as u32;
+                PluginOutcome::none().with_save_settings()
+            }
+            XMessage::ResetRollingMaxSizeMib => {
+                self.settings.rolling_max_size_mib = DEFAULT_ROLLING_MAX_SIZE_MIB;
+                PluginOutcome::none().with_save_settings()
+            }
+            XMessage::SettingsPruneRollingCacheNow => {
+                if let Some(ref store) = self.store {
+                    match store.prune_rolling_cache(
+                        now_unix_secs(),
+                        self.settings.rolling_max_age_days,
+                        self.settings.rolling_max_size_mib,
+                    ) {
+                        Ok(()) => PluginOutcome::none().with_settings_status(
+                            SettingsStatus::Success(
+                                "Pruned unpinned RollingCache entries within configured limits."
+                                    .to_string(),
+                            ),
+                        ),
+                        Err(e) => PluginOutcome::none().with_settings_status(SettingsStatus::Error(
+                            format!("Failed to prune RollingCache: {e}"),
+                        )),
+                    }
+                } else {
+                    PluginOutcome::none()
+                }
+            }
         }
     }
 
@@ -1210,9 +1572,13 @@ impl PluginCore for XCore {
         mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
         event: PluginEvent<Self::Route>,
     ) -> PluginOutcome<Self::Route, Self::Message> {
+        if self.media_store.is_none() {
+            self.media_store = Some(state.media.shallow_static_clone());
+        }
         match event {
             PluginEvent::ProfilePathsChanged(pctx) => {
                 self.data_dir = Some(pctx.plugin_data_dir.clone());
+                self.store = Some(XStore::new(&pctx.plugin_data_dir));
                 self.is_sandboxed = pctx.is_sandboxed;
                 self.cookie_store =
                     XCookieStore::load_from_path(pctx.plugin_data_dir.join("cookies.json"));
@@ -1259,6 +1625,7 @@ impl PluginCore for XCore {
             }
             PluginEvent::AllPrivateClosed => {
                 self.cookie_store.shared().clear_private_overlay();
+                bough_runtime::purge_ephemeral_player_files();
                 PluginOutcome::none()
             }
             PluginEvent::KeybindAction(action_id) => {
@@ -1458,6 +1825,9 @@ impl PluginCore for XCore {
                         self.update(ctx, state, XMessage::ToggleConversationMode(tab_id))
                     }
                     ACTION_REFRESH_STREAM => self.update(ctx, state, XMessage::RefreshTab(tab_id)),
+                    ACTION_TOGGLE_PIN_THREAD => {
+                        self.update(ctx, state, XMessage::TogglePinThread(tab_id))
+                    }
                     _ => PluginOutcome::none(),
                 }
             }
@@ -1555,6 +1925,12 @@ impl PluginCore for XCore {
         out
     }
 
+    fn on_tab_closed(&mut self, tab_id: TabId, is_private: bool) {
+        if is_private {
+            self.purge_private_tab_ephemeral_media(tab_id);
+        }
+    }
+
     fn settings_sections(&self) -> Vec<PluginSettingsSection> {
         vec![
             PluginSettingsSection {
@@ -1565,11 +1941,121 @@ impl PluginCore for XCore {
                 id: "session".to_string(),
                 label: "Session & Auth".to_string(),
             },
+            PluginSettingsSection {
+                id: "storage".to_string(),
+                label: "Storage & Archiving".to_string(),
+            },
         ]
     }
 
     fn settings_section_spec(&self, section_id: &str) -> SettingsSectionSpec<Self::Message> {
         match section_id {
+            "storage" => {
+                let stats = self
+                    .store
+                    .as_ref()
+                    .and_then(|s| s.stats().ok())
+                    .unwrap_or_default();
+                let summary_text = format!(
+                    "PinnedArchive: {} thread(s), {} post(s) · RollingCache: {} thread(s), {} post(s) ({:.1} MiB media). Private tabs never touch SQLite or disk.",
+                    stats.pinned_threads,
+                    stats.pinned_posts,
+                    stats.rolling_threads,
+                    stats.rolling_posts,
+                    (stats.rolling_media_bytes as f64) / (1024.0 * 1024.0),
+                );
+                let card = SettingsCardSpec::new(
+                    "Two-Tier Persistence & Media Retention",
+                    vec![
+                        SettingsControlSpec::InfoCallout {
+                            id: None,
+                            text: summary_text,
+                            tone: SettingsTone::Info,
+                            trailing_button: None,
+                        },
+                        SettingsControlSpec::SegmentedChoices {
+                            label: Some("Retention Policy".to_string()),
+                            description: Some(
+                                "Choose bounded RollingCache + PinnedArchive, permanent ArchiveEverything (preserving remotely deleted posts), or RAM-first PinnedOnly."
+                                    .to_string(),
+                            ),
+                            options: vec![
+                                SettingsChoiceOption::new(
+                                    "rolling_with_pinned",
+                                    "Rolling + Pinned",
+                                    self.settings.retention_policy
+                                        == RetentionPolicy::RollingWithPinned,
+                                    XMessage::SetRetentionPolicy(
+                                        RetentionPolicy::RollingWithPinned,
+                                    ),
+                                ),
+                                SettingsChoiceOption::new(
+                                    "archive_everything",
+                                    "Archive Everything",
+                                    self.settings.retention_policy
+                                        == RetentionPolicy::ArchiveEverything,
+                                    XMessage::SetRetentionPolicy(
+                                        RetentionPolicy::ArchiveEverything,
+                                    ),
+                                ),
+                                SettingsChoiceOption::new(
+                                    "pinned_only",
+                                    "Pinned Only",
+                                    self.settings.retention_policy == RetentionPolicy::PinnedOnly,
+                                    XMessage::SetRetentionPolicy(RetentionPolicy::PinnedOnly),
+                                ),
+                            ],
+                            trailing_badges: Vec::new(),
+                            reset: None,
+                        },
+                        SettingsControlSpec::toggle(
+                            "Auto-Pin Opened Conversation Threads",
+                            Some(
+                                "Automatically promote every opened normal-tab ConversationThread into eviction-exempt PinnedArchive."
+                                    .to_string(),
+                            ),
+                            self.settings.auto_pin_threads,
+                            XMessage::ToggleAutoPinThreads,
+                        ),
+                        SettingsControlSpec::simple_stepper(
+                            "Rolling Cache Max Age",
+                            Some(
+                                "Evict unpinned RollingCache rows and thumbnails older than this window."
+                                    .to_string(),
+                            ),
+                            format!("{} days", self.settings.rolling_max_age_days),
+                            Some(XMessage::StepRollingMaxAgeDays(-5)),
+                            Some(XMessage::StepRollingMaxAgeDays(5)),
+                            (self.settings.rolling_max_age_days != DEFAULT_ROLLING_MAX_AGE_DAYS)
+                                .then_some(XMessage::ResetRollingMaxAgeDays),
+                        ),
+                        SettingsControlSpec::simple_stepper(
+                            "Rolling Cache Disk Budget",
+                            Some(
+                                "Maximum disk budget for unpinned RollingCache items before oldest-first pruning."
+                                    .to_string(),
+                            ),
+                            format!("{} MiB", self.settings.rolling_max_size_mib),
+                            Some(XMessage::StepRollingMaxSizeMib(-256)),
+                            Some(XMessage::StepRollingMaxSizeMib(256)),
+                            (self.settings.rolling_max_size_mib != DEFAULT_ROLLING_MAX_SIZE_MIB)
+                                .then_some(XMessage::ResetRollingMaxSizeMib),
+                        ),
+                        SettingsControlSpec::ButtonRow {
+                            label: Some("Maintenance".to_string()),
+                            description: Some(
+                                "Immediately prune expired or over-budget unpinned RollingCache items."
+                                    .to_string(),
+                            ),
+                            buttons: vec![SettingsButtonSpec::secondary(
+                                "Prune Rolling Cache Now",
+                                XMessage::SettingsPruneRollingCacheNow,
+                            )],
+                        },
+                    ],
+                );
+                SettingsSectionSpec::new(vec![card])
+            }
             "session" => {
                 let has_auth = self.cookie_store.has_authenticated_session(false);
                 let twid = self
@@ -1723,7 +2209,7 @@ impl PluginCore for XCore {
         subcommand: &str,
         args: &[String],
     ) -> Result<(), i32> {
-        execute_x_cli(ctx, subcommand, args)
+        execute_x_cli_with_endpoints(ctx, &self.endpoints, subcommand, args)
     }
 }
 

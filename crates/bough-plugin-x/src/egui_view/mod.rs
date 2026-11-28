@@ -55,14 +55,16 @@ impl XEguiView {
     fn compute_filter_hash(tab: &XTabState) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         tab.display_mode.hash(&mut h);
+        tab.is_pinned.hash(&mut h);
         tab.revealed_sensitive_tiles.len().hash(&mut h);
         tab.media_thumbs.len().hash(&mut h);
         tab.media_origs.len().hash(&mut h);
         tab.stream.expansion_state_hash().hash(&mut h);
         if let Some(ref th) = tab.thread {
             th.ancestors.len().hash(&mut h);
-            th.focal_post.is_some().hash(&mut h);
+            th.focal_post.as_ref().map(|p| p.deleted).hash(&mut h);
             th.replies.len().hash(&mut h);
+            th.replies.iter().filter(|(p, _)| p.deleted).count().hash(&mut h);
             th.reply_cursors.len().hash(&mut h);
         }
         h.finish()
@@ -236,6 +238,17 @@ impl PluginView<XCore> for XEguiView {
                                 && !threaded_active
                             {
                                 emit(XMessage::ToggleConversationMode(tab_id));
+                            }
+                            if !snap.is_tab_private(tab_id) {
+                                let is_pinned = tab_opt.is_some_and(|t| t.is_pinned);
+                                let pin_lbl = if is_pinned {
+                                    "📌 Pinned"
+                                } else {
+                                    "📌 Pin / Archive"
+                                };
+                                if ui.selectable_label(is_pinned, pin_lbl).clicked() {
+                                    emit(XMessage::TogglePinThread(tab_id));
+                                }
                             }
                         }
                     });
@@ -510,6 +523,18 @@ impl PluginView<XCore> for XEguiView {
                                     p.bg_input,
                                     Stroke::new(1.0, p.accent),
                                     p.accent,
+                                );
+                            }
+                            if post.deleted {
+                                universal_card_colored_pill(
+                                    ui,
+                                    "👻 Deleted",
+                                    (11.0 * scale).round(),
+                                    Vec2::new(6.0, 2.0),
+                                    4,
+                                    p.bg_input,
+                                    Stroke::new(1.0, p.danger),
+                                    p.danger,
                                 );
                             }
                         });
