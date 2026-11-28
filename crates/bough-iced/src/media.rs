@@ -963,7 +963,7 @@ impl MediaCache {
         self.store.elapsed()
     }
 
-    fn peek_cached_handle(&self, key: &MediaKey) -> Option<iced::widget::image::Handle> {
+    pub(crate) fn peek_cached_handle(&self, key: &MediaKey) -> Option<iced::widget::image::Handle> {
         if let Ok(guard) = self.gpu.handles.read()
             && let Some((ep, existing)) = guard.get(key)
             && self.store.is_epoch_valid(key, *ep)
@@ -1470,8 +1470,8 @@ impl iced::advanced::widget::Operation<()> for ScrollImmediateChildX {
     }
 }
 
-struct MediaHorizontalAutoScroller<'a, Message> {
-    child: iced::Element<'a, Message>,
+pub(crate) struct MediaHorizontalAutoScroller<'a, Message> {
+    pub(crate) child: iced::Element<'a, Message>,
 }
 
 impl<'a, Message> iced::advanced::widget::Meta for MediaHorizontalAutoScroller<'a, Message> {}
@@ -1701,13 +1701,13 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
     }
 }
 
-struct MediaInteractiveArea<'a, Message> {
-    child: iced::Element<'a, Message>,
-    initial_modifiers: iced::keyboard::Modifiers,
-    reserve_middle_for_autoscroll: bool,
-    on_press: Option<Message>,
-    on_shift_press: Option<Message>,
-    on_secondary_press: Option<Message>,
+pub(crate) struct MediaInteractiveArea<'a, Message> {
+    pub(crate) child: iced::Element<'a, Message>,
+    pub(crate) initial_modifiers: iced::keyboard::Modifiers,
+    pub(crate) reserve_middle_for_autoscroll: bool,
+    pub(crate) on_press: Option<Message>,
+    pub(crate) on_shift_press: Option<Message>,
+    pub(crate) on_secondary_press: Option<Message>,
 }
 
 impl<'a, Message> iced::advanced::widget::Meta for MediaInteractiveArea<'a, Message> {}

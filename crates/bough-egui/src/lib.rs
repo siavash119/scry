@@ -1,10 +1,12 @@
 //! Idiomatic `egui` / `eframe` `0.37` `BrowserShell`, `ViewRouter`, and `PluginView` frontend for Bough.
 
+pub mod auth_recovery;
 pub mod default_views;
 pub mod dockable_panel;
 pub mod fonts;
 pub mod input;
 pub mod media;
+pub mod media_grid;
 pub mod plugin;
 pub mod router;
 pub mod screenshot;
@@ -19,23 +21,32 @@ pub mod virtual_stream;
 pub mod x11_wm_class;
 
 pub use bough_core::{
-    CookieClass, CookieDomainSpec, CookieImportBatch, CookieImportFormat, CookieStore, DomainKey,
-    DomainKeyCode, DomainNamedKey, KeyModifiers, KeyPressInput, OriginCookieJar, ShellCommand,
-    SidebarTabStyle, StoredCookie, TabId, TestSandbox,
+    AuthRecoveryKind, AuthRecoveryState, CARD_MEDIA_GRID_GAP, CardMediaGridLayout,
+    CardMediaGridSpec, CardMediaTileKind, CardMediaTileLayout, CardMediaTileSpec, CookieClass,
+    CookieDomainSpec, CookieImportBatch, CookieImportFormat, CookieStore,
+    DEFAULT_CARD_MEDIA_GRID_MAX_HEIGHT, DomainKey, DomainKeyCode, DomainNamedKey, KeyModifiers,
+    KeyPressInput, MAX_CARD_MEDIA_GRID_TILES, MAX_STREAM_JUMP_ENTRIES, OriginCookieJar,
+    STREAM_ACTION_JUMP_BACK, STREAM_ACTION_JUMP_FORWARD, ShellCommand, SidebarTabStyle,
+    StoredCookie, StreamJumpEntry, StreamJumpList, TabId, TestSandbox,
+    compute_card_media_grid_layout, compute_cover_uv_bounds,
 };
 pub use bough_runtime::{
-    ALL_PLUGINS_COOKIE_SCOPE, ActiveKeybindRecording, ActiveSurface, BrowserCookieImportReport,
-    BrowserKind, DEFAULT_KEYBIND_RECORD_TIMEOUT, HostCapabilities, HostEffects, LogicalPanelId,
-    LogicalPanelState, LogicalPanelUiAction, PanelFrame, PluginContext, PluginCore, PluginEvent,
-    PluginOutcome, PluginRoute, PluginRouteMeta, PluginSnapshot, PluginStateRef, PluginTask,
-    PluginUpdateContext, RecordingTarget, RenderedScreenshot, RouterHeaderAction, RouterMessage,
-    RuntimeWindowChrome, RuntimeWindowId, ScrollIntent, SettingsWindowFrame, SharedCookieStore,
-    ShellAction, ShellBoot, ShellCore, ShellFocusRequest, ShellFrame, ShellProfile,
-    ShellWorkspace, TabSearchState, WindowFrame, import_cookies_from_browser_dirs,
+    ALL_PLUGINS_COOKIE_SCOPE, ActiveKeybindRecording, ActiveSurface,
+    BYPASS_MEDIA_CONCURRENCY_CEILING, BrowserCookieImportReport, BrowserKind,
+    DEFAULT_BACKGROUND_QUOTA_FLOOR, DEFAULT_KEYBIND_RECORD_TIMEOUT, EndpointBucketConfig,
+    EndpointInflightHandle, EndpointMediaPermit, EndpointRateLimitConfig, EndpointRateLimiter,
+    HostCapabilities, HostEffects, LogicalPanelId, LogicalPanelState, LogicalPanelUiAction,
+    PanelFrame, PluginContext, PluginCore, PluginEvent, PluginOutcome, PluginRoute,
+    PluginRouteMeta, PluginSnapshot, PluginStateRef, PluginTask, PluginUpdateContext,
+    RateLimitWindowState, RecordingTarget, RenderedScreenshot, RequestPriority, RouterHeaderAction,
+    RouterMessage, RuntimeWindowChrome, RuntimeWindowId, ScrollIntent, SettingsWindowFrame,
+    SharedCookieStore, ShellAction, ShellBoot, ShellCore, ShellFocusRequest, ShellFrame,
+    ShellProfile, ShellWorkspace, TabSearchState, WindowFrame, import_cookies_from_browser_dirs,
     import_cookies_from_browser_dirs_with_secret_provider, import_from_local_browsers,
-    seed_sandbox_chromium_profile, seed_sandbox_gecko_profile,
+    parse_rate_limit_headers, seed_sandbox_chromium_profile, seed_sandbox_gecko_profile,
 };
 
+pub use auth_recovery::{AuthRecoveryBanner, AuthRecoveryBannerResponse};
 pub use dockable_panel::{DockablePanelId, DockablePanelState, DockablePanelUiAction};
 pub use fonts::{
     FontPreset, FontRegion, FontStyle, add_system_fonts_auto, build_crisp_font_definitions,
@@ -51,6 +62,9 @@ pub use media::{
     media_hscroll_offset_by_id_hash, media_key_to_uri, min_side_by_side_text_width,
     open_native_media_player, record_tab_private_media, set_active_private_rendering_tab,
     should_push_down_expanded_media, trilinear_mipmap_texture_options,
+};
+pub use media_grid::{
+    CardMediaGrid, CardMediaGridResponse, CardMediaGridTile, CardMediaTileResponse,
 };
 pub use plugin::{
     EguiPanelMeta, EguiViewContext, OffscreenScreenshotRenderer, PlaceholderPluginView, PluginView,
@@ -4544,5 +4558,487 @@ mod tests {
             "reset_sidebar_width() must snap egui PanelState back to 250px instead of being overwritten! width={}, rect={reset_row:?}",
             shell.settings().sidebar_width
         );
+    }
+
+    #[test]
+    fn test_egui_auth_recovery_banner_all_states_and_button_callbacks() {
+        fn collect_texts(shape: &egui::epaint::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => {
+                    out.push((
+                        t.galley.text().to_string(),
+                        egui::Rect::from_min_size(t.pos, t.galley.size()),
+                    ));
+                }
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        collect_texts(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 600.0));
+
+        for state in [
+            AuthRecoveryState::missing_session("x.com", "https://x.com/i/flow/login"),
+            AuthRecoveryState::cloudflare_challenge("x.com", "https://x.com/rustlang")
+                .with_unmatched_user_agent(true),
+            AuthRecoveryState::account_locked("x.com", "https://x.com/account/access"),
+            AuthRecoveryState::guest_partial_replies("x.com", "https://x.com/rustlang/status/42"),
+        ] {
+            let mut last_resp = AuthRecoveryBannerResponse::default();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        last_resp = AuthRecoveryBanner::new(&state, &DARK_PALETTE)
+                            .id_salt(("test_auth_banner", state.kind))
+                            .show(ui);
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            assert!(last_resp.rect.width() > 100.0);
+
+            let mut texts = Vec::new();
+            for c in &out.shapes {
+                collect_texts(&c.shape, &mut texts);
+            }
+            assert!(
+                texts.iter().any(|(t, _)| t.contains("x.com")),
+                "Banner title must render domain for {:?}",
+                state.kind
+            );
+            assert_eq!(
+                texts.iter().any(|(t, _)| t.contains("Unmatched User-Agent")),
+                state.unmatched_user_agent
+            );
+
+            let open_pos = texts
+                .iter()
+                .find(|(t, _)| t.contains("Open in Browser"))
+                .expect("Open in Browser button text")
+                .1
+                .center();
+            let import_pos = texts
+                .iter()
+                .find(|(t, _)| t.contains("Import Cookies from Browser"))
+                .expect("Import Cookies from Browser button text")
+                .1
+                .center();
+
+            let mut open_resp = AuthRecoveryBannerResponse::default();
+            let mut open_out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![
+                        egui::Event::PointerMoved(open_pos),
+                        egui::Event::PointerButton {
+                            pos: open_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                        egui::Event::PointerButton {
+                            pos: open_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        open_resp = AuthRecoveryBanner::new(&state, &DARK_PALETTE)
+                            .id_salt(("test_auth_banner", state.kind))
+                            .show(ui);
+                    });
+                },
+            );
+            open_out.textures_delta.clear();
+            assert!(open_resp.open_browser_clicked);
+            assert!(!open_resp.import_cookies_clicked);
+
+            let mut import_resp = AuthRecoveryBannerResponse::default();
+            let mut import_out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![
+                        egui::Event::PointerMoved(import_pos),
+                        egui::Event::PointerButton {
+                            pos: import_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                        egui::Event::PointerButton {
+                            pos: import_pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        import_resp = AuthRecoveryBanner::new(&state, &DARK_PALETTE)
+                            .id_salt(("test_auth_banner", state.kind))
+                            .show(ui);
+                    });
+                },
+            );
+            import_out.textures_delta.clear();
+            assert!(import_resp.import_cookies_clicked);
+            assert!(!import_resp.open_browser_clicked);
+        }
+    }
+
+    #[test]
+    fn test_egui_card_media_grid_1_to_4_heights_badges_sensitive_blur_and_per_tile_zoom() {
+        use bough_core::{CardMediaTileKind, MediaExpansionMode, MediaKey};
+        use image::{ImageFormat, Rgba, RgbaImage};
+        use std::borrow::Cow;
+        use std::io::Cursor;
+
+        fn encode_png(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
+            let img = RgbaImage::from_pixel(w, h, Rgba(rgba));
+            let mut out = Vec::new();
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+                .expect("encode png");
+            out
+        }
+
+        fn collect_texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        collect_texts(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let store = bough_runtime::MediaStore::new();
+        install_bough_image_loaders(&ctx, store.private_bytes().clone());
+        let mut warmup = ctx.run_ui(egui::RawInput::default(), |_| {});
+        warmup.textures_delta.clear();
+        let thumb_key = MediaKey::ephemeral("egui_grid_thumb.png");
+        let full_key = MediaKey::ephemeral("egui_grid_full.png");
+        store.store_private_bytes(&thumb_key, encode_png(320, 200, [40, 120, 220, 255]));
+        store.store_private_bytes(&full_key, encode_png(1200, 800, [220, 90, 40, 255]));
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 1600.0));
+        let card_max_w = 720.0;
+        let egui_inner_w = card_max_w - 28.0 - 2.0;
+
+        // 1. Verify 1, 1x2, 1+2, and 2x2 unmeasured heights match actual rendered UniversalCard heights in egui!
+        for (count, after_body) in [
+            (1usize, false),
+            (2, false),
+            (3, true),
+            (4, true),
+        ] {
+            let make_grid = || {
+                let mut g = CardMediaGrid::for_item(600 + count as u64)
+                    .layout_bounds(egui_inner_w, 560.0)
+                    .after_body(after_body);
+                for i in 0..count {
+                    let kind = match i {
+                        1 if count >= 2 => CardMediaTileKind::Gif,
+                        2 if count >= 3 => CardMediaTileKind::Video,
+                        _ => CardMediaTileKind::Image,
+                    };
+                    g = g.push_tile(
+                        CardMediaGridTile::new()
+                            .kind(kind)
+                            .thumbnail(thumb_key.clone())
+                            .thumbnail_dims(Some((320, 200)))
+                            .natural_dims(Some((1200, 800))),
+                    );
+                }
+                g
+            };
+
+            let spec_media = make_grid().resolve_spec(&store);
+            let body_str = "Sample post body with multi-tile CardMediaGrid attachments.";
+            let card_spec = UniversalCardSpec {
+                header_items: vec![HeaderItemSpec {
+                    label: Cow::Borrowed("@rustlang"),
+                    font_size: 13.0,
+                    horizontal_padding: 0.0,
+                }],
+                media: spec_media,
+                body_text: Some(Cow::Borrowed(body_str)),
+                ..UniversalCardSpec::default()
+            };
+            let (_, est_w, est_h) = compute_egui_card_geometry(
+                &ctx,
+                &card_spec,
+                CardWidthMode::Fixed,
+                card_max_w,
+                960.0,
+                1600.0,
+                32.0,
+                true,
+            );
+
+            let mut rendered_rect = egui::Rect::NOTHING;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    reset_card_interaction_flags(ui.ctx());
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let grid = make_grid();
+                        let mut card = UniversalCard::new(0, &DARK_PALETTE)
+                            .width_mode(CardWidthMode::Fixed, card_max_w, Some(&card_spec))
+                            .header_left(|ui| {
+                                ui.label(
+                                    egui::RichText::new("@rustlang")
+                                        .size(13.0)
+                                        .color(DARK_PALETTE.accent),
+                                );
+                            })
+                            .body(|ui| {
+                                ui.label(
+                                    egui::RichText::new(body_str)
+                                        .size(13.0)
+                                        .color(DARK_PALETTE.text_primary),
+                                );
+                            });
+                        if after_body {
+                            card = card.media_after_body(|ui| {
+                                let _ = grid.show(ui, &store, &DARK_PALETTE);
+                            });
+                        } else {
+                            card = card.media(true, |ui| {
+                                let _ = grid.show(ui, &store, &DARK_PALETTE);
+                            });
+                        }
+                        rendered_rect = card.show(ui).card_rect;
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            assert!(
+                (rendered_rect.width() - est_w).abs() <= 3.0,
+                "egui count={count} after_body={after_body}: width {} vs est {est_w}",
+                rendered_rect.width()
+            );
+            assert!(
+                (rendered_rect.height() - est_h).abs() <= 6.0,
+                "egui count={count} after_body={after_body}: height {} vs est {est_h}",
+                rendered_rect.height()
+            );
+
+            if count >= 3 {
+                let mut texts = Vec::new();
+                for s in &out.shapes {
+                    collect_texts(&s.shape, &mut texts);
+                }
+                assert!(texts.iter().any(|t| t.contains("▶ GIF")));
+                assert!(texts.iter().any(|t| t.contains("▶ VIDEO")));
+            }
+        }
+
+        // 2. Sensitive blur overlay + click to reveal + per-tile Fit/FullResolution height & [1:1] zoom click
+        let render_grid_frame = |raw: egui::RawInput,
+                                 blurred_0: bool,
+                                 mode_1: MediaExpansionMode|
+         -> (egui::Rect, CardMediaGridResponse, Vec<String>) {
+            let mut card_rect = egui::Rect::NOTHING;
+            let mut grid_resp = CardMediaGridResponse::default();
+            let mut out = ctx.run_ui(raw, |ui| {
+                reset_card_interaction_flags(ui.ctx());
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let g = CardMediaGrid::for_item(888)
+                        .layout_bounds(egui_inner_w, 480.0)
+                        .after_body(true)
+                        .push_tile(
+                            CardMediaGridTile::new()
+                                .kind(CardMediaTileKind::Image)
+                                .thumbnail(thumb_key.clone())
+                                .thumbnail_dims(Some((320, 200)))
+                                .sensitive_blurred(blurred_0),
+                        )
+                        .push_tile(
+                            CardMediaGridTile::new()
+                                .kind(CardMediaTileKind::Image)
+                                .thumbnail(thumb_key.clone())
+                                .full_media(full_key.clone())
+                                .thumbnail_dims(Some((320, 200)))
+                                .natural_dims(Some((1200, 800)))
+                                .expansion_mode(mode_1),
+                        )
+                        .push_tile(
+                            CardMediaGridTile::new()
+                                .kind(CardMediaTileKind::Video)
+                                .thumbnail(thumb_key.clone())
+                                .thumbnail_dims(Some((320, 200))),
+                        );
+                    card_rect = UniversalCard::new(0, &DARK_PALETTE)
+                        .width_mode(CardWidthMode::Fixed, card_max_w, None)
+                        .header_left(|ui| {
+                            ui.label(egui::RichText::new("@x_user").size(13.0));
+                        })
+                        .body(|ui| {
+                            ui.label(egui::RichText::new("3-attachment post").size(13.0));
+                        })
+                        .media_after_body(|ui| {
+                            grid_resp = g.show(ui, &store, &DARK_PALETTE);
+                        })
+                        .show(ui)
+                        .card_rect;
+                });
+            });
+            out.textures_delta.clear();
+            let mut texts = Vec::new();
+            for s in &out.shapes {
+                collect_texts(&s.shape, &mut texts);
+            }
+            (card_rect, grid_resp, texts)
+        };
+
+        let (_, initial_resp, blurred_texts) = render_grid_frame(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            true,
+            MediaExpansionMode::Thumbnail,
+        );
+        assert!(blurred_texts.iter().any(|t| t.contains("Sensitive Media")));
+        let tile0_center = initial_resp.tiles[0].rect.center();
+        let (_, click_blur_resp, _) = render_grid_frame(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(tile0_center),
+                    egui::Event::PointerButton {
+                        pos: tile0_center,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: tile0_center,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            true,
+            MediaExpansionMode::Thumbnail,
+        );
+        assert!(click_blur_resp.tiles[0].reveal_sensitive_clicked);
+        assert!(!click_blur_resp.tiles[0].clicked);
+
+        // Fit & FullResolution height parity + [1:1] zoom button click
+        for mode in [MediaExpansionMode::Fit, MediaExpansionMode::FullResolution] {
+            let g_spec = CardMediaGrid::for_item(888)
+                .layout_bounds(egui_inner_w, 480.0)
+                .after_body(true)
+                .push_tile(
+                    CardMediaGridTile::new()
+                        .kind(CardMediaTileKind::Image)
+                        .thumbnail(thumb_key.clone())
+                        .thumbnail_dims(Some((320, 200))),
+                )
+                .push_tile(
+                    CardMediaGridTile::new()
+                        .kind(CardMediaTileKind::Image)
+                        .thumbnail(thumb_key.clone())
+                        .full_media(full_key.clone())
+                        .thumbnail_dims(Some((320, 200)))
+                        .natural_dims(Some((1200, 800)))
+                        .expansion_mode(mode),
+                )
+                .push_tile(
+                    CardMediaGridTile::new()
+                        .kind(CardMediaTileKind::Video)
+                        .thumbnail(thumb_key.clone())
+                        .thumbnail_dims(Some((320, 200))),
+                )
+                .resolve_spec(&store);
+            let spec = UniversalCardSpec {
+                header_items: vec![HeaderItemSpec {
+                    label: Cow::Borrowed("@x_user"),
+                    font_size: 13.0,
+                    horizontal_padding: 0.0,
+                }],
+                media: g_spec,
+                body_text: Some(Cow::Borrowed("3-attachment post")),
+                ..UniversalCardSpec::default()
+            };
+            let (_, _, est_h) = compute_egui_card_geometry(
+                &ctx,
+                &spec,
+                CardWidthMode::Fixed,
+                card_max_w,
+                960.0,
+                1600.0,
+                32.0,
+                true,
+            );
+            let (crect, gresp, _) = render_grid_frame(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                false,
+                mode,
+            );
+            assert!(
+                (crect.height() - est_h).abs() <= 6.0,
+                "egui mode={mode:?}: height {} vs est {est_h}",
+                crect.height()
+            );
+            if mode == MediaExpansionMode::Fit {
+                let z_center = gresp.tiles[1]
+                    .zoom_button_rect
+                    .expect("Fit oversized tile must expose [1:1] zoom button")
+                    .center();
+                let (_, z_click_resp, _) = render_grid_frame(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events: vec![
+                            egui::Event::PointerMoved(z_center),
+                            egui::Event::PointerButton {
+                                pos: z_center,
+                                button: egui::PointerButton::Primary,
+                                pressed: true,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                            egui::Event::PointerButton {
+                                pos: z_center,
+                                button: egui::PointerButton::Primary,
+                                pressed: false,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    false,
+                    MediaExpansionMode::Fit,
+                );
+                assert!(z_click_resp.tiles[1].toggle_zoom_clicked);
+            }
+        }
     }
 }

@@ -20,10 +20,213 @@ pub const VIRTUAL_STREAM_CARD_SPACING: f32 = 12.0;
 /// virtual column; all stream item keys must be strictly `< VIRTUAL_STREAM_SENTINEL_START`.
 pub const VIRTUAL_STREAM_SENTINEL_START: u64 = u64::MAX - 16;
 
+/// Maximum number of intra-stream focus positions retained in a [`StreamJumpList`].
+pub const MAX_STREAM_JUMP_ENTRIES: usize = 100;
+
 /// Clamps any raw `u64` item key below [`VIRTUAL_STREAM_SENTINEL_START`] so it never collides with
 /// virtualization spacer or placeholder sentinels.
 pub fn clamp_stream_item_key(raw: u64) -> u64 {
     raw.min(VIRTUAL_STREAM_SENTINEL_START - 1)
+}
+
+fn sanitize_jump_scroll_y(scroll_y: f32) -> f32 {
+    if scroll_y.is_finite() {
+        scroll_y.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// Snapshot of an intra-stream focus target (`item_key`, optional `sub_key`) and viewport
+/// `scroll_y` offset stored inside a [`StreamJumpList`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StreamJumpEntry<SubKey = ()> {
+    pub item_key: u64,
+    pub sub_key: Option<SubKey>,
+    pub scroll_y: f32,
+}
+
+impl<SubKey> StreamJumpEntry<SubKey> {
+    pub fn new(item_key: u64, sub_key: Option<SubKey>, scroll_y: f32) -> Self {
+        Self {
+            item_key: clamp_stream_item_key(item_key),
+            sub_key,
+            scroll_y: sanitize_jump_scroll_y(scroll_y),
+        }
+    }
+
+    pub fn root(item_key: u64, scroll_y: f32) -> Self {
+        Self::new(item_key, None, scroll_y)
+    }
+
+    pub fn sub(item_key: u64, sub_key: SubKey, scroll_y: f32) -> Self {
+        Self::new(item_key, Some(sub_key), scroll_y)
+    }
+
+    pub fn same_target(&self, other: &Self) -> bool
+    where
+        SubKey: PartialEq,
+    {
+        self.item_key == other.item_key && self.sub_key == other.sub_key
+    }
+}
+
+/// Per-tab bounded (`100`-entry) back and forward stack of intra-stream focus positions and scroll
+/// offsets recorded before quote, ancestor, or cross-reference jumps inside a [`VirtualStream`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StreamJumpList<SubKey = ()> {
+    entries: Vec<StreamJumpEntry<SubKey>>,
+    cursor: usize,
+}
+
+impl<SubKey> Default for StreamJumpList<SubKey> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<SubKey> StreamJumpList<SubKey> {
+    pub const MAX_ENTRIES: usize = MAX_STREAM_JUMP_ENTRIES;
+
+    pub fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            cursor: 0,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    pub fn entries(&self) -> &[StreamJumpEntry<SubKey>] {
+        &self.entries
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.cursor = 0;
+    }
+
+    pub fn can_jump_forward(&self) -> bool {
+        self.cursor.saturating_add(1) < self.entries.len()
+    }
+}
+
+impl<SubKey: Clone + PartialEq> StreamJumpList<SubKey> {
+    pub fn can_jump_backward(&self, current: &StreamJumpEntry<SubKey>) -> bool {
+        if self.entries.is_empty() {
+            return false;
+        }
+        if self.cursor >= self.entries.len() {
+            self.entries.len() > 1
+                || self
+                    .entries
+                    .last()
+                    .is_some_and(|last| !last.same_target(current))
+        } else if self.cursor.saturating_add(1) == self.entries.len()
+            && self
+                .entries
+                .get(self.cursor)
+                .is_some_and(|cur| !cur.same_target(current))
+        {
+            true
+        } else {
+            self.cursor > 0
+        }
+    }
+
+    /// Records `origin` before jumping to a new intra-stream target, truncating any forward branch
+    /// ahead of `cursor`, deduplicating consecutive identical focus keys, and enforcing the
+    /// [`MAX_STREAM_JUMP_ENTRIES`] (`100`) ring bound.
+    pub fn record_jump(&mut self, origin: StreamJumpEntry<SubKey>) {
+        let normalized = StreamJumpEntry::new(origin.item_key, origin.sub_key, origin.scroll_y);
+        if self.cursor < self.entries.len() {
+            self.entries.truncate(self.cursor);
+        }
+        if let Some(last) = self.entries.last_mut()
+            && last.same_target(&normalized)
+        {
+            last.scroll_y = normalized.scroll_y;
+            self.cursor = self.entries.len();
+            return;
+        }
+        self.entries.push(normalized);
+        if self.entries.len() > Self::MAX_ENTRIES {
+            let overflow = self.entries.len() - Self::MAX_ENTRIES;
+            self.entries.drain(0..overflow);
+        }
+        self.cursor = self.entries.len();
+    }
+
+    /// Steps backward (`Ctrl+o`) from `current`, saving the live tip when stepping back from the
+    /// head of history so a subsequent [`Self::jump_forward`] (`Ctrl+i`) restores `current`.
+    pub fn jump_backward(
+        &mut self,
+        current: StreamJumpEntry<SubKey>,
+    ) -> Option<StreamJumpEntry<SubKey>> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        let normalized = StreamJumpEntry::new(current.item_key, current.sub_key, current.scroll_y);
+
+        if self.cursor >= self.entries.len() {
+            if let Some(last) = self.entries.last_mut()
+                && last.same_target(&normalized)
+            {
+                last.scroll_y = normalized.scroll_y;
+                self.cursor = self.entries.len().saturating_sub(1);
+            } else {
+                self.entries.push(normalized);
+                if self.entries.len() > Self::MAX_ENTRIES {
+                    let overflow = self.entries.len() - Self::MAX_ENTRIES;
+                    self.entries.drain(0..overflow);
+                }
+                self.cursor = self.entries.len().saturating_sub(1);
+            }
+        } else if self.cursor.saturating_add(1) == self.entries.len()
+            && self
+                .entries
+                .get(self.cursor)
+                .is_some_and(|cur| !cur.same_target(&normalized))
+        {
+            self.entries.push(normalized);
+            if self.entries.len() > Self::MAX_ENTRIES {
+                let overflow = self.entries.len() - Self::MAX_ENTRIES;
+                self.entries.drain(0..overflow);
+            }
+            self.cursor = self.entries.len().saturating_sub(1);
+        } else if let Some(slot) = self.entries.get_mut(self.cursor)
+            && slot.same_target(&normalized)
+        {
+            slot.scroll_y = normalized.scroll_y;
+        }
+
+        if self.cursor > 0 {
+            self.cursor -= 1;
+            self.entries.get(self.cursor).cloned()
+        } else {
+            None
+        }
+    }
+
+    /// Steps forward (`Ctrl+i`) in intra-stream jump history when available.
+    pub fn jump_forward(&mut self) -> Option<StreamJumpEntry<SubKey>> {
+        if self.cursor.saturating_add(1) < self.entries.len() {
+            self.cursor += 1;
+            self.entries.get(self.cursor).cloned()
+        } else {
+            None
+        }
+    }
 }
 
 /// Identifies a root stream item (`sub_key: None`) or an intra-card sub-item (`sub_key: Some(...)`)
@@ -261,6 +464,7 @@ pub struct VirtualStream<SubKey = ()> {
     pub expanded_media: HashSet<StreamItemKey<SubKey>>,
     pub zoomed_media: HashSet<StreamItemKey<SubKey>>,
     pub expanded_bodies: HashSet<StreamItemKey<SubKey>>,
+    pub revealed_sensitive_media: HashSet<StreamItemKey<SubKey>>,
 }
 
 impl<SubKey: Eq + Hash> PartialEq for VirtualStream<SubKey> {
@@ -278,6 +482,7 @@ impl<SubKey: Eq + Hash> PartialEq for VirtualStream<SubKey> {
             && self.expanded_media == other.expanded_media
             && self.zoomed_media == other.zoomed_media
             && self.expanded_bodies == other.expanded_bodies
+            && self.revealed_sensitive_media == other.revealed_sensitive_media
     }
 }
 
@@ -304,6 +509,7 @@ impl<SubKey> VirtualStream<SubKey> {
             expanded_media: HashSet::new(),
             zoomed_media: HashSet::new(),
             expanded_bodies: HashSet::new(),
+            revealed_sensitive_media: HashSet::new(),
         }
     }
 
@@ -499,13 +705,41 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
         self.expanded_bodies.clear();
     }
 
+    pub fn is_sensitive_revealed(&self, item_key: u64, sub_key: Option<&SubKey>) -> bool
+    where
+        SubKey: Clone,
+    {
+        let key = StreamItemKey::new(item_key, sub_key.cloned());
+        self.revealed_sensitive_media.contains(&key)
+    }
+
+    pub fn reveal_sensitive_media(&mut self, item_key: u64, sub_key: Option<SubKey>) -> bool {
+        self.revealed_sensitive_media
+            .insert(StreamItemKey::new(item_key, sub_key))
+    }
+
+    pub fn toggle_sensitive_revealed(&mut self, item_key: u64, sub_key: Option<SubKey>) -> bool {
+        let key = StreamItemKey::new(item_key, sub_key);
+        if self.revealed_sensitive_media.remove(&key) {
+            false
+        } else {
+            self.revealed_sensitive_media.insert(key);
+            true
+        }
+    }
+
+    pub fn clear_revealed_sensitive_media(&mut self) {
+        self.revealed_sensitive_media.clear();
+    }
+
     /// Computes a deterministic, order-independent `u64` fingerprint of `expanded_media`,
-    /// `zoomed_media`, and `expanded_bodies` suitable for geometry cache invalidation (`0` when
-    /// nothing is expanded).
+    /// `zoomed_media`, `expanded_bodies`, and `revealed_sensitive_media` suitable for geometry
+    /// cache invalidation (`0` when nothing is expanded or revealed).
     pub fn expansion_state_hash(&self) -> u64 {
         if self.expanded_media.is_empty()
             && self.zoomed_media.is_empty()
             && self.expanded_bodies.is_empty()
+            && self.revealed_sensitive_media.is_empty()
         {
             return 0;
         }
@@ -531,10 +765,12 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
         let media_h = hash_set_order_independent(1, &self.expanded_media);
         let body_h = hash_set_order_independent(2, &self.expanded_bodies);
         let zoom_h = hash_set_order_independent(3, &self.zoomed_media);
+        let sens_h = hash_set_order_independent(4, &self.revealed_sensitive_media);
         let mut combined = std::collections::hash_map::DefaultHasher::new();
         media_h.hash(&mut combined);
         body_h.hash(&mut combined);
         zoom_h.hash(&mut combined);
+        sens_h.hash(&mut combined);
         combined.finish()
     }
 }
