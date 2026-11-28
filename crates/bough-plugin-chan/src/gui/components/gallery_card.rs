@@ -4,15 +4,20 @@ use iced::widget::{Id, Space, Stack, button, column, container, image, mouse_are
 use iced::{Alignment, Element, Length, Widget};
 
 use bough_iced::{AppPalette, contrast_text_on_color};
+use crate::core::geometry::{
+    GalleryMediaKindPill, compute_post_attachment_gallery_card_metrics,
+    compute_post_gallery_card_metrics, project_post_attachment_overlay_pills,
+};
 use crate::gui::components::ViewContext;
 use crate::gui::components::thread_view::format_filesize;
-use crate::gui::media::compute_thumbnail_pixel_dims;
 use crate::model::api::post::Post;
-use crate::model::repository::{ChanRepository, MediaQuery};
+use crate::model::repository::ChanRepository;
 use crate::model::settings::GalleryLayoutMode;
 
 pub struct GalleryCard<'a, Message> {
     post: &'a Post,
+    attachment_idx: usize,
+    attachment_count: usize,
     board_code: &'a str,
     thread_no: u64,
     repo: &'a ChanRepository,
@@ -41,6 +46,8 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
     ) -> Self {
         Self {
             post,
+            attachment_idx: 0,
+            attachment_count: post.attachment_count().max(1),
             board_code,
             thread_no,
             repo: ctx.repo,
@@ -105,22 +112,30 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
         self
     }
 
+    pub fn attachment(mut self, attachment_idx: usize, attachment_count: usize) -> Self {
+        self.attachment_idx = attachment_idx;
+        self.attachment_count = attachment_count.max(1);
+        self
+    }
+
     /// Computes the exact outer pixel height of a [`GalleryCard`] without widget construction.
     pub fn exact_card_height(
         post: &Post,
         font_scale: f32,
         layout_mode: GalleryLayoutMode,
     ) -> f32 {
-        let scale = font_scale.clamp(0.5, 3.0);
-        let header_h = (16.0 * scale).round().max(14.0);
-        let fname_h = (15.0 * scale).round().max(13.0);
-        let meta_h = (14.0 * scale).round().max(12.0);
-        let (_, t_h) = compute_thumbnail_pixel_dims(post.tn_w, post.tn_h, post.w, post.h, 150.0);
-        let slot_h = match layout_mode {
-            GalleryLayoutMode::Tight => t_h.max(28.0),
-            GalleryLayoutMode::Fixed => 150.0,
-        };
-        header_h + slot_h + fname_h + meta_h + 28.0
+        compute_post_gallery_card_metrics(post, font_scale, layout_mode).iced_outer_height
+    }
+
+    /// Computes the exact outer pixel height of `attachment_idx`'s [`GalleryCard`].
+    pub fn exact_attachment_card_height(
+        post: &Post,
+        attachment_idx: usize,
+        font_scale: f32,
+        layout_mode: GalleryLayoutMode,
+    ) -> f32 {
+        compute_post_attachment_gallery_card_metrics(post, attachment_idx, font_scale, layout_mode)
+            .iced_outer_height
     }
 
     pub fn view(self) -> Element<'a, Message> {
@@ -128,9 +143,18 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
         let scale = self.font_scale.clamp(0.5, 3.0);
         let post = self.post;
         let p_no = post.no;
+        let att_idx = self.attachment_idx;
+        let att_count = self.attachment_count;
+        let metrics =
+            compute_post_attachment_gallery_card_metrics(post, att_idx, scale, self.layout_mode);
 
         // 1. Header Row
-        let post_num_label = text(format!("#{}", p_no))
+        let num_display = if att_count >= 2 {
+            format!("#{} [{}/{}]", p_no, att_idx + 1, att_count)
+        } else {
+            format!("#{}", p_no)
+        };
+        let post_num_label = text(num_display)
             .size((11.0 * scale).round())
             .color(if self.is_focused { p.accent } else { p.text_secondary });
 
@@ -155,9 +179,9 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
             .boxed()
         });
 
-        let header_h = (16.0 * scale).round().max(14.0);
-        let fname_h = (15.0 * scale).round().max(13.0);
-        let meta_h = (14.0 * scale).round().max(12.0);
+        let header_h = metrics.header_h;
+        let fname_h = metrics.fname_h;
+        let meta_h = metrics.meta_h;
 
         let header_row = if let Some(badge) = self.source_badge {
             let post_no_widget: Element<'a, Message> =
@@ -215,18 +239,10 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
         };
 
         // 2. Thumbnail Slot + Overlaid Corner Pills (card size never changes when pills are present)
-        let (t_w, t_h) = compute_thumbnail_pixel_dims(post.tn_w, post.tn_h, post.w, post.h, 150.0);
-        let slot_h = match self.layout_mode {
-            GalleryLayoutMode::Tight => t_h.max(28.0),
-            GalleryLayoutMode::Fixed => 150.0,
-        };
+        let (t_w, t_h, slot_h) = (metrics.thumb_w, metrics.thumb_h, metrics.slot_h);
         let thumb_element: Element<'a, Message> = if let Some(thumb_path) = self.repo.peek_media(
             self.is_private,
-            MediaQuery::ThreadThumbnail {
-                board: self.board_code,
-                thread_no: self.thread_no,
-                post,
-            },
+            &post.thread_thumb_ref_at(self.board_code, self.thread_no, att_idx),
         ) {
             let img = image(self.media.resolve_handle(&thumb_path))
                 .width(t_w)
@@ -276,137 +292,137 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
             .center_y(Length::Fixed(slot_h))
             .boxed();
 
-        let is_video = post.is_video();
-        let is_gif = post
-            .ext
-            .as_deref()
-            .is_some_and(|e| e.eq_ignore_ascii_case(".gif"));
-        let is_spoiler = post.is_spoiler();
         let has_local_orig = self
             .repo
             .peek_media(
                 self.is_private,
-                MediaQuery::ThreadOriginal {
-                    board: self.board_code,
-                    thread_no: self.thread_no,
-                    post,
-                },
+                &post.thread_original_ref_at(self.board_code, self.thread_no, att_idx),
             )
             .is_some();
+        let pills = project_post_attachment_overlay_pills(post, att_idx, has_local_orig);
 
-        let thumb_box: Element<'a, Message> =
-            if is_video || is_gif || is_spoiler || has_local_orig {
-                let mut top_overlay = row![].width(Length::Fill).align_y(Alignment::Center);
-                if is_spoiler {
-                    let fg = contrast_text_on_color(&p, p.danger);
-                    top_overlay = top_overlay.push(
-                        container(text("⚠ SPOILER").size(9).color(fg).wrapping(Wrapping::None))
-                            .padding([1, 4])
-                            .style(move |_theme| iced::widget::container::Style {
-                                background: Some(iced::Color { a: 0.92, ..p.danger }.into()),
-                                border: iced::Border {
-                                    radius: 3.0.into(),
-                                    ..Default::default()
-                                },
-                                ..Default::default()
-                            })
-                            .boxed(),
-                    );
-                }
-                top_overlay = top_overlay.push(Space::new().width(Length::Fill).boxed());
-
-                let mut bottom_overlay = row![].width(Length::Fill).align_y(Alignment::Center);
-                if is_video {
-                    let tag = if post
-                        .ext
-                        .as_deref()
-                        .is_some_and(|e| e.eq_ignore_ascii_case(".mp4"))
-                    {
-                        "▶ MP4"
-                    } else {
-                        "▶ WEBM"
-                    };
-                    let fg = contrast_text_on_color(&p, p.accent);
-                    bottom_overlay = bottom_overlay.push(
-                        container(text(tag).size(9).color(fg).wrapping(Wrapping::None))
-                            .padding([1, 4])
-                            .style(move |_theme| iced::widget::container::Style {
-                                background: Some(iced::Color { a: 0.92, ..p.accent }.into()),
-                                border: iced::Border {
-                                    radius: 3.0.into(),
-                                    ..Default::default()
-                                },
-                                ..Default::default()
-                            })
-                            .boxed(),
-                    );
-                } else if is_gif {
-                    let fg = contrast_text_on_color(&p, p.accent_green);
-                    bottom_overlay = bottom_overlay.push(
-                        container(text("▶ GIF").size(9).color(fg).wrapping(Wrapping::None))
-                            .padding([1, 4])
-                            .style(move |_theme| iced::widget::container::Style {
-                                background: Some(iced::Color { a: 0.92, ..p.accent_green }.into()),
-                                border: iced::Border {
-                                    radius: 3.0.into(),
-                                    ..Default::default()
-                                },
-                                ..Default::default()
-                            })
-                            .boxed(),
-                    );
-                }
-
-                bottom_overlay = bottom_overlay.push(Space::new().width(Length::Fill).boxed());
-
-                if has_local_orig {
-                    bottom_overlay = bottom_overlay.push(
-                        container(
-                            text("💾 Local")
-                                .size(9)
-                                .color(p.accent_green)
-                                .wrapping(Wrapping::None),
-                        )
+        let thumb_box: Element<'a, Message> = if pills.has_any() {
+            let mut top_overlay = row![].width(Length::Fill).align_y(Alignment::Center);
+            if let Some(spoiler_lbl) = pills.spoiler_top_left {
+                let fg = contrast_text_on_color(&p, p.danger);
+                top_overlay = top_overlay.push(
+                    container(text(spoiler_lbl).size(9).color(fg).wrapping(Wrapping::None))
                         .padding([1, 4])
                         .style(move |_theme| iced::widget::container::Style {
-                            background: Some(iced::Color { a: 0.88, ..p.bg_base }.into()),
+                            background: Some(iced::Color { a: 0.92, ..p.danger }.into()),
                             border: iced::Border {
-                                color: p.accent_green,
-                                width: 1.0,
                                 radius: 3.0.into(),
+                                ..Default::default()
                             },
                             ..Default::default()
                         })
                         .boxed(),
-                    );
-                }
+                );
+            }
+            top_overlay = top_overlay.push(Space::new().width(Length::Fill).boxed());
 
-                let pills_overlay = container(
-                    column![
-                        top_overlay.boxed(),
-                        Space::new().height(Length::Fill).boxed(),
-                        bottom_overlay.boxed(),
-                    ]
-                    .width(Length::Fill)
-                    .height(Length::Fill),
-                )
-                .padding(3)
+            let mut bottom_overlay = row![].width(Length::Fill).align_y(Alignment::Center);
+            if let Some(kind_pill) = pills.media_kind_bottom_left {
+                let bg_col = match kind_pill {
+                    GalleryMediaKindPill::Mp4 | GalleryMediaKindPill::Webm => p.accent,
+                    GalleryMediaKindPill::Gif => p.accent_green,
+                };
+                let fg = contrast_text_on_color(&p, bg_col);
+                bottom_overlay = bottom_overlay.push(
+                    container(
+                        text(kind_pill.label())
+                            .size(9)
+                            .color(fg)
+                            .wrapping(Wrapping::None),
+                    )
+                    .padding([1, 4])
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(iced::Color { a: 0.92, ..bg_col }.into()),
+                        border: iced::Border {
+                            radius: 3.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
+                    .boxed(),
+                );
+            }
+
+            bottom_overlay = bottom_overlay.push(Space::new().width(Length::Fill).boxed());
+
+            if let Some(local_lbl) = pills.local_bottom_right {
+                bottom_overlay = bottom_overlay.push(
+                    container(
+                        text(local_lbl)
+                            .size(9)
+                            .color(p.accent_green)
+                            .wrapping(Wrapping::None),
+                    )
+                    .padding([1, 4])
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(iced::Color { a: 0.88, ..p.bg_base }.into()),
+                        border: iced::Border {
+                            color: p.accent_green,
+                            width: 1.0,
+                            radius: 3.0.into(),
+                        },
+                        ..Default::default()
+                    })
+                    .boxed(),
+                );
+            }
+
+            let pills_overlay = container(
+                column![
+                    top_overlay.boxed(),
+                    Space::new().height(Length::Fill).boxed(),
+                    bottom_overlay.boxed(),
+                ]
+                .width(Length::Fill)
+                .height(Length::Fill),
+            )
+            .padding(3)
+            .width(Length::Fill)
+            .height(Length::Fixed(slot_h))
+            .boxed();
+
+            Stack::with_children(vec![thumb_base, pills_overlay])
                 .width(Length::Fill)
                 .height(Length::Fixed(slot_h))
-                .boxed();
-
-                Stack::with_children(vec![thumb_base, pills_overlay])
-                    .width(Length::Fill)
-                    .height(Length::Fixed(slot_h))
-                    .boxed()
-            } else {
-                thumb_base
-            };
+                .boxed()
+        } else {
+            thumb_base
+        };
 
         // 3. File info (strictly fixed single-line heights)
-        let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
-        let ext = post.ext.clone().unwrap_or_default();
-        let fullname = format!("{}{}", fname, ext);
+        let att_opt = post.attachment_at(att_idx);
+        let (fullname, meta_str) = if let Some(ref att) = att_opt {
+            let fname = if att.filename.trim().is_empty() {
+                "file".to_string()
+            } else {
+                crate::model::api::post::decode_html_entities(&att.filename)
+            };
+            let fullname = format!("{}{}", fname, att.ext);
+            let dim_str = format!("{}x{}", att.w.unwrap_or(0), att.h.unwrap_or(0));
+            let meta_str = if att.fsize > 0 {
+                format!("{} • {}", dim_str, format_filesize(att.fsize))
+            } else {
+                dim_str
+            };
+            (fullname, meta_str)
+        } else {
+            let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
+            let ext = post.ext.clone().unwrap_or_default();
+            let fullname = format!("{}{}", fname, ext);
+            let dim_str = format!("{}x{}", post.w.unwrap_or(0), post.h.unwrap_or(0));
+            let size_str = post.fsize.map(format_filesize).unwrap_or_default();
+            let meta_str = if size_str.is_empty() {
+                dim_str
+            } else {
+                format!("{} • {}", dim_str, size_str)
+            };
+            (fullname, meta_str)
+        };
 
         let filename_row = container(
             text(fullname)
@@ -421,13 +437,6 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
         .height(Length::Fixed(fname_h))
         .align_y(Alignment::Center);
 
-        let dim_str = format!("{}x{}", post.w.unwrap_or(0), post.h.unwrap_or(0));
-        let size_str = post.fsize.map(format_filesize).unwrap_or_default();
-        let meta_str = if size_str.is_empty() {
-            dim_str
-        } else {
-            format!("{} • {}", dim_str, size_str)
-        };
         let meta_row = container(
             text(meta_str)
                 .size((10.0 * scale).round())
@@ -545,15 +554,8 @@ mod tests {
             )
             .expect("write local mp4");
         assert!(
-            repo.peek_media(
-                false,
-                MediaQuery::ThreadOriginal {
-                    board: "g",
-                    thread_no: 1000,
-                    post: &p_mp4_all_pills,
-                },
-            )
-            .is_some(),
+            repo.peek_media(false, &p_mp4_all_pills.thread_original_ref("g", 1000))
+                .is_some(),
             "Expected #1003 to resolve local original media for 💾 Local pill"
         );
 

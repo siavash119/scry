@@ -10,7 +10,6 @@ pub mod rich_comment;
 pub mod gallery_card;
 pub mod nested_replies;
 pub mod quick_reply;
-pub mod chan_settings;
 
 use bough_iced::AppPalette;
 pub use post_stream_view::{
@@ -22,7 +21,7 @@ use iced::widget::{container, image, text, tooltip};
 use iced::{Element, Length};
 use crate::gui::app::TabSession;
 use crate::model::filter::FilterRule;
-use crate::model::repository::{ChanRepository, MediaQuery};
+use crate::model::repository::ChanRepository;
 use crate::model::settings::{GalleryLayoutMode, PostCardWidthMode};
 use crate::model::tab::TabId;
 
@@ -73,8 +72,27 @@ impl<'a, 'h> ViewContext<'a, 'h> {
 
     /// Resolves a pre-fetched country flag image handle without side-effecting downloads.
     pub fn resolve_flag_handle(&self, country_code: &str) -> Option<iced::widget::image::Handle> {
+        let f_ref = crate::model::api::post::MediaRef::flag(
+            Some(self.repo.site().id.clone()),
+            country_code,
+        );
         self.repo
-            .peek_media(self.is_private, MediaQuery::CountryFlag { code: country_code })
+            .peek_media(self.is_private, &f_ref)
+            .map(|p| self.media.resolve_handle(&p))
+    }
+
+    /// Resolves a post's flag handle (`post.flag_ref()` / `post.country`) across multi-site stores.
+    pub fn resolve_post_flag_handle(
+        &self,
+        post: &crate::model::api::post::Post,
+    ) -> Option<iced::widget::image::Handle> {
+        let f_ref = post.flag_ref().or_else(|| {
+            post.country.as_deref().map(|code| {
+                crate::model::api::post::MediaRef::flag(Some(self.repo.site().id.clone()), code)
+            })
+        })?;
+        self.repo
+            .peek_media(self.is_private, &f_ref)
             .map(|p| self.media.resolve_handle(&p))
     }
 

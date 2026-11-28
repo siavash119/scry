@@ -246,7 +246,7 @@ async fn test_sqlite_post_index_save_rescan_delete_and_three_step_thread_no_reso
 
     // 2. Pre-existing historical thread.json folder written directly on disk (before post_index)
     //    is indexed into post_index by CLI `rescan` and `rebuild-db`!
-    let hist_dir = storage_dir.join("v").join("2024-03").join("888000");
+    let hist_dir = storage_dir.join("4chan").join("v").join("2024-03").join("888000");
     std::fs::create_dir_all(&hist_dir).expect("create historical thread dir");
     let hist_json = r#"{
         "posts": [
@@ -611,7 +611,9 @@ async fn test_cross_thread_inline_fetch_stale_cache_refresh_bulk_c_negative_cach
         chan_api_min_interval_ms: 20,
         archive_api_min_interval_ms: 20,
         storage_directory: sandbox.path().join("archives"),
-        site: ChanSite::custom("loopback", &chan_base, &chan_base, &chan_base),
+        site_registry: bough_plugin_chan::model::api::SiteRegistry::with_default_site(
+            ChanSite::custom("loopback", &chan_base, &chan_base, &chan_base),
+        ),
         external_archives: vec![ExternalArchiveProvider {
             id: "b4k".to_string(),
             name: "arch.b4k.dev".to_string(),

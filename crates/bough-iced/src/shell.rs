@@ -18,10 +18,11 @@ use iced::widget::{Space, column, container, mouse_area, row};
 use iced::{Element, Length, Subscription, Task, Widget};
 
 use crate::default_views::{
-    DefaultViewMessage, UnifiedFeedViewContext, build_container_mode_bar,
+    DefaultViewMessage, UnifiedFeedViewContext, build_container_mode_bar_from_model,
     estimate_unified_feed_item_heights_with_search, unified_feed_card_id,
-    unified_feed_scroller_id, view_blank_tab, view_container_overview_with_bar_and_scroll,
-    view_container_unified_feed, view_dormant_plugin_tab, view_unclaimed_url_tab,
+    unified_feed_scroller_id, view_blank_tab_from_model, view_container_overview_from_rows,
+    view_container_unified_feed, view_dormant_plugin_tab_from_model,
+    view_unclaimed_url_tab_from_model,
 };
 use crate::dockable_panel::{
     DockableDragOutcome, DockablePanelAction, DockablePanelId, DockablePanelState,
@@ -41,7 +42,7 @@ use crate::plugin::{
 use crate::profile::{ShellProfile, execute_file_dialog_spec};
 use crate::router::{
     IcedPreprocessedMessage, IcedViewTable, RouterHeaderAction, RouterMessage, ViewRouter,
-    ViewRouterMut, ViewRouterRef, convert_or_capture_plugin_task,
+    ViewRouterMut, ViewRouterRef, plugin_task_to_iced,
 };
 use crate::scroll_ops::scroll_expanded_media_into_view_animated;
 use crate::search_bar::{
@@ -53,8 +54,8 @@ use crate::settings_controller::{
 };
 use crate::settings_view::PendingSettingsReset;
 use crate::sidebar::{
-    DropPosition, DropTarget, Sidebar, SidebarMessage, SidebarViewParams, TabBlinkState,
-    sidebar_url_input_id, tab_rename_input_id,
+    DropPosition, DropTarget, Sidebar, SidebarMessage, TabBlinkState, sidebar_url_input_id,
+    tab_rename_input_id,
 };
 use crate::theme::{AppPalette, palette_to_iced_theme};
 use crate::virtual_stream::VirtualStreamController;
@@ -136,180 +137,6 @@ pub enum ShellMessage {
     },
 }
 
-struct IcedScreenshotSlot {
-    reply: std::sync::Mutex<Option<RouterMessage>>,
-    is_done: std::sync::atomic::AtomicBool,
-    notify: tokio::sync::Notify,
-}
-
-impl IcedScreenshotSlot {
-    fn new() -> Self {
-        Self {
-            reply: std::sync::Mutex::new(None),
-            is_done: std::sync::atomic::AtomicBool::new(false),
-            notify: tokio::sync::Notify::new(),
-        }
-    }
-
-    fn finish(&self, reply: Option<RouterMessage>) {
-        let mut guard = self.reply.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = reply;
-        self.is_done
-            .store(true, std::sync::atomic::Ordering::Release);
-        drop(guard);
-        self.notify.notify_waiters();
-    }
-
-    fn take_sync(&self) -> Option<RouterMessage> {
-        self.reply.lock().unwrap_or_else(|e| e.into_inner()).take()
-    }
-
-    fn has_unconsumed(&self) -> bool {
-        self.reply
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some()
-    }
-
-    async fn wait_and_take_async(self: std::sync::Arc<Self>) -> Option<RouterMessage> {
-        loop {
-            let notified = self.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if let Some(msg) = self.take_sync() {
-                return Some(msg);
-            }
-            if self.is_done.load(std::sync::atomic::Ordering::Acquire) {
-                return self.take_sync();
-            }
-            notified.await;
-        }
-    }
-}
-
-#[derive(Default)]
-struct IcedScreenshotQueueState {
-    in_flight: usize,
-    aborted: bool,
-    all_slots: std::collections::VecDeque<std::sync::Arc<IcedScreenshotSlot>>,
-    completed_order: std::collections::VecDeque<std::sync::Arc<IcedScreenshotSlot>>,
-}
-
-#[derive(Default)]
-struct IcedScreenshotQueue {
-    state: std::sync::Mutex<IcedScreenshotQueueState>,
-    cvar: std::sync::Condvar,
-}
-
-impl IcedScreenshotQueue {
-    fn is_aborted(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .aborted
-    }
-
-    fn pending_count(&self) -> usize {
-        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let unconsumed = guard
-            .completed_order
-            .iter()
-            .filter(|s| s.has_unconsumed())
-            .count();
-        guard.in_flight.saturating_add(unconsumed)
-    }
-
-    fn prune_finished(&self) {
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        guard.completed_order.retain(|s| s.has_unconsumed());
-        guard.all_slots.retain(|s| {
-            !s.is_done.load(std::sync::atomic::Ordering::Acquire) || s.has_unconsumed()
-        });
-    }
-
-    fn drain_ready_replies(&self) -> Vec<RouterMessage> {
-        let slots: Vec<std::sync::Arc<IcedScreenshotSlot>> = {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let drained: Vec<_> = guard.completed_order.drain(..).collect();
-            guard
-                .all_slots
-                .retain(|s| !s.is_done.load(std::sync::atomic::Ordering::Acquire));
-            drained
-        };
-        let mut out = Vec::with_capacity(slots.len());
-        for slot in slots {
-            if let Some(msg) = slot.take_sync() {
-                out.push(msg);
-            }
-        }
-        out
-    }
-
-    fn wait_in_flight_idle(&self, timeout: std::time::Duration) -> bool {
-        let deadline = std::time::Instant::now() + timeout;
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        while guard.in_flight > 0 {
-            let now = std::time::Instant::now();
-            if now >= deadline {
-                return false;
-            }
-            let (next_guard, res) = self
-                .cvar
-                .wait_timeout(guard, deadline.saturating_duration_since(now))
-                .unwrap_or_else(|e| e.into_inner());
-            guard = next_guard;
-            if res.timed_out() && guard.in_flight > 0 {
-                return false;
-            }
-        }
-        true
-    }
-
-    fn abort_and_wait(&self) {
-        let slots: Vec<std::sync::Arc<IcedScreenshotSlot>> = {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            guard.aborted = true;
-            guard.completed_order.clear();
-            guard.all_slots.drain(..).collect()
-        };
-        for slot in slots {
-            slot.finish(None);
-        }
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        while guard.in_flight > 0 {
-            guard = self.cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
-        }
-    }
-}
-
-struct IcedScreenshotInFlightGuard {
-    queue: std::sync::Arc<IcedScreenshotQueue>,
-}
-
-impl IcedScreenshotInFlightGuard {
-    fn acquire(
-        queue: &std::sync::Arc<IcedScreenshotQueue>,
-        slot: &std::sync::Arc<IcedScreenshotSlot>,
-    ) -> Self {
-        let mut guard = queue.state.lock().unwrap_or_else(|e| e.into_inner());
-        guard.in_flight = guard.in_flight.saturating_add(1);
-        guard.all_slots.push_back(std::sync::Arc::clone(slot));
-        drop(guard);
-        Self {
-            queue: std::sync::Arc::clone(queue),
-        }
-    }
-}
-
-impl Drop for IcedScreenshotInFlightGuard {
-    fn drop(&mut self) {
-        let mut guard = self.queue.state.lock().unwrap_or_else(|e| e.into_inner());
-        guard.in_flight = guard.in_flight.saturating_sub(1);
-        drop(guard);
-        self.queue.cvar.notify_all();
-    }
-}
-
 /// Unified multi-window Tree Style Tab desktop browser shell embedding [`bough_runtime::ShellCore`]
 /// alongside a disjoint [`IcedViewTable`] so `&self.core` and `&self.views` / `&mut self.views`
 /// borrow without conflict.
@@ -338,12 +165,12 @@ pub struct BrowserShell {
     pub(crate) feed_ui: PluginTabStore<VirtualStreamController<()>>,
     pub(crate) empty_unified_feed: VirtualStreamController<()>,
     pub(crate) last_clipboard_content: Option<iced::clipboard::Content>,
-    screenshot_queue: std::sync::Arc<IcedScreenshotQueue>,
+    pub(crate) captured_plugin_tasks: Option<Vec<bough_runtime::PluginTask<RouterMessage>>>,
 }
 
 impl Drop for BrowserShell {
     fn drop(&mut self) {
-        self.screenshot_queue.abort_and_wait();
+        self.core.screenshot_pool().abort_and_wait();
     }
 }
 
@@ -501,7 +328,7 @@ impl BrowserShell {
             feed_ui: PluginTabStore::new(),
             empty_unified_feed: VirtualStreamController::new(),
             last_clipboard_content: None,
-            screenshot_queue: std::sync::Arc::new(IcedScreenshotQueue::default()),
+            captured_plugin_tasks: None,
         };
 
         shell.sync_smooth_scrolling_prefs();
@@ -1016,24 +843,33 @@ impl BrowserShell {
     }
 
     pub fn enable_headless_task_capture(&mut self) {
-        self.views.enable_headless_task_capture();
+        if self.captured_plugin_tasks.is_none() {
+            self.captured_plugin_tasks = Some(Vec::new());
+        }
     }
 
     pub fn has_pending_plugin_tasks(&self) -> bool {
-        self.views.has_captured_plugin_tasks()
+        self.captured_plugin_tasks
+            .as_ref()
+            .is_some_and(|q| q.iter().any(|t| !t.is_empty()))
     }
 
     pub fn clear_pending_plugin_tasks(&mut self) {
-        let _ = self.views.take_captured_plugin_tasks();
+        if let Some(ref mut q) = self.captured_plugin_tasks {
+            q.clear();
+        }
     }
 
     pub fn take_pending_plugin_tasks(&mut self) -> Vec<bough_runtime::PluginTask<RouterMessage>> {
-        self.views.take_captured_plugin_tasks()
+        self.captured_plugin_tasks
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 
     pub async fn settle_plugin_tasks_async(&mut self) {
         for _ in 0..64 {
-            let batch = self.views.take_captured_plugin_tasks();
+            let batch = self.take_pending_plugin_tasks();
             if batch.is_empty() {
                 break;
             }
@@ -1065,7 +901,7 @@ impl BrowserShell {
             .as_ref();
 
         for _ in 0..64 {
-            let batch = self.views.take_captured_plugin_tasks();
+            let batch = self.take_pending_plugin_tasks();
             if batch.is_empty() {
                 break;
             }
@@ -1101,7 +937,7 @@ impl BrowserShell {
     }
 
     pub fn pending_screenshot_count(&self) -> usize {
-        self.screenshot_queue.pending_count()
+        self.core.screenshot_pool().pending_count()
     }
 
     pub fn wait_for_pending_screenshots(&mut self, timeout: std::time::Duration) -> bool {
@@ -1109,16 +945,16 @@ impl BrowserShell {
         loop {
             let now = std::time::Instant::now();
             let remaining = deadline.saturating_duration_since(now);
-            if !self.screenshot_queue.wait_in_flight_idle(remaining) {
-                for reply in self.screenshot_queue.drain_ready_replies() {
+            if !self.core.screenshot_pool().wait_idle(remaining) {
+                for reply in self.core.screenshot_pool().drain_ready::<RouterMessage>() {
                     let _ = self.update(ShellMessage::Plugin(reply));
                 }
                 return false;
             }
-            for reply in self.screenshot_queue.drain_ready_replies() {
+            for reply in self.core.screenshot_pool().drain_ready::<RouterMessage>() {
                 let _ = self.update(ShellMessage::Plugin(reply));
             }
-            if self.screenshot_queue.pending_count() == 0 {
+            if self.core.screenshot_pool().pending_count() == 0 {
                 return true;
             }
             if std::time::Instant::now() >= deadline {
@@ -1719,65 +1555,38 @@ impl BrowserShell {
                         self.media_cache.private_bytes(),
                     );
                     let renderer = std::sync::Arc::clone(&renderer);
-                    let queue = std::sync::Arc::clone(&self.screenshot_queue);
-                    let slot = std::sync::Arc::new(IcedScreenshotSlot::new());
-                    let in_flight_guard = IcedScreenshotInFlightGuard::acquire(&queue, &slot);
-                    let slot_for_worker = std::sync::Arc::clone(&slot);
-                    let queue_for_render = std::sync::Arc::clone(&queue);
-                    let queue_for_deliver = std::sync::Arc::clone(&queue);
                     let payload = shot_req.payload;
                     let on_complete = shot_req.on_complete;
-                    if let Some(fallback_reply) = self.core.screenshot_pool().dispatch(
+                    match self.core.screenshot_pool().submit(
                         on_complete,
-                        move || {
-                            if queue_for_render.is_aborted() {
+                        move |cancel| {
+                            if cancel.is_aborted() {
                                 return None;
                             }
                             let res = renderer(payload.as_ref(), &private_snapshot, pal);
-                            if queue_for_render.is_aborted() {
+                            if cancel.is_aborted() {
                                 return None;
                             }
                             Some(res)
                         },
-                        move |maybe_reply| {
-                            let _guard = in_flight_guard;
-                            let Some(reply) = maybe_reply else {
-                                slot_for_worker.finish(None);
-                                return;
-                            };
-                            {
-                                let mut guard = queue_for_deliver
-                                    .state
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner());
-                                if guard.aborted {
-                                    drop(guard);
-                                    slot_for_worker.finish(None);
-                                    return;
-                                }
-                                guard
-                                    .completed_order
-                                    .push_back(std::sync::Arc::clone(&slot_for_worker));
-                            }
-                            slot_for_worker.finish(Some(reply));
-                        },
+                        || {},
                     ) {
-                        slot.finish(None);
-                        tasks.push(self.update(ShellMessage::Plugin(fallback_reply)));
-                    } else {
-                        let slot_for_task = std::sync::Arc::clone(&slot);
-                        let queue_for_task = std::sync::Arc::clone(&self.screenshot_queue);
-                        tasks.push(
-                            Task::perform(
-                                async move {
-                                    let out = slot_for_task.wait_and_take_async().await;
-                                    queue_for_task.prune_finished();
-                                    out
-                                },
-                                |maybe_reply| maybe_reply.map(ShellMessage::Plugin),
-                            )
-                            .and_then(Task::done),
-                        );
+                        Err(fallback_reply) => {
+                            tasks.push(self.update(ShellMessage::Plugin(fallback_reply)));
+                        }
+                        Ok(ticket) => {
+                            tasks.push(
+                                Task::future(ticket.wait_ready_batch::<RouterMessage>()).then(
+                                    |replies| {
+                                        Task::batch(
+                                            replies
+                                                .into_iter()
+                                                .map(|r| Task::done(ShellMessage::Plugin(r))),
+                                        )
+                                    },
+                                ),
+                            );
+                        }
                     }
                 }
                 Ok(None) => {
@@ -1795,10 +1604,11 @@ impl BrowserShell {
 
         // 11. Async plugin & settings tasks
         if !fx.plugin_tasks.is_empty() {
-            tasks.push(
-                convert_or_capture_plugin_task(&self.views.headless_task_sink, fx.plugin_tasks)
-                    .map(ShellMessage::Plugin),
-            );
+            if let Some(ref mut captured) = self.captured_plugin_tasks {
+                captured.push(fx.plugin_tasks);
+            } else {
+                tasks.push(plugin_task_to_iced(fx.plugin_tasks).map(ShellMessage::Plugin));
+            }
         }
         for fut in fx.settings_async_tasks {
             tasks.push(Task::future(fut).map(ShellMessage::Settings));
@@ -4163,11 +3973,6 @@ impl BrowserShell {
             .and_then(|wid| self.to_runtime_wid(wid))
             .or_else(|| self.core.workspace().focused_id());
         let chrome = runtime_wid.map(|rid| self.core.window_chrome(rid));
-        let url_input = chrome.map(|c| c.sidebar_url_input.as_str()).unwrap_or("");
-        let context_menu_tab = chrome.and_then(|c| c.context_menu_tab);
-        let renaming_tab = chrome.and_then(|c| c.renaming_tab);
-        let renaming_title = chrome.map(|c| c.renaming_title.as_str()).unwrap_or("");
-        let is_history_open = chrome.is_some_and(|c| c.is_history_open);
         let is_search_open = chrome.is_some_and(|c| c.is_search_open);
 
         let p = content_palette;
@@ -4178,17 +3983,10 @@ impl BrowserShell {
             .sidebar_width
             .clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH);
 
-        let active_route = tab_tree.get_active_tab().and_then(|t| t.kind.as_view());
-        let is_settings_active = self.core.settings().is_window_open()
-            || active_route.is_some_and(PluginRoute::is_settings);
-
-        let sidebar_elem = if sidebar_visible {
-            let header_buttons = self.router().header_buttons(
-                active_route,
-                self.core.settings(),
-                self.core.settings().profile().is_standalone,
-                is_settings_active,
-            );
+        let sidebar_elem = if sidebar_visible
+            && let Some(rid) = runtime_wid
+            && let Some(sb_model) = self.core.sidebar_view_model(rid)
+        {
             let drop_target = if self.drop_target_window == window_id
                 || (window_id == self.focused_window_id() && self.drop_target_window.is_none())
             {
@@ -4196,29 +3994,18 @@ impl BrowserShell {
             } else {
                 None
             };
-            let params = SidebarViewParams {
-                window_id,
+            let sb_view = Sidebar::view_from_model(
+                &sb_model,
                 tab_tree,
-                closed_history: self.core.workspace().closed_history(runtime_wid),
-                url_input,
-                url_placeholder: &self.core.settings().profile().url_placeholder,
-                header_buttons,
-                dragged_tab: self.dragged_tab,
+                window_id,
+                self.dragged_tab,
                 drop_target,
-                context_menu_tab,
-                renaming_tab,
-                renaming_title,
-                is_history_open,
-                smooth_wheel_scrolling: self.core.settings().smooth_wheel_scrolling,
-                ui_font_size: self.core.settings().ui_font_size,
-                tab_font_size: self.core.settings().tab_font_size,
-                tab_style: self.core.settings().sidebar_tab_style,
-                palette: sb_p,
-                tab_blink: self.tab_blink.as_ref(),
-            };
-            let sb_view = Sidebar::view_for_window(params, sidebar_width)
-                .map(ShellMessage::Sidebar)
-                .boxed();
+                sb_p,
+                self.tab_blink.as_ref(),
+                sidebar_width,
+            )
+            .map(ShellMessage::Sidebar)
+            .boxed();
             Some(
                 container(capture_focused_keyboard(sb_view))
                     .width(Length::Fixed(sidebar_width))
@@ -4256,15 +4043,14 @@ impl BrowserShell {
                     modifiers: self.current_modifiers,
                 };
                 match &active_tab.kind {
-                    ShellTabKind::Blank => view_blank_tab(
-                        is_priv,
-                        &self.core.settings().profile().url_placeholder,
-                        &p,
-                    )
-                    .map(ShellMessage::DefaultView)
-                    .boxed(),
+                    ShellTabKind::Blank => {
+                        let model = self.core.blank_tab_view_model(is_priv);
+                        view_blank_tab_from_model(&model, &p)
+                            .map(ShellMessage::DefaultView)
+                            .boxed()
+                    }
                     ShellTabKind::Container => {
-                        self.render_container_pane(active_tab.id, tab_tree, view_ctx, &p)
+                        self.render_container_pane(runtime_wid, active_tab.id, tab_tree, view_ctx, &p)
                     }
                     ShellTabKind::View(route) => {
                         if route.is_settings() {
@@ -4289,32 +4075,19 @@ impl BrowserShell {
                                 ShellMessage::Plugin,
                             )
                         } else if let Some(unclaimed_url) = route.unclaimed_url() {
-                            let has_fb = self
-                                .core
-                                .settings()
-                                .fallback_browser_command
-                                .as_deref()
-                                .map(str::trim)
-                                .is_some_and(|s| !s.is_empty());
-                            view_unclaimed_url_tab(
-                                unclaimed_url,
-                                has_fb,
-                                self.core.settings().profile().is_standalone,
-                                &p,
-                            )
-                            .map(ShellMessage::DefaultView)
-                            .boxed()
+                            let model = self.core.unclaimed_url_view_model(unclaimed_url);
+                            view_unclaimed_url_tab_from_model(&model, &p)
+                                .map(ShellMessage::DefaultView)
+                                .boxed()
                         } else if !self.core.router().is_plugin_enabled(
                             &route.plugin_id,
                             self.core.settings(),
                             self.core.settings().profile().is_standalone,
                         ) {
-                            let pname = self
+                            let model = self
                                 .core
-                                .router()
-                                .plugin_name(&route.plugin_id)
-                                .unwrap_or(route.plugin_id.as_str());
-                            view_dormant_plugin_tab(&route.plugin_id, pname, &active_tab.title, &p)
+                                .dormant_plugin_view_model(&route.plugin_id, &active_tab.title);
+                            view_dormant_plugin_tab_from_model(&model, &p)
                                 .map(ShellMessage::DefaultView)
                                 .boxed()
                         } else {
@@ -4333,13 +4106,10 @@ impl BrowserShell {
                     }
                 }
             } else {
-                view_blank_tab(
-                    tab_tree.is_private_window,
-                    &self.core.settings().profile().url_placeholder,
-                    &p,
-                )
-                .map(ShellMessage::DefaultView)
-                .boxed()
+                let model = self.core.blank_tab_view_model(tab_tree.is_private_window);
+                view_blank_tab_from_model(&model, &p)
+                    .map(ShellMessage::DefaultView)
+                    .boxed()
             };
 
         let active_pane = capture_focused_keyboard(active_pane_inner);
@@ -4509,65 +4279,50 @@ impl BrowserShell {
 
     fn render_container_pane<'a>(
         &'a self,
+        runtime_wid: Option<RuntimeWindowId>,
         container_id: TabId,
         tab_tree: &'a TabTree<PluginRoute>,
         view_ctx: PluginViewContext<'a>,
         palette: &AppPalette,
     ) -> Element<'a, ShellMessage> {
         let p = *palette;
-        let hom = self
-            .core
-            .homogeneous_container_plugin(tab_tree, container_id);
-        let can_plugin_merge = hom.is_some();
-        let explicit_mode = tab_tree.container_view_mode(container_id);
-        let will_render_unified_if_nonempty = matches!(explicit_mode, ContainerViewMode::UnifiedFeed)
-            || (!can_plugin_merge
-                && matches!(
-                    explicit_mode,
-                    ContainerViewMode::Auto | ContainerViewMode::PluginMerged
-                ));
-        let (mut feed_items, unprojected_count, has_feed_items) = if will_render_unified_if_nonempty
-        {
-            let (items, unproj) = self.core.router().collect_feed_items(
-                self.core.workspace(),
-                tab_tree,
-                container_id,
-                self.core.media_store(),
-                self.core.settings(),
-                self.core.settings().profile().is_standalone,
-            );
-            let non_empty = !items.is_empty();
-            (items, unproj, non_empty)
-        } else {
-            let any = self.core.router().has_any_feed_items(
-                self.core.workspace(),
-                tab_tree,
-                container_id,
-                self.core.media_store(),
-                self.core.settings(),
-                self.core.settings().profile().is_standalone,
-            );
-            (Vec::new(), 0, any)
+        let resolved_wid = runtime_wid.or_else(|| self.core.workspace().window_containing_tab(container_id));
+        let Some(wid) = resolved_wid else {
+            let rows = bough_runtime::project_folder_overview_rows(tab_tree, container_id);
+            let folder_title = tab_tree
+                .nodes
+                .get(&container_id)
+                .map(|n| n.title.as_str())
+                .unwrap_or("Container");
+            return view_container_overview_from_rows(
+                folder_title,
+                &rows,
+                None,
+                view_ctx.smooth_wheel_scrolling,
+                &p,
+            )
+            .map(ShellMessage::DefaultView)
+            .boxed();
         };
-        let active_mode = bough_runtime::resolve_container_view_mode(
-            explicit_mode,
-            can_plugin_merge,
-            has_feed_items,
-        );
+        let Some(surface) = self.core.container_surface_view_model(wid, container_id) else {
+            let rows = self.core.folder_overview_rows(wid, container_id);
+            return view_container_overview_from_rows(
+                "Container",
+                &rows,
+                None,
+                view_ctx.smooth_wheel_scrolling,
+                &p,
+            )
+            .map(ShellMessage::DefaultView)
+            .boxed();
+        };
 
-        let mode_bar = build_container_mode_bar(
-            container_id,
-            explicit_mode,
-            active_mode,
-            can_plugin_merge,
-            has_feed_items,
-            unprojected_count,
-            &p,
-        );
+        let mode_bar = build_container_mode_bar_from_model(&surface.mode_bar, &p);
 
-        match active_mode {
+        match surface.mode_bar.resolved_mode {
             ContainerViewMode::PluginMerged => {
-                if let Some((pid, descendants)) = hom
+                if let Some((pid, descendants)) =
+                    self.core.homogeneous_container_plugin(tab_tree, container_id)
                     && let Some(custom_el) = self.views.view_custom_container(
                         self.core.router(),
                         self.core.workspace(),
@@ -4586,9 +4341,10 @@ impl BrowserShell {
                     .height(Length::Fill)
                     .boxed();
                 }
-                view_container_overview_with_bar_and_scroll(
-                    container_id,
-                    tab_tree,
+                let rows = self.core.folder_overview_rows(wid, container_id);
+                view_container_overview_from_rows(
+                    &surface.folder_title,
+                    &rows,
                     Some(mode_bar),
                     view_ctx.smooth_wheel_scrolling,
                     &p,
@@ -4597,22 +4353,15 @@ impl BrowserShell {
                 .boxed()
             }
             ContainerViewMode::UnifiedFeed => {
-                let newest_first = self.core.settings().unified_feed_newest_first;
-                sort_feed_items_chronologically(&mut feed_items, newest_first);
-                let folder_title = tab_tree
-                    .nodes
-                    .get(&container_id)
-                    .map(|n| n.title.clone())
-                    .unwrap_or_else(|| "Container".to_string());
                 let stream_ctrl = self
                     .feed_ui
                     .get(container_id)
                     .unwrap_or(&self.empty_unified_feed);
                 view_container_unified_feed(
                     container_id,
-                    &folder_title,
-                    &feed_items,
-                    newest_first,
+                    &surface.folder_title,
+                    &surface.feed_items,
+                    surface.newest_first,
                     stream_ctrl,
                     UnifiedFeedViewContext {
                         search: view_ctx.search,
@@ -4627,9 +4376,10 @@ impl BrowserShell {
                 .boxed()
             }
             ContainerViewMode::FolderOverview | ContainerViewMode::Auto => {
-                view_container_overview_with_bar_and_scroll(
-                    container_id,
-                    tab_tree,
+                let rows = self.core.folder_overview_rows(wid, container_id);
+                view_container_overview_from_rows(
+                    &surface.folder_title,
+                    &rows,
                     Some(mode_bar),
                     view_ctx.smooth_wheel_scrolling,
                     &p,

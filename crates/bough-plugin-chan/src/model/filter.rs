@@ -73,7 +73,7 @@ impl std::str::FromStr for FilterField {
             "filename" | "file" => Ok(Self::Filename),
             "dimensions" | "dim" => Ok(Self::Dimensions),
             "filesize" | "size" => Ok(Self::Filesize),
-            "md5" => Ok(Self::MD5),
+            "md5" | "sha256" | "hash" => Ok(Self::MD5),
             _ => Err(()),
         }
     }
@@ -273,10 +273,20 @@ pub struct FilterRule {
     pub string_match: Option<String>,
     pub boards: Option<HashSet<String>>,
     pub excludes: Option<HashSet<String>>,
+    pub sites: Option<HashSet<String>>,
     pub mask: u8, // 1: skip OP, 2: skip replies, 4: skip with file, 8: skip without file
     pub hide: bool,
     pub highlight: Option<String>,
     pub fields: Vec<FilterField>,
+}
+
+fn normalize_filter_site_token(raw: &str) -> String {
+    let lower = raw.trim().trim_matches('/').to_ascii_lowercase();
+    match lower.as_str() {
+        "4chan.org" | "4channel" | "4channel.org" | "4cdn.org" => "4chan".to_string(),
+        "8chan" | "8chan.se" | "8chan.cc" => "8chan.moe".to_string(),
+        _ => lower,
+    }
 }
 
 impl FilterRule {
@@ -298,8 +308,20 @@ impl FilterRule {
             return false;
         }
 
-        // 2. Check boards
-        let clean_board = board.trim_matches('/').to_lowercase();
+        // 2. Check optional sites: scoping
+        if let Some(ref sites) = self.sites {
+            let post_site = post
+                .site_id
+                .as_ref()
+                .map(|s| normalize_filter_site_token(s.as_str()))
+                .unwrap_or_else(|| "4chan".to_string());
+            if !sites.contains(&post_site) && !sites.contains("*") {
+                return false;
+            }
+        }
+
+        // 3. Check boards (using concrete origin_board on MultiBoard / Overboard views!)
+        let clean_board = post.effective_board(board).trim_matches('/').to_lowercase();
         if let Some(ref excludes) = self.excludes
             && excludes.contains(&clean_board) {
                 return false;
@@ -309,13 +331,24 @@ impl FilterRule {
                 return false;
             }
 
-        // 3. Match fields
+        // 4. Match fields
         for field in &self.fields {
             if self.match_field(field, post) {
                 return true;
             }
         }
 
+        false
+    }
+
+    fn matches_candidate_str(&self, val: &str) -> bool {
+        if self.is_string {
+            if let Some(ref target) = self.string_match {
+                return val.trim() == target.trim();
+            }
+        } else if let Some(ref re) = self.regexp {
+            return re.is_match(val);
+        }
         false
     }
 
@@ -327,8 +360,74 @@ impl FilterRule {
                 || self.match_field(&FilterField::Comment, post);
         }
 
+        match field {
+            FilterField::Filename => {
+                let atts = post.effective_attachments();
+                if !atts.is_empty() {
+                    return atts.iter().any(|att| {
+                        self.matches_candidate_str(&att.filename)
+                            || (!att.ext.is_empty()
+                                && self
+                                    .matches_candidate_str(&format!("{}{}", att.filename, att.ext)))
+                    });
+                }
+                return post
+                    .filename
+                    .as_deref()
+                    .is_some_and(|f| self.matches_candidate_str(f));
+            }
+            FilterField::Dimensions => {
+                let atts = post.effective_attachments();
+                if !atts.is_empty() {
+                    return atts.iter().any(|att| {
+                        att.w
+                            .zip(att.h)
+                            .is_some_and(|(w, h)| self.matches_candidate_str(&format!("{w}x{h}")))
+                    });
+                }
+                return post
+                    .w
+                    .zip(post.h)
+                    .is_some_and(|(w, h)| self.matches_candidate_str(&format!("{w}x{h}")));
+            }
+            FilterField::Filesize => {
+                let atts = post.effective_attachments();
+                if !atts.is_empty() {
+                    return atts
+                        .iter()
+                        .any(|att| self.matches_candidate_str(&att.fsize.to_string()));
+                }
+                return post
+                    .fsize
+                    .is_some_and(|s| self.matches_candidate_str(&s.to_string()));
+            }
+            FilterField::MD5 => {
+                let atts = post.effective_attachments();
+                if !atts.is_empty() {
+                    return atts.iter().any(|att| {
+                        att.md5
+                            .as_deref()
+                            .is_some_and(|m| self.matches_candidate_str(m))
+                            || att
+                                .sha256
+                                .as_deref()
+                                .is_some_and(|s| self.matches_candidate_str(s))
+                    });
+                }
+                return post
+                    .md5
+                    .as_deref()
+                    .is_some_and(|m| self.matches_candidate_str(m));
+            }
+            _ => {}
+        }
+
         let val_opt: Option<String> = match field {
-            FilterField::General => unreachable!(),
+            FilterField::General
+            | FilterField::Filename
+            | FilterField::Dimensions
+            | FilterField::Filesize
+            | FilterField::MD5 => unreachable!(),
             FilterField::PostID => Some(post.no.to_string()),
             FilterField::Name => Some(post.clean_name()),
             FilterField::UniqueID => post.id.clone(),
@@ -338,32 +437,11 @@ impl FilterRule {
             FilterField::Subject => post.clean_sub(),
             FilterField::Comment => post.clean_com(),
             FilterField::Flag => post.country.clone().or_else(|| post.country_name.clone()),
-            FilterField::Filename => post.filename.clone(),
-            FilterField::Dimensions => {
-                if let (Some(w), Some(h)) = (post.w, post.h) {
-                    Some(format!("{}x{}", w, h))
-                } else {
-                    None
-                }
-            }
-            FilterField::Filesize => post.fsize.map(|s| s.to_string()),
-            FilterField::MD5 => post.md5.clone(),
         };
 
-        let val = match val_opt {
-            Some(v) => v,
-            None => return false,
-        };
-
-        if self.is_string {
-            if let Some(ref target) = self.string_match {
-                return val.trim() == target.trim();
-            }
-        } else if let Some(ref re) = self.regexp {
-            return re.is_match(&val);
-        }
-
-        false
+        val_opt
+            .as_deref()
+            .is_some_and(|val| self.matches_candidate_str(val))
     }
 }
 
@@ -393,6 +471,7 @@ pub fn parse_filter_line(line: &str, default_field: FilterField) -> Option<Filte
 
     let mut boards = None;
     let mut excludes = None;
+    let mut sites = None;
     let mut mask = 0;
     let mut hide = true;
     let mut highlight = None;
@@ -410,6 +489,15 @@ pub fn parse_filter_line(line: &str, default_field: FilterField) -> Option<Filte
         } else if let Some(val) = opt.strip_prefix("exclude:") {
             let e_set: HashSet<String> = val.split(',').map(|s| s.trim().trim_matches('/').to_lowercase()).collect();
             excludes = Some(e_set);
+        } else if let Some(val) = opt.strip_prefix("sites:").or_else(|| opt.strip_prefix("site:")) {
+            let s_set: HashSet<String> = val
+                .split(',')
+                .map(normalize_filter_site_token)
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !s_set.is_empty() {
+                sites = Some(s_set);
+            }
         } else if let Some(val) = opt.strip_prefix("op:") {
             match val.trim() {
                 "only" => mask |= 2, // skip replies
@@ -450,6 +538,7 @@ pub fn parse_filter_line(line: &str, default_field: FilterField) -> Option<Filte
             string_match: Some(pattern),
             boards,
             excludes,
+            sites,
             mask,
             hide,
             highlight,
@@ -474,6 +563,7 @@ pub fn parse_filter_line(line: &str, default_field: FilterField) -> Option<Filte
             string_match: None,
             boards,
             excludes,
+            sites,
             mask,
             hide,
             highlight,

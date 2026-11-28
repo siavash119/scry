@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use crate::model::api::endpoint::{ParsedTarget, parse_target_url_with_archives};
+use crate::model::api::endpoint::SiteParsedTarget;
 use crate::model::archive_store::ArchiveStore;
 use crate::model::cookie_store::ChanCookieStore;
 use crate::model::repository::ChanRepository;
@@ -503,14 +503,14 @@ pub fn run_cli_rescan_with_fallback(
 
 fn build_cli_repository(settings: &AppSettings, opts: &CliExecutionOptions) -> ChanRepository {
     let cookies = match &opts.cookie_file {
-        Some(path) => ChanCookieStore::load_from_path_with_site(
+        Some(path) => ChanCookieStore::load_from_path_with_registry(
             path,
-            &settings.site,
+            &settings.site_registry,
             &settings.external_archives,
         ),
         None => {
             let cs = ChanCookieStore::in_memory();
-            cs.sync_domain_specs(&settings.site, &settings.external_archives);
+            cs.sync_registry_domain_specs(&settings.site_registry, &settings.external_archives);
             cs
         }
     };
@@ -553,9 +553,9 @@ pub fn run_cli_import_cookies(
         .cookie_file
         .clone()
         .unwrap_or_else(ChanCookieStore::os_default_cookie_file_path);
-    let cookies = ChanCookieStore::load_from_path_with_site(
+    let cookies = ChanCookieStore::load_from_path_with_registry(
         &cookie_file,
-        &settings.site,
+        &settings.site_registry,
         &settings.external_archives,
     );
 
@@ -680,13 +680,24 @@ pub async fn run_cli_download_with_options(
         fallback_settings.unwrap_or_default()
     };
 
-    // 2. Parse target destination
-    let parsed = parse_target_url_with_archives(&target, &settings.external_archives).ok_or_else(|| {
-        format!(
-            "Invalid target '{}'. Specify a URL like 'https://boards.4chan.org/g/thread/110203754' or shorthand like 'g/110203754'.",
-            target
-        )
-    })?;
+    // 2. Parse target destination across all registered sites & external archives
+    let (site_parsed, _post_no) = settings
+        .site_registry
+        .parse_target_url_with_post(&target, &settings.external_archives)
+        .ok_or_else(|| {
+            format!(
+                "Invalid target '{}'. Specify a URL like 'https://boards.4chan.org/g/thread/110203754' or shorthand like 'g/110203754'.",
+                target
+            )
+        })?;
+    let target_site_id = match &site_parsed {
+        SiteParsedTarget::Thread(tk) => tk.site.clone(),
+        SiteParsedTarget::ArchivePost { site, .. } => site.clone(),
+        SiteParsedTarget::Board { target, .. } | SiteParsedTarget::Catalog(target) => {
+            target.site.clone()
+        }
+        SiteParsedTarget::Archive { .. } => settings.site_registry.default_site.clone(),
+    };
 
     // 3. Override directory if specified and ensure directory exists
     if let Some(dir) = args.directory {
@@ -699,29 +710,30 @@ pub async fn run_cli_download_with_options(
 
     let repo = build_cli_repository(&settings, opts);
     repo.set_auto_archive(true);
-    let maint = repo.maintenance();
+    let maint = repo.maintenance_for_site(&target_site_id);
 
-    let (board_code, thread_no) = match parsed {
-        ParsedTarget::Thread { board_code, thread_no } => (board_code, thread_no),
-        ParsedTarget::ArchivePost { board_code, post_no } => {
-            let resolved = maint
-                .resolve_post_thread_no(&board_code, post_no, true)
-                .await?;
-            (board_code, resolved)
+    let (board_code, thread_no) = match site_parsed {
+        SiteParsedTarget::Thread(tk) => (tk.board.as_str().to_string(), tk.thread_no),
+        SiteParsedTarget::ArchivePost { board, post_no, .. } => {
+            let b = board.as_str().to_string();
+            let resolved = maint.resolve_post_thread_no(&b, post_no, true).await?;
+            (b, resolved)
         }
-        ParsedTarget::Catalog { board_code } => {
+        SiteParsedTarget::Catalog(bt) => {
+            let b = bt.spec.as_route_code();
             return Err(format!(
                 "Target '/{}/catalog' is a catalog. Please specify a specific thread to download (e.g. '/{}/<thread_no>').",
-                board_code, board_code
+                b, b
             ));
         }
-        ParsedTarget::Board { board_code } => {
+        SiteParsedTarget::Board { target: bt, .. } => {
+            let b = bt.spec.as_route_code();
             return Err(format!(
                 "Target '/{}/' is a board. Please specify a specific thread to download (e.g. '/{}/<thread_no>').",
-                board_code, board_code
+                b, b
             ));
         }
-        ParsedTarget::Archive { .. } => {
+        SiteParsedTarget::Archive { .. } => {
             return Err("Target is an archive. Please specify a specific thread to download (e.g. '/<board>/<thread_no>').".to_string());
         }
     };
@@ -799,30 +811,36 @@ pub async fn prepare_cli_screenshot_with_options(
         settings.storage_directory = dir;
     }
 
-    let parsed = parse_target_url_with_archives(&target, &settings.external_archives).ok_or_else(|| {
-        format!(
-            "Invalid target '{}'. Specify a thread URL or shorthand like '/g/110203754'.",
-            target
-        )
-    })?;
+    let (site_parsed, _post_no) = settings
+        .site_registry
+        .parse_target_url_with_post(&target, &settings.external_archives)
+        .ok_or_else(|| {
+            format!(
+                "Invalid target '{}'. Specify a thread URL or shorthand like '/g/110203754'.",
+                target
+            )
+        })?;
+    let target_site_id = match &site_parsed {
+        SiteParsedTarget::Thread(tk) => tk.site.clone(),
+        SiteParsedTarget::ArchivePost { site, .. } => site.clone(),
+        SiteParsedTarget::Board { target, .. } | SiteParsedTarget::Catalog(target) => {
+            target.site.clone()
+        }
+        SiteParsedTarget::Archive { .. } => settings.site_registry.default_site.clone(),
+    };
 
     let persistent_dir = settings.storage_directory.clone();
-    let mut repo = build_cli_repository(&settings, opts);
+    let mut repo = build_cli_repository(&settings, opts).for_site(&target_site_id);
 
-    let (board_code, thread_no) = match parsed {
-        ParsedTarget::Thread {
-            board_code,
-            thread_no,
-        } => (board_code, thread_no),
-        ParsedTarget::ArchivePost {
-            board_code,
-            post_no,
-        } => {
+    let (board_code, thread_no) = match site_parsed {
+        SiteParsedTarget::Thread(tk) => (tk.board.as_str().to_string(), tk.thread_no),
+        SiteParsedTarget::ArchivePost { board, post_no, .. } => {
+            let b = board.as_str().to_string();
             let resolved = repo
                 .maintenance()
-                .resolve_post_thread_no(&board_code, post_no, persistent_dir.exists())
+                .resolve_post_thread_no(&b, post_no, persistent_dir.exists())
                 .await?;
-            (board_code, resolved)
+            (b, resolved)
         }
         _ => {
             return Err(format!(
@@ -1050,12 +1068,22 @@ mod tests {
 
         // Verify folder and file structure:
         let ym = ArchiveStore::year_month_from_timestamp(1729324800);
-        // 1. Thread JSON: {temp_dir}/g/{YYYY-MM}/100000000/thread.json
-        let thread_json = temp_dir.join("g").join(&ym).join("100000000").join("thread.json");
+        // 1. Thread JSON: {temp_dir}/4chan/g/{YYYY-MM}/100000000/thread.json
+        let thread_json = temp_dir
+            .join("4chan")
+            .join("g")
+            .join(&ym)
+            .join("100000000")
+            .join("thread.json");
         assert!(thread_json.exists(), "thread.json must exist at expected location");
 
-        // 2. Thumbnails dir: {temp_dir}/g/{YYYY-MM}/100000000/thumbnails/
-        let thumb_dir = temp_dir.join("g").join(&ym).join("100000000").join("thumbnails");
+        // 2. Thumbnails dir: {temp_dir}/4chan/g/{YYYY-MM}/100000000/thumbnails/
+        let thumb_dir = temp_dir
+            .join("4chan")
+            .join("g")
+            .join(&ym)
+            .join("100000000")
+            .join("thumbnails");
         assert!(thumb_dir.exists(), "thumbnails directory must exist at expected location");
     }
 
@@ -1083,8 +1111,23 @@ mod tests {
 
         let summary = run_cli_download(args).await.unwrap();
         let ym = ArchiveStore::year_month_from_timestamp(1729324800);
-        assert_eq!(summary.archive_dir, custom_archive_dir.join("g").join(&ym).join("100000000"));
-        assert!(custom_archive_dir.join("g").join(&ym).join("100000000").join("thread.json").exists());
+        assert_eq!(
+            summary.archive_dir,
+            custom_archive_dir
+                .join("4chan")
+                .join("g")
+                .join(&ym)
+                .join("100000000")
+        );
+        assert!(
+            custom_archive_dir
+                .join("4chan")
+                .join("g")
+                .join(&ym)
+                .join("100000000")
+                .join("thread.json")
+                .exists()
+        );
     }
 
     #[tokio::test]
@@ -1132,7 +1175,7 @@ mod tests {
         let temp_dir = crate::model::settings::TestSandbox::new("cli_rescan");
 
         // Populate mock thread archive
-        let thread_dir = temp_dir.join("g").join("2024-03").join("5005");
+        let thread_dir = temp_dir.join("4chan").join("g").join("2024-03").join("5005");
         std::fs::create_dir_all(thread_dir.join("thumbnails")).unwrap();
         let raw_json = r#"{
             "posts": [

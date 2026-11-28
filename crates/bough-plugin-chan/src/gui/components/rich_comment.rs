@@ -13,9 +13,23 @@ use iced::{Element, Length};
 use crate::gui::components::{PostStreamMessage, ViewContext};
 use crate::gui::iced_view::{ChanIcedEvent, ChanViewMessage, post_stream_event};
 pub use crate::model::api::post::{
-    CommentSpan, CommentToken, QuoteTarget, parse_quote_target, tokenize_comment_line,
-    tokenize_comment_spans,
+    CommentSpan, CommentToken, QuoteTarget, RichCommentSpan, RichCommentStyle, parse_quote_target,
+    tokenize_comment_line, tokenize_comment_spans, tokenize_rich_comment_line, tokenize_rich_line,
 };
+
+/// Derives the `<pinktext` color from semantic [`AppPalette`] tokens (`danger`, `accent`, `text_primary`).
+pub fn iced_pinktext_color(palette: &AppPalette) -> iced::Color {
+    bough_iced::format_body_highlight(BodyHighlight::Pinktext, palette)
+        .color
+        .unwrap_or(palette.danger)
+}
+
+/// Derives the `[code]` monospace color from semantic [`AppPalette`] tokens (`accent`, `text_secondary`).
+pub fn iced_code_text_color(palette: &AppPalette) -> iced::Color {
+    bough_iced::format_body_highlight(BodyHighlight::Code, palette)
+        .color
+        .unwrap_or(palette.accent)
+}
 
 /// Re-export Bough's shared read-only selectable body key-binding filter.
 pub use bough_iced::read_only_body_key_binding as read_only_comment_key_binding;
@@ -24,24 +38,30 @@ pub use bough_iced::read_only_body_key_binding as read_only_comment_key_binding;
 pub use bough_iced::compute_collapsible_metrics as compute_collapsible_comment_metrics;
 
 /// Imageboard [`BodyLineHighlighter`] plugging `ChanPlugin`'s local/cross-thread `>>quote`,
-/// HTTP/HTTPS URL, and `>greentext` syntax rules into Bough's shared selectable body widget
+/// HTTP/HTTPS URL, `>greentext`, and `8chan.moe` rich comment rules (`<pinktext`, `==redtext==`,
+/// `[spoiler]`/`**spoiler**`, `[code]`, `/roll`) into Bough's shared selectable body widget
 /// using typed [`QuoteTarget`] tokens.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ChanLineHighlighter;
 
 impl BodyLineHighlighter<QuoteTarget> for ChanLineHighlighter {
     fn highlight_line(&self, line: &str) -> Vec<(Range<usize>, BodyHighlight)> {
-        let trimmed = line.trim();
-        let is_greentext = trimmed.starts_with('>') && !trimmed.starts_with(">>");
         let mut ranges: Vec<(Range<usize>, BodyHighlight)> = Vec::new();
 
-        for s in tokenize_comment_spans(line) {
+        for s in tokenize_rich_line(line) {
             let highlight = match s.token {
                 CommentToken::Quote { .. } | CommentToken::Url { .. } => {
                     Some(BodyHighlight::Accent)
                 }
-                CommentToken::Text(_) if is_greentext => Some(BodyHighlight::AccentGreen),
-                CommentToken::Text(_) => None,
+                CommentToken::Text(_) => match s.style {
+                    RichCommentStyle::Normal => None,
+                    RichCommentStyle::Greentext => Some(BodyHighlight::AccentGreen),
+                    RichCommentStyle::Pinktext => Some(BodyHighlight::Pinktext),
+                    RichCommentStyle::Redtext => Some(BodyHighlight::Danger),
+                    RichCommentStyle::Spoiler => Some(BodyHighlight::Muted),
+                    RichCommentStyle::Code => Some(BodyHighlight::Code),
+                    RichCommentStyle::DiceRoll => Some(BodyHighlight::AccentOrange),
+                },
             };
             if let Some(kind) = highlight
                 && !s.range.is_empty()
@@ -253,7 +273,8 @@ pub fn render_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
     )
 }
 
-/// Renders already HTML-cleaned comment text with syntax coloring (greentext in green, quotes in blue)
+/// Renders already HTML-cleaned comment text with syntax coloring (`>greentext`, `<pinktext`,
+/// `==redtext==`, `[spoiler]`/`**spoiler**`, `[code]` monospace, `/roll` dice rolls, and `>>quote`s)
 /// and interactive mouse areas for quote backlinks (left click to expand, right click to jump).
 pub fn render_cleaned_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
     clean: &str,
@@ -266,32 +287,40 @@ pub fn render_cleaned_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
     let s_body = (13.0 * scale).round();
     let line_height_px = (s_body * 1.3).round();
     let mut com_column = column![].spacing(0);
+    let mut in_multiline_code = false;
 
     for line in clean.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() && !in_multiline_code {
             com_column = com_column.push(Space::new().height(Length::Fixed(line_height_px)).boxed());
             continue;
         }
 
-        let is_greentext = trimmed.starts_with('>') && !trimmed.starts_with(">>");
-        let default_color = if is_greentext {
-            palette.accent_green
-        } else {
-            palette.text_primary
-        };
         let mut line_row = row![].spacing(0);
 
-        for token in tokenize_comment_line(line) {
-            match token {
+        let pink_col = iced_pinktext_color(palette);
+        let code_col = iced_code_text_color(palette);
+
+        for rspan in tokenize_rich_comment_line(line, &mut in_multiline_code) {
+            match rspan.token {
                 CommentToken::Text(t) => {
-                    line_row = line_row.push(
-                        text(t.to_string())
-                            .size(s_body)
-                            .color(default_color)
-                            .selectable(true)
-                            .boxed(),
-                    );
+                    let seg_color = match rspan.style {
+                        RichCommentStyle::Normal => palette.text_primary,
+                        RichCommentStyle::Greentext => palette.accent_green,
+                        RichCommentStyle::Pinktext => pink_col,
+                        RichCommentStyle::Redtext => palette.danger,
+                        RichCommentStyle::Spoiler => palette.text_muted,
+                        RichCommentStyle::Code => code_col,
+                        RichCommentStyle::DiceRoll => palette.accent_orange,
+                    };
+                    let mut txt = text(t.to_string())
+                        .size(s_body)
+                        .color(seg_color)
+                        .selectable(true);
+                    if rspan.style == RichCommentStyle::Code {
+                        txt = txt.font(iced::Font::MONOSPACE);
+                    }
+                    line_row = line_row.push(txt.boxed());
                 }
                 CommentToken::Quote { text: t, target } => {
                     let quote_link = mouse_area(
@@ -338,13 +367,18 @@ pub fn render_cleaned_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
 
 /// Builds syntax-highlighted [`iced::widget::text::Span`] fragments for a cleaned post comment,
 /// coloring quote tokens (`>>123456`, `>>>/board/thread`) and URLs in `palette.accent`,
-/// greentext text segments in `palette.accent_green`, and normal text in `default_text_color`.
+/// `>greentext` in `palette.accent_green`, `<pinktext` in [`iced_pinktext_color`], `==redtext==` in
+/// `palette.danger`, `[spoiler]`/`**spoiler**` in `palette.text_muted` on `palette.bg_input`,
+/// `[code]` in [`iced::Font::MONOSPACE`], and `/roll` dice rolls in `palette.accent_orange`.
 pub fn build_highlighted_comment_spans<'a, Link>(
     clean: &str,
     default_text_color: iced::Color,
     palette: &AppPalette,
 ) -> Vec<iced::widget::text::Span<'a, Link>> {
     let mut spans = Vec::new();
+    let mut in_multiline_code = false;
+    let pink_col = iced_pinktext_color(palette);
+    let code_col = iced_code_text_color(palette);
     for (idx, line) in clean.split('\n').enumerate() {
         if idx > 0 {
             spans.push(span("\n").color(default_text_color));
@@ -352,18 +386,31 @@ pub fn build_highlighted_comment_spans<'a, Link>(
         if line.is_empty() {
             continue;
         }
-        let trimmed = line.trim();
-        let is_greentext = trimmed.starts_with('>') && !trimmed.starts_with(">>");
-        let line_default_color = if is_greentext {
-            palette.accent_green
-        } else {
-            default_text_color
-        };
-        for tok in tokenize_comment_line(line) {
-            match tok {
+        for rspan in tokenize_rich_comment_line(line, &mut in_multiline_code) {
+            match rspan.token {
                 CommentToken::Text(t) => {
                     if !t.is_empty() {
-                        spans.push(span(t.to_string()).color(line_default_color));
+                        let sp = match rspan.style {
+                            RichCommentStyle::Normal => {
+                                span(t.to_string()).color(default_text_color)
+                            }
+                            RichCommentStyle::Greentext => {
+                                span(t.to_string()).color(palette.accent_green)
+                            }
+                            RichCommentStyle::Pinktext => span(t.to_string()).color(pink_col),
+                            RichCommentStyle::Redtext => span(t.to_string()).color(palette.danger),
+                            RichCommentStyle::Spoiler => span(t.to_string())
+                                .color(palette.text_muted)
+                                .background(palette.bg_input),
+                            RichCommentStyle::Code => span(t.to_string())
+                                .font(iced::Font::MONOSPACE)
+                                .color(code_col)
+                                .background(palette.bg_surface),
+                            RichCommentStyle::DiceRoll => span(t.to_string())
+                                .color(palette.accent_orange)
+                                .background(palette.bg_input),
+                        };
+                        spans.push(sp);
                     }
                 }
                 CommentToken::Quote { text: qt, .. } | CommentToken::Url { text: qt, .. } => {
@@ -599,6 +646,106 @@ mod tests {
                 (22..41, BodyHighlight::Accent),
                 (41..46, BodyHighlight::AccentGreen),
             ]
+        );
+    }
+
+    #[test]
+    fn test_eight_chan_moe_rich_comment_markup_in_iced_highlighter_and_spans() {
+        let palette = AppPalette::default();
+        let hl = chan_body_highlighter();
+
+        let raw_lynx_markdown = concat!(
+            "<span class=\"pinkText\">&lt;implying implications</span>\n",
+            "<span class=\"greenText\">&gt;classic greentext</span>\n",
+            "Urgent: <span class=\"redText\">red alert</span> and <span class=\"spoiler\">hidden plot</span>!\n",
+            "Inline <span class=\"inlineCode\"><code>let x = 42;</code></span> and <span class=\"diceRoll\" title=\"2, 4\">2d6+1 = 7</span>\n",
+            "<span class=\"blockCode\"><code><span class=\"hljs-keyword\">fn</span> main() {\n    println!(&quot;ok&quot;);\n}</code></span>\n",
+            "Raw **star spoiler** + /roll{1d20} + <a class=\"quoteLink\" href=\"/tech/res/100.html#105\">&gt;&gt;105</a> + https://example.com/a**b?x==y"
+        );
+
+        let clean = crate::model::api::clean_html_comment(raw_lynx_markdown);
+        let lines: Vec<&str> = clean.lines().collect();
+        assert_eq!(lines[0], "<implying implications");
+        assert_eq!(lines[1], ">classic greentext");
+        assert_eq!(
+            lines[2],
+            "Urgent: ==red alert== and [spoiler]hidden plot[/spoiler]!"
+        );
+        assert_eq!(
+            lines[3],
+            "Inline [code]let x = 42;[/code] and 🎲 [2d6+1 = 7 (2, 4)]"
+        );
+        assert_eq!(lines[4], "[code]fn main() {[/code]");
+        assert_eq!(lines[5], "[code]    println!(\"ok\");[/code]");
+        assert_eq!(lines[6], "[code]}[/code]");
+
+        // 1. <pinktext & >greentext
+        assert_eq!(
+            hl.highlight_line(lines[0]),
+            vec![(0..lines[0].len(), BodyHighlight::Pinktext)]
+        );
+        assert_eq!(
+            hl.highlight_line(lines[1]),
+            vec![(0..lines[1].len(), BodyHighlight::AccentGreen)]
+        );
+
+        // 2. ==redtext== & [spoiler]...[/spoiler]
+        let hl_l2 = hl.highlight_line(lines[2]);
+        assert!(
+            hl_l2.contains(&(8..21, BodyHighlight::Danger)),
+            "Expected ==red alert== highlighted in BodyHighlight::Danger, got {hl_l2:?}"
+        );
+        assert!(
+            hl_l2.contains(&(26..56, BodyHighlight::Muted)),
+            "Expected [spoiler]hidden plot[/spoiler] highlighted in Muted, got {hl_l2:?}"
+        );
+
+        // 3. [code] & diceRoll
+        let hl_l3 = hl.highlight_line(lines[3]);
+        assert!(
+            hl_l3.contains(&(7..31, BodyHighlight::Code)),
+            "Expected [code]let x = 42;[/code] highlighted in BodyHighlight::Code, got {hl_l3:?}"
+        );
+        let dice_start = lines[3].find("🎲").unwrap();
+        assert!(
+            hl_l3.contains(&(dice_start..lines[3].len(), BodyHighlight::AccentOrange)),
+            "Expected diceRoll highlighted in AccentOrange, got {hl_l3:?}"
+        );
+
+        // 4. Raw **spoiler**, /roll{1d20}, >>105 quote, and URL containing `**` and `==` without false-positive splits!
+        let last_line = lines[7];
+        let hl_last = hl.highlight_line(last_line);
+        let star_start = last_line.find("**star spoiler**").unwrap();
+        let roll_start = last_line.find("/roll{1d20}").unwrap();
+        let quote_start = last_line.find(">>105").unwrap();
+        let url_start = last_line.find("https://").unwrap();
+        assert!(hl_last.contains(&(star_start..(star_start + 16), BodyHighlight::Muted)));
+        assert!(hl_last.contains(&(roll_start..(roll_start + 11), BodyHighlight::AccentOrange)));
+        assert!(hl_last.contains(&(quote_start..(quote_start + 5), BodyHighlight::Accent)));
+        assert!(hl_last.contains(&(url_start..last_line.len(), BodyHighlight::Accent)));
+
+        // Verify quote and URL hit-testing remain intact on the mixed rich line
+        let quote_char_col = last_line[..quote_start].chars().count() + 2;
+        assert_eq!(
+            hl.token_at_col(last_line, quote_char_col),
+            Some(BodyClickedToken::Custom(QuoteTarget::Local(105)))
+        );
+        let url_char_col = last_line[..url_start].chars().count() + 10;
+        assert_eq!(
+            hl.token_at_col(last_line, url_char_col),
+            Some(BodyClickedToken::Url(
+                "https://example.com/a**b?x==y".to_string()
+            ))
+        );
+
+        // Verify static Iced spans apply MONOSPACE font on [code] segments
+        let spans =
+            build_highlighted_comment_spans::<std::convert::Infallible>(&clean, palette.text_primary, &palette);
+        assert!(
+            spans
+                .iter()
+                .any(|sp| sp.text.contains("let x = 42;") && sp.font == Some(iced::Font::MONOSPACE)),
+            "Static Iced rich_text spans must render [code] in Font::MONOSPACE"
         );
     }
 }

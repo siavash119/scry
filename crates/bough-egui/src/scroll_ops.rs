@@ -560,3 +560,110 @@ pub fn apply_non_virtual_scroll_op(
         } => Some((*item_key, sub_path.clone())),
     }
 }
+
+/// Renders a 2D uniform-column grid inside an `egui::ScrollArea::show_viewport` closure using
+/// [`bough_core::UniformGridLayout`] binary-searched row windowing ($O(\log R + \text{visible rows})$)
+/// and synthesizing exact screen-space rectangles for unmounted [`ScrollOp::AlignItem`] targets.
+#[allow(clippy::too_many_arguments)]
+pub fn show_virtual_uniform_grid_rows(
+    ui: &mut egui::Ui,
+    rel_viewport: Rect,
+    v_padding: f32,
+    fallback_vp_h: f32,
+    avail_w: f32,
+    layout: &bough_core::UniformGridLayout,
+    unvirtualized_row_threshold: usize,
+    scroll_plan: &mut NonVirtualScrollPlan,
+    key_at_index: impl Fn(usize) -> u64,
+    height_at_index: impl Fn(usize) -> f32,
+    mut render_item: impl FnMut(&mut egui::Ui, usize) -> Rect,
+) -> Vec<(usize, Rect)> {
+    let row_count = layout.row_count();
+    if row_count == 0 || layout.item_count == 0 {
+        return Vec::new();
+    }
+
+    ui.spacing_mut().item_spacing = egui::vec2(layout.h_gap, layout.v_gap);
+    let mut rendered: Vec<(usize, Rect)> = Vec::with_capacity(32);
+
+    if row_count <= unvirtualized_row_threshold {
+        for r in 0..row_count {
+            let range = layout.row_item_range(r);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = layout.h_gap;
+                for flat_idx in range {
+                    let rect = render_item(ui, flat_idx);
+                    rendered.push((flat_idx, rect));
+                    if scroll_plan.target_sub_path(key_at_index(flat_idx)).is_some() {
+                        scroll_plan.record_aligned_rect(rect);
+                    }
+                }
+            });
+        }
+        return rendered;
+    }
+
+    let list_top = ui.cursor().min;
+    let pad = v_padding.max(0.0);
+    let vis_top = if rel_viewport.min.y.is_finite() {
+        (rel_viewport.min.y - pad).max(0.0)
+    } else {
+        0.0
+    };
+    let vis_bottom = if rel_viewport.max.y.is_finite() {
+        (rel_viewport.max.y - pad).max(vis_top + 1.0)
+    } else {
+        vis_top + fallback_vp_h.max(200.0)
+    };
+    let row_range =
+        layout.visible_row_range(vis_top, vis_bottom, bough_core::DEFAULT_GRID_OVERSCAN_PX);
+
+    let slice_top = egui::pos2(list_top.x, list_top.y + layout.row_y[row_range.start]);
+    let mut slice_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_min_size(
+                slice_top,
+                egui::vec2(avail_w, layout.total_height + 10_000.0),
+            ))
+            .layout(*ui.layout()),
+    );
+    slice_ui.spacing_mut().item_spacing = egui::vec2(layout.h_gap, layout.v_gap);
+
+    for row_idx in row_range.clone() {
+        let range = layout.row_item_range(row_idx);
+        slice_ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = layout.h_gap;
+            for flat_idx in range {
+                let rect = render_item(ui, flat_idx);
+                rendered.push((flat_idx, rect));
+                if scroll_plan.target_sub_path(key_at_index(flat_idx)).is_some() {
+                    scroll_plan.record_aligned_rect(rect);
+                }
+            }
+        });
+    }
+
+    if scroll_plan.align_item.is_some() {
+        for flat_idx in 0..layout.item_count {
+            let r = flat_idx / layout.cols.max(1);
+            if !row_range.contains(&r)
+                && scroll_plan.target_sub_path(key_at_index(flat_idx)).is_some()
+            {
+                let (rx, ry) = layout.item_rel_origin(flat_idx);
+                let ch = height_at_index(flat_idx);
+                let synth_rect = Rect::from_min_size(
+                    egui::pos2(list_top.x + rx, list_top.y + ry),
+                    egui::vec2(layout.card_outer_width, ch),
+                );
+                scroll_plan.record_aligned_rect(synth_rect);
+                break;
+            }
+        }
+    }
+
+    ui.advance_cursor_after_rect(Rect::from_min_size(
+        list_top,
+        egui::vec2(avail_w, layout.total_height),
+    ));
+    rendered
+}

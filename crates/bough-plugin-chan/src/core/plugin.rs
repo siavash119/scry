@@ -15,19 +15,18 @@ use bough_runtime::{
 };
 
 use crate::core::tasks::{
-    fetch_archive_threads, fetch_thread_from_post_url, load_board_initial, load_catalog_initial,
-    load_thread_initial, load_thread_restored_background,
+    fetch_thread_from_post_url, load_board_initial, load_catalog_initial, load_thread_initial,
+    load_thread_restored_background,
 };
 use crate::core::{
     CHAN_PLUGIN_ID, ChanCore, ChanOutcome, ChanSettingsState, ChanTopology, Message,
     QUICK_REPLY_PANEL_KEY, QuickReplyMessage, TabSession,
 };
-use crate::model::api::endpoint::{ParsedTarget, parse_target_url_with_post_and_archives};
+use crate::model::api::endpoint::SiteParsedTarget;
 use crate::model::command::{
     AppCommand, KeyPressAction, KeyPressContext, default_keybinds, resolve_key_press,
 };
 use crate::model::cookie_store::ChanCookieStore;
-use crate::model::repository::MediaQuery;
 use crate::model::session::ThreadViewMode;
 use crate::model::settings::{AppSettings, chan_settings_section_spec};
 use crate::model::tab::{ChanRoute, TabKind};
@@ -37,30 +36,14 @@ impl ChanCore {
         self.current_modifiers = ctx.modifiers;
         self.window_width = ctx.window_size.width;
         self.window_height = ctx.window_size.height;
-        if self.repo.maintenance().storage_dir() != self.settings.storage_directory {
-            self.rebuild_repo_storage();
-        }
-        if self.repo.site() != &self.settings.site
+        if self.repo.maintenance().storage_dir() != self.settings.storage_directory
+            || self.repo.site() != self.settings.default_site_config()
             || self.repo.is_fixture() != self.should_use_fixture_transport()
+            || self.repo.auto_archive() != self.settings.auto_archive
+            || self.repo.is_sandboxed() != self.is_sandboxed()
         {
-            self.rebuild_repo_transport();
-        } else {
-            let desired = self.settings.rate_limit_config();
-            if self.repo.rate_limit_config() != desired {
-                self.repo.apply_rate_limits(desired);
-            }
-            let desired_archives = self.effective_client_external_archives();
-            if self.repo.external_archives() != desired_archives {
-                self.repo.set_external_archives(desired_archives);
-                self.cookie_store
-                    .sync_domain_specs(&self.settings.site, &self.settings.external_archives);
-            }
-            if self.repo.auto_archive() != self.settings.auto_archive {
-                self.repo.set_auto_archive(self.settings.auto_archive);
-            }
-            if self.repo.is_sandboxed() != self.is_sandboxed() {
-                self.repo.set_is_sandboxed(self.is_sandboxed());
-            }
+            let snapshot = self.settings.clone();
+            let _ = self.reconcile_settings_change(&snapshot, None, None);
         }
         self.default_state
             .set_show_archive_subposts(self.settings.show_archive_subposts);
@@ -80,7 +63,12 @@ impl ChanCore {
             ..
         } = route
         {
-            let key = (board_code.trim_matches('/').to_lowercase(), *thread_no);
+            let site_id = self.route_site_id(route);
+            let key = (
+                site_id,
+                board_code.trim_matches('/').to_lowercase(),
+                *thread_no,
+            );
             if let Some(target_post) = self.pending_route_target_posts.remove(&key) {
                 tabs.entry_or_default(tab_id, is_private)
                     .set_pending_target_post(Some(target_post));
@@ -88,7 +76,13 @@ impl ChanCore {
         }
     }
 
-    fn handle_profile_paths_changed(&mut self, ctx: &PluginContext) {
+    fn handle_profile_paths_changed(
+        &mut self,
+        ctx: &PluginContext,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+    ) {
+        let prev = self.settings.clone();
         let prev_data_dir = self.plugin_ctx.as_ref().map(|c| c.plugin_data_dir.clone());
         self.plugin_ctx = Some(ctx.clone());
         self.cookie_store
@@ -114,11 +108,8 @@ impl ChanCore {
                 ctx.default_data_subdir("screenshots"),
             );
         }
-        let mut state = ChanSettingsState::new(&self.settings);
-        state.sync_cookies(&self.cookie_store);
-        self.settings_state = state;
-        self.rebuild_repo_storage();
-        self.rebuild_repo_transport();
+        let _ = self.reconcile_settings_change(&prev, Some(tabs), Some(topo));
+        self.settings_state = ChanSettingsState::new_with(&self.settings, &self.cookie_store);
     }
 
     fn handle_session_tree_loaded(
@@ -153,8 +144,9 @@ impl ChanCore {
                     state.reset_refresh_timer();
                     state.set_is_auto_updating(true);
                 }
+                let site_id = self.route_site_id(route);
                 tasks.push(load_thread_restored_background(
-                    self.repo.scoped(*is_private),
+                    self.repo.scoped_for_site(&site_id, *is_private),
                     *tab_id,
                     board_code,
                     *thread_no,
@@ -427,14 +419,14 @@ impl PluginCore for ChanCore {
 
         if self.cookie_store.cookie_path().is_none() && self.cookie_store.is_empty() {
             let cookie_path = ctx.plugin_data_dir.join("cookies.json");
-            self.cookie_store = ChanCookieStore::load_from_path_with_site(
+            self.cookie_store = ChanCookieStore::load_from_path_with_registry(
                 &cookie_path,
-                &settings.site,
+                &settings.site_registry,
                 &settings.external_archives,
             );
         } else {
             self.cookie_store
-                .sync_domain_specs(&settings.site, &settings.external_archives);
+                .sync_registry_domain_specs(&settings.site_registry, &settings.external_archives);
         }
         self.cookie_store
             .shared()
@@ -467,6 +459,7 @@ impl PluginCore for ChanCore {
         mut settings: Self::Settings,
         tabs: &mut PluginTabStore<Self::TabState>,
     ) {
+        let prev = self.settings.clone();
         if let Some(ctx) = &self.plugin_ctx {
             settings.bind_default_dirs(
                 ctx.default_data_subdir("storage"),
@@ -474,23 +467,30 @@ impl PluginCore for ChanCore {
             );
         }
         self.settings = settings;
-        self.default_state
-            .set_show_archive_subposts(self.settings.show_archive_subposts);
-        for (_, st) in tabs.iter_live_mut() {
-            st.set_show_archive_subposts(self.settings.show_archive_subposts);
+        let diff = self.reconcile_settings_change(&prev, Some(tabs), None);
+        if !diff.filters_changed {
+            self.compiled_filters = self.settings.compile_filters();
         }
-        self.compiled_filters = self.settings.compile_filters();
-        let mut state = ChanSettingsState::new(&self.settings);
-        state.sync_cookies(&self.cookie_store);
-        self.settings_state = state;
-        self.rebuild_repo_storage();
-        self.rebuild_repo_transport();
+        if !diff.show_archive_subposts_changed {
+            for (_, st) in tabs.iter_live_mut() {
+                st.set_show_archive_subposts(self.settings.show_archive_subposts);
+            }
+        }
+        self.settings_state = ChanSettingsState::new_with(&self.settings, &self.cookie_store);
     }
 
     fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+        let base_title = route.default_title();
+        let default_title = match route {
+            ChanRoute::Board { .. } | ChanRoute::Thread { .. } | ChanRoute::Catalog { .. } => {
+                let site_id = self.route_site_id(route);
+                self.format_site_tab_title(&site_id, &base_title)
+            }
+            ChanRoute::Archive { .. } | ChanRoute::Custom { .. } => base_title,
+        };
         PluginRouteMeta {
-            canonical_uri: route.canonical_uri(),
-            default_title: route.default_title(),
+            canonical_uri: route.canonical_uri_with_registry(&self.settings.site_registry),
+            default_title,
             icon: route.default_icon().to_string(),
             display_type: route.display_type().to_string(),
         }
@@ -502,75 +502,98 @@ impl PluginCore for ChanCore {
         _active_route: Option<&Self::Route>,
         _is_private: bool,
     ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
-        let (target, fragment_post) =
-            parse_target_url_with_post_and_archives(input, &self.settings.external_archives)?;
-        let site = self.settings.site.name.clone();
+        let (target, fragment_post) = self
+            .settings
+            .site_registry
+            .parse_target_url_with_post(input, &self.settings.external_archives)?;
         let nav = match target {
-            ParsedTarget::Board { board_code } => NavAction::OpenNew {
-                title: format!("/{}/ - Board", board_code),
-                route: ChanRoute::Board {
-                    board_code,
-                    page: 1,
-                    site,
-                },
-            },
-            ParsedTarget::Catalog { board_code } => NavAction::OpenNew {
-                title: format!("/{}/ - Catalog", board_code),
-                route: ChanRoute::Catalog { board_code, site },
-            },
-            ParsedTarget::Thread {
-                board_code,
-                thread_no,
-            } => {
-                let clean = board_code.to_lowercase();
+            SiteParsedTarget::Board { target, page } => {
+                let board_code = target.spec.as_route_code();
+                let base_title = if page <= 1 {
+                    format!("/{board_code}/ - Board")
+                } else {
+                    format!("/{board_code}/ - Page {page}")
+                };
+                let title = self.format_site_tab_title(&target.site, &base_title);
+                NavAction::OpenNew {
+                    title,
+                    route: ChanRoute::Board {
+                        board_code,
+                        page,
+                        site: target.site.as_str().to_string(),
+                    },
+                }
+            }
+            SiteParsedTarget::Catalog(target) => {
+                let board_code = target.spec.as_route_code();
+                let base_title = format!("/{board_code}/ - Catalog");
+                let title = self.format_site_tab_title(&target.site, &base_title);
+                NavAction::OpenNew {
+                    title,
+                    route: ChanRoute::Catalog {
+                        board_code,
+                        site: target.site.as_str().to_string(),
+                    },
+                }
+            }
+            SiteParsedTarget::Thread(key) => {
+                let clean = key.board.as_str().to_string();
                 if let Some(post_no) = fragment_post {
                     self.pending_route_target_posts
-                        .insert((clean.clone(), thread_no), post_no);
+                        .insert((key.site.clone(), clean.clone(), key.thread_no), post_no);
                 }
-                let title = (!_is_private)
-                    .then(|| self.repo.get_public_cross_thread(&clean, thread_no))
+                let base_title = (!_is_private && key.site == self.repo.site().id)
+                    .then(|| self.repo.get_public_cross_thread(&clean, key.thread_no))
                     .flatten()
-                    .map(|t| t.default_tab_title(&board_code, thread_no))
-                    .unwrap_or_else(|| format!("/{}/ - #{}", board_code, thread_no));
+                    .map(|t| t.default_tab_title(&clean, key.thread_no))
+                    .unwrap_or_else(|| format!("/{clean}/ - #{}", key.thread_no));
+                let title = self.format_site_tab_title(&key.site, &base_title);
                 NavAction::FocusOrOpen {
                     title,
                     route: ChanRoute::Thread {
-                        board_code,
-                        thread_no,
+                        board_code: clean,
+                        thread_no: key.thread_no,
                         title: String::new(),
-                        site,
+                        site: key.site.as_str().to_string(),
                     },
                     focus: true,
                 }
             }
-            ParsedTarget::ArchivePost {
-                board_code,
+            SiteParsedTarget::ArchivePost {
+                site,
+                board,
                 post_no,
             } => {
                 let target_post = fragment_post.unwrap_or(post_no);
-                let clean = board_code.to_lowercase();
+                let clean = board.as_str().to_string();
                 self.pending_route_target_posts
-                    .insert((clean.clone(), post_no), target_post);
-                self.pending_post_url_lookups.insert((clean, post_no));
+                    .insert((site.clone(), clean.clone(), post_no), target_post);
+                self.pending_post_url_lookups
+                    .insert((site.clone(), clean.clone(), post_no));
+                let title =
+                    self.format_site_tab_title(&site, &format!("/{clean}/ - #{post_no}"));
                 NavAction::FocusOrOpen {
-                    title: format!("/{}/ - #{}", board_code, post_no),
+                    title,
                     route: ChanRoute::Thread {
-                        board_code,
+                        board_code: clean,
                         thread_no: post_no,
                         title: String::new(),
-                        site,
+                        site: site.as_str().to_string(),
                     },
                     focus: true,
                 }
             }
-            ParsedTarget::Archive { board_code } => {
+            SiteParsedTarget::Archive { board_code } => {
                 let title = match &board_code {
-                    Some(b) => format!("/{}/ - Archive", b),
+                    Some(b) => format!("/{b}/ - Archive"),
                     None => "Local Archive".to_string(),
                 };
                 NavAction::OpenNew {
                     title,
-                    route: ChanRoute::Archive { board_code },
+                    route: ChanRoute::Archive {
+                        board_code,
+                        site: None,
+                    },
                 }
             }
         };
@@ -590,7 +613,11 @@ impl PluginCore for ChanCore {
                     thread_no: bt,
                     ..
                 },
-            ) => ab.eq_ignore_ascii_case(bb) && at == bt,
+            ) => {
+                self.route_site_id(a) == self.route_site_id(b)
+                    && ab.eq_ignore_ascii_case(bb)
+                    && at == bt
+            }
             (
                 ChanRoute::Board {
                     board_code: ab,
@@ -602,25 +629,37 @@ impl PluginCore for ChanCore {
                     page: bp,
                     ..
                 },
-            ) => ab.eq_ignore_ascii_case(bb) && ap == bp,
+            ) => {
+                self.route_site_id(a) == self.route_site_id(b)
+                    && ab.eq_ignore_ascii_case(bb)
+                    && ap == bp
+            }
             (ChanRoute::Catalog { board_code: ab, .. }, ChanRoute::Catalog { board_code: bb, .. }) => {
-                ab.eq_ignore_ascii_case(bb)
+                self.route_site_id(a) == self.route_site_id(b) && ab.eq_ignore_ascii_case(bb)
             }
-            (ChanRoute::Archive { board_code: ab }, ChanRoute::Archive { board_code: bb }) => {
-                ab == bb
-            }
+            (
+                ChanRoute::Archive {
+                    board_code: ab,
+                    site: asite,
+                },
+                ChanRoute::Archive {
+                    board_code: bb,
+                    site: bsite,
+                },
+            ) => ab == bb && asite == bsite,
             (ChanRoute::Custom { url: au, .. }, ChanRoute::Custom { url: bu, .. }) => au == bu,
             _ => false,
         }
     }
 
     fn standalone_default_tabs(&self) -> Vec<(String, Self::Route)> {
+        let def_id = self.settings.site_registry.default_site.clone();
         vec![(
             "/g/ - Technology".to_string(),
             ChanRoute::Board {
                 board_code: "g".to_string(),
                 page: 1,
-                site: self.settings.site.name.clone(),
+                site: def_id.as_str().to_string(),
             },
         )]
     }
@@ -696,7 +735,7 @@ impl PluginCore for ChanCore {
         let media = state.media;
         match event {
             PluginEvent::ProfilePathsChanged(new_ctx) => {
-                self.handle_profile_paths_changed(&new_ctx);
+                self.handle_profile_paths_changed(&new_ctx, tabs, topo);
                 PluginOutcome::none()
             }
             PluginEvent::SessionTreeLoaded(loaded) => {
@@ -734,20 +773,26 @@ impl PluginCore for ChanCore {
             } => {
                 let mut out = ChanOutcome::none();
                 self.apply_pending_fragment_post(tabs, tab_id, &route, is_private);
-                let scoped_repo = self.repo.scoped(is_private);
+                let site_id = self.route_site_id(&route);
+                let scoped_repo = self.repo.scoped_for_site(&site_id, is_private);
                 let task = match &route {
                     ChanRoute::Thread {
                         board_code,
                         thread_no,
                         ..
                     } => {
-                        let key = (board_code.trim_matches('/').to_lowercase(), *thread_no);
+                        let site_id = self.route_site_id(&route);
+                        let key = (
+                            site_id,
+                            board_code.trim_matches('/').to_lowercase(),
+                            *thread_no,
+                        );
                         if self.pending_post_url_lookups.remove(&key) {
                             fetch_thread_from_post_url(scoped_repo, tab_id, board_code, *thread_no)
                         } else if let Some(existing_thread) =
                             tabs.get(tab_id).and_then(|s| s.thread_data().cloned())
                         {
-                            Self::sync_loaded_thread_tab_title(
+                            self.sync_loaded_thread_tab_title(
                                 tabs,
                                 topo,
                                 &mut out,
@@ -767,8 +812,13 @@ impl PluginCore for ChanCore {
                     ChanRoute::Catalog { board_code, .. } => {
                         load_catalog_initial(scoped_repo, tab_id, board_code)
                     }
-                    ChanRoute::Archive { board_code } => {
-                        fetch_archive_threads(self.repo.maintenance(), tab_id, board_code.clone())
+                    ChanRoute::Archive { board_code, site } => {
+                        crate::core::tasks::fetch_archive_threads_filtered(
+                            self.repo.maintenance(),
+                            tab_id,
+                            site.clone(),
+                            board_code.clone(),
+                        )
                     }
                     ChanRoute::Custom { .. } => PluginTask::none(),
                 };
@@ -807,8 +857,9 @@ impl PluginCore for ChanCore {
                     if is_dead {
                         self.sync_tab_unread_badges(tabs, topo, &mut out, tab_id);
                     } else if needs_bg_load {
+                        let site_id = self.route_site_id(&route);
                         let task = load_thread_restored_background(
-                            self.repo.scoped(is_private),
+                            self.repo.scoped_for_site(&site_id, is_private),
                             tab_id,
                             board_code,
                             *thread_no,
@@ -892,11 +943,15 @@ impl PluginCore for ChanCore {
                     let was_open = tabs.get(tid).is_some_and(|s| s.draft().is_open);
                     if self.sync_draft_destination_on_open(tabs, topo, tid, was_open) {
                         let is_priv = self.is_tab_private(tabs, topo, tid);
+                        let target_site = self.effective_draft_site_id(tabs, topo, tid);
+                        let caps = self.repo.capabilities(&target_site, None);
                         tabs.entry_or_default(tid, is_priv).update_draft(|d| {
                             d.is_open = true;
                             d.captcha_focused = false;
-                            d.clipboard_image_png = None;
-                            d.file_path = Some(path);
+                            let _ = d.add_attachment(
+                                crate::model::draft::DraftAttachment::from_path(path),
+                                caps.max_attachments_per_post,
+                            );
                         });
                         let prep_task = self.prepare_quick_reply_for_tab(tabs, topo, tid);
                         PluginOutcome::from_task(prep_task).with_panel_action(
@@ -993,9 +1048,7 @@ impl PluginCore for ChanCore {
     }
 
     fn cookie_domains(&self) -> Vec<bough_core::CookieDomainSpec> {
-        self.settings
-            .site
-            .all_cookie_domain_specs(&self.settings.external_archives)
+        self.settings.all_cookie_domain_specs()
     }
 
     fn on_cookies_updated(&mut self) {
@@ -1021,6 +1074,13 @@ impl PluginCore for ChanCore {
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
     ) -> Vec<FeedItem> {
         let is_priv = snap.is_tab_private(tab_id);
+        let site_id = self.route_site_id(route);
+        let chan_site = self
+            .settings
+            .site_registry
+            .get(site_id.as_str())
+            .cloned()
+            .unwrap_or_else(crate::model::api::ChanSite::four_chan);
         match route {
             ChanRoute::Thread {
                 board_code,
@@ -1040,14 +1100,9 @@ impl PluginCore for ChanCore {
                         tab_state.is_post_visible_in_tab(p, board_code, &self.compiled_filters)
                     })
                     .map(|p| {
-                        let thumb = self.repo.peek_media(
-                            is_priv,
-                            MediaQuery::ThreadThumbnail {
-                                board: board_code,
-                                thread_no: *thread_no,
-                                post: p,
-                            },
-                        );
+                        let thumb = self
+                            .repo
+                            .peek_media(is_priv, &p.thread_thumb_ref(board_code, *thread_no));
                         let is_you = tab_state.is_you_post(p.no);
                         let body_summary = idx
                             .clean_comments
@@ -1056,11 +1111,11 @@ impl PluginCore for ChanCore {
                             .or_else(|| p.clean_com())
                             .unwrap_or_else(|| format!("Post #{}", p.no));
                         FeedItem {
-                            id: format!("{}:{}:{}", board_code, thread_no, p.no),
+                            id: format!("{}:{}:{}:{}", site_id.as_str(), board_code, thread_no, p.no),
                             plugin_id: CHAN_PLUGIN_ID.to_string(),
-                            plugin_badge: format!("/{}/", board_code),
+                            plugin_badge: format!("/{}/", p.effective_board(board_code)),
                             source_tab_id: tab_id,
-                            source_label: format!("/{}/ #{}", board_code, thread_no),
+                            source_label: format!("/{}/ #{}", p.effective_board(board_code), thread_no),
                             author: Some(p.clean_name()),
                             title: p.clean_sub(),
                             body_summary,
@@ -1072,9 +1127,10 @@ impl PluginCore for ChanCore {
                             thumbnail_path: thumb,
                             is_unread: false,
                             is_highlighted: is_you,
-                            target_url: format!(
-                                "https://boards.4chan.org/{}/thread/{}#p{}",
-                                board_code, thread_no, p.no
+                            target_url: chan_site.canonical_thread_uri(
+                                p.effective_board(board_code),
+                                *thread_no,
+                                Some(p.no),
                             ),
                         }
                     })
@@ -1092,19 +1148,14 @@ impl PluginCore for ChanCore {
                     .iter()
                     .filter_map(|t| {
                         let op = t.op()?;
-                        let thumb = self.repo.peek_media(
-                            is_priv,
-                            MediaQuery::BoardThumbnail {
-                                board: board_code,
-                                post: op,
-                            },
-                        );
+                        let eff_b = op.effective_board(board_code);
+                        let thumb = self.repo.peek_media(is_priv, &op.board_thumb_ref(eff_b));
                         Some(FeedItem {
-                            id: format!("{}:{}:{}", board_code, op.no, op.no),
+                            id: format!("{}:{}:{}:{}", site_id.as_str(), eff_b, op.no, op.no),
                             plugin_id: CHAN_PLUGIN_ID.to_string(),
-                            plugin_badge: format!("/{}/", board_code),
+                            plugin_badge: format!("/{}/", eff_b),
                             source_tab_id: tab_id,
-                            source_label: format!("/{}/ Board", board_code),
+                            source_label: format!("/{}/ Board", eff_b),
                             author: Some(op.clean_name()),
                             title: op.clean_sub(),
                             body_summary: op
@@ -1118,10 +1169,7 @@ impl PluginCore for ChanCore {
                             thumbnail_path: thumb,
                             is_unread: false,
                             is_highlighted: false,
-                            target_url: format!(
-                                "https://boards.4chan.org/{}/thread/{}",
-                                board_code, op.no
-                            ),
+                            target_url: chan_site.canonical_thread_uri(eff_b, op.no, None),
                         })
                     })
                     .collect()
@@ -1192,7 +1240,7 @@ impl PluginCore for ChanCore {
             Some(ChanRoute::Board { board_code, .. } | ChanRoute::Thread { board_code, .. }) => {
                 board_code.as_str()
             }
-            Some(ChanRoute::Archive { board_code }) => board_code.as_deref().unwrap_or(""),
+            Some(ChanRoute::Archive { board_code, .. }) => board_code.as_deref().unwrap_or(""),
             _ => "",
         };
         let matches = state.matching_visible_post_indices(board_code, &self.compiled_filters);

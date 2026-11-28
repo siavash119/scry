@@ -176,11 +176,11 @@ pub use toolbar::{
     toolbar_toggle_button_style,
 };
 pub use universal_card::{
-    CardMediaSpec, HeaderItemSpec, IcedTextMeasurer, UniversalCard, UniversalCardSpec,
-    WrappedPillsSpec, card_padding_from_iced, card_padding_to_iced,
-    compute_universal_card_geometry, compute_universal_card_width, measure_exact_text_height,
-    measure_exact_text_size, universal_card_action_button, universal_card_clickable_pill,
-    universal_card_pill,
+    CardMediaSpec, HeaderItemSpec, IcedMediaItem, IcedTextMeasurer, MULTI_MEDIA_ITEM_GAP,
+    UniversalCard, UniversalCardSpec, WrappedPillsSpec, card_padding_from_iced,
+    card_padding_to_iced, compute_universal_card_geometry, compute_universal_card_width,
+    measure_exact_text_height, measure_exact_text_size, universal_card_action_button,
+    universal_card_clickable_pill, universal_card_pill,
 };
 pub use virtual_stream::{
     BOTTOM_SPACER_KEY, KeyedVirtualColumn, MIDDLE_SPACER_KEY, MeasuredLayoutCache, PLACEHOLDER_KEY,
@@ -1208,7 +1208,7 @@ mod tests {
                                     font_size: 13.0,
                                     horizontal_padding: 0.0,
                                 }],
-                                media: media_spec,
+                                media_items: UniversalCardSpec::media_items_from_single(media_spec),
                                 body_text: Some(Cow::Borrowed(&e.body)),
                                 ..UniversalCardSpec::default()
                             },
@@ -3494,7 +3494,7 @@ mod tests {
                         font_size: 13.0,
                         horizontal_padding: 0.0,
                     }],
-                    media: media_spec,
+                    media_items: UniversalCardSpec::media_items_from_single(media_spec),
                     body_text: Some(Cow::Borrowed(&entry.body)),
                     ..UniversalCardSpec::default()
                 }
@@ -6478,6 +6478,9 @@ mod tests {
             .expect("read bough-iced/src/plugin.rs");
         let router_src = std::fs::read_to_string(manifest_dir.join("src/router.rs"))
             .expect("read bough-iced/src/router.rs");
+        let settings_ctrl_src =
+            std::fs::read_to_string(manifest_dir.join("src/settings_controller.rs"))
+                .expect("read bough-iced/src/settings_controller.rs");
 
         assert!(
             !plugin_src.contains("pub trait ViewPlugin"),
@@ -6486,6 +6489,21 @@ mod tests {
         assert!(
             !router_src.contains("from_legacy") && !router_src.contains("struct PluginWrapper"),
             "Legacy `from_legacy` / `PluginWrapper` scaffolding must be removed from ViewRouter"
+        );
+        assert!(
+            !router_src.contains("HeadlessTaskSink")
+                && !router_src.contains("rebind_profile")
+                && !router_src.contains("fn reconcile(")
+                && !router_src.contains("fn dispatch_event(")
+                && !router_src.contains("fn dispatch_input(")
+                && !router_src.contains("fn update_plugin("),
+            "Legacy pre-ShellCore standalone ViewRouter mutation/rebind shims and HeadlessTaskSink must be deleted"
+        );
+        assert!(
+            !settings_ctrl_src.contains("IcedSettingsViewRouter")
+                && !settings_ctrl_src.contains("fn rebind_plugins(")
+                && !settings_ctrl_src.contains("impl SettingsPluginHost for ViewRouter {"),
+            "Legacy SettingsControllerIcedExt::rebind_plugins, IcedSettingsViewRouter, and SettingsPluginHost for ViewRouter shims must be deleted"
         );
 
         #[derive(Default)]
@@ -8175,7 +8193,7 @@ mod tests {
                     font_size: 13.0,
                     horizontal_padding: 0.0,
                 }],
-                media: spec_media,
+                media_items: UniversalCardSpec::media_items_from_single(spec_media),
                 body_text: Some(Cow::Borrowed(body_str)),
                 ..UniversalCardSpec::default()
             };
@@ -8263,7 +8281,7 @@ mod tests {
                     font_size: 13.0,
                     horizontal_padding: 0.0,
                 }],
-                media: spec_media,
+                media_items: UniversalCardSpec::media_items_from_single(spec_media),
                 body_text: Some(Cow::Borrowed("3-attachment post")),
                 ..UniversalCardSpec::default()
             };
@@ -8441,5 +8459,58 @@ mod tests {
             click_target(fit_el, stream_media_tile_zoom_id(777, 1)),
             vec![GridMsg::ZoomTile(1)]
         );
+    }
+
+    #[tokio::test]
+    async fn test_iced_universal_card_multi_media_slots_and_active_highlight_size_invariance() {
+        use iced::advanced::Widget as _;
+        use iced::advanced::layout;
+        use iced::advanced::renderer::{self, Headless};
+        use iced::advanced::widget::Tree;
+        use iced::widget::{Space, text};
+        use iced::{Element, Length, Size, Widget as _};
+
+        let renderer = <iced::Renderer as Headless>::new(
+            renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        .expect("tiny-skia");
+
+        let measure_multi = |active_idx: Option<usize>| -> Size {
+            let mut card_el: Element<'_, usize> = UniversalCard::new(0, &DARK_PALETTE)
+                .width(Length::Fixed(640.0))
+                .push_header_item(universal_card_pill("#900", &DARK_PALETTE))
+                .push_media_item(
+                    Space::new().width(150.0).height(90.0).boxed(),
+                    false,
+                    active_idx == Some(0),
+                    Some(0),
+                )
+                .push_media_item(
+                    Space::new().width(140.0).height(120.0).boxed(),
+                    false,
+                    active_idx == Some(1),
+                    Some(1),
+                )
+                .body(text("Multi-media Iced card").size(13).boxed())
+                .into_element();
+            let mut tree = Tree::empty();
+            tree.diff(&mut card_el);
+            card_el.layout(
+                &mut tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(640.0, 1000.0)),
+            );
+            tree.size
+        };
+
+        let sz_none = measure_multi(None);
+        let sz_0 = measure_multi(Some(0));
+        let sz_1 = measure_multi(Some(1));
+        assert_eq!(sz_none, sz_0, "active attachment 0 border must not alter card size");
+        assert_eq!(sz_none, sz_1, "active attachment 1 border must not alter card size");
+        // Media stack height = 90 + 8 + 120 = 218px (+ header + padding > 250px)
+        assert!(sz_none.height >= 250.0, "expected stacked media height in card, got {sz_none:?}");
     }
 }

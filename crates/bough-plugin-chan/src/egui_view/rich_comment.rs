@@ -12,9 +12,37 @@ use egui::text::{CCursor, LayoutJob};
 use egui::{Color32, CursorIcon, FontId, Id, Pos2, Rect, Stroke, TextFormat, Ui};
 
 use crate::egui_view::state::{CachedRichComment, RichCommentCacheKey};
-use crate::model::api::post::{
-    CommentToken, QuoteTarget, annotate_you_quotes, clean_html_comment, tokenize_comment_spans,
+pub use crate::model::api::post::{
+    CommentToken, QuoteTarget, RichCommentSpan, RichCommentStyle, annotate_you_quotes,
+    clean_html_comment, tokenize_comment_spans, tokenize_rich_comment_line, tokenize_rich_line,
 };
+
+fn blend_color32(a: Color32, b: Color32, weight_a_pct: u16) -> Color32 {
+    let wa = weight_a_pct.min(100);
+    let wb = 100 - wa;
+    let mix = |ca: u8, cb: u8| -> u8 {
+        ((u32::from(ca) * u32::from(wa) + u32::from(cb) * u32::from(wb) + 50) / 100) as u8
+    };
+    Color32::from_rgba_unmultiplied(
+        mix(a.r(), b.r()),
+        mix(a.g(), b.g()),
+        mix(a.b(), b.b()),
+        mix(a.a(), b.a()),
+    )
+}
+
+/// Derives the `8chan.moe` `<pinktext` color purely from [`AppPalette`] semantic tokens
+/// (`danger`, `accent`, `text_primary`) across Light and Dark themes.
+pub fn egui_pinktext_color(p: &AppPalette) -> Color32 {
+    let rose = blend_color32(p.danger, p.accent, 58);
+    blend_color32(rose, p.text_primary, 85)
+}
+
+/// Derives the `[code]` monospace color purely from [`AppPalette`] semantic tokens
+/// (`accent`, `text_secondary`) across Light and Dark themes.
+pub fn egui_code_text_color(p: &AppPalette) -> Color32 {
+    blend_color32(p.accent, p.text_secondary, 65)
+}
 
 /// Click interaction dispatched from a selectable `LayoutJob` post comment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,14 +61,20 @@ fn palette_comment_signature(p: &AppPalette) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     p.text_primary.to_array().hash(&mut h);
     p.text_secondary.to_array().hash(&mut h);
+    p.text_muted.to_array().hash(&mut h);
+    p.bg_input.to_array().hash(&mut h);
+    p.bg_card.to_array().hash(&mut h);
     p.accent.to_array().hash(&mut h);
     p.accent_green.to_array().hash(&mut h);
     p.accent_orange.to_array().hash(&mut h);
+    p.danger.to_array().hash(&mut h);
     h.finish()
 }
 
 /// Builds a highlighted [`LayoutJob`] and Unicode scalar (`CharIndex`) span table from an already
-/// HTML-cleaned (and optionally `(You)`-annotated) comment string.
+/// HTML-cleaned (and optionally `(You)`-annotated) comment string, styling `>greentext`,
+/// `<pinktext`, `==redtext==`, `[spoiler]`/`**spoiler**`, `[code]` monospace, `/roll` dice rolls,
+/// `>>quote`s, and URLs.
 pub fn build_comment_layout_job(
     annotated_clean: &str,
     wrap_width: f32,
@@ -52,9 +86,13 @@ pub fn build_comment_layout_job(
     job.wrap.max_width = wrap_width.max(40.0);
 
     let font_id = FontId::proportional(font_size.max(8.0));
+    let mono_font_id = FontId::monospace((font_size * 0.92).round().max(8.0));
+    let pink_col = egui_pinktext_color(palette);
+    let code_col = egui_code_text_color(palette);
     let line_height = Some(bough_egui::body_line_height(font_size));
     let mut spans_by_char_range: Vec<(Range<usize>, QuoteTarget)> = Vec::new();
     let mut char_cursor: usize = 0;
+    let mut in_multiline_code = false;
 
     for (line_idx, line) in annotated_clean.split('\n').enumerate() {
         if line_idx > 0 {
@@ -74,29 +112,59 @@ pub fn build_comment_layout_job(
             continue;
         }
 
-        let trimmed = line.trim();
-        let is_greentext = trimmed.starts_with('>') && !trimmed.starts_with(">>");
-        let line_text_color = if is_greentext {
-            palette.accent_green
-        } else {
-            default_text_color
-        };
-
-        for span in tokenize_comment_spans(line) {
-            match span.token {
+        for rspan in tokenize_rich_comment_line(line, &mut in_multiline_code) {
+            match rspan.token {
                 CommentToken::Text(txt) => {
                     if !txt.is_empty() {
                         let len_chars = txt.chars().count();
-                        job.append(
-                            txt,
-                            0.0,
-                            TextFormat {
+                        let fmt = match rspan.style {
+                            RichCommentStyle::Normal => TextFormat {
                                 font_id: font_id.clone(),
                                 line_height,
-                                color: line_text_color,
+                                color: default_text_color,
                                 ..Default::default()
                             },
-                        );
+                            RichCommentStyle::Greentext => TextFormat {
+                                font_id: font_id.clone(),
+                                line_height,
+                                color: palette.accent_green,
+                                ..Default::default()
+                            },
+                            RichCommentStyle::Pinktext => TextFormat {
+                                font_id: font_id.clone(),
+                                line_height,
+                                color: pink_col,
+                                ..Default::default()
+                            },
+                            RichCommentStyle::Redtext => TextFormat {
+                                font_id: font_id.clone(),
+                                line_height,
+                                color: palette.danger,
+                                ..Default::default()
+                            },
+                            RichCommentStyle::Spoiler => TextFormat {
+                                font_id: font_id.clone(),
+                                line_height,
+                                color: palette.text_muted,
+                                background: palette.bg_input,
+                                ..Default::default()
+                            },
+                            RichCommentStyle::Code => TextFormat {
+                                font_id: mono_font_id.clone(),
+                                line_height,
+                                color: code_col,
+                                background: palette.bg_input,
+                                ..Default::default()
+                            },
+                            RichCommentStyle::DiceRoll => TextFormat {
+                                font_id: font_id.clone(),
+                                line_height,
+                                color: palette.accent_orange,
+                                background: palette.bg_input,
+                                ..Default::default()
+                            },
+                        };
+                        job.append(txt, 0.0, fmt);
                         char_cursor += len_chars;
                     }
                 }

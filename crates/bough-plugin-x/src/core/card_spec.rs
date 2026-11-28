@@ -267,7 +267,7 @@ pub fn build_stream_item_card_spec(
                 header_items,
                 is_matched,
                 sub_header_texts: sub_headers,
-                media: media_spec,
+                media_items: UniversalCardSpec::media_items_from_single(media_spec),
                 body_text: (!post.text.is_empty()).then(|| Cow::Owned(post.text.clone())),
                 is_body_expanded: true,
                 footer_min_width: 260.0 * scale,

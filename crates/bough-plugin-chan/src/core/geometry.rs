@@ -11,7 +11,9 @@ use bough_core::{
     compute_universal_card_geometry,
 };
 
-use crate::model::api::post::{Post, format_post_key_display, is_cross_thread_child_key};
+use crate::model::api::post::{
+    Post, PostAttachment, decode_html_entities, format_post_key_display, is_cross_thread_child_key,
+};
 use crate::model::db::ArchivedThreadRecord;
 use crate::model::filter::FilterRule;
 use crate::model::session::{
@@ -77,6 +79,43 @@ pub fn source_thread_badge(
     PostHeaderBadge {
         kind: PostBadgeKind::SourceThread,
         label: Cow::Owned(format!("/{board_code}/#{thread_no}")),
+        font_size,
+        horizontal_padding,
+    }
+}
+
+/// Builds a site-aware bracketed source-thread header badge (`"[{site}:/{board}/#{thread}]"` when
+/// `site_id` differs from `default_site`, or `"[/{board}/#{thread}]"` when matching `default_site`).
+pub fn source_thread_badge_for_site(
+    site_id: Option<&crate::model::api::SiteId>,
+    default_site: &crate::model::api::SiteId,
+    board_code: &str,
+    thread_no: u64,
+    font_scale: f32,
+) -> PostHeaderBadge<'static> {
+    let clean_board = board_code.trim().trim_matches('/');
+    let (font_size, horizontal_padding) = post_badge_metrics(font_scale);
+    let label = match site_id {
+        Some(sid) if sid != default_site => {
+            format!("[{}:/{clean_board}/#{thread_no}]", sid.as_str())
+        }
+        _ => format!("[/{clean_board}/#{thread_no}]"),
+    };
+    PostHeaderBadge {
+        kind: PostBadgeKind::SourceThread,
+        label: Cow::Owned(label),
+        font_size,
+        horizontal_padding,
+    }
+}
+
+/// Builds a `/{board}/` origin-board header badge for `MultiBoard` cards using compact single-row badge metrics.
+pub fn origin_board_badge(board_code: &str, font_scale: f32) -> PostHeaderBadge<'static> {
+    let clean = board_code.trim().trim_matches('/').to_ascii_lowercase();
+    let (font_size, horizontal_padding) = post_badge_metrics(font_scale);
+    PostHeaderBadge {
+        kind: PostBadgeKind::SourceThread,
+        label: Cow::Owned(format!("/{clean}/")),
         font_size,
         horizontal_padding,
     }
@@ -172,6 +211,68 @@ pub fn format_filesize(bytes: u64) -> String {
     }
 }
 
+/// Formats a single [`PostAttachment`] as `📁 filename.ext (WxH, size, Spoiler)`.
+pub fn format_attachment_file_info(
+    att: &PostAttachment,
+    archive_media_unavailable: bool,
+) -> String {
+    let clean_fname = {
+        let decoded = decode_html_entities(&att.filename);
+        let trimmed = decoded.trim();
+        if trimmed.is_empty() {
+            "file".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    };
+    let ext = if att.ext.starts_with('.') || att.ext.is_empty() {
+        Cow::Borrowed(att.ext.as_str())
+    } else {
+        Cow::Owned(format!(".{}", att.ext))
+    };
+    let mut meta = format!("{}x{}", att.w.unwrap_or(0), att.h.unwrap_or(0));
+    if att.fsize > 0 {
+        meta.push_str(", ");
+        meta.push_str(&format_filesize(att.fsize));
+    }
+    if att.spoiler {
+        meta.push_str(", Spoiler");
+    }
+    let unavail = if archive_media_unavailable {
+        " [File unavailable on archive]"
+    } else {
+        ""
+    };
+    format!("📁 {clean_fname}{ext} ({meta}){unavail}")
+}
+
+/// Formats all `0..N` sub-header file-info lines for `post`.
+pub fn format_post_file_infos(post: &Post) -> Vec<String> {
+    let atts = post.effective_attachments();
+    if atts.is_empty() {
+        return post
+            .archive_media_unavailable
+            .then(|| "[File unavailable on archive]".to_string())
+            .into_iter()
+            .collect();
+    }
+    if atts.len() == 1 {
+        return format_post_file_info(post).into_iter().collect();
+    }
+    let total = atts.len();
+    atts.iter()
+        .enumerate()
+        .map(|(i, att)| {
+            let base = format_attachment_file_info(att, post.archive_media_unavailable && i == 0);
+            if let Some(rest) = base.strip_prefix("📁 ") {
+                format!("📁 [{}/{}] {rest}", i + 1, total)
+            } else {
+                base
+            }
+        })
+        .collect()
+}
+
 /// Formats the canonical `📁 filename.ext (WxH, size, Spoiler) [File unavailable on archive]`
 /// sub-header metadata line for `post`.
 pub fn format_post_file_info(post: &Post) -> Option<String> {
@@ -198,6 +299,12 @@ pub fn format_post_file_info(post: &Post) -> Option<String> {
     Some(format!("📁 {fname}{ext} ({meta}){unavail}"))
 }
 
+/// Formats `0..N` `📁 filename.ext (...)` sub-header metadata lines across all attachments on `post`
+/// (preserving bit-identical output for `0` and `1` attachments, and numbering `📁 [i/N]` when `N >= 2`).
+pub fn format_post_all_file_infos(post: &Post) -> Vec<String> {
+    format_post_file_infos(post)
+}
+
 /// Deterministic collision-free item cache key (`< VIRTUAL_STREAM_SENTINEL_START`) for a post card
 /// in a Thread (`post_no`) or Merged Container (`(board_code, post_no)`).
 pub fn stream_item_cache_key(is_container: bool, board_code: &str, post_no: u64) -> u64 {
@@ -212,8 +319,16 @@ pub fn stream_item_cache_key(is_container: bool, board_code: &str, post_no: u64)
 
 /// Deterministic collision-free item cache key for an archived thread card.
 pub fn archive_card_cache_key(board: &str, thread_no: u64) -> u64 {
+    archive_card_cache_key_for_site("4chan", board, thread_no)
+}
+
+/// Site-qualified deterministic collision-free item cache key for an archived thread card.
+pub fn archive_card_cache_key_for_site(site: &str, board: &str, thread_no: u64) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     "archive".hash(&mut hasher);
+    if !site.is_empty() && site != "4chan" {
+        site.hash(&mut hasher);
+    }
     board.hash(&mut hasher);
     thread_no.hash(&mut hasher);
     clamp_stream_item_key(hasher.finish())
@@ -228,6 +343,32 @@ pub fn fast_archive_card_height_estimate(record: &ArchivedThreadRecord, font_sca
         .map_or(2, |c| (c.len() / 68).clamp(1, 8)) as f32;
     let body_h = (approx_lines * 18.0 * scale).max(110.0);
     (64.0 * scale + body_h).round()
+}
+
+/// Projects all `0..N` [`CardMediaSpec`]s for `post` at `path` using per-attachment expansion state in `session`.
+pub fn post_all_media_specs_from_session(
+    session: &TabSession,
+    post: &Post,
+    path: &[u64],
+    max_thumb_box: f32,
+    max_expanded_height: f32,
+) -> Vec<CardMediaSpec> {
+    let atts = post.effective_attachments();
+    if atts.is_empty() {
+        return Vec::new();
+    }
+    let all_empty = session.is_media_expansion_empty();
+    atts.iter()
+        .enumerate()
+        .map(|(idx, att)| {
+            let mode = if all_empty {
+                MediaExpansionMode::Thumbnail
+            } else {
+                session.attachment_expansion_mode_at_path(path, idx)
+            };
+            attachment_media_spec_from_metadata(att, max_thumb_box, max_expanded_height, mode)
+        })
+        .collect()
 }
 
 /// Resolves a [`CardMediaSpec`] purely from `post` metadata and `expansion_mode`.
@@ -290,6 +431,89 @@ pub fn post_media_spec_from_metadata(
             extra_height: 0.0,
         }
     }
+}
+
+/// Resolves a [`CardMediaSpec`] from a single [`PostAttachment`] and `expansion_mode`.
+pub fn attachment_media_spec_from_metadata(
+    att: &PostAttachment,
+    max_thumb_box: f32,
+    max_expanded_height: f32,
+    expansion_mode: MediaExpansionMode,
+) -> CardMediaSpec {
+    let resolve_orig = || match (att.w, att.h, att.tn_w, att.tn_h) {
+        (Some(w), Some(h), _, _) if w > 0 && h > 0 => (w, h),
+        (_, _, Some(tw), Some(th)) if tw > 0 && th > 0 => (tw, th),
+        _ => (
+            max_thumb_box.round().max(1.0) as u32,
+            (max_thumb_box * 0.75).round().max(1.0) as u32,
+        ),
+    };
+    let is_gif = att.ext.eq_ignore_ascii_case(".gif") || att.ext.eq_ignore_ascii_case("gif");
+    if att.is_video() {
+        CardMediaSpec::Thumbnail {
+            tn_w: att.tn_w,
+            tn_h: att.tn_h,
+            orig_w: att.w,
+            orig_h: att.h,
+            max_box: max_thumb_box,
+            extra_height: 24.0,
+        }
+    } else if expansion_mode.is_full_resolution() && !is_gif {
+        let (ow, oh) = resolve_orig();
+        CardMediaSpec::FullResImage {
+            orig_w: ow,
+            orig_h: oh,
+            scrollbar_allowance: HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE,
+        }
+    } else if expansion_mode.is_expanded() {
+        let (ow, oh) = resolve_orig();
+        let max_exp_h = if max_expanded_height > 0.0 {
+            max_expanded_height.max(200.0)
+        } else {
+            800.0
+        };
+        CardMediaSpec::ExpandedImage {
+            orig_w: ow,
+            orig_h: oh,
+            max_expanded_height: max_exp_h,
+        }
+    } else {
+        CardMediaSpec::Thumbnail {
+            tn_w: att.tn_w,
+            tn_h: att.tn_h,
+            orig_w: att.w,
+            orig_h: att.h,
+            max_box: max_thumb_box,
+            extra_height: 0.0,
+        }
+    }
+}
+
+/// Resolves `0..N` [`CardMediaSpec`] items across all attachments on `post` at `path`.
+pub fn post_media_items_spec_from_metadata(
+    session: &TabSession,
+    path: &[u64],
+    post: &Post,
+    max_thumb_box: f32,
+    max_expanded_height: f32,
+) -> Vec<CardMediaSpec> {
+    let count = post.attachment_count();
+    if count == 0 {
+        return Vec::new();
+    }
+    let has_expansion = !session.is_media_expansion_empty();
+    (0..count)
+        .filter_map(|idx| {
+            post.attachment_at(idx).map(|att| {
+                let mode = if has_expansion {
+                    session.attachment_expansion_mode_at_path(path, idx)
+                } else {
+                    MediaExpansionMode::Thumbnail
+                };
+                attachment_media_spec_from_metadata(&att, max_thumb_box, max_expanded_height, mode)
+            })
+        })
+        .collect()
 }
 
 /// Parameters for [`build_post_header_specs`].
@@ -465,10 +689,10 @@ pub fn build_post_universal_card_spec<'a>(params: PostCardSpecParams<'a, '_>) ->
         Some(Some(fi)) if !fi.is_empty() => sub_header_texts.push(fi),
         Some(_) => {}
         None => {
-            if params.show_file_info
-                && let Some(fi) = format_post_file_info(post)
-            {
-                sub_header_texts.push(Cow::Owned(fi));
+            if params.show_file_info {
+                for fi in format_post_all_file_infos(post) {
+                    sub_header_texts.push(Cow::Owned(fi));
+                }
             }
         }
     }
@@ -513,7 +737,7 @@ pub fn build_post_universal_card_spec<'a>(params: PostCardSpecParams<'a, '_>) ->
         is_matched: params.is_matched,
         sub_header_texts,
         extra_header_height: if params.has_delete_bar { 44.0 } else { 0.0 },
-        media: params.media,
+        media_items: UniversalCardSpec::media_items_from_single(params.media),
         heading_text,
         wrapped_pills,
         body_text,
@@ -561,6 +785,8 @@ pub struct ProjectedNestedPost<'a> {
     pub replies: Vec<u64>,
     pub clean_comment: Option<&'a str>,
     pub media_mode: MediaExpansionMode,
+    pub media_modes: Vec<MediaExpansionMode>,
+    pub active_attachment_idx: usize,
     pub unavailable_file_info: Option<String>,
     pub children: Vec<ProjectedNestedReply<'a>>,
 }
@@ -767,6 +993,11 @@ pub fn project_nested_replies<'a>(
                 .map(String::as_str)
         };
         let media_mode = session.media_expansion_mode_at_path(&child_path);
+        let att_count = quoted_post.attachment_count();
+        let media_modes: Vec<MediaExpansionMode> = (0..att_count)
+            .map(|idx| session.attachment_expansion_mode_at_path(&child_path, idx))
+            .collect();
+        let active_attachment_idx = session.active_attachment_at_path(&child_path, att_count);
         let unavailable_file_info = quoted_post.archive_media_unavailable.then(|| {
             format_post_file_info(quoted_post)
                 .unwrap_or_else(|| "[File unavailable on archive]".to_string())
@@ -805,6 +1036,8 @@ pub fn project_nested_replies<'a>(
                 replies,
                 clean_comment,
                 media_mode,
+                media_modes,
+                active_attachment_idx,
                 unavailable_file_info,
                 children,
             })),
@@ -885,6 +1118,7 @@ pub fn build_projected_nested_post_spec<'a>(
         });
     }
 
+    let has_override = media_override.is_some();
     let media = media_override.unwrap_or_else(|| {
         post_media_spec_from_metadata(node.post, 110.0, max_expanded_height, node.media_mode)
     });
@@ -901,7 +1135,7 @@ pub fn build_projected_nested_post_spec<'a>(
         }
     });
 
-    build_post_universal_card_spec(PostCardSpecParams {
+    let spec = build_post_universal_card_spec(PostCardSpecParams {
         post: node.post,
         font_scale: scale,
         is_compact: true,
@@ -936,7 +1170,22 @@ pub fn build_projected_nested_post_spec<'a>(
         footer_min_width: 0.0,
         extra_children_height,
         min_inner_width: deeper_min_inner_width,
-    })
+    });
+    if !has_override && node.media_modes.len() >= 2 {
+        let items: Vec<CardMediaSpec> = node
+            .media_modes
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, &mode)| {
+                node.post.attachment_at(idx).map(|att| {
+                    attachment_media_spec_from_metadata(&att, 110.0, max_expanded_height, mode)
+                })
+            })
+            .collect();
+        spec.with_media_items(items)
+    } else {
+        spec
+    }
 }
 
 /// Recursively computes the combined vertical height (including `8.0`px inter-card spacing) of
@@ -1049,12 +1298,19 @@ pub fn build_stream_post_universal_card_spec<'a>(
     let max_thumb_box = if params.is_container { 175.0 } else { 200.0 };
     let max_exp_h = (vh - 140.0).max(120.0);
 
-    let is_you = session.is_you_post(post.no);
-    let quotes_you = session.quotes_you_post(post);
+    let is_you = session.is_post_you(item.board_code, post);
+    let quotes_you = session.post_quotes_you(item.board_code, post);
     let mut leading_items = Vec::new();
     if params.is_container {
         leading_items.push(
-            source_thread_badge(item.board_code, item.thread_no, scale).to_header_item_spec(),
+            source_thread_badge_for_site(
+                item.site_id,
+                session.active_site_id(),
+                item.board_code,
+                item.thread_no,
+                scale,
+            )
+            .to_header_item_spec(),
         );
     }
 
@@ -1134,7 +1390,7 @@ pub fn build_stream_post_universal_card_spec<'a>(
         .delete_confirm()
         .is_some_and(|dc| dc.post_no == post.no);
 
-    build_post_universal_card_spec(PostCardSpecParams {
+    let spec = build_post_universal_card_spec(PostCardSpecParams {
         post,
         font_scale: scale,
         is_compact: false,
@@ -1165,7 +1421,18 @@ pub fn build_stream_post_universal_card_spec<'a>(
         footer_min_width: 0.0,
         extra_children_height,
         min_inner_width: 0.0,
-    })
+    });
+    if post.attachment_count() >= 2 {
+        spec.with_media_items(post_media_items_spec_from_metadata(
+            session,
+            &[post_key],
+            post,
+            max_thumb_box,
+            max_exp_h,
+        ))
+    } else {
+        spec
+    }
 }
 
 /// Computes `(outer_width, outer_height)` for a stream `PostCard` with an optional toolkit
@@ -1275,6 +1542,455 @@ pub fn clamp_focus_to_viewport_headless(
                 max_card_width,
             )
         },
+    )
+}
+
+/// Canonical outer pixel width (`190.0`px) for a `Gallery` grid card across Iced and `egui`.
+pub const GALLERY_CARD_OUTER_WIDTH: f32 = 190.0;
+/// Canonical thumbnail bounding box (`150.0`px) inside a `Gallery` grid card.
+pub const GALLERY_CARD_THUMB_BOX: f32 = 150.0;
+/// Canonical outer pixel width (`186.0`px) for a `Catalog` grid card across Iced and `egui`.
+pub const CATALOG_CARD_OUTER_WIDTH: f32 = 186.0;
+/// Canonical inner content width (`170.0`px) inside a `Catalog` grid card (`186 - 2 * 8`).
+pub const CATALOG_CARD_INNER_WIDTH: f32 = 170.0;
+/// Canonical thumbnail bounding box (`150.0`px) inside a `Catalog` grid card.
+pub const CATALOG_CARD_THUMB_BOX: f32 = 150.0;
+/// Placeholder thumbnail height (`64.0`px) for text-only threads in `GalleryLayoutMode::Tight`.
+pub const CATALOG_NO_FILE_TIGHT_SLOT_H: f32 = 64.0;
+/// Maximum wrapped visual lines (`3`) reserved for a catalog subject header.
+pub const CATALOG_MAX_SUBJECT_ROWS: usize = 3;
+/// Maximum combined wrapped visual lines (`6`) shared by catalog subject + teaser comment.
+pub const CATALOG_MAX_TEASER_ROWS: usize = 6;
+/// Standard horizontal & vertical gap (`12.0`px) between `Gallery` and `Catalog` grid cards.
+pub const GRID_CARD_GAP: f32 = 12.0;
+/// Standard outer viewport padding (`16.0`px) around `Gallery` and `Catalog` grids.
+pub const GRID_VIEWPORT_PADDING: f32 = 16.0;
+
+/// Media type badge overlaid on the bottom-left corner of a `Gallery` card thumbnail slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GalleryMediaKindPill {
+    Mp4,
+    Webm,
+    Gif,
+}
+
+impl GalleryMediaKindPill {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Mp4 => "▶ MP4",
+            Self::Webm => "▶ WEBM",
+            Self::Gif => "▶ GIF",
+        }
+    }
+}
+
+/// Canonical overlaid corner pills for a `Gallery` thumbnail slot (`SPOILER` top-left,
+/// `MP4`/`WEBM`/`GIF` bottom-left, `💾 Local` bottom-right), rendered inside the thumbnail overlay
+/// so outer card dimensions never change when pills are present.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GalleryOverlayPills {
+    pub spoiler_top_left: Option<&'static str>,
+    pub media_kind_bottom_left: Option<GalleryMediaKindPill>,
+    pub local_bottom_right: Option<&'static str>,
+}
+
+impl GalleryOverlayPills {
+    pub const fn has_any(self) -> bool {
+        self.spoiler_top_left.is_some()
+            || self.media_kind_bottom_left.is_some()
+            || self.local_bottom_right.is_some()
+    }
+}
+
+/// Projects [`GalleryOverlayPills`] from raw attachment flags (`is_video`, `ext`, `is_spoiler`,
+/// `has_local_original`).
+pub fn project_attachment_overlay_pills(
+    is_video: bool,
+    ext: Option<&str>,
+    is_spoiler: bool,
+    has_local_original: bool,
+) -> GalleryOverlayPills {
+    let media_kind_bottom_left = if is_video {
+        if ext.is_some_and(|e| e.eq_ignore_ascii_case(".mp4")) {
+            Some(GalleryMediaKindPill::Mp4)
+        } else {
+            Some(GalleryMediaKindPill::Webm)
+        }
+    } else if ext.is_some_and(|e| e.eq_ignore_ascii_case(".gif")) {
+        Some(GalleryMediaKindPill::Gif)
+    } else {
+        None
+    };
+
+    GalleryOverlayPills {
+        spoiler_top_left: is_spoiler.then_some("⚠ SPOILER"),
+        media_kind_bottom_left,
+        local_bottom_right: has_local_original.then_some("💾 Local"),
+    }
+}
+
+/// Projects [`GalleryOverlayPills`] for `attachment_idx` on `post`.
+pub fn project_post_attachment_overlay_pills(
+    post: &Post,
+    attachment_idx: usize,
+    has_local_original: bool,
+) -> GalleryOverlayPills {
+    if let Some(att) = post.attachment_at(attachment_idx) {
+        return project_attachment_overlay_pills(
+            att.is_video(),
+            Some(att.ext.as_str()),
+            att.spoiler,
+            has_local_original,
+        );
+    }
+    project_gallery_overlay_pills(post, has_local_original)
+}
+
+/// Projects [`GalleryOverlayPills`] for `post`.
+pub fn project_gallery_overlay_pills(
+    post: &Post,
+    has_local_original: bool,
+) -> GalleryOverlayPills {
+    project_attachment_overlay_pills(
+        post.is_video(),
+        post.ext.as_deref(),
+        post.is_spoiler(),
+        has_local_original,
+    )
+}
+
+/// Canonical toolkit-free dimensions for a `Gallery` grid card under `GalleryLayoutMode`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GalleryCardMetrics {
+    pub outer_width: f32,
+    pub header_h: f32,
+    pub thumb_w: f32,
+    pub thumb_h: f32,
+    pub slot_h: f32,
+    pub fname_h: f32,
+    pub meta_h: f32,
+    pub iced_outer_height: f32,
+    pub egui_outer_height: f32,
+}
+
+/// Computes exact `Gallery` card metrics from attachment dimensions and `GalleryLayoutMode`.
+pub fn compute_gallery_card_metrics(
+    tn_w: Option<u32>,
+    tn_h: Option<u32>,
+    orig_w: Option<u32>,
+    orig_h: Option<u32>,
+    font_scale: f32,
+    layout_mode: crate::model::settings::GalleryLayoutMode,
+) -> GalleryCardMetrics {
+    let scale = font_scale.clamp(0.5, 3.0);
+    let header_h = (16.0 * scale).round().max(14.0);
+    let fname_h = (15.0 * scale).round().max(13.0);
+    let meta_h = (14.0 * scale).round().max(12.0);
+    let (thumb_w, thumb_h) = bough_core::compute_thumbnail_pixel_dims(
+        tn_w,
+        tn_h,
+        orig_w,
+        orig_h,
+        GALLERY_CARD_THUMB_BOX,
+    );
+    let slot_h = match layout_mode {
+        crate::model::settings::GalleryLayoutMode::Tight => thumb_h.max(28.0),
+        crate::model::settings::GalleryLayoutMode::Fixed => GALLERY_CARD_THUMB_BOX,
+    };
+    let content_sum = header_h + slot_h + fname_h + meta_h;
+    GalleryCardMetrics {
+        outer_width: GALLERY_CARD_OUTER_WIDTH,
+        header_h,
+        thumb_w,
+        thumb_h,
+        slot_h,
+        fname_h,
+        meta_h,
+        iced_outer_height: content_sum + 28.0,
+        egui_outer_height: content_sum + 30.0,
+    }
+}
+
+/// Computes exact `Gallery` card metrics for `attachment_idx` on `post`.
+pub fn compute_post_attachment_gallery_card_metrics(
+    post: &Post,
+    attachment_idx: usize,
+    font_scale: f32,
+    layout_mode: crate::model::settings::GalleryLayoutMode,
+) -> GalleryCardMetrics {
+    if let Some(att) = post.attachment_at(attachment_idx) {
+        return compute_gallery_card_metrics(
+            att.tn_w,
+            att.tn_h,
+            att.w,
+            att.h,
+            font_scale,
+            layout_mode,
+        );
+    }
+    compute_post_gallery_card_metrics(post, font_scale, layout_mode)
+}
+
+/// Computes exact `Gallery` card metrics for `post`.
+pub fn compute_post_gallery_card_metrics(
+    post: &Post,
+    font_scale: f32,
+    layout_mode: crate::model::settings::GalleryLayoutMode,
+) -> GalleryCardMetrics {
+    compute_gallery_card_metrics(
+        post.tn_w,
+        post.tn_h,
+        post.w,
+        post.h,
+        font_scale,
+        layout_mode,
+    )
+}
+
+/// Computes exact `Gallery` card metrics for a specific [`PostAttachment`].
+pub fn compute_attachment_gallery_card_metrics(
+    att: &PostAttachment,
+    font_scale: f32,
+    layout_mode: crate::model::settings::GalleryLayoutMode,
+) -> GalleryCardMetrics {
+    compute_gallery_card_metrics(att.tn_w, att.tn_h, att.w, att.h, font_scale, layout_mode)
+}
+
+/// Canonical per-attachment tile descriptor projected for `Gallery` mode (`0..N` tiles per post).
+#[derive(Debug, Clone)]
+pub struct GalleryTileRef<'a> {
+    pub item: StreamPostRef<'a>,
+    pub attachment_idx: usize,
+    pub attachment_count: usize,
+    pub attachment: Cow<'a, PostAttachment>,
+    pub tile_key: u64,
+}
+
+/// Projects visible stream posts into `0..N` [`GalleryTileRef`] tiles (one tile per [`PostAttachment`]).
+pub fn project_gallery_tiles<'a>(
+    stream: &PostStream<'a>,
+    visible_indices: &[usize],
+) -> Vec<GalleryTileRef<'a>> {
+    let mut tiles = Vec::with_capacity(visible_indices.len());
+    for &idx in visible_indices {
+        let Some(item) = stream.get(idx) else {
+            continue;
+        };
+        let count = item.post.attachment_count();
+        if count == 0 {
+            continue;
+        };
+        let pk = item.post.stream_key();
+        for att_idx in 0..count {
+            if let Some(att) = item.post.attachment_at(att_idx) {
+                tiles.push(GalleryTileRef {
+                    item,
+                    attachment_idx: att_idx,
+                    attachment_count: count,
+                    attachment: att,
+                    tile_key: TabSession::gallery_tile_item_key(pk, att_idx),
+                });
+            }
+        }
+    }
+    tiles
+}
+
+/// Projects `Gallery` tiles across `stream` restricted to `post_nos` (for `PostScreenshot` in `Gallery` mode).
+pub fn project_stream_gallery_tiles_for_posts<'a>(
+    stream: &PostStream<'a>,
+    post_nos: &[u64],
+) -> Vec<GalleryTileRef<'a>> {
+    let mut tiles = Vec::new();
+    for item in stream.iter() {
+        let pk = item.post.stream_key();
+        if !post_nos.contains(&pk) && !post_nos.contains(&item.post.no) {
+            continue;
+        }
+        let count = item.post.attachment_count();
+        for att_idx in 0..count {
+            if let Some(att) = item.post.attachment_at(att_idx) {
+                tiles.push(GalleryTileRef {
+                    item,
+                    attachment_idx: att_idx,
+                    attachment_count: count,
+                    attachment: att,
+                    tile_key: TabSession::gallery_tile_item_key(pk, att_idx),
+                });
+            }
+        }
+    }
+    tiles
+}
+
+/// Canonical toolkit-free dimensions for a `Catalog` grid card under `GalleryLayoutMode`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CatalogCardMetrics {
+    pub outer_width: f32,
+    pub inner_width: f32,
+    pub s_title: f32,
+    pub s_com: f32,
+    pub s_stats: f32,
+    pub stats_h: f32,
+    pub teaser_row_h: f32,
+    pub max_text_h: f32,
+    pub thumb_w: f32,
+    pub thumb_h: f32,
+    pub slot_h: f32,
+    pub estimated_teaser_h: f32,
+    pub iced_outer_height: f32,
+    pub egui_outer_height: f32,
+}
+
+fn estimate_wrapped_teaser_rows(text_str: &str, font_size: f32, wrap_width: f32, max_rows: usize) -> usize {
+    if max_rows == 0 {
+        return 0;
+    }
+    let trimmed = text_str.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    let chars_per_row = (wrap_width / (font_size * 0.54).max(1.0)).floor().max(10.0) as usize;
+    if trimmed.len() >= chars_per_row.saturating_mul(max_rows + 2) {
+        return max_rows;
+    }
+    let mut rows = 0usize;
+    for line in trimmed.split('\n') {
+        let count = line.chars().count();
+        rows += if count == 0 {
+            1
+        } else {
+            count.div_ceil(chars_per_row)
+        };
+        if rows >= max_rows {
+            return max_rows;
+        }
+    }
+    rows.clamp(1, max_rows)
+}
+
+/// Computes canonical `Catalog` card metrics (`Tight` vs `Fixed`) from thread metadata and optional
+/// `measurer`.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_catalog_card_metrics(
+    has_file: bool,
+    tn_w: Option<u32>,
+    tn_h: Option<u32>,
+    orig_w: Option<u32>,
+    orig_h: Option<u32>,
+    clean_sub: &str,
+    clean_com: &str,
+    font_scale: f32,
+    layout_mode: crate::model::settings::GalleryLayoutMode,
+    measurer: Option<&dyn TextMeasurer>,
+) -> CatalogCardMetrics {
+    let scale = font_scale.clamp(0.5, 3.0);
+    let s_title = (12.0 * scale).round();
+    let s_com = (11.0 * scale).round();
+    let s_stats = (10.0 * scale).round();
+    let stats_h = (16.0 * scale).round().max(14.0);
+    let teaser_row_h = (16.0 * scale).round().max(11.0);
+    let max_text_h = (CATALOG_MAX_TEASER_ROWS as f32) * teaser_row_h;
+    let wrap_w = (CATALOG_CARD_INNER_WIDTH - 4.0).max(140.0);
+
+    let (thumb_w, thumb_h) = if has_file {
+        bough_core::compute_thumbnail_pixel_dims(
+            tn_w,
+            tn_h,
+            orig_w,
+            orig_h,
+            CATALOG_CARD_THUMB_BOX,
+        )
+    } else {
+        match layout_mode {
+            crate::model::settings::GalleryLayoutMode::Tight => {
+                (CATALOG_CARD_THUMB_BOX, CATALOG_NO_FILE_TIGHT_SLOT_H)
+            }
+            crate::model::settings::GalleryLayoutMode::Fixed => {
+                (CATALOG_CARD_THUMB_BOX, CATALOG_CARD_THUMB_BOX)
+            }
+        }
+    };
+    let slot_h = match layout_mode {
+        crate::model::settings::GalleryLayoutMode::Tight => {
+            if has_file {
+                thumb_h.max(28.0)
+            } else {
+                CATALOG_NO_FILE_TIGHT_SLOT_H
+            }
+        }
+        crate::model::settings::GalleryLayoutMode::Fixed => CATALOG_CARD_THUMB_BOX,
+    };
+
+    let estimated_teaser_h = match layout_mode {
+        crate::model::settings::GalleryLayoutMode::Fixed => max_text_h,
+        crate::model::settings::GalleryLayoutMode::Tight => {
+            let sub_rows = if clean_sub.trim().is_empty() {
+                0
+            } else if let Some(m) = measurer {
+                let sz = m.measure_text(clean_sub.trim(), s_title, wrap_w);
+                ((sz.height / (s_title * 1.25).max(1.0)).ceil() as usize)
+                    .clamp(1, CATALOG_MAX_SUBJECT_ROWS)
+            } else {
+                estimate_wrapped_teaser_rows(clean_sub, s_title, wrap_w, CATALOG_MAX_SUBJECT_ROWS)
+            };
+            let rem_com = CATALOG_MAX_TEASER_ROWS.saturating_sub(sub_rows);
+            let com_rows = if clean_com.trim().is_empty() || rem_com == 0 {
+                0
+            } else if let Some(m) = measurer
+                && clean_com.len() < 240
+            {
+                let sz = m.measure_text(clean_com.trim(), s_com, wrap_w);
+                ((sz.height / (s_com * 1.25).max(1.0)).ceil() as usize).clamp(1, rem_com)
+            } else {
+                estimate_wrapped_teaser_rows(clean_com, s_com, wrap_w, rem_com)
+            };
+            (((sub_rows + com_rows).min(CATALOG_MAX_TEASER_ROWS)) as f32) * teaser_row_h
+        }
+    };
+
+    let inner_children_h = if estimated_teaser_h > 0.0 {
+        slot_h + 4.0 + stats_h + 4.0 + estimated_teaser_h
+    } else {
+        slot_h + 4.0 + stats_h
+    };
+
+    CatalogCardMetrics {
+        outer_width: CATALOG_CARD_OUTER_WIDTH,
+        inner_width: CATALOG_CARD_INNER_WIDTH,
+        s_title,
+        s_com,
+        s_stats,
+        stats_h,
+        teaser_row_h,
+        max_text_h,
+        thumb_w,
+        thumb_h,
+        slot_h,
+        estimated_teaser_h,
+        iced_outer_height: inner_children_h + 16.0,
+        egui_outer_height: inner_children_h + 18.0,
+    }
+}
+
+/// Computes canonical `Catalog` card metrics for a [`crate::model::api::catalog::CatalogThread`].
+pub fn compute_catalog_thread_card_metrics(
+    thread: &crate::model::api::catalog::CatalogThread,
+    font_scale: f32,
+    layout_mode: crate::model::settings::GalleryLayoutMode,
+    measurer: Option<&dyn TextMeasurer>,
+) -> CatalogCardMetrics {
+    compute_catalog_card_metrics(
+        thread.has_file(),
+        thread.tn_w,
+        thread.tn_h,
+        thread.w,
+        thread.h,
+        thread.clean_sub(),
+        thread.clean_com(),
+        font_scale,
+        layout_mode,
+        measurer,
     )
 }
 

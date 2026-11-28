@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::model::api::endpoint::{ChanSite, SiteId, SiteRegistry};
+
 pub use bough_core::{
      MAX_CLOSED_TABS, MAX_CLOSED_WINDOWS, MAX_ROUTE_HISTORY, NavAction, NavOutcome, RouteHistory,
     RouteHistoryEntry, RouteMeta, ShellTabKind, TabBadge, TabId, sanitize_tab_title,
@@ -25,6 +27,8 @@ pub enum ChanRoute {
     },
     Archive {
         board_code: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        site: Option<String>,
     },
     Custom {
         url: String,
@@ -32,28 +36,149 @@ pub enum ChanRoute {
     },
 }
 
+impl ChanRoute {
+    /// Returns the normalized [`SiteId`] for board/catalog/thread routes (or explicit site-filtered `Archive` routes).
+    pub fn effective_site_id(&self) -> Option<SiteId> {
+        let raw = match self {
+            Self::Board { site, .. } | Self::Thread { site, .. } | Self::Catalog { site, .. } => {
+                site.trim()
+            }
+            Self::Archive { site: Some(s), .. } if !s.trim().is_empty() => s.trim(),
+            Self::Archive { .. } | Self::Custom { .. } => return None,
+        };
+        if raw.is_empty()
+            || matches!(
+                raw.to_ascii_lowercase().as_str(),
+                "4chan" | "4channel" | "4chan.org"
+            )
+        {
+            Some(SiteId::four_chan())
+        } else if matches!(
+            raw.to_ascii_lowercase().as_str(),
+            "8chan" | "8chan.moe" | "8chan.se" | "8chan.cc"
+        ) {
+            Some(SiteId::eight_chan_moe())
+        } else {
+            SiteId::parse(raw).or_else(|| SiteId::slugify(raw))
+        }
+    }
+
+    /// Formats the canonical site-qualified URI for this route using `registry` to resolve custom [`ChanSite`] origins.
+    pub fn canonical_uri_with_registry(&self, registry: &SiteRegistry) -> Option<String> {
+        match self {
+            Self::Board {
+                board_code,
+                page,
+                site,
+            } => {
+                let chan_site = registry.site_for_route_str(site);
+                Some(chan_site.canonical_board_uri(board_code, *page))
+            }
+            Self::Thread {
+                board_code,
+                thread_no,
+                site,
+                ..
+            } => {
+                let chan_site = registry.site_for_route_str(site);
+                Some(chan_site.canonical_thread_uri(board_code, *thread_no, None))
+            }
+            Self::Catalog { board_code, site } => {
+                let chan_site = registry.site_for_route_str(site);
+                Some(chan_site.canonical_catalog_uri(board_code))
+            }
+            Self::Archive {
+                board_code: Some(b),
+                site: Some(s),
+            } if !s.trim().is_empty() => Some(format!("{}:/{}/archive", s.trim(), b)),
+            Self::Archive {
+                board_code: None,
+                site: Some(s),
+            } if !s.trim().is_empty() => Some(format!("{}:archive", s.trim())),
+            Self::Archive {
+                board_code: Some(b),
+                ..
+            } => Some(format!("/{}/archive", b)),
+            Self::Archive {
+                board_code: None, ..
+            } => Some("archive".to_string()),
+            Self::Custom { url, .. } => Some(url.clone()),
+        }
+    }
+}
+
+fn builtin_or_shorthand_site_for_route(site: &str) -> Option<ChanSite> {
+    let trimmed = site.trim();
+    if trimmed.is_empty()
+        || matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "4chan" | "4channel" | "4chan.org"
+        )
+    {
+        Some(ChanSite::four_chan())
+    } else if matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "8chan" | "8chan.moe" | "8chan.se" | "8chan.cc"
+    ) {
+        Some(ChanSite::eight_chan_moe())
+    } else {
+        None
+    }
+}
+
 impl RouteMeta for ChanRoute {
     fn canonical_uri(&self) -> Option<String> {
         match self {
             Self::Board {
-                board_code, page, ..
+                board_code,
+                page,
+                site,
             } => {
-                if *page <= 1 {
-                    Some(format!("/{}/", board_code))
+                if let Some(chan_site) = builtin_or_shorthand_site_for_route(site) {
+                    Some(chan_site.canonical_board_uri(board_code, *page))
                 } else {
-                    Some(format!("/{}/{}", board_code, page))
+                    let s = site.trim();
+                    if *page <= 1 {
+                        Some(format!("{s}:/{board_code}/"))
+                    } else {
+                        Some(format!("{s}:/{board_code}/{page}"))
+                    }
                 }
             }
             Self::Thread {
                 board_code,
                 thread_no,
+                site,
                 ..
-            } => Some(format!("/{}/thread/{}", board_code, thread_no)),
-            Self::Catalog { board_code, .. } => Some(format!("/{}/catalog", board_code)),
+            } => {
+                if let Some(chan_site) = builtin_or_shorthand_site_for_route(site) {
+                    Some(chan_site.canonical_thread_uri(board_code, *thread_no, None))
+                } else {
+                    Some(format!("{}:/{}/thread/{}", site.trim(), board_code, thread_no))
+                }
+            }
+            Self::Catalog { board_code, site } => {
+                if let Some(chan_site) = builtin_or_shorthand_site_for_route(site) {
+                    Some(chan_site.canonical_catalog_uri(board_code))
+                } else {
+                    Some(format!("{}:/{}/catalog", site.trim(), board_code))
+                }
+            }
             Self::Archive {
                 board_code: Some(b),
+                site: Some(s),
+            } if !s.trim().is_empty() => Some(format!("{}:/{}/archive", s.trim(), b)),
+            Self::Archive {
+                board_code: None,
+                site: Some(s),
+            } if !s.trim().is_empty() => Some(format!("{}:archive", s.trim())),
+            Self::Archive {
+                board_code: Some(b),
+                ..
             } => Some(format!("/{}/archive", b)),
-            Self::Archive { board_code: None } => Some("archive".to_string()),
+            Self::Archive {
+                board_code: None, ..
+            } => Some("archive".to_string()),
             Self::Custom { url, .. } => Some(url.clone()),
         }
     }
@@ -76,8 +201,19 @@ impl RouteMeta for ChanRoute {
             Self::Catalog { board_code, .. } => format!("/{}/ - Catalog", board_code),
             Self::Archive {
                 board_code: Some(b),
+                site: Some(s),
+            } if !s.trim().is_empty() => format!("[{}] /{}/ - Archive", s.trim(), b),
+            Self::Archive {
+                board_code: None,
+                site: Some(s),
+            } if !s.trim().is_empty() => format!("[{}] Local Archive", s.trim()),
+            Self::Archive {
+                board_code: Some(b),
+                ..
             } => format!("/{}/ - Archive", b),
-            Self::Archive { board_code: None } => "Local Archive".to_string(),
+            Self::Archive {
+                board_code: None, ..
+            } => "Local Archive".to_string(),
             Self::Custom { url, title } => {
                 if title.trim().is_empty() {
                     url.clone()
@@ -141,6 +277,7 @@ pub trait ChanTabKindExt {
     ) -> Self;
     fn catalog(board_code: impl Into<String>, site: impl Into<String>) -> Self;
     fn archive(board_code: Option<String>) -> Self;
+    fn archive_for_site(site: Option<String>, board_code: Option<String>) -> Self;
     fn custom(url: impl Into<String>, title: impl Into<String>) -> Self;
 }
 
@@ -183,7 +320,14 @@ impl ChanTabKindExt for TabKind {
     }
 
     fn archive(board_code: Option<String>) -> Self {
-        Self::View(ChanRoute::Archive { board_code })
+        Self::View(ChanRoute::Archive {
+            board_code,
+            site: None,
+        })
+    }
+
+    fn archive_for_site(site: Option<String>, board_code: Option<String>) -> Self {
+        Self::View(ChanRoute::Archive { board_code, site })
     }
 
     fn custom(url: impl Into<String>, title: impl Into<String>) -> Self {
@@ -201,7 +345,10 @@ mod tests {
     #[test]
     fn test_chan_route_meta_and_tab_kind_constructors() {
         let board = TabKind::board("g", "4chan");
-        assert_eq!(board.canonical_uri().as_deref(), Some("/g/"));
+        assert_eq!(
+            board.canonical_uri().as_deref(),
+            Some("https://boards.4chan.org/g/")
+        );
         assert_eq!(
             board.as_view().map(RouteMeta::default_title).as_deref(),
             Some("/g/ - Board")
@@ -209,10 +356,16 @@ mod tests {
         assert_eq!(board.default_icon(), "📌");
 
         let board_p2 = TabKind::board_page("g", 2, "4chan");
-        assert_eq!(board_p2.canonical_uri().as_deref(), Some("/g/2"));
+        assert_eq!(
+            board_p2.canonical_uri().as_deref(),
+            Some("https://boards.4chan.org/g/2")
+        );
 
         let catalog = TabKind::catalog("g", "4chan");
-        assert_eq!(catalog.canonical_uri().as_deref(), Some("/g/catalog"));
+        assert_eq!(
+            catalog.canonical_uri().as_deref(),
+            Some("https://boards.4chan.org/g/catalog")
+        );
         assert_eq!(
             catalog.as_view().map(RouteMeta::default_title).as_deref(),
             Some("/g/ - Catalog")
@@ -220,12 +373,26 @@ mod tests {
         assert_eq!(catalog.default_icon(), "📋");
 
         let thread = TabKind::thread("g", 12345, "VCG", "4chan");
-        assert_eq!(thread.canonical_uri().as_deref(), Some("/g/thread/12345"));
+        assert_eq!(
+            thread.canonical_uri().as_deref(),
+            Some("https://boards.4chan.org/g/thread/12345")
+        );
         assert_eq!(
             thread.as_view().map(RouteMeta::default_title).as_deref(),
             Some("/g/ - VCG (#12345)")
         );
         assert_eq!(thread.default_icon(), "💬");
+
+        let moe_catalog = TabKind::catalog("v", "8chan.moe");
+        assert_eq!(
+            moe_catalog.canonical_uri().as_deref(),
+            Some("https://8chan.moe/v/catalog.html")
+        );
+        let moe_thread = TabKind::thread("v", 123, "Vidya", "8chan.moe");
+        assert_eq!(
+            moe_thread.canonical_uri().as_deref(),
+            Some("https://8chan.moe/v/res/123.html")
+        );
 
         let archive_all = TabKind::archive(None);
         assert_eq!(archive_all.canonical_uri().as_deref(), Some("archive"));

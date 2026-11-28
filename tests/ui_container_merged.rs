@@ -1,3 +1,5 @@
+#![cfg(feature = "iced")]
+
 mod common;
 use common::create_test_app;
 
@@ -28,6 +30,7 @@ fn test_container_tab_jk_navigation_and_images() {
         state.set_merged_container_thread_ids(vec![t1]);
         state.set_merged_posts(vec![
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 100,
                     resto: 0,
@@ -44,6 +47,7 @@ fn test_container_tab_jk_navigation_and_images() {
                 thread_no: 100,
             },
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 101,
                     resto: 100,
@@ -54,6 +58,7 @@ fn test_container_tab_jk_navigation_and_images() {
                 thread_no: 100,
             },
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 200,
                     resto: 0,
@@ -134,6 +139,7 @@ fn test_container_tab_jk_navigation_and_images() {
 
     // 12. Test GIF playback on container tab
     let gif_post = rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
         post: rschan::model::api::post::Post {
             no: 300,
             resto: 0,
@@ -188,6 +194,7 @@ fn test_merged_container_invalidates_when_children_change() {
         container_id,
         Ok(vec![
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 100,
                     resto: 0,
@@ -253,6 +260,7 @@ fn test_container_reply_nesting_and_actions() {
         state.set_merged_container_thread_ids(vec![t1]);
         state.set_merged_posts(vec![
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 500,
                     resto: 0,
@@ -263,6 +271,7 @@ fn test_container_reply_nesting_and_actions() {
                 thread_no: 500,
             },
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 501,
                     resto: 500,
@@ -273,6 +282,7 @@ fn test_container_reply_nesting_and_actions() {
                 thread_no: 500,
             },
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 600,
                     resto: 0,
@@ -425,6 +435,7 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
         state_c1.set_merged_container_thread_ids(vec![t1, t2]);
         state_c1.set_merged_posts(vec![
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 100,
                     resto: 0,
@@ -434,6 +445,7 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
                 thread_no: 100,
             },
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 200,
                     resto: 0,
@@ -443,6 +455,7 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
                 thread_no: 200,
             },
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 101,
                     resto: 100,
@@ -452,6 +465,7 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
                 thread_no: 100,
             },
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 201,
                     resto: 200,
@@ -461,6 +475,7 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
                 thread_no: 200,
             },
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 102,
                     resto: 100,
@@ -470,6 +485,7 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
                 thread_no: 100,
             },
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 202,
                     resto: 200,
@@ -569,6 +585,7 @@ fn test_open_selected_from_container_focuses_correct_post_on_unvisited_thread() 
         state_c1.set_merged_container_thread_ids(vec![t1]);
         state_c1.set_merged_posts(vec![
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 100,
                     resto: 0,
@@ -578,6 +595,7 @@ fn test_open_selected_from_container_focuses_correct_post_on_unvisited_thread() 
                 thread_no: 100,
             },
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 101,
                     resto: 100,
@@ -587,6 +605,7 @@ fn test_open_selected_from_container_focuses_correct_post_on_unvisited_thread() 
                 thread_no: 100,
             },
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 102,
                     resto: 100,
@@ -713,6 +732,7 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
         state_c1.set_merged_container_thread_ids(vec![t1, t2]);
         state_c1.set_merged_posts(vec![
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 100,
                     resto: 0,
@@ -722,6 +742,7 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
                 thread_no: 100,
             },
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 101,
                     resto: 100,
@@ -731,6 +752,7 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
                 thread_no: 100,
             },
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 200,
                     resto: 0,
@@ -740,6 +762,7 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
                 thread_no: 200,
             },
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 201,
                     resto: 200,
@@ -749,6 +772,7 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
                 thread_no: 200,
             },
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 202,
                     resto: 200,
@@ -758,6 +782,7 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
                 thread_no: 200,
             },
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 203,
                     resto: 200,
@@ -820,6 +845,7 @@ fn test_container_merged_view_images_only_gallery_mode_and_keybinds() {
         state.set_merged_container_thread_ids(vec![t1, t2]);
         state.set_merged_posts(vec![
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 100,
                     resto: 0,
@@ -834,6 +860,7 @@ fn test_container_merged_view_images_only_gallery_mode_and_keybinds() {
                 thread_no: 100,
             },
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 101,
                     resto: 100,
@@ -844,6 +871,7 @@ fn test_container_merged_view_images_only_gallery_mode_and_keybinds() {
                 thread_no: 100,
             },
             rschan::gui::components::container_merged_view::MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 post: rschan::model::api::post::Post {
                     no: 200,
                     resto: 0,
@@ -972,16 +1000,19 @@ fn test_container_shift_o_jumps_in_same_merged_view() {
         state.set_merged_container_thread_ids(vec![t200, t300]);
         state.set_merged_posts(vec![
             MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 board_code: "g".to_string(),
                 thread_no: 200,
                 post: p200,
             },
             MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 board_code: "g".to_string(),
                 thread_no: 200,
                 post: p205,
             },
             MergedPostItem {
+                site_id: rschan::model::api::SiteId::four_chan(),
                 board_code: "g".to_string(),
                 thread_no: 300,
                 post: p300,

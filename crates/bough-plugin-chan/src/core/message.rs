@@ -9,7 +9,10 @@ use crate::core::screenshot::{ChanScreenshotJob, RenderedScreenshot};
 use crate::model::api::catalog::CatalogResponse;
 use crate::model::api::index::IndexPage;
 use crate::model::api::post::QuoteTarget;
-use crate::model::api::{CaptchaChallenge, ChanTaskError, PostSubmissionOutcome, Thread};
+use crate::model::api::{
+    BypassRenewOutcome, CaptchaChallenge, ChanTaskError, ImageTextCaptcha, PostSubmissionOutcome,
+    PostWriteError, SiteId, Thread,
+};
 use crate::model::command::AppCommand;
 use crate::model::db::{ArchivedThreadRecord, ScanReport};
 use crate::model::repository::ChanRepository;
@@ -111,7 +114,19 @@ pub enum ArchiveMessage {
         thread_no: u64,
         title: String,
     },
+    OpenThreadOnSite {
+        site: String,
+        board_code: String,
+        thread_no: u64,
+        title: String,
+    },
     OpenThreadBackground {
+        board_code: String,
+        thread_no: u64,
+        title: String,
+    },
+    OpenThreadBackgroundOnSite {
+        site: String,
         board_code: String,
         thread_no: u64,
         title: String,
@@ -120,7 +135,15 @@ pub enum ArchiveMessage {
         board_code: String,
         thread_no: u64,
     },
+    DeleteThreadForSite {
+        site: String,
+        board_code: String,
+        thread_no: u64,
+    },
     FilterChanged(String),
+    SiteSelected(String),
+    ToggleSitePicker,
+    CloseSitePicker,
     BoardSelected(String),
     ToggleBoardPicker,
     CloseBoardPicker,
@@ -142,7 +165,24 @@ pub enum PostStreamMessage {
     ToggleAutoUpdate,
     BackToBoard,
     ToggleExpandMedia(Vec<u64>),
+    ToggleExpandAttachment {
+        path: Vec<u64>,
+        attachment_idx: usize,
+    },
     ToggleZoomMedia(Vec<u64>),
+    ToggleZoomAttachment {
+        path: Vec<u64>,
+        attachment_idx: usize,
+    },
+    SelectAttachment {
+        path: Vec<u64>,
+        attachment_idx: usize,
+    },
+    FocusGalleryAttachment {
+        post_idx: usize,
+        post_key: u64,
+        attachment_idx: usize,
+    },
     PlayVideo(String),
     StopVideo,
     CloseOverlay,
@@ -165,11 +205,21 @@ pub enum PostStreamMessage {
         target: QuoteTarget,
     },
     OpenMediaExternal(u64),
+    OpenAttachmentExternal {
+        post_no: u64,
+        attachment_idx: usize,
+    },
     SelectPostAndSwitchView {
         post_no: u64,
         mode: ThreadViewMode,
     },
     OpenThread {
+        board_code: String,
+        thread_no: u64,
+        post_no: u64,
+    },
+    OpenThreadOnSite {
+        site: Option<String>,
         board_code: String,
         thread_no: u64,
         post_no: u64,
@@ -209,6 +259,10 @@ pub enum QuickReplyMessage {
     Close,
     ToggleKeepOpen,
     DestinationChanged(PostDestination),
+    DestinationOptionSelected {
+        site: SiteId,
+        destination: PostDestination,
+    },
     TogglePreviewMode,
     SetPreviewMode(bool),
     ToggleShowSubject,
@@ -229,12 +283,18 @@ pub enum QuickReplyMessage {
         post_no: u64,
     },
     FilePathChanged(String),
+    AddAttachmentPath(String),
     BrowseFile,
     FilePicked(Option<PathBuf>),
     PasteClipboardImage,
     PasteOrAttachClipboard,
     ClipboardTextCheckedForPaste(Option<String>),
     ClipboardPngPicked(Vec<u8>),
+    RemoveAttachment(usize),
+    MoveAttachment {
+        from: usize,
+        to: usize,
+    },
     ClearAttachment,
     ToggleSpoiler(bool),
     ToggleRandomizeFilename(bool),
@@ -252,6 +312,39 @@ pub enum QuickReplyMessage {
         tab_id: TabId,
         result: Result<CaptchaChallenge, String>,
     },
+    ImageCaptchaLoaded {
+        tab_id: TabId,
+        result: Result<ImageTextCaptcha, PostWriteError>,
+    },
+    SolveImageCaptcha,
+    ImageCaptchaSolved {
+        tab_id: TabId,
+        result: Result<Vec<String>, PostWriteError>,
+    },
+    RenewBypass,
+    BypassRenewed {
+        tab_id: TabId,
+        result: Result<BypassRenewOutcome, PostWriteError>,
+    },
+    BypassOpenInBrowser {
+        url: String,
+    },
+    BypassImportFromBrowser {
+        domain: String,
+    },
+    BypassPasteFromClipboard {
+        domain: String,
+    },
+    BypassClipboardRead {
+        tab_id: TabId,
+        domain: String,
+        text: Option<String>,
+    },
+    BypassBrowserCookiesImported {
+        tab_id: TabId,
+        domain: String,
+        report: bough_runtime::BrowserCookieImportReport,
+    },
     CaptchaSliderChanged(f32),
     CaptchaResponseChanged(String),
     CaptchaTaskItemClicked {
@@ -266,6 +359,15 @@ pub enum QuickReplyMessage {
         subject: String,
         comment: String,
         result: Result<PostSubmissionOutcome, String>,
+    },
+    SitePostSubmitted {
+        tab_id: TabId,
+        site_id: SiteId,
+        is_new_thread: bool,
+        password: String,
+        subject: String,
+        comment: String,
+        result: Result<PostSubmissionOutcome, PostWriteError>,
     },
     OpenDeleteConfirm {
         post_no: u64,
@@ -349,6 +451,7 @@ pub enum Message {
     },
     CrossQuoteResolved {
         tab_id: TabId,
+        site_id: SiteId,
         child_key: u64,
         board_code: String,
         post_key: u64,
@@ -356,6 +459,7 @@ pub enum Message {
     },
     CrossThreadRightClickResolved {
         source_tab_id: TabId,
+        site_id: SiteId,
         board_code: String,
         post_key: u64,
         resolved_thread_no: Option<u64>,
@@ -376,16 +480,26 @@ pub enum Message {
         tab_id: TabId,
         expected_kind: TabKind,
         expected_container_child_ids: Vec<TabId>,
-        per_board_you_posts:
-            std::collections::HashMap<String, std::collections::HashMap<u64, String>>,
+        per_site_board_you_posts: std::collections::HashMap<
+            (SiteId, String),
+            std::collections::HashMap<u64, String>,
+        >,
     },
     ArchiveThreadsLoaded {
         tab_id: TabId,
         result: Result<(Vec<ArchivedThreadRecord>, Vec<String>), String>,
     },
+    ArchiveThreadsFilteredLoaded {
+        tab_id: TabId,
+        result: Result<crate::model::archive_store::FilteredArchiveListing, String>,
+    },
     ArchiveRescanComplete {
         tab_id: TabId,
         result: Result<(ScanReport, Vec<ArchivedThreadRecord>, Vec<String>), String>,
+    },
+    ArchiveRescanFilteredComplete {
+        tab_id: TabId,
+        result: Result<crate::model::archive_store::FilteredArchiveRescanListing, String>,
     },
     OpenArchive {
         board_code: Option<String>,
@@ -425,6 +539,7 @@ pub enum Message {
         report: bough_runtime::BrowserCookieImportReport,
     },
     UserPostToggleReconciled {
+        site_id: SiteId,
         board_code: String,
         post_no: u64,
         is_now_you: bool,

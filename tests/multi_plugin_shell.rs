@@ -1,3 +1,5 @@
+#![cfg(feature = "iced")]
+
 use bough_plugin_notes::{
     NOTES_PLUGIN_ID, NoteTabState, NotesMessage, NotesPlugin, NotesRoute, QUICK_NOTE_PANEL_KEY,
 };
@@ -20,7 +22,7 @@ use rschan::bough_iced::{
     ViewRouter, send_external_open_if_running,
 };
 use rschan::gui::app::QUICK_REPLY_PANEL_KEY;
-use rschan::gui::components::chan_settings::SettingsMessage;
+use rschan::model::settings::{SettingsMessage, SettingsNumericField};
 use rschan::model::api::{Post, Thread};
 use rschan::model::settings::TestSandbox;
 use rschan::model::tab::ChanRoute;
@@ -105,8 +107,11 @@ async fn test_standalone_rschan_browser_shell_tabs_keybinds_stash_and_settings()
         .expect("tree")
         .get_active_tab()
         .expect("active tab");
-    assert_eq!(active.kind.canonical_uri().as_deref(), Some("/g/"));
-    assert_eq!(shell.active_url_input(), "/g/");
+    assert_eq!(
+        active.kind.canonical_uri().as_deref(),
+        Some("https://boards.4chan.org/g/")
+    );
+    assert_eq!(shell.active_url_input(), "https://boards.4chan.org/g/");
 
     // 2. Open a thread via URL bar submission and seed thread posts in ChanPlugin
     let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
@@ -124,7 +129,7 @@ async fn test_standalone_rschan_browser_shell_tabs_keybinds_stash_and_settings()
             .expect("tree")
             .get_active_tab()
             .and_then(|t| t.kind.canonical_uri()),
-        Some("/g/thread/110203754".to_string())
+        Some("https://boards.4chan.org/g/thread/110203754".to_string())
     );
 
     let sample_thread = Thread {
@@ -273,7 +278,7 @@ async fn test_standalone_rschan_browser_shell_tabs_keybinds_stash_and_settings()
             .expect("tree")
             .get_active_tab()
             .and_then(|t| t.kind.canonical_uri()),
-        Some("/g/thread/110203754".to_string())
+        Some("https://boards.4chan.org/g/thread/110203754".to_string())
     );
     for section in [
         "appearance",
@@ -378,7 +383,7 @@ async fn test_cross_plugin_url_routing_and_gg_chord_sequences() {
             ShellTabKind::View(r) => Some((r.plugin_id.as_str(), r.uri.as_str())),
             _ => None,
         },
-        Some((CHAN_PLUGIN_ID, "/g/"))
+        Some((CHAN_PLUGIN_ID, "https://boards.4chan.org/g/"))
     );
 
     // 4. Clicking an unclaimed external URL routes to sandboxed external launcher list
@@ -3575,7 +3580,10 @@ fn test_portable_chan_json_and_cli_gui_directory_parity() {
     // 1. Trigger a ChanPlugin settings save with default (uncustomized) paths
     let _ = shell.send_plugin_message::<ChanPlugin>(
         CHAN_PLUGIN_ID,
-        rschan::Message::Settings(SettingsMessage::IncreaseAutoUpdateInterval),
+        rschan::Message::Settings(SettingsMessage::StepNumeric {
+            field: SettingsNumericField::AutoUpdateIntervalSecs,
+            steps: 1,
+        }),
     );
 
     let ctx = shell.profile().plugin_context(CHAN_PLUGIN_ID);
@@ -4244,7 +4252,7 @@ fn test_workspace_multi_window_dedup_blank_hierarchy_and_private_window_isolatio
             .focused_tree()
             .and_then(|t| t.nodes.get(&parent_tab_id))
             .and_then(|n| n.kind.canonical_uri()),
-        Some("/g/".to_string())
+        Some("https://boards.4chan.org/g/".to_string())
     );
 
     // Create a Blank tab and indent it under `parent_tab_id`, then navigate via URL bar
@@ -4332,7 +4340,7 @@ fn test_workspace_multi_window_dedup_blank_hierarchy_and_private_window_isolatio
             .focused_tree()
             .and_then(|t| t.get_active_tab())
             .and_then(|n| n.kind.canonical_uri()),
-        Some("/g/thread/110203754".to_string())
+        Some("https://boards.4chan.org/g/thread/110203754".to_string())
     );
 
     // 3. PrivateWindow isolation: `is_tab_private` is true via live `PluginTopology` and nothing is archived
@@ -5084,6 +5092,7 @@ async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and
             "Archive (/g/)",
             ChanRoute::Archive {
                 board_code: Some("g".to_string()),
+                site: None,
             },
             rschan::Message::Archive(rschan::core::ArchiveMessage::FilterChanged(
                 "unix".to_string(),

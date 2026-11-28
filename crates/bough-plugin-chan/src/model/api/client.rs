@@ -2,17 +2,19 @@ use super::external_archive::{
     ExternalArchiveProvider, FoolFuukaPostLookup, default_external_archive_providers,
     parse_foolfuuka_post_response, parse_foolfuuka_thread_response,
 };
-use super::post::Post;
+use super::post::{MediaRef, Post, sanitize_flag_id};
 use super::rate_limiter::{CoalesceThreadKey, InflightThreadHandle};
 pub use super::rate_limiter::{RateLimitConfig, RateLimitOrigin, RateLimiter, RequestPriority};
 use super::{
-    parse_catalog, parse_index_page, parse_thread, ApiError, CatalogPage, CatalogResponse,
-    ChanSite, IndexPage, Thread,
+    parse_site_boards, parse_site_catalog, parse_site_index_page, parse_site_thread, parse_thread,
+    ApiError, BoardsResponse, CatalogPage, CatalogResponse, CatalogThread, ChanDialect, ChanSite,
+    IndexPage, SiteId, Thread,
 };
 use crate::model::archive_store::{ArchiveStore, VALID_1X1_JPEG, VALID_1X1_PNG};
 use bough_core::MediaKey;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
@@ -33,6 +35,8 @@ fn fallback_background_runtime() -> Option<&'static tokio::runtime::Runtime> {
 /// Shared in-memory byte map for ephemeral private-tab media (`MediaKey::Ephemeral` keys),
 /// matching `bough_iced::SharedPrivateBytes` without introducing any GUI dependency.
 pub type EphemeralMediaBytes = Arc<RwLock<HashMap<String, Arc<Vec<u8>>>>>;
+
+type SharedHttpValidators = Arc<RwLock<HashMap<(SiteId, bool, String), String>>>;
 
 #[derive(Debug, Default)]
 struct DownloadTracker {
@@ -64,7 +68,10 @@ pub enum TransportOutcome {
 
 #[derive(Debug, Clone)]
 enum HttpTransport {
-    Reqwest(reqwest::Client),
+    Reqwest {
+        client: reqwest::Client,
+        no_redirect: reqwest::Client,
+    },
     Fixture,
 }
 
@@ -86,6 +93,7 @@ pub(crate) struct ChanClient {
     pub site: ChanSite,
     tracker: Arc<DownloadTracker>,
     private_bytes: EphemeralMediaBytes,
+    http_validators: SharedHttpValidators,
     rate_limiter: Arc<RateLimiter>,
     external_archives: Arc<RwLock<Vec<ExternalArchiveProvider>>>,
     auto_archive: Arc<AtomicBool>,
@@ -188,14 +196,23 @@ impl ChanClient {
             .user_agent(bough_core::DEFAULT_SHELL_USER_AGENT)
             .build()
             .unwrap_or_default();
+        let no_redirect = reqwest::Client::builder()
+            .user_agent(bough_core::DEFAULT_SHELL_USER_AGENT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap_or_else(|_| client.clone());
         let default_archives = default_external_archive_providers();
         let specs = site.all_cookie_domain_specs(&default_archives);
         let fallback_dom = site.primary_cookie_domain();
         Self {
-            transport: HttpTransport::Reqwest(client),
+            transport: HttpTransport::Reqwest {
+                client,
+                no_redirect,
+            },
             site,
             tracker: Arc::new(DownloadTracker::default()),
             private_bytes: Arc::new(RwLock::new(HashMap::new())),
+            http_validators: Arc::new(RwLock::new(HashMap::new())),
             rate_limiter: Arc::new(RateLimiter::new(rate_limits)),
             external_archives: Arc::new(RwLock::new(default_archives)),
             auto_archive: Arc::new(AtomicBool::new(true)),
@@ -219,6 +236,7 @@ impl ChanClient {
             site,
             tracker: Arc::new(DownloadTracker::default()),
             private_bytes: Arc::new(RwLock::new(HashMap::new())),
+            http_validators: Arc::new(RwLock::new(HashMap::new())),
             rate_limiter: Arc::new(RateLimiter::default()),
             external_archives: Arc::new(RwLock::new(default_archives)),
             auto_archive: Arc::new(AtomicBool::new(true)),
@@ -235,8 +253,26 @@ impl ChanClient {
     /// sharing all rate-limiters, cookie stores, `User-Agent` state, and media buffers.
     pub fn for_tab(&self, is_private: bool) -> Self {
         let mut cloned = self.clone();
+        if self.is_sandboxed() && !self.site.is_loopback() {
+            cloned.transport = HttpTransport::Fixture;
+        }
         cloned.is_private_scope = is_private;
         cloned
+    }
+
+    /// Returns a cloned [`ChanClient`] bound to `site`, sharing transport, rate-limiter,
+    /// cookie store, download tracker, and ephemeral media buffers.
+    pub fn with_site(&self, site: ChanSite) -> Self {
+        let mut cloned = self.clone();
+        if self.is_sandboxed() && !site.is_loopback() {
+            cloned.transport = HttpTransport::Fixture;
+        }
+        cloned.site = site;
+        cloned
+    }
+
+    pub fn site_rate_limit_origin(&self) -> RateLimitOrigin {
+        RateLimitOrigin::for_site(&self.site.id)
     }
 
     pub fn is_private_scope(&self) -> bool {
@@ -322,11 +358,29 @@ impl ChanClient {
         }
     }
 
+    fn is_powblock_challenge_response(headers: &reqwest::header::HeaderMap, body: &str) -> bool {
+        if headers
+            .get("x-powblock-status")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("required"))
+        {
+            return true;
+        }
+        let is_html = headers
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/html"));
+        is_html && (body.contains("<title>POWBlock Check") || body.contains("/.NULL/POW"))
+    }
+
     fn is_cloudflare_challenge_response(
         status: reqwest::StatusCode,
         headers: &reqwest::header::HeaderMap,
         body: &str,
     ) -> bool {
+        if Self::is_powblock_challenge_response(headers, body) {
+            return true;
+        }
         if status != reqwest::StatusCode::FORBIDDEN
             && status != reqwest::StatusCode::SERVICE_UNAVAILABLE
         {
@@ -345,6 +399,69 @@ impl ChanClient {
             || body.contains("cf-browser-verification")
             || body.contains("Attention Required! | Cloudflare")
             || body.contains("challenge-platform")
+    }
+
+    fn resolve_ims_validator(
+        &self,
+        url: &str,
+        store: Option<&ArchiveStore>,
+        fallback_path: Option<&Path>,
+    ) -> Option<String> {
+        let key = (
+            self.site.id.clone(),
+            self.is_private_scope,
+            url.to_string(),
+        );
+        if let Ok(guard) = self.http_validators.read()
+            && let Some(val) = guard.get(&key)
+        {
+            return Some(val.clone());
+        }
+        if let Some(s) = store
+            && let Some(persisted) = s.load_http_validator(url)
+        {
+            if let Ok(mut guard) = self.http_validators.write() {
+                guard.insert(key, persisted.clone());
+            }
+            return Some(persisted);
+        }
+        if self.site.dialect == ChanDialect::FourChan {
+            return fallback_path.and_then(ArchiveStore::if_modified_since);
+        }
+        None
+    }
+
+    fn record_last_modified_header(&self, url: &str, headers: &reqwest::header::HeaderMap) {
+        if let Some(lm) = headers
+            .get(reqwest::header::LAST_MODIFIED)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && let Ok(mut guard) = self.http_validators.write()
+        {
+            guard.insert(
+                (
+                    self.site.id.clone(),
+                    self.is_private_scope,
+                    url.to_string(),
+                ),
+                lm.to_string(),
+            );
+        }
+    }
+
+    fn flush_validator_to_store(&self, url: &str, store: Option<&ArchiveStore>) {
+        let Some(s) = store else { return };
+        let key = (
+            self.site.id.clone(),
+            self.is_private_scope,
+            url.to_string(),
+        );
+        if let Ok(guard) = self.http_validators.read()
+            && let Some(lm) = guard.get(&key)
+        {
+            s.save_http_validator(url, lm);
+        }
     }
 
     fn resolve_archive_media_headers(
@@ -388,7 +505,12 @@ impl ChanClient {
     }
 
     pub fn share_session_state_from(&mut self, other: &ChanClient) {
+        self.tracker = Arc::clone(&other.tracker);
+        self.private_bytes = Arc::clone(&other.private_bytes);
+        self.http_validators = Arc::clone(&other.http_validators);
         self.rate_limiter = Arc::clone(&other.rate_limiter);
+        self.external_archives = Arc::clone(&other.external_archives);
+        self.auto_archive = Arc::clone(&other.auto_archive);
         self.cookie_store = other.cookie_store.clone();
         self.is_sandboxed = Arc::clone(&other.is_sandboxed);
     }
@@ -432,7 +554,7 @@ impl ChanClient {
         ] {
             let b = base.trim().trim_end_matches('/');
             if !b.is_empty() && trimmed.starts_with(b) {
-                return RateLimitOrigin::ChanSite;
+                return RateLimitOrigin::for_site(&self.site.id);
             }
         }
         for arch in self.external_archives() {
@@ -450,7 +572,7 @@ impl ChanClient {
             .unwrap_or("")
             .to_ascii_lowercase();
         if host.is_empty() {
-            RateLimitOrigin::ChanSite
+            RateLimitOrigin::for_site(&self.site.id)
         } else {
             RateLimitOrigin::ExternalArchive(host)
         }
@@ -496,10 +618,11 @@ impl ChanClient {
         let Some(k) = key.as_ephemeral_key() else {
             return false;
         };
+        let ext = key.extension().unwrap_or("");
         self.private_bytes
             .read()
             .ok()
-            .and_then(|map| map.get(k).map(|b| ArchiveStore::check_magic_bytes_slice(b)))
+            .and_then(|map| map.get(k).map(|b| ArchiveStore::is_valid_attachment_bytes(b, ext)))
             .unwrap_or(false)
     }
 
@@ -576,6 +699,7 @@ impl ChanClient {
         ))
     }
 
+    #[allow(dead_code)]
     pub fn private_board_thumbnail_key(board: &str, op_or_post: &Post) -> MediaKey {
         let tim = op_or_post.tim.unwrap_or(op_or_post.no);
         let ym = ArchiveStore::year_month_from_timestamp(op_or_post.time);
@@ -595,6 +719,7 @@ impl ChanClient {
         ))
     }
 
+    #[allow(dead_code)]
     pub fn private_board_original_filename_key(
         board: &str,
         year_month: &str,
@@ -608,17 +733,228 @@ impl ChanClient {
         ))
     }
 
+    pub fn private_flag_filename_key(filename: &str) -> MediaKey {
+        MediaKey::ephemeral(format!("flags/{}", filename.to_lowercase()))
+    }
+
     pub fn private_flag_key(code: &str) -> MediaKey {
-        MediaKey::ephemeral(format!("flags/{}.gif", code.to_lowercase()))
+        Self::private_flag_filename_key(&format!("{}.gif", code.to_lowercase()))
     }
 
     fn wrap_scoped_ephemeral(&self, key: MediaKey) -> MediaKey {
-        if self.is_private_scope {
+        self.wrap_scoped_ephemeral_for_site(Some(&self.site.id), key)
+    }
+
+    fn wrap_scoped_ephemeral_for_site(
+        &self,
+        site_id: Option<&super::SiteId>,
+        key: MediaKey,
+    ) -> MediaKey {
+        let eff_site = site_id.unwrap_or(&self.site.id);
+        let site_scoped = if eff_site == super::endpoint::FOUR_CHAN_SITE_ID {
             key
         } else {
             match key {
+                MediaKey::Ephemeral(raw) => {
+                    let prefix = format!("sites/{}/", eff_site.as_str());
+                    if raw.starts_with(&prefix) {
+                        MediaKey::Ephemeral(raw)
+                    } else {
+                        MediaKey::ephemeral(format!("{prefix}{raw}"))
+                    }
+                }
+                other => other,
+            }
+        };
+        if self.is_private_scope {
+            site_scoped
+        } else {
+            match site_scoped {
                 MediaKey::Ephemeral(raw) => MediaKey::ephemeral(format!("pub-eph/{raw}")),
                 other => other,
+            }
+        }
+    }
+
+    fn strip_thumb_ext(stem: &str) -> &str {
+        let trimmed = stem.trim();
+        for ext in [".jpg", ".webp", ".png", ".gif", ".bmp"] {
+            let stem_len = trimmed.len().saturating_sub(ext.len());
+            if trimmed.len() > ext.len()
+                && let Some(suffix) = trimmed.get(stem_len..)
+                && suffix.eq_ignore_ascii_case(ext)
+                && let Some(prefix) = trimmed.get(..stem_len)
+            {
+                return prefix;
+            }
+        }
+        trimmed
+    }
+
+    fn url_known_thumb_ext(url: &str) -> Option<&'static str> {
+        let clean = url.split(['?', '#']).next().unwrap_or(url);
+        for ext in [".jpg", ".webp", ".png", ".gif", ".bmp"] {
+            if clean.len() > ext.len()
+                && clean.as_bytes()[clean.len() - ext.len()..].eq_ignore_ascii_case(ext.as_bytes())
+            {
+                return Some(ext);
+            }
+        }
+        None
+    }
+
+    /// Zero-syscall in-memory lookup for any [`MediaRef`] inside `EphemeralMediaBytes`.
+    pub fn peek_ephemeral_media_ref(&self, media: &MediaRef) -> Option<MediaKey> {
+        let thumb_exts = [".jpg", ".webp", ".png", ".gif", ".bmp"];
+        let flag_exts = [".gif", ".png", ".webp", ".jpg"];
+        match media {
+            MediaRef::Empty => None,
+            MediaRef::ThreadThumbnail {
+                site,
+                board,
+                thread_no,
+                post_time,
+                thumb_stem,
+                fallback_orig_filename,
+            } => {
+                let clean_b = ArchiveStore::clean_board(board);
+                let clean_stem = Self::strip_thumb_ext(thumb_stem);
+                if clean_stem.is_empty() {
+                    return None;
+                }
+                for ext in thumb_exts {
+                    let cand = self.wrap_scoped_ephemeral_for_site(
+                        site.as_ref(),
+                        MediaKey::ephemeral(format!(
+                            "{clean_b}/threads/{thread_no}/thumbnails/{clean_stem}{ext}"
+                        )),
+                    );
+                    if self.has_valid_private_media(&cand) {
+                        return Some(cand);
+                    }
+                }
+                let ym = ArchiveStore::year_month_from_timestamp(*post_time);
+                for ext in thumb_exts {
+                    let cand = self.wrap_scoped_ephemeral_for_site(
+                        site.as_ref(),
+                        MediaKey::ephemeral(format!(
+                            "{clean_b}/{ym}/index/thumbnails/{clean_stem}{ext}"
+                        )),
+                    );
+                    if self.has_valid_private_media(&cand) {
+                        return Some(cand);
+                    }
+                }
+                if let Some(orig_fname) = fallback_orig_filename {
+                    let cand = self.wrap_scoped_ephemeral_for_site(
+                        site.as_ref(),
+                        MediaKey::ephemeral(format!("{clean_b}/threads/{thread_no}/{orig_fname}")),
+                    );
+                    if self.has_valid_private_media(&cand) {
+                        return Some(cand);
+                    }
+                }
+                None
+            }
+            MediaRef::ThreadOriginal {
+                site,
+                board,
+                thread_no,
+                filename,
+                ..
+            } => {
+                let clean_b = ArchiveStore::clean_board(board);
+                let cand = self.wrap_scoped_ephemeral_for_site(
+                    site.as_ref(),
+                    MediaKey::ephemeral(format!("{clean_b}/threads/{thread_no}/{filename}")),
+                );
+                self.has_valid_private_media(&cand).then_some(cand)
+            }
+            MediaRef::BoardThumbnail {
+                site,
+                board,
+                post_time,
+                thumb_stem,
+            } => {
+                let clean_b = ArchiveStore::clean_board(board);
+                let ym = ArchiveStore::year_month_from_timestamp(*post_time);
+                let clean_stem = Self::strip_thumb_ext(thumb_stem);
+                for ext in thumb_exts {
+                    let cand = self.wrap_scoped_ephemeral_for_site(
+                        site.as_ref(),
+                        MediaKey::ephemeral(format!(
+                            "{clean_b}/{ym}/index/thumbnails/{clean_stem}{ext}"
+                        )),
+                    );
+                    if self.has_valid_private_media(&cand) {
+                        return Some(cand);
+                    }
+                }
+                None
+            }
+            MediaRef::BoardOriginal {
+                site,
+                board,
+                op_time,
+                filename,
+            } => {
+                let clean_b = ArchiveStore::clean_board(board);
+                let ym = ArchiveStore::year_month_from_timestamp(*op_time);
+                let cand = self.wrap_scoped_ephemeral_for_site(
+                    site.as_ref(),
+                    MediaKey::ephemeral(format!("{clean_b}/{ym}/index/{filename}")),
+                );
+                self.has_valid_private_media(&cand).then_some(cand)
+            }
+            MediaRef::CatalogThumbnail {
+                site,
+                board,
+                thread_no,
+                post_time,
+                thumb_stem,
+            } => {
+                let clean_b = ArchiveStore::clean_board(board);
+                let ym = ArchiveStore::year_month_from_timestamp(*post_time);
+                let clean_stem = Self::strip_thumb_ext(thumb_stem);
+                for ext in thumb_exts {
+                    let cand = self.wrap_scoped_ephemeral_for_site(
+                        site.as_ref(),
+                        MediaKey::ephemeral(format!(
+                            "{clean_b}/{ym}/index/thumbnails/{clean_stem}{ext}"
+                        )),
+                    );
+                    if self.has_valid_private_media(&cand) {
+                        return Some(cand);
+                    }
+                }
+                for ext in thumb_exts {
+                    let cand = self.wrap_scoped_ephemeral_for_site(
+                        site.as_ref(),
+                        MediaKey::ephemeral(format!(
+                            "{clean_b}/threads/{thread_no}/thumbnails/{clean_stem}{ext}"
+                        )),
+                    );
+                    if self.has_valid_private_media(&cand) {
+                        return Some(cand);
+                    }
+                }
+                None
+            }
+            MediaRef::Flag { site, flag_id } => {
+                let slug = sanitize_flag_id(flag_id);
+                if slug.is_empty() {
+                    return None;
+                }
+                for ext in flag_exts {
+                    let cand = self.wrap_scoped_ephemeral_for_site(
+                        site.as_ref(),
+                        MediaKey::ephemeral(format!("flags/{slug}{ext}")),
+                    );
+                    if self.has_valid_private_media(&cand) {
+                        return Some(cand);
+                    }
+                }
+                None
             }
         }
     }
@@ -663,6 +999,7 @@ impl ChanClient {
         ))
     }
 
+    #[allow(dead_code)]
     pub(crate) fn scoped_board_thumbnail_key(&self, board: &str, op_or_post: &Post) -> MediaKey {
         self.wrap_scoped_ephemeral(Self::private_board_thumbnail_key(board, op_or_post))
     }
@@ -678,6 +1015,7 @@ impl ChanClient {
         ))
     }
 
+    #[allow(dead_code)]
     pub(crate) fn scoped_board_original_filename_key(
         &self,
         board: &str,
@@ -687,6 +1025,11 @@ impl ChanClient {
         self.wrap_scoped_ephemeral(Self::private_board_original_filename_key(
             board, year_month, filename,
         ))
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn scoped_flag_filename_key(&self, filename: &str) -> MediaKey {
+        self.wrap_scoped_ephemeral(Self::private_flag_filename_key(filename))
     }
 
     pub(crate) fn scoped_flag_key(&self, code: &str) -> MediaKey {
@@ -716,25 +1059,7 @@ impl ChanClient {
                 return None;
             }
         }
-        let primary = self.scoped_thread_thumbnail_key(board, thread_no, post);
-        if self.has_valid_private_media(&primary) {
-            return Some(primary);
-        }
-        let board_thumb = self.scoped_board_thumbnail_key(board, post);
-        if self.has_valid_private_media(&board_thumb) {
-            return Some(board_thumb);
-        }
-        if let Some(ref ext) = post.ext
-            && (ext.eq_ignore_ascii_case(".jpg")
-                || ext.eq_ignore_ascii_case(".png")
-                || ext.eq_ignore_ascii_case(".gif"))
-        {
-            let orig = self.scoped_thread_original_key(board, thread_no, post);
-            if self.has_valid_private_media(&orig) {
-                return Some(orig);
-            }
-        }
-        None
+        self.peek_ephemeral_media_ref(&post.thread_thumb_ref(board, thread_no))
     }
 
     /// Pure lookup for an already-downloaded original media resource for a thread post.
@@ -759,11 +1084,11 @@ impl ChanClient {
                 return None;
             }
         }
-        let candidate = self.scoped_thread_original_key(board, thread_no, post);
-        self.has_valid_private_media(&candidate).then_some(candidate)
+        self.peek_ephemeral_media_ref(&post.thread_original_ref(board, thread_no))
     }
 
     /// Pure lookup for a board-index OP or reply thumbnail.
+    #[allow(dead_code)]
     pub fn resolve_board_thumbnail(
         &self,
         store: Option<&ArchiveStore>,
@@ -777,14 +1102,12 @@ impl ChanClient {
             Some(s) => s
                 .resolve_board_thumbnail(board, op_or_post)
                 .map(MediaKey::Disk),
-            None => {
-                let candidate = self.scoped_board_thumbnail_key(board, op_or_post);
-                self.has_valid_private_media(&candidate).then_some(candidate)
-            }
+            None => self.peek_ephemeral_media_ref(&op_or_post.board_thumb_ref(board)),
         }
     }
 
     /// Pure lookup for an already-downloaded original media resource on a board index page.
+    #[allow(dead_code)]
     pub fn resolve_board_media(
         &self,
         store: Option<&ArchiveStore>,
@@ -803,10 +1126,7 @@ impl ChanClient {
                 s.is_valid_media(&candidate)
                     .then_some(MediaKey::Disk(candidate))
             }
-            None => {
-                let candidate = self.scoped_board_original_filename_key(board, &ym, &fname);
-                self.has_valid_private_media(&candidate).then_some(candidate)
-            }
+            None => self.peek_ephemeral_media_ref(&post.board_original_ref(board, op_time)),
         }
     }
 
@@ -817,15 +1137,8 @@ impl ChanClient {
             return None;
         }
         match store {
-            Some(s) => {
-                let candidate = s.country_flag_path(trimmed);
-                s.is_valid_media(&candidate)
-                    .then_some(MediaKey::Disk(candidate))
-            }
-            None => {
-                let candidate = self.scoped_flag_key(trimmed);
-                self.has_valid_private_media(&candidate).then_some(candidate)
-            }
+            Some(s) => s.resolve_flag_path(trimmed).map(MediaKey::Disk),
+            None => self.peek_ephemeral_media_ref(&MediaRef::flag(Some(self.site.id.clone()), trimmed)),
         }
     }
 
@@ -876,7 +1189,7 @@ impl ChanClient {
     ) -> TransportOutcome {
         match &self.transport {
             HttpTransport::Fixture => TransportOutcome::Unavailable,
-            HttpTransport::Reqwest(client) => {
+            HttpTransport::Reqwest { client, .. } => {
                 for attempt in 0..2_u8 {
                     if attempt == 0
                         && let Some(handle) = inflight
@@ -965,16 +1278,33 @@ impl ChanClient {
                         }
                         Ok(resp) if resp.status() == reqwest::StatusCode::NOT_MODIFIED => {
                             self.ingest_response_cookies_from_headers(url, resp.headers(), true);
+                            let domain = self.cookie_domain_for_url(url);
+                            self.cookie_store.clear_cf_challenged(&domain);
                             self.rate_limiter.record_success(origin);
                             return TransportOutcome::NotModified;
                         }
                         Ok(resp) if resp.status().is_success() => {
-                            self.ingest_response_cookies_from_headers(url, resp.headers(), true);
-                            self.rate_limiter.record_success(origin);
-                            return match resp.text().await {
-                                Ok(text) => TransportOutcome::Ok(text),
-                                Err(_) => TransportOutcome::Unavailable,
+                            let status = resp.status();
+                            let headers = resp.headers().clone();
+                            let Ok(text) = resp.text().await else {
+                                return TransportOutcome::Unavailable;
                             };
+                            if Self::is_powblock_challenge_response(&headers, &text) {
+                                self.ingest_response_cookies_from_headers(url, &headers, false);
+                                let domain = self.cookie_domain_for_url(url);
+                                self.cookie_store.mark_cf_challenged(&domain);
+                                return TransportOutcome::CloudflareChallenge {
+                                    domain,
+                                    url: url.to_string(),
+                                    status: status.as_u16(),
+                                };
+                            }
+                            self.ingest_response_cookies_from_headers(url, &headers, true);
+                            let domain = self.cookie_domain_for_url(url);
+                            self.cookie_store.clear_cf_challenged(&domain);
+                            self.record_last_modified_header(url, &headers);
+                            self.rate_limiter.record_success(origin);
+                            return TransportOutcome::Ok(text);
                         }
                         Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
                             self.ingest_response_cookies_from_headers(url, resp.headers(), false);
@@ -1007,11 +1337,16 @@ impl ChanClient {
     where
         F: Fn(&str) -> Result<T, ApiError>,
     {
-        let ims = store.and_then(|s| {
-            ArchiveStore::if_modified_since(&s.cached_file_path(cache_scope, cache_filename))
-        });
+        let fallback_path = store.map(|s| s.cached_file_path(cache_scope, cache_filename));
+        let ims = if store.is_some() {
+            self.resolve_ims_validator(url, store, fallback_path.as_deref())
+        } else {
+            None
+        };
+        let outcome = self.send_conditional_get(url, ims).await;
+        let saw_not_found = matches!(outcome, TransportOutcome::NotFound);
 
-        match self.send_conditional_get(url, ims).await {
+        match outcome {
             TransportOutcome::NotModified => {
                 if let Some(s) = store
                     && let Some(cached) = s.load_cached_file(cache_scope, cache_filename)
@@ -1022,6 +1357,7 @@ impl ChanClient {
             }
             TransportOutcome::Ok(text) => {
                 if let Ok(parsed) = parser(&text) {
+                    self.flush_validator_to_store(url, store);
                     if let Some(s) = store {
                         s.save_cached_file(cache_scope, cache_filename, &text);
                         if let Some(saved) = s.load_cached_file(cache_scope, cache_filename)
@@ -1057,11 +1393,138 @@ impl ChanClient {
             return Ok(parsed);
         }
 
+        if saw_not_found && !self.is_fixture() && self.site.dialect == ChanDialect::LynxChan {
+            return Err(ApiError::NotFound(format!("404 Not Found: {url}")));
+        }
+
         let parsed = parser(fixture_json)?;
         if let Some(s) = store {
             s.save_cached_file(cache_scope, cache_filename, fixture_json);
         }
         Ok(parsed)
+    }
+
+    /// Fetches the site's board directory (`/boards.json` on `FourChan`; `/webring.json` ->
+    /// `/index.json` -> `/boards.js?json=1&page=1` on `LynxChan`).
+    pub async fn fetch_boards(
+        &self,
+        store: Option<&ArchiveStore>,
+    ) -> Result<BoardsResponse, ApiError> {
+        let site = self.site.clone();
+        match site.dialect {
+            ChanDialect::FourChan => {
+                let url = site.boards_url();
+                let fallback_path = store.map(|s| s.cached_file_path("_meta", "boards.json"));
+                let ims = self.resolve_ims_validator(&url, store, fallback_path.as_deref());
+                match self.send_conditional_get(&url, ims).await {
+                    TransportOutcome::NotModified => {
+                        if let Some(s) = store
+                            && let Some(cached) = s.load_cached_file("_meta", "boards.json")
+                            && let Ok(parsed) = parse_site_boards(&cached, &site)
+                        {
+                            return Ok(parsed);
+                        }
+                    }
+                    TransportOutcome::Ok(text) => {
+                        let parsed = parse_site_boards(&text, &site)?;
+                        self.flush_validator_to_store(&url, store);
+                        if let Some(s) = store {
+                            s.save_cached_file("_meta", "boards.json", &text);
+                        }
+                        return Ok(parsed);
+                    }
+                    TransportOutcome::CloudflareChallenge {
+                        domain,
+                        url,
+                        status,
+                    } => {
+                        return Err(ApiError::CloudflareChallenge {
+                            domain,
+                            url,
+                            message: format!("HTTP {status} Cloudflare challenge"),
+                        });
+                    }
+                    TransportOutcome::RateLimited(msg) => {
+                        return Err(ApiError::InvalidFormat(msg));
+                    }
+                    TransportOutcome::NotFound | TransportOutcome::Unavailable => {}
+                }
+                if let Some(s) = store
+                    && let Some(cached) = s.load_cached_file("_meta", "boards.json")
+                    && let Ok(parsed) = parse_site_boards(&cached, &site)
+                {
+                    return Ok(parsed);
+                }
+                Err(ApiError::NotFound(format!(
+                    "Boards directory unavailable on {}",
+                    site.id
+                )))
+            }
+            ChanDialect::LynxChan => {
+                let candidates = [
+                    (site.boards_url(), "webring.json"),
+                    (site.lynxchan_index_json_url(), "index.json"),
+                    (site.lynxchan_boards_js_url(1), "boards_js_1.json"),
+                ];
+                let mut last_err: Option<ApiError> = None;
+                for (url, cache_fname) in candidates {
+                    let ims = self.resolve_ims_validator(&url, store, None);
+                    match self.send_conditional_get(&url, ims).await {
+                        TransportOutcome::NotModified => {
+                            if let Some(s) = store
+                                && let Some(cached) = s.load_cached_file("_meta", cache_fname)
+                                && let Ok(parsed) = parse_site_boards(&cached, &site)
+                                && !parsed.boards.is_empty()
+                            {
+                                return Ok(parsed);
+                            }
+                        }
+                        TransportOutcome::Ok(text) => match parse_site_boards(&text, &site) {
+                            Ok(parsed) if !parsed.boards.is_empty() => {
+                                self.flush_validator_to_store(&url, store);
+                                if let Some(s) = store {
+                                    s.save_cached_file("_meta", cache_fname, &text);
+                                }
+                                return Ok(parsed);
+                            }
+                            Ok(_) => {}
+                            Err(e) => last_err = Some(e),
+                        },
+                        TransportOutcome::CloudflareChallenge {
+                            domain,
+                            url,
+                            status,
+                        } => {
+                            return Err(ApiError::CloudflareChallenge {
+                                domain,
+                                url,
+                                message: format!("HTTP {status} Cloudflare challenge"),
+                            });
+                        }
+                        TransportOutcome::RateLimited(msg) => {
+                            return Err(ApiError::InvalidFormat(msg));
+                        }
+                        TransportOutcome::NotFound | TransportOutcome::Unavailable => {}
+                    }
+                }
+                for (_, cache_fname) in [
+                    ("", "webring.json"),
+                    ("", "index.json"),
+                    ("", "boards_js_1.json"),
+                ] {
+                    if let Some(s) = store
+                        && let Some(cached) = s.load_cached_file("_meta", cache_fname)
+                        && let Ok(parsed) = parse_site_boards(&cached, &site)
+                        && !parsed.boards.is_empty()
+                    {
+                        return Ok(parsed);
+                    }
+                }
+                Err(last_err.unwrap_or_else(|| {
+                    ApiError::NotFound(format!("Boards directory unavailable on {}", site.id))
+                }))
+            }
+        }
     }
 
     fn load_bundled_thread_fixture(
@@ -1098,6 +1561,8 @@ impl ChanClient {
         let clean_board = ArchiveStore::clean_board(board);
         let url = self.site.index_page_url(&clean_board, page);
         let filename = format!("index_page_{}.json", page);
+        let site = self.site.clone();
+        let b_for_parse = clean_board.clone();
 
         let index = self
             .fetch_cached_json(
@@ -1106,7 +1571,7 @@ impl ChanClient {
                 &clean_board,
                 &filename,
                 FIXTURE_INDEX_PAGE,
-                parse_index_page,
+                move |raw| parse_site_index_page(raw, &site, &b_for_parse),
             )
             .await?;
 
@@ -1162,7 +1627,7 @@ impl ChanClient {
         }
 
         let key = CoalesceThreadKey {
-            origin: RateLimitOrigin::ChanSite,
+            origin: self.site_rate_limit_origin(),
             board: clean_board.clone(),
             thread_no,
             has_store: store.is_some(),
@@ -1198,6 +1663,49 @@ impl ChanClient {
         if matches!(self.transport, HttpTransport::Fixture) {
             return Err(ApiError::NotFound(
                 "ExternalArchive disabled in offline fixture mode".to_string(),
+            ));
+        }
+        if self.site.dialect == ChanDialect::LynxChan {
+            let clean_board = ArchiveStore::clean_board(board);
+            let url = self.site.archive_url(&clean_board);
+            return match self
+                .send_conditional_get_with_origin(
+                    &self.site_rate_limit_origin(),
+                    &url,
+                    None,
+                    priority,
+                )
+                .await
+            {
+                TransportOutcome::Ok(body) => super::lynxchan::find_thread_in_lynxchan_archives_js(
+                    &body,
+                    &self.site.id,
+                    &clean_board,
+                    thread_no,
+                )
+                .ok_or_else(|| {
+                    ApiError::NotFound(format!(
+                        "Thread /{clean_board}/{thread_no} not found in LynxChan /archives.js"
+                    ))
+                }),
+                TransportOutcome::CloudflareChallenge {
+                    domain,
+                    url,
+                    status,
+                } => Err(ApiError::CloudflareChallenge {
+                    domain,
+                    url,
+                    message: format!("HTTP {status} Cloudflare challenge"),
+                }),
+                TransportOutcome::RateLimited(msg) => Err(ApiError::InvalidFormat(msg)),
+                _ => Err(ApiError::NotFound(format!(
+                    "Thread /{clean_board}/{thread_no} not found in LynxChan /archives.js"
+                ))),
+            };
+        }
+        if self.site.dialect != ChanDialect::FourChan {
+            return Err(ApiError::NotFound(
+                "FoolFuuka ExternalArchive is 4chan-only".to_string(),
             ));
         }
         let clean_board = ArchiveStore::clean_board(board);
@@ -1268,6 +1776,11 @@ impl ChanClient {
         if matches!(self.transport, HttpTransport::Fixture) {
             return Err(ApiError::NotFound(
                 "ExternalArchive disabled in offline fixture mode".to_string(),
+            ));
+        }
+        if self.site.dialect != ChanDialect::FourChan {
+            return Err(ApiError::NotFound(
+                "FoolFuuka ExternalArchive is 4chan-only".to_string(),
             ));
         }
         let clean_board = ArchiveStore::clean_board(board);
@@ -1477,17 +1990,18 @@ impl ChanClient {
                 .await;
         }
         let url = self.site.thread_url(clean_board, thread_no);
-        let ims = if skip_ims_and_poll_guard {
+        let ims = if skip_ims_and_poll_guard || (store.is_none() && existing_opt.is_none()) {
             None
         } else {
-            store
+            let fallback_thread_json = store
                 .and_then(|s| s.find_thread_dir(clean_board, thread_no))
-                .and_then(|d| ArchiveStore::if_modified_since(&d.join("thread.json")))
+                .map(|d| d.join("thread.json"));
+            self.resolve_ims_validator(&url, store, fallback_thread_json.as_deref())
         };
 
         match self
             .send_conditional_get_internal(
-                &RateLimitOrigin::ChanSite,
+                &self.site_rate_limit_origin(),
                 &url,
                 ims,
                 priority,
@@ -1532,8 +2046,9 @@ impl ChanClient {
             }
             TransportOutcome::Ok(text) => {
                 self.rate_limiter.record_thread_poll(clean_board, thread_no);
-                match parse_thread(&text) {
+                match parse_site_thread(&text, &self.site, clean_board, thread_no) {
                     Ok(remote_thread) => {
+                        self.flush_validator_to_store(&url, save_store.or(store));
                         let mut final_thread = match &existing_opt {
                             Some(existing_thread) => {
                                 super::merge_thread_posts(existing_thread, &remote_thread)
@@ -1563,8 +2078,13 @@ impl ChanClient {
                         }
 
                         if let Some(ss) = save_store {
-                            if existing_opt.is_some() || supplemented_from_ext {
-                                if ss.save_thread(clean_board, thread_no, &final_thread).is_none() {
+                            if self.site.dialect != ChanDialect::FourChan
+                                || existing_opt.is_some()
+                                || supplemented_from_ext
+                            {
+                                if ss.save_thread(clean_board, thread_no, &final_thread).is_none()
+                                    && self.site.dialect == ChanDialect::FourChan
+                                {
                                     ss.save_thread_json(clean_board, thread_no, &text);
                                 }
                             } else {
@@ -1726,17 +2246,35 @@ impl ChanClient {
     ) -> Result<CatalogResponse, ApiError> {
         let clean_board = ArchiveStore::clean_board(board);
         let url = self.site.catalog_url(&clean_board);
+        let site = self.site.clone();
+        let b_for_parse = clean_board.clone();
 
-        let catalog = self
+        let catalog = match self
             .fetch_cached_json(
                 &url,
                 store,
                 &clean_board,
                 "catalog.json",
                 FIXTURE_CATALOG,
-                parse_catalog,
+                move |raw| parse_site_catalog(raw, &site, &b_for_parse),
             )
-            .await?;
+            .await
+        {
+            Ok(cat) => cat,
+            Err(ApiError::NotFound(_))
+                if self.site.dialect == ChanDialect::LynxChan
+                    && (clean_board == "overboard" || clean_board == "sfw") =>
+            {
+                let page1 = self.fetch_index_page(&clean_board, 1, store).await?;
+                let threads: Vec<CatalogThread> = page1
+                    .threads
+                    .iter()
+                    .filter_map(|pt| CatalogThread::from_page_thread(pt, &clean_board))
+                    .collect();
+                vec![CatalogPage { page: 1, threads }]
+            }
+            Err(e) => return Err(e),
+        };
 
         self.download_catalog_thumbnails(store, &clean_board, &catalog);
         Ok(catalog)
@@ -1788,30 +2326,69 @@ impl ChanClient {
             }
 
             for p in posts {
-                if p.has_file()
-                    && client
-                        .resolve_thread_thumbnail(store_cloned.as_ref(), &b, thread_no, &p)
-                        .is_none()
-                {
-                    let _ = client
-                        .download_thread_post_thumbnail(
-                            &b,
-                            thread_no,
-                            op_time,
-                            &p,
-                            from_ext_archive,
-                            store_cloned.as_ref(),
-                        )
-                        .await;
+                let eff_b = ArchiveStore::clean_board(p.effective_board(&b));
+                for att in p.effective_attachments().iter() {
+                    let already_has_thumb = match store_cloned.as_ref() {
+                        Some(s) => s
+                            .resolve_attachment_thumbnail(&eff_b, thread_no, p.time, att)
+                            .is_some(),
+                        None => client.peek_ephemeral_media_ref(&att.thumb).is_some(),
+                    };
+                    if !already_has_thumb {
+                        if att.index == 0 {
+                            let _ = client
+                                .download_thread_post_thumbnail(
+                                    &eff_b,
+                                    thread_no,
+                                    op_time,
+                                    &p,
+                                    from_ext_archive,
+                                    store_cloned.as_ref(),
+                                )
+                                .await;
+                        } else {
+                            let t_url =
+                                att.resolved_thumb_url(&client.site, &eff_b, p.custom_spoiler);
+                            let stem = att.thumb_stem();
+                            let fname = match Self::url_known_thumb_ext(&t_url) {
+                                Some(ext) => format!("{stem}{ext}"),
+                                None => stem,
+                            };
+                            let _ = client
+                                .download_and_save_thumbnail(
+                                    &eff_b,
+                                    thread_no,
+                                    op_time,
+                                    &t_url,
+                                    &fname,
+                                    store_cloned.as_ref(),
+                                )
+                                .await;
+                        }
+                    }
                 }
 
-                if !from_ext_archive
-                    && let Some(code) = &p.country
-                    && client.resolve_flag(store_cloned.as_ref(), code).is_none()
-                {
-                    let _ = client
-                        .download_and_save_flag(code, store_cloned.as_ref())
-                        .await;
+                if !from_ext_archive {
+                    if let Some(ref f_override) = p.flag_url_override {
+                        if client
+                            .resolve_flag(store_cloned.as_ref(), f_override)
+                            .is_none()
+                        {
+                            let _ = client
+                                .download_and_save_flag_with_url(
+                                    f_override,
+                                    Some(f_override),
+                                    store_cloned.as_ref(),
+                                )
+                                .await;
+                        }
+                    } else if let Some(code) = &p.country
+                        && client.resolve_flag(store_cloned.as_ref(), code).is_none()
+                    {
+                        let _ = client
+                            .download_and_save_flag(code, store_cloned.as_ref())
+                            .await;
+                    }
                 }
             }
             client.tracker.active_count.fetch_sub(1, Ordering::SeqCst);
@@ -1847,27 +2424,39 @@ impl ChanClient {
 
         self.spawn_background_download(async move {
             for thread in index_threads {
-                let Some(op) = thread.op() else { continue };
-                let ym = ArchiveStore::year_month_from_timestamp(op.time);
-                if let Some(ref s) = store_cloned {
-                    let thumb_dir = s.board_index_thumbnails_dir(&b, &ym);
-                    let media_dir = s.board_index_media_dir(&b, &ym);
-                    let _ = std::fs::create_dir_all(&thumb_dir);
-                    let _ = std::fs::create_dir_all(&media_dir);
-                }
-
                 for p in thread.posts {
-                    if p.has_file() {
-                        let tim = p.tim.unwrap_or(p.no);
-                        let fname = format!("{}s.jpg", tim);
-                        if client
-                            .resolve_board_thumbnail(store_cloned.as_ref(), &b, &p)
-                            .is_none()
-                            && let Some(t_url) = p.thumbnail_url(&site, &b)
-                        {
+                    let eff_b = ArchiveStore::clean_board(p.effective_board(&b));
+                    let ym = ArchiveStore::year_month_from_timestamp(p.time);
+                    if let Some(ref s) = store_cloned {
+                        let thumb_dir = s.board_index_thumbnails_dir(&eff_b, &ym);
+                        let media_dir = s.board_index_media_dir(&eff_b, &ym);
+                        let _ = std::fs::create_dir_all(&thumb_dir);
+                        let _ = std::fs::create_dir_all(&media_dir);
+                    }
+                    for att in p.effective_attachments().iter() {
+                        let b_ref = MediaRef::BoardThumbnail {
+                            site: Some(site.id.clone()),
+                            board: eff_b.clone(),
+                            post_time: p.time,
+                            thumb_stem: att.thumb_stem(),
+                        };
+                        let already_present = match store_cloned.as_ref() {
+                            Some(s) => s
+                                .board_index_thumbnails_dir(&eff_b, &ym)
+                                .exists()
+                                && s.peek_media_ref(&b_ref).is_some(),
+                            None => client.peek_ephemeral_media_ref(&b_ref).is_some(),
+                        };
+                        if !already_present {
+                            let t_url = att.resolved_thumb_url(&site, &eff_b, p.custom_spoiler);
+                            let stem = att.thumb_stem();
+                            let fname = match Self::url_known_thumb_ext(&t_url) {
+                                Some(ext) => format!("{stem}{ext}"),
+                                None => stem,
+                            };
                             let _ = client
                                 .download_and_save_board_thumbnail(
-                                    &b,
+                                    &eff_b,
                                     &ym,
                                     &t_url,
                                     &fname,
@@ -1877,7 +2466,20 @@ impl ChanClient {
                         }
                     }
 
-                    if let Some(code) = &p.country
+                    if let Some(ref f_override) = p.flag_url_override {
+                        if client
+                            .resolve_flag(store_cloned.as_ref(), f_override)
+                            .is_none()
+                        {
+                            let _ = client
+                                .download_and_save_flag_with_url(
+                                    f_override,
+                                    Some(f_override),
+                                    store_cloned.as_ref(),
+                                )
+                                .await;
+                        }
+                    } else if let Some(code) = &p.country
                         && client.resolve_flag(store_cloned.as_ref(), code).is_none()
                     {
                         let _ = client
@@ -1910,28 +2512,28 @@ impl ChanClient {
         self.spawn_background_download(async move {
             for page in pages {
                 for thread in page.threads {
-                    if let Some(tim) = thread.tim {
+                    if let (Some(stem), Some(t_url)) = (
+                        thread.thumb_stem(),
+                        thread.thumbnail_url(&site, thread.effective_board(&b)),
+                    ) {
+                        let eff_b = ArchiveStore::clean_board(thread.effective_board(&b));
                         let ym = ArchiveStore::year_month_from_timestamp(thread.time);
                         if let Some(ref s) = store_cloned {
-                            let _ = std::fs::create_dir_all(s.board_index_thumbnails_dir(&b, &ym));
+                            let _ = std::fs::create_dir_all(s.board_index_thumbnails_dir(&eff_b, &ym));
                         }
-                        let fname = format!("{}s.jpg", tim);
+                        let fname = match Self::url_known_thumb_ext(&t_url) {
+                            Some(ext) => format!("{stem}{ext}"),
+                            None => stem.clone(),
+                        };
+                        let c_ref = thread.thumb_ref(&eff_b);
                         let already_present = match store_cloned.as_ref() {
-                            Some(s) => {
-                                let p = s.board_index_thumbnails_dir(&b, &ym).join(&fname);
-                                s.is_valid_media(&p)
-                            }
-                            None => {
-                                let k =
-                                    client.scoped_board_thumbnail_filename_key(&b, &ym, &fname);
-                                client.has_valid_private_media(&k)
-                            }
+                            Some(s) => s.peek_media_ref(&c_ref).is_some(),
+                            None => client.peek_ephemeral_media_ref(&c_ref).is_some(),
                         };
                         if !already_present {
-                            let t_url = site.thumbnail_url(&b, tim);
                             let _ = client
                                 .download_and_save_board_thumbnail(
-                                    &b,
+                                    &eff_b,
                                     &ym,
                                     &t_url,
                                     &fname,
@@ -1973,7 +2575,7 @@ impl ChanClient {
         priority: RequestPriority,
         archive_source_domain: Option<&str>,
     ) -> Result<MediaKey, ApiError> {
-        let HttpTransport::Reqwest(ref client) = self.transport else {
+        let HttpTransport::Reqwest { ref client, .. } = self.transport else {
             return Err(ApiError::InvalidFormat(
                 "Offline fixture transport".to_string(),
             ));
@@ -2013,7 +2615,23 @@ impl ChanClient {
                 Ok(res) => {
                     let status = res.status();
                     if status.is_success() {
-                        self.ingest_response_cookies_from_headers(url, res.headers(), true);
+                        let headers = res.headers().clone();
+                        if headers
+                            .get("x-powblock-status")
+                            .and_then(|v| v.to_str().ok())
+                            .is_some_and(|v| v.trim().eq_ignore_ascii_case("required"))
+                        {
+                            self.ingest_response_cookies_from_headers(url, &headers, false);
+                            drop(permit);
+                            let domain = self.cookie_domain_for_url(url);
+                            self.cookie_store.mark_cf_challenged(&domain);
+                            return Err(ApiError::CloudflareChallenge {
+                                domain,
+                                url: url.to_string(),
+                                message: format!("HTTP {status} POWBlock challenge"),
+                            });
+                        }
+                        self.ingest_response_cookies_from_headers(url, &headers, true);
                         let bytes = res.bytes().await.map_err(|e| {
                             ApiError::InvalidFormat(format!("Failed reading response stream: {}", e))
                         })?;
@@ -2021,12 +2639,34 @@ impl ChanClient {
                         self.rate_limiter.record_success(&origin);
                         match (dest, store) {
                             (MediaKey::Disk(path), Some(s)) => {
-                                s.write_media_file(path, &bytes)
-                                    .map_err(ApiError::InvalidFormat)?;
+                                let written_path = if path.extension().is_none()
+                                    && let (Some(parent), Some(stem)) =
+                                        (path.parent(), path.file_name().and_then(|n| n.to_str()))
+                                {
+                                    s.write_sniffed_thumbnail(parent, stem, &bytes)
+                                        .map_err(ApiError::InvalidFormat)?
+                                } else {
+                                    s.write_media_file(path, &bytes)
+                                        .map_err(ApiError::InvalidFormat)?;
+                                    path.clone()
+                                };
                                 self.mark_media_updated(Some(s));
+                                return Ok(MediaKey::Disk(written_path));
                             }
-                            (MediaKey::Ephemeral(_), _) => {
-                                self.store_private_media(dest.clone(), bytes.to_vec());
+                            (MediaKey::Ephemeral(raw), _) => {
+                                let final_key = if Path::new(raw).extension().is_none() {
+                                    let ext = ArchiveStore::sniff_media_extension(&bytes)
+                                        .ok_or_else(|| {
+                                            ApiError::InvalidFormat(
+                                                "Unrecognized media magic bytes".to_string(),
+                                            )
+                                        })?;
+                                    MediaKey::ephemeral(format!("{raw}{ext}"))
+                                } else {
+                                    dest.clone()
+                                };
+                                self.store_private_media(final_key.clone(), bytes.to_vec());
+                                return Ok(final_key);
                             }
                             (MediaKey::Disk(_), None) => {
                                 return Err(ApiError::InvalidFormat(
@@ -2034,7 +2674,6 @@ impl ChanClient {
                                 ));
                             }
                         }
-                        return Ok(dest.clone());
                     } else if status == reqwest::StatusCode::FORBIDDEN
                         || status == reqwest::StatusCode::SERVICE_UNAVAILABLE
                     {
@@ -2234,9 +2873,22 @@ impl ChanClient {
         from_external_archive: bool,
         store: Option<&ArchiveStore>,
     ) -> Result<MediaKey, ApiError> {
-        let clean_board = ArchiveStore::clean_board(board);
-        let tim = post.tim.unwrap_or(post.no);
-        let thumb_fname = format!("{tim}s.jpg");
+        let clean_board = ArchiveStore::clean_board(post.effective_board(board));
+        let atts = post.effective_attachments();
+        let thumb_fname = match atts.first() {
+            Some(att) => {
+                let stem = att.thumb_stem();
+                let t_url = att.resolved_thumb_url(&self.site, &clean_board, post.custom_spoiler);
+                match Self::url_known_thumb_ext(&t_url) {
+                    Some(ext) => format!("{stem}{ext}"),
+                    None => stem,
+                }
+            }
+            None => {
+                let tim = post.tim.unwrap_or(post.no);
+                format!("{tim}s.jpg")
+            }
+        };
 
         if let Some(existing) = self.resolve_thread_thumbnail(store, &clean_board, thread_no, post)
         {
@@ -2277,33 +2929,40 @@ impl ChanClient {
             return Ok(key);
         }
 
-        // Fallback across enabled ExternalArchives for this board
-        for provider in self
-            .external_archives()
-            .iter()
-            .filter(|p| p.covers_board(&clean_board))
-        {
-            let origin = RateLimitOrigin::external_archive(&provider.domain);
-            let url = provider.foolfuuka_post_url(&clean_board, post.no);
-            if let TransportOutcome::Ok(body) = self
-                .send_conditional_get_with_origin(&origin, &url, None, RequestPriority::Background)
-                .await
-                && let Ok(lookup) = parse_foolfuuka_post_response(&body, &clean_board)
-                && let Some(ref alt_thumb) = lookup.post.archive_thumb_url
-                && post.archive_thumb_url.as_ref() != Some(alt_thumb)
-                && let Ok(key) = self
-                    .download_and_save_thumbnail_with_source(
-                        &clean_board,
-                        thread_no,
-                        op_time,
-                        alt_thumb,
-                        &thumb_fname,
-                        store,
-                        Some(&provider.domain),
+        // Fallback across enabled ExternalArchives for this board (4chan only)
+        if self.site.dialect == ChanDialect::FourChan {
+            for provider in self
+                .external_archives()
+                .iter()
+                .filter(|p| p.covers_board(&clean_board))
+            {
+                let origin = RateLimitOrigin::external_archive(&provider.domain);
+                let url = provider.foolfuuka_post_url(&clean_board, post.no);
+                if let TransportOutcome::Ok(body) = self
+                    .send_conditional_get_with_origin(
+                        &origin,
+                        &url,
+                        None,
+                        RequestPriority::Background,
                     )
                     .await
-            {
-                return Ok(key);
+                    && let Ok(lookup) = parse_foolfuuka_post_response(&body, &clean_board)
+                    && let Some(ref alt_thumb) = lookup.post.archive_thumb_url
+                    && post.archive_thumb_url.as_ref() != Some(alt_thumb)
+                    && let Ok(key) = self
+                        .download_and_save_thumbnail_with_source(
+                            &clean_board,
+                            thread_no,
+                            op_time,
+                            alt_thumb,
+                            &thumb_fname,
+                            store,
+                            Some(&provider.domain),
+                        )
+                        .await
+                {
+                    return Ok(key);
+                }
             }
         }
 
@@ -2325,7 +2984,7 @@ impl ChanClient {
         from_external_archive: bool,
         store: Option<&ArchiveStore>,
     ) -> Result<MediaKey, ApiError> {
-        let clean_board = ArchiveStore::clean_board(board);
+        let clean_board = ArchiveStore::clean_board(post.effective_board(board));
         if let Some(existing) = self.resolve_thread_media(store, &clean_board, thread_no, post) {
             return Ok(existing);
         }
@@ -2351,9 +3010,13 @@ impl ChanClient {
         }
 
         if !from_external_archive && post.archive_media_url.is_none() {
-            let tim = post.tim.unwrap_or(post.no);
-            let ext = post.ext.as_deref().unwrap_or(".jpg");
-            let site_url = self.site.image_url(&clean_board, tim, ext);
+            let site_url = post
+                .image_url(&self.site, &clean_board)
+                .unwrap_or_else(|| {
+                    let tim = post.tim.unwrap_or(post.no);
+                    let ext = post.ext.as_deref().unwrap_or(".jpg");
+                    self.site.image_url(&clean_board, tim, ext)
+                });
             if let Ok(key) = self
                 .download_and_save_original(
                     &clean_board,
@@ -2369,39 +3032,41 @@ impl ChanClient {
             }
         }
 
-        // Consult enabled `files`-capable ExternalArchives for this board
-        for provider in self
-            .external_archives()
-            .iter()
-            .filter(|p| p.covers_files(&clean_board))
-        {
-            let origin = RateLimitOrigin::external_archive(&provider.domain);
-            let url = provider.foolfuuka_post_url(&clean_board, post.no);
-            if let TransportOutcome::Ok(body) = self
-                .send_conditional_get_with_origin(
-                    &origin,
-                    &url,
-                    None,
-                    RequestPriority::Interactive,
-                )
-                .await
-                && let Ok(lookup) = parse_foolfuuka_post_response(&body, &clean_board)
-                && let Some(ref alt_media) = lookup.post.archive_media_url
-                && !alt_media.is_empty()
-                && post.archive_media_url.as_ref() != Some(alt_media)
-                && let Ok(key) = self
-                    .download_and_save_original_with_source(
-                        &clean_board,
-                        thread_no,
-                        eff_op_time,
-                        alt_media,
-                        &filename,
-                        store,
-                        Some(&provider.domain),
+        // Consult enabled `files`-capable ExternalArchives for this board (4chan only)
+        if self.site.dialect == ChanDialect::FourChan {
+            for provider in self
+                .external_archives()
+                .iter()
+                .filter(|p| p.covers_files(&clean_board))
+            {
+                let origin = RateLimitOrigin::external_archive(&provider.domain);
+                let url = provider.foolfuuka_post_url(&clean_board, post.no);
+                if let TransportOutcome::Ok(body) = self
+                    .send_conditional_get_with_origin(
+                        &origin,
+                        &url,
+                        None,
+                        RequestPriority::Interactive,
                     )
                     .await
-            {
-                return Ok(key);
+                    && let Ok(lookup) = parse_foolfuuka_post_response(&body, &clean_board)
+                    && let Some(ref alt_media) = lookup.post.archive_media_url
+                    && !alt_media.is_empty()
+                    && post.archive_media_url.as_ref() != Some(alt_media)
+                    && let Ok(key) = self
+                        .download_and_save_original_with_source(
+                            &clean_board,
+                            thread_no,
+                            eff_op_time,
+                            alt_media,
+                            &filename,
+                            store,
+                            Some(&provider.domain),
+                        )
+                        .await
+                {
+                    return Ok(key);
+                }
             }
         }
 
@@ -2509,25 +3174,49 @@ impl ChanClient {
         res
     }
 
-    /// Downloads and saves a country flag icon into `{storage_dir}/flags/{code}.gif`
+    /// Downloads and saves a country or custom poster flag icon into `{storage_dir}/{site}/flags/`
     /// (or `private_bytes` when `store` is `None`).
     pub async fn download_and_save_flag(
         &self,
         code: &str,
         store: Option<&ArchiveStore>,
     ) -> Result<MediaKey, ApiError> {
+        self.download_and_save_flag_with_url(code, None, store).await
+    }
+
+    pub async fn download_and_save_flag_with_url(
+        &self,
+        code_or_id: &str,
+        url_override: Option<&str>,
+        store: Option<&ArchiveStore>,
+    ) -> Result<MediaKey, ApiError> {
+        if let Some(existing) = self.resolve_flag(store, code_or_id) {
+            return Ok(existing);
+        }
+        let slug = sanitize_flag_id(code_or_id);
+        if slug.is_empty() {
+            return Err(ApiError::InvalidFormat("Empty flag identifier".to_string()));
+        }
+        if let Some(override_path) = url_override.filter(|s| !s.trim().is_empty()) {
+            let full_url = self.site.resolve_media_or_static_url(override_path);
+            let stem_dest = match store {
+                Some(s) => MediaKey::Disk(s.flags_dir().join(&slug)),
+                None => self.wrap_scoped_ephemeral(MediaKey::ephemeral(format!("flags/{slug}"))),
+            };
+            return self.download_bytes(&full_url, &stem_dest, store, 1).await;
+        }
         let flag_key = match store {
-            Some(s) => MediaKey::Disk(s.country_flag_path(code)),
-            None => self.scoped_flag_key(code),
+            Some(s) => MediaKey::Disk(s.country_flag_path(code_or_id)),
+            None => self.scoped_flag_key(code_or_id),
         };
         if self.is_valid_media(store, &flag_key) {
             return Ok(flag_key);
         }
-        let url1 = self.site.country_flag_url(code);
+        let url1 = self.site.country_flag_url(code_or_id);
         match self.download_bytes(&url1, &flag_key, store, 1).await {
             Ok(p) => Ok(p),
             Err(_) => {
-                let url2 = self.site.troll_flag_url(code);
+                let url2 = self.site.troll_flag_url(code_or_id);
                 self.download_bytes(&url2, &flag_key, store, 1).await
             }
         }
@@ -2550,9 +3239,9 @@ impl ChanClient {
                 );
                 super::posting::parse_captcha_json(&json)
             }
-            HttpTransport::Reqwest(client) => {
+            HttpTransport::Reqwest { client, .. } => {
                 self.rate_limiter
-                    .acquire_api_slot(&RateLimitOrigin::ChanSite, RequestPriority::Interactive)
+                    .acquire_api_slot(&self.site_rate_limit_origin(), RequestPriority::Interactive)
                     .await;
                 log_web_request("GET", &url);
                 let eff_ua = self.effective_user_agent_for_url(&url);
@@ -2605,15 +3294,510 @@ impl ChanClient {
         }
     }
 
-    /// Submits a new thread (`resto == 0`) or reply (`resto > 0`) to `{sys_base}/{board}/post`.
-    pub async fn submit_post(
+    fn read_stored_cookie_for_site(&self, cookie_name: &str) -> Option<String> {
+        let dom = self.site.primary_cookie_domain();
+        let allow_acct = self.cookie_store.use_account_cookies_in_private_tabs();
+        let is_priv = self.is_private_scope;
+        self.cookie_store.read(|store| {
+            if is_priv
+                && let Some(ov) = store.private_overlay.get(&dom)
+                && let Some(c) = ov.get(cookie_name)
+            {
+                return Some(c.value.clone());
+            }
+            store
+                .origins
+                .get(&dom)
+                .and_then(|jar| jar.cookies.get(cookie_name))
+                .filter(|c| !is_priv || c.class == bough_core::CookieClass::Access || allow_acct)
+                .map(|c| c.value.clone())
+        })
+    }
+
+    /// Fetches a LynxChan 6-character distorted image CAPTCHA (`GET /captcha.js`), capturing
+    /// `Set-Cookie: captchaid=...` on the `302 Found` redirect before fetching `Location: /.global/captchas/{id}`.
+    pub async fn fetch_lynxchan_captcha(
         &self,
-        post_req: &super::posting::PostSubmissionRequest,
-    ) -> Result<super::posting::PostSubmissionOutcome, String> {
-        let url = self.site.post_url(&post_req.board);
-        let (content_type, body_bytes) = super::posting::build_multipart_post_body(post_req)?;
+    ) -> Result<super::posting::ImageTextCaptcha, super::posting::PostWriteError> {
+        use super::lynxchan::extract_captcha_id_from_redirect_or_cookies;
+        use super::posting::{ImageTextCaptcha, PostWriteError};
+
+        let url = self.site.lynxchan_captcha_url();
+        match &self.transport {
+            HttpTransport::Fixture => {
+                let set_cookies =
+                    vec!["captchaid=65f0a1b2c3d4e5f601234567fixture_session; Path=/".to_string()];
+                self.cookie_store.ingest_set_cookie_headers_for_url(
+                    &url,
+                    &set_cookies,
+                    true,
+                    self.is_private_scope,
+                );
+                Ok(ImageTextCaptcha {
+                    captcha_id: "65f0a1b2c3d4e5f601234567fixture_session".to_string(),
+                    image_bytes: VALID_1X1_PNG.to_vec(),
+                    width: 300,
+                    height: 100,
+                    ttl_secs: 300,
+                    pre_solved: false,
+                    set_cookies,
+                })
+            }
+            HttpTransport::Reqwest {
+                client,
+                no_redirect,
+            } => {
+                self.rate_limiter
+                    .acquire_api_slot(&self.site_rate_limit_origin(), RequestPriority::Interactive)
+                    .await;
+                log_web_request("GET", &url);
+                let eff_ua = self.effective_user_agent_for_url(&url);
+                let eff_cookies = self.effective_cookie_header_for_url(&url);
+                let mut req = no_redirect
+                    .get(&url)
+                    .header("User-Agent", &eff_ua)
+                    .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                    .header("Referer", self.site.board_referer_url(""));
+                if let Some(ref cookies) = eff_cookies
+                    && !cookies.trim().is_empty()
+                {
+                    req = req.header("Cookie", cookies.as_str());
+                }
+                let resp = req.send().await.map_err(|e| {
+                    log_web_error("GET", &url, &e);
+                    PostWriteError::Message(format!("Failed to load /captcha.js: {e}"))
+                })?;
+                let status = resp.status();
+                let headers = resp.headers().clone();
+                log_web_response("GET", &url, status);
+                let mut set_cookies: Vec<String> = headers
+                    .get_all(reqwest::header::SET_COOKIE)
+                    .iter()
+                    .filter_map(|v| v.to_str().ok().map(str::to_string))
+                    .collect();
+
+                if status.is_redirection() {
+                    self.ingest_response_cookies_from_headers(&url, &headers, true);
+                    let location = headers
+                        .get(reqwest::header::LOCATION)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    let Some(loc_str) = location.as_deref().filter(|s| !s.trim().is_empty()) else {
+                        return Err(PostWriteError::Message(
+                            "/captcha.js redirect missing Location header".to_string(),
+                        ));
+                    };
+                    let img_url = self.site.resolve_media_or_static_url(loc_str);
+                    log_web_request("GET", &img_url);
+                    let img_cookies = self.effective_cookie_header_for_url(&img_url);
+                    let mut img_req = client
+                        .get(&img_url)
+                        .header("User-Agent", &eff_ua)
+                        .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                        .header("Referer", self.site.board_referer_url(""));
+                    if let Some(ref cookies) = img_cookies
+                        && !cookies.trim().is_empty()
+                    {
+                        img_req = img_req.header("Cookie", cookies.as_str());
+                    }
+                    let img_resp = img_req.send().await.map_err(|e| {
+                        log_web_error("GET", &img_url, &e);
+                        PostWriteError::Message(format!("Failed to fetch CAPTCHA image: {e}"))
+                    })?;
+                    let img_status = img_resp.status();
+                    let img_headers = img_resp.headers().clone();
+                    log_web_response("GET", &img_url, img_status);
+                    for v in img_headers.get_all(reqwest::header::SET_COOKIE) {
+                        if let Ok(s) = v.to_str() {
+                            set_cookies.push(s.to_string());
+                        }
+                    }
+                    let img_bytes_raw = img_resp.bytes().await.map_err(|e| {
+                        PostWriteError::Message(format!("Failed to read CAPTCHA image bytes: {e}"))
+                    })?;
+                    let probe_str = String::from_utf8_lossy(
+                        &img_bytes_raw[..img_bytes_raw.len().min(2048)],
+                    );
+                    if Self::is_cloudflare_challenge_response(img_status, &img_headers, &probe_str)
+                    {
+                        self.ingest_response_cookies_from_headers(&img_url, &img_headers, false);
+                        let domain = self.cookie_domain_for_url(&img_url);
+                        self.cookie_store.mark_cf_challenged(&domain);
+                        return Err(PostWriteError::BrowserClearanceRequired {
+                            domain,
+                            open_url: self.site.html_base_url(),
+                            message: "Anti-bot challenge (POWBlock / Cloudflare) blocked /captcha.js."
+                                .to_string(),
+                        });
+                    }
+                    if !img_status.is_success() {
+                        return Err(PostWriteError::Message(format!(
+                            "Failed to load CAPTCHA image (HTTP {img_status})"
+                        )));
+                    }
+                    self.ingest_response_cookies_from_headers(&img_url, &img_headers, true);
+                    let image_bytes = img_bytes_raw.to_vec();
+                    let (width, height) = image::load_from_memory(&image_bytes)
+                        .map(|img| (img.width().max(1), img.height().max(1)))
+                        .unwrap_or((300, 100));
+                    let captcha_id =
+                        extract_captcha_id_from_redirect_or_cookies(Some(loc_str), &set_cookies);
+                    return Ok(ImageTextCaptcha {
+                        captcha_id,
+                        image_bytes,
+                        width,
+                        height,
+                        ttl_secs: 300,
+                        pre_solved: false,
+                        set_cookies,
+                    });
+                }
+
+                let raw_bytes = resp.bytes().await.map_err(|e| {
+                    PostWriteError::Message(format!("Failed to read /captcha.js body: {e}"))
+                })?;
+                let probe_str =
+                    String::from_utf8_lossy(&raw_bytes[..raw_bytes.len().min(2048)]);
+                if Self::is_cloudflare_challenge_response(status, &headers, &probe_str) {
+                    self.ingest_response_cookies_from_headers(&url, &headers, false);
+                    let domain = self.cookie_domain_for_url(&url);
+                    self.cookie_store.mark_cf_challenged(&domain);
+                    return Err(PostWriteError::BrowserClearanceRequired {
+                        domain,
+                        open_url: self.site.html_base_url(),
+                        message: "Anti-bot challenge (POWBlock / Cloudflare) blocked /captcha.js."
+                            .to_string(),
+                    });
+                }
+                if !status.is_success() {
+                    return Err(PostWriteError::Message(format!(
+                        "/captcha.js failed with HTTP {status}"
+                    )));
+                }
+                self.ingest_response_cookies_from_headers(&url, &headers, true);
+                let image_bytes = raw_bytes.to_vec();
+                let (width, height) = image::load_from_memory(&image_bytes)
+                    .map(|img| (img.width().max(1), img.height().max(1)))
+                    .unwrap_or((300, 100));
+                let captcha_id = extract_captcha_id_from_redirect_or_cookies(None, &set_cookies);
+                Ok(ImageTextCaptcha {
+                    captcha_id,
+                    image_bytes,
+                    width,
+                    height,
+                    ttl_secs: 300,
+                    pre_solved: false,
+                    set_cookies,
+                })
+            }
+        }
+    }
+
+    /// Pre-validates a LynxChan 6-character CAPTCHA answer via `POST /solveCaptcha.js?json=1`.
+    pub async fn solve_lynxchan_captcha(
+        &self,
+        captcha_id: &str,
+        answer: &str,
+    ) -> Result<Vec<String>, super::posting::PostWriteError> {
+        use super::lynxchan::{build_lynxchan_multipart_fields, parse_lynxchan_form_status};
+        use super::posting::PostWriteError;
+
+        let url = self.site.lynxchan_solve_captcha_url();
+        let eff_id = self
+            .read_stored_cookie_for_site("captchaid")
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| captcha_id.trim().to_string());
+        let (content_type, body_bytes) = build_lynxchan_multipart_fields(&[
+            ("captchaId", eff_id.as_str()),
+            ("answer", answer.trim()),
+        ]);
 
         match &self.transport {
+            HttpTransport::Fixture => {
+                if answer.trim().is_empty() || answer.trim().eq_ignore_ascii_case("wrong") {
+                    return Err(PostWriteError::Message("Wrong captcha.".to_string()));
+                }
+                Ok(Vec::new())
+            }
+            HttpTransport::Reqwest { client, .. } => {
+                self.rate_limiter
+                    .acquire_api_slot(&self.site_rate_limit_origin(), RequestPriority::Interactive)
+                    .await;
+                log_web_request("POST", &url);
+                let eff_ua = self.effective_user_agent_for_url(&url);
+                let eff_cookies = self.effective_cookie_header_for_url(&url);
+                let mut req = client
+                    .post(&url)
+                    .header("User-Agent", eff_ua)
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("Content-Type", content_type)
+                    .header("Origin", self.site.site_origin_url())
+                    .header("Referer", self.site.board_referer_url(""))
+                    .body(body_bytes);
+                if let Some(ref cookies) = eff_cookies
+                    && !cookies.trim().is_empty()
+                {
+                    req = req.header("Cookie", cookies.as_str());
+                }
+                let resp = req.send().await.map_err(|e| {
+                    log_web_error("POST", &url, &e);
+                    PostWriteError::Message(format!("solveCaptcha.js failed: {e}"))
+                })?;
+                let status = resp.status();
+                let headers = resp.headers().clone();
+                log_web_response("POST", &url, status);
+                let set_cookies: Vec<String> = headers
+                    .get_all(reqwest::header::SET_COOKIE)
+                    .iter()
+                    .filter_map(|v| v.to_str().ok().map(str::to_string))
+                    .collect();
+                let body = resp.text().await.map_err(|e| {
+                    PostWriteError::Message(format!("Failed to read solveCaptcha.js response: {e}"))
+                })?;
+                let domain = self.cookie_domain_for_url(&url);
+                if Self::is_cloudflare_challenge_response(status, &headers, &body) {
+                    self.ingest_response_cookies_from_headers(&url, &headers, false);
+                    self.cookie_store.mark_cf_challenged(&domain);
+                    return Err(PostWriteError::BrowserClearanceRequired {
+                        domain,
+                        open_url: self.site.html_base_url(),
+                        message: "Anti-bot challenge blocked solveCaptcha.js.".to_string(),
+                    });
+                }
+                self.ingest_response_cookies_from_headers(&url, &headers, status.is_success());
+                let existing_bypass = self.read_stored_cookie_for_site("bypass");
+                let _ = parse_lynxchan_form_status(
+                    &body,
+                    &domain,
+                    &self.site.html_base_url(),
+                    existing_bypass.as_deref(),
+                )?;
+                Ok(set_cookies)
+            }
+        }
+    }
+
+    /// Renews a LynxChan `bypass` cookie via `POST /renewBypass.js?json=1` using a solved `/captcha.js` answer.
+    /// Never solves attack-mode PoW (`bypass.len() > 372`), returning [`super::posting::BypassRenewOutcome::RequiresBrowserPow`].
+    pub async fn renew_lynxchan_bypass(
+        &self,
+        captcha_answer: &str,
+    ) -> Result<super::posting::BypassRenewOutcome, super::posting::PostWriteError> {
+        use super::lynxchan::{
+            build_lynxchan_multipart_fields, extract_cookie_value_from_set_cookies,
+            parse_lynxchan_form_status,
+        };
+        use super::posting::{BypassRenewOutcome, PostWriteError};
+
+        let url = self.site.lynxchan_renew_bypass_url();
+        let (content_type, body_bytes) =
+            build_lynxchan_multipart_fields(&[("captcha", captcha_answer.trim())]);
+
+        match &self.transport {
+            HttpTransport::Fixture => {
+                if captcha_answer.trim().is_empty()
+                    || captcha_answer.trim().eq_ignore_ascii_case("wrong")
+                {
+                    return Err(PostWriteError::Message("Wrong captcha.".to_string()));
+                }
+                let set_cookies =
+                    vec!["bypass=65f0a1b2c3d4e5f601234567fixture_bypass; Path=/".to_string()];
+                self.cookie_store.ingest_set_cookie_headers_for_url(
+                    &url,
+                    &set_cookies,
+                    true,
+                    self.is_private_scope,
+                );
+                Ok(BypassRenewOutcome::Active { set_cookies })
+            }
+            HttpTransport::Reqwest { client, .. } => {
+                self.rate_limiter
+                    .acquire_api_slot(&self.site_rate_limit_origin(), RequestPriority::Interactive)
+                    .await;
+                log_web_request("POST", &url);
+                let eff_ua = self.effective_user_agent_for_url(&url);
+                let eff_cookies = self.effective_cookie_header_for_url(&url);
+                let mut req = client
+                    .post(&url)
+                    .header("User-Agent", eff_ua)
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("Content-Type", content_type)
+                    .header("Origin", self.site.site_origin_url())
+                    .header("Referer", self.site.board_referer_url(""))
+                    .body(body_bytes);
+                if let Some(ref cookies) = eff_cookies
+                    && !cookies.trim().is_empty()
+                {
+                    req = req.header("Cookie", cookies.as_str());
+                }
+                let resp = req.send().await.map_err(|e| {
+                    log_web_error("POST", &url, &e);
+                    PostWriteError::Message(format!("renewBypass.js failed: {e}"))
+                })?;
+                let status = resp.status();
+                let headers = resp.headers().clone();
+                log_web_response("POST", &url, status);
+                let set_cookies: Vec<String> = headers
+                    .get_all(reqwest::header::SET_COOKIE)
+                    .iter()
+                    .filter_map(|v| v.to_str().ok().map(str::to_string))
+                    .collect();
+                let body = resp.text().await.map_err(|e| {
+                    PostWriteError::Message(format!("Failed to read renewBypass.js response: {e}"))
+                })?;
+                let domain = self.cookie_domain_for_url(&url);
+                let open_url = self.site.html_base_url();
+                if Self::is_cloudflare_challenge_response(status, &headers, &body) {
+                    self.ingest_response_cookies_from_headers(&url, &headers, false);
+                    self.cookie_store.mark_cf_challenged(&domain);
+                    return Err(PostWriteError::BrowserClearanceRequired {
+                        domain,
+                        open_url,
+                        message: "Anti-bot challenge blocked renewBypass.js.".to_string(),
+                    });
+                }
+                self.ingest_response_cookies_from_headers(&url, &headers, status.is_success());
+                let _ = parse_lynxchan_form_status(&body, &domain, &open_url, None)?;
+
+                let bypass_val = extract_cookie_value_from_set_cookies(&set_cookies, "bypass")
+                    .or_else(|| self.read_stored_cookie_for_site("bypass"))
+                    .unwrap_or_default();
+                if bypass_val.len() > 372 {
+                    Ok(BypassRenewOutcome::RequiresBrowserPow {
+                        domain,
+                        open_url,
+                        set_cookies,
+                    })
+                } else {
+                    Ok(BypassRenewOutcome::Active { set_cookies })
+                }
+            }
+        }
+    }
+
+    /// Submits a new thread (`resto == 0`) or reply (`resto > 0`), preserving structured
+    /// [`super::posting::PostWriteError`] variants across both `FourChan` and `LynxChan`.
+    pub async fn submit_post_structured(
+        &self,
+        post_req: &super::posting::PostSubmissionRequest,
+    ) -> Result<super::posting::PostSubmissionOutcome, super::posting::PostWriteError> {
+        use super::posting::{PostSubmissionOutcome, PostWriteError};
+
+        if self.site.dialect == ChanDialect::LynxChan {
+            let url = if post_req.resto == 0 {
+                self.site.lynxchan_new_thread_url()
+            } else {
+                self.site.lynxchan_reply_thread_url()
+            };
+            let stored_cap = self.read_stored_cookie_for_site("captchaid");
+            let (content_type, body_bytes) =
+                super::lynxchan::build_lynxchan_multipart_post_body(post_req, stored_cap.as_deref())?;
+
+            return match &self.transport {
+                HttpTransport::Fixture => {
+                    if post_req.comment.trim().is_empty()
+                        && post_req.effective_attachments().is_empty()
+                    {
+                        return Err(PostWriteError::Message(
+                            "Message or file required.".to_string(),
+                        ));
+                    }
+                    if post_req.resto == 0 && post_req.comment.trim().is_empty() {
+                        return Err(PostWriteError::Message(
+                            "Message is mandatory on new threads.".to_string(),
+                        ));
+                    }
+                    if post_req.captcha_response.trim().eq_ignore_ascii_case("wrong") {
+                        return Err(PostWriteError::Message("Wrong captcha.".to_string()));
+                    }
+                    let id = if post_req.resto == 0 {
+                        888_001
+                    } else {
+                        post_req.resto.saturating_add(42)
+                    };
+                    let thread_no = if post_req.resto == 0 {
+                        id
+                    } else {
+                        post_req.resto
+                    };
+                    Ok(PostSubmissionOutcome {
+                        board: post_req.board.trim_matches('/').to_string(),
+                        thread_no,
+                        post_no: id,
+                        set_cookies: Vec::new(),
+                    })
+                }
+                HttpTransport::Reqwest { client, .. } => {
+                    self.rate_limiter
+                        .acquire_api_slot(
+                            &self.site_rate_limit_origin(),
+                            RequestPriority::Interactive,
+                        )
+                        .await;
+                    log_web_request("POST", &url);
+                    let eff_ua = self.effective_user_agent_for_url(&url);
+                    let eff_cookies = self.effective_cookie_header_for_url(&url);
+                    let mut req = client
+                        .post(&url)
+                        .header("User-Agent", eff_ua)
+                        .header("Accept", "application/json, text/plain, */*")
+                        .header("Accept-Language", "en-US,en;q=0.9")
+                        .header("Content-Type", content_type)
+                        .header("Origin", self.site.site_origin_url())
+                        .header("Referer", self.site.board_referer_url(&post_req.board))
+                        .body(body_bytes);
+                    if let Some(ref cookies) = eff_cookies
+                        && !cookies.trim().is_empty()
+                    {
+                        req = req.header("Cookie", cookies.as_str());
+                    }
+                    let resp = req.send().await.map_err(|e| {
+                        log_web_error("POST", &url, &e);
+                        PostWriteError::Message(format!("Post submission failed: {e}"))
+                    })?;
+                    let status = resp.status();
+                    let headers = resp.headers().clone();
+                    log_web_response("POST", &url, status);
+                    let set_cookies: Vec<String> = headers
+                        .get_all(reqwest::header::SET_COOKIE)
+                        .iter()
+                        .filter_map(|v| v.to_str().ok().map(str::to_string))
+                        .collect();
+                    let body = resp.text().await.map_err(|e| {
+                        PostWriteError::Message(format!("Failed to read post response: {e}"))
+                    })?;
+                    let domain = self.cookie_domain_for_url(&url);
+                    let open_url = self.site.board_referer_url(&post_req.board);
+                    if Self::is_cloudflare_challenge_response(status, &headers, &body) {
+                        self.ingest_response_cookies_from_headers(&url, &headers, false);
+                        self.cookie_store.mark_cf_challenged(&domain);
+                        return Err(PostWriteError::BrowserClearanceRequired {
+                            domain,
+                            open_url,
+                            message: "Anti-bot challenge (POWBlock / Cloudflare) blocked post submission."
+                                .to_string(),
+                        });
+                    }
+                    self.ingest_response_cookies_from_headers(&url, &headers, status.is_success());
+                    let existing_bypass = self.read_stored_cookie_for_site("bypass");
+                    super::lynxchan::parse_lynxchan_post_response(
+                        &post_req.board,
+                        post_req.resto,
+                        &body,
+                        set_cookies,
+                        &domain,
+                        &open_url,
+                        existing_bypass.as_deref(),
+                    )
+                }
+            };
+        }
+
+        let url = self.site.post_url(&post_req.board);
+        let (content_type, body_bytes) =
+            super::posting::build_multipart_post_body(post_req).map_err(PostWriteError::Message)?;
+
+        let fourchan_res = match &self.transport {
             HttpTransport::Fixture => {
                 if post_req.comment.trim().is_empty()
                     && post_req.file_path.is_none()
@@ -2625,7 +3809,8 @@ impl ChanClient {
                         post_req.resto,
                         err_html,
                         Vec::new(),
-                    );
+                    )
+                    .map_err(PostWriteError::Message);
                 }
                 if post_req.captcha_response.trim().eq_ignore_ascii_case("wrong") {
                     let err_html = r#"<html><body><span id="errmsg">Error: You seem to have mistyped the CAPTCHA. Please try again.</span></body></html>"#;
@@ -2634,7 +3819,8 @@ impl ChanClient {
                         post_req.resto,
                         err_html,
                         Vec::new(),
-                    );
+                    )
+                    .map_err(PostWriteError::Message);
                 }
                 let post_no = if post_req.resto == 0 {
                     999001
@@ -2657,9 +3843,9 @@ impl ChanClient {
                     Vec::new(),
                 )
             }
-            HttpTransport::Reqwest(client) => {
+            HttpTransport::Reqwest { client, .. } => {
                 self.rate_limiter
-                    .acquire_api_slot(&RateLimitOrigin::ChanSite, RequestPriority::Interactive)
+                    .acquire_api_slot(&self.site_rate_limit_origin(), RequestPriority::Interactive)
                     .await;
                 log_web_request("POST", &url);
                 let eff_ua = self.effective_user_agent_for_url(&url);
@@ -2687,7 +3873,7 @@ impl ChanClient {
                 }
                 let resp = req.send().await.map_err(|e| {
                     log_web_error("POST", &url, &e);
-                    format!("Post submission failed: {}", e)
+                    PostWriteError::Message(format!("Post submission failed: {e}"))
                 })?;
                 let status = resp.status();
                 let headers = resp.headers().clone();
@@ -2700,7 +3886,7 @@ impl ChanClient {
                 let html = resp
                     .text()
                     .await
-                    .map_err(|e| format!("Failed to read post response: {}", e))?;
+                    .map_err(|e| PostWriteError::Message(format!("Failed to read post response: {e}")))?;
                 if Self::is_cloudflare_challenge_response(status, &headers, &html) {
                     self.ingest_response_cookies_from_headers(&url, &headers, false);
                     let domain = self.cookie_domain_for_url(&url);
@@ -2715,7 +3901,34 @@ impl ChanClient {
                     set_cookies,
                 )
             }
-        }
+        };
+
+        fourchan_res.map_err(|raw_err| {
+            match crate::model::draft::classify_raw_posting_error(&raw_err, &self.site) {
+                crate::model::draft::QuickReplyErrorKind::EmailVerificationRequired => {
+                    PostWriteError::EmailVerificationRequired { message: raw_err }
+                }
+                crate::model::draft::QuickReplyErrorKind::BrowserClearanceRequired {
+                    domain,
+                    open_url,
+                } => PostWriteError::BrowserClearanceRequired {
+                    domain,
+                    open_url,
+                    message: raw_err,
+                },
+                crate::model::draft::QuickReplyErrorKind::Generic => PostWriteError::Message(raw_err),
+            }
+        })
+    }
+
+    /// Submits a new thread (`resto == 0`) or reply (`resto > 0`) to the configured `ChanSite`.
+    pub async fn submit_post(
+        &self,
+        post_req: &super::posting::PostSubmissionRequest,
+    ) -> Result<super::posting::PostSubmissionOutcome, String> {
+        self.submit_post_structured(post_req)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     /// Authenticates a 4chan Pass Token and PIN against `{sys_base}/auth`.
@@ -2746,9 +3959,9 @@ impl ChanClient {
                     set_cookies,
                 )
             }
-            HttpTransport::Reqwest(client) => {
+            HttpTransport::Reqwest { client, .. } => {
                 self.rate_limiter
-                    .acquire_api_slot(&RateLimitOrigin::ChanSite, RequestPriority::Interactive)
+                    .acquire_api_slot(&self.site_rate_limit_origin(), RequestPriority::Interactive)
                     .await;
                 log_web_request("POST", &url);
                 let eff_ua = self.effective_user_agent_for_url(&url);
@@ -2795,11 +4008,89 @@ impl ChanClient {
         }
     }
 
-    /// Deletes a post or its file attachment via `{sys_base}/{board}/imgboard.php` (`mode=usrdel`).
+    /// Deletes a post or its file attachment (`mode=usrdel` on `FourChan`, `POST /contentActions.js?json=1` on `LynxChan`).
+    #[allow(dead_code)]
     pub async fn delete_post(
         &self,
         del_req: &super::posting::DeletePostRequest,
     ) -> Result<(), String> {
+        self.delete_post_in_thread(del_req, del_req.thread_no).await
+    }
+
+    /// Deletes a post or its file attachment with explicit parent `thread_no` context (`Some(thread_no)` for replies on `LynxChan`).
+    pub async fn delete_post_in_thread(
+        &self,
+        del_req: &super::posting::DeletePostRequest,
+        thread_no: Option<u64>,
+    ) -> Result<(), String> {
+        if self.site.dialect == ChanDialect::LynxChan {
+            let url = self.site.lynxchan_content_actions_url();
+            let (content_type, body_bytes) =
+                super::lynxchan::build_lynxchan_delete_multipart_body(del_req, thread_no);
+
+            return match &self.transport {
+                HttpTransport::Fixture => {
+                    if del_req.password.trim().is_empty() || del_req.password.trim() == "wrong" {
+                        return Err("Could not delete content (wrong password).".to_string());
+                    }
+                    Ok(())
+                }
+                HttpTransport::Reqwest { client, .. } => {
+                    self.rate_limiter
+                        .acquire_api_slot(
+                            &self.site_rate_limit_origin(),
+                            RequestPriority::Interactive,
+                        )
+                        .await;
+                    log_web_request("POST", &url);
+                    let eff_ua = self.effective_user_agent_for_url(&url);
+                    let eff_cookies = self.effective_cookie_header_for_url(&url);
+                    let mut req = client
+                        .post(&url)
+                        .header("User-Agent", eff_ua)
+                        .header("Accept", "application/json, text/plain, */*")
+                        .header("Accept-Language", "en-US,en;q=0.9")
+                        .header("Content-Type", content_type)
+                        .header("Origin", self.site.site_origin_url())
+                        .header("Referer", self.site.board_referer_url(&del_req.board))
+                        .body(body_bytes);
+                    if let Some(ref cookies) = eff_cookies
+                        && !cookies.trim().is_empty()
+                    {
+                        req = req.header("Cookie", cookies.as_str());
+                    }
+                    let resp = req.send().await.map_err(|e| {
+                        log_web_error("POST", &url, &e);
+                        format!("Delete request failed: {e}")
+                    })?;
+                    let status = resp.status();
+                    let headers = resp.headers().clone();
+                    log_web_response("POST", &url, status);
+                    let body = resp
+                        .text()
+                        .await
+                        .map_err(|e| format!("Failed to read contentActions.js response: {e}"))?;
+                    let domain = self.cookie_domain_for_url(&url);
+                    if Self::is_cloudflare_challenge_response(status, &headers, &body) {
+                        self.ingest_response_cookies_from_headers(&url, &headers, false);
+                        self.cookie_store.mark_cf_challenged(&domain);
+                        return Err(format!(
+                            "Anti-bot challenge on {domain} blocked post deletion — import browser cookies in Settings."
+                        ));
+                    }
+                    self.ingest_response_cookies_from_headers(&url, &headers, status.is_success());
+                    super::lynxchan::parse_lynxchan_form_status(
+                        &body,
+                        &domain,
+                        &self.site.board_referer_url(&del_req.board),
+                        None,
+                    )
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+                }
+            };
+        }
+
         let url = self.site.delete_url(&del_req.board);
         let form_body = super::posting::build_delete_form_body(del_req);
 
@@ -2811,9 +4102,9 @@ impl ChanClient {
                 }
                 super::posting::parse_delete_response_html("<html><body></body></html>")
             }
-            HttpTransport::Reqwest(client) => {
+            HttpTransport::Reqwest { client, .. } => {
                 self.rate_limiter
-                    .acquire_api_slot(&RateLimitOrigin::ChanSite, RequestPriority::Interactive)
+                    .acquire_api_slot(&self.site_rate_limit_origin(), RequestPriority::Interactive)
                     .await;
                 log_web_request("POST", &url);
                 let eff_ua = self.effective_user_agent_for_url(&url);
@@ -2859,6 +4150,7 @@ impl ChanClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::api::parse_index_page;
 
     #[test]
     fn test_download_background_methods_never_panic_without_active_tokio_reactor() {

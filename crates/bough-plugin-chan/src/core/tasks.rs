@@ -239,6 +239,7 @@ pub fn resolve_and_fetch_cross_quote(
     force_refresh: bool,
     priority: RequestPriority,
 ) -> PluginTask<Message> {
+    let site_id = repo.site_id().clone();
     PluginTask::perform(
         async move {
             repo.resolve_and_fetch_cross_quote_prepared(
@@ -253,6 +254,7 @@ pub fn resolve_and_fetch_cross_quote(
         },
         move |(board_code, outcome)| Message::CrossQuoteResolved {
             tab_id,
+            site_id,
             child_key,
             board_code,
             post_key,
@@ -267,6 +269,7 @@ pub fn resolve_cross_thread_right_click(
     board_code: String,
     post_key: u64,
 ) -> PluginTask<Message> {
+    let site_id = repo.site_id().clone();
     PluginTask::perform(
         async move {
             repo.resolve_post_thread_no(&board_code, post_key, RequestPriority::Interactive)
@@ -274,6 +277,7 @@ pub fn resolve_cross_thread_right_click(
         },
         move |(board_code, resolved_thread_no)| Message::CrossThreadRightClickResolved {
             source_tab_id,
+            site_id,
             board_code,
             post_key,
             resolved_thread_no,
@@ -330,11 +334,11 @@ pub fn fetch_you_posts_for_tab(
             repo.load_you_posts_for_tab(kind_for_worker, child_threads)
                 .await
         },
-        move |per_board_you_posts| Message::PreparedYouPostsLoaded {
+        move |per_site_board_you_posts| Message::PreparedYouPostsLoaded {
             tab_id,
             expected_kind,
             expected_container_child_ids,
-            per_board_you_posts,
+            per_site_board_you_posts,
         },
     )
 }
@@ -344,15 +348,29 @@ pub fn fetch_archive_threads(
     tab_id: TabId,
     board_code: Option<String>,
 ) -> PluginTask<Message> {
+    fetch_archive_threads_filtered(maint, tab_id, None, board_code)
+}
+
+pub fn fetch_archive_threads_filtered(
+    maint: MaintenanceRepo,
+    tab_id: TabId,
+    site: Option<String>,
+    board_code: Option<String>,
+) -> PluginTask<Message> {
     PluginTask::perform(
         async move {
             tokio::task::spawn_blocking(move || {
-                maint.list_indexed_threads(board_code.as_deref(), Some(1000), None)
+                maint.list_indexed_threads_filtered(
+                    site.as_deref(),
+                    board_code.as_deref(),
+                    Some(1000),
+                    None,
+                )
             })
             .await
             .map_err(|e| e.to_string())?
         },
-        move |result| Message::ArchiveThreadsLoaded { tab_id, result },
+        move |result| Message::ArchiveThreadsFilteredLoaded { tab_id, result },
     )
 }
 
@@ -362,15 +380,29 @@ pub fn rescan_archive_task(
     board_code: Option<String>,
     clean_rebuild: bool,
 ) -> PluginTask<Message> {
+    rescan_archive_filtered_task(maint, tab_id, None, board_code, clean_rebuild)
+}
+
+pub fn rescan_archive_filtered_task(
+    maint: MaintenanceRepo,
+    tab_id: TabId,
+    site: Option<String>,
+    board_code: Option<String>,
+    clean_rebuild: bool,
+) -> PluginTask<Message> {
     PluginTask::perform(
         async move {
             tokio::task::spawn_blocking(move || {
-                maint.rescan_and_list_indexed_threads(board_code.as_deref(), clean_rebuild)
+                maint.rescan_and_list_indexed_threads_filtered(
+                    site.as_deref(),
+                    board_code.as_deref(),
+                    clean_rebuild,
+                )
             })
             .await
             .map_err(|e| e.to_string())?
         },
-        move |result| Message::ArchiveRescanComplete { tab_id, result },
+        move |result| Message::ArchiveRescanFilteredComplete { tab_id, result },
     )
 }
 
@@ -380,13 +412,32 @@ pub fn delete_archived_thread_task(
     board_code: String,
     thread_no: u64,
 ) -> PluginTask<Message> {
+    let mapped = active_archive_tab.map(|(tid, bf)| (tid, None, bf));
+    delete_archived_thread_for_site_task(maint, mapped, None, board_code, thread_no)
+}
+
+pub fn delete_archived_thread_for_site_task(
+    maint: MaintenanceRepo,
+    active_archive_tab: Option<(TabId, Option<String>, Option<String>)>,
+    target_site: Option<String>,
+    board_code: String,
+    thread_no: u64,
+) -> PluginTask<Message> {
     PluginTask::perform(
         async move {
             tokio::task::spawn_blocking(move || {
-                maint.delete_thread(&board_code, thread_no);
-                active_archive_tab.map(|(tab_id, board_filter)| {
-                    let result =
-                        maint.list_indexed_threads(board_filter.as_deref(), Some(1000), None);
+                if let Some(ref site) = target_site {
+                    maint.delete_thread_for_site(site, &board_code, thread_no);
+                } else {
+                    maint.delete_thread(&board_code, thread_no);
+                }
+                active_archive_tab.map(|(tab_id, site_filter, board_filter)| {
+                    let result = maint.list_indexed_threads_filtered(
+                        site_filter.as_deref(),
+                        board_filter.as_deref(),
+                        Some(1000),
+                        None,
+                    );
                     (tab_id, result)
                 })
             })
@@ -395,7 +446,7 @@ pub fn delete_archived_thread_task(
             .flatten()
         },
         |maybe_loaded| match maybe_loaded {
-            Some((tab_id, result)) => Message::ArchiveThreadsLoaded { tab_id, result },
+            Some((tab_id, result)) => Message::ArchiveThreadsFilteredLoaded { tab_id, result },
             None => Message::Noop,
         },
     )

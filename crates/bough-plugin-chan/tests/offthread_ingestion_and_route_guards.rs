@@ -172,7 +172,12 @@ impl LoopbackChanHarness {
             let chan = router
                 .plugin_mut::<ChanCore>(CHAN_PLUGIN_ID)
                 .expect("chan plugin");
-            chan.settings.site = ChanSite::custom("loopback", &base_url, &base_url, &base_url);
+            chan.settings.set_default_site_config(ChanSite::custom(
+                "loopback",
+                &base_url,
+                &base_url,
+                &base_url,
+            ));
             chan.settings.enforce_rate_limits = false;
             chan.settings.chan_api_min_interval_ms = 0;
             chan.settings.archive_api_min_interval_ms = 0;
@@ -791,14 +796,7 @@ async fn test_offthread_ingestion_warms_indices_thumbnails_and_merges_you_and_gh
         );
         assert!(
             chan.repo
-                .peek_media(
-                    false,
-                    bough_plugin_chan::model::repository::MediaQuery::ThreadThumbnail {
-                        board: "g",
-                        thread_no: 100,
-                        post: &op_100,
-                    },
-                )
+                .peek_media(false, &op_100.thread_thumb_ref("g", 100))
                 .is_some(),
             "Background thread ingestion must resolve/promote thumbnails into ArchiveStore cache off-thread"
         );
@@ -856,23 +854,11 @@ async fn test_offthread_ingestion_warms_indices_thumbnails_and_merges_you_and_gh
         let chan = h.router.plugin::<ChanCore>(CHAN_PLUGIN_ID).expect("chan");
         assert!(
             chan.repo
-                .peek_media(
-                    false,
-                    bough_plugin_chan::model::repository::MediaQuery::BoardThumbnail {
-                        board: "g",
-                        post: &b_op_1100,
-                    },
-                )
+                .peek_media(false, &b_op_1100.board_thumb_ref("g"))
                 .is_some()
                 && chan
                     .repo
-                    .peek_media(
-                        false,
-                        bough_plugin_chan::model::repository::MediaQuery::BoardThumbnail {
-                            board: "g",
-                            post: &b_rep_1101,
-                        },
-                    )
+                    .peek_media(false, &b_rep_1101.board_thumb_ref("g"))
                     .is_some(),
             "Background Board fetch must warm both OP and preview reply thumbnails off-thread"
         );
@@ -981,7 +967,12 @@ async fn test_offthread_ingestion_warms_indices_thumbnails_and_merges_you_and_gh
         let chan = priv_router
             .plugin_mut::<ChanCore>(CHAN_PLUGIN_ID)
             .expect("chan");
-        chan.settings.site = ChanSite::custom("loopback", &h.base_url, &h.base_url, &h.base_url);
+        chan.settings.set_default_site_config(ChanSite::custom(
+            "loopback",
+            &h.base_url,
+            &h.base_url,
+            &h.base_url,
+        ));
         chan.settings.enforce_rate_limits = false;
         chan.settings.chan_api_min_interval_ms = 0;
         chan.rebuild_repo_transport();
@@ -1130,7 +1121,9 @@ async fn test_offthread_ingestion_warms_indices_thumbnails_and_merges_you_and_gh
     }
 
     assert!(
-        !priv_storage.join("archive.db").exists() && !priv_storage.join("g").exists(),
+        !priv_storage.join("archive.db").exists()
+            && !priv_storage.join("g").exists()
+            && !priv_storage.join("4chan").exists(),
         "PrivateTab background ingestion must write zero files or SQLite databases to disk"
     );
 }

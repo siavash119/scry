@@ -821,16 +821,176 @@ pub fn screenshot_worker_concurrency() -> usize {
 
 type ScreenshotJobFn = Box<dyn FnOnce() + Send + 'static>;
 
+/// Thread-safe in-flight counter with `Condvar` idle waiting for background host tasks.
+#[derive(Default, Clone)]
+pub struct InFlightTracker {
+    inner: Arc<(std::sync::Mutex<usize>, std::sync::Condvar)>,
+}
+
+/// RAII guard decrementing an [`InFlightTracker`] and waking idle waiters on drop.
+pub struct InFlightTaskGuard {
+    inner: Arc<(std::sync::Mutex<usize>, std::sync::Condvar)>,
+}
+
+impl InFlightTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn acquire(&self) -> InFlightTaskGuard {
+        let mut guard = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = guard.saturating_add(1);
+        drop(guard);
+        InFlightTaskGuard {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+
+    pub fn in_flight(&self) -> usize {
+        *self.inner.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn wait_idle(&self, timeout: Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        let (lock, cvar) = &*self.inner;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while *guard > 0 {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (next_guard, res) = cvar
+                .wait_timeout(guard, deadline.saturating_duration_since(now))
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next_guard;
+            if res.timed_out() && *guard > 0 {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl Drop for InFlightTaskGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.inner;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = guard.saturating_sub(1);
+        let now_zero = *guard == 0;
+        drop(guard);
+        if now_zero {
+            cvar.notify_all();
+        }
+    }
+}
+
 struct ScreenshotPoolState {
     jobs: std::collections::VecDeque<ScreenshotJobFn>,
+    next_seq: u64,
+    next_drain_seq: u64,
+    in_flight_seqs: std::collections::BTreeSet<u64>,
+    ready_by_seq: std::collections::BTreeMap<u64, Option<Box<dyn Any + Send>>>,
+    aborted: bool,
     shutdown: bool,
 }
 
+struct ScreenshotPoolShared {
+    state: std::sync::Mutex<ScreenshotPoolState>,
+    cvar: std::sync::Condvar,
+    async_notify: tokio::sync::Notify,
+}
+
+impl ScreenshotPoolShared {
+    fn is_seq_drainable(&self, seq: u64) -> bool {
+        let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.aborted || guard.next_drain_seq > seq {
+            return true;
+        }
+        guard
+            .in_flight_seqs
+            .first()
+            .is_none_or(|&oldest| oldest > seq)
+    }
+}
+
+/// Cancellation handle passed to offscreen screenshot worker closures.
+#[derive(Clone)]
+pub struct ScreenshotCancelToken {
+    shared: Arc<ScreenshotPoolShared>,
+}
+
+impl ScreenshotCancelToken {
+    pub fn is_aborted(&self) -> bool {
+        let guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.aborted
+    }
+}
+
+/// Sequence-stamped async completion ticket returned by [`ScreenshotWorkerPool::submit`].
+#[derive(Clone)]
+pub struct ScreenshotJobTicket {
+    seq: u64,
+    shared: Arc<ScreenshotPoolShared>,
+}
+
+impl ScreenshotJobTicket {
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+
+    /// Waits asynchronously until this job (and any earlier in-flight jobs) can be drained in
+    /// monotonic sequence order, then drains all ready completions of type `M`.
+    pub async fn wait_ready_batch<M: Send + 'static>(self) -> Vec<M> {
+        loop {
+            let notified = self.shared.async_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.shared.is_seq_drainable(self.seq) {
+                return ScreenshotWorkerPool::drain_ready_from_shared(&self.shared);
+            }
+            notified.await;
+        }
+    }
+}
+
+struct ScreenshotSlotFinishGuard {
+    seq: u64,
+    shared: Arc<ScreenshotPoolShared>,
+    finished: bool,
+}
+
+impl ScreenshotSlotFinishGuard {
+    fn finish(mut self, payload: Option<Box<dyn Any + Send>>) {
+        self.finished = true;
+        self.commit_finish(payload);
+    }
+
+    fn commit_finish(&self, payload: Option<Box<dyn Any + Send>>) {
+        let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.in_flight_seqs.remove(&self.seq);
+        if !guard.aborted {
+            guard.ready_by_seq.insert(self.seq, payload);
+        }
+        drop(guard);
+        self.shared.cvar.notify_all();
+        self.shared.async_notify.notify_waiters();
+    }
+}
+
+impl Drop for ScreenshotSlotFinishGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.commit_finish(None);
+        }
+    }
+}
+
 /// Persistent bounded (`1..=2` threads) worker pool (`bough-screenshot-worker-0..N`) executing both
-/// offscreen screenshot rasterization and `on_complete` persistence inside each worker slot so
-/// OS thread spawns and live RGBA/PNG buffer concurrency remain strictly bounded.
+/// offscreen screenshot rasterization and `on_complete` persistence inside each worker slot while
+/// owning in-flight tracking, monotonic sequence-ordered completion draining, `wait_idle`, and
+/// shutdown `abort_and_wait`.
 pub struct ScreenshotWorkerPool {
-    state: Arc<(std::sync::Mutex<ScreenshotPoolState>, std::sync::Condvar)>,
+    shared: Arc<ScreenshotPoolShared>,
     worker_count: usize,
     workers: std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
@@ -844,15 +1004,21 @@ impl ScreenshotWorkerPool {
 
     pub fn new_lazy(worker_count: usize) -> Self {
         let limit = worker_count.clamp(1, 2);
-        let state = Arc::new((
-            std::sync::Mutex::new(ScreenshotPoolState {
+        let shared = Arc::new(ScreenshotPoolShared {
+            state: std::sync::Mutex::new(ScreenshotPoolState {
                 jobs: std::collections::VecDeque::new(),
+                next_seq: 1,
+                next_drain_seq: 1,
+                in_flight_seqs: std::collections::BTreeSet::new(),
+                ready_by_seq: std::collections::BTreeMap::new(),
+                aborted: false,
                 shutdown: false,
             }),
-            std::sync::Condvar::new(),
-        ));
+            cvar: std::sync::Condvar::new(),
+            async_notify: tokio::sync::Notify::new(),
+        });
         Self {
-            state,
+            shared,
             worker_count: limit,
             workers: std::sync::Mutex::new(Vec::with_capacity(limit)),
         }
@@ -864,7 +1030,7 @@ impl ScreenshotWorkerPool {
             return workers.len();
         }
         for idx in 0..self.worker_count {
-            let shared = Arc::clone(&self.state);
+            let shared = Arc::clone(&self.shared);
             if let Ok(handle) = std::thread::Builder::new()
                 .name(format!("bough-screenshot-worker-{idx}"))
                 .spawn(move || Self::worker_loop(shared))
@@ -874,14 +1040,43 @@ impl ScreenshotWorkerPool {
         }
         let spawned = workers.len();
         if spawned == 0 {
-            let mut guard = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
             guard.shutdown = true;
         }
         spawned
     }
 
+    fn is_current_thread_worker(&self) -> bool {
+        let current_id = std::thread::current().id();
+        let guard = self.workers.lock().unwrap_or_else(|e| e.into_inner());
+        guard.iter().any(|jh| jh.thread().id() == current_id)
+    }
+
     pub fn worker_count(&self) -> usize {
         self.worker_count
+    }
+
+    pub fn in_flight_count(&self) -> usize {
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .in_flight_seqs
+            .len()
+    }
+
+    pub fn pending_count(&self) -> usize {
+        let guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let unconsumed = guard.ready_by_seq.values().filter(|v| v.is_some()).count();
+        guard.in_flight_seqs.len().saturating_add(unconsumed)
+    }
+
+    pub fn is_aborted(&self) -> bool {
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .aborted
     }
 
     #[cfg(test)]
@@ -894,94 +1089,209 @@ impl ScreenshotWorkerPool {
     }
 
     pub fn shutdown(&self) {
-        let (lock, cvar) = &*self.state;
-        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
         guard.shutdown = true;
         drop(guard);
-        cvar.notify_all();
+        self.shared.cvar.notify_all();
+        self.shared.async_notify.notify_waiters();
     }
 
     pub fn is_shutdown(&self) -> bool {
-        self.state
-            .0
+        self.shared
+            .state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .shutdown
     }
 
-    /// Enqueues a screenshot job onto the bounded worker pool.
+    /// Cancels queued and in-flight screenshot jobs, clears unconsumed completions, wakes any
+    /// waiting tickets, and blocks until active worker slots exit their current job.
+    pub fn abort_and_wait(&self) {
+        let dropped_jobs: Vec<ScreenshotJobFn> = {
+            let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.aborted = true;
+            guard.shutdown = true;
+            guard.ready_by_seq.clear();
+            guard.next_drain_seq = guard.next_seq;
+            guard.jobs.drain(..).collect()
+        };
+        drop(dropped_jobs);
+        self.shared.cvar.notify_all();
+        self.shared.async_notify.notify_waiters();
+
+        if self.is_current_thread_worker() {
+            return;
+        }
+        let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        while !guard.in_flight_seqs.is_empty() {
+            guard = self.shared.cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// Waits up to `timeout` for all queued and running screenshot worker slots to finish.
+    pub fn wait_idle(&self, timeout: Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        while !guard.in_flight_seqs.is_empty() {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let (next_guard, res) = self
+                .shared
+                .cvar
+                .wait_timeout(guard, deadline.saturating_duration_since(now))
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next_guard;
+            if res.timed_out() && !guard.in_flight_seqs.is_empty() {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn drain_ready_from_shared<M: Send + 'static>(shared: &ScreenshotPoolShared) -> Vec<M> {
+        let mut boxed_items: Vec<Box<dyn Any + Send>> = Vec::new();
+        let mut advanced = false;
+        {
+            let mut guard = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.aborted {
+                guard.ready_by_seq.clear();
+                guard.next_drain_seq = guard.next_seq;
+                return Vec::new();
+            }
+            while guard.next_drain_seq < guard.next_seq {
+                let seq = guard.next_drain_seq;
+                if guard.in_flight_seqs.contains(&seq) {
+                    break;
+                }
+                guard.next_drain_seq = seq.saturating_add(1);
+                advanced = true;
+                if let Some(Some(payload)) = guard.ready_by_seq.remove(&seq) {
+                    boxed_items.push(payload);
+                }
+            }
+        }
+        if advanced {
+            shared.async_notify.notify_waiters();
+        }
+        let mut out = Vec::with_capacity(boxed_items.len());
+        for any_box in boxed_items {
+            if let Ok(typed) = any_box.downcast::<M>() {
+                out.push(*typed);
+            }
+        }
+        out
+    }
+
+    /// Drains completed screenshot replies of type `M` in strict monotonic dispatch sequence order,
+    /// holding newer completions behind any still-in-flight older sequence number.
+    pub fn drain_ready<M: Send + 'static>(&self) -> Vec<M> {
+        Self::drain_ready_from_shared(&self.shared)
+    }
+
+    /// Enqueues a sequence-ordered screenshot job onto the bounded worker pool.
     ///
-    /// Inside the worker slot, runs `render_fn()`, then `on_complete(res)` (including disk/clipboard
-    /// buffer persistence) and `deliver_fn(Some(reply))` before popping the next queued job.
-    /// If the pool is shut down or unavailable, synchronously invokes `on_complete(Err(...))` and
-    /// returns `Some(reply)` so callers never strand a pending capture status.
-    pub fn dispatch<M, RenderFn, DeliverFn>(
+    /// Inside the worker slot, runs `render_fn(&cancel)` and `on_complete(res)` (including disk or
+    /// clipboard buffer persistence) before releasing the in-flight slot and invoking `on_wake()`.
+    /// If the pool is aborted, shut down, or unavailable, synchronously invokes `on_complete(Err(...))`
+    /// and returns `Err(fallback_reply)` so callers never strand a pending capture status.
+    pub fn submit<M, RenderFn, WakeFn>(
         &self,
         on_complete: Box<dyn FnOnce(Result<RenderedScreenshot, String>) -> M + Send>,
         render_fn: RenderFn,
-        deliver_fn: DeliverFn,
-    ) -> Option<M>
+        on_wake: WakeFn,
+    ) -> Result<ScreenshotJobTicket, M>
     where
         M: Send + 'static,
-        RenderFn: FnOnce() -> Option<Result<RenderedScreenshot, String>> + Send + 'static,
-        DeliverFn: FnOnce(Option<M>) + Send + 'static,
+        RenderFn: FnOnce(&ScreenshotCancelToken) -> Option<Result<RenderedScreenshot, String>>
+            + Send
+            + 'static,
+        WakeFn: FnOnce() + Send + 'static,
     {
-        let (lock, cvar) = &*self.state;
         {
-            let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.shutdown {
+            let guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.shutdown || guard.aborted {
                 drop(guard);
                 drop(render_fn);
-                drop(deliver_fn);
-                return Some(on_complete(Err(
+                drop(on_wake);
+                return Err(on_complete(Err(
                     "Screenshot worker pool unavailable".to_string(),
                 )));
             }
         }
         if self.ensure_workers_spawned() == 0 {
             drop(render_fn);
-            drop(deliver_fn);
-            return Some(on_complete(Err(
+            drop(on_wake);
+            return Err(on_complete(Err(
                 "Screenshot worker pool unavailable".to_string(),
             )));
         }
-        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.shutdown {
+
+        let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.shutdown || guard.aborted {
             drop(guard);
             drop(render_fn);
-            drop(deliver_fn);
-            return Some(on_complete(Err(
+            drop(on_wake);
+            return Err(on_complete(Err(
                 "Screenshot worker pool unavailable".to_string(),
             )));
         }
-        guard.jobs.push_back(Box::new(move || match render_fn() {
-            Some(res) => {
-                let reply = on_complete(res);
-                deliver_fn(Some(reply));
-            }
-            None => {
+
+        let seq = guard.next_seq;
+        guard.next_seq = guard.next_seq.saturating_add(1);
+        guard.in_flight_seqs.insert(seq);
+
+        let finish_guard = ScreenshotSlotFinishGuard {
+            seq,
+            shared: Arc::clone(&self.shared),
+            finished: false,
+        };
+        let cancel = ScreenshotCancelToken {
+            shared: Arc::clone(&self.shared),
+        };
+        guard.jobs.push_back(Box::new(move || {
+            if cancel.is_aborted() {
                 drop(on_complete);
-                deliver_fn(None);
+                finish_guard.finish(None);
+                return;
+            }
+            match render_fn(&cancel) {
+                Some(res) if !cancel.is_aborted() => {
+                    let reply = on_complete(res);
+                    finish_guard.finish(Some(Box::new(reply)));
+                    on_wake();
+                }
+                _ => {
+                    drop(on_complete);
+                    finish_guard.finish(None);
+                }
             }
         }));
         drop(guard);
-        cvar.notify_one();
-        None
+        self.shared.cvar.notify_one();
+
+        Ok(ScreenshotJobTicket {
+            seq,
+            shared: Arc::clone(&self.shared),
+        })
     }
 
-    fn worker_loop(state: Arc<(std::sync::Mutex<ScreenshotPoolState>, std::sync::Condvar)>) {
+    fn worker_loop(shared: Arc<ScreenshotPoolShared>) {
         loop {
             let job = {
-                let (lock, cvar) = &*state;
-                let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let mut guard = shared.state.lock().unwrap_or_else(|e| e.into_inner());
                 loop {
+                    if guard.aborted {
+                        return;
+                    }
                     if let Some(next_job) = guard.jobs.pop_front() {
                         break next_job;
                     }
                     if guard.shutdown {
                         return;
                     }
-                    guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+                    guard = shared.cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
                 }
             };
             job();
@@ -991,7 +1301,7 @@ impl ScreenshotWorkerPool {
 
 impl Drop for ScreenshotWorkerPool {
     fn drop(&mut self) {
-        self.shutdown();
+        self.abort_and_wait();
         let mut guard = self.workers.lock().unwrap_or_else(|e| e.into_inner());
         let current_id = std::thread::current().id();
         for jh in guard.drain(..) {

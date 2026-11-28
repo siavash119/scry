@@ -66,17 +66,12 @@ pub struct ChanEguiTabCache {
     pub catalog_autoscroll: MiddleClickAutoScroll,
     pub pending_catalog_ops: Vec<ScrollOp>,
     pub catalog_scroll_y: f32,
+    pub catalog_measured_heights: HashMap<u64, f32>,
+    pub catalog_geom_key: u64,
     pub gallery_autoscroll: MiddleClickAutoScroll,
     pub pending_gallery_ops: Vec<ScrollOp>,
     pub gallery_scroll_y: f32,
     pub gallery_suppress_next_clamp: bool,
-    pub est_heights: Vec<f32>,
-    pub est_heights_key: u64,
-    pub est_visible_post_nos: Vec<u64>,
-    pub cached_est_heights: HashMap<u64, f32>,
-    pub cached_est_width_key: u64,
-    pub archive_est_heights: Vec<f32>,
-    pub archive_est_heights_key: u64,
     pub rich_comments: RefCell<HashMap<RichCommentCacheKey, CachedRichComment>>,
     pub synced_revisions: SessionRevisions,
     pub last_seen_scroll_target_seq: u64,
@@ -88,6 +83,7 @@ pub struct ChanEguiTabCache {
     pub qr_sync_cursor_to_end: bool,
     pub qr_clipboard_preview_tex: Option<(u64, egui::TextureHandle)>,
     pub qr_captcha_textures: Option<CachedEguiCaptchaTextures>,
+    pub qr_image_captcha_tex: Option<(String, egui::TextureHandle)>,
 }
 
 impl ChanEguiTabCache {
@@ -113,16 +109,13 @@ impl ChanEguiTabCache {
     pub fn reset_all_layouts(&mut self) {
         self.post_stream.reset_virtual_list();
         self.archive_stream.reset_virtual_list();
-        self.est_heights_key = 0;
-        self.cached_est_heights.clear();
-        self.cached_est_width_key = 0;
-        self.archive_est_heights_key = 0;
+        self.catalog_measured_heights.clear();
+        self.catalog_geom_key = 0;
     }
 
     pub fn invalidate_post_layout(&mut self, post_no: u64) {
         self.invalidate_post_comments(post_no);
         self.post_stream.invalidate_measured_height(post_no);
-        self.cached_est_heights.remove(&post_no);
         self.archive_stream.invalidate_measured_height(post_no);
     }
 
@@ -184,8 +177,6 @@ impl ChanEguiTabCache {
                     self.clear_comments();
                 }
                 self.post_stream.clear_measured_heights();
-                self.cached_est_heights.clear();
-                self.cached_est_width_key = 0;
                 self.archive_stream.clear_measured_heights();
             } else if let DirtyPosts::Posts(post_nos) = dirty
                 && !post_nos.is_empty()
@@ -197,8 +188,6 @@ impl ChanEguiTabCache {
             if rev.comments_epoch != prev.comments_epoch {
                 self.post_stream.virtual_list.reset();
                 self.archive_stream.virtual_list.reset();
-                self.est_heights_key = 0;
-                self.archive_est_heights_key = 0;
             }
         }
 

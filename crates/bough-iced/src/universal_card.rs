@@ -6,7 +6,8 @@ use iced::widget::{button, column, container, mouse_area, row, text};
 use iced::{Alignment, Color, Element, Length, Padding, Size, Widget};
 
 pub use bough_core::{
-    CardMediaSpec, CardPadding, HeaderItemSpec, TextMeasurer, UniversalCardSpec, WrappedPillsSpec,
+    CardMediaSpec, CardPadding, HeaderItemSpec, MULTI_MEDIA_ITEM_GAP, TextMeasurer,
+    UniversalCardSpec, WrappedPillsSpec,
 };
 
 use crate::collapsible::{
@@ -206,9 +207,17 @@ pub fn universal_card_action_button<'a, Message: Clone + 'a>(
     btn.boxed()
 }
 
+/// Descriptor for a single media attachment slot inside an Iced [`UniversalCard`].
+pub struct IcedMediaItem<'a, Message> {
+    pub element: Element<'a, Message>,
+    pub should_push_down: bool,
+    pub is_active: bool,
+    pub on_select: Option<Message>,
+}
+
 /// Domain-neutral structured card builder arranging header metadata, right-aligned actions,
-/// optional sub-headers, optional left or pushed-down media, heading/pills/body/footer column,
-/// and optional nested child cards with alternating row backgrounds and semantic borders.
+/// optional sub-headers, optional left or pushed-down media (`0..N` slots), heading/pills/body/footer
+/// column, and optional nested child cards with alternating row backgrounds and semantic borders.
 pub struct UniversalCard<'a, Message> {
     idx: usize,
     palette: AppPalette,
@@ -220,6 +229,7 @@ pub struct UniversalCard<'a, Message> {
     font_scale: f32,
     is_focused: bool,
     is_matched: bool,
+    for_screenshot: bool,
     semantic_border: Option<(Color, f32)>,
     background_override: Option<Color>,
     on_press: Option<Message>,
@@ -227,8 +237,7 @@ pub struct UniversalCard<'a, Message> {
     header_items: Vec<Element<'a, Message>>,
     right_header_items: Vec<Element<'a, Message>>,
     sub_headers: Vec<Element<'a, Message>>,
-    media: Option<Element<'a, Message>>,
-    should_push_down_media: bool,
+    media_items: Vec<IcedMediaItem<'a, Message>>,
     media_after_body: Option<Element<'a, Message>>,
     heading: Option<(String, Option<Color>)>,
     pills_row: Option<Element<'a, Message>>,
@@ -255,6 +264,7 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
             font_scale: 1.0,
             is_focused: false,
             is_matched: false,
+            for_screenshot: false,
             semantic_border: None,
             background_override: None,
             on_press: None,
@@ -262,8 +272,7 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
             header_items: Vec::new(),
             right_header_items: Vec::new(),
             sub_headers: Vec::new(),
-            media: None,
-            should_push_down_media: false,
+            media_items: Vec::new(),
             media_after_body: None,
             heading: None,
             pills_row: None,
@@ -321,6 +330,11 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
         self
     }
 
+    pub fn for_screenshot(mut self, for_screenshot: bool) -> Self {
+        self.for_screenshot = for_screenshot;
+        self
+    }
+
     pub fn semantic_border(mut self, border: Option<(Color, f32)>) -> Self {
         self.semantic_border = border;
         self
@@ -367,16 +381,56 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
     }
 
     pub fn media(mut self, media: Element<'a, Message>, should_push_down: bool) -> Self {
-        self.media = Some(media);
-        self.should_push_down_media = should_push_down;
+        self.media_items.clear();
+        self.media_items.push(IcedMediaItem {
+            element: media,
+            should_push_down,
+            is_active: false,
+            on_select: None,
+        });
         self
     }
 
     /// Attaches a [`BuiltCardMedia`] created via [`crate::media::CardMedia::build`], automatically
     /// applying its `should_push_down` stacking rule.
     pub fn card_media(mut self, built: BuiltCardMedia<'a, Message>) -> Self {
-        self.media = Some(built.element);
-        self.should_push_down_media = built.should_push_down;
+        self.media_items.clear();
+        self.media_items.push(IcedMediaItem {
+            element: built.element,
+            should_push_down: built.should_push_down,
+            is_active: false,
+            on_select: None,
+        });
+        self
+    }
+
+    pub fn push_media_item(
+        mut self,
+        element: Element<'a, Message>,
+        should_push_down: bool,
+        is_active: bool,
+        on_select: Option<Message>,
+    ) -> Self {
+        self.media_items.push(IcedMediaItem {
+            element,
+            should_push_down,
+            is_active,
+            on_select,
+        });
+        self
+    }
+
+    pub fn push_card_media(
+        self,
+        built: BuiltCardMedia<'a, Message>,
+        is_active: bool,
+        on_select: Option<Message>,
+    ) -> Self {
+        self.push_media_item(built.element, built.should_push_down, is_active, on_select)
+    }
+
+    pub fn media_items(mut self, items: impl IntoIterator<Item = IcedMediaItem<'a, Message>>) -> Self {
+        self.media_items = items.into_iter().collect();
         self
     }
 
@@ -395,8 +449,13 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
         if built.after_body {
             self.media_after_body = Some(built.element);
         } else {
-            self.media = Some(built.element);
-            self.should_push_down_media = true;
+            self.media_items.clear();
+            self.media_items.push(IcedMediaItem {
+                element: built.element,
+                should_push_down: true,
+                is_active: false,
+                on_select: None,
+            });
         }
         self
     }
@@ -592,8 +651,56 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
             .spacing(header_body_gap)
             .width(Length::Fill);
 
-        if let Some(media_el) = self.media {
-            if self.should_push_down_media {
+        if !self.media_items.is_empty() {
+            let push_down = self.media_items.iter().any(|m| m.should_push_down);
+            let for_shot = self.for_screenshot;
+            let media_el: Element<'a, Message> = if self.media_items.len() == 1
+                && !self.media_items[0].is_active
+                && self.media_items[0].on_select.is_none()
+            {
+                self.media_items.pop().map_or_else(
+                    || iced::widget::Space::new().boxed(),
+                    |it| it.element,
+                )
+            } else {
+                let mut slots = Vec::with_capacity(self.media_items.len());
+                for item in self.media_items {
+                    let show_active = item.is_active && !for_shot;
+                    let framed: Element<'a, Message> = container(item.element)
+                        .padding(0)
+                        .style(move |_theme| iced::widget::container::Style {
+                            border: iced::Border {
+                                color: if show_active {
+                                    p.accent
+                                } else {
+                                    Color::TRANSPARENT
+                                },
+                                width: if show_active { 2.0 } else { 0.0 },
+                                radius: 4.0.into(),
+                            },
+                            ..Default::default()
+                        })
+                        .boxed();
+                    let slot_el = if !for_shot && item.on_select.is_some() {
+                        UniversalCardMouseArea {
+                            child: framed,
+                            on_press: item.on_select,
+                            on_middle_press: None,
+                            pointer_interaction: false,
+                        }
+                        .boxed()
+                    } else {
+                        framed
+                    };
+                    slots.push(slot_el);
+                }
+                column(slots)
+                    .spacing(MULTI_MEDIA_ITEM_GAP)
+                    .align_x(Alignment::Start)
+                    .boxed()
+            };
+
+            if push_down {
                 card_col = card_col.push(media_el);
                 if has_right_items {
                     card_col = card_col.push(right_col.boxed());
@@ -680,9 +787,9 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
             p.bg_card_alt
         });
 
-        let (border_color, border_width) = if self.is_focused {
+        let (border_color, border_width) = if self.is_focused && !self.for_screenshot {
             (p.accent, 2.0)
-        } else if self.is_matched {
+        } else if self.is_matched && !self.for_screenshot {
             (p.match_highlight, 2.0)
         } else if let Some((sem_col, sem_w)) = self.semantic_border {
             (sem_col, sem_w)

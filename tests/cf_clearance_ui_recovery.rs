@@ -363,12 +363,12 @@ fn test_egui_cf_clearance_banner_paste_clipboard_browser_import_cross_quote_and_
             .plugin_mut::<ChanPlugin>(CHAN_PLUGIN_ID)
             .expect("chan plugin");
         chan.settings.enforce_rate_limits = false;
-        chan.settings.site = ChanSite::custom(
+        chan.settings.set_default_site_config(ChanSite::custom(
             "loopback",
             &rig.chan_base,
             &rig.chan_base,
             &rig.chan_base,
-        );
+        ));
         chan.settings.external_archives = vec![cf_archive_provider(&rig)];
         chan.settings_state.sync_from_settings(&chan.settings);
         chan.sync_cookie_and_privacy_to_repo();
@@ -637,12 +637,12 @@ async fn test_iced_cf_clearance_banner_paste_clipboard_browser_import_and_settin
     {
         let chan = app.chan_mut();
         chan.settings.enforce_rate_limits = false;
-        chan.settings.site = ChanSite::custom(
+        chan.settings.set_default_site_config(ChanSite::custom(
             "loopback",
             &rig.chan_base,
             &rig.chan_base,
             &rig.chan_base,
-        );
+        ));
         chan.settings.external_archives = vec![cf_archive_provider(&rig)];
         chan.set_sandbox_browser_dirs(vec![gecko_dir]);
         chan.settings_state.sync_from_settings(&chan.settings);

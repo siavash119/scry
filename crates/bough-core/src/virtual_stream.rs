@@ -230,27 +230,43 @@ impl<SubKey: Clone + PartialEq> StreamJumpList<SubKey> {
 }
 
 /// Identifies a root stream item (`sub_key: None`) or an intra-card sub-item (`sub_key: Some(...)`)
-/// for per-item inline media expansion, tall-body expansion, and window-hydrated text buffers.
+/// together with an optional `attachment_idx` (`0` for single-media items and hydrated body pools)
+/// for per-attachment inline media expansion, tall-body expansion, and window-hydrated text buffers.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct StreamItemKey<SubKey = ()> {
     pub item_key: u64,
     pub sub_key: Option<SubKey>,
+    #[serde(default)]
+    pub attachment_idx: usize,
 }
 
 impl<SubKey> StreamItemKey<SubKey> {
     pub fn new(item_key: u64, sub_key: Option<SubKey>) -> Self {
+        Self::with_attachment(item_key, sub_key, 0)
+    }
+
+    pub fn with_attachment(item_key: u64, sub_key: Option<SubKey>, attachment_idx: usize) -> Self {
         Self {
             item_key: clamp_stream_item_key(item_key),
             sub_key,
+            attachment_idx,
         }
     }
 
     pub fn root(item_key: u64) -> Self {
-        Self::new(item_key, None)
+        Self::with_attachment(item_key, None, 0)
+    }
+
+    pub fn root_attachment(item_key: u64, attachment_idx: usize) -> Self {
+        Self::with_attachment(item_key, None, attachment_idx)
     }
 
     pub fn sub(item_key: u64, sub_key: SubKey) -> Self {
-        Self::new(item_key, Some(sub_key))
+        Self::with_attachment(item_key, Some(sub_key), 0)
+    }
+
+    pub fn sub_attachment(item_key: u64, sub_key: SubKey, attachment_idx: usize) -> Self {
+        Self::with_attachment(item_key, Some(sub_key), attachment_idx)
     }
 }
 
@@ -520,60 +536,131 @@ impl<SubKey> VirtualStream<SubKey> {
 }
 
 impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
+    pub fn is_attachment_expanded(
+        &self,
+        item_key: u64,
+        sub_key: Option<&SubKey>,
+        attachment_idx: usize,
+    ) -> bool
+    where
+        SubKey: Clone,
+    {
+        let key = StreamItemKey::with_attachment(item_key, sub_key.cloned(), attachment_idx);
+        self.expanded_media.contains(&key)
+    }
+
+    pub fn is_root_attachment_expanded(&self, item_key: u64, attachment_idx: usize) -> bool {
+        self.expanded_media
+            .contains(&StreamItemKey::root_attachment(item_key, attachment_idx))
+    }
+
+    pub fn is_any_item_attachment_expanded(
+        &self,
+        item_key: u64,
+        sub_key: Option<&SubKey>,
+        attachment_count: usize,
+    ) -> bool
+    where
+        SubKey: Clone,
+    {
+        (0..attachment_count.max(1))
+            .any(|idx| self.is_attachment_expanded(item_key, sub_key, idx))
+    }
 
     pub fn is_media_expanded(&self, item_key: u64, sub_key: Option<&SubKey>) -> bool
     where
         SubKey: Clone,
     {
-        let key = StreamItemKey::new(item_key, sub_key.cloned());
-        self.expanded_media.contains(&key)
+        self.is_attachment_expanded(item_key, sub_key, 0)
     }
 
     pub fn is_root_media_expanded(&self, item_key: u64) -> bool {
-        self.expanded_media.contains(&StreamItemKey::root(item_key))
+        self.is_root_attachment_expanded(item_key, 0)
+    }
+
+    pub fn is_attachment_zoomed(
+        &self,
+        item_key: u64,
+        sub_key: Option<&SubKey>,
+        attachment_idx: usize,
+    ) -> bool
+    where
+        SubKey: Clone,
+    {
+        let key = StreamItemKey::with_attachment(item_key, sub_key.cloned(), attachment_idx);
+        self.zoomed_media.contains(&key)
+    }
+
+    pub fn is_root_attachment_zoomed(&self, item_key: u64, attachment_idx: usize) -> bool {
+        self.zoomed_media
+            .contains(&StreamItemKey::root_attachment(item_key, attachment_idx))
     }
 
     pub fn is_media_zoomed(&self, item_key: u64, sub_key: Option<&SubKey>) -> bool
     where
         SubKey: Clone,
     {
-        let key = StreamItemKey::new(item_key, sub_key.cloned());
-        self.zoomed_media.contains(&key)
+        self.is_attachment_zoomed(item_key, sub_key, 0)
     }
 
     pub fn is_root_media_zoomed(&self, item_key: u64) -> bool {
-        self.zoomed_media.contains(&StreamItemKey::root(item_key))
+        self.is_root_attachment_zoomed(item_key, 0)
+    }
+
+    pub fn attachment_expansion_mode(
+        &self,
+        item_key: u64,
+        sub_key: Option<&SubKey>,
+        attachment_idx: usize,
+    ) -> MediaExpansionMode
+    where
+        SubKey: Clone,
+    {
+        let key = StreamItemKey::with_attachment(item_key, sub_key.cloned(), attachment_idx);
+        if !self.expanded_media.contains(&key) {
+            MediaExpansionMode::Thumbnail
+        } else if self.zoomed_media.contains(&key) {
+            MediaExpansionMode::FullResolution
+        } else {
+            MediaExpansionMode::Fit
+        }
+    }
+
+    pub fn root_attachment_expansion_mode(
+        &self,
+        item_key: u64,
+        attachment_idx: usize,
+    ) -> MediaExpansionMode {
+        let key = StreamItemKey::root_attachment(item_key, attachment_idx);
+        if !self.expanded_media.contains(&key) {
+            MediaExpansionMode::Thumbnail
+        } else if self.zoomed_media.contains(&key) {
+            MediaExpansionMode::FullResolution
+        } else {
+            MediaExpansionMode::Fit
+        }
     }
 
     pub fn media_expansion_mode(&self, item_key: u64, sub_key: Option<&SubKey>) -> MediaExpansionMode
     where
         SubKey: Clone,
     {
-        let key = StreamItemKey::new(item_key, sub_key.cloned());
-        if !self.expanded_media.contains(&key) {
-            MediaExpansionMode::Thumbnail
-        } else if self.zoomed_media.contains(&key) {
-            MediaExpansionMode::FullResolution
-        } else {
-            MediaExpansionMode::Fit
-        }
+        self.attachment_expansion_mode(item_key, sub_key, 0)
     }
 
     pub fn root_media_expansion_mode(&self, item_key: u64) -> MediaExpansionMode {
-        let key = StreamItemKey::root(item_key);
-        if !self.expanded_media.contains(&key) {
-            MediaExpansionMode::Thumbnail
-        } else if self.zoomed_media.contains(&key) {
-            MediaExpansionMode::FullResolution
-        } else {
-            MediaExpansionMode::Fit
-        }
+        self.root_attachment_expansion_mode(item_key, 0)
     }
 
-    /// Toggles inline media expansion (`Thumbnail ↔ Fit`, or collapsing `FullResolution` back to
-    /// `Thumbnail`), returning `true` when now expanded (`Fit`) and `false` when collapsed.
-    pub fn toggle_media_expanded(&mut self, item_key: u64, sub_key: Option<SubKey>) -> bool {
-        let key = StreamItemKey::new(item_key, sub_key);
+    /// Toggles inline media expansion for `(item_key, sub_key, attachment_idx)` (`Thumbnail ↔ Fit`,
+    /// or collapsing `FullResolution` back to `Thumbnail`), returning `true` when now expanded (`Fit`).
+    pub fn toggle_attachment_expanded(
+        &mut self,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+        attachment_idx: usize,
+    ) -> bool {
+        let key = StreamItemKey::with_attachment(item_key, sub_key, attachment_idx);
         self.zoomed_media.remove(&key);
         if self.expanded_media.remove(&key) {
             false
@@ -583,17 +670,24 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
         }
     }
 
-    /// Toggles `Fit ↔ FullResolution` (`1:1`) zoom for `(item_key, sub_key)` (expanding directly to
-    /// `FullResolution` if currently a `Thumbnail`), returning the new [`MediaExpansionMode`].
-    pub fn toggle_media_zoom(
+    /// Toggles inline media expansion (`Thumbnail ↔ Fit`, or collapsing `FullResolution` back to
+    /// `Thumbnail`), returning `true` when now expanded (`Fit`) and `false` when collapsed.
+    pub fn toggle_media_expanded(&mut self, item_key: u64, sub_key: Option<SubKey>) -> bool {
+        self.toggle_attachment_expanded(item_key, sub_key, 0)
+    }
+
+    /// Toggles `Fit ↔ FullResolution` (`1:1`) zoom for `(item_key, sub_key, attachment_idx)`
+    /// (expanding directly to `FullResolution` if currently a `Thumbnail`), returning the new mode.
+    pub fn toggle_attachment_zoom(
         &mut self,
         item_key: u64,
         sub_key: Option<SubKey>,
+        attachment_idx: usize,
     ) -> MediaExpansionMode
     where
         SubKey: Clone,
     {
-        let key = StreamItemKey::new(item_key, sub_key);
+        let key = StreamItemKey::with_attachment(item_key, sub_key, attachment_idx);
         if self.expanded_media.contains(&key) {
             if self.zoomed_media.remove(&key) {
                 MediaExpansionMode::Fit
@@ -608,15 +702,29 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
         }
     }
 
-    pub fn set_media_expansion_mode(
+    /// Toggles `Fit ↔ FullResolution` (`1:1`) zoom for `(item_key, sub_key)` (expanding directly to
+    /// `FullResolution` if currently a `Thumbnail`), returning the new [`MediaExpansionMode`].
+    pub fn toggle_media_zoom(
         &mut self,
         item_key: u64,
         sub_key: Option<SubKey>,
+    ) -> MediaExpansionMode
+    where
+        SubKey: Clone,
+    {
+        self.toggle_attachment_zoom(item_key, sub_key, 0)
+    }
+
+    pub fn set_attachment_expansion_mode(
+        &mut self,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+        attachment_idx: usize,
         mode: MediaExpansionMode,
     ) where
         SubKey: Clone,
     {
-        let key = StreamItemKey::new(item_key, sub_key);
+        let key = StreamItemKey::with_attachment(item_key, sub_key, attachment_idx);
         match mode {
             MediaExpansionMode::Thumbnail => {
                 self.expanded_media.remove(&key);
@@ -633,19 +741,64 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
         }
     }
 
-    pub fn set_media_expanded(
+    pub fn set_media_expansion_mode(
         &mut self,
         item_key: u64,
         sub_key: Option<SubKey>,
+        mode: MediaExpansionMode,
+    ) where
+        SubKey: Clone,
+    {
+        self.set_attachment_expansion_mode(item_key, sub_key, 0, mode);
+    }
+
+    pub fn set_attachment_expanded(
+        &mut self,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+        attachment_idx: usize,
         expanded: bool,
     ) -> bool {
-        let key = StreamItemKey::new(item_key, sub_key);
+        let key = StreamItemKey::with_attachment(item_key, sub_key, attachment_idx);
         if expanded {
             self.expanded_media.insert(key)
         } else {
             self.zoomed_media.remove(&key);
             self.expanded_media.remove(&key)
         }
+    }
+
+    pub fn set_media_expanded(
+        &mut self,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+        expanded: bool,
+    ) -> bool {
+        self.set_attachment_expanded(item_key, sub_key, 0, expanded)
+    }
+
+    /// Expands all `0..attachment_count` attachments on `(item_key, sub_key)` if any attachment is
+    /// currently unexpanded (`true`), or collapses all `0..attachment_count` attachments back to
+    /// `Thumbnail` when all are already expanded (`false`).
+    pub fn toggle_all_item_attachments_expanded(
+        &mut self,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+        attachment_count: usize,
+    ) -> bool
+    where
+        SubKey: Clone,
+    {
+        if attachment_count == 0 {
+            return false;
+        }
+        let all_expanded = (0..attachment_count)
+            .all(|idx| self.is_attachment_expanded(item_key, sub_key.as_ref(), idx));
+        let target_expanded = !all_expanded;
+        for idx in 0..attachment_count {
+            let _ = self.set_attachment_expanded(item_key, sub_key.clone(), idx, target_expanded);
+        }
+        target_expanded
     }
 
     pub fn clear_expanded_media(&mut self) {
@@ -1415,5 +1568,145 @@ pub fn compute_virtual_stream_plan_with_spacing(
             second_range: Some(r2.clone()),
             bottom_spacer_px: spacer_px(r2.end, n),
         }
+    }
+}
+
+/// Default vertical viewport overscan (`300.0`px) when windowing 2D uniform-column grid rows.
+pub const DEFAULT_GRID_OVERSCAN_PX: f32 = 300.0;
+
+/// Computes the responsive column count (`>= 1`) for a uniform-width 2D card grid inside
+/// `avail_inner_width` with `card_outer_width` and horizontal gap `h_gap`.
+pub fn compute_uniform_grid_columns(
+    avail_inner_width: f32,
+    card_outer_width: f32,
+    h_gap: f32,
+) -> usize {
+    let cw = card_outer_width.max(1.0);
+    let gap = h_gap.max(0.0);
+    ((avail_inner_width.max(cw) + gap) / (cw + gap))
+        .floor()
+        .max(1.0) as usize
+}
+
+/// Precomputed row prefix-sum offsets and heights for a 2D uniform-column grid (`Gallery`, `Catalog`),
+/// supporting $O(\log R)$ binary-searched viewport row windowing and $O(1)$ unmounted item rect synthesis.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UniformGridLayout {
+    pub cols: usize,
+    pub item_count: usize,
+    pub card_outer_width: f32,
+    pub h_gap: f32,
+    pub v_gap: f32,
+    pub row_y: Vec<f32>,
+    pub row_h: Vec<f32>,
+    pub total_height: f32,
+}
+
+impl UniformGridLayout {
+    /// Builds a [`UniformGridLayout`] over `0..item_count`, computing `cols` from
+    /// `(avail_inner_width, card_outer_width, h_gap)` and setting each row's height to the maximum
+    /// height of the items in that row.
+    pub fn from_item_heights(
+        item_count: usize,
+        avail_inner_width: f32,
+        card_outer_width: f32,
+        h_gap: f32,
+        v_gap: f32,
+        mut item_height: impl FnMut(usize) -> f32,
+    ) -> Self {
+        let cw = card_outer_width.max(1.0);
+        let hg = h_gap.max(0.0);
+        let vg = v_gap.max(0.0);
+        let cols = compute_uniform_grid_columns(avail_inner_width, cw, hg);
+        if item_count == 0 {
+            return Self {
+                cols,
+                item_count: 0,
+                card_outer_width: cw,
+                h_gap: hg,
+                v_gap: vg,
+                row_y: Vec::new(),
+                row_h: Vec::new(),
+                total_height: 0.0,
+            };
+        }
+
+        let row_count = item_count.div_ceil(cols);
+        let mut row_y = Vec::with_capacity(row_count);
+        let mut row_h = Vec::with_capacity(row_count);
+        let mut acc_y = 0.0_f32;
+        for r in 0..row_count {
+            let start = r * cols;
+            let end = (start + cols).min(item_count);
+            let rh = (start..end)
+                .map(&mut item_height)
+                .fold(0.0_f32, f32::max);
+            row_y.push(acc_y);
+            row_h.push(rh);
+            acc_y += rh + vg;
+        }
+        let total_height = (acc_y - vg).max(0.0);
+        Self {
+            cols,
+            item_count,
+            card_outer_width: cw,
+            h_gap: hg,
+            v_gap: vg,
+            row_y,
+            row_h,
+            total_height,
+        }
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.row_h.len()
+    }
+
+    pub fn row_item_range(&self, row_idx: usize) -> Range<usize> {
+        let start = (row_idx * self.cols).min(self.item_count);
+        let end = (start + self.cols).min(self.item_count);
+        start..end
+    }
+
+    /// Binary-searches `row_y` in $O(\log R)$ to return the visible `[start_row..end_row)` slice
+    /// intersecting `[vis_top - overscan_px, vis_bottom + overscan_px]`.
+    pub fn visible_row_range(&self, vis_top: f32, vis_bottom: f32, overscan_px: f32) -> Range<usize> {
+        let row_count = self.row_h.len();
+        if row_count == 0 {
+            return 0..0;
+        }
+        let ov = overscan_px.max(0.0);
+        let mount_top = (vis_top.max(0.0) - ov).max(0.0);
+        let mount_bottom = vis_bottom.max(vis_top + 1.0) + ov;
+
+        let mut start_row = self
+            .row_y
+            .partition_point(|&y| y <= mount_top)
+            .saturating_sub(1)
+            .min(row_count - 1);
+        while start_row + 1 < row_count
+            && self.row_y[start_row] + self.row_h[start_row] <= mount_top
+        {
+            start_row += 1;
+        }
+        let end_row = self
+            .row_y
+            .partition_point(|&y| y <= mount_bottom)
+            .max(start_row + 1)
+            .min(row_count);
+        start_row..end_row
+    }
+
+    /// Returns the grid-local `(x_rel, y_rel)` top-left offset of item `flat_idx`.
+    pub fn item_rel_origin(&self, flat_idx: usize) -> (f32, f32) {
+        if self.cols == 0 || self.row_y.is_empty() {
+            return (0.0, 0.0);
+        }
+        let r = (flat_idx / self.cols).min(self.row_y.len() - 1);
+        let c = flat_idx % self.cols;
+        (
+            (c as f32) * (self.card_outer_width + self.h_gap),
+            self.row_y[r],
+        )
     }
 }

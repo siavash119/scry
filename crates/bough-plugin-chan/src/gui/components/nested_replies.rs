@@ -8,7 +8,7 @@ use crate::core::geometry::{
     build_projected_nested_post_spec, post_badge_metrics, project_nested_replies,
 };
 use crate::gui::components::post_card::{
-    PostCard, PostMediaLayoutConfig, PostMediaRequest, build_thread_post_media_with_zoom,
+    PostCard, PostMediaLayoutConfig, build_thread_post_media_items_with_zoom,
     resolve_universal_post_card_width,
 };
 use crate::gui::components::rich_comment::{QuoteAction, render_selectable_comment_with_you};
@@ -293,35 +293,45 @@ fn render_projected_nested_nodes<'a>(
                     render_projected_nested_nodes(&child_path, &info.children, for_screenshot, ctx);
 
                 let available_h = (ctx.viewport_height - 110.0).max(200.0);
-                let (_, nested_media, should_push_down, _) = build_thread_post_media_with_zoom(
+                let (_, nested_media_items) = build_thread_post_media_items_with_zoom(
                     ctx.with_layout(stream_avail_nested_w + 24.0, available_h, 110.0),
-                    PostMediaRequest {
-                        board_code: info.board_code,
-                        thread_no: info.thread_no,
-                        post: quoted_post,
-                        current_path: &child_path,
-                        expansion_mode: info.media_mode,
-                        on_toggle_media: (!for_screenshot).then(|| {
-                            post_stream_event(PostStreamMessage::ToggleExpandMedia(
-                                child_path.clone(),
-                            ))
-                        }),
-                        on_toggle_zoom: (!for_screenshot).then(|| {
-                            post_stream_event(PostStreamMessage::ToggleZoomMedia(
-                                child_path.clone(),
-                            ))
-                        }),
-                        on_open_external: (!for_screenshot).then(|| {
-                            post_stream_event(PostStreamMessage::OpenMediaExternal(
-                                info.external_media_no,
-                            ))
-                        }),
-                        layout: PostMediaLayoutConfig {
-                            max_inner_width: (avail_nested_outer_w - 16.0).max(160.0),
-                            max_expanded_height: available_h,
-                            col_gap: 10.0,
-                            extra_min_text_width: 0.0,
-                        },
+                    info.board_code,
+                    info.thread_no,
+                    quoted_post,
+                    &child_path,
+                    PostMediaLayoutConfig {
+                        max_inner_width: (avail_nested_outer_w - 16.0).max(160.0),
+                        max_expanded_height: available_h,
+                        col_gap: 10.0,
+                        extra_min_text_width: 0.0,
+                    },
+                    is_nested_focused,
+                    for_screenshot,
+                    |att_idx| {
+                        if for_screenshot {
+                            (None, None, None, None)
+                        } else {
+                            (
+                                Some(post_stream_event(
+                                    PostStreamMessage::ToggleExpandAttachment {
+                                        path: child_path.clone(),
+                                        attachment_idx: att_idx,
+                                    },
+                                )),
+                                Some(post_stream_event(PostStreamMessage::ToggleZoomAttachment {
+                                    path: child_path.clone(),
+                                    attachment_idx: att_idx,
+                                })),
+                                Some(post_stream_event(PostStreamMessage::OpenAttachmentExternal {
+                                    post_no: info.external_media_no,
+                                    attachment_idx: att_idx,
+                                })),
+                                Some(post_stream_event(PostStreamMessage::SelectAttachment {
+                                    path: child_path.clone(),
+                                    attachment_idx: att_idx,
+                                })),
+                            )
+                        }
                     },
                 );
 
@@ -378,7 +388,7 @@ fn render_projected_nested_nodes<'a>(
                     .quotes_you(info.quotes_you)
                     .background(nested_bg)
                     .file_info(nested_file_info_el)
-                    .media(nested_media, should_push_down)
+                    .media_items(nested_media_items)
                     .replies_row(replies_row)
                     .comment(comment_el);
 

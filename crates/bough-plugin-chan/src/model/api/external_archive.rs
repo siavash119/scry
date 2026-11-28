@@ -904,7 +904,7 @@ fn parse_foolfuuka_post_object(
         .map(super::post::extract_html_quote_targets)
         .unwrap_or_default();
 
-    let post = super::post::Post {
+    let mut post = super::post::Post {
         no,
         subnum,
         resto,
@@ -950,7 +950,12 @@ fn parse_foolfuuka_post_object(
         archive_source_domain: None,
         archive_media_unavailable,
         quote_targets,
+        attachments: Vec::new(),
+        site_id: Some(super::endpoint::SiteId::four_chan()),
+        origin_board: Some(board.trim().trim_matches('/').to_ascii_lowercase()),
+        flag_url_override: None,
     };
+    post.stamp_context(&super::endpoint::SiteId::four_chan(), board, thread_num);
 
     Some((post, thread_num))
 }
