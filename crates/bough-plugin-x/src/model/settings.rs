@@ -2,6 +2,17 @@ use bough_core::{CardWidthMode, DEFAULT_CARD_MAX_WIDTH};
 use serde::{Deserialize, Serialize};
 
 use super::post::ConversationDisplayMode;
+use super::store::{
+    DEFAULT_ROLLING_MAX_AGE_DAYS, DEFAULT_ROLLING_MAX_SIZE_MIB, RetentionPolicy,
+};
+
+const fn default_rolling_max_age_days() -> u32 {
+    DEFAULT_ROLLING_MAX_AGE_DAYS
+}
+
+const fn default_rolling_max_size_mib() -> u32 {
+    DEFAULT_ROLLING_MAX_SIZE_MIB
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct XSettings {
@@ -10,6 +21,14 @@ pub struct XSettings {
     pub max_card_width: u32,
     pub blur_sensitive_media: bool,
     pub enforce_rate_limits: bool,
+    #[serde(default)]
+    pub retention_policy: RetentionPolicy,
+    #[serde(default)]
+    pub auto_pin_threads: bool,
+    #[serde(default = "default_rolling_max_age_days")]
+    pub rolling_max_age_days: u32,
+    #[serde(default = "default_rolling_max_size_mib")]
+    pub rolling_max_size_mib: u32,
 }
 
 impl Default for XSettings {
@@ -20,6 +39,10 @@ impl Default for XSettings {
             max_card_width: DEFAULT_CARD_MAX_WIDTH,
             blur_sensitive_media: true,
             enforce_rate_limits: true,
+            retention_policy: RetentionPolicy::RollingWithPinned,
+            auto_pin_threads: false,
+            rolling_max_age_days: DEFAULT_ROLLING_MAX_AGE_DAYS,
+            rolling_max_size_mib: DEFAULT_ROLLING_MAX_SIZE_MIB,
         }
     }
 }

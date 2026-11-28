@@ -34,3 +34,4 @@ pub use self::model::route::{
     ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute,
 };
 pub use self::model::settings::XSettings;
+pub use self::model::store::{CachedThreadRecord, RetentionPolicy, XStore, XStoreStats};

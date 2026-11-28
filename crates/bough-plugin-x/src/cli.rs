@@ -11,12 +11,18 @@ use crate::model::draft::{
     XDraft, XDraftAttachment, XDraftTarget, validate_draft_for_submission,
 };
 use crate::model::route::XRoute;
+use crate::model::store::{XStore, archive_thread_and_all_media};
 
 pub const X_CLI_SUBCOMMAND_SPECS: &[PluginCliSubcommand] = &[
     PluginCliSubcommand {
         name: "import-cookies",
         args_synopsis: "[--from-browser [DIR]] [--file <FILE>] [--raw <INPUT>] [<INPUT>]",
         summary: "Import personal .x.com browser session cookies into XPlugin's isolated cookies.json",
+    },
+    PluginCliSubcommand {
+        name: "download",
+        args_synopsis: "<URL>",
+        summary: "Archive an X ConversationThread plus verified :orig images and highest-bitrate .mp4 videos into PinnedArchive",
     },
     PluginCliSubcommand {
         name: "post",
@@ -101,6 +107,7 @@ pub fn execute_x_cli_with_endpoints(
 ) -> Result<(), i32> {
     match subcommand {
         "import-cookies" => execute_import_cookies(ctx, args),
+        "download" => execute_download(ctx, endpoints, args),
         "post" => execute_post(ctx, endpoints, args),
         _ => {
             eprintln!("Unknown X CLI subcommand: {subcommand}");
@@ -311,6 +318,98 @@ fn execute_post(ctx: &PluginContext, endpoints: &XEndpoints, args: &[String]) ->
         }
         Err(err) => {
             eprintln!("Failed to publish X post: {err:?}");
+            Err(1)
+        }
+    }
+}
+
+fn parse_download_url_arg(args: &[String]) -> Result<u64, String> {
+    let mut url_arg: Option<&str> = None;
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                return Err("Usage: bough x download <URL>".to_string());
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("Unknown flag for download: {other}"));
+            }
+            pos => {
+                if url_arg.is_none() {
+                    url_arg = Some(pos);
+                }
+            }
+        }
+    }
+    let Some(raw_url) = url_arg else {
+        return Err("Missing <URL> argument. Usage: bough x download <URL>".to_string());
+    };
+    match XRoute::parse_claimed_url(raw_url) {
+        Some(XRoute::ConversationThread { status_id, .. }) => Ok(status_id),
+        Some(_) => Err(format!(
+            "Expected an X status/thread URL (e.g. https://x.com/<user>/status/<id>), got: {raw_url}"
+        )),
+        None => Err(format!("Unrecognized X URL: {raw_url}")),
+    }
+}
+
+fn execute_download(
+    ctx: &PluginContext,
+    endpoints: &XEndpoints,
+    args: &[String],
+) -> Result<(), i32> {
+    let status_id = match parse_download_url_arg(args) {
+        Ok(id) => id,
+        Err(msg) => {
+            eprintln!("{msg}");
+            return Err(1);
+        }
+    };
+
+    let data_dir = ctx.plugin_data_dir.clone();
+    let default_ua = ctx.default_user_agent.clone();
+    let is_sandboxed = ctx.is_sandboxed;
+    let endpoints_cloned = endpoints.clone();
+
+    let join_res = std::thread::spawn(move || -> Result<usize, String> {
+        let cookies = XCookieStore::load_from_path(data_dir.join("cookies.json"));
+        cookies.shared().set_default_user_agent(default_ua);
+        let ops = GraphQlOpsRegistry::load_or_default(Some(data_dir.join("graphql_ops_cache.json")));
+        let limiter = EndpointRateLimiter::default();
+        let client = XClient::new(endpoints_cloned, cookies, ops, limiter);
+        let store = XStore::new(&data_dir);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("Failed to build Tokio runtime: {e}"))?;
+        let archived = rt.block_on(archive_thread_and_all_media(
+            &store,
+            &client,
+            status_id,
+            true,
+            is_sandboxed,
+        ))?;
+        let post_count = archived.thread.ancestors.len()
+            + usize::from(archived.thread.focal_post.is_some())
+            + archived.thread.replies.len();
+        Ok(post_count)
+    })
+    .join();
+
+    match join_res {
+        Ok(Ok(post_count)) => {
+            println!(
+                "Archived X thread #{status_id} ({post_count} post(s)) into {}",
+                ctx.plugin_data_dir.join("x_store.db").display()
+            );
+            Ok(())
+        }
+        Ok(Err(msg)) => {
+            eprintln!("{msg}");
+            Err(1)
+        }
+        Err(_) => {
+            eprintln!("Download worker thread terminated unexpectedly");
             Err(1)
         }
     }
