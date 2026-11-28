@@ -9111,6 +9111,208 @@ fn test_active_only_bottom_autoscroll_and_egui_mouse_post_and_text_selection_par
     );
 }
 
+#[test]
+fn test_egui_catalog_1500_threads_row_virtualizes_o_visible_rows_and_jumps_cleanly() {
+    use rschan::model::api::catalog::{CatalogPage, CatalogThread};
+    use rschan::model::settings::{GalleryLayoutMode, SettingsMessage};
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_catalog_1500_row_virtualized");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1180.0, 820.0));
+    let raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let cat_tab = open_url_and_settle(&mut shell, &ctx, screen, "/g/catalog");
+
+    let threads: Vec<CatalogThread> = (0..1_500_u64)
+        .map(|i| {
+            let no = 800_000 + i;
+            let has_file = i % 9 != 0;
+            let (tn_w, tn_h) = match i % 3 {
+                0 => (Some(150), Some(84)),
+                1 => (Some(84), Some(150)),
+                _ => (Some(125), Some(125)),
+            };
+            CatalogThread {
+                no,
+                time: 1_720_000_000 + i * 10,
+                tim: has_file.then_some(1_720_000_000_000 + i * 1000),
+                ext: has_file.then(|| ".jpg".to_string()),
+                tn_w: if has_file { tn_w } else { None },
+                tn_h: if has_file { tn_h } else { None },
+                w: has_file.then_some(1920),
+                h: has_file.then_some(1080),
+                sub: (i % 2 == 0).then(|| format!("MultiBoard Catalog Thread Subject #{i}")),
+                com: Some(format!(
+                    "Catalog teaser body #{i} with >greentext and details across multiple lines for row virtualization."
+                )),
+                replies: Some((i % 200) as u32),
+                images: Some((i % 50) as u32),
+                sticky: (i < 2).then_some(1),
+                closed: (i == 1).then_some(1),
+                ..Default::default()
+            }
+        })
+        .collect();
+
+    send_egui_catalog_loaded(&mut shell, cat_tab, Ok(vec![CatalogPage { page: 1, threads }]));
+    for _ in 0..2 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+
+    let clear_and_count_mounted =
+        |shell: &mut bough_egui::BrowserShell, ctx: &egui::Context| -> usize {
+            ctx.data_mut(|d| {
+                for i in 0..1_500_u64 {
+                    d.remove::<egui::Rect>(rschan::egui_view::egui_catalog_card_id(
+                        cat_tab,
+                        800_000 + i,
+                    ));
+                }
+            });
+            let _ = shell.run_headless_frame(ctx, raw());
+            (0..1_500_u64)
+                .filter(|&i| {
+                    bough_egui::card_rect_by_id(
+                        ctx,
+                        rschan::egui_view::egui_catalog_card_id(cat_tab, 800_000 + i),
+                    )
+                    .is_some()
+                })
+                .count()
+        };
+
+    // 1. Tight mode at top of 1,500-thread catalog: O(visible rows), strictly < 80 cards mounted!
+    let mounted_top_tight = clear_and_count_mounted(&mut shell, &ctx);
+    assert!(
+        mounted_top_tight > 0 && mounted_top_tight < 80,
+        "Expected O(visible rows) (< 80) catalog cards mounted out of 1,500 at top, got {mounted_top_tight}"
+    );
+    assert!(
+        bough_egui::card_rect_by_id(
+            &ctx,
+            rschan::egui_view::egui_catalog_card_id(cat_tab, 800_000)
+        )
+        .is_some()
+    );
+    assert!(
+        bough_egui::card_rect_by_id(
+            &ctx,
+            rschan::egui_view::egui_catalog_card_id(cat_tab, 801_499)
+        )
+        .is_none()
+    );
+
+    // 2. Press 'G' (Shift+G -> NavigateBottom) -> jumps to unmounted tail row in O(log R) + 1 settle pass!
+    let mut g_bottom = raw();
+    g_bottom.events.push(egui::Event::Key {
+        key: egui::Key::G,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::SHIFT,
+    });
+    g_bottom.events.push(egui::Event::Text("G".to_string()));
+    let _ = shell.run_headless_frame(&ctx, g_bottom);
+    for _ in 0..3 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+
+    let mounted_bottom_tight = clear_and_count_mounted(&mut shell, &ctx);
+    assert!(
+        mounted_bottom_tight > 0 && mounted_bottom_tight < 80,
+        "Expected O(visible rows) (< 80) catalog cards mounted at bottom of 1,500-thread catalog, got {mounted_bottom_tight}"
+    );
+    assert!(
+        bough_egui::card_rect_by_id(
+            &ctx,
+            rschan::egui_view::egui_catalog_card_id(cat_tab, 800_000)
+        )
+        .is_none(),
+        "Row 0 must not be mounted when scrolled to bottom of 1,500-thread catalog"
+    );
+    let last_rect = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_catalog_card_id(cat_tab, 801_499),
+    )
+    .expect("Tail thread #801499 must be mounted after pressing G");
+    assert!(
+        last_rect.max.y <= screen.max.y + 2.0 && last_rect.min.y >= 40.0,
+        "Tail thread #801499 must sit visible inside viewport: {last_rect:?}"
+    );
+
+    // 3. Switch to Fixed mode on 1,500 threads -> still O(visible rows)!
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Settings(SettingsMessage::GalleryLayoutModeSelected(
+            GalleryLayoutMode::Fixed,
+        )),
+    );
+    for _ in 0..2 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+    let mounted_fixed = clear_and_count_mounted(&mut shell, &ctx);
+    assert!(
+        mounted_fixed > 0 && mounted_fixed < 80,
+        "Fixed mode 1,500-thread catalog must also mount < 80 cards, got {mounted_fixed}"
+    );
+
+    // 4. Also verify 1,500-attachment Gallery grid row-virtualizes in O(visible rows) (< 80 cards)!
+    let gal_tab = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/850000");
+    let gal_posts: Vec<Post> = (0..1_500_u64)
+        .map(|i| Post {
+            no: 850_000 + i,
+            resto: if i == 0 { 0 } else { 850_000 },
+            time: 1_720_100_000 + i,
+            name: "Anonymous".to_string(),
+            tim: Some(1_720_100_000_000 + i * 1000),
+            filename: Some(format!("img_{i}")),
+            ext: Some(".jpg".to_string()),
+            w: Some(1920),
+            h: Some(1080),
+            tn_w: Some(if i % 2 == 0 { 125 } else { 84 }),
+            tn_h: Some(if i % 2 == 0 { 70 } else { 125 }),
+            fsize: Some(512_000),
+            ..Default::default()
+        })
+        .collect();
+    send_egui_thread_loaded(&mut shell, gal_tab, Ok(Thread::new(gal_posts)));
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(rschan::core::PostStreamMessage::ViewModeChanged(
+            rschan::model::session::ThreadViewMode::Gallery,
+        )),
+    );
+    for _ in 0..2 {
+        let _ = shell.run_headless_frame(&ctx, raw());
+    }
+    ctx.data_mut(|d| {
+        for i in 0..1_500_u64 {
+            d.remove::<egui::Rect>(rschan::egui_view::egui_gallery_card_id(
+                gal_tab,
+                850_000 + i,
+            ));
+        }
+    });
+    let _ = shell.run_headless_frame(&ctx, raw());
+    let mounted_gal = (0..1_500_u64)
+        .filter(|&i| {
+            bough_egui::card_rect_by_id(
+                &ctx,
+                rschan::egui_view::egui_gallery_card_id(gal_tab, 850_000 + i),
+            )
+            .is_some()
+        })
+        .count();
+    assert!(
+        mounted_gal > 0 && mounted_gal < 80,
+        "1,500-item Gallery grid must row-virtualize to < 80 mounted cards, got {mounted_gal}"
+    );
+}
+
 
 
 

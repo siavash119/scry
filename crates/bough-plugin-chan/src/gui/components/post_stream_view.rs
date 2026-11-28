@@ -596,9 +596,11 @@ impl PostStreamView {
                         })
                         .unwrap_or_default();
 
-                    let cols = ((ctx.viewport_width - 32.0 + 12.0).max(190.0) / (190.0 + 12.0))
-                        .floor()
-                        .max(1.0) as usize;
+                    let cols = bough_core::compute_uniform_grid_columns(
+                        ctx.viewport_width - 2.0 * crate::core::geometry::GRID_VIEWPORT_PADDING,
+                        crate::core::geometry::GALLERY_CARD_OUTER_WIDTH,
+                        crate::core::geometry::GRID_CARD_GAP,
+                    );
                     let row_count = gallery_items.len().div_ceil(cols);
                     let vstream = ctx.tab_state.stream();
                     let focused_row_idx = gallery_items
@@ -625,8 +627,8 @@ impl PostStreamView {
                         Arc::clone(&ctx.view_cache.gallery_layout_cache),
                         gal_geom_key,
                     )
-                    .spacing(12.0)
-                    .padding(16.0)
+                    .spacing(crate::core::geometry::GRID_CARD_GAP)
+                    .padding(crate::core::geometry::GRID_VIEWPORT_PADDING)
                     .cache_item_layouts(false);
 
                     mount_virtual_stream_slice(
@@ -637,7 +639,7 @@ impl PostStreamView {
                             geometry_key: gal_geom_key,
                             len: row_count,
                             focused_vis_idx: focused_row_idx,
-                            spacing: 12.0,
+                            spacing: crate::core::geometry::GRID_CARD_GAP,
                             unvirtualized: row_count <= 20,
                             skip_premeasure_below_threshold: false,
                             viewport_height_override: Some(ctx.viewport_height),
@@ -653,8 +655,10 @@ impl PostStreamView {
                         |row_i, _| {
                             let start = row_i * cols;
                             let end = (start + cols).min(gallery_items.len());
-                            let row_w =
-                                (end - start) as f32 * 190.0 + ((end - start).saturating_sub(1) as f32) * 12.0;
+                            let row_w = (end - start) as f32
+                                * crate::core::geometry::GALLERY_CARD_OUTER_WIDTH
+                                + ((end - start).saturating_sub(1) as f32)
+                                    * crate::core::geometry::GRID_CARD_GAP;
                             let row_h = gallery_items[start..end]
                                 .iter()
                                 .map(|it| {

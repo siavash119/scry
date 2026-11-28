@@ -446,6 +446,7 @@ pub struct EguiVirtualStreamState<SubKey = ()> {
     pub virtual_list: VirtualList,
     pub autoscroll: MiddleClickAutoScroll,
     pub measured_heights: HashMap<u64, f32>,
+    pub estimated_heights: HashMap<u64, f32>,
     pub slot_rects: HashMap<(u64, Option<Vec<u64>>), CardSlotRects>,
     pub last_mounted_range: Range<usize>,
     pub last_rendered_range: Range<usize>,
@@ -461,11 +462,17 @@ pub struct EguiVirtualStreamState<SubKey = ()> {
     pending_above_height_comp: f32,
     last_clamp_shift_y: f32,
     last_total_list_h: f32,
+    cached_item_keys: Vec<u64>,
     cached_row_y: Vec<f32>,
     cached_row_h: Vec<f32>,
     cached_est_heights: Vec<f32>,
     cached_spacing: f32,
     cached_measured_len: usize,
+    est_config_key: u64,
+    resolved_est_state_key: u64,
+    resolved_est_heights: Vec<f32>,
+    anchor_item_key: Option<u64>,
+    explicit_focused_item_key: Option<u64>,
     prefix_dirty: bool,
 }
 
@@ -486,6 +493,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
             virtual_list: vlist,
             autoscroll: MiddleClickAutoScroll::new(),
             measured_heights: HashMap::new(),
+            estimated_heights: HashMap::new(),
             slot_rects: HashMap::new(),
             last_mounted_range: 0..0,
             last_rendered_range: 0..0,
@@ -501,11 +509,17 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
             pending_above_height_comp: 0.0,
             last_clamp_shift_y: 0.0,
             last_total_list_h: f32::NAN,
+            cached_item_keys: Vec::new(),
             cached_row_y: Vec::new(),
             cached_row_h: Vec::new(),
             cached_est_heights: Vec::new(),
             cached_spacing: f32::NAN,
             cached_measured_len: 0,
+            est_config_key: 0,
+            resolved_est_state_key: 0,
+            resolved_est_heights: Vec::new(),
+            anchor_item_key: None,
+            explicit_focused_item_key: None,
             prefix_dirty: true,
         }
     }
@@ -625,16 +639,44 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         self.stream.focused_idx
     }
 
+    /// Returns the effective focused index for the current pass, resolving `anchor_item_key` in
+    /// `0..item_count` up-front so row closures highlight the anchored item immediately on the
+    /// frame a mid-stream insertion arrives.
+    pub fn peek_anchored_focused_idx(
+        &self,
+        item_count: usize,
+        key_at_index: impl Fn(usize) -> u64,
+    ) -> usize {
+        if item_count == 0 {
+            return 0;
+        }
+        if !self.cached_item_keys.is_empty()
+            && let Some(ak) = self.explicit_focused_item_key.or(self.anchor_item_key)
+            && let Some(old_idx) = self.cached_item_keys.iter().position(|&k| k == ak)
+            && (self.stream.scroll_y > 1.0 || old_idx > 0)
+            && let Some(new_idx) =
+                (0..item_count).find(|&i| clamp_stream_item_key(key_at_index(i)) == ak)
+        {
+            return new_idx;
+        }
+        self.stream.focused_idx.min(item_count - 1)
+    }
+
     pub fn invalidate_measured_height(&mut self, item_key: u64) {
         let safe_key = clamp_stream_item_key(item_key);
-        if self.measured_heights.remove(&safe_key).is_some() {
+        let removed_measured = self.measured_heights.remove(&safe_key).is_some();
+        let removed_estimated = self.estimated_heights.remove(&safe_key).is_some();
+        if removed_measured || removed_estimated {
+            self.resolved_est_state_key = 0;
             self.prefix_dirty = true;
         }
     }
 
     pub fn clear_measured_heights(&mut self) {
-        if !self.measured_heights.is_empty() {
+        if !self.measured_heights.is_empty() || !self.estimated_heights.is_empty() {
             self.measured_heights.clear();
+            self.estimated_heights.clear();
+            self.resolved_est_state_key = 0;
             self.prefix_dirty = true;
         }
     }
@@ -642,12 +684,18 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
     pub fn reset_virtual_list(&mut self) {
         self.virtual_list.reset();
         self.measured_heights.clear();
+        self.estimated_heights.clear();
         self.slot_rects.clear();
         self.last_mounted_range = 0..0;
         self.last_rendered_range = 0..0;
         self.pending_above_height_comp = 0.0;
         self.last_clamp_shift_y = 0.0;
         self.last_total_list_h = 0.0;
+        self.cached_item_keys.clear();
+        self.resolved_est_state_key = 0;
+        self.resolved_est_heights.clear();
+        self.anchor_item_key = None;
+        self.explicit_focused_item_key = None;
         self.prefix_dirty = true;
     }
 
@@ -659,7 +707,69 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         self.pending_above_height_comp = 0.0;
         self.last_clamp_shift_y = 0.0;
         self.last_total_list_h = 0.0;
+        self.cached_item_keys.clear();
+        self.resolved_est_state_key = 0;
+        self.suppress_core_focus_clamp();
         self.prefix_dirty = true;
+    }
+
+    /// Supplies the domain's authoritative focused item key for the upcoming render pass so
+    /// mid-stream insertion scroll compensation anchors directly to that item even when a sparse
+    /// or merged domain stream maintains its own `focused_idx` mapping.
+    pub fn set_focused_item_key(&mut self, item_key: Option<u64>) {
+        self.explicit_focused_item_key = item_key.map(clamp_stream_item_key);
+    }
+
+    /// Synchronizes per-item height estimates inside this stream state, invalidating cached
+    /// estimates whenever `est_config_key` changes while reusing `measured_heights` and
+    /// `estimated_heights` across frames and view-filter switches.
+    pub fn sync_estimated_heights(
+        &mut self,
+        est_config_key: u64,
+        items_state_key: u64,
+        item_count: usize,
+        key_at_index: impl Fn(usize) -> u64,
+        mut estimate_height: impl FnMut(usize, u64) -> f32,
+    ) {
+        if self.est_config_key != est_config_key {
+            self.estimated_heights.clear();
+            self.est_config_key = est_config_key;
+            self.resolved_est_state_key = 0;
+            self.prefix_dirty = true;
+        }
+        if self.resolved_est_state_key != items_state_key
+            || self.resolved_est_heights.len() != item_count
+        {
+            self.resolved_est_heights.clear();
+            self.resolved_est_heights.reserve(item_count);
+            for idx in 0..item_count {
+                let sk = clamp_stream_item_key(key_at_index(idx));
+                let h = if let Some(&mh) = self.measured_heights.get(&sk) {
+                    mh
+                } else if let Some(&eh) = self.estimated_heights.get(&sk) {
+                    eh
+                } else {
+                    let eh = estimate_height(idx, sk).max(24.0);
+                    self.estimated_heights.insert(sk, eh);
+                    eh
+                };
+                self.resolved_est_heights.push(h);
+            }
+            self.resolved_est_state_key = items_state_key;
+            self.prefix_dirty = true;
+        } else {
+            let prev_range = self.last_rendered_range.clone();
+            let end = prev_range.end.min(self.resolved_est_heights.len());
+            for vis_i in prev_range.start.min(end)..end {
+                let sk = clamp_stream_item_key(key_at_index(vis_i));
+                if let Some(&mh) = self.measured_heights.get(&sk)
+                    && (self.resolved_est_heights[vis_i] - mh).abs() > 0.05
+                {
+                    self.resolved_est_heights[vis_i] = mh;
+                    self.prefix_dirty = true;
+                }
+            }
+        }
     }
 
     pub fn ensure_geometry_key(&mut self, expected_key: u64) {
@@ -855,9 +965,60 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         }
     }
 
+    /// Renders a virtualized vertical card stream using internal incremental height caching
+    /// (`measured_heights` + `estimated_heights`) and automatic mid-stream insertion scroll
+    /// compensation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_virtual_cards_estimated(
+        &mut self,
+        ui: &mut Ui,
+        scroll_id: impl Hash + std::fmt::Debug,
+        est_config_key: u64,
+        items_state_key: u64,
+        item_count: usize,
+        key_at_index: impl Fn(usize) -> u64,
+        estimate_height: impl FnMut(usize, u64) -> f32,
+        horizontal_padding: f32,
+        vertical_padding: f32,
+        card_spacing: f32,
+        palette: &AppPalette,
+        render_row: impl FnMut(&mut Ui, usize) -> (u64, CardSlotRects),
+    ) -> Rect {
+        self.sync_estimated_heights(
+            est_config_key,
+            items_state_key,
+            item_count,
+            &key_at_index,
+            estimate_height,
+        );
+        let est_heights = std::mem::take(&mut self.resolved_est_heights);
+        let vp_rect = self.show_virtual_cards(
+            ui,
+            scroll_id,
+            item_count,
+            est_heights.as_slice(),
+            &key_at_index,
+            horizontal_padding,
+            vertical_padding,
+            card_spacing,
+            palette,
+            render_row,
+        );
+        self.resolved_est_heights = est_heights;
+        let cur_range = self.last_rendered_range.clone();
+        let end = cur_range.end.min(self.resolved_est_heights.len());
+        for vis_i in cur_range.start.min(end)..end {
+            let sk = clamp_stream_item_key(key_at_index(vis_i));
+            if let Some(&mh) = self.measured_heights.get(&sk) {
+                self.resolved_est_heights[vis_i] = mh;
+            }
+        }
+        vp_rect
+    }
+
     /// Renders a virtualized vertical card stream inside [`ScrollArea::vertical()`] using
-    /// [`VirtualList`], executing queued [`ScrollOp`]s, symmetrical viewport focus clamping,
-    /// and [`MiddleClickAutoScroll`].
+    /// [`VirtualList`], executing queued [`ScrollOp`]s, mid-stream insertion scroll compensation,
+    /// symmetrical viewport focus clamping, and [`MiddleClickAutoScroll`].
     #[allow(clippy::too_many_arguments)]
     pub fn show_virtual_cards(
         &mut self,
@@ -877,17 +1038,22 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         let pre_vp_rect = ui.available_rect_before_wrap();
         let vp_h = pre_vp_rect.height().max(200.0);
         let eff_spacing = card_spacing.max(0.0);
+        let explicit_focus_key = self.explicit_focused_item_key.take();
+        let keys_changed = self.cached_item_keys.len() != item_count
+            || (0..item_count)
+                .any(|idx| self.cached_item_keys[idx] != clamp_stream_item_key(key_at_index(idx)));
         let needs_prefix_rebuild = self.prefix_dirty
+            || keys_changed
             || self.cached_row_y.len() != item_count
             || self.cached_row_h.len() != item_count
             || (self.cached_spacing - eff_spacing).abs() > 1e-4
             || self.cached_measured_len != self.measured_heights.len()
             || self.cached_est_heights.as_slice() != est_heights;
+        let mut mid_stream_scroll_comp = 0.0_f32;
         if needs_prefix_rebuild {
-            self.cached_row_y.clear();
-            self.cached_row_h.clear();
-            self.cached_row_y.reserve(item_count);
-            self.cached_row_h.reserve(item_count);
+            let mut new_keys: Vec<u64> = Vec::with_capacity(item_count);
+            let mut new_row_y: Vec<f32> = Vec::with_capacity(item_count);
+            let mut new_row_h: Vec<f32> = Vec::with_capacity(item_count);
             let mut acc_y = 0.0_f32;
             for idx in 0..item_count {
                 let safe_k = clamp_stream_item_key(key_at_index(idx));
@@ -896,12 +1062,52 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                     .get(&safe_k)
                     .copied()
                     .or_else(|| est_heights.get(idx).copied())
+                    .or_else(|| self.estimated_heights.get(&safe_k).copied())
                     .unwrap_or(80.0)
                     .max(24.0);
-                self.cached_row_y.push(acc_y);
-                self.cached_row_h.push(h);
+                new_keys.push(safe_k);
+                new_row_y.push(acc_y);
+                new_row_h.push(h);
                 acc_y += h + eff_spacing;
             }
+
+            if keys_changed
+                && !self.cached_item_keys.is_empty()
+                && !new_keys.starts_with(&self.cached_item_keys)
+            {
+                let anchor_key = explicit_focus_key.or(self.anchor_item_key);
+                if let Some(ak) = anchor_key
+                    && let Some(old_idx) = self.cached_item_keys.iter().position(|&k| k == ak)
+                    && let Some(new_idx) = new_keys.iter().position(|&k| k == ak)
+                    && old_idx != new_idx
+                    && (self.stream.scroll_y > 1.0 || old_idx > 0)
+                {
+                    if explicit_focus_key.is_none() {
+                        self.stream.focused_idx = new_idx;
+                    }
+                    let old_above = self.cached_row_y.get(old_idx).copied().unwrap_or(0.0);
+                    let new_above = new_row_y.get(new_idx).copied().unwrap_or(0.0);
+                    let delta_y = new_above - old_above;
+                    if delta_y.abs() > 1.0 {
+                        mid_stream_scroll_comp = delta_y;
+                    }
+                }
+
+                let first_diff = self
+                    .cached_item_keys
+                    .iter()
+                    .zip(&new_keys)
+                    .position(|(a, b)| a != b)
+                    .unwrap_or_else(|| self.cached_item_keys.len().min(new_keys.len()));
+                if first_diff <= self.last_mounted_range.end {
+                    self.virtual_list.reset();
+                    self.suppress_core_focus_clamp();
+                }
+            }
+
+            self.cached_item_keys = new_keys;
+            self.cached_row_y = new_row_y;
+            self.cached_row_h = new_row_h;
             self.cached_est_heights.clear();
             self.cached_est_heights.extend_from_slice(est_heights);
             self.cached_spacing = eff_spacing;
@@ -930,16 +1136,22 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
             self.suppress_next_core_clamp = false;
         }
 
-        // Apply any above-viewport height refinement delta from the previous pass into
+        // Apply any above-viewport height refinement delta from the previous pass plus any
+        // mid-stream item-insertion scroll compensation (`new_above - old_above`) into
         // `self.stream.scroll_y` up-front so `pending_ops` (`AlignItem`, `ScrollBy`, autoscroll)
         // compute targets in the updated `row_y` coordinate space without losing compensation.
         let pending_above_comp = std::mem::take(&mut self.pending_above_height_comp);
         let mut need_above_comp_override = false;
-        if pending_above_comp.abs() > 0.5 && !primary_pointer_down {
-            self.stream.scroll_y = (self.stream.scroll_y + pending_above_comp).max(0.0);
+        let total_pre_comp =
+            mid_stream_scroll_comp + if primary_pointer_down { 0.0 } else { pending_above_comp };
+        if total_pre_comp.abs() > 0.5 {
+            self.stream.scroll_y = (self.stream.scroll_y + total_pre_comp).max(0.0);
+            if mid_stream_scroll_comp.abs() > 0.5 {
+                self.suppress_core_focus_clamp();
+            }
             if let Some(ref mut anim) = self.smooth_target {
-                anim.start_y = (anim.start_y + pending_above_comp).max(0.0);
-                anim.target_y = (anim.target_y + pending_above_comp).max(0.0);
+                anim.start_y = (anim.start_y + total_pre_comp).max(0.0);
+                anim.target_y = (anim.target_y + total_pre_comp).max(0.0);
             } else {
                 need_above_comp_override = true;
             }
@@ -1520,6 +1732,8 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
         if target_suppresses_clamp && self.smooth_target.is_some() {
             self.stream.suppress_next_scroll_focus_clamp = true;
         }
+        self.anchor_item_key = explicit_focus_key
+            .or_else(|| self.cached_item_keys.get(self.stream.focused_idx).copied());
 
         if self.pending_align.is_some()
             || self.pending_snap_bottom_passes > 0

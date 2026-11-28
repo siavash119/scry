@@ -9,8 +9,8 @@ use std::time::Instant;
 use bough_core::{ImageScalingMode, TabId};
 use bough_egui::{
     AppPalette, CardSlotRects, EguiViewContext, PluginSnapshot, compute_egui_stream_geometry_key,
-    compute_thumbnail_pixel_dims, mark_card_pointer_consumed, media_key_to_uri,
-    reset_card_interaction_flags, trilinear_mipmap_texture_options, was_card_pointer_consumed,
+    mark_card_pointer_consumed, media_key_to_uri, reset_card_interaction_flags,
+    trilinear_mipmap_texture_options, was_card_pointer_consumed,
 };
 use bough_runtime::{MediaStore, ScrollOp};
 use egui::{
@@ -19,7 +19,9 @@ use egui::{
 };
 
 use crate::core::geometry::{
-    StreamPostGeometryParams, compute_stream_post_card_geometry_with_measurer,
+    GALLERY_CARD_OUTER_WIDTH, GRID_CARD_GAP, GRID_VIEWPORT_PADDING, GalleryMediaKindPill,
+    StreamPostGeometryParams, compute_post_gallery_card_metrics,
+    compute_stream_post_card_geometry_with_measurer, project_gallery_overlay_pills,
 };
 use crate::core::screenshot::ChanScreenshotJob;
 use crate::core::{ChanCore, Message, PostStreamMessage, StreamViewport, TabSession};
@@ -595,11 +597,9 @@ pub fn ui_post_stream(
     session.show_archive_subposts().hash(&mut filter_hasher);
     let geom_key = filter_hasher.finish();
 
-    let prev_geom_key = tab_cache.post_stream.geometry_key;
     tab_cache
         .post_stream
         .ensure_geometry_keys(width_geom_key, geom_key);
-    let geom_reset = prev_geom_key != 0 && prev_geom_key != geom_key;
 
     let mut per_post_est_hasher = std::collections::hash_map::DefaultHasher::new();
     width_geom_key.hash(&mut per_post_est_hasher);
@@ -614,10 +614,6 @@ pub fn ui_post_stream(
         .map(|d| d.post_no)
         .hash(&mut per_post_est_hasher);
     let per_post_est_key = per_post_est_hasher.finish();
-    if tab_cache.cached_est_width_key != per_post_est_key {
-        tab_cache.cached_est_heights.clear();
-        tab_cache.cached_est_width_key = per_post_est_key;
-    }
 
     let mut est_hasher = std::collections::hash_map::DefaultHasher::new();
     geom_key.hash(&mut est_hasher);
@@ -625,108 +621,22 @@ pub fn ui_post_stream(
     session.revisions().stream_items_epoch.hash(&mut est_hasher);
     let est_state_key = est_hasher.finish();
 
-    if tab_cache.est_heights_key != est_state_key
-        || tab_cache.est_heights.len() != visible_items.len()
-    {
-        let new_visible_post_nos: Vec<u64> =
-            visible_items.iter().map(|it| it.post.stream_key()).collect();
-        let geom_params = StreamPostGeometryParams {
-            is_container: variant.is_container(),
-            font_scale,
-            viewport_width: vp_w,
-            viewport_height: vp_h,
-            width_mode,
-            max_card_width,
-        };
-        let mut new_est_heights: Vec<f32> = Vec::with_capacity(visible_items.len());
-        for item in &visible_items {
-            let sk = item.post.stream_key();
-            let h = if let Some(&mh) = tab_cache.post_stream.measured_heights.get(&sk) {
-                mh
-            } else if let Some(&eh) = tab_cache.cached_est_heights.get(&sk) {
-                eh
-            } else {
-                let (_, eh) = compute_stream_post_card_geometry_with_measurer(
-                    session,
-                    Some(stream),
-                    item,
-                    &stream_index,
-                    geom_params,
-                    false,
-                    false,
-                    None,
-                );
-                tab_cache.cached_est_heights.insert(sk, eh);
-                eh
-            };
-            new_est_heights.push(h);
-        }
+    let focused_item_key = vis
+        .visible_indices
+        .binary_search(&session.focused_idx())
+        .ok()
+        .and_then(|vis_i| visible_items.get(vis_i))
+        .map(|it| it.post.stream_key());
+    tab_cache.post_stream.set_focused_item_key(focused_item_key);
 
-        if !geom_reset
-            && !tab_cache.est_visible_post_nos.is_empty()
-            && !new_visible_post_nos.starts_with(&tab_cache.est_visible_post_nos)
-        {
-            // Visible items changed mid-stream (e.g. chronological child-thread post insertion in a Container):
-            // keep the currently focused post anchored in place and only reset VirtualList when rows
-            // at or above the mounted viewport actually shifted!
-            if let Some(cur_vis_i) = vis.visible_indices.binary_search(&session.focused_idx()).ok()
-                && let Some(&focused_key) = new_visible_post_nos.get(cur_vis_i)
-                && let Some(old_vis_i) = tab_cache
-                    .est_visible_post_nos
-                    .iter()
-                    .position(|&k| k == focused_key)
-                && old_vis_i != cur_vis_i
-                && tab_cache.post_stream.stream.scroll_y > 1.0
-            {
-                let old_above: f32 = tab_cache.est_heights[..old_vis_i]
-                    .iter()
-                    .map(|h| h.max(24.0) + 12.0)
-                    .sum();
-                let new_above: f32 = new_est_heights[..cur_vis_i]
-                    .iter()
-                    .map(|h| h.max(24.0) + 12.0)
-                    .sum();
-                let delta_y = new_above - old_above;
-                if delta_y.abs() > 1.0 {
-                    tab_cache.post_stream.queue_scroll_op(ScrollOp::ScrollToY(
-                        (tab_cache.post_stream.stream.scroll_y + delta_y).max(0.0),
-                    ));
-                }
-            }
-
-            let first_diff = tab_cache
-                .est_visible_post_nos
-                .iter()
-                .zip(&new_visible_post_nos)
-                .position(|(a, b)| a != b)
-                .unwrap_or_else(|| {
-                    tab_cache
-                        .est_visible_post_nos
-                        .len()
-                        .min(new_visible_post_nos.len())
-                });
-            if first_diff <= tab_cache.post_stream.last_mounted_range.end {
-                tab_cache.post_stream.reset_list_preserving_heights();
-                tab_cache.post_stream.suppress_core_focus_clamp();
-            }
-        } else if geom_reset {
-            tab_cache.post_stream.suppress_core_focus_clamp();
-        }
-
-        tab_cache.est_heights_key = est_state_key;
-        tab_cache.est_visible_post_nos = new_visible_post_nos;
-        tab_cache.est_heights = new_est_heights;
-    } else {
-        // Refine any recently measured heights in O(rendered_range.len()) instead of O(1,200)!
-        let prev_range = tab_cache.post_stream.last_rendered_range.clone();
-        let end = prev_range.end.min(tab_cache.est_heights.len());
-        for vis_i in prev_range.start.min(end)..end {
-            let pno = tab_cache.est_visible_post_nos[vis_i];
-            if let Some(&mh) = tab_cache.post_stream.measured_heights.get(&pno) {
-                tab_cache.est_heights[vis_i] = mh;
-            }
-        }
-    }
+    let geom_params = StreamPostGeometryParams {
+        is_container: variant.is_container(),
+        font_scale,
+        viewport_width: vp_w,
+        viewport_height: vp_h,
+        width_mode,
+        max_card_width,
+    };
 
     let env = StreamCardEnv {
         tab_id: Some(tab_id),
@@ -750,13 +660,12 @@ pub fn ui_post_stream(
     let mut nested_slots: Vec<(u64, Option<Vec<u64>>, CardSlotRects)> = Vec::new();
     let ChanEguiTabCache {
         post_stream,
-        est_heights,
         rich_comments,
         ..
     } = tab_cache;
     post_stream.set_smooth_keyboard_scrolling(ctx.smooth_keyboard_scrolling);
 
-    let actual_vp_rect = post_stream.show_virtual_cards(
+    let actual_vp_rect = post_stream.show_virtual_cards_estimated(
         ui,
         (
             "chan_egui_post_stream",
@@ -764,9 +673,24 @@ pub fn ui_post_stream(
             variant.is_container(),
             view_mode as u8,
         ),
+        per_post_est_key,
+        est_state_key,
         visible_items.len(),
-        est_heights.as_slice(),
         |vis_i| visible_items[vis_i].post.stream_key(),
+        |vis_i, _| {
+            let item = &visible_items[vis_i];
+            compute_stream_post_card_geometry_with_measurer(
+                session,
+                Some(stream),
+                item,
+                &stream_index,
+                geom_params,
+                false,
+                false,
+                None,
+            )
+            .1
+        },
         12.0,
         12.0,
         12.0,
@@ -801,24 +725,6 @@ pub fn ui_post_stream(
         tab_cache
             .post_stream
             .record_slot_rects(root_no, sub_path, slots);
-    }
-
-    // Refine est_heights for all items laid out on this frame (including off-screen rows above)
-    let cur_range = tab_cache.post_stream.last_rendered_range.clone();
-    let end = cur_range.end.min(tab_cache.est_heights.len());
-    for (vis_i, item) in visible_items
-        .iter()
-        .enumerate()
-        .take(end)
-        .skip(cur_range.start.min(end))
-    {
-        if let Some(&mh) = tab_cache
-            .post_stream
-            .measured_heights
-            .get(&item.post.stream_key())
-        {
-            tab_cache.est_heights[vis_i] = mh;
-        }
     }
 
     // Sync viewport metrics back to ChanCore TabSession when changed outside deadband
@@ -871,20 +777,7 @@ fn exact_egui_gallery_card_height(
     font_scale: f32,
     gallery_layout_mode: crate::model::settings::GalleryLayoutMode,
 ) -> f32 {
-    let scale = font_scale.clamp(0.5, 3.0);
-    let header_h = (16.0 * scale).round().max(14.0);
-    let fname_h = (15.0 * scale).round().max(13.0);
-    let meta_h = (14.0 * scale).round().max(12.0);
-    let slot_h = match gallery_layout_mode {
-        crate::model::settings::GalleryLayoutMode::Tight => {
-            let (_, t_h) =
-                compute_thumbnail_pixel_dims(post.tn_w, post.tn_h, post.w, post.h, 150.0);
-            t_h.max(28.0)
-        }
-        crate::model::settings::GalleryLayoutMode::Fixed => 150.0,
-    };
-    // 4 rows separated by 3 * 4px item_spacing (12px) + 8px inner_margin * 2 (16px) + 1px stroke * 2 (2px) = 30px
-    header_h + slot_h + fname_h + meta_h + 30.0
+    compute_post_gallery_card_metrics(post, font_scale, gallery_layout_mode).egui_outer_height
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -948,10 +841,11 @@ fn render_gallery_mode_body(
     let mut content_origin_y = 0.0_f32;
     let mut deferred_scroll_issued = false;
     let stream_opt = session.post_stream_with_board(variant.default_board());
+    let pad_i8 = GRID_VIEWPORT_PADDING.round() as i8;
     let sa_out = sa.show_viewport(ui, |ui, rel_viewport| {
         content_origin_y = ui.min_rect().min.y;
         scroll_plan.begin_content(ui);
-        Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
+        Frame::NONE.inner_margin(Margin::same(pad_i8)).show(ui, |ui| {
             let Some(ref stream) = stream_opt else {
                 ui.label(
                     RichText::new("Loading gallery media...")
@@ -979,155 +873,59 @@ fn render_gallery_mode_body(
             };
 
             let avail_w = ui.available_width();
-            let cols = ((avail_w - 4.0 + 12.0) / (190.0 + 12.0))
-                .floor()
-                .max(1.0) as usize;
             let gallery_layout_mode = core.settings.gallery_layout_mode;
-            ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
-            let row_count = gallery_items.len().div_ceil(cols);
+            let grid_layout = bough_core::UniformGridLayout::from_item_heights(
+                gallery_items.len(),
+                avail_w - 4.0,
+                GALLERY_CARD_OUTER_WIDTH,
+                GRID_CARD_GAP,
+                GRID_CARD_GAP,
+                |flat_idx| {
+                    exact_egui_gallery_card_height(
+                        gallery_items[flat_idx].post,
+                        font_scale,
+                        gallery_layout_mode,
+                    )
+                },
+            );
 
-            if row_count <= 12 {
-                for chunk in gallery_items.chunks(cols) {
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 12.0;
-                        for &item in chunk {
-                            let rect = render_single_gallery_card(
-                                ui,
-                                Some(tab_id),
-                                variant.is_container(),
-                                &core.repo,
-                                is_private,
-                                media_store,
-                                session,
-                                item,
-                                font_scale,
-                                gallery_layout_mode,
-                                &p,
-                                false,
-                                out_messages,
-                            );
-                            rendered_gallery_cards.push((item.index, rect));
-                            if scroll_plan.target_sub_path(item.post.no).is_some() {
-                                scroll_plan.record_aligned_rect(rect);
-                            }
-                        }
-                    });
-                }
-            } else {
-                let list_top = ui.cursor().min;
-                let mut row_y: Vec<f32> = Vec::with_capacity(row_count);
-                let mut row_h: Vec<f32> = Vec::with_capacity(row_count);
-                let mut acc_y = 0.0_f32;
-                for chunk in gallery_items.chunks(cols) {
-                    let rh = chunk
-                        .iter()
-                        .map(|&it| {
-                            exact_egui_gallery_card_height(it.post, font_scale, gallery_layout_mode)
-                        })
-                        .fold(0.0_f32, f32::max);
-                    row_y.push(acc_y);
-                    row_h.push(rh);
-                    acc_y += rh + 12.0;
-                }
-                let total_rows_h = (acc_y - 12.0).max(0.0);
-
-                let vis_top = if rel_viewport.min.y.is_finite() {
-                    (rel_viewport.min.y - 16.0).max(0.0)
-                } else {
-                    0.0
-                };
-                let vis_bottom = if rel_viewport.max.y.is_finite() {
-                    (rel_viewport.max.y - 16.0).max(vis_top + 1.0)
-                } else {
-                    vis_top + vp_h
-                };
-                const GALLERY_OVERSCAN_PX: f32 = 300.0;
-                let mount_top = (vis_top - GALLERY_OVERSCAN_PX).max(0.0);
-                let mount_bottom = vis_bottom + GALLERY_OVERSCAN_PX;
-
-                let mut start_row = row_y
-                    .partition_point(|&y| y <= mount_top)
-                    .saturating_sub(1)
-                    .min(row_count - 1);
-                while start_row + 1 < row_count && row_y[start_row] + row_h[start_row] <= mount_top
-                {
-                    start_row += 1;
-                }
-                let end_row = row_y
-                    .partition_point(|&y| y <= mount_bottom)
-                    .max(start_row + 1)
-                    .min(row_count);
-
-                let slice_top = egui::pos2(list_top.x, list_top.y + row_y[start_row]);
-                let mut slice_ui = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(egui::Rect::from_min_size(
-                            slice_top,
-                            Vec2::new(avail_w, total_rows_h + 10_000.0),
-                        ))
-                        .layout(*ui.layout()),
-                );
-                slice_ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
-
-                for row_idx in start_row..end_row {
-                    let c_start = row_idx * cols;
-                    let c_end = (c_start + cols).min(gallery_items.len());
-                    let chunk = &gallery_items[c_start..c_end];
-                    slice_ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 12.0;
-                        for &item in chunk {
-                            let rect = render_single_gallery_card(
-                                ui,
-                                Some(tab_id),
-                                variant.is_container(),
-                                &core.repo,
-                                is_private,
-                                media_store,
-                                session,
-                                item,
-                                font_scale,
-                                gallery_layout_mode,
-                                &p,
-                                false,
-                                out_messages,
-                            );
-                            rendered_gallery_cards.push((item.index, rect));
-                            if scroll_plan.target_sub_path(item.post.no).is_some() {
-                                scroll_plan.record_aligned_rect(rect);
-                            }
-                        }
-                    });
-                }
-
-                // Synthesize exact screen-space rect for any unmounted `AlignItem` target so
-                // `j`/`k`/`G` in Gallery mode jumps directly to the destination row in 1 pass.
-                for (flat_idx, &item) in gallery_items.iter().enumerate() {
-                    let r = flat_idx / cols;
-                    if (r < start_row || r >= end_row)
-                        && scroll_plan.target_sub_path(item.post.no).is_some()
-                    {
-                        let col = flat_idx % cols;
-                        let ch = exact_egui_gallery_card_height(
-                            item.post,
-                            font_scale,
-                            gallery_layout_mode,
-                        );
-                        let synth_rect = egui::Rect::from_min_size(
-                            egui::pos2(
-                                list_top.x + (col as f32) * (190.0 + 12.0),
-                                list_top.y + row_y[r],
-                            ),
-                            Vec2::new(190.0, ch),
-                        );
-                        scroll_plan.record_aligned_rect(synth_rect);
-                        break;
-                    }
-                }
-
-                ui.advance_cursor_after_rect(egui::Rect::from_min_size(
-                    list_top,
-                    Vec2::new(avail_w, total_rows_h),
-                ));
+            let rendered = bough_egui::show_virtual_uniform_grid_rows(
+                ui,
+                rel_viewport,
+                GRID_VIEWPORT_PADDING,
+                vp_h,
+                avail_w,
+                &grid_layout,
+                12,
+                &mut scroll_plan,
+                |flat_idx| gallery_items[flat_idx].post.no,
+                |flat_idx| {
+                    exact_egui_gallery_card_height(
+                        gallery_items[flat_idx].post,
+                        font_scale,
+                        gallery_layout_mode,
+                    )
+                },
+                |row_ui, flat_idx| {
+                    render_single_gallery_card(
+                        row_ui,
+                        Some(tab_id),
+                        variant.is_container(),
+                        &core.repo,
+                        is_private,
+                        media_store,
+                        session,
+                        gallery_items[flat_idx],
+                        font_scale,
+                        gallery_layout_mode,
+                        &p,
+                        false,
+                        out_messages,
+                    )
+                },
+            );
+            for (flat_idx, rect) in rendered {
+                rendered_gallery_cards.push((gallery_items[flat_idx].index, rect));
             }
         });
         deferred_scroll_issued = scroll_plan.end_content(ui, smooth_keyboard_scrolling);
@@ -1212,13 +1010,14 @@ pub(crate) fn render_single_gallery_card(
     let is_focused = !for_screenshot && item.index == session.focused_idx();
     let is_selected = !for_screenshot && session.is_post_selected(p_no);
 
+    let metrics = compute_post_gallery_card_metrics(post, scale, gallery_layout_mode);
     let border_col = if is_focused { p.accent } else { p.border_color };
     let border_w: f32 = if is_focused { 2.0 } else { 1.0 };
     let custom_border = border_w > 1.0;
-    let inner_w: f32 = 190.0 - 16.0 - 2.0;
-    let header_h = (16.0 * scale).round().max(14.0);
-    let fname_h = (15.0 * scale).round().max(13.0);
-    let meta_h = (14.0 * scale).round().max(12.0);
+    let inner_w: f32 = metrics.outer_width - 16.0 - 2.0;
+    let header_h = metrics.header_h;
+    let fname_h = metrics.fname_h;
+    let meta_h = metrics.meta_h;
 
     let mut prepared = Frame::NONE
         .fill(p.bg_card)
@@ -1346,12 +1145,7 @@ pub(crate) fn render_single_gallery_card(
             );
 
             // 2. Centered Thumbnail Slot + Overlaid Corner Pills (card size never changes with pills)
-            let (t_w, t_h) =
-                compute_thumbnail_pixel_dims(post.tn_w, post.tn_h, post.w, post.h, 150.0);
-            let slot_h = match gallery_layout_mode {
-                crate::model::settings::GalleryLayoutMode::Tight => t_h.max(28.0),
-                crate::model::settings::GalleryLayoutMode::Fixed => 150.0,
-            };
+            let (t_w, t_h, slot_h) = (metrics.thumb_w, metrics.thumb_h, metrics.slot_h);
             let thumb_key = repo.peek_media(
                 is_private,
                 crate::model::repository::MediaQuery::ThreadThumbnail {
@@ -1418,12 +1212,6 @@ pub(crate) fn render_single_gallery_card(
                 }
             }
 
-            let is_video = post.is_video();
-            let is_gif = post
-                .ext
-                .as_deref()
-                .is_some_and(|e| e.eq_ignore_ascii_case(".gif"));
-            let is_spoiler = post.is_spoiler();
             let has_local_orig = repo
                 .peek_media(
                     is_private,
@@ -1434,52 +1222,38 @@ pub(crate) fn render_single_gallery_card(
                     },
                 )
                 .is_some();
+            let pills = project_gallery_overlay_pills(post, has_local_orig);
 
-            if is_video || is_gif || is_spoiler || has_local_orig {
+            if pills.has_any() {
                 let overlay_painter = cui.painter_at(box_rect);
                 let inset = box_rect.shrink(3.0);
-                if is_spoiler {
+                if let Some(spoiler_lbl) = pills.spoiler_top_left {
                     paint_gallery_corner_pill(
                         &overlay_painter,
                         inset.left_top(),
                         egui::Align2::LEFT_TOP,
-                        "⚠ SPOILER",
+                        spoiler_lbl,
                         p.danger.gamma_multiply(0.92),
                         bough_egui::theme::contrast_text_on_color(&p, p.danger),
                         None,
                     );
                 }
-                if is_video {
-                    let tag = if post
-                        .ext
-                        .as_deref()
-                        .is_some_and(|e| e.eq_ignore_ascii_case(".mp4"))
-                    {
-                        "▶ MP4"
-                    } else {
-                        "▶ WEBM"
+                if let Some(kind_pill) = pills.media_kind_bottom_left {
+                    let bg_col = match kind_pill {
+                        GalleryMediaKindPill::Mp4 | GalleryMediaKindPill::Webm => p.accent,
+                        GalleryMediaKindPill::Gif => p.accent_green,
                     };
                     paint_gallery_corner_pill(
                         &overlay_painter,
                         inset.left_bottom(),
                         egui::Align2::LEFT_BOTTOM,
-                        tag,
-                        p.accent.gamma_multiply(0.92),
-                        bough_egui::theme::contrast_text_on_color(&p, p.accent),
-                        None,
-                    );
-                } else if is_gif {
-                    paint_gallery_corner_pill(
-                        &overlay_painter,
-                        inset.left_bottom(),
-                        egui::Align2::LEFT_BOTTOM,
-                        "▶ GIF",
-                        p.accent_green.gamma_multiply(0.92),
-                        bough_egui::theme::contrast_text_on_color(&p, p.accent_green),
+                        kind_pill.label(),
+                        bg_col.gamma_multiply(0.92),
+                        bough_egui::theme::contrast_text_on_color(&p, bg_col),
                         None,
                     );
                 }
-                if has_local_orig {
+                if let Some(local_lbl) = pills.local_bottom_right {
                     let local_bg = egui::Color32::from_rgba_unmultiplied(
                         p.bg_base.r(),
                         p.bg_base.g(),
@@ -1490,7 +1264,7 @@ pub(crate) fn render_single_gallery_card(
                         &overlay_painter,
                         inset.right_bottom(),
                         egui::Align2::RIGHT_BOTTOM,
-                        "💾 Local",
+                        local_lbl,
                         local_bg,
                         p.accent_green,
                         Some(Stroke::new(1.0, p.accent_green)),

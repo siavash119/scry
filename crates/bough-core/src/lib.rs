@@ -24,9 +24,9 @@ pub use cookie::{
 pub use universal_card::{
     CardMediaSpec, CardOuterWidth, CardPadding, CollapsibleMetrics,
     DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL, DEFAULT_COLLAPSIBLE_EXPAND_LABEL,
-    HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, HeaderItemSpec, MIN_SIDE_BY_SIDE_TEXT_WIDTH, Size2D,
-    TextMeasurer, UniversalCardSpec, WrappedPillsSpec, compute_aspect_fitted_size_2d,
-    compute_collapsible_metrics, compute_fitted_expanded_image_dims,
+    HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, HeaderItemSpec, MIN_SIDE_BY_SIDE_TEXT_WIDTH,
+    MULTI_MEDIA_ITEM_GAP, Size2D, TextMeasurer, UniversalCardSpec, WrappedPillsSpec,
+    compute_aspect_fitted_size_2d, compute_collapsible_metrics, compute_fitted_expanded_image_dims,
     compute_thumbnail_pixel_dims, compute_universal_card_geometry, compute_universal_card_width,
     compute_universal_card_width_with_spacing, is_expanded_image_oversized,
     min_side_by_side_text_width, resolve_effective_intrinsic_dims,
@@ -38,12 +38,12 @@ pub use feed::{
     sort_feed_items_chronologically,
 };
 pub use virtual_stream::{
-    CardWidthMode, DEFAULT_CARD_MAX_WIDTH, MediaExpansionMode, ScrollUpdateOutcome,
-    ScrollViewportMetrics, StreamItemKey, StreamPostLayoutCheck, StreamScrollTarget,
-    VIRTUAL_STREAM_CARD_SPACING, VIRTUAL_STREAM_CHUNK_SIZE, VIRTUAL_STREAM_SENTINEL_START,
-    VIRTUAL_STREAM_THRESHOLD, VirtualStream, VirtualStreamPlan, clamp_stream_item_key,
-    compute_virtual_stream_plan, compute_virtual_stream_plan_with_spacing,
-    is_within_geometry_lookahead,
+    CardWidthMode, DEFAULT_CARD_MAX_WIDTH, DEFAULT_GRID_OVERSCAN_PX, MediaExpansionMode,
+    ScrollUpdateOutcome, ScrollViewportMetrics, StreamItemKey, StreamPostLayoutCheck,
+    StreamScrollTarget, UniformGridLayout, VIRTUAL_STREAM_CARD_SPACING, VIRTUAL_STREAM_CHUNK_SIZE,
+    VIRTUAL_STREAM_SENTINEL_START, VIRTUAL_STREAM_THRESHOLD, VirtualStream, VirtualStreamPlan,
+    clamp_stream_item_key, compute_uniform_grid_columns, compute_virtual_stream_plan,
+    compute_virtual_stream_plan_with_spacing, is_within_geometry_lookahead,
 };
 pub use keybind::{
     CompiledKeybinds, CompiledPluginKeybinds, CompiledSequenceMap, DomainKey, DomainKeyCode,
@@ -1766,5 +1766,182 @@ mod tests {
             Some(&FixedGlyphMeasurer),
         );
         assert!(capped_h < uncollapsed_h, "capped_h={capped_h}, uncollapsed_h={uncollapsed_h}");
+    }
+
+    #[test]
+    fn test_multi_media_universal_card_spec_zero_one_parity_and_per_attachment_stream_state() {
+        use std::borrow::Cow;
+
+        let thumb_a = CardMediaSpec::Thumbnail {
+            tn_w: Some(150),
+            tn_h: Some(100),
+            orig_w: Some(1500),
+            orig_h: Some(1000),
+            max_box: 150.0,
+            extra_height: 0.0,
+        };
+        let thumb_b = CardMediaSpec::Thumbnail {
+            tn_w: Some(120),
+            tn_h: Some(150),
+            orig_w: Some(1200),
+            orig_h: Some(1500),
+            max_box: 150.0,
+            extra_height: 0.0,
+        };
+
+        // 1. 0-item and 1-item `media_items` produce 100% identical geometry to legacy `media`
+        for single in [
+            CardMediaSpec::None,
+            thumb_a,
+            CardMediaSpec::ExpandedImage {
+                orig_w: 1600,
+                orig_h: 900,
+                max_expanded_height: 600.0,
+            },
+            CardMediaSpec::FullResImage {
+                orig_w: 2200,
+                orig_h: 900,
+                scrollbar_allowance: HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE,
+            },
+        ] {
+            let legacy_spec = UniversalCardSpec {
+                header_items: vec![HeaderItemSpec {
+                    label: Cow::Borrowed("#500"),
+                    font_size: 13.0,
+                    horizontal_padding: 4.0,
+                }],
+                media: single,
+                body_text: Some(Cow::Borrowed("Post body text alongside media.")),
+                ..UniversalCardSpec::default()
+            };
+            let multi_single_spec = UniversalCardSpec {
+                media: CardMediaSpec::None,
+                media_items: vec![single],
+                ..legacy_spec.clone()
+            };
+            for mode in [CardWidthMode::Tight, CardWidthMode::Fixed, CardWidthMode::Expand] {
+                assert_eq!(
+                    compute_universal_card_geometry(
+                        &legacy_spec,
+                        mode,
+                        760.0,
+                        1024.0,
+                        800.0,
+                        24.0,
+                        false,
+                        None,
+                    ),
+                    compute_universal_card_geometry(
+                        &multi_single_spec,
+                        mode,
+                        760.0,
+                        1024.0,
+                        800.0,
+                        24.0,
+                        false,
+                        None,
+                    ),
+                    "1-item media_items must produce bit-identical geometry to legacy media under {mode:?}"
+                );
+                assert_eq!(
+                    compute_universal_card_width(&legacy_spec, 1000.0, 760.0, None),
+                    compute_universal_card_width(&multi_single_spec, 1000.0, 760.0, None),
+                );
+            }
+        }
+
+        // 2. >= 2 attachments stack cleanly, push down when any attachment expands wide, and clamp 1:1 width
+        let two_thumbs_spec = UniversalCardSpec {
+            media_items: vec![thumb_a, thumb_b],
+            body_text: Some(Cow::Borrowed("Short comment next to two thumbnails.")),
+            ..UniversalCardSpec::default()
+        };
+        let (_, two_w, two_h) = compute_universal_card_geometry(
+            &two_thumbs_spec,
+            CardWidthMode::Tight,
+            760.0,
+            1024.0,
+            800.0,
+            24.0,
+            true,
+            None,
+        );
+        let one_thumb_spec = UniversalCardSpec {
+            media_items: vec![thumb_a],
+            body_text: Some(Cow::Borrowed("Short comment next to two thumbnails.")),
+            ..UniversalCardSpec::default()
+        };
+        let (_, one_w, one_h) = compute_universal_card_geometry(
+            &one_thumb_spec,
+            CardWidthMode::Tight,
+            760.0,
+            1024.0,
+            800.0,
+            24.0,
+            true,
+            None,
+        );
+        assert_eq!(two_w, one_w, "max(150, 120) == 150 keeps Tight card width identical");
+        assert!(
+            (two_h - (one_h + 150.0 + universal_card::MULTI_MEDIA_ITEM_GAP)).abs() < 0.5,
+            "second 150px tall thumbnail + gap must add 158px: one_h={one_h}, two_h={two_h}"
+        );
+
+        let full_res_plus_thumb = UniversalCardSpec {
+            media_items: vec![
+                CardMediaSpec::FullResImage {
+                    orig_w: 2400,
+                    orig_h: 800,
+                    scrollbar_allowance: HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE,
+                },
+                thumb_b,
+            ],
+            body_text: Some(Cow::Borrowed("Oversized 1:1 attachment 0 + thumbnail attachment 1.")),
+            ..UniversalCardSpec::default()
+        };
+        let (_, fixed_outer_w, full_multi_h) = compute_universal_card_geometry(
+            &full_res_plus_thumb,
+            CardWidthMode::Fixed,
+            760.0,
+            1024.0,
+            800.0,
+            24.0,
+            false,
+            None,
+        );
+        assert_eq!(fixed_outer_w, 760.0, "1:1 oversized image must never blow past Fixed 760px card width");
+        assert!(full_multi_h > 960.0, "expected stacked 812 + 8 + 150 + body, got {full_multi_h}");
+
+        // 3. Per-attachment expansion & zoom state in VirtualStream (with 0-idx backward compat)
+        let mut vs = VirtualStream::<Vec<u64>>::new();
+        assert_eq!(vs.attachment_expansion_mode(42, None, 0), MediaExpansionMode::Thumbnail);
+        assert_eq!(vs.attachment_expansion_mode(42, None, 1), MediaExpansionMode::Thumbnail);
+
+        assert!(vs.toggle_attachment_expanded(42, None, 1));
+        assert_eq!(vs.media_expansion_mode(42, None), MediaExpansionMode::Thumbnail);
+        assert_eq!(vs.attachment_expansion_mode(42, None, 1), MediaExpansionMode::Fit);
+        let hash_fit_1 = vs.expansion_state_hash();
+        assert_ne!(hash_fit_1, 0);
+
+        assert_eq!(
+            vs.toggle_attachment_zoom(42, None, 1),
+            MediaExpansionMode::FullResolution
+        );
+        assert!(!vs.is_root_media_zoomed(42));
+        assert!(vs.is_root_attachment_zoomed(42, 1));
+        assert_ne!(vs.expansion_state_hash(), hash_fit_1);
+
+        // Toggle all 3 attachments on item 42 (0 and 2 are Thumbnail, 1 is FullResolution -> expands all 3 to Fit/expanded)
+        assert!(vs.toggle_all_item_attachments_expanded(42, None, 3));
+        assert!(vs.is_root_attachment_expanded(42, 0));
+        assert!(vs.is_root_attachment_expanded(42, 1));
+        assert!(vs.is_root_attachment_expanded(42, 2));
+
+        // Calling again when all 3 are expanded collapses all 3 back to Thumbnail!
+        assert!(!vs.toggle_all_item_attachments_expanded(42, None, 3));
+        assert_eq!(vs.attachment_expansion_mode(42, None, 0), MediaExpansionMode::Thumbnail);
+        assert_eq!(vs.attachment_expansion_mode(42, None, 1), MediaExpansionMode::Thumbnail);
+        assert_eq!(vs.attachment_expansion_mode(42, None, 2), MediaExpansionMode::Thumbnail);
+        assert_eq!(vs.expansion_state_hash(), 0);
     }
 }

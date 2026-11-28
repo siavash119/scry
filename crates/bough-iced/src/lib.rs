@@ -163,11 +163,11 @@ pub use toolbar::{
     toolbar_toggle_button_style,
 };
 pub use universal_card::{
-    CardMediaSpec, HeaderItemSpec, IcedTextMeasurer, UniversalCard, UniversalCardSpec,
-    WrappedPillsSpec, card_padding_from_iced, card_padding_to_iced,
-    compute_universal_card_geometry, compute_universal_card_width, measure_exact_text_height,
-    measure_exact_text_size, universal_card_action_button, universal_card_clickable_pill,
-    universal_card_pill,
+    CardMediaSpec, HeaderItemSpec, IcedMediaItem, IcedTextMeasurer, MULTI_MEDIA_ITEM_GAP,
+    UniversalCard, UniversalCardSpec, WrappedPillsSpec, card_padding_from_iced,
+    card_padding_to_iced, compute_universal_card_geometry, compute_universal_card_width,
+    measure_exact_text_height, measure_exact_text_size, universal_card_action_button,
+    universal_card_clickable_pill, universal_card_pill,
 };
 pub use virtual_stream::{
     BOTTOM_SPACER_KEY, KeyedVirtualColumn, MIDDLE_SPACER_KEY, MeasuredLayoutCache, PLACEHOLDER_KEY,
@@ -7978,5 +7978,58 @@ mod tests {
         assert_eq!(shell.active_url_input(), "bough://settings/privacy");
         let _ = shell.execute_shell_command(Some(primary_iid), ShellCommand::NewWindow);
         assert_eq!(shell.workspace().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_iced_universal_card_multi_media_slots_and_active_highlight_size_invariance() {
+        use iced::advanced::Widget as _;
+        use iced::advanced::layout;
+        use iced::advanced::renderer::{self, Headless};
+        use iced::advanced::widget::Tree;
+        use iced::widget::{Space, text};
+        use iced::{Element, Length, Size, Widget as _};
+
+        let renderer = <iced::Renderer as Headless>::new(
+            renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        .expect("tiny-skia");
+
+        let measure_multi = |active_idx: Option<usize>| -> Size {
+            let mut card_el: Element<'_, usize> = UniversalCard::new(0, &DARK_PALETTE)
+                .width(Length::Fixed(640.0))
+                .push_header_item(universal_card_pill("#900", &DARK_PALETTE))
+                .push_media_item(
+                    Space::new().width(150.0).height(90.0).boxed(),
+                    false,
+                    active_idx == Some(0),
+                    Some(0),
+                )
+                .push_media_item(
+                    Space::new().width(140.0).height(120.0).boxed(),
+                    false,
+                    active_idx == Some(1),
+                    Some(1),
+                )
+                .body(text("Multi-media Iced card").size(13).boxed())
+                .into_element();
+            let mut tree = Tree::empty();
+            tree.diff(&mut card_el);
+            card_el.layout(
+                &mut tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(640.0, 1000.0)),
+            );
+            tree.size
+        };
+
+        let sz_none = measure_multi(None);
+        let sz_0 = measure_multi(Some(0));
+        let sz_1 = measure_multi(Some(1));
+        assert_eq!(sz_none, sz_0, "active attachment 0 border must not alter card size");
+        assert_eq!(sz_none, sz_1, "active attachment 1 border must not alter card size");
+        // Media stack height = 90 + 8 + 120 = 218px (+ header + padding > 250px)
+        assert!(sz_none.height >= 250.0, "expected stacked media height in card, got {sz_none:?}");
     }
 }

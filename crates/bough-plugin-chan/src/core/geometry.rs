@@ -514,6 +514,7 @@ pub fn build_post_universal_card_spec<'a>(params: PostCardSpecParams<'a, '_>) ->
         sub_header_texts,
         extra_header_height: if params.has_delete_bar { 44.0 } else { 0.0 },
         media: params.media,
+        media_items: Vec::new(),
         heading_text,
         wrapped_pills,
         body_text,
@@ -1275,6 +1276,342 @@ pub fn clamp_focus_to_viewport_headless(
                 max_card_width,
             )
         },
+    )
+}
+
+/// Canonical outer pixel width (`190.0`px) for a `Gallery` grid card across Iced and `egui`.
+pub const GALLERY_CARD_OUTER_WIDTH: f32 = 190.0;
+/// Canonical thumbnail bounding box (`150.0`px) inside a `Gallery` grid card.
+pub const GALLERY_CARD_THUMB_BOX: f32 = 150.0;
+/// Canonical outer pixel width (`186.0`px) for a `Catalog` grid card across Iced and `egui`.
+pub const CATALOG_CARD_OUTER_WIDTH: f32 = 186.0;
+/// Canonical inner content width (`170.0`px) inside a `Catalog` grid card (`186 - 2 * 8`).
+pub const CATALOG_CARD_INNER_WIDTH: f32 = 170.0;
+/// Canonical thumbnail bounding box (`150.0`px) inside a `Catalog` grid card.
+pub const CATALOG_CARD_THUMB_BOX: f32 = 150.0;
+/// Placeholder thumbnail height (`64.0`px) for text-only threads in `GalleryLayoutMode::Tight`.
+pub const CATALOG_NO_FILE_TIGHT_SLOT_H: f32 = 64.0;
+/// Maximum wrapped visual lines (`3`) reserved for a catalog subject header.
+pub const CATALOG_MAX_SUBJECT_ROWS: usize = 3;
+/// Maximum combined wrapped visual lines (`6`) shared by catalog subject + teaser comment.
+pub const CATALOG_MAX_TEASER_ROWS: usize = 6;
+/// Standard horizontal & vertical gap (`12.0`px) between `Gallery` and `Catalog` grid cards.
+pub const GRID_CARD_GAP: f32 = 12.0;
+/// Standard outer viewport padding (`16.0`px) around `Gallery` and `Catalog` grids.
+pub const GRID_VIEWPORT_PADDING: f32 = 16.0;
+
+/// Media type badge overlaid on the bottom-left corner of a `Gallery` card thumbnail slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GalleryMediaKindPill {
+    Mp4,
+    Webm,
+    Gif,
+}
+
+impl GalleryMediaKindPill {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Mp4 => "▶ MP4",
+            Self::Webm => "▶ WEBM",
+            Self::Gif => "▶ GIF",
+        }
+    }
+}
+
+/// Canonical overlaid corner pills for a `Gallery` thumbnail slot (`SPOILER` top-left,
+/// `MP4`/`WEBM`/`GIF` bottom-left, `💾 Local` bottom-right), rendered inside the thumbnail overlay
+/// so outer card dimensions never change when pills are present.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GalleryOverlayPills {
+    pub spoiler_top_left: Option<&'static str>,
+    pub media_kind_bottom_left: Option<GalleryMediaKindPill>,
+    pub local_bottom_right: Option<&'static str>,
+}
+
+impl GalleryOverlayPills {
+    pub const fn has_any(self) -> bool {
+        self.spoiler_top_left.is_some()
+            || self.media_kind_bottom_left.is_some()
+            || self.local_bottom_right.is_some()
+    }
+}
+
+/// Projects [`GalleryOverlayPills`] from raw attachment flags (`is_video`, `ext`, `is_spoiler`,
+/// `has_local_original`).
+pub fn project_attachment_overlay_pills(
+    is_video: bool,
+    ext: Option<&str>,
+    is_spoiler: bool,
+    has_local_original: bool,
+) -> GalleryOverlayPills {
+    let media_kind_bottom_left = if is_video {
+        if ext.is_some_and(|e| e.eq_ignore_ascii_case(".mp4")) {
+            Some(GalleryMediaKindPill::Mp4)
+        } else {
+            Some(GalleryMediaKindPill::Webm)
+        }
+    } else if ext.is_some_and(|e| e.eq_ignore_ascii_case(".gif")) {
+        Some(GalleryMediaKindPill::Gif)
+    } else {
+        None
+    };
+
+    GalleryOverlayPills {
+        spoiler_top_left: is_spoiler.then_some("⚠ SPOILER"),
+        media_kind_bottom_left,
+        local_bottom_right: has_local_original.then_some("💾 Local"),
+    }
+}
+
+/// Projects [`GalleryOverlayPills`] for `post`.
+pub fn project_gallery_overlay_pills(
+    post: &Post,
+    has_local_original: bool,
+) -> GalleryOverlayPills {
+    project_attachment_overlay_pills(
+        post.is_video(),
+        post.ext.as_deref(),
+        post.is_spoiler(),
+        has_local_original,
+    )
+}
+
+/// Canonical toolkit-free dimensions for a `Gallery` grid card under `GalleryLayoutMode`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GalleryCardMetrics {
+    pub outer_width: f32,
+    pub header_h: f32,
+    pub thumb_w: f32,
+    pub thumb_h: f32,
+    pub slot_h: f32,
+    pub fname_h: f32,
+    pub meta_h: f32,
+    pub iced_outer_height: f32,
+    pub egui_outer_height: f32,
+}
+
+/// Computes exact `Gallery` card metrics from attachment dimensions and `GalleryLayoutMode`.
+pub fn compute_gallery_card_metrics(
+    tn_w: Option<u32>,
+    tn_h: Option<u32>,
+    orig_w: Option<u32>,
+    orig_h: Option<u32>,
+    font_scale: f32,
+    layout_mode: crate::model::settings::GalleryLayoutMode,
+) -> GalleryCardMetrics {
+    let scale = font_scale.clamp(0.5, 3.0);
+    let header_h = (16.0 * scale).round().max(14.0);
+    let fname_h = (15.0 * scale).round().max(13.0);
+    let meta_h = (14.0 * scale).round().max(12.0);
+    let (thumb_w, thumb_h) = bough_core::compute_thumbnail_pixel_dims(
+        tn_w,
+        tn_h,
+        orig_w,
+        orig_h,
+        GALLERY_CARD_THUMB_BOX,
+    );
+    let slot_h = match layout_mode {
+        crate::model::settings::GalleryLayoutMode::Tight => thumb_h.max(28.0),
+        crate::model::settings::GalleryLayoutMode::Fixed => GALLERY_CARD_THUMB_BOX,
+    };
+    let content_sum = header_h + slot_h + fname_h + meta_h;
+    GalleryCardMetrics {
+        outer_width: GALLERY_CARD_OUTER_WIDTH,
+        header_h,
+        thumb_w,
+        thumb_h,
+        slot_h,
+        fname_h,
+        meta_h,
+        iced_outer_height: content_sum + 28.0,
+        egui_outer_height: content_sum + 30.0,
+    }
+}
+
+/// Computes exact `Gallery` card metrics for `post`.
+pub fn compute_post_gallery_card_metrics(
+    post: &Post,
+    font_scale: f32,
+    layout_mode: crate::model::settings::GalleryLayoutMode,
+) -> GalleryCardMetrics {
+    compute_gallery_card_metrics(
+        post.tn_w,
+        post.tn_h,
+        post.w,
+        post.h,
+        font_scale,
+        layout_mode,
+    )
+}
+
+/// Canonical toolkit-free dimensions for a `Catalog` grid card under `GalleryLayoutMode`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CatalogCardMetrics {
+    pub outer_width: f32,
+    pub inner_width: f32,
+    pub s_title: f32,
+    pub s_com: f32,
+    pub s_stats: f32,
+    pub stats_h: f32,
+    pub teaser_row_h: f32,
+    pub max_text_h: f32,
+    pub thumb_w: f32,
+    pub thumb_h: f32,
+    pub slot_h: f32,
+    pub estimated_teaser_h: f32,
+    pub iced_outer_height: f32,
+    pub egui_outer_height: f32,
+}
+
+fn estimate_wrapped_teaser_rows(text_str: &str, font_size: f32, wrap_width: f32, max_rows: usize) -> usize {
+    if max_rows == 0 {
+        return 0;
+    }
+    let trimmed = text_str.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    let chars_per_row = (wrap_width / (font_size * 0.54).max(1.0)).floor().max(10.0) as usize;
+    if trimmed.len() >= chars_per_row.saturating_mul(max_rows + 2) {
+        return max_rows;
+    }
+    let mut rows = 0usize;
+    for line in trimmed.split('\n') {
+        let count = line.chars().count();
+        rows += if count == 0 {
+            1
+        } else {
+            count.div_ceil(chars_per_row)
+        };
+        if rows >= max_rows {
+            return max_rows;
+        }
+    }
+    rows.clamp(1, max_rows)
+}
+
+/// Computes canonical `Catalog` card metrics (`Tight` vs `Fixed`) from thread metadata and optional
+/// `measurer`.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_catalog_card_metrics(
+    has_file: bool,
+    tn_w: Option<u32>,
+    tn_h: Option<u32>,
+    orig_w: Option<u32>,
+    orig_h: Option<u32>,
+    clean_sub: &str,
+    clean_com: &str,
+    font_scale: f32,
+    layout_mode: crate::model::settings::GalleryLayoutMode,
+    measurer: Option<&dyn TextMeasurer>,
+) -> CatalogCardMetrics {
+    let scale = font_scale.clamp(0.5, 3.0);
+    let s_title = (12.0 * scale).round();
+    let s_com = (11.0 * scale).round();
+    let s_stats = (10.0 * scale).round();
+    let stats_h = (16.0 * scale).round().max(14.0);
+    let teaser_row_h = (16.0 * scale).round().max(11.0);
+    let max_text_h = (CATALOG_MAX_TEASER_ROWS as f32) * teaser_row_h;
+    let wrap_w = (CATALOG_CARD_INNER_WIDTH - 4.0).max(140.0);
+
+    let (thumb_w, thumb_h) = if has_file {
+        bough_core::compute_thumbnail_pixel_dims(
+            tn_w,
+            tn_h,
+            orig_w,
+            orig_h,
+            CATALOG_CARD_THUMB_BOX,
+        )
+    } else {
+        match layout_mode {
+            crate::model::settings::GalleryLayoutMode::Tight => {
+                (CATALOG_CARD_THUMB_BOX, CATALOG_NO_FILE_TIGHT_SLOT_H)
+            }
+            crate::model::settings::GalleryLayoutMode::Fixed => {
+                (CATALOG_CARD_THUMB_BOX, CATALOG_CARD_THUMB_BOX)
+            }
+        }
+    };
+    let slot_h = match layout_mode {
+        crate::model::settings::GalleryLayoutMode::Tight => {
+            if has_file {
+                thumb_h.max(28.0)
+            } else {
+                CATALOG_NO_FILE_TIGHT_SLOT_H
+            }
+        }
+        crate::model::settings::GalleryLayoutMode::Fixed => CATALOG_CARD_THUMB_BOX,
+    };
+
+    let estimated_teaser_h = match layout_mode {
+        crate::model::settings::GalleryLayoutMode::Fixed => max_text_h,
+        crate::model::settings::GalleryLayoutMode::Tight => {
+            let sub_rows = if clean_sub.trim().is_empty() {
+                0
+            } else if let Some(m) = measurer {
+                let sz = m.measure_text(clean_sub.trim(), s_title, wrap_w);
+                ((sz.height / (s_title * 1.25).max(1.0)).ceil() as usize)
+                    .clamp(1, CATALOG_MAX_SUBJECT_ROWS)
+            } else {
+                estimate_wrapped_teaser_rows(clean_sub, s_title, wrap_w, CATALOG_MAX_SUBJECT_ROWS)
+            };
+            let rem_com = CATALOG_MAX_TEASER_ROWS.saturating_sub(sub_rows);
+            let com_rows = if clean_com.trim().is_empty() || rem_com == 0 {
+                0
+            } else if let Some(m) = measurer
+                && clean_com.len() < 240
+            {
+                let sz = m.measure_text(clean_com.trim(), s_com, wrap_w);
+                ((sz.height / (s_com * 1.25).max(1.0)).ceil() as usize).clamp(1, rem_com)
+            } else {
+                estimate_wrapped_teaser_rows(clean_com, s_com, wrap_w, rem_com)
+            };
+            (((sub_rows + com_rows).min(CATALOG_MAX_TEASER_ROWS)) as f32) * teaser_row_h
+        }
+    };
+
+    let inner_children_h = if estimated_teaser_h > 0.0 {
+        slot_h + 4.0 + stats_h + 4.0 + estimated_teaser_h
+    } else {
+        slot_h + 4.0 + stats_h
+    };
+
+    CatalogCardMetrics {
+        outer_width: CATALOG_CARD_OUTER_WIDTH,
+        inner_width: CATALOG_CARD_INNER_WIDTH,
+        s_title,
+        s_com,
+        s_stats,
+        stats_h,
+        teaser_row_h,
+        max_text_h,
+        thumb_w,
+        thumb_h,
+        slot_h,
+        estimated_teaser_h,
+        iced_outer_height: inner_children_h + 16.0,
+        egui_outer_height: inner_children_h + 18.0,
+    }
+}
+
+/// Computes canonical `Catalog` card metrics for a [`crate::model::api::catalog::CatalogThread`].
+pub fn compute_catalog_thread_card_metrics(
+    thread: &crate::model::api::catalog::CatalogThread,
+    font_scale: f32,
+    layout_mode: crate::model::settings::GalleryLayoutMode,
+    measurer: Option<&dyn TextMeasurer>,
+) -> CatalogCardMetrics {
+    compute_catalog_card_metrics(
+        thread.has_file(),
+        thread.tn_w,
+        thread.tn_h,
+        thread.w,
+        thread.h,
+        thread.clean_sub(),
+        thread.clean_com(),
+        font_scale,
+        layout_mode,
+        measurer,
     )
 }
 
