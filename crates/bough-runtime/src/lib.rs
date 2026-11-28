@@ -47,7 +47,8 @@ pub use media::{
     try_load_capped_rgba_from_path,
 };
 pub use player::{
-    ExternalMediaPlayer, open_ephemeral_media_player, open_native_media_player,
+    ExternalMediaPlayer, ephemeral_runtime_base_dir, open_ephemeral_media_player,
+    open_ephemeral_media_player_with, open_native_media_player, open_url_in_native_media_player,
     purge_ephemeral_player_files,
 };
 pub use plugin::{

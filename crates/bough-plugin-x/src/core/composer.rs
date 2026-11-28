@@ -14,7 +14,7 @@ use crate::model::draft::{
     XDraft, XDraftAttachment, XDraftTarget, validate_draft_attachments,
     validate_draft_for_submission,
 };
-use crate::model::post::{XPost, XStreamItem};
+use crate::model::post::{XPost, XStreamItem, XSubKey};
 use crate::model::route::XRoute;
 
 use super::{XCore, XMessage, XTabState};
@@ -260,6 +260,11 @@ impl XCore {
         tab_id: TabId,
     ) -> Option<XPost> {
         let tab = state.tab(tab_id)?;
+        if let Some(XSubKey::NestedPost { path, .. }) = tab.stream.sub_focus
+            && let Some(nested_post) = tab.find_post(path.leaf_id())
+        {
+            return Some(nested_post.clone());
+        }
         let items = self.projected_items_for_tab(tab);
         match items.get(tab.stream.focused_idx)? {
             XStreamItem::Post { post, .. } | XStreamItem::CollapsedFilterStub { post, .. } => {

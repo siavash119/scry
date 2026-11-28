@@ -425,6 +425,73 @@ impl XCookieStore {
         })
     }
 
+    /// Exports allowlisted `.x.com` session cookies in Netscape `cookies.txt` format scoped
+    /// strictly to `.x.com` so `yt-dlp` authenticates X API/syndication calls when permitted
+    /// under `is_private` without ever sending `.x.com` cookies to `twimg.com` CDN hosts.
+    pub fn netscape_cookies_txt(&self, is_private: bool) -> Option<String> {
+        let allow_in_priv = self.inner.use_account_cookies_in_private_tabs();
+        if is_private && !allow_in_priv {
+            return None;
+        }
+        let now = current_unix_timestamp();
+        let specs = x_cookie_domain_specs();
+        let cookies_map: BTreeMap<String, String> = self.inner.read(|store| {
+            let mut map = BTreeMap::new();
+            let mut keys: Vec<&String> = store
+                .origins
+                .keys()
+                .filter(|k| specs.iter().any(|s| s.matches_host(k)))
+                .collect();
+            keys.sort_by_key(|k| usize::from(*k == "x.com"));
+            for key in keys {
+                if let Some(jar) = store.origins.get(key) {
+                    for &allowed in X_ALLOWED_SESSION_COOKIES {
+                        if let Some(c) = jar.cookies.get(allowed)
+                            && !c.value.trim().is_empty()
+                            && !c.is_expired(now)
+                        {
+                            map.insert(allowed.to_string(), c.value.trim().to_string());
+                        }
+                    }
+                }
+            }
+            if is_private {
+                for (key, ov) in &store.private_overlay {
+                    if specs.iter().any(|s| s.matches_host(key)) {
+                        for &allowed in X_ALLOWED_SESSION_COOKIES {
+                            if let Some(c) = ov.get(allowed) {
+                                if c.value.trim().is_empty() || c.is_expired(now) {
+                                    map.remove(allowed);
+                                } else {
+                                    map.insert(allowed.to_string(), c.value.trim().to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            map
+        });
+
+        let auth_token = cookies_map.get("auth_token")?.trim();
+        if auth_token.is_empty() {
+            return None;
+        }
+        let mut out = String::from("# Netscape HTTP Cookie File\n");
+        for &name in X_ALLOWED_SESSION_COOKIES {
+            if let Some(val) = cookies_map.get(name)
+                && !val.is_empty()
+                && !val.contains(['\n', '\r', '\t'])
+            {
+                let secure_str = if name == "lang" { "FALSE" } else { "TRUE" };
+                out.push_str(&format!(
+                    ".x.com\tTRUE\t/\t{secure_str}\t0\t{name}\t{val}\n"
+                ));
+            }
+        }
+        Some(out)
+    }
+
     /// Ingests `Set-Cookie` headers from an X API/web response, immediately deduplicating and
     /// rotating `ct0` (while discarding non-allowlisted `cf_clearance` / `__cf_bm` cookies) so
     /// subsequent requests mirror the rotated `ct0` in `x-csrf-token`.

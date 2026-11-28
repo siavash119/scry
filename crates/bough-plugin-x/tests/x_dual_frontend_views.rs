@@ -448,6 +448,7 @@ async fn iced_browser_shell_renders_authenticated_and_private_conversation_threa
     }
 
     press_char(&mut shell, '3', false);
+    shell.settle_plugin_tasks_async().await;
     assert!(
         shell
             .plugin::<XPlugin>(X_PLUGIN_ID)

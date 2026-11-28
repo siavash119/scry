@@ -6,7 +6,7 @@ use bough_egui::{
 use bough_runtime::{FocusTarget, MediaStore, PluginInputRole};
 use egui::{CornerRadius, Frame, Id, Margin, RichText, Stroke, TextEdit};
 
-use crate::core::card_spec::format_compact_count;
+use crate::core::card_spec::{format_compact_count, post_has_playable_video_or_gif};
 use crate::core::{X_COMPOSER_PANEL_KEY, XCore, XMessage, XTabState};
 use crate::model::draft::{XDraftTarget, format_byte_size};
 use crate::model::post::{XMediaKind, XPost};
@@ -299,6 +299,7 @@ pub fn render_egui_post_footer(
     is_own: bool,
     is_private: bool,
     is_post_pinned: bool,
+    is_downloading_player: bool,
     scale: f32,
     p: &AppPalette,
     out_msgs: &mut Vec<XMessage>,
@@ -374,6 +375,26 @@ pub fn render_egui_post_footer(
             });
         }
 
+        if post_has_playable_video_or_gif(post) {
+            let play_lbl = if is_downloading_player {
+                "⏳ Play"
+            } else {
+                "▶ Play"
+            };
+            let play_btn = ui.small_button(
+                RichText::new(play_lbl)
+                    .size((11.5 * scale).round())
+                    .color(p.accent),
+            );
+            note_inner_response_consumption(ui.ctx(), &play_btn);
+            if play_btn.clicked() {
+                out_msgs.push(XMessage::OpenPostInPlayer {
+                    tab_id,
+                    status_id: post.status_id,
+                });
+            }
+        }
+
         if !is_private {
             let (pin_lbl, pin_fg) = if is_post_pinned {
                 ("📌 Pinned", p.accent_green)
@@ -392,6 +413,19 @@ pub fn render_egui_post_footer(
                     status_id: post.status_id,
                 });
             }
+        }
+
+        let web_btn = ui.small_button(
+            RichText::new("↗ Web")
+                .size((11.5 * scale).round())
+                .color(p.text_secondary),
+        );
+        note_inner_response_consumption(ui.ctx(), &web_btn);
+        if web_btn.clicked() {
+            out_msgs.push(XMessage::OpenPostInBrowser {
+                tab_id,
+                status_id: post.status_id,
+            });
         }
 
         if is_own {
