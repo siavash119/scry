@@ -116,6 +116,7 @@ pub(crate) fn ui_chan_toolbar<T>(
         .stroke(Stroke::new(1.0, p.border_subtle))
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
+            ui.style_mut().interaction.selectable_labels = false;
             ui.set_min_width(ui.available_width().max(200.0));
             let total_w = ui.available_width();
             let top_left = ui.cursor().min;
@@ -288,6 +289,9 @@ impl PluginView<ChanCore> for ChanEguiView {
             .entry(tab_id)
             .or_insert_with(|| ChanEguiTabCache::new(ctx.is_private));
         tab_cache.is_private = ctx.is_private;
+        if snap.topology().active_tab != Some(tab_id) {
+            tab_cache.cancel_all_autoscrolls();
+        }
         if let Some(session) = snap.tab(tab_id) {
             tab_cache.reconcile(session);
         }
@@ -399,6 +403,9 @@ impl PluginView<ChanCore> for ChanEguiView {
             .entry(container_id)
             .or_insert_with(|| ChanEguiTabCache::new(ctx.is_private));
         tab_cache.is_private = ctx.is_private;
+        if snap.topology().active_tab != Some(container_id) {
+            tab_cache.cancel_all_autoscrolls();
+        }
         if let Some(session) = snap.tab(container_id) {
             tab_cache.reconcile(session);
         }

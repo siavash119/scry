@@ -338,6 +338,7 @@ pub fn ui_sidebar_for_window(
         .id_salt(("bough_sidebar_tabs", wid))
         .auto_shrink([false, false])
         .show_viewport(ui, |ui, rel_viewport| {
+            ui.style_mut().interaction.selectable_labels = false;
             tabs_area_rect = ui.max_rect();
             ui.spacing_mut().item_spacing.y = 3.0;
             let list_top = ui.cursor().min;

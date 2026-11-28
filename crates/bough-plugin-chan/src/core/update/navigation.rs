@@ -290,11 +290,15 @@ impl ChanCore {
                         }
                         return you_task;
                     }
-                    let scroll_y = state.scroll_y();
+                    let op = if state.take_pending_snap_bottom_on_activate() {
+                        ScrollOp::SnapBottom
+                    } else {
+                        ScrollOp::ScrollToY(state.scroll_y())
+                    };
                     out.scroll_intents.push(ScrollIntent {
                         tab_id,
                         scroller: StreamScrollerKind::Thread,
-                        op: ScrollOp::ScrollToY(scroll_y),
+                        op,
                     });
                     return you_task;
                 }

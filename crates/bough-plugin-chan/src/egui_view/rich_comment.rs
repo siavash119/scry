@@ -297,7 +297,13 @@ pub fn render_selectable_rich_comment(
     // IMPORTANT: Do NOT chain `.sense(Sense::click())` onto `.selectable(true)`!
     // `.selectable(true)` already enables click+drag selection + clicked()/secondary_clicked()
     // without flashing paragraph hover color or stealing mouse-wheel scroll!
-    let response = ui.add(egui::Label::new(Arc::clone(&galley)).selectable(true));
+    let stable_id =
+        comment_id.unwrap_or_else(|| Id::unique(("chan_egui_rich_comment", current_path)));
+    let response = ui
+        .push_id(stable_id, |ui| {
+            ui.add(egui::Label::new(Arc::clone(&galley)).selectable(true))
+        })
+        .inner;
 
     if let Some(cid) = comment_id {
         ui.ctx().data_mut(|d| {

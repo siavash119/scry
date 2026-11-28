@@ -687,6 +687,7 @@ pub enum SettingsControlSpec<M> {
         label: String,
         description: Option<String>,
         value: bool,
+        enabled: bool,
         on_toggle: Arc<dyn Fn(bool) -> M + Send + Sync>,
     },
     Stepper {
@@ -878,6 +879,7 @@ impl<M: 'static> SettingsControlSpec<M> {
             label: label.into(),
             description,
             value,
+            enabled: true,
             on_toggle: Arc::new(on_toggle),
         }
     }
@@ -894,8 +896,16 @@ impl<M: 'static> SettingsControlSpec<M> {
             label: label.into(),
             description,
             value,
+            enabled: true,
             on_toggle: Arc::new(on_toggle),
         }
+    }
+
+    pub fn with_enabled(mut self, is_enabled: bool) -> Self {
+        if let Self::Toggle { enabled, .. } = &mut self {
+            *enabled = is_enabled;
+        }
+        self
     }
 
     pub fn color_hex_row(
@@ -973,6 +983,7 @@ impl<M: 'static> SettingsControlSpec<M> {
                 label,
                 description,
                 value,
+                enabled,
                 on_toggle,
             } => {
                 let f_tog = f.clone();
@@ -981,6 +992,7 @@ impl<M: 'static> SettingsControlSpec<M> {
                     label,
                     description,
                     value,
+                    enabled,
                     on_toggle: Arc::new(move |b| f_tog(on_toggle(b))),
                 }
             }

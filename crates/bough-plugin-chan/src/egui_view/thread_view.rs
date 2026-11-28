@@ -1261,14 +1261,13 @@ pub(crate) fn render_single_gallery_card(
                     ui.set_max_size(Vec2::new(inner_w, header_h));
                     ui.spacing_mut().item_spacing.x = 4.0;
                     if !for_screenshot
-                        && crate::egui_view::post_card::render_post_select_checkbox(
+                        && crate::egui_view::post_card::render_post_select_checkbox_toggled(
                             ui,
                             is_selected,
                             10.0,
                             2,
                             &p,
                         )
-                        .clicked()
                     {
                         inner_btn_clicked = true;
                         out_messages.push(Message::PostStream(
@@ -1589,12 +1588,17 @@ pub(crate) fn render_single_gallery_card(
         } else if !inner_btn_clicked
             && ui
                 .ctx()
-                .input(|i| i.pointer.button_clicked(egui::PointerButton::Primary))
+                .input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))
         {
             mark_card_pointer_consumed(ui.ctx());
             out_messages.push(Message::PostStream(PostStreamMessage::PostFocused(
                 item.index,
             )));
+            if ui.ctx().input(|i| i.modifiers.alt) {
+                out_messages.push(Message::PostStream(PostStreamMessage::ToggleSelectPost(
+                    p_no,
+                )));
+            }
         }
     }
 

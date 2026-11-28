@@ -1381,6 +1381,7 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                     let anchor_y = list_top.y + row_y[first_vis_idx];
                     let mut vis_ui = ui.new_child(
                         egui::UiBuilder::new()
+                            .id_salt("bough_vstream_rows")
                             .max_rect(Rect::from_min_size(
                                 egui::pos2(list_top.x, anchor_y),
                                 Vec2::new(avail_w, list_max_h),
@@ -1392,8 +1393,9 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
 
                     let mut last_vis_bottom_y = anchor_y;
                     for idx in first_vis_idx..end_idx {
+                        let row_key = clamp_stream_item_key(key_at_index(idx));
                         let (ikey, slots) = vis_ui
-                            .scope(|row_ui| {
+                            .push_id(row_key, |row_ui| {
                                 row_ui.set_min_width(avail_w);
                                 render_row(row_ui, idx)
                             })
@@ -1415,10 +1417,12 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                     // compensation at the end of this pass.
                     let mut cur_above_bottom = anchor_y - eff_spacing;
                     for idx in (start_idx..first_vis_idx).rev() {
+                        let row_key = clamp_stream_item_key(key_at_index(idx));
                         let assumed_h = row_h[idx];
                         let est_row_top = cur_above_bottom - assumed_h;
                         let mut above_ui = ui.new_child(
                             egui::UiBuilder::new()
+                                .id_salt("bough_vstream_rows")
                                 .max_rect(Rect::from_min_size(
                                     egui::pos2(list_top.x, est_row_top),
                                     Vec2::new(avail_w, list_max_h),
@@ -1427,7 +1431,12 @@ impl<SubKey> EguiVirtualStreamState<SubKey> {
                                 .layout(*ui.layout()),
                         );
                         above_ui.set_min_width(avail_w);
-                        let (ikey, mut slots) = render_row(&mut above_ui, idx);
+                        let (ikey, mut slots) = above_ui
+                            .push_id(row_key, |row_ui| {
+                                row_ui.set_min_width(avail_w);
+                                render_row(row_ui, idx)
+                            })
+                            .inner;
                         let actual_h = slots.card_rect.height();
                         let safe_k = clamp_stream_item_key(ikey);
                         if actual_h > 0.0 {

@@ -254,7 +254,7 @@ pub fn settings_toggle_row<'a, M: Clone + 'a>(
         label,
         description,
         is_checked,
-        on_toggle,
+        Some(on_toggle),
         detail_width,
         palette,
     )
@@ -265,18 +265,20 @@ fn settings_toggle_row_with_id<'a, M: Clone + 'a>(
     label: impl Into<String>,
     description: Option<&str>,
     is_checked: bool,
-    on_toggle: impl Fn(bool) -> M + 'a,
+    on_toggle: Option<impl Fn(bool) -> M + 'a>,
     detail_width: f32,
     palette: &AppPalette,
 ) -> Element<'a, M> {
     let p = *palette;
     let state_label = if is_checked { "Enabled" } else { "Disabled" };
-    let cb = checkbox(is_checked)
+    let mut cb = checkbox(is_checked)
         .label(state_label)
         .size(15)
         .text_size(12)
-        .style(move |_theme, status| checkbox_style(&p, status))
-        .on_toggle(on_toggle);
+        .style(move |_theme, status| checkbox_style(&p, status));
+    if let Some(handler) = on_toggle {
+        cb = cb.on_toggle(handler);
+    }
     let control: Element<'a, M> = if let Some(id) = widget_id {
         container(cb).id(iced::widget::Id::from(id)).boxed()
     } else {
@@ -596,13 +598,14 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                     label,
                     description,
                     value,
+                    enabled,
                     on_toggle,
                 } => settings_toggle_row_with_id(
                     id,
                     label,
                     description.as_deref(),
                     value,
-                    move |v| wrap_plugin(on_toggle(v)),
+                    enabled.then_some(move |v| wrap_plugin(on_toggle(v))),
                     detail_width,
                     &p,
                 ),

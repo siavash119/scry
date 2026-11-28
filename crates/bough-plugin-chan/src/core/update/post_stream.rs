@@ -337,13 +337,27 @@ impl ChanCore {
                 let is_active = topo.active_tab == Some(tab_id);
                 let node_unread = Self::tab_unread_count(topo, tab_id);
 
-                let (target_post, is_initial_load, loaded_for_title) = {
+                let auto_scroll_bottom = self.settings.auto_scroll_at_bottom;
+                let auto_scroll_bg_bottom = self.settings.auto_scroll_background_at_bottom;
+                let (target_post, is_initial_load, followed_bottom, loaded_for_title) = {
                     let state = tabs.entry_or_default(tab_id, is_private);
                     state.set_cf_challenge(None);
                     state.set_show_archive_subposts(self.settings.show_archive_subposts);
-                    let (_is_dead, _unread, target_post, is_initial_load) =
-                        state.apply_loaded_thread(remote_thread, is_active, node_unread);
-                    (target_post, is_initial_load, state.thread_data().cloned())
+                    let (_is_dead, _unread, target_post, is_initial_load) = state
+                        .apply_loaded_thread_with_scroll_prefs(
+                            remote_thread,
+                            is_active,
+                            node_unread,
+                            auto_scroll_bottom,
+                            auto_scroll_bg_bottom,
+                        );
+                    let followed_bottom = state.take_followed_bottom_on_refresh();
+                    (
+                        target_post,
+                        is_initial_load,
+                        followed_bottom,
+                        state.thread_data().cloned(),
+                    )
                 };
                 self.settings_state.sync_cookies(&self.cookie_store);
                 if let (Some((expected_board, actual_thread_no)), Some(loaded_thread)) =
@@ -414,7 +428,13 @@ impl ChanCore {
 
                 self.ensure_focused_item_visible(tabs, topo, tab_id);
 
-                if !is_auto_update && is_initial_load {
+                if followed_bottom {
+                    out.scroll_intents.push(ScrollIntent {
+                        tab_id,
+                        scroller: StreamScrollerKind::Thread,
+                        op: ScrollOp::SnapBottom,
+                    });
+                } else if !is_auto_update && is_initial_load {
                     out.scroll_intents.push(ScrollIntent {
                         tab_id,
                         scroller: StreamScrollerKind::Thread,
