@@ -83,6 +83,7 @@ pub struct ChanEguiTabCache {
     pub qr_sync_cursor_to_end: bool,
     pub qr_clipboard_preview_tex: Option<(u64, egui::TextureHandle)>,
     pub qr_captcha_textures: Option<CachedEguiCaptchaTextures>,
+    pub qr_image_captcha_tex: Option<(String, egui::TextureHandle)>,
 }
 
 impl ChanEguiTabCache {

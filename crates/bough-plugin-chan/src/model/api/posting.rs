@@ -1,7 +1,84 @@
 use crate::model::api::post::decode_html_entities;
+use crate::model::draft::DraftAttachment;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Distorted image text CAPTCHA challenge (e.g. LynxChan `GET /captcha.js` 6-char challenge).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ImageTextCaptcha {
+    /// Unique challenge identifier (`24-hex-id` or full `captchaid` cookie token).
+    pub captcha_id: String,
+    /// Raw JPEG/PNG image bytes of the distorted text challenge.
+    pub image_bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    /// Seconds until expiration (default 300s on LynxChan, extended to 3600s after `/solveCaptcha.js`).
+    pub ttl_secs: u64,
+    /// `true` once pre-validated via `POST /solveCaptcha.js?json=1`.
+    pub pre_solved: bool,
+    #[serde(default)]
+    pub set_cookies: Vec<String>,
+}
+
+/// Outcome of renewing a LynxChan block-bypass cookie via `POST /renewBypass.js?json=1`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BypassRenewOutcome {
+    /// Non-PoW `bypass` cookie (`bypass.len() <= 372`) is immediately active.
+    Active { set_cookies: Vec<String> },
+    /// Attack-mode PoW `bypass` cookie (`bypass.len() > 372`) requires browser `/validateBypass.js`
+    /// clearance (never computed automatically by Bough).
+    RequiresBrowserPow {
+        domain: String,
+        open_url: String,
+        set_cookies: Vec<String>,
+    },
+}
+
+/// Structured error returned by imageboard write/CAPTCHA/bypass endpoints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PostWriteError {
+    /// Server reported `{"status": "bypassable"}` requiring a LynxChan `bypass` cookie.
+    BlockBypassRequired {
+        can_renew_via_captcha: bool,
+        domain: String,
+        open_url: String,
+        message: String,
+    },
+    /// Edge `POWBlock` / Cloudflare gate or attack-mode PoW bypass requiring browser cookie import.
+    BrowserClearanceRequired {
+        domain: String,
+        open_url: String,
+        message: String,
+    },
+    /// 4chan IP-range block / email verification requirement.
+    EmailVerificationRequired { message: String },
+    /// Standard validation, cooldown, or server rejection message.
+    Message(String),
+}
+
+impl PostWriteError {
+    pub fn message(&self) -> &str {
+        match self {
+            Self::BlockBypassRequired { message, .. }
+            | Self::BrowserClearanceRequired { message, .. }
+            | Self::EmailVerificationRequired { message }
+            | Self::Message(message) => message.as_str(),
+        }
+    }
+}
+
+impl std::fmt::Display for PostWriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl From<String> for PostWriteError {
+    fn from(s: String) -> Self {
+        Self::Message(s)
+    }
+}
 
 /// A single multi-choice task inside a 2026 4chan T-Captcha challenge (`tasks` array in `twister` JSON).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -61,11 +138,37 @@ pub struct PostSubmissionRequest {
     pub comment: String,
     pub password: String,
     pub spoiler: bool,
+    pub sage: bool,
     pub randomize_filename: bool,
     pub file_path: Option<PathBuf>,
     pub clipboard_image_png: Option<Vec<u8>>,
+    pub attachments: Vec<DraftAttachment>,
     pub captcha_challenge: String,
     pub captcha_response: String,
+    pub captcha_pre_solved: bool,
+}
+
+impl PostSubmissionRequest {
+    /// Returns the ordered list of `0..N` attachments on this submission, falling back to legacy
+    /// `clipboard_image_png` / `file_path` fields when `attachments` was not populated directly.
+    pub fn effective_attachments(&self) -> Vec<DraftAttachment> {
+        if !self.attachments.is_empty() {
+            return self.attachments.clone();
+        }
+        if let Some(ref png) = self.clipboard_image_png {
+            let fname = self
+                .file_path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("clipboard.png");
+            return vec![DraftAttachment::from_clipboard_png(fname, png.clone())];
+        }
+        if let Some(ref p) = self.file_path {
+            return vec![DraftAttachment::from_path(p.clone())];
+        }
+        Vec::new()
+    }
 }
 
 /// Outcome of a successful thread or reply submission to `sys.4chan.org/{board}/post`.

@@ -322,7 +322,18 @@ impl ChanRepository {
         guard
             .get(site_id.as_str())
             .cloned()
-            .unwrap_or_else(|| self.client.site.clone())
+            .unwrap_or_else(|| {
+                ChanSite::builtin_preset(site_id).unwrap_or_else(|| self.client.site.clone())
+            })
+    }
+
+    /// Returns the [`crate::model::draft::SiteCapabilities`] for `(site_id, board)`.
+    pub fn capabilities(
+        &self,
+        site_id: &SiteId,
+        _board: Option<&str>,
+    ) -> crate::model::draft::SiteCapabilities {
+        self.resolve_site(site_id).capabilities()
     }
 
     /// Returns a cloned [`ChanRepository`] handle bound to `site_id`, sharing transport,
@@ -2460,6 +2471,34 @@ impl ScopedChanRepo {
             .await
     }
 
+    pub async fn fetch_lynxchan_captcha(
+        &self,
+    ) -> Result<crate::model::api::ImageTextCaptcha, crate::model::api::PostWriteError> {
+        self.client.fetch_lynxchan_captcha().await
+    }
+
+    pub async fn solve_lynxchan_captcha(
+        &self,
+        captcha_id: &str,
+        answer: &str,
+    ) -> Result<Vec<String>, crate::model::api::PostWriteError> {
+        self.client.solve_lynxchan_captcha(captcha_id, answer).await
+    }
+
+    pub async fn renew_lynxchan_bypass(
+        &self,
+        captcha_answer: &str,
+    ) -> Result<crate::model::api::BypassRenewOutcome, crate::model::api::PostWriteError> {
+        self.client.renew_lynxchan_bypass(captcha_answer).await
+    }
+
+    pub async fn submit_post_structured(
+        &self,
+        post_req: &PostSubmissionRequest,
+    ) -> Result<PostSubmissionOutcome, crate::model::api::PostWriteError> {
+        self.client.submit_post_structured(post_req).await
+    }
+
     pub async fn submit_post(
         &self,
         post_req: &PostSubmissionRequest,
@@ -2475,8 +2514,35 @@ impl ScopedChanRepo {
         self.client.authenticate_pass(token, pin).await
     }
 
+    pub async fn delete_post_in_thread(
+        &self,
+        del_req: &DeletePostRequest,
+        thread_no: Option<u64>,
+    ) -> Result<(), String> {
+        let eff_thread_no = thread_no.or_else(|| {
+            if let RepoStorageScope::Public { archive, caches } = &self.storage {
+                let clean_b = ArchiveStore::clean_board(&del_req.board);
+                let sid = archive.site_id();
+                caches
+                    .read()
+                    .ok()
+                    .and_then(|g| {
+                        g.post_to_thread
+                            .get(&(sid.clone(), clean_b.clone(), del_req.post_no))
+                            .copied()
+                    })
+                    .or_else(|| archive.lookup_thread_no_for_post(&clean_b, del_req.post_no))
+            } else {
+                None
+            }
+        });
+        self.client
+            .delete_post_in_thread(del_req, eff_thread_no)
+            .await
+    }
+
     pub async fn delete_post(&self, del_req: &DeletePostRequest) -> Result<(), String> {
-        self.client.delete_post(del_req).await
+        self.delete_post_in_thread(del_req, None).await
     }
 }
 

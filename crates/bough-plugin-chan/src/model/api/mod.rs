@@ -36,8 +36,8 @@ pub use post::{
     QuoteLinkTarget, ResolvedQuote, Thread,
 };
 pub use posting::{
-    CaptchaChallenge, CaptchaTask, DeletePostRequest, PassAuthOutcome, PostSubmissionOutcome,
-    PostSubmissionRequest,
+    BypassRenewOutcome, CaptchaChallenge, CaptchaTask, DeletePostRequest, ImageTextCaptcha,
+    PassAuthOutcome, PostSubmissionOutcome, PostSubmissionRequest, PostWriteError,
 };
 
 use std::fmt;

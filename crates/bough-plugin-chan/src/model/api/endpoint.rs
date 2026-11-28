@@ -833,6 +833,53 @@ impl ChanSite {
         format!("{}/signin", self.sys_base)
     }
 
+    /// URL for LynxChan new-thread submission (`POST /newThread.js?json=1`).
+    pub fn lynxchan_new_thread_url(&self) -> String {
+        format!("{}/newThread.js?json=1", self.sys_base.trim_end_matches('/'))
+    }
+
+    /// URL for LynxChan reply submission (`POST /replyThread.js?json=1`).
+    pub fn lynxchan_reply_thread_url(&self) -> String {
+        format!(
+            "{}/replyThread.js?json=1",
+            self.sys_base.trim_end_matches('/')
+        )
+    }
+
+    /// URL for LynxChan post/upload deletion (`POST /contentActions.js?json=1`).
+    pub fn lynxchan_content_actions_url(&self) -> String {
+        format!(
+            "{}/contentActions.js?json=1",
+            self.sys_base.trim_end_matches('/')
+        )
+    }
+
+    /// URL for LynxChan distorted-image CAPTCHA challenge (`GET /captcha.js`).
+    pub fn lynxchan_captcha_url(&self) -> String {
+        format!("{}/captcha.js", self.sys_base.trim_end_matches('/'))
+    }
+
+    /// URL for LynxChan CAPTCHA pre-verification (`POST /solveCaptcha.js?json=1`).
+    pub fn lynxchan_solve_captcha_url(&self) -> String {
+        format!(
+            "{}/solveCaptcha.js?json=1",
+            self.sys_base.trim_end_matches('/')
+        )
+    }
+
+    /// URL for LynxChan block-bypass renewal (`POST /renewBypass.js?json=1`).
+    pub fn lynxchan_renew_bypass_url(&self) -> String {
+        format!(
+            "{}/renewBypass.js?json=1",
+            self.sys_base.trim_end_matches('/')
+        )
+    }
+
+    /// Returns the [`crate::model::draft::SiteCapabilities`] for this site's wire dialect.
+    pub fn capabilities(&self) -> crate::model::draft::SiteCapabilities {
+        crate::model::draft::SiteCapabilities::for_dialect(self.dialect)
+    }
+
     /// Normalizes trimmed URL fields, falling back any empty field to the built-in preset for
     /// this site's dialect (`ChanSite::four_chan` or `ChanSite::eight_chan_moe`).
     pub fn normalize(&mut self) {

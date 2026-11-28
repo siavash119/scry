@@ -930,10 +930,8 @@ impl PluginView<ChanCore> for ChanIcedView {
             return None;
         }
         let tid = target_tab?;
+        let spec = core.project_quick_reply_view_spec(snap.tabs, snap.topology(), tid)?;
         let ts = snap.tab(tid)?;
-        let tab_kind = ChanCore::tab_kind(snap.topology(), tid)?;
-        let (dest_options, selected_dest) =
-            core.view_post_destinations(snap.tabs, snap.topology(), tid);
         let draft_editor = self
             .view_caches
             .get(tid)
@@ -942,14 +940,11 @@ impl PluginView<ChanCore> for ChanIcedView {
         Some(QuickReplyPanel::view_dockable(
             Some(tid),
             ts.draft(),
-            dest_options,
-            selected_dest,
+            &spec,
             draft_editor,
             ts.you_posts(),
-            &tab_kind,
             &self.view_caches.quick_reply_cache,
             snap.media,
-            core.cookie_store.has_active_pass(),
             self.smooth_wheel_scrolling,
             &palette,
         ))

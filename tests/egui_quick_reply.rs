@@ -2425,6 +2425,215 @@ fn test_egui_quick_reply_min_dimensions_narrow_wrapping_and_dismissible_notifica
     let _ = err_pos;
 }
 
+#[test]
+fn test_egui_eight_chan_quick_reply_multiboard_multi_attachments_image_captcha_and_bypass() {
+    use rschan::model::api::index::{IndexPage, PageThread};
+    use rschan::model::api::posting::{ImageTextCaptcha, PostWriteError};
+    use rschan::model::api::SiteId;
+
+    let (sandbox, mut shell, ctx) = create_sandboxed_chan_egui_shell("egui_qr_8chan_moe_full");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let file_one = sandbox.path().join("one.png");
+    let file_two = sandbox.path().join("two.png");
+    let png_1x1 = {
+        let mut buf = Vec::new();
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([40, 120, 220, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .expect("encode png");
+        buf
+    };
+    std::fs::write(&file_one, &png_1x1).expect("write one.png");
+    std::fs::write(&file_two, &png_1x1).expect("write two.png");
+
+    // Open 8chan.moe multiboard `/v+tech/`
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "https://8chan.moe/v+tech/");
+    let repo = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .repo
+        .for_site(&SiteId::eight_chan_moe());
+    let index = IndexPage {
+        threads: vec![
+            PageThread::new(vec![Post {
+                no: 9101,
+                origin_board: Some("tech".to_string()),
+                site_id: Some(SiteId::eight_chan_moe()),
+                sub: Some("Gentoo Thread".to_string()),
+                com: Some("Compiling kernel".to_string()),
+                ..Default::default()
+            }]),
+            PageThread::new(vec![Post {
+                no: 9202,
+                origin_board: Some("v".to_string()),
+                site_id: Some(SiteId::eight_chan_moe()),
+                sub: Some("Retro RPGs".to_string()),
+                com: Some("Chrono Trigger".to_string()),
+                ..Default::default()
+            }]),
+        ],
+    };
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::prepared_board(&repo, false, tab_id, "v+tech", 1, Ok(index)),
+    );
+    shell.run_headless_frame(&ctx, raw());
+
+    // Open Quick Reply via `QuickReplyMessage::Open`
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(tab_id, QuickReplyMessage::Open),
+    );
+    let mut out = shell.run_headless_frame(&ctx, raw());
+    for _ in 0..2 {
+        out = shell.run_headless_frame(&ctx, raw());
+    }
+
+    // Header title must include `[8chan.moe]` and concrete single board `/tech/`, NEVER `/v+tech/`!
+    assert!(
+        contains_rendered_substr(&out, "✏ New Thread — [8chan.moe] /tech/"),
+        "Quick Reply header on 8chan.moe multiboard must project concrete board + site tag, got: {:?}",
+        rendered_texts(&out)
+    );
+    assert!(!contains_rendered_substr(&out, "New Thread — /v+tech/"));
+
+    // Toggle Sage -> on LynxChan, `sage` boolean toggles WITHOUT writing "sage" into `options` (`email`)!
+    let sage_pos = find_text_center(&out, "Sage").expect("Sage toggle button");
+    let _ = click_at(&mut shell, &ctx, screen, sage_pos);
+    {
+        let tabs = shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("tabs");
+        let sess = tabs.get(tab_id).expect("session");
+        assert!(sess.draft().sage, "LynxChan Sage toggle must set draft.sage = true");
+        assert!(
+            sess.draft().options.is_empty(),
+            "LynxChan Sage toggle must not pollute visible Options/email field"
+        );
+    }
+
+    // Attach 3 files (`one.png`, `two.png`, and clipboard PNG) -> render all 3 chips and remove `two.png` (idx 1)
+    for msg in [
+        QuickReplyMessage::FilePicked(Some(file_one.clone())),
+        QuickReplyMessage::FilePicked(Some(file_two.clone())),
+        QuickReplyMessage::ClipboardPngPicked(png_1x1.clone()),
+    ] {
+        shell.send_plugin_message::<ChanPlugin>(
+            CHAN_PLUGIN_ID,
+            Message::QuickReplyForTab(tab_id, msg),
+        );
+    }
+    for _ in 0..2 {
+        out = shell.run_headless_frame(&ctx, raw());
+    }
+    assert!(contains_rendered_substr(&out, "one.png"));
+    assert!(contains_rendered_substr(&out, "two.png"));
+    assert!(contains_rendered_substr(&out, "clipboard.png"));
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(tab_id, QuickReplyMessage::RemoveAttachment(1)),
+    );
+    for _ in 0..2 {
+        out = shell.run_headless_frame(&ctx, raw());
+    }
+    assert!(contains_rendered_substr(&out, "one.png"));
+    assert!(!contains_rendered_substr(&out, "two.png"));
+    assert!(contains_rendered_substr(&out, "clipboard.png"));
+
+    // Load `/captcha.js` ImageText challenge -> must render 6-char input + `✓ Verify` pre-solve button!
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(
+            tab_id,
+            QuickReplyMessage::ImageCaptchaLoaded {
+                tab_id,
+                result: Ok(ImageTextCaptcha {
+                    captcha_id: "6630aabbccdd112233445566".to_string(),
+                    image_bytes: png_1x1.clone(),
+                    width: 180,
+                    height: 60,
+                    ttl_secs: 300,
+                    pre_solved: false,
+                    set_cookies: Vec::new(),
+                }),
+            },
+        ),
+    );
+    for _ in 0..2 {
+        out = shell.run_headless_frame(&ctx, raw());
+    }
+    assert!(
+        contains_rendered_substr(&out, "✓ Verify"),
+        "LynxChan ImageText CAPTCHA must render ✓ Verify pre-validation button, got: {:?}",
+        rendered_texts(&out)
+    );
+
+    // Block bypass (`status: "bypassable"`, PoW off) -> renders `✓ Renew Bypass` when image CAPTCHA is loaded!
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(
+            tab_id,
+            QuickReplyMessage::SitePostSubmitted {
+                tab_id,
+                site_id: SiteId::eight_chan_moe(),
+                is_new_thread: true,
+                password: "pw".to_string(),
+                subject: "Sub".to_string(),
+                comment: "Body".to_string(),
+                result: Err(PostWriteError::BlockBypassRequired {
+                    can_renew_via_captcha: true,
+                    domain: "8chan.moe".to_string(),
+                    open_url: "https://8chan.moe/".to_string(),
+                    message: "Block bypass required on 8chan.moe.".to_string(),
+                }),
+            },
+        ),
+    );
+    for _ in 0..2 {
+        out = shell.run_headless_frame(&ctx, raw());
+    }
+    assert!(
+        contains_rendered_substr(&out, "✓ Renew Bypass"),
+        "BlockBypassRequired (PoW off) with loaded CAPTCHA must render ✓ Renew Bypass button"
+    );
+
+    // Attack-mode PoW (`can_renew_via_captcha: false`) -> surfaces Open in Browser + Import/Paste Cookies!
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(
+            tab_id,
+            QuickReplyMessage::SitePostSubmitted {
+                tab_id,
+                site_id: SiteId::eight_chan_moe(),
+                is_new_thread: true,
+                password: "pw".to_string(),
+                subject: "Sub".to_string(),
+                comment: "Body".to_string(),
+                result: Err(PostWriteError::BlockBypassRequired {
+                    can_renew_via_captcha: false,
+                    domain: "8chan.moe".to_string(),
+                    open_url: "https://8chan.moe/".to_string(),
+                    message: "Attack-mode PoW bypass required on 8chan.moe.".to_string(),
+                }),
+            },
+        ),
+    );
+    for _ in 0..2 {
+        out = shell.run_headless_frame(&ctx, raw());
+    }
+    assert!(contains_rendered_substr(&out, "🌐 Open in Browser"));
+    assert!(contains_rendered_substr(&out, "📥 Import Cookies"));
+    assert!(contains_rendered_substr(&out, "📋 Paste Cookies"));
+}
+
+
 
 
 

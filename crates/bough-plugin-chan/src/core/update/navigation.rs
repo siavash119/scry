@@ -401,6 +401,7 @@ impl ChanCore {
         )
     }
 
+    #[allow(dead_code)]
     pub(crate) fn open_child_thread_tab_from(
         &self,
         parent_id: Option<TabId>,

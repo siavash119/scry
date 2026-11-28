@@ -215,7 +215,13 @@ impl ChanCore {
     }
 
     pub fn should_use_fixture_transport(&self) -> bool {
-        self.is_sandboxed() && !self.settings.default_site_config().is_loopback()
+        self.is_sandboxed()
+            && !self
+                .settings
+                .site_registry
+                .sites
+                .iter()
+                .any(crate::model::api::ChanSite::is_loopback)
     }
 
     pub(crate) fn effective_client_external_archives(

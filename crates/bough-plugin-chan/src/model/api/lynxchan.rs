@@ -9,7 +9,11 @@ use super::index::{IndexPage, PageThread};
 use super::post::{
     MediaRef, Post, PostAttachment, Thread, extract_html_quote_targets, sanitize_markup_for_lynxchan,
 };
+use super::posting::{
+    DeletePostRequest, PostSubmissionOutcome, PostSubmissionRequest, PostWriteError,
+};
 use super::ApiError;
+use crate::model::draft::{DraftAttachmentSource, SiteCapabilities};
 use crate::model::db::format_unix_timestamp;
 
 /// Pure-Rust civil-to-epoch conversion (Howard Hinnant algorithm) for ISO-8601 / RFC 3339 timestamps.
@@ -984,4 +988,322 @@ pub(crate) fn find_thread_in_lynxchan_archives_js(
         return Some(t);
     }
     None
+}
+
+/// Builds a `multipart/form-data` payload from `(name, value)` text fields.
+pub(crate) fn build_lynxchan_multipart_fields(fields: &[(&str, &str)]) -> (String, Vec<u8>) {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(987654321);
+    let boundary = format!("----boughLynxBoundary{nanos:x}");
+    let mut body = Vec::with_capacity(512);
+    for (name, val) in fields {
+        body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        body.extend_from_slice(
+            format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes(),
+        );
+        body.extend_from_slice(val.as_bytes());
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    (format!("multipart/form-data; boundary={boundary}"), body)
+}
+
+/// Extracts the value of `cookie_name` from `Set-Cookie` header strings.
+pub(crate) fn extract_cookie_value_from_set_cookies(
+    set_cookies: &[String],
+    cookie_name: &str,
+) -> Option<String> {
+    for hdr in set_cookies {
+        let first_pair = hdr.split(';').next().unwrap_or("").trim();
+        if let Some((k, v)) = first_pair.split_once('=')
+            && k.trim().eq_ignore_ascii_case(cookie_name)
+        {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Extracts a LynxChan CAPTCHA identifier from `Set-Cookie: captchaid=...` or `Location: /.global/captchas/{id}`.
+pub(crate) fn extract_captcha_id_from_redirect_or_cookies(
+    location: Option<&str>,
+    set_cookies: &[String],
+) -> String {
+    if let Some(cid) = extract_cookie_value_from_set_cookies(set_cookies, "captchaid") {
+        return cid;
+    }
+    if let Some(loc) = location {
+        let clean = loc.trim().split(['?', '#']).next().unwrap_or("");
+        let base = clean.rsplit('/').next().unwrap_or("");
+        if !base.is_empty() {
+            return base.to_string();
+        }
+    }
+    "lynxchan_captcha".to_string()
+}
+
+fn format_lynxchan_error_data(status: &str, data: Option<&Value>) -> String {
+    match data {
+        Some(Value::String(s)) if !s.trim().is_empty() => s.trim().to_string(),
+        Some(Value::Object(map)) if !map.is_empty() => {
+            if let Some(msg) = map
+                .get("reason")
+                .or_else(|| map.get("message"))
+                .or_else(|| map.get("error"))
+                .and_then(Value::as_str)
+                && !msg.trim().is_empty()
+            {
+                return format!("{status}: {}", msg.trim());
+            }
+            let parts: Vec<String> = map
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            format!("{status}: {}", parts.join(", "))
+        }
+        _ => format!("LynxChan error ({status})"),
+    }
+}
+
+/// Parses a LynxChan `/*.js?json=1` response (`{ "status": "...", "data": ... }`).
+pub(crate) fn parse_lynxchan_form_status(
+    json_str: &str,
+    domain: &str,
+    open_url: &str,
+    existing_bypass_cookie: Option<&str>,
+) -> Result<Value, PostWriteError> {
+    let val: Value = serde_json::from_str(json_str).map_err(|e| {
+        PostWriteError::Message(format!("Invalid LynxChan JSON response: {e}"))
+    })?;
+    let status = val
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let data = val.get("data").cloned().unwrap_or(Value::Null);
+
+    if status.eq_ignore_ascii_case("ok") {
+        return Ok(data);
+    }
+    if status.eq_ignore_ascii_case("bypassable") {
+        let data_str = data.as_str().unwrap_or("");
+        let demands_pow = existing_bypass_cookie.is_some_and(|b| b.len() > 372)
+            || data_str.to_ascii_lowercase().contains("validatebypass")
+            || data_str.to_ascii_lowercase().contains("pow");
+        let can_renew_via_captcha = !demands_pow;
+        let message = if can_renew_via_captcha {
+            format!(
+                "Block bypass required on {domain}. Load and solve the bypass CAPTCHA below (or import your browser bypass cookie)."
+            )
+        } else {
+            format!(
+                "Attack-mode PoW block bypass required on {domain}. Validate bypass in your browser and import cookies."
+            )
+        };
+        return Err(PostWriteError::BlockBypassRequired {
+            can_renew_via_captcha,
+            domain: domain.to_string(),
+            open_url: open_url.to_string(),
+            message,
+        });
+    }
+
+    Err(PostWriteError::Message(format_lynxchan_error_data(
+        if status.is_empty() { "error" } else { status },
+        val.get("data"),
+    )))
+}
+
+fn mime_for_extension(ext: &str) -> &'static str {
+    match ext.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "ogg" => "audio/ogg",
+        "webm" => "video/webm",
+        "mp4" => "video/mp4",
+        "txt" => "text/plain",
+        "pdf" => "application/pdf",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Builds a `multipart/form-data` body for LynxChan `POST /newThread.js?json=1` or `POST /replyThread.js?json=1`.
+pub(crate) fn build_lynxchan_multipart_post_body(
+    req: &PostSubmissionRequest,
+    stored_captcha_id: Option<&str>,
+) -> Result<(String, Vec<u8>), PostWriteError> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(123456789);
+    let boundary = format!("----boughLynxPostBoundary{nanos:x}");
+    let mut body = Vec::with_capacity(4096);
+
+    let mut push_field = |name: &str, val: &str| {
+        body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        body.extend_from_slice(
+            format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes(),
+        );
+        body.extend_from_slice(val.as_bytes());
+        body.extend_from_slice(b"\r\n");
+    };
+
+    let clean_board = req.board.trim().trim_matches('/');
+    push_field("boardUri", clean_board);
+    if req.resto > 0 {
+        push_field("threadId", &req.resto.to_string());
+    }
+    push_field("message", &req.comment);
+    if req.resto == 0 || !req.subject.trim().is_empty() {
+        push_field("subject", req.subject.trim());
+    }
+    if !req.name.trim().is_empty() {
+        push_field("name", req.name.trim());
+    }
+    if !req.options.trim().is_empty() {
+        push_field("email", req.options.trim());
+    }
+    let capped_pwd = SiteCapabilities::lynx_chan().cap_deletion_password(&req.password);
+    if !capped_pwd.is_empty() {
+        push_field("password", &capped_pwd);
+    }
+    if req.spoiler {
+        push_field("spoiler", "true");
+    }
+    if req.sage {
+        push_field("sage", "true");
+    }
+
+    let captcha_val = if req.captcha_pre_solved {
+        stored_captcha_id
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                let c = req.captcha_challenge.trim();
+                (!c.is_empty()).then_some(c)
+            })
+            .or_else(|| {
+                let r = req.captcha_response.trim();
+                (!r.is_empty()).then_some(r)
+            })
+    } else {
+        let r = req.captcha_response.trim();
+        (!r.is_empty()).then_some(r)
+    };
+    if let Some(cap) = captcha_val {
+        push_field("captcha", cap);
+    }
+
+    for (idx, att) in req.effective_attachments().into_iter().enumerate() {
+        match att.source {
+            DraftAttachmentSource::ClipboardPng {
+                filename,
+                png_bytes,
+            } => {
+                let clean_fn = if req.randomize_filename {
+                    format!("{nanos}_{idx}.png")
+                } else {
+                    filename.replace('"', "_")
+                };
+                body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+                body.extend_from_slice(
+                    format!(
+                        "Content-Disposition: form-data; name=\"files\"; filename=\"{clean_fn}\"\r\n"
+                    )
+                    .as_bytes(),
+                );
+                body.extend_from_slice(b"Content-Type: image/png\r\n\r\n");
+                body.extend_from_slice(&png_bytes);
+                body.extend_from_slice(b"\r\n");
+            }
+            DraftAttachmentSource::DiskFile(path) => {
+                let file_bytes = std::fs::read(&path).map_err(|e| {
+                    PostWriteError::Message(format!(
+                        "Failed to read attachment '{}': {e}",
+                        path.display()
+                    ))
+                })?;
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("bin")
+                    .to_ascii_lowercase();
+                let mime = mime_for_extension(&ext);
+                let clean_fn = if req.randomize_filename {
+                    format!("{nanos}_{idx}.{ext}")
+                } else {
+                    path.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("upload.bin")
+                        .replace('"', "_")
+                };
+                body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+                body.extend_from_slice(
+                    format!(
+                        "Content-Disposition: form-data; name=\"files\"; filename=\"{clean_fn}\"\r\n"
+                    )
+                    .as_bytes(),
+                );
+                body.extend_from_slice(format!("Content-Type: {mime}\r\n\r\n").as_bytes());
+                body.extend_from_slice(&file_bytes);
+                body.extend_from_slice(b"\r\n");
+            }
+        }
+    }
+
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    Ok((format!("multipart/form-data; boundary={boundary}"), body))
+}
+
+/// Parses `{ "status": "ok", "data": <threadId|postId> }` from LynxChan `newThread.js` / `replyThread.js`.
+pub(crate) fn parse_lynxchan_post_response(
+    board: &str,
+    resto: u64,
+    json_str: &str,
+    set_cookies: Vec<String>,
+    domain: &str,
+    open_url: &str,
+    existing_bypass_cookie: Option<&str>,
+) -> Result<PostSubmissionOutcome, PostWriteError> {
+    let data = parse_lynxchan_form_status(json_str, domain, open_url, existing_bypass_cookie)?;
+    let parsed_id = data
+        .as_u64()
+        .or_else(|| data.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+        .or_else(|| data.get("postId").and_then(Value::as_u64))
+        .or_else(|| data.get("threadId").and_then(Value::as_u64))
+        .unwrap_or(0);
+    let thread_no = if resto > 0 { resto } else { parsed_id };
+    let post_no = if parsed_id > 0 { parsed_id } else { thread_no };
+    Ok(PostSubmissionOutcome {
+        board: board.trim().trim_matches('/').to_string(),
+        thread_no,
+        post_no,
+        set_cookies,
+    })
+}
+
+/// Builds the `multipart/form-data` body for LynxChan `POST /contentActions.js?json=1` post/file deletion.
+pub(crate) fn build_lynxchan_delete_multipart_body(
+    req: &DeletePostRequest,
+    thread_no: Option<u64>,
+) -> (String, Vec<u8>) {
+    let b = req.board.trim().trim_matches('/');
+    let capped_pwd = SiteCapabilities::lynx_chan().cap_deletion_password(&req.password);
+    let target_key = match thread_no.filter(|&t| t > 0 && t != req.post_no) {
+        Some(t) => format!("{b}-{t}-{}", req.post_no),
+        None => format!("{b}-{}", req.post_no),
+    };
+    let mut pairs: Vec<(&str, &str)> = vec![("action", "delete"), ("password", &capped_pwd)];
+    if req.image_only {
+        pairs.push(("deleteUploads", "true"));
+    }
+    pairs.push((&target_key, "true"));
+    build_lynxchan_multipart_fields(&pairs)
 }
