@@ -775,8 +775,8 @@ fn test_egui_all_5_declarative_global_shell_sections_color_hex_row_and_keybind_c
 
     let mut shell = BrowserShell::new(profile, router);
     let ctx = egui::Context::default();
-    let wide_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 1600.0));
-    let narrow_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(580.0, 1600.0));
+    let wide_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 4200.0));
+    let narrow_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(580.0, 4200.0));
     let raw_wide = || egui::RawInput {
         screen_rect: Some(wide_rect),
         predicted_dt: 0.016,
@@ -1094,4 +1094,73 @@ fn test_egui_multi_site_registry_inspection_default_site_edit_reset_and_custom_s
     let chan = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan");
     assert!(chan.settings.site_registry.get("egui-lynx").is_none());
     assert_eq!(chan.settings.site_registry.default_site, SiteId::four_chan());
+}
+
+#[test]
+fn test_egui_keybindings_single_reset_banner_standalone_shared_scope_and_search_headers() {
+    let sandbox = TestSandbox::new("egui_keybindings_single_reset_and_scopes");
+    let standalone_profile =
+        ShellProfile::sandboxed("rschan-egui", "rschan", true, &sandbox).with_toolkit_id("egui");
+    let router = ViewRouter::new().with_plugin(ChanPlugin::new_plugin());
+    let mut shell = BrowserShell::new(standalone_profile, router);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 4800.0));
+    let raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    fn collect_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        let mut texts = Vec::new();
+        for clipped in shapes {
+            if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                texts.push(t.galley.text().to_string());
+            } else if let egui::epaint::Shape::Vec(inner) = &clipped.shape {
+                for s in inner {
+                    if let egui::epaint::Shape::Text(t) = s {
+                        texts.push(t.galley.text().to_string());
+                    }
+                }
+            }
+        }
+        texts
+    }
+
+    shell.run_headless_frame(&ctx, raw());
+    shell.open_settings_tab(Some("keybindings"));
+    shell.apply_settings_event(SettingsEvent::ui(
+        ShellSettingsMessage::RequestResetAllKeybindings,
+        false,
+    ));
+
+    let out = shell.run_headless_frame(&ctx, raw());
+    let texts = collect_texts(&out.shapes);
+
+    // 1. Standalone `rschan` MUST render "Shared Stream & Composer" and Title-Case SectionHeaders!
+    assert!(
+        texts.iter().any(|t| t == "Shared Stream & Composer"),
+        "Standalone rschan must render 'Shared Stream & Composer' scope; got: {texts:?}"
+    );
+    for cat in [
+        "Navigation & History",
+        "Tabs & Windows",
+        "Tree Structure",
+        "Search & Appearance",
+    ] {
+        assert!(
+            texts.iter().any(|t| t == cat),
+            "Browser Shell must render SectionHeader '{cat}'; got: {texts:?}"
+        );
+    }
+
+    // 2. RequestResetAllKeybindings must render strictly ONE confirmation prompt/button (never duplicated!)
+    let confirm_btn_count = texts
+        .iter()
+        .filter(|t| t.contains("Confirm Reset All"))
+        .count();
+    assert_eq!(
+        confirm_btn_count, 1,
+        "Expected exactly 1 Reset All Keybindings confirmation button in egui, got {confirm_btn_count}: {texts:?}"
+    );
 }

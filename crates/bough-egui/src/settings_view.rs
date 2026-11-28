@@ -18,6 +18,110 @@ pub const SETTINGS_ROW_STACK_BREAKPOINT: f32 = 500.0;
 /// Fixed height reserved at the bottom of `SettingsWindow` / `SettingsTab` for non-shifting status notifications.
 pub const SETTINGS_STATUS_FOOTER_HEIGHT: f32 = 28.0;
 
+/// Fixed height of every non-stacked 3-track [`bough_runtime::SettingsControlSpec::KeybindCaptureRow`].
+pub const KEYBIND_ROW_HEIGHT: f32 = 36.0;
+
+/// Fixed inner control height (`TextEdit`, capture box, `Record`/`Save`, `Reset`/`Cancel`) inside a `36px` keybind row.
+pub const KEYBIND_CONTROL_HEIGHT: f32 = 28.0;
+
+/// Fixed horizontal width of Track 2 (direct-type chord `TextEdit` / live capture readout).
+pub const KEYBIND_TRACK_2_WIDTH: f32 = 220.0;
+
+/// Fixed horizontal width of Track 3 Slot A (`Record` / `✓ Save`).
+pub const KEYBIND_SLOT_A_WIDTH: f32 = 64.0;
+
+/// Fixed horizontal gap between Slot A and Slot B inside Track 3.
+pub const KEYBIND_SLOT_GAP: f32 = 6.0;
+
+/// Fixed horizontal width of Track 3 Slot B (`Reset` / `Cancel` — permanent, never omitted).
+pub const KEYBIND_SLOT_B_WIDTH: f32 = 54.0;
+
+/// Fixed total width of Track 3 (`64px + 6px + 54px = 124px`).
+pub const KEYBIND_TRACK_3_WIDTH: f32 =
+    KEYBIND_SLOT_A_WIDTH + KEYBIND_SLOT_GAP + KEYBIND_SLOT_B_WIDTH;
+
+/// Fixed horizontal gap between Track 1, Track 2, and Track 3.
+pub const KEYBIND_TRACK_GAP: f32 = 8.0;
+
+/// Locked header row height for [`ui_settings_card`] so cards with and without `"Reset Section"` never shift vertically.
+pub const SETTINGS_CARD_HEADER_HEIGHT: f32 = 24.0;
+
+/// Measured bounding rectangles for a rendered 3-track [`SettingsControlSpec::KeybindCaptureRow`].
+#[derive(Debug, Clone)]
+pub struct EguiKeybindRowGeometry {
+    pub label: String,
+    pub row_rect: egui::Rect,
+    pub track1_rect: egui::Rect,
+    pub track2_rect: egui::Rect,
+    pub slot_a_rect: egui::Rect,
+    pub slot_b_rect: egui::Rect,
+}
+
+#[derive(Default)]
+struct ActiveGeometryRecording {
+    cards: Vec<(String, egui::Rect)>,
+    rows: Vec<EguiKeybindRowGeometry>,
+}
+
+std::thread_local! {
+    static KEYBIND_GEOMETRY_RECORDER: std::cell::RefCell<Option<ActiveGeometryRecording>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Zero-overhead scoped recorder capturing laid-out card and [`SettingsControlSpec::KeybindCaptureRow`]
+/// pixel bounding rectangles during headless `egui` layout verification.
+pub struct EguiKeybindGeometryRecorder;
+
+impl Default for EguiKeybindGeometryRecorder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EguiKeybindGeometryRecorder {
+    pub fn new() -> Self {
+        KEYBIND_GEOMETRY_RECORDER.with(|cell| {
+            *cell.borrow_mut() = Some(ActiveGeometryRecording::default());
+        });
+        Self
+    }
+
+    pub fn clear(&self) {
+        KEYBIND_GEOMETRY_RECORDER.with(|cell| {
+            if let Some(ref mut rec) = *cell.borrow_mut() {
+                rec.cards.clear();
+                rec.rows.clear();
+            }
+        });
+    }
+
+    pub fn take_rows(&self) -> Vec<EguiKeybindRowGeometry> {
+        KEYBIND_GEOMETRY_RECORDER.with(|cell| {
+            cell.borrow_mut()
+                .as_mut()
+                .map(|r| std::mem::take(&mut r.rows))
+                .unwrap_or_default()
+        })
+    }
+
+    pub fn take_cards(&self) -> Vec<(String, egui::Rect)> {
+        KEYBIND_GEOMETRY_RECORDER.with(|cell| {
+            cell.borrow_mut()
+                .as_mut()
+                .map(|r| std::mem::take(&mut r.cards))
+                .unwrap_or_default()
+        })
+    }
+}
+
+impl Drop for EguiKeybindGeometryRecorder {
+    fn drop(&mut self) {
+        KEYBIND_GEOMETRY_RECORDER.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
+    }
+}
+
 fn ui_settings_colored_pill(
     ui: &mut egui::Ui,
     label: &str,
@@ -51,16 +155,16 @@ fn ui_settings_colored_pill(
 }
 
 /// Renders a subtle themed pill badge that participates natively in `horizontal_wrapped` layouts.
-pub fn ui_settings_pill(ui: &mut egui::Ui, label: &str, palette: &AppPalette) {
+pub fn ui_settings_pill(ui: &mut egui::Ui, label: &str, palette: &AppPalette) -> egui::Response {
     let (_, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
-    let _ = ui_settings_colored_pill(
+    ui_settings_colored_pill(
         ui,
         label,
         small_pt,
         palette.bg_input,
         Stroke::new(1.0, palette.border_subtle),
         palette.text_secondary,
-    );
+    )
 }
 
 /// Renders a standard secondary toolbar/settings action button.
@@ -145,31 +249,62 @@ pub fn ui_settings_card<R>(
     palette: &AppPalette,
     add_body: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (bool, R) {
+    ui_settings_card_with_disabled_reset(ui, title, subtitle, reset_label, None, palette, add_body)
+}
+
+/// Renders a themed settings card with a locked [`SETTINGS_CARD_HEADER_HEIGHT`] header row and an
+/// optional disabled reset chip when unmodified so card height never shifts vertically.
+pub fn ui_settings_card_with_disabled_reset<R>(
+    ui: &mut egui::Ui,
+    title: &str,
+    subtitle: Option<&str>,
+    reset_label: Option<&str>,
+    disabled_reset_label: Option<&str>,
+    palette: &AppPalette,
+    add_body: impl FnOnce(&mut egui::Ui) -> R,
+) -> (bool, R) {
     let p = *palette;
     let (_, _, small_pt, title_pt) = crate::theme::ui_chrome_font_sizes(ui);
     let mut reset_clicked = false;
-    let inner = Frame::NONE
+    let frame_out = Frame::NONE
         .fill(p.bg_card)
         .stroke(Stroke::new(1.0, p.border_color))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::same(16))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(title)
-                        .size(title_pt)
-                        .strong()
-                        .color(p.text_primary),
-                );
-                if let Some(rst_lbl) = reset_label {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui_settings_reset_chip(ui, rst_lbl, &p).clicked() {
-                            reset_clicked = true;
-                        }
-                    });
-                }
-            });
+            let (hdr_rect, _) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), SETTINGS_CARD_HEADER_HEIGHT),
+                egui::Sense::hover(),
+            );
+            let mut hdr_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(hdr_rect)
+                    .layout(Layout::left_to_right(Align::Center)),
+            );
+            hdr_ui.label(
+                RichText::new(title)
+                    .size(title_pt)
+                    .strong()
+                    .color(p.text_primary),
+            );
+            if let Some(rst_lbl) = reset_label {
+                hdr_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui_settings_reset_chip(ui, rst_lbl, &p).clicked() {
+                        reset_clicked = true;
+                    }
+                });
+            } else if let Some(dis_lbl) = disabled_reset_label {
+                hdr_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let btn = egui::Button::new(
+                        RichText::new(dis_lbl).size(small_pt).color(p.text_muted),
+                    )
+                    .fill(p.bg_surface)
+                    .stroke(Stroke::new(1.0, p.border_subtle))
+                    .corner_radius(CornerRadius::same(4));
+                    ui.add_enabled(false, btn);
+                });
+            }
             if let Some(sub) = subtitle
                 && !sub.is_empty()
             {
@@ -178,9 +313,13 @@ pub fn ui_settings_card<R>(
             }
             ui.add_space(10.0);
             add_body(ui)
-        })
-        .inner;
-    (reset_clicked, inner)
+        });
+    KEYBIND_GEOMETRY_RECORDER.with(|cell| {
+        if let Some(ref mut rec) = *cell.borrow_mut() {
+            rec.cards.push((title.to_string(), frame_out.response.rect));
+        }
+    });
+    (reset_clicked, frame_out.inner)
 }
 
 /// Renders a responsive label + control row using [`SETTINGS_ROW_STACK_BREAKPOINT`].
@@ -519,25 +658,9 @@ pub fn ui_settings_surface(
                     );
                 });
         }
-        Some(PendingSettingsReset::AllKeybindings) => {
-            egui::Panel::top(egui::Id::unique(("bough_settings_reset_banner", from_window)))
-                .frame(
-                    Frame::NONE
-                        .fill(p.bg_card)
-                        .stroke(Stroke::new(1.0, p.danger))
-                        .inner_margin(Margin::symmetric(14, 8)),
-                )
-                .show(ui, |b_ui| {
-                    ui_inline_confirm_banner(
-                        b_ui,
-                        "Reset all Browser Shell, Unified Feed, and plugin keyboard shortcuts to factory defaults?",
-                        "Confirm Reset All Shortcuts",
-                        &p,
-                        &mut shell_msgs,
-                    );
-                });
-        }
-        None => {}
+        // Note: `PendingSettingsReset::AllKeybindings` renders inline inside Card #0 of Keybindings
+        // so that only a single confirmation banner ever appears (matching `bough-iced`).
+        Some(PendingSettingsReset::AllKeybindings) | None => {}
     }
 
     // 4. Responsive Navigation (`< 680px` top wrapping bar vs `>= 680px` `210px` left rail)
@@ -650,26 +773,102 @@ pub fn ui_settings_badge_spec(
     badge: &bough_runtime::SettingsBadgeSpec,
     palette: &AppPalette,
 ) {
-    if badge.tone == SettingsTone::Muted {
-        ui_settings_pill(ui, &badge.label, palette);
-        return;
-    }
-    let (_, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
-    let color = match badge.tone {
-        SettingsTone::Success => palette.accent_green,
-        SettingsTone::Warning => palette.accent_orange,
-        SettingsTone::Danger => palette.danger,
-        SettingsTone::Info => palette.accent,
-        SettingsTone::Muted => palette.text_muted,
+    let resp = if badge.tone == SettingsTone::Muted {
+        ui_settings_pill(ui, &badge.label, palette)
+    } else {
+        let (_, _, small_pt, _) = crate::theme::ui_chrome_font_sizes(ui);
+        let color = match badge.tone {
+            SettingsTone::Success => palette.accent_green,
+            SettingsTone::Warning => palette.accent_orange,
+            SettingsTone::Danger => palette.danger,
+            SettingsTone::Info => palette.accent,
+            SettingsTone::Muted => palette.text_muted,
+        };
+        ui_settings_colored_pill(
+            ui,
+            &badge.label,
+            small_pt,
+            palette.bg_input,
+            Stroke::new(1.0, color),
+            color,
+        )
     };
-    let _ = ui_settings_colored_pill(
-        ui,
-        &badge.label,
-        small_pt,
-        palette.bg_input,
-        Stroke::new(1.0, color),
-        color,
+    if let Some(ref tip) = badge.tooltip
+        && !tip.is_empty()
+    {
+        resp.on_hover_text(tip);
+    }
+}
+
+fn ui_compact_collision_pill(
+    ui: &mut egui::Ui,
+    badge: &bough_runtime::SettingsBadgeSpec,
+    p: &AppPalette,
+) {
+    let color = p.accent_orange;
+    let pad = egui::vec2(6.0, 2.0);
+    let font_id = egui::FontId::proportional(11.0);
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(badge.label.clone(), font_id, color));
+    let desired = egui::vec2(
+        (galley.size().x + pad.x * 2.0).ceil(),
+        22.0_f32.max((galley.size().y + pad.y * 2.0).ceil()),
     );
+    let (pill_rect, resp) = ui.allocate_exact_size(desired, egui::Sense::hover());
+    if ui.is_rect_visible(pill_rect) {
+        ui.painter().rect(
+            pill_rect,
+            CornerRadius::same(4),
+            p.bg_input,
+            Stroke::new(1.0, color),
+            egui::StrokeKind::Inside,
+        );
+        let text_pos = egui::pos2(
+            pill_rect.min.x + pad.x,
+            pill_rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter().galley(text_pos, galley, color);
+    }
+    let tip = badge.tooltip.as_deref().unwrap_or(&badge.label);
+    if !tip.is_empty() {
+        resp.on_hover_text(tip);
+    }
+}
+
+fn ui_put_fixed_keybind_button(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    label: &str,
+    is_primary_active: bool,
+    enabled: bool,
+    p: &AppPalette,
+) -> (egui::Response, bool) {
+    let mut btn_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+    );
+    if !enabled {
+        btn_ui.disable();
+    }
+    let (fill, fg, border) = if !enabled {
+        (p.bg_surface, p.text_muted, p.border_subtle)
+    } else if is_primary_active {
+        (
+            p.accent,
+            contrast_text_on_color(p, p.accent),
+            p.accent_hover,
+        )
+    } else {
+        (p.bg_input, p.text_primary, p.border_color)
+    };
+    let btn = egui::Button::new(RichText::new(label).size(12.0).color(fg))
+        .fill(fill)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(4))
+        .min_size(rect.size());
+    let resp = btn_ui.add_sized(rect.size(), btn);
+    let clicked = enabled && resp.clicked();
+    (resp, clicked)
 }
 
 /// Renders a [`bough_runtime::SettingsButtonSpec<M>`] and pushes its message onto `out_msgs` when clicked.
@@ -703,10 +902,10 @@ pub fn ui_settings_button_spec<M: Clone>(
     }
 }
 
-/// Renders a complete declarative [`bough_runtime::SettingsSectionSpec<M>`] covering all 12
+/// Renders a complete declarative [`bough_runtime::SettingsSectionSpec<M>`] covering all 13
 /// [`SettingsControlSpec<M>`] variants (`Toggle`, `Stepper`, `TextInput`, `InputRow`,
 /// `SegmentedChoices`, `PathRow`, `TextArea`, `StatusBadges`, `InfoCallout`, `ButtonRow`,
-/// `ColorHexRow`, and `KeybindCaptureRow`).
+/// `ColorHexRow`, `SectionHeader`, and `KeybindCaptureRow`).
 pub fn render_settings_section_spec<M: Clone>(
     ui: &mut egui::Ui,
     spec: &bough_runtime::SettingsSectionSpec<M>,
@@ -716,16 +915,26 @@ pub fn render_settings_section_spec<M: Clone>(
     out_dialogs: &mut Vec<bough_runtime::FileDialogRequest<M>>,
 ) {
     for (card_idx, card) in spec.cards.iter().enumerate() {
-        let (rst_clicked, ()) = ui_settings_card(
+        let (rst_clicked, ()) = ui_settings_card_with_disabled_reset(
             ui,
             &card.title,
             card.subtitle.as_deref(),
             card.reset_action.as_ref().map(|(l, _)| l.as_str()),
+            card.disabled_reset_label.as_deref(),
             p,
             |ui| {
                 for (c_idx, ctrl) in card.controls.iter().enumerate() {
                     if c_idx > 0 {
-                        ui.add_space(12.0);
+                        let prev_is_kb = matches!(
+                            card.controls.get(c_idx - 1),
+                            Some(
+                                SettingsControlSpec::KeybindCaptureRow { .. }
+                                    | SettingsControlSpec::SectionHeader { .. }
+                            )
+                        );
+                        let cur_is_kb =
+                            matches!(ctrl, SettingsControlSpec::KeybindCaptureRow { .. });
+                        ui.add_space(if prev_is_kb && cur_is_kb { 6.0 } else { 12.0 });
                     }
                     let ctrl_id_salt = (card_idx, c_idx, card.title.as_str());
                     match ctrl {
@@ -1368,17 +1577,40 @@ pub fn render_settings_section_spec<M: Clone>(
                                 },
                             );
                         }
+                        SettingsControlSpec::SectionHeader { title } => {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                ui.add_space(2.0);
+                                ui.label(
+                                    RichText::new(title)
+                                        .size(12.0)
+                                        .strong()
+                                        .color(p.text_primary),
+                                );
+                                let (rule_rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), 1.0),
+                                    egui::Sense::hover(),
+                                );
+                                if ui.is_rect_visible(rule_rect) {
+                                    ui.painter().rect_filled(rule_rect, 0.0, p.border_subtle);
+                                }
+                            });
+                        }
                         SettingsControlSpec::KeybindCaptureRow {
                             label,
                             description,
-                            sequences,
+                            sequences: _,
                             is_modified,
                             is_recording,
                             recording_prompt,
                             collision_badge,
                             csv_value,
+                            has_dirty_draft,
                             is_invalid,
                             on_csv_change,
+                            on_csv_submit,
+                            on_csv_blur,
+                            on_csv_cancel,
                             on_start_record,
                             on_commit_record,
                             on_cancel_record,
@@ -1392,131 +1624,347 @@ pub fn render_settings_section_spec<M: Clone>(
                             };
                             let label_color = if *is_modified { p.accent } else { p.text_primary };
 
-                            let render_controls =
-                                |ui: &mut egui::Ui, out_msgs: &mut Vec<M>| {
-                                    if *is_recording {
-                                        let rec_badge = SettingsBadgeSpec::new(
-                                            recording_prompt.clone(),
-                                            SettingsTone::Info,
+                            let render_track2_at = |ui: &mut egui::Ui,
+                                                    t2_rect: egui::Rect,
+                                                    slot_b_rect: egui::Rect,
+                                                    out_msgs: &mut Vec<M>|
+                             -> egui::Rect {
+                                if *is_recording {
+                                    if ui.is_rect_visible(t2_rect) {
+                                        ui.painter().rect(
+                                            t2_rect,
+                                            CornerRadius::same(4),
+                                            p.bg_input,
+                                            Stroke::new(1.5, p.accent),
+                                            egui::StrokeKind::Inside,
                                         );
-                                        ui_settings_badge_spec(ui, &rec_badge, p);
-                                        if let Some(commit_msg) = on_commit_record
-                                            && ui_settings_toggle_button(ui, "✓ Save", true, p)
-                                                .clicked()
-                                        {
-                                            out_msgs.push(commit_msg.clone());
-                                        }
-                                        if ui_settings_reset_chip(ui, "Cancel", p).clicked() {
-                                            out_msgs.push(on_cancel_record.clone());
-                                        }
-                                    } else {
-                                        if sequences.is_empty() {
-                                            ui_settings_pill(ui, "Unbound", p);
-                                        } else {
-                                            for seq in sequences {
-                                                ui_settings_pill(ui, seq, p);
+                                        let prompt_txt = format!("● {recording_prompt}");
+                                        let galley = ui.fonts_mut(|f| {
+                                            f.layout_no_wrap(
+                                                prompt_txt,
+                                                egui::FontId::proportional(12.0),
+                                                p.accent,
+                                            )
+                                        });
+                                        let text_pos = egui::pos2(
+                                            t2_rect.min.x + 8.0,
+                                            t2_rect.center().y - galley.size().y * 0.5,
+                                        );
+                                        ui.painter()
+                                            .with_clip_rect(
+                                                ui.clip_rect()
+                                                    .intersect(t2_rect.shrink2(egui::vec2(6.0, 2.0))),
+                                            )
+                                            .galley(text_pos, galley, p.accent);
+                                    }
+                                    t2_rect
+                                } else {
+                                    let mut buf = csv_value.clone();
+                                    let mut t2_ui = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(t2_rect)
+                                            .layout(Layout::left_to_right(Align::Center)),
+                                    );
+                                    let te_resp = t2_ui
+                                        .scope(|ui| {
+                                            if *is_invalid {
+                                                let red = Stroke::new(1.5, p.danger);
+                                                ui.style_mut().visuals.widgets.inactive.bg_stroke =
+                                                    red;
+                                                ui.style_mut().visuals.widgets.active.bg_stroke =
+                                                    red;
+                                                ui.style_mut().visuals.widgets.hovered.bg_stroke =
+                                                    red;
+                                                ui.style_mut().visuals.widgets.open.bg_stroke = red;
+                                                ui.style_mut().visuals.selection.stroke = red;
                                             }
-                                        }
-                                        if let Some(on_csv) = on_csv_change {
-                                            let mut buf = csv_value.clone();
-                                            let input_w = if stack_rows {
-                                                (ui.available_width() - 130.0).max(110.0)
-                                            } else {
-                                                140.0
-                                            };
-                                            ui.scope(|ui| {
-                                                if *is_invalid {
-                                                    ui.style_mut()
-                                                        .visuals
-                                                        .widgets
-                                                        .inactive
-                                                        .bg_stroke = Stroke::new(1.5, p.danger);
-                                                    ui.style_mut()
-                                                        .visuals
-                                                        .widgets
-                                                        .active
-                                                        .bg_stroke = Stroke::new(1.5, p.danger);
-                                                    ui.style_mut()
-                                                        .visuals
-                                                        .widgets
-                                                        .hovered
-                                                        .bg_stroke = Stroke::new(1.5, p.danger);
-                                                }
-                                                if ui
-                                                    .add(
-                                                        egui::TextEdit::singleline(&mut buf)
-                                                            .id_salt((
-                                                                "bough_spec_keybind_csv",
-                                                                ctrl_id_salt,
-                                                                label,
-                                                            ))
-                                                            .hint_text("Unbound")
-                                                            .desired_width(input_w),
-                                                    )
-                                                    .changed()
-                                                {
-                                                    out_msgs.push(on_csv(buf));
-                                                }
-                                            });
-                                        }
-                                        if ui_settings_reset_chip(ui, "Record", p).clicked() {
-                                            out_msgs.push(on_start_record.clone());
-                                        }
-                                        if let Some(rst_msg) = on_reset
-                                            && ui_settings_reset_chip(ui, "Reset", p).clicked()
+                                            ui.put(
+                                                t2_rect,
+                                                egui::TextEdit::singleline(&mut buf)
+                                                    .id_salt((
+                                                        "bough_spec_keybind_csv",
+                                                        ctrl_id_salt,
+                                                        label,
+                                                    ))
+                                                    .font(egui::FontId::proportional(12.0))
+                                                    .hint_text("Unbound")
+                                                    .desired_width(t2_rect.width())
+                                                    .min_size(t2_rect.size())
+                                                    .align(egui::Align2::LEFT_CENTER),
+                                            )
+                                        })
+                                        .inner;
+
+                                    if te_resp.changed()
+                                        && let Some(on_csv) = on_csv_change
+                                    {
+                                        out_msgs.push(on_csv(buf));
+                                    }
+
+                                    if te_resp.lost_focus() {
+                                        let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                        let pointer_on_cancel = ui.input(|i| {
+                                            i.pointer
+                                                .interact_pos()
+                                                .is_some_and(|pos| slot_b_rect.contains(pos))
+                                        });
+                                        if esc {
+                                            if let Some(cancel_msg) = on_csv_cancel {
+                                                out_msgs.push(cancel_msg.clone());
+                                            }
+                                        } else if enter {
+                                            if let Some(sub_msg) = on_csv_submit {
+                                                out_msgs.push(sub_msg.clone());
+                                            }
+                                        } else if !pointer_on_cancel
+                                            && let Some(blur_msg) = on_csv_blur
                                         {
-                                            out_msgs.push(rst_msg.clone());
+                                            out_msgs.push(blur_msg.clone());
                                         }
                                     }
+
+                                    te_resp.rect
+                                }
+                            };
+
+                            let render_track3_at = |ui: &mut egui::Ui,
+                                                    slot_a_rect: egui::Rect,
+                                                    slot_b_rect: egui::Rect,
+                                                    out_msgs: &mut Vec<M>|
+                             -> (egui::Rect, egui::Rect) {
+                                let slot_a_resp = if *is_recording {
+                                    let can_save = on_commit_record.is_some();
+                                    let (resp, clicked) = ui_put_fixed_keybind_button(
+                                        ui,
+                                        slot_a_rect,
+                                        "✓ Save",
+                                        can_save,
+                                        can_save,
+                                        p,
+                                    );
+                                    if clicked
+                                        && let Some(m) = on_commit_record
+                                    {
+                                        out_msgs.push(m.clone());
+                                    }
+                                    resp
+                                } else if *has_dirty_draft {
+                                    let can_save = !*is_invalid && on_csv_submit.is_some();
+                                    let (resp, clicked) = ui_put_fixed_keybind_button(
+                                        ui,
+                                        slot_a_rect,
+                                        "✓ Save",
+                                        can_save,
+                                        can_save,
+                                        p,
+                                    );
+                                    if clicked
+                                        && let Some(m) = on_csv_submit
+                                    {
+                                        out_msgs.push(m.clone());
+                                    }
+                                    resp
+                                } else {
+                                    let (resp, clicked) = ui_put_fixed_keybind_button(
+                                        ui,
+                                        slot_a_rect,
+                                        "Record",
+                                        false,
+                                        true,
+                                        p,
+                                    );
+                                    if clicked {
+                                        out_msgs.push(on_start_record.clone());
+                                    }
+                                    resp
                                 };
+
+                                let slot_b_resp = if *is_recording {
+                                    let (resp, clicked) = ui_put_fixed_keybind_button(
+                                        ui,
+                                        slot_b_rect,
+                                        "Cancel",
+                                        false,
+                                        true,
+                                        p,
+                                    );
+                                    if clicked {
+                                        out_msgs.push(on_cancel_record.clone());
+                                    }
+                                    resp
+                                } else if *has_dirty_draft {
+                                    let (resp, clicked) = ui_put_fixed_keybind_button(
+                                        ui,
+                                        slot_b_rect,
+                                        "Cancel",
+                                        false,
+                                        true,
+                                        p,
+                                    );
+                                    if clicked {
+                                        out_msgs.push(
+                                            on_csv_cancel
+                                                .clone()
+                                                .unwrap_or_else(|| on_cancel_record.clone()),
+                                        );
+                                    }
+                                    resp
+                                } else if let Some(rst_msg) = on_reset {
+                                    let (resp, clicked) = ui_put_fixed_keybind_button(
+                                        ui,
+                                        slot_b_rect,
+                                        "Reset",
+                                        false,
+                                        true,
+                                        p,
+                                    );
+                                    if clicked {
+                                        out_msgs.push(rst_msg.clone());
+                                    }
+                                    resp
+                                } else {
+                                    let (resp, _) = ui_put_fixed_keybind_button(
+                                        ui,
+                                        slot_b_rect,
+                                        "Reset",
+                                        false,
+                                        false,
+                                        p,
+                                    );
+                                    resp
+                                };
+
+                                (slot_a_resp.rect, slot_b_resp.rect)
+                            };
 
                             if stack_rows {
                                 ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new(label_text).size(13.0).color(label_color),
-                                    );
-                                    if let Some(desc) = description.as_deref()
-                                        && !desc.is_empty()
-                                    {
-                                        ui.label(
-                                            RichText::new(desc).size(11.0).color(p.text_muted),
-                                        );
-                                    }
-                                    if let Some(badge) = collision_badge {
-                                        ui_settings_badge_spec(ui, badge, p);
-                                    }
-                                    ui.horizontal_wrapped(|ui| {
-                                        render_controls(ui, out_msgs);
-                                    });
-                                });
-                            } else {
-                                ui.horizontal(|ui| {
-                                    let max_left = (ui.available_width() - 290.0).max(120.0);
-                                    ui.vertical(|ui| {
-                                        ui.set_max_width(max_left);
-                                        ui.label(
-                                            RichText::new(label_text)
-                                                .size(13.0)
-                                                .color(label_color),
+                                    ui.spacing_mut().item_spacing.y = 4.0;
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        let lbl_resp = ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&label_text)
+                                                    .size(13.0)
+                                                    .color(label_color),
+                                            )
+                                            .wrap_mode(egui::TextWrapMode::Truncate),
                                         );
                                         if let Some(desc) = description.as_deref()
                                             && !desc.is_empty()
                                         {
-                                            ui.label(
-                                                RichText::new(desc)
-                                                    .size(11.0)
-                                                    .color(p.text_muted),
-                                            );
+                                            lbl_resp.on_hover_text(desc);
                                         }
                                         if let Some(badge) = collision_badge {
-                                            ui_settings_badge_spec(ui, badge, p);
+                                            ui_compact_collision_pill(ui, badge, p);
                                         }
                                     });
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.horizontal_wrapped(|ui| {
-                                            render_controls(ui, out_msgs);
+
+                                    let line_w = ui.available_width().max(240.0);
+                                    let (ctrl_line_rect, _) = ui.allocate_exact_size(
+                                        Vec2::new(line_w, KEYBIND_CONTROL_HEIGHT),
+                                        egui::Sense::hover(),
+                                    );
+                                    let t2_w = (ctrl_line_rect.width()
+                                        - KEYBIND_TRACK_3_WIDTH
+                                        - KEYBIND_TRACK_GAP)
+                                        .max(100.0);
+                                    let t2_rect = egui::Rect::from_min_size(
+                                        ctrl_line_rect.min,
+                                        Vec2::new(t2_w, KEYBIND_CONTROL_HEIGHT),
+                                    );
+                                    let slot_a_rect = egui::Rect::from_min_size(
+                                        egui::pos2(
+                                            t2_rect.max.x + KEYBIND_TRACK_GAP,
+                                            ctrl_line_rect.min.y,
+                                        ),
+                                        Vec2::new(KEYBIND_SLOT_A_WIDTH, KEYBIND_CONTROL_HEIGHT),
+                                    );
+                                    let slot_b_rect = egui::Rect::from_min_size(
+                                        egui::pos2(
+                                            slot_a_rect.max.x + KEYBIND_SLOT_GAP,
+                                            ctrl_line_rect.min.y,
+                                        ),
+                                        Vec2::new(KEYBIND_SLOT_B_WIDTH, KEYBIND_CONTROL_HEIGHT),
+                                    );
+                                    let _ =
+                                        render_track2_at(ui, t2_rect, slot_b_rect, out_msgs);
+                                    let _ = render_track3_at(
+                                        ui,
+                                        slot_a_rect,
+                                        slot_b_rect,
+                                        out_msgs,
+                                    );
+                                });
+                            } else {
+                                let avail_w = ui.available_width().max(380.0);
+                                let (row_rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(avail_w, KEYBIND_ROW_HEIGHT),
+                                    egui::Sense::hover(),
+                                );
+                                let track1_w = (row_rect.width()
+                                    - KEYBIND_TRACK_2_WIDTH
+                                    - KEYBIND_TRACK_3_WIDTH
+                                    - KEYBIND_TRACK_GAP * 2.0)
+                                    .max(40.0);
+                                let ctrl_y = row_rect.min.y
+                                    + (KEYBIND_ROW_HEIGHT - KEYBIND_CONTROL_HEIGHT) * 0.5;
+                                let track1_rect = egui::Rect::from_min_size(
+                                    row_rect.min,
+                                    Vec2::new(track1_w, KEYBIND_ROW_HEIGHT),
+                                );
+                                let track2_rect = egui::Rect::from_min_size(
+                                    egui::pos2(track1_rect.max.x + KEYBIND_TRACK_GAP, ctrl_y),
+                                    Vec2::new(KEYBIND_TRACK_2_WIDTH, KEYBIND_CONTROL_HEIGHT),
+                                );
+                                let slot_a_rect = egui::Rect::from_min_size(
+                                    egui::pos2(track2_rect.max.x + KEYBIND_TRACK_GAP, ctrl_y),
+                                    Vec2::new(KEYBIND_SLOT_A_WIDTH, KEYBIND_CONTROL_HEIGHT),
+                                );
+                                let slot_b_rect = egui::Rect::from_min_size(
+                                    egui::pos2(slot_a_rect.max.x + KEYBIND_SLOT_GAP, ctrl_y),
+                                    Vec2::new(KEYBIND_SLOT_B_WIDTH, KEYBIND_CONTROL_HEIGHT),
+                                );
+
+                                let mut t1_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(track1_rect)
+                                        .layout(Layout::left_to_right(Align::Center)),
+                                );
+                                t1_ui.set_clip_rect(ui.clip_rect().intersect(track1_rect));
+                                t1_ui.spacing_mut().item_spacing.x = 6.0;
+                                let lbl_resp = t1_ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&label_text).size(13.0).color(label_color),
+                                    )
+                                    .wrap_mode(egui::TextWrapMode::Truncate),
+                                );
+                                if let Some(desc) = description.as_deref()
+                                    && !desc.is_empty()
+                                {
+                                    lbl_resp.on_hover_text(desc);
+                                }
+                                if let Some(badge) = collision_badge {
+                                    ui_compact_collision_pill(&mut t1_ui, badge, p);
+                                }
+
+                                let actual_t2 =
+                                    render_track2_at(ui, track2_rect, slot_b_rect, out_msgs);
+                                let (actual_sa, actual_sb) =
+                                    render_track3_at(ui, slot_a_rect, slot_b_rect, out_msgs);
+
+                                KEYBIND_GEOMETRY_RECORDER.with(|cell| {
+                                    if let Some(ref mut rec) = *cell.borrow_mut() {
+                                        rec.rows.push(EguiKeybindRowGeometry {
+                                            label: label.clone(),
+                                            row_rect,
+                                            track1_rect,
+                                            track2_rect: actual_t2,
+                                            slot_a_rect: actual_sa,
+                                            slot_b_rect: actual_sb,
                                         });
-                                    });
+                                    }
                                 });
                             }
                         }
@@ -1702,4 +2150,306 @@ fn ui_top_nav_bar(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::DARK_PALETTE;
+    use bough_runtime::{
+        KeybindDraftKey, KeybindScopeFilter, RuntimeRouter, SettingsController, SettingsEvent,
+        ShellSettingsMessage,
+    };
+
+    fn collect_galley_positions(
+        shapes: &[egui::epaint::ClippedShape],
+        out: &mut Vec<(egui::Pos2, String)>,
+    ) {
+        for clipped in shapes {
+            match &clipped.shape {
+                egui::epaint::Shape::Text(ts) => {
+                    out.push((ts.pos, ts.galley.text().to_string()));
+                }
+                egui::epaint::Shape::Vec(inner) => {
+                    for s in inner {
+                        if let egui::epaint::Shape::Text(ts) = s {
+                            out.push((ts.pos, ts.galley.text().to_string()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn test_egui_keybind_3track_left_to_right_pixel_geometry_and_zero_shift_transitions() {
+        let ctx = egui::Context::default();
+        let mut ctrl = SettingsController::in_memory();
+        let mut router = RuntimeRouter::new();
+
+        // Scope to Browser Shell so we measure all 38 ShellCommand rows across:
+        // (a) short binding ("n", "/"), long multi-chord ("Ctrl+Shift+Tab, Ctrl+PageUp"), Unbound (""),
+        // (b) unmodified vs modified,
+        // (c) Idle -> Typing Draft -> Recording (0 steps) -> Recording (1+ steps) -> Collision Warning.
+        ctrl.set_keybind_scope_filter(KeybindScopeFilter::Shell);
+
+        struct MeasurePass {
+            cards: Vec<(String, egui::Rect)>,
+            rows: Vec<EguiKeybindRowGeometry>,
+            msgs: Vec<ShellSettingsMessage>,
+            galleys: Vec<(egui::Pos2, String)>,
+        }
+
+        let measure = |ctrl: &SettingsController,
+                       router: &RuntimeRouter,
+                       events: Vec<egui::Event>|
+         -> MeasurePass {
+            let recorder = EguiKeybindGeometryRecorder::new();
+            let spec = ctrl.global_section_spec("keybindings", router);
+            let mut msgs = Vec::new();
+            let mut dialogs = Vec::new();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(820.0, 4000.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        render_settings_section_spec(
+                            ui,
+                            &spec,
+                            780.0,
+                            &DARK_PALETTE,
+                            &mut msgs,
+                            &mut dialogs,
+                        );
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            let mut galleys = Vec::new();
+            collect_galley_positions(&out.shapes, &mut galleys);
+            MeasurePass {
+                cards: recorder.take_cards(),
+                rows: recorder.take_rows(),
+                msgs,
+                galleys,
+            }
+        };
+
+        let base = measure(&ctrl, &router, Vec::new());
+        let (base_cards, base_rows, base_galleys) = (base.cards, base.rows, base.galleys);
+        assert_eq!(base_rows.len(), 38);
+        let base_shell_card = base_cards
+            .iter()
+            .find(|(t, _)| t == "Browser Shell")
+            .expect("Browser Shell card")
+            .1;
+
+        let ref_row = &base_rows[0];
+        assert!((ref_row.row_rect.height() - KEYBIND_ROW_HEIGHT).abs() <= 0.5);
+        assert!((ref_row.track2_rect.width() - KEYBIND_TRACK_2_WIDTH).abs() <= 0.5);
+        assert!((ref_row.slot_a_rect.width() - KEYBIND_SLOT_A_WIDTH).abs() <= 0.5);
+        assert!((ref_row.slot_b_rect.width() - KEYBIND_SLOT_B_WIDTH).abs() <= 0.5);
+        assert!(
+            ref_row.track1_rect.min.x < ref_row.track2_rect.min.x
+                && ref_row.track2_rect.min.x < ref_row.slot_a_rect.min.x
+                && ref_row.slot_a_rect.min.x < ref_row.slot_b_rect.min.x,
+            "Tracks and buttons must be strictly ordered left-to-right in egui: {ref_row:?}"
+        );
+
+        // Also cross-check painted epaint galley coordinates on row 0 ("Record" vs "Reset")!
+        let row0_y = ref_row.row_rect.center().y;
+        let record_galley_x = base_galleys
+            .iter()
+            .find(|(pos, txt)| txt == "Record" && (pos.y - row0_y).abs() < 18.0)
+            .expect("painted Record galley on row 0")
+            .0
+            .x;
+        let reset_galley_x = base_galleys
+            .iter()
+            .find(|(pos, txt)| txt == "Reset" && (pos.y - row0_y).abs() < 18.0)
+            .expect("painted Reset galley on row 0")
+            .0
+            .x;
+        assert!(
+            record_galley_x < reset_galley_x,
+            "Painted 'Record' galley ({record_galley_x}) must sit left of 'Reset' ({reset_galley_x})"
+        );
+
+        for (idx, r) in base_rows.iter().enumerate() {
+            assert!(
+                (r.row_rect.height() - KEYBIND_ROW_HEIGHT).abs() <= 0.5,
+                "row {idx} ({}) height={} != 36px",
+                r.label,
+                r.row_rect.height()
+            );
+            assert!(
+                (r.track2_rect.min.x - ref_row.track2_rect.min.x).abs() <= 0.5
+                    && (r.track2_rect.width() - KEYBIND_TRACK_2_WIDTH).abs() <= 0.5,
+                "row {idx} ({}) Track 2 {:?} diverged from {:?}",
+                r.label,
+                r.track2_rect,
+                ref_row.track2_rect
+            );
+            assert!(
+                (r.slot_a_rect.min.x - ref_row.slot_a_rect.min.x).abs() <= 0.5
+                    && (r.slot_b_rect.min.x - ref_row.slot_b_rect.min.x).abs() <= 0.5
+                    && r.slot_a_rect.min.x < r.slot_b_rect.min.x,
+                "row {idx} ({}) Track 3 slots {:?} / {:?} diverged",
+                r.label,
+                r.slot_a_rect,
+                r.slot_b_rect
+            );
+        }
+
+        // State transitions on row 0 (`select_next_tab`, first row in "Navigation & History"):
+        let target = KeybindDraftKey::Shell("select_next_tab".to_string());
+
+        // 1. Typing Draft (invalid syntax `"Ctrl+"`)
+        ctrl.update_keybind_draft(target.clone(), "Ctrl+");
+        let draft = measure(&ctrl, &router, Vec::new());
+
+        // 2. Recording (0 steps -> muted/disabled "✓ Save" in Slot A, "Cancel" in Slot B)
+        ctrl.begin_keybind_recording(target.clone(), false);
+        let rec0 = measure(&ctrl, &router, Vec::new());
+        assert!(
+            rec0.galleys.iter().any(|(_, t)| t == "✓ Save"),
+            "Slot A must never be omitted even when 0 keys are recorded yet!"
+        );
+
+        // 3. Recording (1+ steps -> active "✓ Save" in Slot A, "Cancel" in Slot B)
+        let _ = ctrl.handle_recording_key_input(
+            bough_core::KeyPressInput::char("j", bough_core::DomainKeyCode::KeyJ),
+            &mut router,
+        );
+        let rec1 = measure(&ctrl, &router, Vec::new());
+
+        // 4. Commit `"j"` -> `is_modified: true` + cross-scope collision pill `"⚠ Shared"` + active card `"Reset Section"`!
+        let _ = ctrl.finish_keybind_recording(&mut router);
+        let modif = measure(&ctrl, &router, Vec::new());
+        assert!(
+            modif.galleys.iter().any(|(_, t)| t == "⚠ Shared"),
+            "Expected inline '⚠ Shared' collision pill in Track 1"
+        );
+
+        for (state_name, cards, rows) in [
+            ("TypingDraft", &draft.cards, &draft.rows),
+            ("Recording0", &rec0.cards, &rec0.rows),
+            ("Recording1", &rec1.cards, &rec1.rows),
+            ("ModifiedCollision", &modif.cards, &modif.rows),
+        ] {
+            let cur_shell_card = cards
+                .iter()
+                .find(|(t, _)| t == "Browser Shell")
+                .expect("Browser Shell card")
+                .1;
+            assert!(
+                (cur_shell_card.height() - base_shell_card.height()).abs() <= 0.01
+                    && (cur_shell_card.min.y - base_shell_card.min.y).abs() <= 0.01,
+                "{state_name}: card rect shifted from {base_shell_card:?} to {cur_shell_card:?}"
+            );
+            for (idx, (b, c)) in base_rows.iter().zip(rows.iter()).enumerate() {
+                assert!(
+                    (c.row_rect.min.y - b.row_rect.min.y).abs() <= 0.01
+                        && (c.row_rect.height() - b.row_rect.height()).abs() <= 0.01,
+                    "{state_name} row {idx}: Y/height shifted from {:?} to {:?}",
+                    b.row_rect,
+                    c.row_rect
+                );
+                assert!(
+                    (c.track2_rect.min.x - b.track2_rect.min.x).abs() <= 0.5
+                        && (c.slot_a_rect.min.x - b.slot_a_rect.min.x).abs() <= 0.5
+                        && (c.slot_b_rect.min.x - b.slot_b_rect.min.x).abs() <= 0.5,
+                    "{state_name} row {idx}: X-coordinates shifted!"
+                );
+            }
+        }
+
+        // Verify direct typing + blur commit & Cancel click choreography in egui!
+        ctrl.reset_all_shell_keybinds();
+        let fresh = measure(&ctrl, &router, Vec::new());
+        let t2_center = fresh.rows[0].track2_rect.center();
+        let outside_pt = egui::pos2(20.0, 10.0);
+
+        // Click into Track 2 and type "Alt+m"
+        let focus_pass = measure(
+            &ctrl,
+            &router,
+            vec![
+                egui::Event::PointerMoved(t2_center),
+                egui::Event::PointerButton {
+                    pos: t2_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: t2_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        for m in focus_pass.msgs {
+            let _ = ctrl.handle(SettingsEvent::ui(m, false), &mut router);
+        }
+
+        // Select all & replace with "Alt+m"
+        let type_pass = measure(
+            &ctrl,
+            &router,
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+                egui::Event::Text("Alt+m".to_string()),
+            ],
+        );
+        for m in type_pass.msgs {
+            let _ = ctrl.handle(SettingsEvent::ui(m, false), &mut router);
+        }
+        assert!(
+            ctrl.shell_settings().shell_keybinds.is_empty(),
+            "Typing in Track 2 must stage locally without mutating ShellSettings mid-keystroke"
+        );
+
+        // Click outside to blur -> commits "Alt+m"!
+        let blur_pass = measure(
+            &ctrl,
+            &router,
+            vec![
+                egui::Event::PointerMoved(outside_pt),
+                egui::Event::PointerButton {
+                    pos: outside_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: outside_pt,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        for m in blur_pass.msgs {
+            let _ = ctrl.handle(SettingsEvent::ui(m, false), &mut router);
+        }
+        assert_eq!(
+            ctrl.shell_settings().shell_keybinds.get("select_next_tab"),
+            Some(&vec!["Alt+m".to_string()])
+        );
+    }
 }
