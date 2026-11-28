@@ -1,14 +1,43 @@
 use iced::widget::text::Wrapping;
-use iced::widget::{Space, button, checkbox, column, container, row, text, text_input};
-use iced::{Alignment, Border, Element, Length, Widget};
+use iced::widget::{Space, button, checkbox, column, container, row, text, text_input, tooltip};
+use iced::{Alignment, Border, Element, Font, Length, Widget};
 
 use crate::theme::{AppPalette, checkbox_style, text_input_style, validated_text_input_style};
 use crate::toolbar::{
-    toolbar_button, toolbar_disabled_button_style, toolbar_pill, toolbar_toggle_button,
+    toolbar_button, toolbar_button_style, toolbar_disabled_button_style, toolbar_pill,
+    toolbar_toggle_button, toolbar_toggle_button_style,
 };
 
 /// Single responsive detail-pane width threshold below which settings rows stack vertically.
 pub const SETTINGS_ROW_STACK_BREAKPOINT: f32 = 500.0;
+
+/// Fixed height of every non-stacked 3-track [`bough_runtime::SettingsControlSpec::KeybindCaptureRow`].
+pub const KEYBIND_ROW_HEIGHT: f32 = 36.0;
+
+/// Fixed inner control height (`TextInput`, capture box, `Record`/`Save`, `Reset`/`Cancel`) inside a `36px` keybind row.
+pub const KEYBIND_CONTROL_HEIGHT: f32 = 28.0;
+
+/// Fixed horizontal width of Track 2 (direct-type chord `TextInput` / live capture readout).
+pub const KEYBIND_TRACK_2_WIDTH: f32 = 220.0;
+
+/// Fixed horizontal width of Track 3 Slot A (`Record` / `✓ Save`).
+pub const KEYBIND_SLOT_A_WIDTH: f32 = 64.0;
+
+/// Fixed horizontal gap between Slot A and Slot B inside Track 3.
+pub const KEYBIND_SLOT_GAP: f32 = 6.0;
+
+/// Fixed horizontal width of Track 3 Slot B (`Reset` / `Cancel` — permanent, never omitted).
+pub const KEYBIND_SLOT_B_WIDTH: f32 = 54.0;
+
+/// Fixed total width of Track 3 (`64px + 6px + 54px = 124px`).
+pub const KEYBIND_TRACK_3_WIDTH: f32 =
+    KEYBIND_SLOT_A_WIDTH + KEYBIND_SLOT_GAP + KEYBIND_SLOT_B_WIDTH;
+
+/// Fixed horizontal gap between Track 1, Track 2, and Track 3.
+pub const KEYBIND_TRACK_GAP: f32 = 8.0;
+
+/// Locked header row height for [`settings_card`] so cards with and without `"Reset Section"` never shift vertically.
+pub const SETTINGS_CARD_HEADER_HEIGHT: f32 = 24.0;
 
 /// Specification for [`settings_path_row`], pairing an editable path `text_input` with a
 /// mandatory native file/folder picker (`Browse…`) button and optional `Save`, `Open Folder`,
@@ -85,11 +114,24 @@ impl<'a, M> SettingsPathRowSpec<'a, M> {
 }
 
 /// Renders a themed settings section card (`bg_card`, `1px` `border_color`, `6px` radius, `16px` padding)
-/// with a header row (`title` + optional right-aligned `reset_action` chip), optional `subtitle`, and `body`.
+/// with a locked-height header row (`title` + optional right-aligned `reset_action` chip), optional `subtitle`, and `body`.
 pub fn settings_card<'a, M: Clone + 'a>(
     title: impl Into<String>,
     subtitle: Option<&str>,
     reset_action: Option<(String, M)>,
+    body: Element<'a, M>,
+    palette: &AppPalette,
+) -> Element<'a, M> {
+    settings_card_with_disabled_reset(title, subtitle, reset_action, None, body, palette)
+}
+
+/// Renders a themed settings section card with an optional disabled reset chip when unmodified,
+/// keeping header height locked at [`SETTINGS_CARD_HEADER_HEIGHT`] across all states.
+pub fn settings_card_with_disabled_reset<'a, M: Clone + 'a>(
+    title: impl Into<String>,
+    subtitle: Option<&str>,
+    reset_action: Option<(String, M)>,
+    disabled_reset_label: Option<&str>,
     body: Element<'a, M>,
     palette: &AppPalette,
 ) -> Element<'a, M> {
@@ -102,10 +144,24 @@ pub fn settings_card<'a, M: Clone + 'a>(
             settings_reset_chip(reset_label, &p, reset_msg),
         ]
         .spacing(8)
+        .height(Length::Fixed(SETTINGS_CARD_HEADER_HEIGHT))
         .align_y(Alignment::Center)
         .boxed()
+    } else if let Some(disabled_lbl) = disabled_reset_label {
+        let disabled_chip = button(text(disabled_lbl.to_string()).size(11).wrapping(Wrapping::None))
+            .padding([4, 8])
+            .style(move |_theme, _status| toolbar_disabled_button_style(&p))
+            .boxed();
+        row![title_el.width(Length::Fill), disabled_chip]
+            .spacing(8)
+            .height(Length::Fixed(SETTINGS_CARD_HEADER_HEIGHT))
+            .align_y(Alignment::Center)
+            .boxed()
     } else {
-        title_el.boxed()
+        row![title_el.width(Length::Fill)]
+            .height(Length::Fixed(SETTINGS_CARD_HEADER_HEIGHT))
+            .align_y(Alignment::Center)
+            .boxed()
     };
 
     let mut header_col = column![header_row].spacing(4).width(Length::Fill);
@@ -479,30 +535,92 @@ fn render_settings_button_spec<'a, M: Clone + 'static, E: Clone + 'static>(
     }
 }
 
+fn wrap_with_tooltip<'a, M: 'a>(
+    content: Element<'a, M>,
+    tip_text: &str,
+    p: &AppPalette,
+) -> Element<'a, M> {
+    if tip_text.is_empty() {
+        return content;
+    }
+    let palette = *p;
+    let tip_box = container(
+        text(tip_text.to_string())
+            .size(11)
+            .color(palette.text_primary),
+    )
+    .padding([4, 8])
+    .style(move |_theme| container::Style {
+        background: Some(palette.bg_card.into()),
+        border: Border {
+            color: palette.border_color,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..Default::default()
+    });
+    tooltip(content, tip_box, tooltip::Position::Top)
+        .gap(4.0)
+        .boxed()
+}
+
 fn render_settings_badge_spec<'a, M: 'a>(
     badge: &bough_runtime::SettingsBadgeSpec,
     p: &AppPalette,
 ) -> Element<'a, M> {
     use bough_runtime::SettingsTone;
     let palette = *p;
-    if badge.tone == SettingsTone::Muted {
-        return toolbar_pill(badge.label.clone(), p);
-    }
-    let color = match badge.tone {
-        SettingsTone::Success => palette.accent_green,
-        SettingsTone::Warning => palette.accent_orange,
-        SettingsTone::Danger => palette.danger,
-        SettingsTone::Info => palette.accent,
-        SettingsTone::Muted => palette.text_muted,
+    let pill: Element<'a, M> = if badge.tone == SettingsTone::Muted {
+        toolbar_pill(badge.label.clone(), p)
+    } else {
+        let color = match badge.tone {
+            SettingsTone::Success => palette.accent_green,
+            SettingsTone::Warning => palette.accent_orange,
+            SettingsTone::Danger => palette.danger,
+            SettingsTone::Info => palette.accent,
+            SettingsTone::Muted => palette.text_muted,
+        };
+        container(
+            text(badge.label.clone())
+                .size(11)
+                .wrapping(Wrapping::None)
+                .color(color),
+        )
+        .padding([3, 8])
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(palette.bg_input.into()),
+            border: Border {
+                color,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        })
+        .boxed()
     };
-    container(
+    if let Some(ref tip) = badge.tooltip {
+        wrap_with_tooltip(pill, tip, p)
+    } else {
+        pill
+    }
+}
+
+fn render_compact_collision_pill<'a, M: 'a>(
+    badge: &bough_runtime::SettingsBadgeSpec,
+    p: &AppPalette,
+) -> Element<'a, M> {
+    let palette = *p;
+    let color = palette.accent_orange;
+    let pill = container(
         text(badge.label.clone())
             .size(11)
             .wrapping(Wrapping::None)
             .color(color),
     )
-    .padding([3, 8])
-    .style(move |_theme| iced::widget::container::Style {
+    .height(Length::Fixed(22.0))
+    .padding([0, 6])
+    .align_y(Alignment::Center)
+    .style(move |_theme| container::Style {
         background: Some(palette.bg_input.into()),
         border: Border {
             color,
@@ -511,7 +629,256 @@ fn render_settings_badge_spec<'a, M: 'a>(
         },
         ..Default::default()
     })
-    .boxed()
+    .boxed();
+    let tip = badge.tooltip.as_deref().unwrap_or(&badge.label);
+    wrap_with_tooltip(pill, tip, p)
+}
+
+fn render_fixed_keybind_slot_button<'a, E: Clone + 'a>(
+    label: &'static str,
+    width: f32,
+    is_primary_active: bool,
+    on_press: Option<E>,
+    p: &AppPalette,
+) -> Element<'a, E> {
+    let palette = *p;
+    let centered_label = container(text(label).size(12).wrapping(Wrapping::None))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center);
+
+    let btn = button(centered_label)
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(KEYBIND_CONTROL_HEIGHT))
+        .padding(0);
+
+    if let Some(msg) = on_press {
+        btn.style(move |_theme, status| {
+            if is_primary_active {
+                toolbar_toggle_button_style(&palette, true, status)
+            } else {
+                toolbar_button_style(&palette, status)
+            }
+        })
+        .on_press(msg)
+        .boxed()
+    } else {
+        btn.style(move |_theme, _status| toolbar_disabled_button_style(&palette))
+            .boxed()
+    }
+}
+
+struct RowHasFocusedInput {
+    is_focused: bool,
+}
+
+impl iced::advanced::widget::Operation for RowHasFocusedInput {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+        if !self.is_focused {
+            operate(self);
+        }
+    }
+
+    fn focusable(
+        &mut self,
+        _id: Option<&iced::widget::Id>,
+        _bounds: iced::Rectangle,
+        state: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        if state.is_focused() {
+            self.is_focused = true;
+        }
+    }
+}
+
+struct RowUnfocusAll;
+
+impl iced::advanced::widget::Operation for RowUnfocusAll {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+        operate(self);
+    }
+
+    fn focusable(
+        &mut self,
+        _id: Option<&iced::widget::Id>,
+        _bounds: iced::Rectangle,
+        state: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        if state.is_focused() {
+            state.unfocus();
+        }
+    }
+}
+
+/// Transparent layout wrapper around a [`bough_runtime::SettingsControlSpec::KeybindCaptureRow`]
+/// that detects Track 2 `TextInput` blur (`on_blur`) and `Escape` cancellation (`on_escape`)
+/// without altering child widget tree indices or layout coordinates.
+struct KeybindRowFocusGuard<'a, Message> {
+    content: Element<'a, Message>,
+    has_dirty_draft: bool,
+    on_blur: Option<Message>,
+    on_escape: Option<Message>,
+}
+
+impl<Message> iced::advanced::widget::Meta for KeybindRowFocusGuard<'_, Message> {}
+
+impl<Message: Clone> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
+    for KeybindRowFocusGuard<'_, Message>
+{
+    fn size(&self) -> iced::Size<Length> {
+        self.content.size()
+    }
+
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        self.content.tag()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        self.content.state()
+    }
+
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        self.content.diff(tree);
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) {
+        self.content.layout(tree, renderer, limits);
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.content
+            .operate(tree, layout, viewport, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        let mut before = RowHasFocusedInput { is_focused: false };
+        self.content
+            .operate(tree, layout, viewport, renderer, &mut before);
+        let was_focused = before.is_focused;
+
+        if was_focused
+            && let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key, modifiers, ..
+            }) = event
+            && !modifiers.control()
+            && !modifiers.alt()
+            && !modifiers.shift()
+            && !modifiers.command()
+            && matches!(
+                key.as_ref(),
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)
+            )
+        {
+            let mut unfocus = RowUnfocusAll;
+            self.content
+                .operate(tree, layout, viewport, renderer, &mut unfocus);
+            if let Some(ref esc_msg) = self.on_escape {
+                shell.publish(esc_msg.clone());
+            }
+            shell.capture_event();
+            return;
+        }
+
+        self.content
+            .update(tree, event, layout, cursor, renderer, shell, viewport);
+
+        let mut after = RowHasFocusedInput { is_focused: false };
+        self.content
+            .operate(tree, layout, viewport, renderer, &mut after);
+        let is_now_focused = after.is_focused;
+
+        let bounds = layout.bounds();
+        let slot_b_rect = iced::Rectangle {
+            x: (bounds.x + bounds.width - KEYBIND_SLOT_B_WIDTH).max(bounds.x),
+            y: bounds.y,
+            width: KEYBIND_SLOT_B_WIDTH.min(bounds.width),
+            height: bounds.height,
+        };
+
+        if was_focused && !is_now_focused {
+            let pressed_slot_b = matches!(
+                event,
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left))
+            ) && cursor.is_over(slot_b_rect);
+            if !pressed_slot_b
+                && let Some(ref blur_msg) = self.on_blur
+            {
+                shell.publish(blur_msg.clone());
+            }
+        } else if matches!(
+            event,
+            iced::Event::Window(iced::window::Event::Unfocused)
+        ) && (was_focused || self.has_dirty_draft)
+        {
+            let mut unfocus = RowUnfocusAll;
+            self.content
+                .operate(tree, layout, viewport, renderer, &mut unfocus);
+            if let Some(ref blur_msg) = self.on_blur {
+                shell.publish(blur_msg.clone());
+            }
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        self.content
+            .mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        self.content
+            .draw(tree, renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+        window: iced::Size,
+    ) -> Vec<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.content
+            .overlay(tree, layout, renderer, viewport, translation, window)
+    }
 }
 
 type TextAreaActionWrap<M, E> = fn(
@@ -1038,17 +1405,51 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                     }
                     settings_row(label, description.as_deref(), r.wrap().boxed(), detail_width, &p)
                 }
+                SettingsControlSpec::SectionHeader { title } => {
+                    let rule = container(
+                        Space::new()
+                            .width(Length::Fill)
+                            .height(Length::Fixed(1.0)),
+                    )
+                    .style(move |_theme| container::Style {
+                        background: Some(p.border_subtle.into()),
+                        ..Default::default()
+                    });
+                    column![
+                        text(title)
+                            .size(12)
+                            .font(Font {
+                                weight: iced::font::Weight::Semibold,
+                                ..Font::DEFAULT
+                            })
+                            .color(p.text_primary),
+                        rule,
+                    ]
+                    .spacing(4)
+                    .padding(iced::Padding {
+                        top: 4.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    })
+                    .width(Length::Fill)
+                    .boxed()
+                }
                 SettingsControlSpec::KeybindCaptureRow {
                     label,
                     description,
-                    sequences,
+                    sequences: _,
                     is_modified,
                     is_recording,
                     recording_prompt,
                     collision_badge,
                     csv_value,
+                    has_dirty_draft,
                     is_invalid,
                     on_csv_change,
+                    on_csv_submit,
+                    on_csv_blur,
+                    on_csv_cancel,
                     on_start_record,
                     on_commit_record,
                     on_cancel_record,
@@ -1061,91 +1462,193 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
                         label
                     };
                     let label_color = if is_modified { p.accent } else { p.text_primary };
-                    let mut label_col: iced::widget::Column<Element<'a, E>> =
-                        column![text(label_str).size(13).color(label_color).boxed()].spacing(2);
-                    if let Some(desc) = description
+                    let raw_label_el = text(label_str)
+                        .size(13)
+                        .color(label_color)
+                        .wrapping(Wrapping::None)
+                        .boxed();
+                    let label_el = if let Some(ref desc) = description
                         && !desc.is_empty()
                     {
-                        label_col =
-                            label_col.push(text(desc).size(11).color(p.text_muted).boxed());
-                    }
-                    if let Some(ref badge) = collision_badge {
-                        label_col = label_col.push(render_settings_badge_spec(badge, &p));
-                    }
-
-                    let mut controls_row: iced::widget::Row<Element<'a, E>> =
-                        row![].spacing(6).align_y(Alignment::Center);
-                    if is_recording {
-                        let rec_badge =
-                            SettingsBadgeSpec::new(recording_prompt, SettingsTone::Info);
-                        controls_row =
-                            controls_row.push(render_settings_badge_spec(&rec_badge, &p));
-                        if let Some(commit_msg) = on_commit_record {
-                            controls_row = controls_row.push(toolbar_toggle_button(
-                                "✓ Save",
-                                true,
-                                &p,
-                                wrap_plugin(commit_msg),
-                            ));
-                        }
-                        controls_row = controls_row.push(settings_reset_chip(
-                            "Cancel",
-                            &p,
-                            wrap_plugin(on_cancel_record),
-                        ));
+                        wrap_with_tooltip(raw_label_el, desc, &p)
                     } else {
-                        if sequences.is_empty() {
-                            controls_row = controls_row.push(toolbar_pill("Unbound", &p));
-                        } else {
-                            for seq in &sequences {
-                                controls_row = controls_row.push(toolbar_pill(seq.clone(), &p));
-                            }
-                        }
-                        if let Some(on_csv) = on_csv_change {
-                            let input_w = if stack_rows {
-                                Length::Fixed(150.0)
-                            } else {
-                                Length::Fixed(140.0)
-                            };
-                            let ti = text_input("Unbound", csv_value)
-                                .size(12)
-                                .padding([5, 8])
-                                .width(input_w)
-                                .style(move |_theme, status| {
-                                    validated_text_input_style(&p, status, is_invalid)
-                                })
-                                .on_input(move |s| wrap_plugin(on_csv(s)));
-                            controls_row = controls_row.push(ti.boxed());
-                        }
-                        controls_row = controls_row.push(settings_reset_chip(
-                            "Record",
-                            &p,
-                            wrap_plugin(on_start_record),
-                        ));
-                        if let Some(rst_msg) = on_reset {
-                            controls_row = controls_row.push(settings_reset_chip(
-                                "Reset",
-                                &p,
-                                wrap_plugin(rst_msg),
-                            ));
-                        }
-                    }
+                        raw_label_el
+                    };
 
-                    if stack_rows {
-                        column![label_col.width(Length::Fill), controls_row.wrap()]
-                            .spacing(6)
-                            .width(Length::Fill)
-                            .boxed()
-                    } else {
+                    let track1_inner: Element<'a, E> = if let Some(ref badge) = collision_badge {
                         row![
-                            label_col.width(Length::Fill),
-                            container(controls_row.wrap()).width(Length::Shrink),
+                            container(label_el).clip(true),
+                            render_compact_collision_pill(badge, &p),
                         ]
-                        .spacing(12)
+                        .spacing(6)
                         .align_y(Alignment::Center)
+                        .boxed()
+                    } else {
+                        container(label_el).clip(true).boxed()
+                    };
+
+                    let track2_width = if stack_rows {
+                        Length::Fill
+                    } else {
+                        Length::Fixed(KEYBIND_TRACK_2_WIDTH)
+                    };
+                    let track2: Element<'a, E> = if is_recording {
+                        container(
+                            text(format!("● {recording_prompt}"))
+                                .size(12)
+                                .color(p.accent)
+                                .wrapping(Wrapping::None),
+                        )
+                        .width(track2_width)
+                        .height(Length::Fixed(KEYBIND_CONTROL_HEIGHT))
+                        .padding([0, 8])
+                        .align_y(Alignment::Center)
+                        .clip(true)
+                        .style(move |_theme| container::Style {
+                            background: Some(p.bg_input.into()),
+                            border: Border {
+                                color: p.accent,
+                                width: 1.5,
+                                radius: 4.0.into(),
+                            },
+                            ..Default::default()
+                        })
+                        .boxed()
+                    } else {
+                        let mut ti = text_input("Unbound", csv_value)
+                            .size(12)
+                            .padding([5, 8])
+                            .width(Length::Fill)
+                            .style(move |_theme, status| {
+                                validated_text_input_style(&p, status, is_invalid)
+                            });
+                        if let Some(on_csv) = on_csv_change {
+                            ti = ti.on_input(move |s| wrap_plugin(on_csv(s)));
+                        }
+                        if let Some(ref sub_msg) = on_csv_submit {
+                            ti = ti.on_submit(wrap_plugin(sub_msg.clone()));
+                        }
+                        container(ti)
+                            .width(track2_width)
+                            .height(Length::Fixed(KEYBIND_CONTROL_HEIGHT))
+                            .align_y(Alignment::Center)
+                            .clip(true)
+                            .boxed()
+                    };
+
+                    let slot_a: Element<'a, E> = if is_recording {
+                        let can_save = on_commit_record.is_some();
+                        render_fixed_keybind_slot_button(
+                            "✓ Save",
+                            KEYBIND_SLOT_A_WIDTH,
+                            can_save,
+                            on_commit_record.map(wrap_plugin),
+                            &p,
+                        )
+                    } else if has_dirty_draft {
+                        let save_msg = (!is_invalid)
+                            .then_some(on_csv_submit)
+                            .flatten()
+                            .map(wrap_plugin);
+                        render_fixed_keybind_slot_button(
+                            "✓ Save",
+                            KEYBIND_SLOT_A_WIDTH,
+                            !is_invalid,
+                            save_msg,
+                            &p,
+                        )
+                    } else {
+                        render_fixed_keybind_slot_button(
+                            "Record",
+                            KEYBIND_SLOT_A_WIDTH,
+                            false,
+                            Some(wrap_plugin(on_start_record)),
+                            &p,
+                        )
+                    };
+
+                    let cancel_draft_ev = on_csv_cancel
+                        .map(wrap_plugin)
+                        .or_else(|| Some(wrap_plugin(on_cancel_record.clone())));
+                    let slot_b: Element<'a, E> = if is_recording {
+                        render_fixed_keybind_slot_button(
+                            "Cancel",
+                            KEYBIND_SLOT_B_WIDTH,
+                            false,
+                            Some(wrap_plugin(on_cancel_record)),
+                            &p,
+                        )
+                    } else if has_dirty_draft {
+                        render_fixed_keybind_slot_button(
+                            "Cancel",
+                            KEYBIND_SLOT_B_WIDTH,
+                            false,
+                            cancel_draft_ev.clone(),
+                            &p,
+                        )
+                    } else if let Some(rst_msg) = on_reset {
+                        render_fixed_keybind_slot_button(
+                            "Reset",
+                            KEYBIND_SLOT_B_WIDTH,
+                            false,
+                            Some(wrap_plugin(rst_msg)),
+                            &p,
+                        )
+                    } else {
+                        render_fixed_keybind_slot_button(
+                            "Reset",
+                            KEYBIND_SLOT_B_WIDTH,
+                            false,
+                            None,
+                            &p,
+                        )
+                    };
+
+                    let track3 = row![slot_a, slot_b]
+                        .spacing(KEYBIND_SLOT_GAP)
+                        .width(Length::Fixed(KEYBIND_TRACK_3_WIDTH))
+                        .height(Length::Fixed(KEYBIND_CONTROL_HEIGHT))
+                        .align_y(Alignment::Center)
+                        .boxed();
+
+                    let row_content: Element<'a, E> = if stack_rows {
+                        column![
+                            container(track1_inner)
+                                .width(Length::Fill)
+                                .height(Length::Fixed(24.0))
+                                .align_y(Alignment::Center)
+                                .clip(true),
+                            row![track2, track3]
+                                .spacing(KEYBIND_TRACK_GAP)
+                                .width(Length::Fill)
+                                .height(Length::Fixed(KEYBIND_CONTROL_HEIGHT))
+                                .align_y(Alignment::Center),
+                        ]
+                        .spacing(4)
                         .width(Length::Fill)
                         .boxed()
+                    } else {
+                        let track1 = container(track1_inner)
+                            .width(Length::Fill)
+                            .height(Length::Fixed(KEYBIND_ROW_HEIGHT))
+                            .align_y(Alignment::Center)
+                            .clip(true)
+                            .boxed();
+                        row![track1, track2, track3]
+                            .spacing(KEYBIND_TRACK_GAP)
+                            .width(Length::Fill)
+                            .height(Length::Fixed(KEYBIND_ROW_HEIGHT))
+                            .align_y(Alignment::Center)
+                            .boxed()
+                    };
+
+                    KeybindRowFocusGuard {
+                        content: row_content,
+                        has_dirty_draft,
+                        on_blur: on_csv_blur.map(wrap_plugin),
+                        on_escape: cancel_draft_ev,
                     }
+                    .boxed()
                 }
             };
             body_col = body_col.push(elem);
@@ -1154,10 +1657,11 @@ fn render_settings_section_spec_inner<'a, M: Clone + 'static, E: Clone + 'static
         let card_reset = card
             .reset_action
             .map(|(lbl, m)| (lbl, wrap_plugin(m)));
-        let card_el = settings_card(
+        let card_el = settings_card_with_disabled_reset(
             card.title,
             card.subtitle.as_deref(),
             card_reset,
+            card.disabled_reset_label.as_deref(),
             body_col.boxed(),
             &p,
         );
@@ -1349,13 +1853,17 @@ mod tests {
                         is_modified: true,
                         is_recording: true,
                         recording_prompt: "Press keys… (Esc to cancel)".to_string(),
-                        collision_badge: Some(SettingsBadgeSpec::new(
-                            "⚠ Overlaps Shell 'Close Active Tab'",
-                            SettingsTone::Warning,
-                        )),
+                        collision_badge: Some(
+                            SettingsBadgeSpec::new("⚠ Shell", SettingsTone::Warning)
+                                .with_tooltip("Overlaps Browser Shell 'Close Active Tab'"),
+                        ),
                         csv_value: "Ctrl+t".to_string(),
+                        has_dirty_draft: false,
                         is_invalid: false,
                         on_csv_change: Some(Arc::new(TestFormMsg::Input)),
+                        on_csv_submit: Some(TestFormMsg::Save),
+                        on_csv_blur: Some(TestFormMsg::Save),
+                        on_csv_cancel: Some(TestFormMsg::Reset),
                         on_start_record: TestFormMsg::Save,
                         on_commit_record: Some(TestFormMsg::Save),
                         on_cancel_record: TestFormMsg::Reset,
@@ -1377,5 +1885,320 @@ mod tests {
             );
             assert!(tree.size.height > 100.0);
         }
+    }
+
+    #[tokio::test]
+    async fn test_iced_keybind_3track_pixel_geometry_zero_shift_transitions_and_focus_choreography()
+    {
+        use bough_runtime::{
+            KeybindDraftKey, RuntimeRouter, SettingsController, ShellSettingsMessage,
+        };
+        use iced::{Point, Rectangle, Vector};
+
+        let Some(renderer) =
+            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+                .await
+        else {
+            panic!("headless renderer unavailable");
+        };
+
+        #[derive(Debug, Clone, Copy)]
+        struct MeasuredKeybindRow {
+            row_rect: Rectangle,
+            track2_rect: Rectangle,
+            slot_a_rect: Rectangle,
+            slot_b_rect: Rectangle,
+        }
+
+        fn rect_of(node: &Tree, origin: Vector) -> Rectangle {
+            Rectangle {
+                x: origin.x + node.translation.x,
+                y: origin.y + node.translation.y,
+                width: node.size.width,
+                height: node.size.height,
+            }
+        }
+
+        fn measure_card_rows(
+            ctrl: &SettingsController,
+            router: &RuntimeRouter,
+            renderer: &iced::Renderer,
+            card_index: usize,
+        ) -> (Rectangle, Vec<MeasuredKeybindRow>) {
+            let spec = ctrl.global_section_spec("keybindings", router);
+            let width = 760.0_f32;
+            let mut el = render_stateless_settings_section_spec(
+                spec,
+                Size::new(width, 1600.0),
+                &DARK_PALETTE,
+            );
+            let mut tree = Tree::empty();
+            tree.diff(&mut el);
+            el.layout(
+                &mut tree,
+                renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(width, 10_000.0)),
+            );
+
+            let card_tree = &tree.children[card_index];
+            let card_origin = card_tree.translation;
+            let card_rect = rect_of(card_tree, Vector::ZERO);
+            let card_col = &card_tree.children[0];
+            let card_col_origin = card_origin + card_col.translation;
+            let body_col = &card_col.children[1];
+            let body_origin = card_col_origin + body_col.translation;
+
+            let mut rows = Vec::new();
+            for item in &body_col.children {
+                // KeybindCaptureRow has 3 direct children `[track1, track2, track3]`;
+                // SectionHeader has 2 children `[text, rule]`.
+                if item.children.len() == 3 {
+                    let row_rect = rect_of(item, body_origin);
+                    let row_origin = Vector::new(row_rect.x, row_rect.y);
+                    let track2_rect = rect_of(&item.children[1], row_origin);
+                    let track3_tree = &item.children[2];
+                    let track3_origin = row_origin + track3_tree.translation;
+                    let slot_a_rect = rect_of(&track3_tree.children[0], track3_origin);
+                    let slot_b_rect = rect_of(&track3_tree.children[1], track3_origin);
+                    rows.push(MeasuredKeybindRow {
+                        row_rect,
+                        track2_rect,
+                        slot_a_rect,
+                        slot_b_rect,
+                    });
+                }
+            }
+            (card_rect, rows)
+        }
+
+        let mut ctrl = SettingsController::in_memory();
+        let mut router = RuntimeRouter::new();
+
+        // Browser Shell is card_index = 2 (`0 = Keyboard Shortcuts`, `1 = Shared Stream & Composer`, `2 = Browser Shell`)
+        // Contains short bindings (`"n"`, `"/"`), long multi-chord bindings (`"Ctrl+Shift+Tab, Ctrl+PageUp"`),
+        // and Unbound (`""`, e.g. `clear_closed_history`).
+        let (baseline_card, baseline_rows) = measure_card_rows(&ctrl, &router, &renderer, 2);
+        assert_eq!(baseline_rows.len(), 38);
+
+        let ref_row = baseline_rows[0];
+        assert!((ref_row.row_rect.height - KEYBIND_ROW_HEIGHT).abs() <= 0.5);
+        assert!((ref_row.track2_rect.width - KEYBIND_TRACK_2_WIDTH).abs() <= 0.5);
+        assert!((ref_row.slot_a_rect.width - KEYBIND_SLOT_A_WIDTH).abs() <= 0.5);
+        assert!((ref_row.slot_b_rect.width - KEYBIND_SLOT_B_WIDTH).abs() <= 0.5);
+        assert!(
+            ref_row.slot_a_rect.x < ref_row.slot_b_rect.x,
+            "Slot A (Record/Save) must precede Slot B (Reset/Cancel) left-to-right"
+        );
+
+        for (idx, r) in baseline_rows.iter().enumerate() {
+            assert!(
+                (r.row_rect.height - KEYBIND_ROW_HEIGHT).abs() <= 0.5,
+                "row {idx} height={} != 36px",
+                r.row_rect.height
+            );
+            assert!(
+                (r.track2_rect.x - ref_row.track2_rect.x).abs() <= 0.5
+                    && (r.track2_rect.width - KEYBIND_TRACK_2_WIDTH).abs() <= 0.5,
+                "row {idx} Track 2 rect {:?} diverged from {:?}",
+                r.track2_rect,
+                ref_row.track2_rect
+            );
+            assert!(
+                (r.slot_a_rect.x - ref_row.slot_a_rect.x).abs() <= 0.5
+                    && (r.slot_b_rect.x - ref_row.slot_b_rect.x).abs() <= 0.5,
+                "row {idx} Track 3 slots ({:?}, {:?}) diverged from ({:?}, {:?})",
+                r.slot_a_rect,
+                r.slot_b_rect,
+                ref_row.slot_a_rect,
+                ref_row.slot_b_rect
+            );
+        }
+
+        // State transitions on row 0 (`select_next_tab`, first row in "Navigation & History"):
+        // Idle -> Typing Draft -> Recording (0 steps) -> Recording (1+ steps) -> Modified + Cross-Scope Collision Warning!
+        let target = KeybindDraftKey::Shell("select_next_tab".to_string());
+
+        // 1. Typing Draft (invalid partial `"Ctrl+"`, then valid `"Ctrl+k"`)
+        ctrl.update_keybind_draft(target.clone(), "Ctrl+");
+        let (draft_card, draft_rows) = measure_card_rows(&ctrl, &router, &renderer, 2);
+        // 2. Recording (0 steps)
+        ctrl.begin_keybind_recording(target.clone(), false);
+        let (rec0_card, rec0_rows) = measure_card_rows(&ctrl, &router, &renderer, 2);
+        // 3. Recording (1+ steps)
+        let _ = ctrl.handle_recording_key_input(
+            bough_core::KeyPressInput::char("j", bough_core::DomainKeyCode::KeyJ),
+            &mut router,
+        );
+        let (rec1_card, rec1_rows) = measure_card_rows(&ctrl, &router, &renderer, 2);
+        // 4. Commit `"j"` -> `is_modified: true` + `collision_badge: Some("⚠ Shared")` + card header `"Reset Section"` enabled!
+        let _ = ctrl.finish_keybind_recording(&mut router);
+        let (mod_card, mod_rows) = measure_card_rows(&ctrl, &router, &renderer, 2);
+
+        for (state_name, card_r, state_rows) in [
+            ("TypingDraft", draft_card, &draft_rows),
+            ("Recording0", rec0_card, &rec0_rows),
+            ("Recording1", rec1_card, &rec1_rows),
+            ("ModifiedCollision", mod_card, &mod_rows),
+        ] {
+            assert!(
+                (card_r.height - baseline_card.height).abs() <= 0.01,
+                "{state_name}: card height shifted from {} to {}",
+                baseline_card.height,
+                card_r.height
+            );
+            for (idx, (base_r, cur_r)) in baseline_rows.iter().zip(state_rows.iter()).enumerate() {
+                assert!(
+                    (cur_r.row_rect.y - base_r.row_rect.y).abs() <= 0.01
+                        && (cur_r.row_rect.height - base_r.row_rect.height).abs() <= 0.01,
+                    "{state_name} row {idx}: Y/height shifted from {:?} to {:?}",
+                    base_r.row_rect,
+                    cur_r.row_rect
+                );
+                assert!(
+                    (cur_r.track2_rect.x - base_r.track2_rect.x).abs() <= 0.5
+                        && (cur_r.slot_a_rect.x - base_r.slot_a_rect.x).abs() <= 0.5
+                        && (cur_r.slot_b_rect.x - base_r.slot_b_rect.x).abs() <= 0.5,
+                    "{state_name} row {idx}: X-tracks shifted!"
+                );
+            }
+        }
+
+        // Verify KeybindRowFocusGuard interactive event choreography (focus, Escape, blur, and Cancel click)
+        ctrl.reset_all_shell_keybinds();
+        ctrl.update_keybind_draft(target.clone(), "Alt+m");
+
+        let viewport = Rectangle::with_size(Size::new(760.0, 10_000.0));
+        let mut spec_el = render_stateless_settings_section_spec(
+            ctrl.global_section_spec("keybindings", &router),
+            Size::new(760.0, 1600.0),
+            &DARK_PALETTE,
+        );
+        let mut tree = Tree::empty();
+        tree.diff(&mut spec_el);
+        spec_el.layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(760.0, 10_000.0)),
+        );
+
+        let track2_center = Point::new(
+            baseline_rows[0].track2_rect.center_x(),
+            baseline_rows[0].track2_rect.center_y(),
+        );
+        let slot_b_center = Point::new(
+            baseline_rows[0].slot_b_rect.center_x(),
+            baseline_rows[0].slot_b_rect.center_y(),
+        );
+
+        let mut dispatch_ev = |ev: iced::Event, cursor_pt: Point| -> Vec<ShellSettingsMessage> {
+            let sz = tree.size;
+            let mut bus = iced::advanced::shell::Bus::new();
+            let mut shell = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus,
+            );
+            spec_el.update(
+                &mut tree,
+                &ev,
+                layout::Layout::new(sz),
+                iced::mouse::Cursor::Available(cursor_pt),
+                &renderer,
+                &mut shell,
+                &viewport,
+            );
+            drop(shell);
+            bus.into_iter().collect()
+        };
+
+        // Click Track 2 to focus input
+        let _ = dispatch_ev(
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+            track2_center,
+        );
+        let _ = dispatch_ev(
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Left,
+            )),
+            track2_center,
+        );
+
+        // Click Slot B ("Cancel"): mouse-down must NOT emit BlurKeybindDraft; mouse-up MUST emit CancelKeybindDraft!
+        let down_msgs = dispatch_ev(
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+            slot_b_center,
+        );
+        assert!(
+            !down_msgs
+                .iter()
+                .any(|m| matches!(m, ShellSettingsMessage::BlurKeybindDraft(_))),
+            "Pressing mouse down on Cancel button must NOT prematurely fire BlurKeybindDraft: {down_msgs:?}"
+        );
+        let up_msgs = dispatch_ev(
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Left,
+            )),
+            slot_b_center,
+        );
+        assert!(
+            up_msgs
+                .iter()
+                .any(|m| matches!(m, ShellSettingsMessage::CancelKeybindDraft(k) if k == &target)),
+            "Releasing click on Cancel button must emit CancelKeybindDraft: {up_msgs:?}"
+        );
+
+        // Re-focus Track 2, then press Escape -> emits CancelKeybindDraft!
+        let _ = dispatch_ev(
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+            track2_center,
+        );
+        let _ = dispatch_ev(
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Left,
+            )),
+            track2_center,
+        );
+        let esc_msgs = dispatch_ev(
+            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                modified_key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                physical_key: iced::keyboard::key::Physical::Code(
+                    iced::keyboard::key::Code::Escape,
+                ),
+                location: iced::keyboard::Location::Standard,
+                modifiers: iced::keyboard::Modifiers::empty(),
+                text: None,
+                repeat: false,
+            }),
+            track2_center,
+        );
+        assert!(
+            esc_msgs
+                .iter()
+                .any(|m| matches!(m, ShellSettingsMessage::CancelKeybindDraft(k) if k == &target)),
+            "Pressing Escape in focused Track 2 must emit CancelKeybindDraft: {esc_msgs:?}"
+        );
+
+        // Re-focus Track 2, then click outside row (e.g. Point(10, 10)) -> emits BlurKeybindDraft!
+        let _ = dispatch_ev(
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+            track2_center,
+        );
+        let _ = dispatch_ev(
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Left,
+            )),
+            track2_center,
+        );
+        let blur_msgs = dispatch_ev(
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+            Point::new(10.0, 10.0),
+        );
+        assert!(
+            blur_msgs
+                .iter()
+                .any(|m| matches!(m, ShellSettingsMessage::BlurKeybindDraft(k) if k == &target)),
+            "Clicking outside focused Track 2 must emit BlurKeybindDraft: {blur_msgs:?}"
+        );
     }
 }
