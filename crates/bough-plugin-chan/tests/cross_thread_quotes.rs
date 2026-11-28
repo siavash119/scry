@@ -246,7 +246,7 @@ async fn test_sqlite_post_index_save_rescan_delete_and_three_step_thread_no_reso
 
     // 2. Pre-existing historical thread.json folder written directly on disk (before post_index)
     //    is indexed into post_index by CLI `rescan` and `rebuild-db`!
-    let hist_dir = storage_dir.join("v").join("2024-03").join("888000");
+    let hist_dir = storage_dir.join("4chan").join("v").join("2024-03").join("888000");
     std::fs::create_dir_all(&hist_dir).expect("create historical thread dir");
     let hist_json = r#"{
         "posts": [

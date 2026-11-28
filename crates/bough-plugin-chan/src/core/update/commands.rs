@@ -253,7 +253,7 @@ impl ChanCore {
                             board_code,
                         } => {
                             let is_sandboxed = self.is_sandboxed();
-                            let scoped_repo = self.repo.scoped(is_priv);
+                            let scoped_repo = self.scoped_repo_for_tab(tabs, topo, id);
                             if let Some(target) =
                                 scoped_repo.resolve_thread_media(&board_code, thread_no, &post)
                             {
@@ -415,7 +415,7 @@ impl ChanCore {
                         .entry_or_default(id, is_priv)
                         .toggle_all_inline_media(&tab_kind);
                     if !to_download.is_empty() {
-                        let scoped_template = self.repo.scoped(is_priv);
+                        let scoped_template = self.scoped_repo_for_tab(tabs, topo, id);
                         let tasks: Vec<_> = to_download
                             .into_iter()
                             .map(|(post, t_no, b_code)| {
@@ -731,7 +731,7 @@ impl ChanCore {
                     };
 
                     if let Some((post, thread_no, board_code)) = target {
-                        let scoped_repo = self.repo.scoped(is_priv);
+                        let scoped_repo = self.scoped_repo_for_tab(tabs, topo, id);
 
                         if let Some(target_path) =
                             scoped_repo.resolve_thread_media(&board_code, thread_no, &post)

@@ -10,9 +10,7 @@ use bough_plugin_chan::model::api::post::{Post, encode_archive_subpost_key};
 use bough_plugin_chan::model::api::RequestPriority;
 use bough_plugin_chan::model::archive_store::{VALID_1X1_GIF, VALID_1X1_JPEG, VALID_1X1_PNG};
 use bough_plugin_chan::model::cookie_store::ChanCookieStore;
-use bough_plugin_chan::model::repository::{
-    ChanRepository, CrossQuoteFetchOutcome, MediaQuery,
-};
+use bough_plugin_chan::model::repository::{ChanRepository, CrossQuoteFetchOutcome};
 use bough_plugin_chan::model::settings::{AppSettings, TestSandbox};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -229,20 +227,12 @@ async fn test_chan_repository_scoped_privacy_isolation_peek_media_and_cookie_pol
     assert!(matches!(priv_orig_key, MediaKey::Ephemeral(_)));
 
     // Wait briefly for spawned private thumbnail + flag background tasks
+    let us_flag_ref = bough_plugin_chan::model::api::post::MediaRef::flag(None, "US");
     for _ in 0..40 {
         if repo
-            .peek_media(
-                true,
-                MediaQuery::ThreadThumbnail {
-                    board: "g",
-                    thread_no: 100,
-                    post: &op_post,
-                },
-            )
+            .peek_media(true, &op_post.thread_thumb_ref("g", 100))
             .is_some()
-            && repo
-                .peek_media(true, MediaQuery::CountryFlag { code: "US" })
-                .is_some()
+            && repo.peek_media(true, &us_flag_ref).is_some()
         {
             break;
         }
@@ -250,37 +240,16 @@ async fn test_chan_repository_scoped_privacy_isolation_peek_media_and_cookie_pol
     }
 
     assert!(matches!(
-        repo.peek_media(
-            true,
-            MediaQuery::ThreadThumbnail {
-                board: "g",
-                thread_no: 100,
-                post: &op_post,
-            },
-        ),
+        repo.peek_media(true, &op_post.thread_thumb_ref("g", 100)),
         Some(MediaKey::Ephemeral(_))
     ));
     assert_eq!(
-        repo.peek_media(
-            true,
-            MediaQuery::ThreadOriginal {
-                board: "g",
-                thread_no: 100,
-                post: &op_post,
-            },
-        ),
+        repo.peek_media(true, &op_post.thread_original_ref("g", 100)),
         Some(priv_orig_key)
     );
     assert!(
-        repo.peek_media(
-            false,
-            MediaQuery::ThreadOriginal {
-                board: "g",
-                thread_no: 100,
-                post: &op_post,
-            },
-        )
-        .is_none(),
+        repo.peek_media(false, &op_post.thread_original_ref("g", 100))
+            .is_none(),
         "Private ephemeral media must never be visible to public scope"
     );
     assert!(
@@ -341,14 +310,7 @@ async fn test_chan_repository_scoped_privacy_isolation_peek_media_and_cookie_pol
     // `repo.peek_media(false, ...)` MUST still return `Some(MediaKey::Disk(disk_path))` from in-memory cache!
     std::fs::remove_file(&disk_path).expect("unlink behind ArchiveStore back");
     assert_eq!(
-        repo.peek_media(
-            false,
-            MediaQuery::ThreadOriginal {
-                board: "g",
-                thread_no: 100,
-                post: &op_post,
-            },
-        ),
+        repo.peek_media(false, &op_post.thread_original_ref("g", 100)),
         Some(MediaKey::Disk(disk_path)),
         "peek_media must resolve strictly from in-memory validated cache with zero filesystem syscalls"
     );

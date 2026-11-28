@@ -3570,15 +3570,21 @@ impl TabSession {
             return stream.get(idx).map(|item| item.post.stream_key());
         }
         match tab_kind {
-            TabKind::View(ChanRoute::Board { .. }) => self
+            TabKind::View(ChanRoute::Board { board_code, .. }) => self
                 .board_data()
                 .and_then(|index| index.threads.get(idx))
                 .and_then(|t| t.op())
-                .map(|op| op.no),
+                .map(|op| {
+                    crate::core::geometry::stream_item_cache_key(
+                        crate::model::api::BoardSpec::is_multiboard_code(board_code),
+                        op.effective_board(board_code),
+                        op.no,
+                    )
+                }),
             TabKind::View(ChanRoute::Catalog { board_code, .. }) => self
                 .visible_catalog_threads(board_code, filters)
                 .get(idx)
-                .map(|t| t.no),
+                .map(|t| t.stream_item_key(board_code)),
             TabKind::View(ChanRoute::Archive { .. }) => self
                 .archive_threads()
                 .and_then(|records| records.get(idx))
@@ -3648,8 +3654,10 @@ impl TabSession {
                 let index = self.board_data()?;
                 index.threads.iter().find_map(|t| {
                     let op_no = t.op().map(|o| o.no).unwrap_or(post_no);
-                    t.find_post(post_no)
-                        .map(|p| (p.clone(), op_no, board_code.clone()))
+                    t.find_post(post_no).map(|p| {
+                        let eff_b = p.effective_board(board_code).to_string();
+                        (p.clone(), op_no, eff_b)
+                    })
                 })
             }
             TabKind::View(ChanRoute::Archive { .. }) => {
@@ -3773,13 +3781,15 @@ impl TabSession {
                 } else {
                     op
                 };
-                Some((post.clone(), op.no, board_code.clone()))
+                let eff_b = post.effective_board(op.effective_board(board_code)).to_string();
+                Some((post.clone(), op.no, eff_b))
             }
             TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                 let visible = self.visible_catalog_threads(board_code, filters);
                 let ct = visible
                     .get(self.stream.focused_idx)
                     .or_else(|| visible.first())?;
+                let eff_b = ct.effective_board(board_code).to_string();
                 let post = Post {
                     no: ct.no,
                     tim: ct.tim,
@@ -3787,9 +3797,11 @@ impl TabSession {
                     time: ct.time,
                     com: ct.com.clone(),
                     sub: ct.sub.clone(),
+                    site_id: ct.site_id.clone(),
+                    origin_board: Some(eff_b.clone()),
                     ..Default::default()
                 };
-                Some((post, ct.no, board_code.clone()))
+                Some((post, ct.no, eff_b))
             }
             TabKind::View(ChanRoute::Archive { .. }) => {
                 let records = self.archive_threads()?;
@@ -3954,14 +3966,16 @@ impl TabSession {
                             .find(|t| is_thread_visible(t, board_code, &self.search_filter, filters))
                     })?;
                 let op = thread.op()?;
-                Some((board_code.clone(), op.no, op.tab_title()))
+                let eff_b = op.effective_board(board_code).to_string();
+                Some((eff_b, op.no, op.tab_title()))
             }
             TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                 let visible = self.visible_catalog_threads(board_code, filters);
                 let ct = visible
                     .get(self.stream.focused_idx)
                     .or_else(|| visible.first())?;
-                Some((board_code.clone(), ct.no, ct.display_title().to_string()))
+                let eff_b = ct.effective_board(board_code).to_string();
+                Some((eff_b, ct.no, ct.display_title().to_string()))
             }
             TabKind::View(ChanRoute::Archive { .. }) => {
                 let records = self.archive_threads()?;
@@ -5171,13 +5185,18 @@ impl TabSession {
         match self.catalog_sort() {
             CatalogSort::BumpOrder => {}
             CatalogSort::Date => {
-                list.sort_by_key(|a| std::cmp::Reverse(a.time));
+                list.sort_by_key(|a| {
+                    std::cmp::Reverse((
+                        if a.time_is_bump_fallback { 0 } else { a.time },
+                        a.no,
+                    ))
+                });
             }
             CatalogSort::Replies => {
-                list.sort_by_key(|a| std::cmp::Reverse(a.replies.unwrap_or(0)));
+                list.sort_by_key(|a| std::cmp::Reverse((a.replies.unwrap_or(0), a.no)));
             }
             CatalogSort::Images => {
-                list.sort_by_key(|a| std::cmp::Reverse(a.images.unwrap_or(0)));
+                list.sort_by_key(|a| std::cmp::Reverse((a.images.unwrap_or(0), a.no)));
             }
         }
 
@@ -6912,11 +6931,13 @@ pub(crate) fn is_catalog_thread_visible_compiled(
             deleted: None,
             archived: None,
             archived_on: None,
+            site_id: thread.site_id.clone(),
+            origin_board: thread.origin_board.clone(),
             ..Default::default()
         };
 
         for rule in filters {
-            if rule.hide && rule.matches(&dummy_op, board_code) {
+            if rule.hide && rule.matches(&dummy_op, thread.effective_board(board_code)) {
                 return false;
             }
         }

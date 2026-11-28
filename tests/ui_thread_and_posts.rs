@@ -7080,14 +7080,7 @@ async fn test_fast_auto_scroll_on_large_thread_never_exceeds_single_redraw_inval
             .filter(|p| {
                 app.chan()
                     .repo
-                    .peek_media(
-                        false,
-                        rschan::model::repository::MediaQuery::ThreadThumbnail {
-                            board: "g",
-                            thread_no,
-                            post: p,
-                        },
-                    )
+                    .peek_media(false, &p.thread_thumb_ref("g", thread_no))
                     .is_some()
             })
             .count();

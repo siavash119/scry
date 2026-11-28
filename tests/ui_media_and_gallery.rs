@@ -427,14 +427,9 @@ fn test_new_images_load_automatically_without_scrolling_or_manual_refresh() {
 
     // 1. Initial render: thumbnail does not exist on disk yet
     assert_eq!(
-        app.chan().repo.peek_media(
-            false,
-            rschan::model::repository::MediaQuery::ThreadThumbnail {
-                board: "g",
-                thread_no: 500,
-                post: &post,
-            },
-        ),
+        app.chan()
+            .repo
+            .peek_media(false, &post.thread_thumb_ref("g", 500)),
         None
     );
     let _ = app.view();
@@ -469,14 +464,9 @@ fn test_new_images_load_automatically_without_scrolling_or_manual_refresh() {
 
     // 4. On view re-render, thumbnail resolves immediately from local disk!
     assert_eq!(
-        app.chan().repo.peek_media(
-            false,
-            rschan::model::repository::MediaQuery::ThreadThumbnail {
-                board: "g",
-                thread_no: 500,
-                post: &post,
-            },
-        ),
+        app.chan()
+            .repo
+            .peek_media(false, &post.thread_thumb_ref("g", 500)),
         Some(rschan::bough_core::MediaKey::Disk(thumb_file))
     );
     let _ = app.view();
@@ -2053,6 +2043,7 @@ fn test_animated_gif_playback_across_virtual_stream_warm_downloaded_and_private_
             has_original_media: true,
             is_fully_archived: true,
             scanned_at: 1_795_000_901,
+            ..Default::default()
         }]));
     app.tab_mut(archive_tab)
         .set_media_expanded_at_path(&[901], true);

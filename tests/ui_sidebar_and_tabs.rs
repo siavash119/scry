@@ -36,7 +36,7 @@ fn test_sidebar_url_input_opens_boards_and_threads() {
     let _ = app.sidebar(SidebarMessage::UrlInputChanged("v".to_string()));
     assert_eq!(app.active_url_input(), "v");
     let _ = app.sidebar(SidebarMessage::UrlSubmitted);
-    assert_eq!(app.active_url_input(), "/v/");
+    assert_eq!(app.active_url_input(), "https://boards.4chan.org/v/");
     assert_eq!(app.tree().nodes.len(), 2);
     let v_tab_id = app.active_tab_id().unwrap();
     let active_tab = app.tree().get_active_tab().unwrap();
@@ -77,7 +77,7 @@ fn test_sidebar_url_input_opens_boards_and_threads() {
     // 4. Submitting an already-open board ("g") opens a duplicate board index tab and sets canonical URI
     let _ = app.sidebar(SidebarMessage::UrlInputChanged("g".to_string()));
     let _ = app.sidebar(SidebarMessage::UrlSubmitted);
-    assert_eq!(app.active_url_input(), "/g/");
+    assert_eq!(app.active_url_input(), "https://boards.4chan.org/g/");
     assert_eq!(app.tree().nodes.len(), 5);
     assert_ne!(app.active_tab_id(), Some(initial_g_tab_id));
     let dup_g_tab = app.tree().get_active_tab().unwrap();
@@ -92,7 +92,10 @@ fn test_sidebar_url_input_opens_boards_and_threads() {
         "a/445566#p445566".to_string(),
     ));
     let _ = app.sidebar(SidebarMessage::UrlSubmitted);
-    assert_eq!(app.active_url_input(), "/a/thread/445566");
+    assert_eq!(
+        app.active_url_input(),
+        "https://boards.4chan.org/a/thread/445566"
+    );
     assert_eq!(app.tree().nodes.len(), 5);
     assert_eq!(app.active_tab_id(), Some(a_thread_tab_id));
     assert_eq!(app.tab_blink().map(|b| b.tab_id), Some(a_thread_tab_id));
@@ -103,7 +106,10 @@ fn test_sidebar_url_input_opens_boards_and_threads() {
     assert_eq!(app.active_url_input(), "");
     let _ = app.sidebar(SidebarMessage::UrlInputChanged("biz/998811".to_string()));
     let _ = app.sidebar(SidebarMessage::UrlSubmitted);
-    assert_eq!(app.active_url_input(), "/biz/thread/998811");
+    assert_eq!(
+        app.active_url_input(),
+        "https://boards.4chan.org/biz/thread/998811"
+    );
     assert_eq!(app.tree().nodes.len(), 5);
     assert_eq!(app.active_tab_id(), Some(biz_thread_tab_id));
     let _ = v_tab_id;

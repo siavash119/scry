@@ -92,6 +92,7 @@ impl ChanCore {
 
                 for (tab_id, board_code, thread_no, tab_is_priv) in candidates {
                     let is_private = tab_is_priv || self.is_tab_private(tabs, topo, tab_id);
+                    let tab_repo = self.scoped_repo_for_tab(tabs, topo, tab_id);
                     let state = tabs.entry_or_default(tab_id, is_private);
                     if !state.is_auto_update_due(global_default, interval_secs, now) {
                         continue;
@@ -100,7 +101,7 @@ impl ChanCore {
                     state.set_is_auto_updating(true);
                     let existing_in_ram = state.thread_data().cloned();
                     tasks.push(fetch_thread_auto_update(
-                        self.repo.scoped(is_private),
+                        tab_repo,
                         existing_in_ram,
                         tab_id,
                         &board_code,
@@ -314,7 +315,6 @@ impl ChanCore {
                 if !route_matches {
                     return PluginTask::none();
                 }
-                let is_private = self.is_tab_private(tabs, topo, tab_id);
                 let needs_catchup = phase.needs_remote_catchup() && result.is_ok();
                 self.is_refreshing = needs_catchup;
                 if let Ok(prepared) = result {
@@ -330,7 +330,7 @@ impl ChanCore {
                 }
                 if needs_catchup {
                     return fetch_board_remote(
-                        self.repo.scoped(is_private),
+                        self.scoped_repo_for_tab(tabs, topo, tab_id),
                         tab_id,
                         &board_code,
                         page,
@@ -607,7 +607,6 @@ impl ChanCore {
                 if !route_matches {
                     return PluginTask::none();
                 }
-                let is_private = self.is_tab_private(tabs, topo, tab_id);
                 let needs_catchup = phase.needs_remote_catchup() && result.is_ok();
                 self.is_refreshing = needs_catchup;
                 if let Ok(prepared) = result {
@@ -623,7 +622,7 @@ impl ChanCore {
                 }
                 if needs_catchup {
                     return fetch_catalog_remote(
-                        self.repo.scoped(is_private),
+                        self.scoped_repo_for_tab(tabs, topo, tab_id),
                         tab_id,
                         &board_code,
                     );
@@ -689,21 +688,26 @@ impl ChanCore {
             Message::OpenCatalog { board_code } => {
                 let clean_board = board_code.trim_matches('/').to_lowercase();
                 if let Some(active_id) = topo.active_tab {
-                    let (site, already_same_catalog) = match Self::tab_kind(topo, active_id) {
-                        Some(TabKind::View(ChanRoute::Board { site, .. })) => (site, false),
-                        Some(TabKind::View(ChanRoute::Catalog {
-                            board_code: cur_b,
-                            site,
-                        })) => {
-                            let same = cur_b.eq_ignore_ascii_case(&clean_board);
-                            (site, same)
+                    let (site_id, already_same_catalog) = match Self::tab_kind(topo, active_id) {
+                        Some(TabKind::View(ref r @ ChanRoute::Board { .. })) => {
+                            (self.route_site_id(r), false)
                         }
-                        _ => (self.settings.default_site_config().name.clone(), false),
+                        Some(TabKind::View(
+                            ref r @ ChanRoute::Catalog {
+                                board_code: ref cur_b,
+                                ..
+                            },
+                        )) => {
+                            let same = cur_b.eq_ignore_ascii_case(&clean_board);
+                            (self.route_site_id(r), same)
+                        }
+                        _ => (self.settings.site_registry.default_site.clone(), false),
                     };
-                    let new_title = format!("/{}/ - Catalog", clean_board);
+                    let new_title = self
+                        .format_site_tab_title(&site_id, &format!("/{}/ - Catalog", clean_board));
                     let new_route = ChanRoute::Catalog {
                         board_code: clean_board,
-                        site,
+                        site: site_id.as_str().to_string(),
                     };
                     let new_kind = TabKind::View(new_route.clone());
                     out.route_updates.push(RouteInPlaceUpdate {
@@ -718,13 +722,15 @@ impl ChanCore {
                         PluginTask::none()
                     }
                 } else {
-                    let new_title = format!("/{}/ - Catalog", clean_board);
+                    let site_id = self.settings.site_registry.default_site.clone();
+                    let new_title = self
+                        .format_site_tab_title(&site_id, &format!("/{}/ - Catalog", clean_board));
                     out.nav_actions.push((
                         None,
                         NavAction::OpenNew {
                             route: ChanRoute::Catalog {
                                 board_code: clean_board,
-                                site: self.settings.default_site_config().name.clone(),
+                                site: site_id.as_str().to_string(),
                             },
                             title: new_title,
                         },
@@ -954,15 +960,23 @@ impl ChanCore {
             }
             CatalogMessage::Refresh => self.manual_refresh_active_tab(tabs, topo, out),
             CatalogMessage::BackToBoard => {
-                if let Some((active_id, TabKind::View(ChanRoute::Catalog { board_code, site }))) =
-                    Self::active_tab_kind(topo)
+                if let Some((
+                    active_id,
+                    TabKind::View(
+                        ref cur_route @ ChanRoute::Catalog {
+                            ref board_code, ..
+                        },
+                    ),
+                )) = Self::active_tab_kind(topo)
                 {
+                    let site_id = self.route_site_id(cur_route);
                     let clean_board = board_code.trim_matches('/').to_lowercase();
-                    let new_title = format!("/{}/ - Board", clean_board);
+                    let new_title = self
+                        .format_site_tab_title(&site_id, &format!("/{}/ - Board", clean_board));
                     let new_route = ChanRoute::Board {
                         board_code: clean_board,
                         page: 1,
-                        site,
+                        site: site_id.as_str().to_string(),
                     };
                     out.route_updates.push(RouteInPlaceUpdate {
                         tab_id: active_id,
@@ -1413,7 +1427,8 @@ impl ChanCore {
         let post_no = spec.post_no;
         let resolved_thread_no = spec.resolved_thread_no;
         let clean_b = ChanRepository::clean_board(spec.board_code);
-        let lookup_key = (clean_b.clone(), post_no);
+        let site_id = self.tab_site_id(topo, Some(tab_id));
+        let lookup_key = (site_id.clone(), clean_b.clone(), post_no);
         let route_matches = match Self::tab_kind(topo, tab_id) {
             Some(TabKind::View(ChanRoute::Thread {
                 board_code: ref cur_b,
@@ -1458,10 +1473,11 @@ impl ChanCore {
             _ => post_no,
         };
         if resolved_thread_no != post_no {
-            let new_title = match &result {
+            let base_title = match &result {
                 Ok(prep) => prep.thread.default_tab_title(&clean_b, resolved_thread_no),
                 Err(_) => format!("/{clean_b}/ - #{resolved_thread_no}"),
             };
+            let new_title = self.format_site_tab_title(&site_id, &base_title);
             tabs.entry_or_default(tab_id, is_private)
                 .set_last_auto_thread_title(Some(new_title.clone()));
             out.route_updates.push(RouteInPlaceUpdate {
@@ -1470,7 +1486,7 @@ impl ChanCore {
                     board_code: clean_b.clone(),
                     thread_no: resolved_thread_no,
                     title: String::new(),
-                    site: self.settings.default_site_config().name.clone(),
+                    site: site_id.as_str().to_string(),
                 },
                 new_title: Some(new_title),
                 record_history: false,

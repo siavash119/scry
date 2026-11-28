@@ -154,13 +154,9 @@ impl CatalogView {
         let teaser_row_h = metrics.teaser_row_h;
         let max_text_h = metrics.max_text_h;
 
-        let thumb_key = ctx.repo.peek_media(
-            ctx.is_private,
-            crate::model::repository::MediaQuery::CatalogThumbnail {
-                board: board_code,
-                thread,
-            },
-        );
+        let thumb_key = ctx
+            .repo
+            .peek_media(ctx.is_private, &thread.thumb_ref(board_code));
 
         let (tw, th, slot_h) = (metrics.thumb_w, metrics.thumb_h, metrics.slot_h);
 
@@ -200,20 +196,43 @@ impl CatalogView {
             .center_y(Length::Fixed(slot_h))
             .boxed();
 
-        // 2. Fixed single-line stats row: R: 123 / I: 45 + inline 📌 / 🔒 / MATCH
+        // 2. Fixed single-line stats row: optional `/board/` pill + R: 123 / I: 45 + inline 📌 / 🔒 / MATCH
+        let eff_board = thread.effective_board(board_code);
+        let is_multiboard = crate::model::api::BoardSpec::is_multiboard_code(board_code);
         let replies_count = thread.replies.unwrap_or(0);
         let images_count = thread.images.unwrap_or(0);
         let stats_text = format!("R: {} / I: {}", replies_count, images_count);
 
-        let mut stats_row = row![
+        let mut stats_row = row![].spacing(4).align_y(Alignment::Center);
+        if is_multiboard {
+            stats_row = stats_row.push(
+                container(
+                    text(format!("/{eff_board}/"))
+                        .size((s_stats - 1.0).max(8.0))
+                        .color(p.accent)
+                        .wrapping(Wrapping::None),
+                )
+                .padding([1, 4])
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.bg_input.into()),
+                    border: iced::Border {
+                        color: p.border_subtle,
+                        width: 1.0,
+                        radius: 2.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .boxed(),
+            );
+        }
+        stats_row = stats_row.push(
             text(stats_text)
                 .size(s_stats)
                 .color(p.text_muted)
                 .wrapping(Wrapping::None)
                 .ellipsis(Ellipsis::End)
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center);
+                .boxed(),
+        );
 
         if thread.is_sticky() {
             stats_row = stats_row.push(text("📌").size(10).wrapping(Wrapping::None).boxed());
@@ -355,11 +374,12 @@ impl CatalogView {
             .clip(true);
 
         let thread_no = thread.no;
-        let b_code = board_code.to_string();
-        let open_title = format!("/{}/ - {}", board_code, thread.display_title());
+        let card_item_key = thread.stream_item_key(board_code);
+        let b_code = eff_board.to_string();
+        let open_title = format!("/{}/ - {}", eff_board, thread.display_title());
 
         let card_container = container(card_content)
-            .id(catalog_thread_card_id(thread_no))
+            .id(catalog_thread_card_id(card_item_key))
             .padding(8)
             .width(Length::Fixed(CATALOG_CARD_OUTER_W))
             .clip(true)

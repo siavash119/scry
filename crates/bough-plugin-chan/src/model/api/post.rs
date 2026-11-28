@@ -1,4 +1,4 @@
-use crate::model::api::endpoint::ChanSite;
+use crate::model::api::endpoint::{ChanSite, SiteId};
 use serde::{Deserialize, Serialize};
 
 /// Non-sentinel high bit tag encoding FoolFuuka `ArchiveSubpost` (`subnum > 0`) stream item keys
@@ -95,6 +95,379 @@ fn is_zero_u64(v: &u64) -> bool {
 
 fn is_false(v: &bool) -> bool {
     !*v
+}
+
+/// Self-describing media lookup handle replacing multi-variant `MediaQuery` on `ChanRepository::peek_media`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum MediaRef {
+    #[default]
+    Empty,
+    ThreadThumbnail {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        site: Option<SiteId>,
+        board: String,
+        thread_no: u64,
+        post_time: u64,
+        thumb_stem: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fallback_orig_filename: Option<String>,
+    },
+    ThreadOriginal {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        site: Option<SiteId>,
+        board: String,
+        thread_no: u64,
+        post_time: u64,
+        filename: String,
+    },
+    BoardThumbnail {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        site: Option<SiteId>,
+        board: String,
+        post_time: u64,
+        thumb_stem: String,
+    },
+    BoardOriginal {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        site: Option<SiteId>,
+        board: String,
+        op_time: u64,
+        filename: String,
+    },
+    CatalogThumbnail {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        site: Option<SiteId>,
+        board: String,
+        thread_no: u64,
+        post_time: u64,
+        thumb_stem: String,
+    },
+    Flag {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        site: Option<SiteId>,
+        flag_id: String,
+    },
+}
+
+impl MediaRef {
+    pub const fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
+    pub fn site(&self) -> Option<&SiteId> {
+        match self {
+            Self::Empty => None,
+            Self::ThreadThumbnail { site, .. }
+            | Self::ThreadOriginal { site, .. }
+            | Self::BoardThumbnail { site, .. }
+            | Self::BoardOriginal { site, .. }
+            | Self::CatalogThumbnail { site, .. }
+            | Self::Flag { site, .. } => site.as_ref(),
+        }
+    }
+
+    pub fn flag(site: Option<SiteId>, code_or_path: &str) -> Self {
+        let slug = sanitize_flag_id(code_or_path);
+        if slug.is_empty() {
+            Self::Empty
+        } else {
+            Self::Flag {
+                site,
+                flag_id: slug,
+            }
+        }
+    }
+}
+
+/// Sanitizes a country code (`"US"`) or LynxChan relative flag path (`"/.static/flags/us.png"`,
+/// `"/{board}/flags/custom"`) into a filesystem-safe stem without extension.
+pub fn sanitize_flag_id(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('/');
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let without_static = trimmed
+        .strip_prefix(".static/flags/")
+        .unwrap_or(trimmed);
+    let without_ext = without_static
+        .strip_suffix(".png")
+        .or_else(|| without_static.strip_suffix(".gif"))
+        .or_else(|| without_static.strip_suffix(".jpg"))
+        .or_else(|| without_static.strip_suffix(".webp"))
+        .unwrap_or(without_static);
+    let mut out = String::with_capacity(without_ext.len());
+    for ch in without_ext.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            out.push(ch.to_ascii_lowercase());
+        } else if ch == '/' && !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    out.trim_matches('_').to_string()
+}
+
+fn normalize_dot_ext(ext: &str) -> String {
+    let trimmed = ext.trim();
+    if trimmed.is_empty() {
+        ".jpg".to_string()
+    } else if trimmed.starts_with('.') {
+        trimmed.to_ascii_lowercase()
+    } else {
+        format!(".{}", trimmed.to_ascii_lowercase())
+    }
+}
+
+fn hash_file_id_to_u64(file_id: &str) -> u64 {
+    if let Ok(parsed) = file_id.parse::<u64>() {
+        return parsed;
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in file_id.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    (h & 0x001F_FFFF_FFFF_FFFF).max(1)
+}
+
+/// Normalized per-file attachment (`0..N` on [`Post`]) unifying 4chan `{tim}{ext}` single-file
+/// posts and LynxChan SHA-256 `files: File[]` multi-attachment posts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostAttachment {
+    pub index: usize,
+    pub file_id: String,
+    pub filename: String,
+    pub ext: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+    pub fsize: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub w: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tn_w: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tn_h: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub md5: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub spoiler: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_thumb_url: Option<String>,
+    #[serde(default)]
+    pub thumb: MediaRef,
+    #[serde(default)]
+    pub original: MediaRef,
+}
+
+impl PostAttachment {
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_lynxchan_sha256(
+        site_id: &SiteId,
+        board: &str,
+        thread_no: u64,
+        post_time: u64,
+        index: usize,
+        sha256: &str,
+        filename: &str,
+        ext: &str,
+        mime: Option<String>,
+        fsize: u64,
+        w: Option<u32>,
+        h: Option<u32>,
+        tn_w: Option<u32>,
+        tn_h: Option<u32>,
+        spoiler: bool,
+        remote_url: String,
+        remote_thumb_url: String,
+    ) -> Self {
+        let clean_board = board.trim_matches('/').to_lowercase();
+        let dot_ext = normalize_dot_ext(ext);
+        let orig_fname = format!("{sha256}{dot_ext}");
+        let thumb_stem = format!("t_{sha256}");
+        let fallback_orig = matches!(
+            dot_ext.as_str(),
+            ".jpg" | ".jpeg" | ".png" | ".gif" | ".webp" | ".bmp"
+        )
+        .then(|| orig_fname.clone());
+        Self {
+            index,
+            file_id: sha256.to_string(),
+            filename: filename.to_string(),
+            ext: dot_ext,
+            mime,
+            fsize,
+            w,
+            h,
+            tn_w,
+            tn_h,
+            md5: None,
+            sha256: Some(sha256.to_string()),
+            spoiler,
+            remote_url: Some(remote_url),
+            remote_thumb_url: Some(remote_thumb_url),
+            thumb: MediaRef::ThreadThumbnail {
+                site: Some(site_id.clone()),
+                board: clean_board.clone(),
+                thread_no,
+                post_time,
+                thumb_stem,
+                fallback_orig_filename: fallback_orig,
+            },
+            original: MediaRef::ThreadOriginal {
+                site: Some(site_id.clone()),
+                board: clean_board,
+                thread_no,
+                post_time,
+                filename: orig_fname,
+            },
+        }
+    }
+
+    pub fn original_filename(&self) -> String {
+        format!("{}{}", self.file_id, normalize_dot_ext(&self.ext))
+    }
+
+    pub fn thumb_stem(&self) -> String {
+        if self.sha256.is_some() {
+            format!("t_{}", self.file_id)
+        } else {
+            format!("{}s", self.file_id)
+        }
+    }
+
+    pub fn is_video(&self) -> bool {
+        matches!(
+            self.ext.to_ascii_lowercase().as_str(),
+            ".webm" | ".mp4"
+        )
+    }
+
+    pub fn is_audio(&self) -> bool {
+        matches!(
+            self.ext.to_ascii_lowercase().as_str(),
+            ".ogg" | ".mp3" | ".flac" | ".wav"
+        )
+    }
+
+    pub fn is_raster_fallback_thumb(&self) -> bool {
+        matches!(
+            self.ext.to_ascii_lowercase().as_str(),
+            ".jpg" | ".jpeg" | ".png" | ".gif" | ".webp" | ".bmp"
+        )
+    }
+
+    pub fn thread_thumb_ref(
+        &self,
+        site: Option<SiteId>,
+        board: &str,
+        thread_no: u64,
+        post_time: u64,
+    ) -> MediaRef {
+        MediaRef::ThreadThumbnail {
+            site,
+            board: board.trim_matches('/').to_lowercase(),
+            thread_no,
+            post_time,
+            thumb_stem: self.thumb_stem(),
+            fallback_orig_filename: self
+                .is_raster_fallback_thumb()
+                .then(|| self.original_filename()),
+        }
+    }
+
+    pub fn thread_original_ref(
+        &self,
+        site: Option<SiteId>,
+        board: &str,
+        thread_no: u64,
+        post_time: u64,
+    ) -> MediaRef {
+        MediaRef::ThreadOriginal {
+            site,
+            board: board.trim_matches('/').to_lowercase(),
+            thread_no,
+            post_time,
+            filename: self.original_filename(),
+        }
+    }
+
+    pub fn board_thumb_ref(
+        &self,
+        site: Option<SiteId>,
+        board: &str,
+        post_time: u64,
+    ) -> MediaRef {
+        MediaRef::BoardThumbnail {
+            site,
+            board: board.trim_matches('/').to_lowercase(),
+            post_time,
+            thumb_stem: self.thumb_stem(),
+        }
+    }
+
+    pub fn board_original_ref(
+        &self,
+        site: Option<SiteId>,
+        board: &str,
+        op_time: u64,
+    ) -> MediaRef {
+        MediaRef::BoardOriginal {
+            site,
+            board: board.trim_matches('/').to_lowercase(),
+            op_time,
+            filename: self.original_filename(),
+        }
+    }
+
+    pub fn stamp_context(
+        &mut self,
+        site: Option<SiteId>,
+        board: &str,
+        thread_no: u64,
+        post_time: u64,
+    ) {
+        self.thumb = self.thread_thumb_ref(site.clone(), board, thread_no, post_time);
+        self.original = self.thread_original_ref(site, board, thread_no, post_time);
+    }
+
+    pub fn resolved_original_url(&self, site: &ChanSite, board: &str) -> String {
+        if let Some(ref u) = self.remote_url
+            && !u.is_empty()
+        {
+            return site.resolve_media_or_static_url(u);
+        }
+        if let Ok(tim) = self.file_id.parse::<u64>() {
+            site.image_url(board, tim, &self.ext)
+        } else {
+            site.media_filename_url(board, &self.original_filename())
+        }
+    }
+
+    pub fn resolved_thumb_url(
+        &self,
+        site: &ChanSite,
+        board: &str,
+        custom_spoiler: Option<u8>,
+    ) -> String {
+        if let Some(ref u) = self.remote_thumb_url
+            && !u.is_empty()
+        {
+            return site.resolve_media_or_static_url(u);
+        }
+        if self.spoiler {
+            return site.spoiler_url(custom_spoiler);
+        }
+        if let Ok(tim) = self.file_id.parse::<u64>() {
+            site.thumbnail_url(board, tim)
+        } else {
+            site.media_filename_url(board, &format!("{}.jpg", self.thumb_stem()))
+        }
+    }
 }
 
 /// Preserved `(board_code, thread_no, post_no)` target extracted from an HTML `<a href="…">`
@@ -196,6 +569,14 @@ pub struct Post {
     pub archive_media_unavailable: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quote_targets: Vec<QuoteLinkTarget>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<PostAttachment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_id: Option<SiteId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_board: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flag_url_override: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -288,6 +669,14 @@ struct PostWire {
     archive_media_unavailable: bool,
     #[serde(default)]
     quote_targets: Vec<QuoteLinkTarget>,
+    #[serde(default)]
+    attachments: Vec<PostAttachment>,
+    #[serde(default)]
+    site_id: Option<SiteId>,
+    #[serde(default)]
+    origin_board: Option<String>,
+    #[serde(default)]
+    flag_url_override: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for Post {
@@ -301,7 +690,7 @@ impl<'de> Deserialize<'de> for Post {
         {
             wire.quote_targets = extract_html_quote_targets(com);
         }
-        Ok(Post {
+        let mut post = Post {
             no: wire.no,
             subnum: wire.subnum,
             resto: wire.resto,
@@ -347,7 +736,15 @@ impl<'de> Deserialize<'de> for Post {
             archive_source_domain: wire.archive_source_domain,
             archive_media_unavailable: wire.archive_media_unavailable,
             quote_targets: wire.quote_targets,
-        })
+            attachments: wire.attachments,
+            site_id: wire.site_id,
+            origin_board: wire.origin_board,
+            flag_url_override: wire.flag_url_override,
+        };
+        if !post.attachments.is_empty() && post.ext.is_none() {
+            post.sync_legacy_fields_from_primary_attachment();
+        }
+        Ok(post)
     }
 }
 
@@ -666,13 +1063,202 @@ impl Post {
         self.deleted.map(|d| d != 0).unwrap_or(false)
     }
 
-    /// True if post contains an uploaded image/file.
+    /// True if post contains at least one uploaded attachment/file.
     pub fn has_file(&self) -> bool {
-        self.tim.is_some() && self.ext.is_some() && self.filedeleted.unwrap_or(0) == 0
+        (!self.attachments.is_empty() || (self.tim.is_some() && self.ext.is_some()))
+            && self.filedeleted.unwrap_or(0) == 0
+    }
+
+    /// Mirrors `attachments[0]` metadata onto legacy single-file `Post` fields so views and
+    /// helpers inspecting `tim`/`ext`/`filename`/`fsize`/`w`/`h`/`tn_w`/`tn_h`/`spoiler` work
+    /// transparently for LynxChan multi-attachment posts.
+    pub fn sync_legacy_fields_from_primary_attachment(&mut self) {
+        let Some(first) = self.attachments.first() else {
+            return;
+        };
+        if self.tim.is_none() {
+            self.tim = Some(hash_file_id_to_u64(&first.file_id));
+        }
+        if self.filename.is_none() && !first.filename.is_empty() {
+            self.filename = Some(first.filename.clone());
+        }
+        if self.ext.is_none() && !first.ext.is_empty() {
+            self.ext = Some(first.ext.clone());
+        }
+        if self.fsize.is_none() && first.fsize > 0 {
+            self.fsize = Some(first.fsize);
+        }
+        if self.w.is_none() {
+            self.w = first.w;
+        }
+        if self.h.is_none() {
+            self.h = first.h;
+        }
+        if self.tn_w.is_none() {
+            self.tn_w = first.tn_w;
+        }
+        if self.tn_h.is_none() {
+            self.tn_h = first.tn_h;
+        }
+        if self.md5.is_none() {
+            self.md5 = first.md5.clone();
+        }
+        if self.spoiler.is_none() && first.spoiler {
+            self.spoiler = Some(1);
+        }
+    }
+
+    /// Returns all normalized [`PostAttachment`]s (`0..N`) on this post, synthesizing a single
+    /// [`PostAttachment`] when `self.attachments` was left empty on a 4chan/struct-literal post.
+    pub fn effective_attachments(&self) -> std::borrow::Cow<'_, [PostAttachment]> {
+        if self.filedeleted.unwrap_or(0) != 0 {
+            return std::borrow::Cow::Borrowed(&[]);
+        }
+        if !self.attachments.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.attachments);
+        }
+        let (Some(tim), Some(ext)) = (self.tim, self.ext.as_deref()) else {
+            return std::borrow::Cow::Borrowed(&[]);
+        };
+        let dot_ext = normalize_dot_ext(ext);
+        let thread_no = if self.resto == 0 { self.no } else { self.resto };
+        let board = self.origin_board.as_deref().unwrap_or("");
+        let mut att = PostAttachment {
+            index: 0,
+            file_id: tim.to_string(),
+            filename: self
+                .clean_filename()
+                .or_else(|| self.filename.clone())
+                .unwrap_or_default(),
+            ext: dot_ext,
+            mime: None,
+            fsize: self.fsize.unwrap_or(0),
+            w: self.w,
+            h: self.h,
+            tn_w: self.tn_w,
+            tn_h: self.tn_h,
+            md5: self.md5.clone(),
+            sha256: None,
+            spoiler: self.is_spoiler(),
+            remote_url: self.archive_media_url.clone(),
+            remote_thumb_url: self.archive_thumb_url.clone(),
+            thumb: MediaRef::Empty,
+            original: MediaRef::Empty,
+        };
+        if !board.is_empty() && thread_no > 0 {
+            att.stamp_context(self.site_id.clone(), board, thread_no, self.time);
+        }
+        std::borrow::Cow::Owned(vec![att])
+    }
+
+    pub fn effective_board<'a>(&'a self, fallback_board: &'a str) -> &'a str {
+        self.origin_board
+            .as_deref()
+            .filter(|b| !b.is_empty())
+            .unwrap_or(fallback_board)
+    }
+
+    /// Stamps `(site_id, board, thread_no)` context onto this post and all its [`PostAttachment`]s.
+    pub fn stamp_context(&mut self, site_id: &SiteId, board: &str, thread_no: u64) {
+        let clean_b = board.trim_matches('/').to_lowercase();
+        self.site_id = Some(site_id.clone());
+        if self.origin_board.as_deref().is_none_or(str::is_empty) && !clean_b.is_empty() {
+            self.origin_board = Some(clean_b.clone());
+        }
+        if self.attachments.is_empty() && self.has_file() {
+            self.attachments = self.effective_attachments().into_owned();
+        }
+        let eff_b = self
+            .origin_board
+            .clone()
+            .unwrap_or(clean_b);
+        for att in &mut self.attachments {
+            att.stamp_context(Some(site_id.clone()), &eff_b, thread_no, self.time);
+        }
+    }
+
+    /// Primary attachment thumbnail [`MediaRef`] for `(board, thread_no)`.
+    pub fn thread_thumb_ref(&self, board: &str, thread_no: u64) -> MediaRef {
+        let eff_b = self.effective_board(board);
+        if let Some(first) = self.attachments.first() {
+            if !first.thumb.is_empty()
+                && matches!(
+                    &first.thumb,
+                    MediaRef::ThreadThumbnail {
+                        board: b,
+                        thread_no: t,
+                        ..
+                    } if !b.is_empty() && *t > 0
+                )
+            {
+                return first.thumb.clone();
+            }
+            return first.thread_thumb_ref(self.site_id.clone(), eff_b, thread_no, self.time);
+        }
+        self.effective_attachments()
+            .first()
+            .map(|a| a.thread_thumb_ref(self.site_id.clone(), eff_b, thread_no, self.time))
+            .unwrap_or(MediaRef::Empty)
+    }
+
+    /// Primary attachment original [`MediaRef`] for `(board, thread_no)`.
+    pub fn thread_original_ref(&self, board: &str, thread_no: u64) -> MediaRef {
+        let eff_b = self.effective_board(board);
+        if let Some(first) = self.attachments.first() {
+            if !first.original.is_empty()
+                && matches!(
+                    &first.original,
+                    MediaRef::ThreadOriginal {
+                        board: b,
+                        thread_no: t,
+                        ..
+                    } if !b.is_empty() && *t > 0
+                )
+            {
+                return first.original.clone();
+            }
+            return first.thread_original_ref(self.site_id.clone(), eff_b, thread_no, self.time);
+        }
+        self.effective_attachments()
+            .first()
+            .map(|a| a.thread_original_ref(self.site_id.clone(), eff_b, thread_no, self.time))
+            .unwrap_or(MediaRef::Empty)
+    }
+
+    /// Primary attachment board-index thumbnail [`MediaRef`].
+    pub fn board_thumb_ref(&self, board: &str) -> MediaRef {
+        let eff_b = self.effective_board(board);
+        self.effective_attachments()
+            .first()
+            .map(|a| a.board_thumb_ref(self.site_id.clone(), eff_b, self.time))
+            .unwrap_or(MediaRef::Empty)
+    }
+
+    /// Primary attachment board-index original [`MediaRef`].
+    pub fn board_original_ref(&self, board: &str, op_time: u64) -> MediaRef {
+        let eff_b = self.effective_board(board);
+        self.effective_attachments()
+            .first()
+            .map(|a| a.board_original_ref(self.site_id.clone(), eff_b, op_time))
+            .unwrap_or(MediaRef::Empty)
+    }
+
+    /// Poster flag [`MediaRef`] if a country or custom board flag is present.
+    pub fn flag_ref(&self) -> Option<MediaRef> {
+        let raw = self
+            .flag_url_override
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.country.as_deref().filter(|s| !s.is_empty()))?;
+        let r = MediaRef::flag(self.site_id.clone(), raw);
+        (!r.is_empty()).then_some(r)
     }
 
     /// True if the post file is a video format (e.g. .webm or .mp4).
     pub fn is_video(&self) -> bool {
+        if let Some(first) = self.attachments.first() {
+            return first.is_video();
+        }
         self.ext
             .as_deref()
             .map(|e| e.eq_ignore_ascii_case(".webm") || e.eq_ignore_ascii_case(".mp4"))
@@ -681,6 +1267,9 @@ impl Post {
 
     /// True if the post file is specifically a WebM.
     pub fn is_webm(&self) -> bool {
+        if let Some(first) = self.attachments.first() {
+            return first.ext.eq_ignore_ascii_case(".webm");
+        }
         self.ext
             .as_deref()
             .map(|e| e.eq_ignore_ascii_case(".webm"))
@@ -690,6 +1279,7 @@ impl Post {
     /// True if post file is flagged as a spoiler.
     pub fn is_spoiler(&self) -> bool {
         self.spoiler.unwrap_or(0) == 1
+            || self.attachments.first().is_some_and(|a| a.spoiler)
     }
 
     /// True if post or thread is archived.
@@ -697,35 +1287,48 @@ impl Post {
         self.archived == Some(1)
     }
 
-    /// Full-size file URL on the specified site (preferring `archive_media_url` when present).
+    /// Full-size file URL on the specified site (preferring `archive_media_url` / `attachments[0]` when present).
     pub fn image_url(&self, site: &ChanSite, board: &str) -> Option<String> {
         if let Some(ref url) = self.archive_media_url
             && !url.is_empty()
         {
             return Some(url.clone());
         }
+        let eff_b = self.effective_board(board);
+        if let Some(first) = self.attachments.first() {
+            return Some(first.resolved_original_url(site, eff_b));
+        }
         let tim = self.tim?;
         let ext = self.ext.as_deref()?;
-        Some(site.image_url(board, tim, ext))
+        Some(site.image_url(eff_b, tim, ext))
     }
 
-    /// Thumbnail image URL on the specified site (preferring `archive_thumb_url` when present).
+    /// Thumbnail image URL on the specified site (preferring `archive_thumb_url` / `attachments[0]` when present).
     pub fn thumbnail_url(&self, site: &ChanSite, board: &str) -> Option<String> {
         if let Some(ref url) = self.archive_thumb_url
             && !url.is_empty()
         {
             return Some(url.clone());
         }
+        let eff_b = self.effective_board(board);
+        if let Some(first) = self.attachments.first() {
+            return Some(first.resolved_thumb_url(site, eff_b, self.custom_spoiler));
+        }
         let tim = self.tim?;
         if self.is_spoiler() {
             Some(site.spoiler_url(self.custom_spoiler))
         } else {
-            Some(site.thumbnail_url(board, tim))
+            Some(site.thumbnail_url(eff_b, tim))
         }
     }
 
-    /// Country flag icon URL if present.
+    /// Country or custom board flag icon URL if present.
     pub fn flag_url(&self, site: &ChanSite) -> Option<String> {
+        if let Some(ref u) = self.flag_url_override
+            && !u.is_empty()
+        {
+            return Some(site.resolve_media_or_static_url(u));
+        }
         self.country.as_deref().map(|code| site.country_flag_url(code))
     }
 
@@ -997,6 +1600,19 @@ impl Thread {
         self.posts.first().filter(|p| p.is_op())
     }
 
+    /// Stamps `(site_id, default_board, thread_no)` context onto all posts and attachments in this thread.
+    pub fn stamp_context(&mut self, site_id: &SiteId, default_board: &str, fallback_thread_no: u64) {
+        let resolved_tno = self
+            .posts
+            .first()
+            .map(|p| if p.resto == 0 { p.no } else { p.resto })
+            .filter(|&n| n > 0)
+            .unwrap_or(fallback_thread_no);
+        for p in &mut self.posts {
+            p.stamp_context(site_id, default_board, resolved_tno);
+        }
+    }
+
     /// Formats the canonical auto-generated default tab title (`"/{board}/ - {op.tab_title()}"`),
     /// matching the untruncated default title used when opening threads from Board Index or Catalog views.
     pub fn default_tab_title(&self, board_code: &str, fallback_thread_no: u64) -> String {
@@ -1098,6 +1714,9 @@ pub fn merge_thread_posts(existing: &Thread, remote: &Thread) -> Thread {
                 }
                 if existing_post.filedeleted == Some(1) && updated.filedeleted.is_none() {
                     updated.filedeleted = Some(1);
+                }
+                if updated.attachments.is_empty() && !existing_post.attachments.is_empty() {
+                    updated.attachments = existing_post.attachments.clone();
                 }
                 if updated.tim.is_none() && existing_post.tim.is_some() {
                     updated.tim = existing_post.tim;
@@ -1288,18 +1907,29 @@ fn parse_quote_href_target(raw_href: &str) -> Option<QuoteLinkTarget> {
         .filter(|s| !s.is_empty())
         .collect();
 
-    let [board_raw, "thread", thread_str, ..] = segs.as_slice() else {
+    let [board_raw, kind_seg, thread_str, ..] = segs.as_slice() else {
         return None;
     };
+    if !kind_seg.eq_ignore_ascii_case("thread")
+        && !kind_seg.eq_ignore_ascii_case("res")
+        && !kind_seg.eq_ignore_ascii_case("last")
+    {
+        return None;
+    }
     let board_code = board_raw.to_ascii_lowercase();
     if board_code.is_empty()
+        || board_code.len() > 32
         || !board_code
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
     {
         return None;
     }
-    let thread_no = thread_str.parse::<u64>().ok().filter(|&n| n > 0)?;
+    let clean_thread_str = thread_str
+        .strip_suffix(".html")
+        .or_else(|| thread_str.strip_suffix(".json"))
+        .unwrap_or(thread_str);
+    let thread_no = clean_thread_str.parse::<u64>().ok().filter(|&n| n > 0)?;
     let post_no = frag_opt
         .and_then(|frag| {
             let stripped = frag
@@ -1359,9 +1989,147 @@ pub fn extract_html_quote_targets(raw_html: &str) -> Vec<QuoteLinkTarget> {
     out
 }
 
-/// Cleans raw 4chan HTML comment into formatted text with newlines and all HTML entities decoded.
+fn find_matching_span_end(html: &str, open_span_start: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut i = open_span_start;
+    let bytes = html.as_bytes();
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let rem = html.get(i..).unwrap_or("");
+            if rem.starts_with("<span ") || rem.starts_with("<span>") || rem.starts_with("<SPAN ") || rem.starts_with("<SPAN>") {
+                depth += 1;
+                if let Some(gt) = rem.find('>') {
+                    i += gt + 1;
+                    continue;
+                }
+            } else if rem.starts_with("</span>") || rem.starts_with("</SPAN>") {
+                depth = depth.saturating_sub(1);
+                i += 7;
+                if depth == 0 {
+                    return Some(i);
+                }
+                continue;
+            }
+        }
+        let ch_len = html.get(i..).and_then(|s| s.chars().next()).map_or(1, char::len_utf8);
+        i += ch_len;
+    }
+    None
+}
+
+fn unmangle_lynxchan_urls_in_html(html: &str) -> String {
+    if !html.contains("&#8216;") && !html.contains('\u{2018}') {
+        return html.to_string();
+    }
+    let mut out = String::with_capacity(html.len());
+    let mut idx = 0usize;
+    while idx < html.len() {
+        let rem = match html.get(idx..) {
+            Some(r) => r,
+            None => break,
+        };
+        let next_http = match (rem.find("http://"), rem.find("https://")) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let Some(rel) = next_http else {
+            out.push_str(rem);
+            break;
+        };
+        out.push_str(&rem[..rel]);
+        let url_rem = &rem[rel..];
+        let url_len: usize = url_rem
+            .chars()
+            .take_while(|c| !c.is_whitespace() && *c != '"' && *c != '\'' && *c != '<' && *c != '>')
+            .map(char::len_utf8)
+            .sum();
+        let raw_url = &url_rem[..url_len];
+        let restored = raw_url.replace("&#8216;", "'").replace('\u{2018}', "'");
+        out.push_str(&restored);
+        idx += rel + url_len;
+    }
+    out
+}
+
+/// Normalizes LynxChan `markdown` HTML before storage/rendering:
+/// - Collapses KaTeX `<span class="katex">` MathML + `aria-hidden="true"` subtrees to a single
+///   LaTeX `<annotation>` (or single visible formula) so formulas never triple-render.
+/// - Strips any remaining `<span ... aria-hidden="true">...</span>` subtrees.
+/// - Restores LynxChan's `&#8216;` apostrophe mangling inside `http://`/`https://` URLs back to ASCII `'`.
+pub fn sanitize_markup_for_lynxchan(raw_html: &str) -> String {
+    let mut current = unmangle_lynxchan_urls_in_html(raw_html);
+
+    if current.contains("katex") {
+        let mut collapsed = String::with_capacity(current.len());
+        let mut cursor = 0usize;
+        while let Some(rem) = current.get(cursor..) {
+            let Some(rel_katex) = rem.find("<span class=\"katex\"") else {
+                collapsed.push_str(rem);
+                break;
+            };
+            let span_start = cursor + rel_katex;
+            collapsed.push_str(&rem[..rel_katex]);
+            if let Some(span_end) = find_matching_span_end(&current, span_start) {
+                let subtree = &current[span_start..span_end];
+                if let Some(ann_pos) = subtree.find("<annotation")
+                    && let Some(after_ann_open) = subtree.get(ann_pos..).and_then(|s| s.find('>').map(|g| ann_pos + g + 1))
+                    && let Some(ann_close_rel) = subtree.get(after_ann_open..).and_then(|s| s.find("</annotation>"))
+                {
+                    collapsed.push_str(&subtree[after_ann_open..after_ann_open + ann_close_rel]);
+                } else {
+                    collapsed.push_str(subtree);
+                }
+                cursor = span_end;
+            } else {
+                collapsed.push_str(&current[span_start..]);
+                break;
+            }
+        }
+        current = collapsed;
+    }
+
+    if current.contains("aria-hidden=\"true\"") {
+        let mut stripped = String::with_capacity(current.len());
+        let mut cursor = 0usize;
+        while let Some(rem) = current.get(cursor..) {
+            let Some(rel_span) = rem.find("<span ") else {
+                stripped.push_str(rem);
+                break;
+            };
+            let span_start = cursor + rel_span;
+            let span_rem = &current[span_start..];
+            let open_tag_end = span_rem.find('>').unwrap_or(0);
+            let open_tag = &span_rem[..=open_tag_end.min(span_rem.len().saturating_sub(1))];
+            if open_tag.contains("aria-hidden=\"true\"")
+                && let Some(span_end) = find_matching_span_end(&current, span_start)
+            {
+                stripped.push_str(&rem[..rel_span]);
+                cursor = span_end;
+                continue;
+            }
+            let advance = rel_span + 6;
+            stripped.push_str(&rem[..advance]);
+            cursor += advance;
+        }
+        current = stripped;
+    }
+
+    current
+}
+
+/// Cleans raw 4chan or LynxChan HTML comment into formatted text with newlines and all HTML entities decoded.
 pub fn clean_html_comment(raw: &str) -> String {
-    let formatted = raw
+    let normalized = if raw.contains("katex")
+        || raw.contains("aria-hidden=\"true\"")
+        || raw.contains("&#8216;")
+    {
+        std::borrow::Cow::Owned(sanitize_markup_for_lynxchan(raw))
+    } else {
+        std::borrow::Cow::Borrowed(raw)
+    };
+    let formatted = normalized
         .replace("<br>", "\n")
         .replace("<br/>", "\n")
         .replace("<br />", "\n")

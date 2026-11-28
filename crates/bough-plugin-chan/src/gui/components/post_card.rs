@@ -208,22 +208,13 @@ pub fn configure_post_card_media<Message>(
         CardMediaKind::StaticImage
     };
 
-    let thumb_key = ctx.repo.peek_media(
-        ctx.is_private,
-        crate::model::repository::MediaQuery::ThreadThumbnail {
-            board: board_code,
-            thread_no,
-            post,
-        },
-    );
+    let thumb_key = ctx
+        .repo
+        .peek_media(ctx.is_private, &post.thread_thumb_ref(board_code, thread_no));
     let full_key = if expansion_mode.is_expanded() && !is_video {
         ctx.repo.peek_media(
             ctx.is_private,
-            crate::model::repository::MediaQuery::ThreadOriginal {
-                board: board_code,
-                thread_no,
-                post,
-            },
+            &post.thread_original_ref(board_code, thread_no),
         )
     } else {
         None
@@ -354,9 +345,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
     }
 
     pub fn flag_from_ctx(mut self, ctx: ViewContext<'_, '_>) -> Self {
-        if let Some(code) = &self.post.country {
-            self.flag_handle = ctx.resolve_flag_handle(code);
-        }
+        self.flag_handle = ctx.resolve_post_flag_handle(self.post);
         self
     }
 

@@ -7,6 +7,7 @@ use std::time::Duration;
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
 
+use super::endpoint::{FOUR_CHAN_SITE_ID, SiteId};
 use super::post::Thread;
 use super::ApiError;
 
@@ -31,10 +32,19 @@ pub enum RequestPriority {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RateLimitOrigin {
     ChanSite,
+    Site(SiteId),
     ExternalArchive(String),
 }
 
 impl RateLimitOrigin {
+    pub fn for_site(site_id: &SiteId) -> Self {
+        if site_id == FOUR_CHAN_SITE_ID {
+            Self::ChanSite
+        } else {
+            Self::Site(site_id.clone())
+        }
+    }
+
     pub fn external_archive(domain: impl Into<String>) -> Self {
         let normalized = domain
             .into()
@@ -74,7 +84,7 @@ impl Default for RateLimitConfig {
 impl RateLimitConfig {
     pub fn api_params_for(&self, origin: &RateLimitOrigin) -> (Duration, f64) {
         match origin {
-            RateLimitOrigin::ChanSite => (
+            RateLimitOrigin::ChanSite | RateLimitOrigin::Site(_) => (
                 Duration::from_millis(self.chan_api_min_interval_ms.max(1)),
                 1.0,
             ),
@@ -92,7 +102,9 @@ impl RateLimitConfig {
 
     pub fn media_limit_for(&self, origin: &RateLimitOrigin) -> usize {
         let base = match origin {
-            RateLimitOrigin::ChanSite => self.chan_media_max_concurrent.max(1),
+            RateLimitOrigin::ChanSite | RateLimitOrigin::Site(_) => {
+                self.chan_media_max_concurrent.max(1)
+            }
             RateLimitOrigin::ExternalArchive(_) => self.archive_media_max_concurrent.max(1),
         };
         if self.enforce_rate_limits {

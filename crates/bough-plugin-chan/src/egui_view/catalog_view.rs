@@ -30,7 +30,7 @@ use crate::egui_view::{
     ui_toolbar_pill, ui_toolbar_refresh_button, ui_toolbar_toggle_button,
 };
 use crate::model::api::catalog::CatalogThread;
-use crate::model::repository::{ChanRepository, MediaQuery};
+use crate::model::repository::ChanRepository;
 use crate::model::session::CatalogSort;
 use crate::model::settings::GalleryLayoutMode;
 use crate::model::tab::ChanRoute;
@@ -172,11 +172,16 @@ pub fn ui_catalog_view(
             }
 
             let avail_w = ui.available_width().max(CATALOG_CARD_OUTER_WIDTH);
+            let card_keys: Vec<u64> = threads
+                .iter()
+                .map(|t| t.stream_item_key(board_code))
+                .collect();
             let card_heights: Vec<f32> = threads
                 .iter()
-                .map(|t| {
+                .enumerate()
+                .map(|(i, t)| {
                     if gallery_layout_mode == GalleryLayoutMode::Tight
-                        && let Some(&mh) = measured_map.get(&t.no)
+                        && let Some(&mh) = measured_map.get(&card_keys[i])
                     {
                         mh
                     } else {
@@ -203,7 +208,7 @@ pub fn ui_catalog_view(
                 &grid_layout,
                 6,
                 &mut scroll_plan,
-                |idx| threads[idx].no,
+                |idx| card_keys[idx],
                 |idx| card_heights[idx],
                 |row_ui, idx| {
                     let thread = threads[idx];
@@ -225,7 +230,7 @@ pub fn ui_catalog_view(
                         out_messages,
                     );
                     if rect.height() > 0.0 {
-                        newly_measured.push((thread.no, rect.height()));
+                        newly_measured.push((card_keys[idx], rect.height()));
                     }
                     rect
                 },
@@ -322,13 +327,7 @@ fn render_catalog_card(
             cui.spacing_mut().item_spacing.y = 4.0;
 
             // 1. Thumbnail Slot (`Tight` hugs proportional `th`; `Fixed` locks uniform `150x150` slot)
-            let thumb_key = repo.peek_media(
-                is_private,
-                MediaQuery::CatalogThumbnail {
-                    board: board_code,
-                    thread,
-                },
-            );
+            let thumb_key = repo.peek_media(is_private, &thread.thumb_ref(board_code));
             let (tw, th, slot_h) = (metrics.thumb_w, metrics.thumb_h, metrics.slot_h);
 
             let (slot_rect, _) = cui.allocate_exact_size(Vec2::new(inner_w, slot_h), Sense::hover());
@@ -373,7 +372,9 @@ fn render_catalog_card(
                 );
             }
 
-            // 2. Fixed single-line Stats row: R: X / I: Y + inline 📌 / 🔒 / MATCH
+            // 2. Fixed single-line Stats row: optional `/board/` pill + R: X / I: Y + inline 📌 / 🔒 / MATCH
+            let eff_board = thread.effective_board(board_code);
+            let is_multiboard = crate::model::api::BoardSpec::is_multiboard_code(board_code);
             let replies_count = thread.replies.unwrap_or(0);
             let images_count = thread.images.unwrap_or(0);
             let mut stats_text = format!("R: {replies_count} / I: {images_count}");
@@ -386,6 +387,18 @@ fn render_catalog_card(
 
             let (stats_rect, _) =
                 cui.allocate_exact_size(Vec2::new(inner_w, stats_h), Sense::hover());
+            let board_galley = is_multiboard.then(|| {
+                cui.fonts_mut(|f| {
+                    f.layout_no_wrap(
+                        format!("/{eff_board}/"),
+                        egui::FontId::proportional((s_stats - 1.0).max(8.0)),
+                        p.accent,
+                    )
+                })
+            });
+            let board_pill_w = board_galley
+                .as_ref()
+                .map_or(0.0, |g| (g.size().x + 6.0).ceil() + 4.0);
             let match_galley = is_matched.then(|| {
                 let fg = contrast_text_on_highlight(&p);
                 cui.fonts_mut(|f| {
@@ -399,7 +412,7 @@ fn render_catalog_card(
             let match_pill_w = match_galley
                 .as_ref()
                 .map_or(0.0, |g| (g.size().x + 8.0).ceil() + 4.0);
-            let avail_stats_w = (text_wrap_w - match_pill_w).max(40.0);
+            let avail_stats_w = (text_wrap_w - board_pill_w - match_pill_w).max(40.0);
 
             let mut stats_job = egui::text::LayoutJob::single_section(
                 stats_text,
@@ -413,11 +426,36 @@ fn render_catalog_card(
             stats_job.wrap.max_rows = 1;
             stats_job.wrap.overflow_character = Some('…');
             let stats_galley = cui.fonts_mut(|f| f.layout_job(stats_job));
-            let group_w = stats_galley.size().x + match_pill_w;
+            let group_w = board_pill_w + stats_galley.size().x + match_pill_w;
             let group_left = (stats_rect.center().x - group_w * 0.5).max(stats_rect.min.x);
+            let mut cursor_x = group_left;
+            if let Some(bg) = board_galley {
+                let pill_w = (bg.size().x + 6.0).ceil();
+                let pill_h = (bg.size().y + 2.0).ceil().min(stats_h);
+                let pill_rect = Rect::from_min_size(
+                    Pos2::new(cursor_x, stats_rect.center().y - pill_h * 0.5),
+                    Vec2::new(pill_w, pill_h),
+                );
+                cui.painter_at(stats_rect).rect(
+                    pill_rect,
+                    CornerRadius::same(2),
+                    p.bg_input,
+                    Stroke::new(1.0, p.border_subtle),
+                    egui::StrokeKind::Inside,
+                );
+                cui.painter_at(pill_rect).galley(
+                    Pos2::new(
+                        pill_rect.center().x - bg.size().x * 0.5,
+                        pill_rect.center().y - bg.size().y * 0.5,
+                    ),
+                    bg,
+                    p.accent,
+                );
+                cursor_x += pill_w + 4.0;
+            }
             let stats_y = stats_rect.min.y + ((stats_h - stats_galley.size().y) * 0.5).max(0.0);
             cui.painter_at(stats_rect).galley(
-                Pos2::new(group_left, stats_y),
+                Pos2::new(cursor_x, stats_y),
                 stats_galley.clone(),
                 p.text_muted,
             );
@@ -427,7 +465,7 @@ fn render_catalog_card(
                 let pill_h = (mg.size().y + 2.0).ceil().min(stats_h);
                 let pill_rect = Rect::from_min_size(
                     Pos2::new(
-                        (group_left + stats_galley.size().x + 4.0).min(stats_rect.max.x - pill_w),
+                        (cursor_x + stats_galley.size().x + 4.0).min(stats_rect.max.x - pill_w),
                         stats_rect.center().y - pill_h * 0.5,
                     ),
                     Vec2::new(pill_w, pill_h),
@@ -535,19 +573,20 @@ fn render_catalog_card(
             egui::StrokeKind::Inside,
         );
     }
-    let cid = egui_catalog_card_id(tab_id, thread.no);
+    let eff_board = thread.effective_board(board_code);
+    let cid = egui_catalog_card_id(tab_id, thread.stream_item_key(board_code));
     ui.ctx().data_mut(|d| d.insert_temp(cid, card_rect));
 
     if ui.rect_contains_pointer(card_rect) && !was_card_pointer_consumed(ui.ctx()) {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        let open_title = format!("/{board_code}/ - {}", thread.display_title());
+        let open_title = format!("/{eff_board}/ - {}", thread.display_title());
         if ui
             .ctx()
             .input(|i| i.pointer.button_clicked(PointerButton::Primary))
         {
             mark_card_pointer_consumed(ui.ctx());
             out_messages.push(Message::Catalog(CatalogMessage::OpenThread {
-                board_code: board_code.to_string(),
+                board_code: eff_board.to_string(),
                 thread_no: thread.no,
                 title: open_title,
             }));
@@ -563,7 +602,7 @@ fn render_catalog_card(
                 .input(|i| i.pointer.button_clicked(PointerButton::Middle))
             {
                 out_messages.push(Message::Catalog(CatalogMessage::OpenThreadBackground {
-                    board_code: board_code.to_string(),
+                    board_code: eff_board.to_string(),
                     thread_no: thread.no,
                     title: open_title,
                 }));

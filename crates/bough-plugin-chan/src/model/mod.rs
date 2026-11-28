@@ -11,8 +11,9 @@ pub mod session;
 pub mod settings;
 pub mod tab;
 
+pub use api::{MediaRef, PostAttachment};
 pub use repository::{
-    ChanRepository, CrossQuoteFetchOutcome, IngestionPhase, MaintenanceRepo, MediaQuery,
+    ChanRepository, CrossQuoteFetchOutcome, IngestionPhase, MaintenanceRepo,
     PreparedBoardData, PreparedCatalogData, PreparedMergedData, PreparedThreadData,
     PreparedThreadError, ScopedChanRepo,
 };
