@@ -953,12 +953,14 @@ fn handle_media_click_response(
     can_shift_zoom: bool,
     out: &mut CardMediaResponse,
 ) {
-    let has_text_selection = ctx
-        .plugin::<egui::text_selection::LabelSelectionState>()
-        .lock()
-        .has_selection();
+    let was_dragged = ctx.input(|i| {
+        i.pointer
+            .press_origin()
+            .zip(i.pointer.interact_pos())
+            .is_some_and(|(orig, cur)| orig.distance(cur) > 6.0)
+    });
     let pointer_clicked_inside = resp.hovered()
-        && !has_text_selection
+        && !was_dragged
         && ctx.input(|i| i.pointer.button_clicked(PointerButton::Primary));
     let pointer_secondary_clicked_inside =
         resp.hovered() && ctx.input(|i| i.pointer.button_clicked(PointerButton::Secondary));

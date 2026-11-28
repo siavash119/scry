@@ -126,6 +126,14 @@ impl ChanEguiTabCache {
         self.archive_stream.invalidate_measured_height(post_no);
     }
 
+    pub fn cancel_all_autoscrolls(&mut self) {
+        self.post_stream.autoscroll.cancel();
+        self.archive_stream.autoscroll.cancel();
+        self.board_autoscroll.cancel();
+        self.catalog_autoscroll.cancel();
+        self.gallery_autoscroll.cancel();
+    }
+
     pub fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
         match intent.scroller {
             StreamScrollerKind::Thread

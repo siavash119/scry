@@ -236,13 +236,37 @@ pub fn ui_settings_toggle_row(
     detail_width: f32,
     palette: &AppPalette,
 ) -> Option<bool> {
+    ui_settings_toggle_row_enabled(
+        ui,
+        label,
+        description,
+        is_checked,
+        true,
+        detail_width,
+        palette,
+    )
+}
+
+/// Renders a boolean checkbox setting row with explicit `enabled` interactivity state.
+pub fn ui_settings_toggle_row_enabled(
+    ui: &mut egui::Ui,
+    label: &str,
+    description: Option<&str>,
+    is_checked: bool,
+    enabled: bool,
+    detail_width: f32,
+    palette: &AppPalette,
+) -> Option<bool> {
     let mut val = is_checked;
     let state_label = if val { "Enabled" } else { "Disabled" };
     let changed = ui_settings_row(ui, label, description, detail_width, palette, |ui| {
-        ui.checkbox(&mut val, RichText::new(state_label).size(12.0))
-            .changed()
+        ui.add_enabled(
+            enabled,
+            egui::Checkbox::new(&mut val, RichText::new(state_label).size(12.0)),
+        )
+        .changed()
     });
-    changed.then_some(val)
+    (enabled && changed).then_some(val)
 }
 
 /// Outcome of rendering [`ui_settings_path_row_controls`].
@@ -710,13 +734,15 @@ pub fn render_settings_section_spec<M: Clone>(
                             label,
                             description,
                             value,
+                            enabled,
                             on_toggle,
                         } => {
-                            if let Some(next_val) = ui_settings_toggle_row(
+                            if let Some(next_val) = ui_settings_toggle_row_enabled(
                                 ui,
                                 label,
                                 description.as_deref(),
                                 *value,
+                                *enabled,
                                 detail_width,
                                 p,
                             ) {

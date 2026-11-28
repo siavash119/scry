@@ -75,6 +75,8 @@ pub struct AppSettings {
     pub auto_archive: bool,
     pub auto_update_threads: bool,
     pub auto_update_interval_secs: u64,
+    pub auto_scroll_at_bottom: bool,
+    pub auto_scroll_background_at_bottom: bool,
     pub post_font_size: u16,
     pub op_comment_max_height: f32,
     pub post_card_width_mode: PostCardWidthMode,
@@ -112,6 +114,10 @@ struct AppSettingsWire {
     auto_update_threads: bool,
     #[serde(default = "default_auto_update_interval_secs")]
     auto_update_interval_secs: u64,
+    #[serde(default = "default_true")]
+    auto_scroll_at_bottom: bool,
+    #[serde(default)]
+    auto_scroll_background_at_bottom: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     post_font_size: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -179,6 +185,8 @@ impl From<AppSettings> for AppSettingsWire {
             auto_archive: s.auto_archive,
             auto_update_threads: s.auto_update_threads,
             auto_update_interval_secs: s.auto_update_interval_secs,
+            auto_scroll_at_bottom: s.auto_scroll_at_bottom,
+            auto_scroll_background_at_bottom: s.auto_scroll_background_at_bottom,
             post_font_size: Some(AppSettings::clamp_post_font_size(s.post_font_size)),
             post_font_scale: None,
             op_comment_max_height: s.op_comment_max_height,
@@ -267,6 +275,8 @@ impl From<AppSettingsWire> for AppSettings {
             auto_archive: w.auto_archive,
             auto_update_threads: w.auto_update_threads,
             auto_update_interval_secs: w.auto_update_interval_secs,
+            auto_scroll_at_bottom: w.auto_scroll_at_bottom,
+            auto_scroll_background_at_bottom: w.auto_scroll_background_at_bottom,
             post_font_size,
             op_comment_max_height: w.op_comment_max_height,
             post_card_width_mode: w.post_card_width_mode,
@@ -396,6 +406,8 @@ impl Default for AppSettings {
             auto_archive: true,
             auto_update_threads: true,
             auto_update_interval_secs: DEFAULT_AUTO_UPDATE_INTERVAL_SECS,
+            auto_scroll_at_bottom: true,
+            auto_scroll_background_at_bottom: false,
             post_font_size: DEFAULT_POST_FONT_SIZE_PT,
             op_comment_max_height: DEFAULT_OP_COMMENT_MAX_HEIGHT,
             post_card_width_mode: PostCardWidthMode::Tight,
@@ -1638,6 +1650,19 @@ impl<C: CommentContent> ChanSettingsState<C> {
                 settings.auto_update_threads = !settings.auto_update_threads;
                 SettingsEffect::save()
             }
+            SettingsEdit::ToggleAutoScrollAtBottom => {
+                settings.auto_scroll_at_bottom = !settings.auto_scroll_at_bottom;
+                SettingsEffect::save()
+            }
+            SettingsEdit::ToggleAutoScrollBackgroundAtBottom => {
+                if settings.auto_scroll_at_bottom {
+                    settings.auto_scroll_background_at_bottom =
+                        !settings.auto_scroll_background_at_bottom;
+                    SettingsEffect::save()
+                } else {
+                    SettingsEffect::none()
+                }
+            }
             SettingsEdit::ToggleScreenshotSaveToArchive => {
                 settings.screenshot_save_to_archive = !settings.screenshot_save_to_archive;
                 SettingsEffect::save()
@@ -2430,6 +2455,8 @@ pub enum SettingsEdit {
     ResetStorageDirectoryToDefault,
     ToggleAutoArchive,
     ToggleAutoUpdate,
+    ToggleAutoScrollAtBottom,
+    ToggleAutoScrollBackgroundAtBottom,
     ToggleScreenshotSaveToArchive,
     ToggleScreenshotCopyToClipboard,
     ScreenshotStorageModeSelected(ScreenshotStorageMode),
@@ -2543,6 +2570,8 @@ pub enum SettingsMessage {
     OpenStorageDirectoryInFileManager,
     ToggleAutoArchive,
     ToggleAutoUpdate,
+    ToggleAutoScrollAtBottom,
+    ToggleAutoScrollBackgroundAtBottom,
     ToggleScreenshotSaveToArchive,
     ToggleScreenshotCopyToClipboard,
     ScreenshotStorageModeSelected(ScreenshotStorageMode),
@@ -3461,9 +3490,32 @@ fn build_general_section_spec(
                     SettingsMessage::ResetAutoUpdateInterval,
                 )),
             },
+            SettingsControlSpec::toggle_with_id(
+                "auto_scroll_at_bottom",
+                "Auto-Scroll at Bottom",
+                Some(
+                    "Automatically follow new replies when a thread refreshes while you are already at the bottom."
+                        .to_string(),
+                ),
+                settings.auto_scroll_at_bottom,
+                |_| SettingsMessage::ToggleAutoScrollAtBottom,
+            ),
+            SettingsControlSpec::toggle_with_id(
+                "auto_scroll_background_at_bottom",
+                "Auto-Scroll Background Threads at Bottom",
+                Some(
+                    "Also follow new replies on background thread tabs that were left at the bottom (requires Auto-Scroll at Bottom)."
+                        .to_string(),
+                ),
+                settings.auto_scroll_background_at_bottom,
+                |_| SettingsMessage::ToggleAutoScrollBackgroundAtBottom,
+            )
+            .with_enabled(settings.auto_scroll_at_bottom),
         ],
     )
-    .with_subtitle("Background polling behavior and refresh interval for open thread tabs.");
+    .with_subtitle(
+        "Background polling behavior, refresh interval, and bottom auto-follow options.",
+    );
 
     let default_site = ChanSite::four_chan();
     let site_dirty = state.is_site_config_dirty(settings);

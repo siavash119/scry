@@ -225,7 +225,9 @@ pub fn resolve_card_outer_width(
     }
 }
 
-fn note_inner_response_consumption(ctx: &egui::Context, resp: &egui::Response) {
+/// Marks `ctx` card pointer interaction as consumed whenever an inner button/pill `resp` is
+/// pressed, released, or clicked so enclosing [`UniversalCard`]s do not double-fire card focus.
+pub fn note_inner_response_consumption(ctx: &egui::Context, resp: &egui::Response) {
     if resp.clicked() || resp.secondary_clicked() {
         mark_card_pointer_consumed(ctx);
     }
@@ -1014,19 +1016,17 @@ impl<'a> UniversalCard<'a> {
                 .press_origin()
                 .is_none_or(|orig| card_rect.contains(orig))
         });
-        let has_text_selection = ctx
-            .plugin::<egui::text_selection::LabelSelectionState>()
-            .lock()
-            .has_selection();
 
         let mut clicked = false;
         let mut middle_clicked = false;
         let mut secondary_clicked = false;
 
         if pointer_inside && press_origin_inside && !was_card_pointer_consumed(ctx) {
+            // Focus/select the card immediately on primary mouse-down (matching `bough-iced`'s
+            // `UniversalCardMouseArea` `ButtonPressed(Left)`), never gating on
+            // `LabelSelectionState::has_selection()` (which stays `true` even on zero-length cursors).
             if self.sense_click
-                && !has_text_selection
-                && ctx.input(|i| i.pointer.button_clicked(PointerButton::Primary))
+                && ctx.input(|i| i.pointer.button_pressed(PointerButton::Primary))
             {
                 clicked = true;
                 mark_card_pointer_consumed(ctx);

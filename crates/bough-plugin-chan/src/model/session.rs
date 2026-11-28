@@ -589,6 +589,8 @@ pub struct TabSession {
     in_page_search_highlight: bool,
     pending_scroll_target: Option<u64>,
     pending_scroll_target_seq: u64,
+    followed_bottom_on_refresh: bool,
+    pending_snap_bottom_on_activate: bool,
     jump_list: JumpList,
     you_posts: HashMap<u64, String>,
     cross_board_you_posts: HashMap<String, std::sync::Arc<HashMap<u64, String>>>,
@@ -633,6 +635,8 @@ impl Default for TabSession {
             in_page_search_highlight: false,
             pending_scroll_target: None,
             pending_scroll_target_seq: 0,
+            followed_bottom_on_refresh: false,
+            pending_snap_bottom_on_activate: false,
             jump_list: JumpList::default(),
             you_posts: HashMap::new(),
             cross_board_you_posts: HashMap::new(),
@@ -6328,14 +6332,33 @@ impl TabSession {
         SessionTransition::default()
     }
 
-    /// Applies a fetched/updated `Thread` to `TabSession`, updating `is_dead`, `unread_count`,
-    /// `focused_idx`, and `thread_data`.
-    /// Returns `(is_dead, unread_count, focused_pending_target_post, is_initial_load)`.
+    /// Applies a fetched/updated `Thread` to `TabSession` using default scroll-follow preferences
+    /// (`auto_scroll_at_bottom = true`, `auto_scroll_background_at_bottom = false`).
     pub fn apply_loaded_thread(
         &mut self,
         remote_thread: Thread,
         is_active_tab: bool,
         node_unread: usize,
+    ) -> (bool, usize, Option<u64>, bool) {
+        self.apply_loaded_thread_with_scroll_prefs(
+            remote_thread,
+            is_active_tab,
+            node_unread,
+            true,
+            false,
+        )
+    }
+
+    /// Applies a fetched/updated `Thread` to `TabSession`, honoring `auto_scroll_at_bottom` and
+    /// `auto_scroll_background_at_bottom` (which only applies when `auto_scroll_at_bottom` is also `true`
+    /// and the tab was already at the bottom).
+    pub fn apply_loaded_thread_with_scroll_prefs(
+        &mut self,
+        remote_thread: Thread,
+        is_active_tab: bool,
+        node_unread: usize,
+        auto_scroll_at_bottom: bool,
+        auto_scroll_background_at_bottom: bool,
     ) -> (bool, usize, Option<u64>, bool) {
         let is_dead = remote_thread.is_dead();
         let (prev_opt, pending_target, incremental_dirty) = {
@@ -6425,11 +6448,19 @@ impl TabSession {
             return (is_dead, self.unread_count, Some(target_post), false);
         }
 
+        self.followed_bottom_on_refresh = false;
         if let Some(prev) = prev_opt {
             let new_posts = new_total.saturating_sub(prev);
             if new_posts > 0 {
-                let was_at_bottom = is_active_tab
-                    && (self.stream.focused_idx + 1 >= prev
+                let scrolled_above_bottom = self.stream.content_height
+                    > self.stream.viewport_height + 60.0
+                    && self.stream.scroll_y
+                        < self.stream.content_height - self.stream.viewport_height - 60.0;
+                let allow_bottom_follow = auto_scroll_at_bottom
+                    && (is_active_tab || auto_scroll_background_at_bottom);
+                let was_at_bottom = allow_bottom_follow
+                    && ((self.stream.focused_idx + 1 >= prev
+                        && !(prev <= 1 && scrolled_above_bottom))
                         || (self.stream.content_height > self.stream.viewport_height
                             && self.stream.scroll_y > 0.0
                             && self.stream.scroll_y
@@ -6438,8 +6469,13 @@ impl TabSession {
                 if was_at_bottom {
                     self.unread_count = 0;
                     self.stream.focused_idx = new_total.saturating_sub(1);
+                    self.followed_bottom_on_refresh = true;
+                    if !is_active_tab {
+                        self.pending_snap_bottom_on_activate = true;
+                    }
                     self.bump_focus_epoch();
                 } else {
+                    self.pending_snap_bottom_on_activate = false;
                     if self.unread_count == 0 && node_unread > 0 {
                         self.unread_count = node_unread;
                     }
@@ -6460,6 +6496,19 @@ impl TabSession {
         self.recalculate_unread_you_count();
 
         (is_dead, self.unread_count, None, is_initial_load)
+    }
+
+    /// Consumes the one-shot flag indicating that the most recent thread refresh advanced
+    /// `focused_idx` to the new tail because bottom auto-scroll was enabled and the tab was at the bottom.
+    pub fn take_followed_bottom_on_refresh(&mut self) -> bool {
+        std::mem::take(&mut self.followed_bottom_on_refresh)
+    }
+
+    /// Consumes the deferred snap-to-bottom flag set when a background tab followed new posts at
+    /// the bottom (`auto_scroll_at_bottom && auto_scroll_background_at_bottom`) so activating that
+    /// tab snaps directly to the updated bottom instead of restoring the stale pre-refresh `scroll_y`.
+    pub fn take_pending_snap_bottom_on_activate(&mut self) -> bool {
+        std::mem::take(&mut self.pending_snap_bottom_on_activate)
     }
 
     /// Chronologically merges and deduplicates posts from child threads into `Vec<MergedPostItem>`.

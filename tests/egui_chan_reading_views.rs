@@ -8686,6 +8686,415 @@ fn test_egui_container_child_refresh_never_flashes_blank_or_loses_selected_post_
     assert_eq!(focused_no_d, selected_post_no);
 }
 
+#[test]
+fn test_active_only_bottom_autoscroll_and_egui_mouse_post_and_text_selection_parity() {
+    use bough_egui::ShellCommand;
+    use rschan::model::command::AppCommand;
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_active_autoscroll_and_mouse_selection");
+    bough_egui::install_bough_fonts(&ctx);
+    shell.install_loaders(&ctx);
+
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 860.0));
+    let base_raw = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+    let settle_frames = |shell: &mut BrowserShell, ctx: &egui::Context, n: usize| {
+        for _ in 0..n {
+            let _ = shell.run_headless_frame(ctx, base_raw());
+        }
+    };
+
+    // --- Part 1: Background tabs at bottom NEVER auto-scroll; ONLY active tab at bottom auto-scrolls ---
+    let tab_a = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/910000");
+    let make_posts = |base_no: u64, count: usize, tag: &str| -> Vec<Post> {
+        (0..count)
+            .map(|i| {
+                let no = base_no + i as u64;
+                Post {
+                    no,
+                    resto: if i == 0 { 0 } else { base_no },
+                    time: 1_735_000_000 + i as u64,
+                    name: "Anonymous".to_string(),
+                    com: Some(format!(
+                        "{tag}-post-{no} distinct selectable paragraph text line one.<br>Second line of {tag}-post-{no}."
+                    )),
+                    ..Default::default()
+                }
+            })
+            .collect()
+    };
+
+    let a_initial = make_posts(910_000, 60, "alpha");
+    send_egui_thread_loaded(&mut shell, tab_a, Ok(Thread::new(a_initial.clone())));
+    settle_frames(&mut shell, &ctx, 3);
+
+    // Jump Tab A to bottom (`G`) while it is active
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::NavigateBottom),
+    );
+    settle_frames(&mut shell, &ctx, 4);
+    let (a_bottom_idx, a_bottom_scroll_y) = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_a))
+        .map(|s| (s.focused_idx(), s.scroll_y()))
+        .expect("tab_a at bottom");
+    assert_eq!(a_bottom_idx, 59);
+    assert!(a_bottom_scroll_y > 500.0);
+
+    // Open Tab B in a new tab (becomes active; Tab A is now in the background at bottom!)
+    let wid = shell.workspace().focused_id().expect("wid");
+    let fx_new = shell.workspace_mut().modify_tab(
+        wid,
+        bough_core::TabModifyOp::AddBlankTab {
+            parent_id: None,
+            force_private: false,
+            select: true,
+        },
+    );
+    shell.commit(fx_new);
+    shell.execute_shell_command(Some(wid), ShellCommand::CloseOverlay);
+    let tab_b = open_url_and_settle(&mut shell, &ctx, screen, "/v/thread/920000");
+    assert_ne!(tab_a, tab_b);
+    let b_initial = make_posts(920_000, 60, "beta");
+    send_egui_thread_loaded(&mut shell, tab_b, Ok(Thread::new(b_initial)));
+    settle_frames(&mut shell, &ctx, 3);
+
+    // Jump active Tab B to bottom (`G`)
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::NavigateBottom),
+    );
+    settle_frames(&mut shell, &ctx, 4);
+    let (b_bottom_idx, b_bottom_scroll_y) = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_b))
+        .map(|s| (s.focused_idx(), s.scroll_y()))
+        .expect("tab_b at bottom");
+    assert_eq!(b_bottom_idx, 59);
+
+    // 1A: Refresh BACKGROUND Tab A with +10 new posts -> MUST NOT auto-scroll!
+    let a_grown = make_posts(910_000, 70, "alpha");
+    send_egui_thread_loaded(&mut shell, tab_a, Ok(Thread::new(a_grown)));
+    settle_frames(&mut shell, &ctx, 3);
+    let (a_after_bg_idx, a_after_bg_scroll, a_unread) = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_a))
+        .map(|s| (s.focused_idx(), s.scroll_y(), s.unread_count()))
+        .expect("tab_a after background refresh");
+    assert_eq!(
+        a_after_bg_idx, 59,
+        "Background thread at bottom must NOT advance focused_idx when new posts arrive"
+    );
+    assert!(
+        (a_after_bg_scroll - a_bottom_scroll_y).abs() < 1.0,
+        "Background thread must preserve scroll_y ({a_bottom_scroll_y} vs {a_after_bg_scroll})"
+    );
+    assert_eq!(a_unread, 10);
+
+    // 1B: Refresh ACTIVE Tab B with +10 new posts -> MUST auto-scroll to new bottom (#69)!
+    let b_grown = make_posts(920_000, 70, "beta");
+    send_egui_thread_loaded(&mut shell, tab_b, Ok(Thread::new(b_grown)));
+    settle_frames(&mut shell, &ctx, 4);
+    let (b_after_act_idx, b_after_act_scroll, b_unread) = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_b))
+        .map(|s| (s.focused_idx(), s.scroll_y(), s.unread_count()))
+        .expect("tab_b after active refresh");
+    assert_eq!(
+        b_after_act_idx, 69,
+        "Active thread at bottom MUST follow new posts to #69"
+    );
+    assert_eq!(b_unread, 0);
+    assert!(
+        b_after_act_scroll > b_bottom_scroll_y + 200.0,
+        "Active thread at bottom MUST auto-scroll viewport down ({b_bottom_scroll_y:.1} -> {b_after_act_scroll:.1})"
+    );
+
+    // Switching back to Tab A preserves its pre-refresh position at #59 (does NOT jump to #69)
+    let fx_sel = shell
+        .workspace_mut()
+        .modify_tab(wid, bough_core::TabModifyOp::Select(tab_a));
+    shell.commit(fx_sel);
+    assert_eq!(
+        shell.focused_tree().and_then(|t| t.active_tab_id),
+        Some(tab_a)
+    );
+    settle_frames(&mut shell, &ctx, 3);
+    let a_switched_idx = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_a))
+        .map(|s| s.focused_idx())
+        .expect("tab_a switched");
+    assert_eq!(a_switched_idx, 59);
+
+    // 1C: Enable `auto_scroll_background_at_bottom` -> jump Tab A to bottom (#69), switch to Tab B,
+    // refresh background Tab A with +10 more posts (80 total), then switch back to Tab A -> now follows to #79!
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::NavigateBottom),
+    );
+    settle_frames(&mut shell, &ctx, 4);
+    let a_scroll_at_69 = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_a))
+        .map(|s| s.scroll_y())
+        .expect("tab_a scroll at 69");
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Settings(SettingsMessage::ToggleAutoScrollBackgroundAtBottom),
+    );
+    let fx_sel_b = shell
+        .workspace_mut()
+        .modify_tab(wid, bough_core::TabModifyOp::Select(tab_b));
+    shell.commit(fx_sel_b);
+    settle_frames(&mut shell, &ctx, 2);
+
+    let a_grown_80 = make_posts(910_000, 80, "alpha");
+    send_egui_thread_loaded(&mut shell, tab_a, Ok(Thread::new(a_grown_80)));
+    settle_frames(&mut shell, &ctx, 2);
+    let (a_bg_followed_idx, a_bg_followed_unread) = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_a))
+        .map(|s| (s.focused_idx(), s.unread_count()))
+        .expect("tab_a bg followed");
+    assert_eq!(
+        a_bg_followed_idx, 79,
+        "With Auto-Scroll Background Threads at Bottom enabled, background tab at bottom must follow to #79"
+    );
+    assert_eq!(a_bg_followed_unread, 0);
+
+    // Switch back to Tab A and verify its viewport also snaps down to the new bottom (> a_scroll_at_69)!
+    let fx_back_a = shell
+        .workspace_mut()
+        .modify_tab(wid, bough_core::TabModifyOp::Select(tab_a));
+    shell.commit(fx_back_a);
+    settle_frames(&mut shell, &ctx, 4);
+    let a_scroll_at_79 = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_a))
+        .map(|s| s.scroll_y())
+        .expect("tab_a scroll at 79");
+    assert!(
+        a_scroll_at_79 > a_scroll_at_69 + 200.0,
+        "Switching back to background-followed Tab A must snap viewport to new bottom ({a_scroll_at_69:.1} -> {a_scroll_at_79:.1})"
+    );
+
+    // 1D: Disable `auto_scroll_at_bottom` -> even ACTIVE Tab A at bottom (#79) stops auto-scrolling on refresh,
+    // AND `auto_scroll_background_at_bottom` control in settings spec becomes disabled (`enabled == false`)!
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::Settings(SettingsMessage::ToggleAutoScrollAtBottom),
+    );
+    {
+        let chan = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan");
+        assert!(!chan.settings.auto_scroll_at_bottom);
+        let spec = bough_egui::PluginCore::settings_section_spec(chan, "general");
+        let bg_toggle_enabled = spec
+            .cards
+            .iter()
+            .flat_map(|c| &c.controls)
+            .find_map(|ctrl| match ctrl {
+                bough_runtime::SettingsControlSpec::Toggle {
+                    id: Some(id),
+                    enabled,
+                    ..
+                } if id == "auto_scroll_background_at_bottom" => Some(*enabled),
+                _ => None,
+            });
+        assert_eq!(
+            bg_toggle_enabled,
+            Some(false),
+            "Auto-Scroll Background Threads at Bottom toggle must be disabled when Auto-Scroll at Bottom is off"
+        );
+    }
+    let a_grown_90 = make_posts(910_000, 90, "alpha");
+    send_egui_thread_loaded(&mut shell, tab_a, Ok(Thread::new(a_grown_90)));
+    settle_frames(&mut shell, &ctx, 3);
+    let (a_no_follow_idx, a_no_follow_unread) = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_a))
+        .map(|s| (s.focused_idx(), s.unread_count()))
+        .expect("tab_a with auto_scroll_at_bottom=false");
+    assert_eq!(
+        a_no_follow_idx, 79,
+        "With Auto-Scroll at Bottom disabled, even active tab at bottom must stay at #79"
+    );
+    assert_eq!(a_no_follow_unread, 10);
+
+    // --- Part 2: egui Mouse Post Focus, Drag Text Selection & Checkbox Paint Selection ---
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::NavigateTop),
+    );
+    settle_frames(&mut shell, &ctx, 3);
+
+    let card0 = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_a, 910_000),
+    )
+    .expect("card 0");
+    let card1 = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_a, 910_001),
+    )
+    .expect("card 1");
+    let card2 = bough_egui::card_rect_by_id(
+        &ctx,
+        rschan::egui_view::egui_post_card_id(tab_a, 910_002),
+    )
+    .expect("card 2");
+    let com1_rect = ctx
+        .data(|d| {
+            d.get_temp::<rschan::egui_view::rich_comment::RenderedCommentInspection>(
+                rschan::egui_view::egui_post_comment_id(tab_a, &[910_001]),
+            )
+        })
+        .expect("com 1")
+        .rect;
+    let com2_rect = ctx
+        .data(|d| {
+            d.get_temp::<rschan::egui_view::rich_comment::RenderedCommentInspection>(
+                rschan::egui_view::egui_post_comment_id(tab_a, &[910_002]),
+            )
+        })
+        .expect("com 2")
+        .rect;
+
+    // 2A: Clicking inside Post #1's comment text focuses Post #1 IMMEDIATELY on mouse-down,
+    // and dragging upward into the top toolbar never selects toolbar chrome labels!
+    let drag_start = egui::pos2(com1_rect.max.x - 10.0, com1_rect.max.y - 4.0);
+    let drag_end = egui::pos2(com1_rect.min.x + 4.0, com1_rect.min.y + 4.0);
+
+    let mut down1 = base_raw();
+    down1.events.push(egui::Event::PointerMoved(drag_start));
+    down1.events.push(egui::Event::PointerButton {
+        pos: drag_start,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let _ = shell.run_headless_frame(&ctx, down1);
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_a))
+            .map(|s| s.focused_idx()),
+        Some(1),
+        "Primary mouse-down on Post #1 comment body must immediately focus Post #1"
+    );
+
+    let mut move_in_1 = base_raw();
+    move_in_1.events.push(egui::Event::PointerMoved(drag_end));
+    let _ = shell.run_headless_frame(&ctx, move_in_1);
+
+    let mut release_and_copy = base_raw();
+    release_and_copy.events.push(egui::Event::PointerButton {
+        pos: drag_end,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    release_and_copy.events.push(egui::Event::Copy);
+    let out_copy = shell.run_headless_frame(&ctx, release_and_copy);
+    let copied = out_copy
+        .platform_output
+        .commands
+        .iter()
+        .find_map(|c| match c {
+            egui::OutputCommand::CopyText(s) => Some(s.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    assert!(
+        copied.contains("alpha-post-910001"),
+        "Drag selection in Post #1 must copy Post #1's text, got: {copied:?}"
+    );
+
+    // 2B: With active text selection on Post #1, a SINGLE click on Post #2's comment text immediately focuses Post #2!
+    let click2_pt = com2_rect.center();
+    let mut click2_down = base_raw();
+    click2_down.events.push(egui::Event::PointerMoved(click2_pt));
+    click2_down.events.push(egui::Event::PointerButton {
+        pos: click2_pt,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let _ = shell.run_headless_frame(&ctx, click2_down);
+    let mut click2_up = base_raw();
+    click2_up.events.push(egui::Event::PointerButton {
+        pos: click2_pt,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let _ = shell.run_headless_frame(&ctx, click2_up);
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_a))
+            .map(|s| s.focused_idx()),
+        Some(2),
+        "Single-clicking Post #2 while Post #1 had text selected must focus Post #2 on the first click"
+    );
+
+    // 2C: Click-and-drag across Post #0 -> Post #1 -> Post #2 checkboxes paint-selects all 3 posts without stealing focused_idx (2)!
+    let chk_x = card0.min.x + 18.0;
+    let chk0_pt = egui::pos2(chk_x, card0.min.y + 15.0);
+    let chk1_pt = egui::pos2(chk_x, card1.min.y + 15.0);
+    let chk2_pt = egui::pos2(chk_x, card2.min.y + 15.0);
+
+    let mut chk_down = base_raw();
+    chk_down.events.push(egui::Event::PointerMoved(chk0_pt));
+    chk_down.events.push(egui::Event::PointerButton {
+        pos: chk0_pt,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let _ = shell.run_headless_frame(&ctx, chk_down);
+
+    let mut chk_drag1 = base_raw();
+    chk_drag1.events.push(egui::Event::PointerMoved(chk1_pt));
+    let _ = shell.run_headless_frame(&ctx, chk_drag1);
+
+    let mut chk_drag2 = base_raw();
+    chk_drag2.events.push(egui::Event::PointerMoved(chk2_pt));
+    let _ = shell.run_headless_frame(&ctx, chk_drag2);
+
+    let mut chk_up = base_raw();
+    chk_up.events.push(egui::Event::PointerButton {
+        pos: chk2_pt,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let _ = shell.run_headless_frame(&ctx, chk_up);
+
+    let sess = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_a))
+        .expect("tab_a session");
+    assert!(
+        sess.is_post_selected(910_000)
+            && sess.is_post_selected(910_001)
+            && sess.is_post_selected(910_002),
+        "Dragging across checkboxes 0..=2 must select all three posts"
+    );
+    assert_eq!(
+        sess.focused_idx(),
+        2,
+        "Checkbox click/drag must not steal focused_idx"
+    );
+}
+
+
 
 
 

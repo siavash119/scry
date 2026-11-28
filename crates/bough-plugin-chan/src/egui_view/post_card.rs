@@ -15,7 +15,7 @@ use bough_core::{
 use bough_egui::{
     AppPalette, CardSlotRects, UniversalCard, UniversalCardResponse, compute_egui_card_width,
     contrast_text_on_color, mark_card_pointer_consumed, mark_middle_press_consumed,
-    universal_card_colored_pill,
+    note_inner_response_consumption, universal_card_colored_pill,
 };
 use bough_runtime::MediaStore;
 use egui::{CornerRadius, CursorIcon, PointerButton, RichText, Stroke, Ui};
@@ -433,13 +433,13 @@ pub fn render_stream_post_card(
                 .stroke(Stroke::NONE)
                 .corner_radius(CornerRadius::same(3));
                 let resp = ui.add(del_btn);
-                if resp.clicked() {
-                    mark_card_pointer_consumed(ui.ctx());
-                    if let Ok(mut g) = msg_cell_ref.try_borrow_mut() {
-                        g.push(Message::PostStream(PostStreamMessage::OpenDeletePost(
-                            post_no,
-                        )));
-                    }
+                note_inner_response_consumption(ui.ctx(), &resp);
+                if resp.clicked()
+                    && let Ok(mut g) = msg_cell_ref.try_borrow_mut()
+                {
+                    g.push(Message::PostStream(PostStreamMessage::OpenDeletePost(
+                        post_no,
+                    )));
                 }
             });
         }
@@ -579,6 +579,11 @@ pub fn render_stream_post_card(
     out_messages.extend(msg_cell.into_inner());
     if !for_screenshot && resp.clicked {
         out_messages.push(Message::PostStream(PostStreamMessage::PostFocused(idx)));
+        if ui.ctx().input(|i| i.modifiers.alt) {
+            out_messages.push(Message::PostStream(PostStreamMessage::ToggleSelectPost(
+                post_key,
+            )));
+        }
     }
     resp
 }
@@ -729,8 +734,9 @@ fn render_projected_nested_replies(
                                             .fill(p.danger)
                                             .stroke(Stroke::NONE)
                                             .corner_radius(CornerRadius::same(3));
-                                            if ui.add(btn).clicked() {
-                                                mark_card_pointer_consumed(ui.ctx());
+                                            let btn_resp = ui.add(btn);
+                                            note_inner_response_consumption(ui.ctx(), &btn_resp);
+                                            if btn_resp.clicked() {
                                                 out_messages.push(Message::PostStream(
                                                     PostStreamMessage::QuoteLeftClicked {
                                                         path: parent_path.to_vec(),
@@ -833,16 +839,16 @@ fn render_projected_nested_replies(
                                 .stroke(Stroke::NONE)
                                 .corner_radius(CornerRadius::same(3));
                                 let resp = ui.add(btn);
-                                if resp.clicked() {
-                                    mark_card_pointer_consumed(ui.ctx());
-                                    if let Ok(mut g) = msg_cell_ref.try_borrow_mut() {
-                                        g.push(Message::PostStream(
-                                            PostStreamMessage::QuoteLeftClicked {
-                                                path: unnest_parent,
-                                                target: QuoteTarget::Local(quoted_no),
-                                            },
-                                        ));
-                                    }
+                                note_inner_response_consumption(ui.ctx(), &resp);
+                                if resp.clicked()
+                                    && let Ok(mut g) = msg_cell_ref.try_borrow_mut()
+                                {
+                                    g.push(Message::PostStream(
+                                        PostStreamMessage::QuoteLeftClicked {
+                                            path: unnest_parent,
+                                            target: QuoteTarget::Local(quoted_no),
+                                        },
+                                    ));
                                 }
                             });
                         }
@@ -1031,16 +1037,16 @@ fn render_projected_nested_replies(
                                 .stroke(Stroke::NONE)
                                 .corner_radius(CornerRadius::same(3));
                                 let resp = ui.add(btn);
-                                if resp.clicked() {
-                                    mark_card_pointer_consumed(ui.ctx());
-                                    if let Ok(mut g) = msg_cell_ref.try_borrow_mut() {
-                                        g.push(Message::PostStream(
-                                            PostStreamMessage::QuoteLeftClicked {
-                                                path: unnest_parent,
-                                                target: QuoteTarget::Local(quoted_no),
-                                            },
-                                        ));
-                                    }
+                                note_inner_response_consumption(ui.ctx(), &resp);
+                                if resp.clicked()
+                                    && let Ok(mut g) = msg_cell_ref.try_borrow_mut()
+                                {
+                                    g.push(Message::PostStream(
+                                        PostStreamMessage::QuoteLeftClicked {
+                                            path: unnest_parent,
+                                            target: QuoteTarget::Local(quoted_no),
+                                        },
+                                    ));
                                 }
                             });
                         }
@@ -1219,14 +1225,13 @@ fn render_post_header_left(
     let post_key = post.stream_key();
     ui.spacing_mut().button_padding = egui::vec2(3.0, 1.0);
 
-    if !for_screenshot && show_select_checkbox {
-        let resp =
-            render_post_select_checkbox(ui, is_selected, (11.0 * scale).round(), 3, &p);
-        if resp.clicked() {
-            out_messages.push(Message::PostStream(PostStreamMessage::ToggleSelectPost(
-                post_key,
-            )));
-        }
+    if !for_screenshot
+        && show_select_checkbox
+        && render_post_select_checkbox_toggled(ui, is_selected, (11.0 * scale).round(), 3, &p)
+    {
+        out_messages.push(Message::PostStream(PostStreamMessage::ToggleSelectPost(
+            post_key,
+        )));
     }
 
     if show_source_thread_pill {
@@ -1257,8 +1262,8 @@ fn render_post_header_left(
             .corner_radius(CornerRadius::same(3));
             let resp = ui.add(btn);
             ui.spacing_mut().button_padding = prev_pad;
+            note_inner_response_consumption(ui.ctx(), &resp);
             if resp.clicked() {
-                mark_card_pointer_consumed(ui.ctx());
                 out_messages.push(Message::PostStream(PostStreamMessage::OpenThread {
                     board_code: board_code.to_string(),
                     thread_no,
@@ -1286,15 +1291,28 @@ fn render_post_header_left(
         ui.label(RichText::new(num_text).size(s_body).color(num_color));
     } else {
         let num_id = egui_post_number_id(env.tab_id, post_key, right_click_jumps_to_post);
+        // Do NOT chain `.sense(Sense::click())` onto `.selectable(true)` — `.selectable(true)`
+        // already provides `clicked()` / `secondary_clicked()` without fighting drag-selection!
         let lbl = egui::Label::new(RichText::new(num_text).size(s_body).color(num_color))
-            .selectable(true)
-            .sense(egui::Sense::click());
+            .selectable(true);
         let resp = ui.push_id(num_id, |ui| ui.add(lbl)).inner;
         ui.ctx().data_mut(|d| d.insert_temp(num_id, resp.rect));
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            if ui.ctx().input(|i| {
+                i.pointer.button_pressed(PointerButton::Primary)
+                    || i.pointer.button_pressed(PointerButton::Secondary)
+            }) {
+                mark_card_pointer_consumed(ui.ctx());
+            }
         }
-        if resp.clicked() {
+        let was_dragged = ui.ctx().input(|i| {
+            i.pointer
+                .press_origin()
+                .zip(i.pointer.interact_pos())
+                .is_some_and(|(orig, cur)| orig.distance(cur) > 5.0)
+        });
+        if resp.clicked() && !was_dragged {
             mark_card_pointer_consumed(ui.ctx());
             out_messages.push(Message::PostStream(PostStreamMessage::QuotePostInThread {
                 board_code: board_code.to_string(),
@@ -1340,8 +1358,8 @@ fn render_post_header_left(
             .corner_radius(CornerRadius::same(3));
             let resp = ui.add(btn);
             ui.spacing_mut().button_padding = prev_pad;
+            note_inner_response_consumption(ui.ctx(), &resp);
             if resp.clicked() {
-                mark_card_pointer_consumed(ui.ctx());
                 out_messages.push(Message::PostStream(PostStreamMessage::TogglePostYou(
                     post.no,
                 )));
@@ -1387,18 +1405,25 @@ fn render_post_header_left(
     }
 }
 
-pub(crate) fn render_post_select_checkbox(
+fn checkbox_drag_paint_slot_id() -> egui::Id {
+    egui::Id::unique("chan_egui_checkbox_drag_paint_target")
+}
+
+/// Renders a post selection checkbox (`☐` / `✓`) with expanded touch/mouse hit padding, crisp
+/// outline visibility, immediate mouse-down toggling, and click-and-drag paint selection across
+/// multiple posts. Returns `true` if `is_selected` should be toggled on this frame.
+pub(crate) fn render_post_select_checkbox_toggled(
     ui: &mut Ui,
     is_selected: bool,
     font_size: f32,
     corner_radius: u8,
     palette: &AppPalette,
-) -> egui::Response {
+) -> bool {
     let p = *palette;
     let chk_fg = if is_selected {
         p.text_primary
     } else {
-        p.text_muted
+        p.text_secondary
     };
     let font_id = egui::FontId::proportional(font_size.max(8.0));
     let (galley, fixed_text_size) = ui.fonts_mut(|f| {
@@ -1411,34 +1436,63 @@ pub(crate) fn render_post_select_checkbox(
     let pad = egui::vec2(3.0, 1.0);
     let desired_size = (fixed_text_size + pad * 2.0).ceil();
     let (chk_rect, resp) = ui.allocate_exact_size(desired_size, egui::Sense::click());
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        if ui.ctx().input(|i| {
-            i.pointer.button_pressed(PointerButton::Primary)
-                || i.pointer.button_released(PointerButton::Primary)
+    let hit_rect = chk_rect.expand2(egui::vec2(3.0, 3.0));
+
+    let ctx = ui.ctx();
+    let drag_slot = checkbox_drag_paint_slot_id();
+    let (primary_pressed, primary_down, pointer_pos) = ctx.input(|i| {
+        (
+            i.pointer.button_pressed(PointerButton::Primary),
+            i.pointer.button_down(PointerButton::Primary),
+            i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()),
+        )
+    });
+    if !primary_down {
+        ctx.data_mut(|d| d.remove_temp::<bool>(drag_slot));
+    }
+
+    let pointer_in_hit = resp.hovered()
+        || (ui.is_rect_visible(chk_rect) && pointer_pos.is_some_and(|pt| hit_rect.contains(pt)));
+    let mut toggled = false;
+
+    if pointer_in_hit {
+        ctx.set_cursor_icon(CursorIcon::PointingHand);
+        if primary_pressed {
+            let target_selected = !is_selected;
+            ctx.data_mut(|d| d.insert_temp(drag_slot, target_selected));
+            mark_card_pointer_consumed(ctx);
+            toggled = true;
+        } else if primary_down
+            && let Some(target_selected) = ctx.data(|d| d.get_temp::<bool>(drag_slot))
+        {
+            mark_card_pointer_consumed(ctx);
+            if is_selected != target_selected {
+                toggled = true;
+            }
+        } else if ctx.input(|i| {
+            i.pointer.button_released(PointerButton::Primary)
                 || i.pointer.button_pressed(PointerButton::Secondary)
                 || i.pointer.button_released(PointerButton::Secondary)
         }) {
-            mark_card_pointer_consumed(ui.ctx());
+            mark_card_pointer_consumed(ctx);
         }
     }
-    if resp.clicked() || resp.secondary_clicked() {
-        mark_card_pointer_consumed(ui.ctx());
+    if resp.secondary_clicked() {
+        mark_card_pointer_consumed(ctx);
     }
+
     if ui.is_rect_visible(chk_rect) {
         let fill = if is_selected {
             p.accent
-        } else if resp.hovered() {
+        } else if pointer_in_hit {
             p.bg_card_hover
         } else {
-            egui::Color32::TRANSPARENT
+            p.bg_input
         };
-        let stroke = if is_selected {
+        let stroke = if is_selected || pointer_in_hit {
             Stroke::new(1.0, p.accent)
-        } else if resp.hovered() {
-            Stroke::new(1.0, p.border_subtle)
         } else {
-            Stroke::NONE
+            Stroke::new(1.0, p.border_subtle)
         };
         ui.painter().rect(
             chk_rect,
@@ -1450,7 +1504,7 @@ pub(crate) fn render_post_select_checkbox(
         let text_pos = chk_rect.center() - galley.size() * 0.5;
         ui.painter().galley(text_pos, galley, chk_fg);
     }
-    resp
+    toggled
 }
 
 pub(crate) fn render_scaled_status_pill(

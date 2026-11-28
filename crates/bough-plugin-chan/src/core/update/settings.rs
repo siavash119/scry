@@ -183,6 +183,10 @@ impl ChanCore {
             }
             SettingsMessage::ToggleAutoArchive => SettingsEdit::ToggleAutoArchive,
             SettingsMessage::ToggleAutoUpdate => SettingsEdit::ToggleAutoUpdate,
+            SettingsMessage::ToggleAutoScrollAtBottom => SettingsEdit::ToggleAutoScrollAtBottom,
+            SettingsMessage::ToggleAutoScrollBackgroundAtBottom => {
+                SettingsEdit::ToggleAutoScrollBackgroundAtBottom
+            }
             SettingsMessage::ToggleScreenshotSaveToArchive => {
                 SettingsEdit::ToggleScreenshotSaveToArchive
             }
