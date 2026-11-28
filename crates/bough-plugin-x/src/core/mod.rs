@@ -1,5 +1,8 @@
 pub mod card_spec;
 pub mod composer;
+mod containers;
+mod media_tasks;
+mod settings_spec;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -14,14 +17,13 @@ use bough_core::{
     default_stream_keybind_specs,
 };
 use bough_runtime::{
-    ClipboardReadData, ClipboardReadKind, ClipboardReadRequest, CrossUrlMode,
+    ClipboardReadData, CrossUrlMode,
     EndpointRateLimitConfig, EndpointRateLimiter, ExternalMediaPlayer, PluginContext, PluginCore,
     PluginEvent, PluginHeaderAction, PluginHeaderContext, PluginInputEvent, PluginOutcome,
     PluginPanelAction, PluginRouteMeta, PluginSettingsSection, PluginSnapshot, PluginStateRef,
     PluginSubscriptions, PluginTask, PluginTimerSpec, PluginUpdateContext, RequestPriority,
-    ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, SearchStatus, SettingsButtonSpec,
-    SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec, SettingsSectionSpec,
-    SettingsStatus, SettingsTone, SharedCookieStore, StreamScrollerKind,
+    ScrollAlignMode, ScrollIntent, ScrollOp, ScrollSlot, SearchStatus,
+    SettingsSectionSpec, SettingsStatus, SharedCookieStore, StreamScrollerKind,
 };
 
 use crate::cli::{X_CLI_SUBCOMMAND_SPECS, execute_x_cli_with_endpoints_and_woeid};
@@ -51,7 +53,6 @@ use crate::model::route::{ExploreCategory, HomeTimelineMode, SearchTab, UserProf
 use crate::model::settings::{DEFAULT_AUTO_REFRESH_INTERVAL_SECS, XSettings};
 use crate::model::store::{
     DEFAULT_ROLLING_MAX_AGE_DAYS, DEFAULT_ROLLING_MAX_SIZE_MIB, RetentionPolicy, XStore,
-    collect_thread_attachments_with_status, fetch_verified_image_bytes, fetch_verified_mp4_bytes,
     now_unix_secs,
 };
 use crate::model::timeline::{
@@ -97,6 +98,7 @@ pub struct XTabState {
     pub location_picker_open: bool,
     pub location_filter_query: String,
     pub is_pinned: bool,
+    pub pinned_post_ids: HashSet<u64>,
     pub loading: bool,
     pub loading_more: bool,
     pub expanding_cursors: HashSet<String>,
@@ -104,7 +106,6 @@ pub struct XTabState {
     pub auth_recovery: Option<AuthRecoveryState>,
     pub stream: VirtualStream<XSubKey>,
     pub jump_list: StreamJumpList<XSubKey>,
-    pub revealed_sensitive_tiles: HashSet<(u64, u8)>,
     pub media_thumbs: HashMap<String, MediaKey>,
     pub media_origs: HashMap<String, MediaKey>,
     pub focal_focused_once: bool,
@@ -365,8 +366,6 @@ pub enum XMessage {
     },
     OpenAuthRecoveryBrowser(TabId),
     ImportCookiesFromBrowser(TabId),
-    PasteCookiesFromClipboard(TabId),
-    ClipboardCookiesRead(TabId, Option<String>),
     StreamFocusSynced {
         tab_id: TabId,
         focused_idx: usize,
@@ -379,6 +378,10 @@ pub enum XMessage {
     ToggleEnforceRateLimits(bool),
     SettingsImportBrowserCookies,
     TogglePinThread(TabId),
+    TogglePinPost {
+        tab_id: TabId,
+        status_id: u64,
+    },
     SetRetentionPolicy(RetentionPolicy),
     ToggleAutoPinThreads(bool),
     StepRollingMaxAgeDays(i32),
@@ -470,13 +473,6 @@ pub enum XMessage {
     },
     ComposerImportCookiesFromBrowser {
         is_private: bool,
-    },
-    ComposerPasteCookiesFromClipboard {
-        is_private: bool,
-    },
-    ComposerClipboardCookiesRead {
-        is_private: bool,
-        raw: Option<String>,
     },
     ToggleLikePost {
         tab_id: TabId,
@@ -580,6 +576,24 @@ fn route_requires_session_immediately(route: &XRoute) -> bool {
                 ..
             }
     )
+}
+
+fn feed_cache_key_for_route(route: &XRoute) -> Option<String> {
+    match route {
+        XRoute::HomeTimeline { .. }
+        | XRoute::Search { .. }
+        | XRoute::Bookmarks
+        | XRoute::List { .. }
+        | XRoute::UserProfile { .. }
+        | XRoute::Trends {
+            explore_tab: Some(_),
+            ..
+        } => Some(route.canonical_url()),
+        XRoute::ConversationThread { .. }
+        | XRoute::Trends {
+            explore_tab: None, ..
+        } => None,
+    }
 }
 
 fn scroll_intent_from_target(
@@ -700,134 +714,6 @@ impl XCore {
             .collect()
     }
 
-    pub(crate) fn rebuild_merged_container_tab(
-        &self,
-        container_id: TabId,
-        descendants: &[(TabId, XRoute)],
-        state: &mut PluginStateRef<'_, XRoute, XTabState>,
-    ) {
-        let is_priv = state.is_tab_private(container_id);
-        let mut seen_ids = HashSet::new();
-        let mut merged_posts: Vec<XPost> = Vec::new();
-        let mut merged_thumbs: HashMap<String, MediaKey> = HashMap::new();
-        let mut merged_origs: HashMap<String, MediaKey> = HashMap::new();
-        let mut merged_revealed: HashSet<(u64, u8)> = HashSet::new();
-        let mut any_loading = false;
-        let mut first_auth_recovery: Option<AuthRecoveryState> = None;
-
-        for (child_id, _) in descendants {
-            let Some(child_tab) = state.tab(*child_id) else {
-                continue;
-            };
-            any_loading |= child_tab.loading;
-            if first_auth_recovery.is_none() {
-                first_auth_recovery = child_tab.auth_recovery.clone();
-            }
-            merged_thumbs.extend(
-                child_tab
-                    .media_thumbs
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone())),
-            );
-            merged_origs.extend(
-                child_tab
-                    .media_origs
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone())),
-            );
-            merged_revealed.extend(child_tab.revealed_sensitive_tiles.iter().copied());
-
-            if let Some(ref th) = child_tab.thread {
-                for anc in &th.ancestors {
-                    if anc.status_id != 0 && seen_ids.insert(anc.status_id) {
-                        merged_posts.push(anc.clone());
-                    }
-                }
-                if let Some(ref fp) = th.focal_post
-                    && fp.status_id != 0
-                    && seen_ids.insert(fp.status_id)
-                {
-                    merged_posts.push(fp.clone());
-                }
-                for (rp, _) in &th.replies {
-                    if rp.status_id != 0 && seen_ids.insert(rp.status_id) {
-                        merged_posts.push(rp.clone());
-                    }
-                }
-            }
-            if let Some(ref tl) = child_tab.timeline {
-                for p in &tl.posts {
-                    if p.status_id != 0 && seen_ids.insert(p.status_id) {
-                        merged_posts.push(p.clone());
-                    }
-                }
-            }
-        }
-
-        if self.merged_newest_first {
-            merged_posts.sort_by(|a, b| {
-                b.created_at_unix
-                    .cmp(&a.created_at_unix)
-                    .then_with(|| b.status_id.cmp(&a.status_id))
-            });
-        } else {
-            merged_posts.sort_by(|a, b| {
-                a.created_at_unix
-                    .cmp(&b.created_at_unix)
-                    .then_with(|| a.status_id.cmp(&b.status_id))
-            });
-        }
-
-        let has_posts = !merged_posts.is_empty();
-        let ctab = state.tab_or_default(container_id, is_priv);
-        ctab.is_merged_container = true;
-        ctab.container_descendants = descendants.to_vec();
-        ctab.loading = any_loading;
-        ctab.auth_recovery = if has_posts { None } else { first_auth_recovery };
-        ctab.media_thumbs.extend(merged_thumbs);
-        ctab.media_origs.extend(merged_origs);
-        ctab.revealed_sensitive_tiles.extend(merged_revealed);
-        ctab.thread = None;
-        ctab.timeline = Some(TimelineData {
-            posts: merged_posts,
-            trends: Vec::new(),
-            top_cursor: None,
-            bottom_cursor: None,
-            resolved_location_name: None,
-        });
-        self.clamp_tab_focus_after_filter_change(ctab);
-    }
-
-    pub(crate) fn sync_open_merged_containers(
-        &self,
-        state: &mut PluginStateRef<'_, XRoute, XTabState>,
-    ) {
-        let open_containers: Vec<(TabId, Vec<(TabId, XRoute)>)> = state
-            .tabs
-            .live_ids()
-            .into_iter()
-            .filter_map(|tid| {
-                let t = state.tab(tid)?;
-                t.is_merged_container
-                    .then(|| (tid, t.container_descendants.clone()))
-            })
-            .collect();
-        for (cid, descs) in open_containers {
-            self.rebuild_merged_container_tab(cid, &descs, state);
-        }
-    }
-
-    fn clamp_tab_focus_after_filter_change(&self, tab: &mut XTabState) {
-        let len = tab.projected_items_with_settings(&self.settings).len();
-        if len == 0 {
-            tab.stream.focused_idx = 0;
-            tab.stream.sub_focus = None;
-        } else if tab.stream.focused_idx >= len {
-            tab.stream.focused_idx = len - 1;
-            tab.stream.sub_focus = None;
-        }
-    }
-
     pub fn with_endpoints(mut self, endpoints: XEndpoints) -> Self {
         self.endpoints = endpoints.clone();
         self.rebuild_client();
@@ -841,164 +727,6 @@ impl XCore {
             self.ops_registry.clone(),
             self.rate_limiter.clone(),
         );
-    }
-
-    fn purge_private_tab_ephemeral_media(&self, tab_id: TabId) {
-        let Some(ref ms) = self.media_store else {
-            return;
-        };
-        let prefix = format!("x_{tab_id}_");
-        let keys_to_purge: Vec<String> = match ms.private_bytes().read() {
-            Ok(guard) => guard
-                .keys()
-                .filter(|k| k.starts_with(&prefix))
-                .cloned()
-                .collect(),
-            Err(_) => Vec::new(),
-        };
-        if keys_to_purge.is_empty() {
-            return;
-        }
-        if let Ok(mut guard) = ms.private_bytes().write() {
-            for k in &keys_to_purge {
-                guard.remove(k);
-            }
-        }
-        for k in keys_to_purge {
-            ms.invalidate_key(MediaKey::ephemeral(k));
-        }
-    }
-
-    fn is_bucket_paused_for_background(&self, bucket: &str) -> bool {
-        if !self.settings.enforce_rate_limits {
-            return false;
-        }
-        if self.rate_limiter.should_pause_background(bucket) {
-            return true;
-        }
-        let floor = self.rate_limiter.config().bucket_for(bucket).background_floor;
-        self.rate_limiter
-            .window_state(bucket)
-            .and_then(|w| w.remaining)
-            .is_some_and(|rem| rem <= floor)
-    }
-
-    pub fn should_skip_background_poll_for_route(&self, route: &XRoute, is_private: bool) -> bool {
-        let has_session = self.cookie_store.has_authenticated_session(is_private);
-        match route {
-            XRoute::ConversationThread { .. } => {
-                if has_session {
-                    self.is_bucket_paused_for_background("TweetDetail")
-                } else {
-                    self.is_bucket_paused_for_background("SyndicationTweetResult")
-                        || self.is_bucket_paused_for_background("AnonymousStatusSsr")
-                }
-            }
-            XRoute::HomeTimeline {
-                mode: HomeTimelineMode::Following,
-            } => self.is_bucket_paused_for_background("HomeLatestTimeline"),
-            XRoute::HomeTimeline {
-                mode: HomeTimelineMode::ForYou,
-            } => self.is_bucket_paused_for_background("HomeTimeline"),
-            XRoute::Search { .. } => self.is_bucket_paused_for_background("SearchTimeline"),
-            XRoute::Bookmarks => self.is_bucket_paused_for_background("Bookmarks"),
-            XRoute::List { .. } => self.is_bucket_paused_for_background("ListLatestTweetsTimeline"),
-            XRoute::UserProfile { tab, .. } => {
-                if has_session {
-                    let op = match tab {
-                        UserProfileTab::Posts => "UserTweets",
-                        UserProfileTab::Replies => "UserTweetsAndReplies",
-                        UserProfileTab::Media => "UserMedia",
-                    };
-                    self.is_bucket_paused_for_background("UserByScreenName")
-                        || self.is_bucket_paused_for_background(op)
-                } else {
-                    self.is_bucket_paused_for_background("Guest:UserByScreenName")
-                        || self.is_bucket_paused_for_background("Guest:UserTweets")
-                        || self.is_bucket_paused_for_background("SyndicationProfile")
-                }
-            }
-            XRoute::Trends {
-                explore_tab: None, ..
-            } => {
-                self.is_bucket_paused_for_background("TrendsAvailable")
-                    || self.is_bucket_paused_for_background("TrendsPlace")
-            }
-            XRoute::Trends {
-                explore_tab: Some(_),
-                ..
-            } => {
-                self.is_bucket_paused_for_background("ExplorePage")
-                    || self.is_bucket_paused_for_background("GenericTimelineById")
-            }
-        }
-    }
-
-    fn post_targets_logged_in_twid(&self, post: &XPost, is_private: bool, tab: &XTabState) -> bool {
-        let Some(twid) = self.cookie_store.logged_in_twid(is_private) else {
-            return false;
-        };
-        if post.author.rest_id.trim() == twid {
-            return false;
-        }
-        if post
-            .in_reply_to_user_id
-            .as_deref()
-            .map(str::trim)
-            == Some(twid.as_str())
-        {
-            return true;
-        }
-        if post
-            .quoted_post
-            .as_ref()
-            .is_some_and(|qp| qp.author.rest_id.trim() == twid)
-        {
-            return true;
-        }
-        post.in_reply_to_status_id
-            .and_then(|pid| tab.find_post(pid))
-            .is_some_and(|parent| parent.author.rest_id.trim() == twid)
-    }
-
-    fn reconcile_loaded_posts_and_badge(
-        &self,
-        is_active: bool,
-        is_private: bool,
-        tab: &mut XTabState,
-    ) -> Option<TabBadge> {
-        let all_posts = tab.collect_all_posts();
-        if !tab.initial_seen_seeded {
-            for p in &all_posts {
-                tab.seen_status_ids.insert(p.status_id);
-            }
-            tab.initial_seen_seeded = true;
-            tab.unread_status_ids.clear();
-            tab.highlighted_status_ids.clear();
-            return None;
-        }
-        if is_active {
-            for p in &all_posts {
-                tab.seen_status_ids.insert(p.status_id);
-            }
-            let had_unread =
-                !tab.unread_status_ids.is_empty() || !tab.highlighted_status_ids.is_empty();
-            tab.unread_status_ids.clear();
-            tab.highlighted_status_ids.clear();
-            return had_unread.then(TabBadge::default);
-        }
-
-        let mut changed = false;
-        for p in &all_posts {
-            if tab.seen_status_ids.insert(p.status_id) {
-                tab.unread_status_ids.insert(p.status_id);
-                if self.post_targets_logged_in_twid(p, is_private, tab) {
-                    tab.highlighted_status_ids.insert(p.status_id);
-                }
-                changed = true;
-            }
-        }
-        changed.then(|| tab.compute_badge())
     }
 
     fn spawn_route_load(
@@ -1033,6 +761,11 @@ impl XCore {
             && let Ok(Some(cached)) = store.load_thread(*status_id)
         {
             tab.is_pinned = cached.pinned;
+            if cached.pinned {
+                for p in cached.thread.ancestors.iter().chain(cached.thread.focal_post.iter()).chain(cached.thread.replies.iter().map(|(r, _)| r)) {
+                    tab.pinned_post_ids.insert(p.status_id);
+                }
+            }
             tab.media_thumbs.extend(cached.media_thumbs);
             tab.media_origs.extend(cached.media_origs);
             tab.thread = Some(cached.thread);
@@ -1046,6 +779,19 @@ impl XCore {
                     .unwrap_or(0);
                 let _ = tab.stream.set_focus(focal_idx, None);
             }
+        } else if !is_private
+            && let Some(feed_key) = feed_cache_key_for_route(route)
+            && tab.timeline.is_none()
+            && let Some(ref store) = self.store
+            && let Ok(Some(cached_feed)) = store.load_feed_view(&feed_key)
+        {
+            if let Some(prof) = cached_feed.profile {
+                tab.user_profile = Some(prof);
+            }
+            tab.media_thumbs.extend(cached_feed.media_thumbs);
+            tab.media_origs.extend(cached_feed.media_origs);
+            tab.pinned_post_ids.extend(cached_feed.pinned_post_ids);
+            tab.timeline = Some(TimelineData::from_page(cached_feed.page));
         }
 
         if route_requires_session_immediately(route)
@@ -1393,298 +1139,6 @@ impl XCore {
         }
     }
 
-    fn spawn_thumbnail_downloads_for_posts(
-        &self,
-        tab_id: TabId,
-        posts: &[XPost],
-        existing_thumbs: &HashMap<String, MediaKey>,
-        is_private: bool,
-    ) -> PluginTask<XMessage> {
-        let mut attachments: Vec<(u64, XMediaAttachment)> = Vec::new();
-        for p in posts {
-            for m in &p.media {
-                attachments.push((p.status_id, m.clone()));
-            }
-            if let Some(ref qp) = p.quoted_post {
-                for m in &qp.media {
-                    attachments.push((qp.status_id, m.clone()));
-                }
-            }
-        }
-        let persist_to_disk = self.settings.retention_policy.persists_unpinned();
-        let pinned = self.settings.retention_policy.pins_all_ingested();
-        self.spawn_thumbnail_downloads_for_attachments(
-            tab_id,
-            attachments,
-            existing_thumbs,
-            persist_to_disk,
-            pinned,
-            is_private,
-        )
-    }
-
-    fn spawn_thumbnail_downloads_for_thread(
-        &self,
-        tab_id: TabId,
-        thread: &ConversationThreadData,
-        existing_thumbs: &HashMap<String, MediaKey>,
-        persist_to_disk: bool,
-        pinned: bool,
-        is_private: bool,
-    ) -> PluginTask<XMessage> {
-        let attachments = collect_thread_attachments_with_status(thread);
-        self.spawn_thumbnail_downloads_for_attachments(
-            tab_id,
-            attachments,
-            existing_thumbs,
-            persist_to_disk,
-            pinned,
-            is_private,
-        )
-    }
-
-    fn spawn_thumbnail_downloads_for_attachments(
-        &self,
-        tab_id: TabId,
-        attachments: Vec<(u64, XMediaAttachment)>,
-        existing_thumbs: &HashMap<String, MediaKey>,
-        persist_to_disk: bool,
-        pinned: bool,
-        is_private: bool,
-    ) -> PluginTask<XMessage> {
-        let mut tasks = Vec::new();
-        let mut scheduled_ids = HashSet::new();
-        for (owner_sid, att) in attachments {
-            if att.thumb_url.is_empty()
-                || existing_thumbs.contains_key(&att.media_id)
-                || !scheduled_ids.insert(att.media_id.clone())
-            {
-                continue;
-            }
-            let client = self.client.clone();
-            let media_id = att.media_id.clone();
-            let thumb_url = att.thumb_url.clone();
-            let store_opt = (!is_private && persist_to_disk)
-                .then(|| self.store.clone())
-                .flatten();
-
-            tasks.push(PluginTask::future(async move {
-                let Some((bytes, ext)) = fetch_verified_image_bytes(
-                    &client,
-                    std::slice::from_ref(&thumb_url),
-                    RequestPriority::Background,
-                )
-                .await
-                else {
-                    return XMessage::Noop;
-                };
-                if is_private || store_opt.is_none() {
-                    XMessage::MediaFetched {
-                        tab_id,
-                        media_id,
-                        is_orig: false,
-                        is_private: true,
-                        disk_path: None,
-                        bytes: Some(bytes),
-                    }
-                } else if let Some(store) = store_opt {
-                    match store.write_thumb_bytes(
-                        owner_sid,
-                        &media_id,
-                        ext,
-                        &bytes,
-                        pinned,
-                        now_unix_secs(),
-                    ) {
-                        Ok(path) => XMessage::MediaFetched {
-                            tab_id,
-                            media_id,
-                            is_orig: false,
-                            is_private: false,
-                            disk_path: Some(path),
-                            bytes: None,
-                        },
-                        Err(_) => XMessage::Noop,
-                    }
-                } else {
-                    XMessage::Noop
-                }
-            }));
-        }
-        PluginTask::batch(tasks)
-    }
-
-    fn spawn_orig_download(
-        &self,
-        tab_id: TabId,
-        owner_status_id: u64,
-        att: &XMediaAttachment,
-        persist_to_disk: bool,
-        pinned: bool,
-        is_private: bool,
-    ) -> PluginTask<XMessage> {
-        if att.full_urls.is_empty() {
-            return PluginTask::none();
-        }
-        let client = self.client.clone();
-        let media_id = att.media_id.clone();
-        let urls = att.full_urls.clone();
-        let store_opt = (!is_private && persist_to_disk)
-            .then(|| self.store.clone())
-            .flatten();
-
-        PluginTask::future(async move {
-            let Some((bytes, ext)) =
-                fetch_verified_image_bytes(&client, &urls, RequestPriority::Interactive).await
-            else {
-                return XMessage::Noop;
-            };
-            if is_private || store_opt.is_none() {
-                XMessage::MediaFetched {
-                    tab_id,
-                    media_id,
-                    is_orig: true,
-                    is_private: true,
-                    disk_path: None,
-                    bytes: Some(bytes),
-                }
-            } else if let Some(store) = store_opt {
-                let suffix = format!("orig.{ext}");
-                match store.write_orig_bytes(
-                    owner_status_id,
-                    &media_id,
-                    &suffix,
-                    &bytes,
-                    pinned,
-                    now_unix_secs(),
-                ) {
-                    Ok(path) => XMessage::MediaFetched {
-                        tab_id,
-                        media_id,
-                        is_orig: true,
-                        is_private: false,
-                        disk_path: Some(path),
-                        bytes: None,
-                    },
-                    Err(_) => XMessage::Noop,
-                }
-            } else {
-                XMessage::Noop
-            }
-        })
-    }
-
-    fn spawn_pin_archive_media_downloads(
-        &self,
-        tab_id: TabId,
-        thread: &ConversationThreadData,
-        existing_thumbs: &HashMap<String, MediaKey>,
-        existing_origs: &HashMap<String, MediaKey>,
-    ) -> PluginTask<XMessage> {
-        let Some(ref store_ref) = self.store else {
-            return PluginTask::none();
-        };
-        let attachments = collect_thread_attachments_with_status(thread);
-        let mut tasks = Vec::new();
-
-        for (owner_sid, att) in attachments {
-            let need_thumb = !att.thumb_url.is_empty()
-                && !existing_thumbs
-                    .get(&att.media_id)
-                    .is_some_and(|k| !k.is_ephemeral());
-            if need_thumb {
-                let client = self.client.clone();
-                let store = store_ref.clone();
-                let mid = att.media_id.clone();
-                let turl = att.thumb_url.clone();
-                tasks.push(PluginTask::future(async move {
-                    let Some((bytes, ext)) = fetch_verified_image_bytes(
-                        &client,
-                        std::slice::from_ref(&turl),
-                        RequestPriority::Interactive,
-                    )
-                    .await
-                    else {
-                        return XMessage::Noop;
-                    };
-                    match store.write_thumb_bytes(
-                        owner_sid,
-                        &mid,
-                        ext,
-                        &bytes,
-                        true,
-                        now_unix_secs(),
-                    ) {
-                        Ok(path) => XMessage::MediaFetched {
-                            tab_id,
-                            media_id: mid,
-                            is_orig: false,
-                            is_private: false,
-                            disk_path: Some(path),
-                            bytes: None,
-                        },
-                        Err(_) => XMessage::Noop,
-                    }
-                }));
-            }
-
-            let has_disk_orig = existing_origs
-                .get(&att.media_id)
-                .is_some_and(|k| !k.is_ephemeral());
-            if has_disk_orig {
-                continue;
-            }
-            match att.kind {
-                XMediaKind::Image if !att.full_urls.is_empty() => {
-                    tasks.push(self.spawn_orig_download(
-                        tab_id,
-                        owner_sid,
-                        &att,
-                        true,
-                        true,
-                        false,
-                    ));
-                }
-                XMediaKind::Video | XMediaKind::Gif => {
-                    if let Some(ref mp4_url) = att.video_mp4_url {
-                        let client = self.client.clone();
-                        let store = store_ref.clone();
-                        let mid = att.media_id.clone();
-                        let vurl = mp4_url.clone();
-                        tasks.push(PluginTask::future(async move {
-                            let Some((bytes, suffix)) =
-                                fetch_verified_mp4_bytes(&client, &vurl, RequestPriority::Interactive)
-                                    .await
-                            else {
-                                return XMessage::Noop;
-                            };
-                            match store.write_orig_bytes(
-                                owner_sid,
-                                &mid,
-                                &suffix,
-                                &bytes,
-                                true,
-                                now_unix_secs(),
-                            ) {
-                                Ok(path) => XMessage::MediaFetched {
-                                    tab_id,
-                                    media_id: mid,
-                                    is_orig: true,
-                                    is_private: false,
-                                    disk_path: Some(path),
-                                    bytes: None,
-                                },
-                                Err(_) => XMessage::Noop,
-                            }
-                        }));
-                    }
-                }
-                _ => {}
-            }
-        }
-        PluginTask::batch(tasks)
-    }
-
     pub fn matching_indices_for_tab(&self, tab: &XTabState, query: &str) -> Vec<usize> {
         let q = query.trim().to_ascii_lowercase();
         if q.is_empty() {
@@ -1749,11 +1203,12 @@ impl XCore {
             return PluginOutcome::none();
         };
 
+        let tile_sub = XSubKey::MediaTile(tile_idx);
         if post.possibly_sensitive
             && blur_pref
-            && !tab.revealed_sensitive_tiles.contains(&(status_id, tile_idx))
+            && !tab.stream.is_sensitive_revealed(status_id, Some(&tile_sub))
         {
-            tab.revealed_sensitive_tiles.insert((status_id, tile_idx));
+            tab.stream.reveal_sensitive_media(status_id, Some(tile_sub));
             return PluginOutcome::none();
         }
 
@@ -2366,6 +1821,17 @@ impl PluginCore for XCore {
                         tab.error_message = None;
                         tab.auth_recovery = outcome.auth_recovery;
                         tab.is_pinned = effective_pin;
+                        if effective_pin {
+                            for p in effective_thread.ancestors.iter().chain(effective_thread.focal_post.iter()).chain(effective_thread.replies.iter().map(|(r, _)| r)) {
+                                tab.pinned_post_ids.insert(p.status_id);
+                            }
+                        } else if !is_priv
+                            && let Some(ref store) = self.store
+                            && let Ok((_, _, pins)) =
+                                store.collect_media_and_pins_for_posts(&tab.collect_all_posts(), None)
+                        {
+                            tab.pinned_post_ids.extend(pins);
+                        }
                         tab.media_thumbs.extend(cached_thumbs);
                         tab.media_origs.extend(cached_origs);
                         tab.thread = Some(effective_thread);
@@ -2445,7 +1911,8 @@ impl PluginCore for XCore {
                         let tab = state.tab_or_default(tab_id, is_priv);
                         tab.pending_background_poll = false;
                         tab.loading = false;
-                        tab.auth_recovery = err.to_auth_recovery(&canonical);
+                        tab.auth_recovery =
+                            err.to_auth_recovery_with_endpoints(&self.endpoints, &canonical);
                         if tab.thread.is_none() {
                             tab.error_message = Some(format!("{err:?}"));
                         }
@@ -2469,11 +1936,51 @@ impl PluginCore for XCore {
                 }
                 match result {
                     Ok(page_box) => {
-                        let page = *page_box;
-                        let existing_thumbs = state
+                        let mut page = *page_box;
+                        let mut cached_thumbs = HashMap::new();
+                        let mut cached_origs = HashMap::new();
+                        let mut pinned_ids = HashSet::new();
+                        if !is_priv && let Some(ref store) = self.store {
+                            let now = now_unix_secs();
+                            if let Some(feed_key) = feed_cache_key_for_route(&cur_route) {
+                                if let Ok(hydrated_page) = store.ingest_feed_view(
+                                    &feed_key,
+                                    None,
+                                    &page,
+                                    append_cursor.is_some(),
+                                    self.settings.retention_policy,
+                                    now,
+                                ) {
+                                    page = hydrated_page;
+                                }
+                            } else {
+                                let _ = store.ingest_posts(
+                                    &page.posts,
+                                    self.settings.retention_policy,
+                                    false,
+                                    now,
+                                );
+                            }
+                            if self.settings.retention_policy == RetentionPolicy::RollingWithPinned {
+                                let _ = store.prune_rolling_cache(
+                                    now,
+                                    self.settings.rolling_max_age_days,
+                                    self.settings.rolling_max_size_mib,
+                                );
+                            }
+                            if let Ok((ct, co, pins)) =
+                                store.collect_media_and_pins_for_posts(&page.posts, None)
+                            {
+                                cached_thumbs = ct;
+                                cached_origs = co;
+                                pinned_ids = pins;
+                            }
+                        }
+                        let mut existing_thumbs = state
                             .tab(tab_id)
                             .map(|t| t.media_thumbs.clone())
                             .unwrap_or_default();
+                        existing_thumbs.extend(cached_thumbs.clone());
                         let thumb_task = self.spawn_thumbnail_downloads_for_posts(
                             tab_id,
                             &page.posts,
@@ -2486,6 +1993,9 @@ impl PluginCore for XCore {
                         tab.loading_more = false;
                         tab.error_message = None;
                         tab.auth_recovery = None;
+                        tab.media_thumbs.extend(cached_thumbs);
+                        tab.media_origs.extend(cached_origs);
+                        tab.pinned_post_ids.extend(pinned_ids);
                         if append_cursor.is_some() {
                             if let Some(ref mut tl) = tab.timeline {
                                 let prev_focused = tab.stream.focused_idx;
@@ -2520,7 +2030,8 @@ impl PluginCore for XCore {
                         tab.pending_background_poll = false;
                         tab.loading = false;
                         tab.loading_more = false;
-                        tab.auth_recovery = err.to_auth_recovery(&canonical);
+                        tab.auth_recovery =
+                            err.to_auth_recovery_with_endpoints(&self.endpoints, &canonical);
                         if !was_bg || !tab.has_loaded_content() {
                             tab.error_message = Some(format!("{err:?}"));
                         }
@@ -2573,11 +2084,52 @@ impl PluginCore for XCore {
                 }
                 match result {
                     Ok(outcome_box) => {
-                        let outcome = *outcome_box;
-                        let existing_thumbs = state
+                        let mut outcome = *outcome_box;
+                        let mut cached_thumbs = HashMap::new();
+                        let mut cached_origs = HashMap::new();
+                        let mut pinned_ids = HashSet::new();
+                        let av_id = outcome.profile.avatar_media_id();
+                        if !is_priv && let Some(ref store) = self.store {
+                            let now = now_unix_secs();
+                            if let Some(feed_key) = feed_cache_key_for_route(&cur_route) {
+                                if let Ok(hydrated_page) = store.ingest_feed_view(
+                                    &feed_key,
+                                    Some(&outcome.profile),
+                                    &outcome.page,
+                                    append_cursor.is_some(),
+                                    self.settings.retention_policy,
+                                    now,
+                                ) {
+                                    outcome.page = hydrated_page;
+                                }
+                            } else {
+                                let _ = store.ingest_posts(
+                                    &outcome.page.posts,
+                                    self.settings.retention_policy,
+                                    false,
+                                    now,
+                                );
+                            }
+                            if self.settings.retention_policy == RetentionPolicy::RollingWithPinned {
+                                let _ = store.prune_rolling_cache(
+                                    now,
+                                    self.settings.rolling_max_age_days,
+                                    self.settings.rolling_max_size_mib,
+                                );
+                            }
+                            if let Ok((ct, co, pins)) = store
+                                .collect_media_and_pins_for_posts(&outcome.page.posts, Some(&av_id))
+                            {
+                                cached_thumbs = ct;
+                                cached_origs = co;
+                                pinned_ids = pins;
+                            }
+                        }
+                        let mut existing_thumbs = state
                             .tab(tab_id)
                             .map(|t| t.media_thumbs.clone())
                             .unwrap_or_default();
+                        existing_thumbs.extend(cached_thumbs.clone());
                         let mut attachments: Vec<(u64, XMediaAttachment)> = Vec::new();
                         if let Some(ref av_url) = outcome.profile.avatar_url {
                             attachments.push((
@@ -2622,7 +2174,10 @@ impl PluginCore for XCore {
                         tab.loading = false;
                         tab.loading_more = false;
                         tab.error_message = None;
-                        tab.auth_recovery = None;
+                        tab.auth_recovery = outcome.auth_recovery;
+                        tab.media_thumbs.extend(cached_thumbs);
+                        tab.media_origs.extend(cached_origs);
+                        tab.pinned_post_ids.extend(pinned_ids);
                         tab.user_profile = Some(outcome.profile);
                         if append_cursor.is_some() {
                             if let Some(ref mut tl) = tab.timeline {
@@ -2658,7 +2213,8 @@ impl PluginCore for XCore {
                         tab.pending_background_poll = false;
                         tab.loading = false;
                         tab.loading_more = false;
-                        tab.auth_recovery = err.to_auth_recovery(&canonical);
+                        tab.auth_recovery =
+                            err.to_auth_recovery_with_endpoints(&self.endpoints, &canonical);
                         if !was_bg || !tab.has_loaded_content() {
                             tab.error_message = Some(format!("{err:?}"));
                         }
@@ -2735,7 +2291,8 @@ impl PluginCore for XCore {
                         let tab = state.tab_or_default(tab_id, is_priv);
                         tab.loading = false;
                         tab.loading_more = false;
-                        tab.auth_recovery = err.to_auth_recovery(&canonical);
+                        tab.auth_recovery =
+                            err.to_auth_recovery_with_endpoints(&self.endpoints, &canonical);
                         tab.error_message = Some(format!("{err:?}"));
                         PluginOutcome::none()
                     }
@@ -2913,7 +2470,7 @@ impl PluginCore for XCore {
                 let canonical = state
                     .route(tab_id)
                     .map(XRoute::canonical_url)
-                    .unwrap_or_else(|| "https://x.com/".to_string());
+                    .unwrap_or_else(|| self.endpoints.web_home_url());
                 let endpoints = self.endpoints.clone();
                 let mut thumb_task = PluginTask::none();
                 if let Some(tab) = state.tab_mut(tab_id) {
@@ -2950,7 +2507,9 @@ impl PluginCore for XCore {
                             }
                         }
                         Err(err) => {
-                            if let Some(rec) = err.to_auth_recovery(&canonical) {
+                            if let Some(rec) =
+                                err.to_auth_recovery_with_endpoints(&endpoints, &canonical)
+                            {
                                 tab.auth_recovery = Some(rec);
                             }
                         }
@@ -2975,7 +2534,8 @@ impl PluginCore for XCore {
                 tile_idx,
             } => {
                 if let Some(tab) = state.tab_mut(tab_id) {
-                    tab.revealed_sensitive_tiles.insert((status_id, tile_idx));
+                    tab.stream
+                        .reveal_sensitive_media(status_id, Some(XSubKey::MediaTile(tile_idx)));
                 }
                 self.sync_open_merged_containers(&mut state);
                 PluginOutcome::none()
@@ -3060,7 +2620,7 @@ impl PluginCore for XCore {
                     .tab(tab_id)
                     .and_then(|t| t.auth_recovery.as_ref().map(|r| r.browser_url.clone()))
                     .or_else(|| state.route(tab_id).map(XRoute::canonical_url))
-                    .unwrap_or_else(|| "https://x.com/".to_string());
+                    .unwrap_or_else(|| self.endpoints.web_home_url());
                 PluginOutcome::none().with_cross_url(
                     Some(tab_id),
                     target_url,
@@ -3073,28 +2633,6 @@ impl PluginCore for XCore {
                     .cookie_store
                     .import_from_local_browsers(self.is_sandboxed, is_priv);
                 if !is_priv && report.imported_count > 0 {
-                    self.cookie_store.save_nonblocking(self.is_sandboxed);
-                }
-                self.client.reset_circuit_breaker();
-                let Some(route) = state.route(tab_id).cloned() else {
-                    return PluginOutcome::none();
-                };
-                let tab = state.tab_or_default(tab_id, is_priv);
-                PluginOutcome::from_task(self.spawn_route_load(tab_id, &route, is_priv, tab))
-            }
-            XMessage::PasteCookiesFromClipboard(tab_id) => {
-                PluginOutcome::none().with_clipboard_read(ClipboardReadRequest::new(
-                    ClipboardReadKind::Text,
-                    move |data| XMessage::ClipboardCookiesRead(tab_id, data.text),
-                ))
-            }
-            XMessage::ClipboardCookiesRead(tab_id, maybe_text) => {
-                let Some(raw) = maybe_text.filter(|s| !s.trim().is_empty()) else {
-                    return PluginOutcome::none();
-                };
-                let is_priv = state.is_tab_private(tab_id);
-                let (cnt, _) = self.cookie_store.import_from_raw_str(&raw, is_priv);
-                if !is_priv && cnt > 0 {
                     self.cookie_store.save_nonblocking(self.is_sandboxed);
                 }
                 self.client.reset_circuit_breaker();
@@ -3179,6 +2717,16 @@ impl PluginCore for XCore {
                         now_unix_secs(),
                     );
                 }
+                if let Some(tab) = state.tab_mut(tab_id) {
+                    if new_pin {
+                        for p in thread.ancestors.iter().chain(thread.focal_post.iter()).chain(thread.replies.iter().map(|(r, _)| r)) {
+                            tab.pinned_post_ids.insert(p.status_id);
+                        }
+                    } else {
+                        tab.pinned_post_ids.clear();
+                    }
+                }
+                self.sync_open_merged_containers(&mut state);
                 if new_pin {
                     let dl_task = self.spawn_pin_archive_media_downloads(
                         tab_id,
@@ -3187,6 +2735,49 @@ impl PluginCore for XCore {
                         &existing_origs,
                     );
                     return PluginOutcome::from_task(dl_task);
+                }
+                PluginOutcome::none()
+            }
+            XMessage::TogglePinPost { tab_id, status_id } => {
+                if state.is_tab_private(tab_id) {
+                    return PluginOutcome::none();
+                }
+                let Some((post, target_pin, existing_thumbs, existing_origs)) =
+                    state.tab(tab_id).and_then(|tab| {
+                        let p = tab.find_post(status_id)?.clone();
+                        let currently_pinned =
+                            tab.is_pinned || tab.pinned_post_ids.contains(&status_id);
+                        Some((
+                            p,
+                            !currently_pinned,
+                            tab.media_thumbs.clone(),
+                            tab.media_origs.clone(),
+                        ))
+                    })
+                else {
+                    return PluginOutcome::none();
+                };
+                let mut effective_pinned = target_pin;
+                if let Some(ref store) = self.store
+                    && let Ok(res_pin) = store.set_post_pinned(&post, target_pin, now_unix_secs())
+                {
+                    effective_pinned = res_pin;
+                }
+                if let Some(tab) = state.tab_mut(tab_id) {
+                    if effective_pinned {
+                        tab.pinned_post_ids.insert(status_id);
+                    } else {
+                        tab.pinned_post_ids.remove(&status_id);
+                    }
+                }
+                self.sync_open_merged_containers(&mut state);
+                if effective_pinned {
+                    return PluginOutcome::from_task(self.spawn_pin_post_media_downloads(
+                        tab_id,
+                        &post,
+                        &existing_thumbs,
+                        &existing_origs,
+                    ));
                 }
                 PluginOutcome::none()
             }
@@ -3770,15 +3361,11 @@ impl PluginCore for XCore {
                                 .position(|it| it.stream_key() == prev_entry.item_key)
                         {
                             let _ = tab.stream.set_focus(idx, prev_entry.sub_key);
+                            tab.stream.scroll_y = prev_entry.scroll_y;
                             return PluginOutcome::none().with_scroll_intent(ScrollIntent {
                                 tab_id,
                                 scroller: StreamScrollerKind::Primary,
-                                op: ScrollOp::AlignItem {
-                                    item_key: prev_entry.item_key,
-                                    sub_path: None,
-                                    slot: ScrollSlot::Card,
-                                    mode: ScrollAlignMode::AlignEdge { align_top: true },
-                                },
+                                op: ScrollOp::ScrollToY(prev_entry.scroll_y),
                             });
                         }
                         PluginOutcome::none()
@@ -3795,15 +3382,11 @@ impl PluginCore for XCore {
                                 .position(|it| it.stream_key() == next_entry.item_key)
                         {
                             let _ = tab.stream.set_focus(idx, next_entry.sub_key);
+                            tab.stream.scroll_y = next_entry.scroll_y;
                             return PluginOutcome::none().with_scroll_intent(ScrollIntent {
                                 tab_id,
                                 scroller: StreamScrollerKind::Primary,
-                                op: ScrollOp::AlignItem {
-                                    item_key: next_entry.item_key,
-                                    sub_path: None,
-                                    slot: ScrollSlot::Card,
-                                    mode: ScrollAlignMode::AlignEdge { align_top: true },
-                                },
+                                op: ScrollOp::ScrollToY(next_entry.scroll_y),
                             });
                         }
                         PluginOutcome::none()
@@ -4023,53 +3606,7 @@ impl PluginCore for XCore {
                 }
                 None
             }
-            PluginInputEvent::RawKeyPress {
-                input: key_input,
-                is_input_focused: _,
-            } => {
-                if !state.topology.is_panel_open(X_COMPOSER_PANEL_KEY) {
-                    return None;
-                }
-                // Handle composer chords when the X composer panel is docked over a non-X tab or detached
-                let active_is_x = ctx
-                    .active_tab
-                    .is_some_and(|tid| state.route(tid).is_some() || state.tab(tid).is_some_and(|t| t.is_merged_container));
-                if active_is_x {
-                    return None;
-                }
-                if key_input.has_ctrl_or_cmd()
-                    && !key_input.alt
-                    && !key_input.shift
-                    && matches!(
-                        key_input.code,
-                        bough_core::DomainKeyCode::Enter | bough_core::DomainKeyCode::KeyS
-                    )
-                {
-                    return self.handle_composer_or_interaction_keybind(
-                        ACTION_SUBMIT_COMPOSER,
-                        ctx.active_tab,
-                        ctx.is_private,
-                        &mut state,
-                    );
-                }
-                if key_input.alt && !key_input.ctrl && !key_input.shift {
-                    let act = match key_input.code {
-                        bough_core::DomainKeyCode::KeyM => Some(ACTION_TOGGLE_LONG_FORM),
-                        bough_core::DomainKeyCode::KeyV => Some(ACTION_PASTE_COMPOSER_CLIPBOARD),
-                        bough_core::DomainKeyCode::KeyA => Some(ACTION_ATTACH_COMPOSER_FILE),
-                        _ => None,
-                    };
-                    if let Some(action_id) = act {
-                        return self.handle_composer_or_interaction_keybind(
-                            action_id,
-                            ctx.active_tab,
-                            ctx.is_private,
-                            &mut state,
-                        );
-                    }
-                }
-                None
-            }
+            PluginInputEvent::RawKeyPress { .. } => None,
             PluginInputEvent::MouseNav { .. } => None,
         }
     }
@@ -4097,57 +3634,7 @@ impl PluginCore for XCore {
         _route: &Self::Route,
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
     ) -> Vec<FeedItem> {
-        let Some(tab) = snap.tab(tab_id) else {
-            return Vec::new();
-        };
-        let source_items = if let Some(ref thread) = tab.thread {
-            thread.project_stream_items(ConversationDisplayMode::FlatChronological)
-        } else if let Some(ref tl) = tab.timeline {
-            tl.project_stream_items()
-        } else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        for item in source_items {
-            if let XStreamItem::Post { post, .. } = item {
-                if tab.hide_reposts && post.reposted_by.is_some() {
-                    continue;
-                }
-                if tab.media_only && post.media.is_empty() {
-                    continue;
-                }
-                if matches!(
-                    evaluate_filter_rules(&self.settings.filter_rules, &post),
-                    Some((XFilterAction::Hide, _))
-                ) {
-                    continue;
-                }
-                let thumb = post
-                    .media
-                    .first()
-                    .and_then(|m| tab.media_thumbs.get(&m.media_id).cloned());
-                out.push(FeedItem {
-                    id: format!("x:{}", post.status_id),
-                    plugin_id: X_PLUGIN_ID.to_string(),
-                    plugin_badge: "𝕏".to_string(),
-                    source_tab_id: tab_id,
-                    source_label: format!("@{}", post.author.handle),
-                    author: Some(format!("{} (@{})", post.author.name, post.author.handle)),
-                    title: None,
-                    body_summary: post.text.clone(),
-                    timestamp_unix: post.created_at_unix,
-                    timestamp_display: post.created_at_display.clone(),
-                    thumbnail_path: thumb,
-                    is_unread: tab.unread_status_ids.contains(&post.status_id),
-                    is_highlighted: tab.highlighted_status_ids.contains(&post.status_id),
-                    target_url: format!(
-                        "https://x.com/{}/status/{}",
-                        post.author.handle, post.status_id
-                    ),
-                });
-            }
-        }
-        out
+        self.build_feed_items(tab_id, snap)
     }
 
     fn on_tab_closed(&mut self, tab_id: TabId, is_private: bool) {
@@ -4157,419 +3644,11 @@ impl PluginCore for XCore {
     }
 
     fn settings_sections(&self) -> Vec<PluginSettingsSection> {
-        vec![
-            PluginSettingsSection {
-                id: "reading".to_string(),
-                label: "Reading & Streams".to_string(),
-            },
-            PluginSettingsSection {
-                id: "session".to_string(),
-                label: "Session & Auth".to_string(),
-            },
-            PluginSettingsSection {
-                id: "storage".to_string(),
-                label: "Storage & Archiving".to_string(),
-            },
-            PluginSettingsSection {
-                id: "filters".to_string(),
-                label: "Filters".to_string(),
-            },
-        ]
+        self.build_settings_sections()
     }
 
     fn settings_section_spec(&self, section_id: &str) -> SettingsSectionSpec<Self::Message> {
-        match section_id {
-            "filters" => {
-                let placeholder = match self.filter_draft_kind {
-                    XFilterKind::Keyword => "e.g. giveaway",
-                    XFilterKind::Regex => "e.g. (?i)episode\\s+\\d+\\s+spoiler",
-                    XFilterKind::Hashtag => "e.g. #ad",
-                    XFilterKind::Handle => "e.g. @noisy_bot",
-                };
-                let mut add_controls = vec![
-                    SettingsControlSpec::SegmentedChoices {
-                        label: Some("Rule Match Kind".to_string()),
-                        description: Some(
-                            "Match case-insensitive keywords, Rust regular expressions, #hashtags, or @handles locally."
-                                .to_string(),
-                        ),
-                        options: [
-                            XFilterKind::Keyword,
-                            XFilterKind::Regex,
-                            XFilterKind::Hashtag,
-                            XFilterKind::Handle,
-                        ]
-                        .into_iter()
-                        .map(|k| {
-                            SettingsChoiceOption::new(
-                                format!("kind_{k:?}").to_ascii_lowercase(),
-                                k.label(),
-                                self.filter_draft_kind == k,
-                                XMessage::SetFilterDraftKind(k),
-                            )
-                        })
-                        .collect(),
-                        trailing_badges: Vec::new(),
-                        reset: None,
-                    },
-                    SettingsControlSpec::SegmentedChoices {
-                        label: Some("Match Action".to_string()),
-                        description: Some(
-                            "Hide matching XCards completely or collapse them into a 1-line stub expandable via click or Enter."
-                                .to_string(),
-                        ),
-                        options: [XFilterAction::Hide, XFilterAction::CollapseStub]
-                            .into_iter()
-                            .map(|a| {
-                                SettingsChoiceOption::new(
-                                    format!("action_{a:?}").to_ascii_lowercase(),
-                                    a.label(),
-                                    self.filter_draft_action == a,
-                                    XMessage::SetFilterDraftAction(a),
-                                )
-                            })
-                            .collect(),
-                        trailing_badges: Vec::new(),
-                        reset: None,
-                    },
-                    SettingsControlSpec::TextInput {
-                        label: "Pattern".to_string(),
-                        description: None,
-                        value: self.filter_draft_pattern.clone(),
-                        placeholder: placeholder.to_string(),
-                        is_password: false,
-                        input_width: None,
-                        on_input: std::sync::Arc::new(XMessage::SetFilterDraftPattern),
-                        on_submit: Some(XMessage::AddDraftFilterRule),
-                        trailing_button: Some(SettingsButtonSpec::primary(
-                            "Add Rule",
-                            XMessage::AddDraftFilterRule,
-                        )),
-                        reset: None,
-                    },
-                ];
-                if let Some(ref err_txt) = self.filter_draft_error {
-                    add_controls.push(SettingsControlSpec::InfoCallout {
-                        id: None,
-                        text: err_txt.clone(),
-                        tone: SettingsTone::Danger,
-                        trailing_button: None,
-                    });
-                }
-                add_controls.push(SettingsControlSpec::toggle(
-                    "Blur Sensitive Media Thumbnails",
-                    Some(
-                        "Blur thumbnails flagged possibly_sensitive until clicked."
-                            .to_string(),
-                    ),
-                    self.settings.blur_sensitive_media,
-                    XMessage::ToggleBlurSensitive,
-                ));
-
-                let mut list_controls: Vec<SettingsControlSpec<Self::Message>> = Vec::new();
-                if self.settings.filter_rules.is_empty() {
-                    list_controls.push(SettingsControlSpec::InfoCallout {
-                        id: None,
-                        text: "No local XFilterRules configured yet.".to_string(),
-                        tone: SettingsTone::Muted,
-                        trailing_button: None,
-                    });
-                } else {
-                    for (idx, rule) in self.settings.filter_rules.iter().enumerate() {
-                        let row_lbl = format!(
-                            "{} · {}",
-                            rule.summary_label(),
-                            rule.action.label()
-                        );
-                        list_controls.push(SettingsControlSpec::toggle(
-                            row_lbl.clone(),
-                            None,
-                            rule.enabled,
-                            move |en| XMessage::ToggleFilterRuleEnabled { index: idx, enabled: en },
-                        ));
-                        list_controls.push(SettingsControlSpec::ButtonRow {
-                            label: None,
-                            description: None,
-                            buttons: vec![SettingsButtonSpec::danger(
-                                format!("Remove #{}", idx + 1),
-                                XMessage::RemoveFilterRule(idx),
-                            )],
-                        });
-                    }
-                    list_controls.push(SettingsControlSpec::ButtonRow {
-                        label: Some("Bulk Actions".to_string()),
-                        description: None,
-                        buttons: vec![SettingsButtonSpec::secondary(
-                            "Clear All Filter Rules",
-                            XMessage::ClearFilterRules,
-                        )],
-                    });
-                }
-
-                SettingsSectionSpec::new(vec![
-                    SettingsCardSpec::new("Add Local XFilterRule", add_controls),
-                    SettingsCardSpec::new(
-                        format!(
-                            "Configured XFilterRules ({})",
-                            self.settings.filter_rules.len()
-                        ),
-                        list_controls,
-                    ),
-                ])
-            }
-            "storage" => {
-                let stats = self
-                    .store
-                    .as_ref()
-                    .and_then(|s| s.stats().ok())
-                    .unwrap_or_default();
-                let summary_text = format!(
-                    "PinnedArchive: {} thread(s), {} post(s) · RollingCache: {} thread(s), {} post(s) ({:.1} MiB media). Private tabs never touch SQLite or disk.",
-                    stats.pinned_threads,
-                    stats.pinned_posts,
-                    stats.rolling_threads,
-                    stats.rolling_posts,
-                    (stats.rolling_media_bytes as f64) / (1024.0 * 1024.0),
-                );
-                let card = SettingsCardSpec::new(
-                    "Two-Tier Persistence & Media Retention",
-                    vec![
-                        SettingsControlSpec::InfoCallout {
-                            id: None,
-                            text: summary_text,
-                            tone: SettingsTone::Info,
-                            trailing_button: None,
-                        },
-                        SettingsControlSpec::SegmentedChoices {
-                            label: Some("Retention Policy".to_string()),
-                            description: Some(
-                                "Choose bounded RollingCache + PinnedArchive, permanent ArchiveEverything (preserving remotely deleted posts), or RAM-first PinnedOnly."
-                                    .to_string(),
-                            ),
-                            options: vec![
-                                SettingsChoiceOption::new(
-                                    "rolling_with_pinned",
-                                    "Rolling + Pinned",
-                                    self.settings.retention_policy
-                                        == RetentionPolicy::RollingWithPinned,
-                                    XMessage::SetRetentionPolicy(
-                                        RetentionPolicy::RollingWithPinned,
-                                    ),
-                                ),
-                                SettingsChoiceOption::new(
-                                    "archive_everything",
-                                    "Archive Everything",
-                                    self.settings.retention_policy
-                                        == RetentionPolicy::ArchiveEverything,
-                                    XMessage::SetRetentionPolicy(
-                                        RetentionPolicy::ArchiveEverything,
-                                    ),
-                                ),
-                                SettingsChoiceOption::new(
-                                    "pinned_only",
-                                    "Pinned Only",
-                                    self.settings.retention_policy == RetentionPolicy::PinnedOnly,
-                                    XMessage::SetRetentionPolicy(RetentionPolicy::PinnedOnly),
-                                ),
-                            ],
-                            trailing_badges: Vec::new(),
-                            reset: None,
-                        },
-                        SettingsControlSpec::toggle(
-                            "Auto-Pin Opened Conversation Threads",
-                            Some(
-                                "Automatically promote every opened normal-tab ConversationThread into eviction-exempt PinnedArchive."
-                                    .to_string(),
-                            ),
-                            self.settings.auto_pin_threads,
-                            XMessage::ToggleAutoPinThreads,
-                        ),
-                        SettingsControlSpec::simple_stepper(
-                            "Rolling Cache Max Age",
-                            Some(
-                                "Evict unpinned RollingCache rows and thumbnails older than this window."
-                                    .to_string(),
-                            ),
-                            format!("{} days", self.settings.rolling_max_age_days),
-                            Some(XMessage::StepRollingMaxAgeDays(-5)),
-                            Some(XMessage::StepRollingMaxAgeDays(5)),
-                            (self.settings.rolling_max_age_days != DEFAULT_ROLLING_MAX_AGE_DAYS)
-                                .then_some(XMessage::ResetRollingMaxAgeDays),
-                        ),
-                        SettingsControlSpec::simple_stepper(
-                            "Rolling Cache Disk Budget",
-                            Some(
-                                "Maximum disk budget for unpinned RollingCache items before oldest-first pruning."
-                                    .to_string(),
-                            ),
-                            format!("{} MiB", self.settings.rolling_max_size_mib),
-                            Some(XMessage::StepRollingMaxSizeMib(-256)),
-                            Some(XMessage::StepRollingMaxSizeMib(256)),
-                            (self.settings.rolling_max_size_mib != DEFAULT_ROLLING_MAX_SIZE_MIB)
-                                .then_some(XMessage::ResetRollingMaxSizeMib),
-                        ),
-                        SettingsControlSpec::ButtonRow {
-                            label: Some("Maintenance".to_string()),
-                            description: Some(
-                                "Immediately prune expired or over-budget unpinned RollingCache items."
-                                    .to_string(),
-                            ),
-                            buttons: vec![SettingsButtonSpec::secondary(
-                                "Prune Rolling Cache Now",
-                                XMessage::SettingsPruneRollingCacheNow,
-                            )],
-                        },
-                    ],
-                );
-                SettingsSectionSpec::new(vec![card])
-            }
-            "session" => {
-                let has_auth = self.cookie_store.has_authenticated_session(false);
-                let twid = self
-                    .cookie_store
-                    .logged_in_twid(false)
-                    .map(|id| format!(" (user #{id})"))
-                    .unwrap_or_default();
-                let status_text = if has_auth {
-                    format!("Active .x.com session loaded{twid}.")
-                } else {
-                    "No active .x.com session imported; public threads use Guest Syndication + SSR preview.".to_string()
-                };
-                let card = SettingsCardSpec::new(
-                    "Personal X Browser Session",
-                    vec![
-                        SettingsControlSpec::InfoCallout {
-                            id: None,
-                            text: status_text,
-                            tone: if has_auth {
-                                SettingsTone::Success
-                            } else {
-                                SettingsTone::Info
-                            },
-                            trailing_button: None,
-                        },
-                        SettingsControlSpec::ButtonRow {
-                            label: Some("Import Browser Cookies".to_string()),
-                            description: Some(
-                                "Import auth_token, ct0, twid, and kdt from Firefox/Gecko or Linux Chromium."
-                                    .to_string(),
-                            ),
-                            buttons: vec![SettingsButtonSpec::primary(
-                                "Import from Browser",
-                                XMessage::SettingsImportBrowserCookies,
-                            )],
-                        },
-                        SettingsControlSpec::toggle(
-                            "Enforce Endpoint Rate Limits",
-                            Some(
-                                "Honor server x-rate-limit-remaining windows and Retry-After backoffs."
-                                    .to_string(),
-                            ),
-                            self.settings.enforce_rate_limits,
-                            XMessage::ToggleEnforceRateLimits,
-                        ),
-                    ],
-                );
-                SettingsSectionSpec::new(vec![card])
-            }
-            _ => {
-                let card = SettingsCardSpec::new(
-                    "Conversation & Card Display",
-                    vec![
-                        SettingsControlSpec::SegmentedChoices {
-                            label: Some("Default Conversation Layout".to_string()),
-                            description: Some(
-                                "Choose indented Threaded Tree or Flat Chronological order for opened ConversationThreads."
-                                    .to_string(),
-                            ),
-                            options: vec![
-                                SettingsChoiceOption::new(
-                                    "threaded",
-                                    "Threaded Tree",
-                                    self.settings.default_conversation_mode
-                                        == ConversationDisplayMode::ThreadedTree,
-                                    XMessage::SetDefaultConversationMode(
-                                        ConversationDisplayMode::ThreadedTree,
-                                    ),
-                                ),
-                                SettingsChoiceOption::new(
-                                    "flat",
-                                    "Flat Chronological",
-                                    self.settings.default_conversation_mode
-                                        == ConversationDisplayMode::FlatChronological,
-                                    XMessage::SetDefaultConversationMode(
-                                        ConversationDisplayMode::FlatChronological,
-                                    ),
-                                ),
-                            ],
-                            trailing_badges: Vec::new(),
-                            reset: None,
-                        },
-                        SettingsControlSpec::SegmentedChoices {
-                            label: Some("Card Width Mode".to_string()),
-                            description: None,
-                            options: vec![
-                                SettingsChoiceOption::new(
-                                    "tight",
-                                    "Tight",
-                                    self.settings.card_width_mode == CardWidthMode::Tight,
-                                    XMessage::SetCardWidthMode(CardWidthMode::Tight),
-                                ),
-                                SettingsChoiceOption::new(
-                                    "fixed",
-                                    "Fixed",
-                                    self.settings.card_width_mode == CardWidthMode::Fixed,
-                                    XMessage::SetCardWidthMode(CardWidthMode::Fixed),
-                                ),
-                                SettingsChoiceOption::new(
-                                    "expand",
-                                    "Expand",
-                                    self.settings.card_width_mode == CardWidthMode::Expand,
-                                    XMessage::SetCardWidthMode(CardWidthMode::Expand),
-                                ),
-                            ],
-                            trailing_badges: Vec::new(),
-                            reset: None,
-                        },
-                        SettingsControlSpec::toggle(
-                            "Blur Sensitive Media Thumbnails",
-                            Some(
-                                "Blur thumbnails marked possibly_sensitive until explicitly clicked."
-                                    .to_string(),
-                            ),
-                            self.settings.blur_sensitive_media,
-                            XMessage::ToggleBlurSensitive,
-                        ),
-                        SettingsControlSpec::text_input(
-                            "Default Trend Location",
-                            Some(
-                                format!(
-                                    "City, country, or numeric WOEID used when opening Trends (currently WOEID {}). Never mutates server-side X settings.",
-                                    self.settings.default_trend_woeid
-                                ),
-                            ),
-                            self.settings.default_trend_location_label.clone(),
-                            "Worldwide",
-                            XMessage::SetDefaultTrendLocationInput,
-                        ),
-                        SettingsControlSpec::simple_stepper(
-                            "Background Auto-Refresh Interval",
-                            Some(
-                                "Polling interval for tabs with opt-in 🔄 Auto enabled (uses RequestPriority::Background and skips polls when remaining <= 5)."
-                                    .to_string(),
-                            ),
-                            format!("{}s", self.settings.auto_refresh_interval_secs),
-                            Some(XMessage::StepAutoRefreshIntervalSecs(-15)),
-                            Some(XMessage::StepAutoRefreshIntervalSecs(15)),
-                            (self.settings.auto_refresh_interval_secs
-                                != DEFAULT_AUTO_REFRESH_INTERVAL_SECS)
-                                .then_some(XMessage::ResetAutoRefreshIntervalSecs),
-                        ),
-                    ],
-                );
-                SettingsSectionSpec::new(vec![card])
-            }
-        }
+        self.build_settings_section_spec(section_id)
     }
 
     fn subscriptions(

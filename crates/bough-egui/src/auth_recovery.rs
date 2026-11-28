@@ -14,8 +14,6 @@ pub struct AuthRecoveryBannerResponse {
     pub rect: Rect,
     pub open_browser_clicked: bool,
     pub import_cookies_clicked: bool,
-    pub paste_clipboard_clicked: bool,
-    pub retry_clicked: bool,
 }
 
 impl Default for AuthRecoveryBannerResponse {
@@ -24,22 +22,17 @@ impl Default for AuthRecoveryBannerResponse {
             rect: Rect::NOTHING,
             open_browser_clicked: false,
             import_cookies_clicked: false,
-            paste_clipboard_clicked: false,
-            retry_clicked: false,
         }
     }
 }
 
 /// Reusable inline session/challenge recovery banner for `bough-egui` rendering an explanation,
-/// external browser launch button, 1-click browser cookie import button, and optional clipboard
-/// paste / retry actions.
+/// external browser launch button, and 1-click browser cookie import button.
 pub struct AuthRecoveryBanner<'a> {
     state: &'a AuthRecoveryState,
     palette: AppPalette,
     id_hash: u64,
     font_scale: f32,
-    show_paste_clipboard: bool,
-    show_retry: bool,
 }
 
 impl<'a> AuthRecoveryBanner<'a> {
@@ -49,8 +42,6 @@ impl<'a> AuthRecoveryBanner<'a> {
             palette: *palette,
             id_hash: 0,
             font_scale: 1.0,
-            show_paste_clipboard: false,
-            show_retry: false,
         }
     }
 
@@ -63,16 +54,6 @@ impl<'a> AuthRecoveryBanner<'a> {
 
     pub fn font_scale(mut self, scale: f32) -> Self {
         self.font_scale = scale.clamp(0.5, 3.0);
-        self
-    }
-
-    pub fn show_paste_clipboard(mut self, show: bool) -> Self {
-        self.show_paste_clipboard = show;
-        self
-    }
-
-    pub fn show_retry(mut self, show: bool) -> Self {
-        self.show_retry = show;
         self
     }
 
@@ -152,23 +133,6 @@ impl<'a> AuthRecoveryBanner<'a> {
                             note_inner_response_consumption(ui.ctx(), &import_resp);
                             if import_resp.clicked() {
                                 out.import_cookies_clicked = true;
-                            }
-
-                            if self.show_paste_clipboard {
-                                let paste_resp =
-                                    ui.add(make_btn(self.state.paste_clipboard_label(), true));
-                                note_inner_response_consumption(ui.ctx(), &paste_resp);
-                                if paste_resp.clicked() {
-                                    out.paste_clipboard_clicked = true;
-                                }
-                            }
-
-                            if self.show_retry {
-                                let retry_resp = ui.add(make_btn(self.state.retry_label(), false));
-                                note_inner_response_consumption(ui.ctx(), &retry_resp);
-                                if retry_resp.clicked() {
-                                    out.retry_clicked = true;
-                                }
                             }
                         });
                     });

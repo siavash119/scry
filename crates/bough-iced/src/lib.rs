@@ -39,8 +39,7 @@ pub use bough_runtime::{
 };
 pub use auth_recovery::{
     AuthRecoveryBanner, auth_recovery_banner_id, auth_recovery_import_cookies_btn_id,
-    auth_recovery_open_browser_btn_id, auth_recovery_paste_cookies_btn_id,
-    auth_recovery_retry_btn_id, auth_recovery_unmatched_ua_id,
+    auth_recovery_open_browser_btn_id, auth_recovery_unmatched_ua_id,
 };
 pub use collapsible::{
     CollapsibleContainer, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL, DEFAULT_COLLAPSIBLE_EXPAND_LABEL,
@@ -8332,6 +8331,30 @@ mod tests {
             }
             bus.into_iter().collect()
         };
+
+        let blurred_dark = crate::media_grid::blur_rgba_box(
+            &bough_runtime::DecodedRgbaBuffer {
+                width: 4,
+                height: 4,
+                rgba: std::sync::Arc::new(vec![0u8; 4 * 4 * 4]),
+            },
+            DARK_PALETTE.bg_surface.into_rgba8(),
+        );
+        let blurred_light = crate::media_grid::blur_rgba_box(
+            &bough_runtime::DecodedRgbaBuffer {
+                width: 4,
+                height: 4,
+                rgba: std::sync::Arc::new(vec![0u8; 4 * 4 * 4]),
+            },
+            crate::theme::LIGHT_PALETTE.bg_surface.into_rgba8(),
+        );
+        let [lr, lg, lb, _] = crate::theme::LIGHT_PALETTE.bg_surface.into_rgba8();
+        assert_eq!(
+            &blurred_light[0..4],
+            &[lr / 2, lg / 2, lb / 2, 255],
+            "blur_rgba_box must blend with AppPalette::bg_surface rather than hardcoded (24, 24, 28)"
+        );
+        assert_ne!(blurred_dark, blurred_light);
 
         let (_, blurred_el) = build_interactive(true, MediaExpansionMode::Thumbnail);
         assert_eq!(

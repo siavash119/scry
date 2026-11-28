@@ -331,8 +331,9 @@ impl XCookieStore {
     }
 
     pub fn user_agent(&self, is_private: bool) -> String {
+        let home_url = XEndpoints::default().web_home_url();
         self.inner
-            .effective_user_agent_for_url("https://x.com/", is_private)
+            .effective_user_agent_for_url(&home_url, is_private)
     }
 
     /// Builds outgoing session headers (`Cookie`, `x-csrf-token`, and `User-Agent`) for `url`
@@ -450,11 +451,12 @@ impl XCookieStore {
         if filtered.is_empty() {
             return false;
         }
-        // Ingest against canonical `https://x.com/` so Secure `.x.com` Set-Cookie headers
+        // Ingest against canonical X web home URL so Secure `.x.com` Set-Cookie headers
         // apply identically in both production HTTPS and `http://127.0.0.1:<port>` loopback tests.
         let _ = url;
+        let canonical_home = XEndpoints::default().web_home_url();
         let changed = self.inner.ingest_set_cookie_headers_for_url(
-            "https://x.com/",
+            &canonical_home,
             &filtered,
             is_successful,
             is_private,

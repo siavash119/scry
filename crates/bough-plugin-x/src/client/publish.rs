@@ -153,7 +153,7 @@ pub async fn upload_media_chunked(
         .header("Cookie", &session.cookie_header)
         .header("x-twitter-auth-type", "OAuth2Session")
         .header("x-twitter-active-user", "yes")
-        .header("Referer", "https://x.com/")
+        .header("Referer", client.endpoints.web_referer())
         .header("User-Agent", &session.user_agent)
         .header("Content-Length", "0");
     if let Some(ref csrf) = session.csrf_token {
@@ -225,7 +225,7 @@ pub async fn upload_media_chunked(
             .header("Content-Type", &content_type)
             .header("x-twitter-auth-type", "OAuth2Session")
             .header("x-twitter-active-user", "yes")
-            .header("Referer", "https://x.com/")
+            .header("Referer", client.endpoints.web_referer())
             .header("User-Agent", &cur_session.user_agent)
             .body(mp_body);
         if let Some(ref csrf) = cur_session.csrf_token {
@@ -277,7 +277,7 @@ pub async fn upload_media_chunked(
         .header("Cookie", &fin_session.cookie_header)
         .header("x-twitter-auth-type", "OAuth2Session")
         .header("x-twitter-active-user", "yes")
-        .header("Referer", "https://x.com/")
+        .header("Referer", client.endpoints.web_referer())
         .header("User-Agent", &fin_session.user_agent)
         .header("Content-Length", "0");
     if let Some(ref csrf) = fin_session.csrf_token {
@@ -364,7 +364,7 @@ pub async fn upload_media_chunked(
                     .header("Cookie", &st_session.cookie_header)
                     .header("x-twitter-auth-type", "OAuth2Session")
                     .header("x-twitter-active-user", "yes")
-                    .header("Referer", "https://x.com/")
+                    .header("Referer", client.endpoints.web_referer())
                     .header("User-Agent", &st_session.user_agent);
                 if let Some(ref csrf) = st_session.csrf_token {
                     st_req = st_req.header("x-csrf-token", csrf);
@@ -464,7 +464,7 @@ pub async fn set_media_alt_text(
         .header("x-twitter-auth-type", "OAuth2Session")
         .header("x-twitter-active-user", "yes")
         .header("x-client-transaction-id", &tx_id)
-        .header("Referer", "https://x.com/")
+        .header("Referer", client.endpoints.web_referer())
         .header("User-Agent", &session.user_agent)
         .body(body_bytes);
     if let Some(ref csrf) = session.csrf_token {
@@ -550,7 +550,7 @@ pub async fn publish_draft(
         XDraftTarget::QuotePost { status_id, .. } => {
             vars.insert(
                 "attachment_url".to_string(),
-                Value::String(format!("https://x.com/i/status/{status_id}")),
+                Value::String(client.endpoints.status_url(*status_id)),
             );
         }
     }
@@ -570,21 +570,32 @@ pub async fn publish_draft(
         .or_else(|| json.pointer("/data/notetweet_create/tweet_results/result"));
 
     if let Some(node) = result_node {
-        if let Some(parsed) = parse_graphql_tweet_node(node, &client.endpoints, 0) {
-            return Ok(parsed);
-        }
-        if let Some(rest_id) = node
-            .get("rest_id")
+        let typename = node
+            .get("__typename")
             .and_then(Value::as_str)
-            .and_then(|s| s.parse::<u64>().ok())
-        {
-            let twid = client.cookies.logged_in_twid(is_private).unwrap_or_default();
-            return Ok(synthesize_fallback_post(rest_id, twid, draft));
+            .unwrap_or("Tweet");
+        if typename != "TweetTombstone" && typename != "TweetUnavailable" {
+            if let Some(parsed) = parse_graphql_tweet_node(node, &client.endpoints, 0)
+                && parsed.status_id > 0
+                && !parsed.is_tombstone
+            {
+                return Ok(parsed);
+            }
+            if let Some(rest_id) = node
+                .get("rest_id")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|&id| id > 0)
+            {
+                let twid = client.cookies.logged_in_twid(is_private).unwrap_or_default();
+                return Ok(synthesize_fallback_post(rest_id, twid, draft));
+            }
         }
     }
 
-    let twid = client.cookies.logged_in_twid(is_private).unwrap_or_default();
-    Ok(synthesize_fallback_post(1, twid, draft))
+    Err(XClientError::Parse(format!(
+        "{op_name} response did not contain a valid created post rest_id"
+    )))
 }
 
 fn synthesize_fallback_post(status_id: u64, twid: String, draft: &XDraft) -> XPost {

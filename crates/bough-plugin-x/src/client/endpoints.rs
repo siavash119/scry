@@ -107,11 +107,62 @@ impl XEndpoints {
         format!("{}/", trim_trailing_slash(&self.web_origin))
     }
 
-    pub fn status_ssr_url(&self, status_id: u64) -> String {
+    pub fn web_referer(&self) -> String {
+        self.web_home_url()
+    }
+
+    pub fn account_access_url(&self) -> String {
+        format!("{}/account/access", trim_trailing_slash(&self.web_origin))
+    }
+
+    pub fn status_url(&self, status_id: u64) -> String {
         format!(
             "{}/i/status/{status_id}",
             trim_trailing_slash(&self.web_origin)
         )
+    }
+
+    pub fn user_status_url(&self, handle: &str, status_id: u64) -> String {
+        let clean = handle.trim().trim_start_matches('@');
+        if clean.is_empty() || clean.eq_ignore_ascii_case("unknown") || clean.eq_ignore_ascii_case("i")
+        {
+            self.status_url(status_id)
+        } else {
+            format!(
+                "{}/{clean}/status/{status_id}",
+                trim_trailing_slash(&self.web_origin)
+            )
+        }
+    }
+
+    pub fn is_web_origin(&self, url: &str) -> bool {
+        let base = trim_trailing_slash(&self.web_origin);
+        if base.is_empty() {
+            return false;
+        }
+        let u = url.trim();
+        u == base
+            || u.strip_prefix(base)
+                .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('?'))
+    }
+
+    pub fn rewrite_cdn_url(&self, raw_url: &str) -> String {
+        let trimmed = raw_url.trim();
+        for prefix in ["https://pbs.twimg.com", "http://pbs.twimg.com"] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                return format!("{}{rest}", trim_trailing_slash(&self.pbs_origin));
+            }
+        }
+        for prefix in ["https://video.twimg.com", "http://video.twimg.com"] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                return format!("{}{rest}", trim_trailing_slash(&self.video_origin));
+            }
+        }
+        trimmed.to_string()
+    }
+
+    pub fn status_ssr_url(&self, status_id: u64) -> String {
+        self.status_url(status_id)
     }
 
     pub fn syndication_tweet_url(&self, status_id: u64, token: &str) -> String {

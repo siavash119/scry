@@ -709,3 +709,133 @@ async fn guest_and_private_tab_reconstruct_syndication_ancestors_plus_ssr_replie
     assert!(challenged_out.thread.replies.is_empty());
     assert!(challenged_out.auth_recovery.is_some());
 }
+
+#[tokio::test]
+async fn logged_out_and_private_nsfw_or_protected_posts_surface_missing_session_banner_instead_of_not_found() {
+    use bough_plugin_x::client::XClientError;
+
+    let guest_base = spawn_mock_server(move |_m, path, _headers| {
+        let p = path.split('?').next().unwrap_or(path);
+        match p {
+            "/tweet-result" => {
+                if path.contains("id=901") {
+                    // Age-restricted tombstone on Syndication without id_str
+                    let j = serde_json::json!({
+                        "__typename": "TweetTombstone",
+                        "tombstone": {
+                            "text": {
+                                "text": "Age-restricted adult content. This content might not be appropriate for people under 18 years old. To view this media, you'll need to log in to X."
+                            }
+                        }
+                    });
+                    (200, vec![("Content-Type".into(), "application/json".into())], j.to_string().into_bytes())
+                } else if path.contains("id=902") {
+                    (403, vec![], b"{}".to_vec())
+                } else {
+                    (404, vec![], b"{}".to_vec())
+                }
+            }
+            "/i/status/901" => {
+                // SSR embeds TweetUnavailable with reason NsfwLoggedOut and NO rest_id!
+                let embedded = serde_json::json!({
+                    "data": {
+                        "threaded_conversation_with_injections_v2": {
+                            "instructions": [{
+                                "type": "TimelineAddEntries",
+                                "entries": [{
+                                    "entryId": "tweet-901",
+                                    "content": {
+                                        "entryType": "TimelineTimelineItem",
+                                        "itemContent": {
+                                            "itemType": "TimelineTweet",
+                                            "tweet_results": {
+                                                "result": {
+                                                    "__typename": "TweetUnavailable",
+                                                    "reason": "NsfwLoggedOut"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }]
+                            }]
+                        }
+                    }
+                });
+                let html = format!(r#"<!doctype html><html><body><script>{embedded}</script></body></html>"#);
+                (200, vec![("Content-Type".into(), "text/html".into())], html.into_bytes())
+            }
+            "/i/status/902" => {
+                // Protected post unavailable to guest
+                let embedded = serde_json::json!({
+                    "data": {
+                        "threaded_conversation_with_injections_v2": {
+                            "instructions": [{
+                                "type": "TimelineAddEntries",
+                                "entries": [{
+                                    "entryId": "tweet-902",
+                                    "content": {
+                                        "entryType": "TimelineTimelineItem",
+                                        "itemContent": {
+                                            "itemType": "TimelineTweet",
+                                            "tweet_results": {
+                                                "result": {
+                                                    "__typename": "TweetUnavailable",
+                                                    "reason": "Protected"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }]
+                            }]
+                        }
+                    }
+                });
+                let html = format!(r#"<!doctype html><html><body><script>{embedded}</script></body></html>"#);
+                (200, vec![("Content-Type".into(), "text/html".into())], html.into_bytes())
+            }
+            "/i/status/999" => (404, vec![], b"not found".to_vec()),
+            _ => (404, vec![], b"not found".to_vec()),
+        }
+    })
+    .await;
+
+    let cookies = XCookieStore::in_memory();
+    cookies.import_from_raw_str("Cookie: auth_token=normal_tok; ct0=normal_ct0", false);
+    let client = XClient::new(
+        XEndpoints::with_loopback_base(&guest_base),
+        cookies,
+        GraphQlOpsRegistry::default(),
+        EndpointRateLimiter::default(),
+    );
+
+    // 1. Logged-out / PrivateTab NSFW post 901 -> MissingSession (NOT NotFound!)
+    let nsfw_err = fetch_conversation_thread(&client, 901, true, true)
+        .await
+        .expect_err("logged-out NSFW post must return MissingSession");
+    assert!(
+        matches!(nsfw_err, XClientError::MissingSession),
+        "expected MissingSession for NsfwLoggedOut post, got {nsfw_err:?}"
+    );
+    assert_eq!(
+        nsfw_err.to_auth_recovery("https://x.com/i/status/901").map(|r| r.kind),
+        Some(AuthRecoveryKind::MissingSession)
+    );
+
+    // 2. Logged-out / PrivateTab Protected post 902 -> MissingSession (NOT NotFound!)
+    let prot_err = fetch_conversation_thread(&client, 902, true, true)
+        .await
+        .expect_err("logged-out Protected post must return MissingSession");
+    assert!(
+        matches!(prot_err, XClientError::MissingSession),
+        "expected MissingSession for Protected post, got {prot_err:?}"
+    );
+
+    // 3. Genuine deleted / non-existent post 999 -> NotFound
+    let genuine_404 = fetch_conversation_thread(&client, 999, true, true)
+        .await
+        .expect_err("genuine missing post must return NotFound");
+    assert!(
+        matches!(genuine_404, XClientError::NotFound),
+        "expected NotFound for genuine 404 post, got {genuine_404:?}"
+    );
+}

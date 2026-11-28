@@ -567,9 +567,26 @@ async fn iced_browser_shell_renders_authenticated_and_private_conversation_threa
         assert!(tree.size.width > 0.0 && tree.size.height > 0.0);
     }
 
-    // 6. Open PrivateTab (`NewPrivateTab`) -> withholds AccountCookies, reconstructs Syndication + SSR, renders AuthRecoveryBanner
+    // 6. Stash a normal closed tab first, then open and close a PrivateTab (`AllPrivateClosed`):
+    //    private stashed controller MUST be evicted while normal closed-tab stash is preserved and
+    //    restored on `ReopenClosedTab`!
+    let normal_to_stash = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("normal active tab");
     let _ = shell.update(bough_iced::ShellMessage::ShellCmd(
-        ShellCommand::NewPrivateTab,
+        ShellCommand::CloseActiveTab,
+    ));
+    assert!(
+        shell
+            .plugin_view::<bough_plugin_x::XIcedView>(X_PLUGIN_ID)
+            .is_some_and(|v| v.has_stashed_tab(normal_to_stash)),
+        "Closed normal X tab must be stashed in XIcedView"
+    );
+
+    // Open PrivateWindow (`NewPrivateWindow`) -> withholds AccountCookies, reconstructs Syndication + SSR, renders AuthRecoveryBanner
+    let _ = shell.update(bough_iced::ShellMessage::ShellCmd(
+        ShellCommand::NewPrivateWindow,
     ));
     let _ = shell.update(bough_iced::ShellMessage::Sidebar(
         bough_iced::SidebarMessage::UrlInputChanged(
@@ -616,6 +633,38 @@ async fn iced_browser_shell_renders_authenticated_and_private_conversation_threa
             &layout::Limits::new(iced::Size::ZERO, iced::Size::new(1280.0, 840.0)),
         );
         assert!(tree.size.width > 0.0 && tree.size.height > 0.0);
+    }
+
+    // Close the sole PrivateTab -> triggers `AllPrivateClosed`
+    let _ = shell.update(bough_iced::ShellMessage::ShellCmd(
+        ShellCommand::CloseActiveTab,
+    ));
+    {
+        let view = shell
+            .plugin_view::<bough_plugin_x::XIcedView>(X_PLUGIN_ID)
+            .expect("XIcedView");
+        assert!(
+            !view.has_stashed_tab(priv_tid),
+            "Private stashed controller must be evicted on AllPrivateClosed"
+        );
+        assert!(
+            view.has_stashed_tab(normal_to_stash),
+            "Normal closed-tab stashed controller must survive AllPrivateClosed"
+        );
+    }
+
+    // ReopenClosedTab -> restores `normal_to_stash` and pops its stashed controller back to live!
+    let _ = shell.update(bough_iced::ShellMessage::ShellCmd(
+        ShellCommand::ReopenClosedTab,
+    ));
+    {
+        let view = shell
+            .plugin_view::<bough_plugin_x::XIcedView>(X_PLUGIN_ID)
+            .expect("XIcedView");
+        assert!(
+            !view.has_stashed_tab(normal_to_stash) && view.has_live_tab(normal_to_stash),
+            "Reopening closed normal X tab must pop and restore its stashed controller"
+        );
     }
 }
 
@@ -731,12 +780,34 @@ async fn egui_browser_shell_renders_authenticated_and_guest_conversation_threads
         );
     }
     shell.send_plugin_message::<XPlugin>(X_PLUGIN_ID, XMessage::OpenAuthRecoveryBrowser(tab_id));
-    shell.run_headless_frame(
+    let banner_out = shell.run_headless_frame(
         &ctx,
         egui::RawInput {
             screen_rect: Some(screen),
             ..Default::default()
         },
+    );
+    let mut banner_texts = Vec::new();
+    fn collect_shape_texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_string()),
+            egui::epaint::Shape::Vec(v) => {
+                for s in v {
+                    collect_shape_texts(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    for s in &banner_out.shapes {
+        collect_shape_texts(&s.shape, &mut banner_texts);
+    }
+    let banner_joined = banner_texts.join("\n");
+    assert!(banner_joined.contains("Open in Browser"));
+    assert!(banner_joined.contains("Import Cookies from Browser"));
+    assert!(
+        !banner_joined.contains("Paste from Clipboard") && !banner_joined.contains("↻ Retry"),
+        "AuthRecoveryBanner must only render explanation + Open in Browser + Import Cookies from Browser, got:\n{banner_joined}"
     );
     assert!(
         shell
@@ -744,4 +815,30 @@ async fn egui_browser_shell_renders_authenticated_and_guest_conversation_threads
             .iter()
             .any(|u| u.starts_with("https://x.com/"))
     );
+
+    // 4. Verify XEguiView stashed stream lifecycle preserves normal closed-tab stashes across AllPrivateClosed
+    {
+        use bough_egui::PluginView as _;
+        let mut ev = bough_plugin_x::XEguiView::new();
+        let norm_id: bough_core::TabId = 11;
+        let priv_id: bough_core::TabId = 22;
+        ev.on_scroll_intent(&bough_egui::ScrollIntent {
+            tab_id: norm_id,
+            scroller: bough_runtime::StreamScrollerKind::Primary,
+            op: bough_runtime::ScrollOp::SnapTop,
+        });
+        ev.on_scroll_intent(&bough_egui::ScrollIntent {
+            tab_id: priv_id,
+            scroller: bough_runtime::StreamScrollerKind::Primary,
+            op: bough_runtime::ScrollOp::SnapTop,
+        });
+        ev.on_tab_stashed(norm_id, false);
+        ev.on_tab_stashed(priv_id, true);
+        assert!(ev.has_stashed_tab(norm_id) && ev.has_stashed_tab(priv_id));
+        ev.on_all_private_closed();
+        assert!(
+            !ev.has_stashed_tab(priv_id) && ev.has_stashed_tab(norm_id),
+            "XEguiView::on_all_private_closed must evict only private stashed streams"
+        );
+    }
 }

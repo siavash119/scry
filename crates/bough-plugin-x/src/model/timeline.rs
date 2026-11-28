@@ -33,6 +33,7 @@ impl XUserProfile {
 pub struct UserProfileFetchOutcome {
     pub profile: XUserProfile,
     pub page: TimelinePage,
+    pub auth_recovery: Option<bough_core::AuthRecoveryState>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

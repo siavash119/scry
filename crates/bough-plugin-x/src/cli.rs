@@ -331,14 +331,9 @@ fn execute_post(ctx: &PluginContext, endpoints: &XEndpoints, args: &[String]) ->
 
     match run_res {
         Ok(post) => {
-            let handle = if post.author.handle.is_empty() || post.author.handle == "unknown" {
-                "i"
-            } else {
-                post.author.handle.as_str()
-            };
             println!(
-                "Published X post: https://x.com/{handle}/status/{}",
-                post.status_id
+                "Published X post: {}",
+                endpoints.user_status_url(&post.author.handle, post.status_id)
             );
             Ok(())
         }
@@ -349,7 +344,7 @@ fn execute_post(ctx: &PluginContext, endpoints: &XEndpoints, args: &[String]) ->
     }
 }
 
-fn parse_download_url_arg(args: &[String]) -> Result<u64, String> {
+fn parse_download_url_arg(endpoints: &XEndpoints, args: &[String]) -> Result<u64, String> {
     let mut url_arg: Option<&str> = None;
     for arg in args {
         match arg.as_str() {
@@ -372,7 +367,8 @@ fn parse_download_url_arg(args: &[String]) -> Result<u64, String> {
     match XRoute::parse_claimed_url(raw_url) {
         Some(XRoute::ConversationThread { status_id, .. }) => Ok(status_id),
         Some(_) => Err(format!(
-            "Expected an X status/thread URL (e.g. https://x.com/<user>/status/<id>), got: {raw_url}"
+            "Expected an X status/thread URL (e.g. {}/<user>/status/<id>), got: {raw_url}",
+            endpoints.web_origin.trim_end_matches('/')
         )),
         None => Err(format!("Unrecognized X URL: {raw_url}")),
     }
@@ -383,7 +379,7 @@ fn execute_download(
     endpoints: &XEndpoints,
     args: &[String],
 ) -> Result<(), i32> {
-    let status_id = match parse_download_url_arg(args) {
+    let status_id = match parse_download_url_arg(endpoints, args) {
         Ok(id) => id,
         Err(msg) => {
             eprintln!("{msg}");

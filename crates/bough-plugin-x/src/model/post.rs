@@ -41,6 +41,32 @@ pub struct XEntityUrl {
     pub display_url: String,
 }
 
+pub fn parse_entity_urls(urls_val: Option<&serde_json::Value>) -> Vec<XEntityUrl> {
+    let Some(arr) = urls_val.and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|u| {
+            let short = u.get("url")?.as_str()?.to_string();
+            let expanded = u
+                .get("expanded_url")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(&short)
+                .to_string();
+            let display = u
+                .get("display_url")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(&expanded)
+                .to_string();
+            Some(XEntityUrl {
+                short_url: short,
+                expanded_url: expanded,
+                display_url: display,
+            })
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum XMediaKind {

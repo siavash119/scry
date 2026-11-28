@@ -46,15 +46,18 @@ pub fn stream_media_tile_hscroll_id(item_key: u64, tile_idx: usize) -> Id {
     ))
 }
 
-fn downsample_blurred_rgba_16x16(buf: &DecodedRgbaBuffer) -> iced::widget::image::Handle {
-    const BLUR_DIM: u32 = 16;
+const BLUR_DIM: u32 = 16;
+
+/// Downsamples `buf` into a `16×16` RGBA box-blurred buffer blended 50/50 against `bg_surface_rgba`.
+pub fn blur_rgba_box(buf: &DecodedRgbaBuffer, bg_surface_rgba: [u8; 4]) -> Vec<u8> {
     let sw = buf.width.max(1);
     let sh = buf.height.max(1);
     let src = buf.rgba.as_slice();
     let expected = (sw as usize).saturating_mul(sh as usize).saturating_mul(4);
     if src.len() < expected {
-        return fallback_transparent_handle();
+        return Vec::new();
     }
+    let [sr, sg, sb, _] = bg_surface_rgba;
     let mut out = vec![0u8; (BLUR_DIM as usize) * (BLUR_DIM as usize) * 4];
     for by in 0..BLUR_DIM {
         let y0 = ((by * sh) / BLUR_DIM).min(sh - 1);
@@ -85,13 +88,25 @@ fn downsample_blurred_rgba_16x16(buf: &DecodedRgbaBuffer) -> iced::widget::image
             }
             let denom = count.max(1);
             let dst = ((by * BLUR_DIM + bx) as usize) * 4;
-            out[dst] = ((r_acc / denom) as u8) / 2 + 24;
-            out[dst + 1] = ((g_acc / denom) as u8) / 2 + 24;
-            out[dst + 2] = ((b_acc / denom) as u8) / 2 + 28;
+            out[dst] = (((r_acc / denom) as u8) / 2).saturating_add(sr / 2);
+            out[dst + 1] = (((g_acc / denom) as u8) / 2).saturating_add(sg / 2);
+            out[dst + 2] = (((b_acc / denom) as u8) / 2).saturating_add(sb / 2);
             out[dst + 3] = 255;
         }
     }
-    iced::widget::image::Handle::from_rgba(BLUR_DIM, BLUR_DIM, out)
+    out
+}
+
+fn downsample_blurred_rgba_16x16(
+    buf: &DecodedRgbaBuffer,
+    bg_surface_rgba: [u8; 4],
+) -> iced::widget::image::Handle {
+    let out = blur_rgba_box(buf, bg_surface_rgba);
+    if out.is_empty() {
+        fallback_transparent_handle()
+    } else {
+        iced::widget::image::Handle::from_rgba(BLUR_DIM, BLUR_DIM, out)
+    }
 }
 
 /// Builder for a single tile (`0..4`) inside [`CardMediaGrid`].
@@ -592,7 +607,7 @@ fn build_single_grid_tile<'a, Message: Clone + 'a>(
         let base_blur: Element<'a, Message> = if let Some(ref tk) = tile.thumbnail_key
             && let Some(buf) = cache.store().resolve_preview_buffer(tk)
         {
-            let bh = downsample_blurred_rgba_16x16(&buf);
+            let bh = downsample_blurred_rgba_16x16(&buf, pal.bg_surface.into_rgba8());
             image(bh)
                 .width(Length::Fixed(slot.width))
                 .height(Length::Fixed(slot.height))

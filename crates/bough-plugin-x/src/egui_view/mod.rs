@@ -51,7 +51,7 @@ fn scan_urls_simple(text: &str) -> Vec<String> {
 #[derive(Default)]
 pub struct XEguiView {
     streams: HashMap<TabId, EguiVirtualStreamState<XSubKey>>,
-    stashed_streams: HashMap<TabId, EguiVirtualStreamState<XSubKey>>,
+    stashed_streams: HashMap<TabId, (EguiVirtualStreamState<XSubKey>, bool)>,
 }
 
 impl std::fmt::Debug for XEguiView {
@@ -65,6 +65,21 @@ impl std::fmt::Debug for XEguiView {
 impl XEguiView {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn has_stashed_tab(&self, tab_id: TabId) -> bool {
+        self.stashed_streams.contains_key(&tab_id)
+    }
+
+    pub fn has_live_tab(&self, tab_id: TabId) -> bool {
+        self.streams.contains_key(&tab_id)
+    }
+
+    fn ensure_stream_mut(&mut self, tab_id: TabId) -> &mut EguiVirtualStreamState<XSubKey> {
+        let stashed = &mut self.stashed_streams;
+        self.streams
+            .entry(tab_id)
+            .or_insert_with(|| stashed.remove(&tab_id).map(|(s, _)| s).unwrap_or_default())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -90,20 +105,12 @@ impl XEguiView {
                     let resp = AuthRecoveryBanner::new(recovery, &p)
                         .id_salt(("x_egui_recovery", tab_id))
                         .font_scale(scale)
-                        .show_paste_clipboard(true)
-                        .show_retry(true)
                         .show(ui);
                     if resp.open_browser_clicked {
                         emit(XMessage::OpenAuthRecoveryBrowser(tab_id));
                     }
                     if resp.import_cookies_clicked {
                         emit(XMessage::ImportCookiesFromBrowser(tab_id));
-                    }
-                    if resp.paste_clipboard_clicked {
-                        emit(XMessage::PasteCookiesFromClipboard(tab_id));
-                    }
-                    if resp.retry_clicked {
-                        emit(XMessage::RefreshTab(tab_id));
                     }
                 });
         }
@@ -199,10 +206,7 @@ impl XEguiView {
             })
             .collect();
 
-        let vstate = self
-            .streams
-            .entry(tab_id)
-            .or_insert_with(|| self.stashed_streams.remove(&tab_id).unwrap_or_default());
+        let vstate = self.ensure_stream_mut(tab_id);
         vstate.set_smooth_keyboard_scrolling(ctx.smooth_keyboard_scrolling);
         vstate.ensure_geometry_keys(width_key, filter_key);
 
@@ -211,8 +215,11 @@ impl XEguiView {
         vstate.stream.sub_focus = tab.stream.sub_focus;
         vstate.stream.expanded_media = tab.stream.expanded_media.clone();
         vstate.stream.zoomed_media = tab.stream.zoomed_media.clone();
+        vstate.stream.revealed_sensitive_media = tab.stream.revealed_sensitive_media.clone();
+        let current_scroll_y = vstate.stream.scroll_y;
 
         let mut pending_emits: Vec<XMessage> = Vec::new();
+        let mut synced_click_focus = false;
         let store = snap.media;
 
         vstate.show_virtual_cards(
@@ -242,7 +249,7 @@ impl XEguiView {
                         pad.top = 6.0;
                         pad.bottom = 6.0;
                         let lbl = format!(
-                            "🔇 Filtered post by @{} ({}) — click or press Enter to expand",
+                            "🔇 Filtered post by @{} ({}) — activate to expand",
                             post.author.handle, matched_rule_label
                         );
                         let resp = UniversalCard::new(idx, &p)
@@ -589,8 +596,8 @@ impl XEguiView {
                                     let blurred = post.possibly_sensitive
                                         && core.settings.blur_sensitive_media
                                         && !tab
-                                            .revealed_sensitive_tiles
-                                            .contains(&(post.status_id, tile_u8));
+                                            .stream
+                                            .is_sensitive_revealed(post.status_id, Some(&sub));
                                     let is_sub =
                                         is_focused && tab.stream.sub_focus == Some(sub);
                                     let dims = att
@@ -680,6 +687,9 @@ impl XEguiView {
                         }
 
                         let is_own = core.is_own_post(post, ctx.is_private);
+                        let is_post_pinned =
+                            tab.is_pinned || tab.pinned_post_ids.contains(&post.status_id);
+                        let is_priv = ctx.is_private;
                         let row_emits_ref = &row_emits;
                         card = card.footer(move |ui| {
                             let mut footer_msgs = Vec::new();
@@ -688,6 +698,8 @@ impl XEguiView {
                                 tab_id,
                                 post,
                                 is_own,
+                                is_priv,
+                                is_post_pinned,
                                 scale,
                                 &p,
                                 &mut footer_msgs,
@@ -700,11 +712,12 @@ impl XEguiView {
                         let inner_acted = !emitted.is_empty();
                         pending_emits.extend(emitted);
                         if !inner_acted && resp.clicked && idx != focused_idx {
+                            synced_click_focus = true;
                             pending_emits.push(XMessage::StreamFocusSynced {
                                 tab_id,
                                 focused_idx: idx,
                                 sub_focus: None,
-                                scroll_y: 0.0,
+                                scroll_y: current_scroll_y,
                             });
                         }
 
@@ -721,6 +734,18 @@ impl XEguiView {
             },
         );
 
+        if !synced_click_focus
+            && ((vstate.stream.scroll_y - tab.stream.scroll_y).abs() >= 1.0
+                || vstate.stream.focused_idx != focused_idx)
+        {
+            pending_emits.push(XMessage::StreamFocusSynced {
+                tab_id,
+                focused_idx: vstate.stream.focused_idx,
+                sub_focus: vstate.stream.sub_focus,
+                scroll_y: vstate.stream.scroll_y,
+            });
+        }
+
         for m in pending_emits {
             emit(m);
         }
@@ -732,13 +757,18 @@ impl XEguiView {
         tab.loading_more.hash(&mut h);
         tab.location_picker_open.hash(&mut h);
         tab.is_pinned.hash(&mut h);
+        tab.pinned_post_ids.len().hash(&mut h);
+        let mut pin_xor = 0u64;
+        for &pid in &tab.pinned_post_ids {
+            pin_xor ^= pid.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+        pin_xor.hash(&mut h);
         tab.hide_reposts.hash(&mut h);
         tab.media_only.hash(&mut h);
         tab.auto_refresh.hash(&mut h);
         tab.expanded_filter_stubs.len().hash(&mut h);
         core.settings.blur_sensitive_media.hash(&mut h);
         core.settings.filter_rules.hash(&mut h);
-        tab.revealed_sensitive_tiles.len().hash(&mut h);
         tab.media_thumbs.len().hash(&mut h);
         tab.media_origs.len().hash(&mut h);
         tab.user_profile.is_some().hash(&mut h);
@@ -1421,14 +1451,16 @@ impl PluginView<XCore> for XEguiView {
     }
 
     fn on_scroll_intent(&mut self, intent: &ScrollIntent) {
-        let vstate = self.streams.entry(intent.tab_id).or_default();
+        let vstate = self.ensure_stream_mut(intent.tab_id);
         vstate.suppress_core_focus_clamp();
         vstate.queue_scroll_intent(intent);
     }
 
-    fn on_tab_stashed(&mut self, tab_id: TabId, _is_private: bool) {
+    fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
         if let Some(st) = self.streams.remove(&tab_id) {
-            self.stashed_streams.insert(tab_id, st);
+            self.stashed_streams.insert(tab_id, (st, is_private));
+        } else if let Some(entry) = self.stashed_streams.get_mut(&tab_id) {
+            entry.1 |= is_private;
         }
     }
 
@@ -1447,6 +1479,6 @@ impl PluginView<XCore> for XEguiView {
     }
 
     fn on_all_private_closed(&mut self) {
-        self.stashed_streams.clear();
+        self.stashed_streams.retain(|_, (_, is_priv)| !*is_priv);
     }
 }

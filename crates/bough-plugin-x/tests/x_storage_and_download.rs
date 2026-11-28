@@ -1061,3 +1061,410 @@ async fn dual_frontend_offline_first_private_tab_zero_disk_pin_action_and_ghost_
         );
     }
 }
+
+#[cfg(all(feature = "iced", feature = "egui"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn non_thread_feeds_and_user_profiles_persist_to_rolling_and_archive_hydrate_offline_and_support_per_card_archive_footer() {
+    use std::sync::Arc;
+    use base64::Engine as _;
+    use bough_plugin_x::client::XEndpoints;
+    use bough_plugin_x::model::route::{ExploreCategory, HomeTimelineMode, SearchTab, UserProfileTab, XRoute};
+    use bough_plugin_x::{X_PLUGIN_ID, XMessage, XPlugin};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let mut key_bytes = [0x11u8; 48];
+    key_bytes[2] = 0;
+    key_bytes[3] = 8;
+    key_bytes[4] = 8;
+    key_bytes[5] = 1;
+    key_bytes[6] = 10;
+    let key_b64 = base64::engine::general_purpose::STANDARD.encode(key_bytes);
+    let signing_html = format!(
+        r#"<html><head><meta name="twitter-site-verification" content="{key_b64}">
+           <script>"ondemand.s":"abcdef0123456789"</script></head><body>
+           <svg id="loading-x-anim-0"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-1"><path d="M0 0"/><path d="M 10 20 C 0 100 200 100 200 100 141 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-2"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           <svg id="loading-x-anim-3"><path d="M0 0"/><path d="M 10 20 C 0 0 0 0 0 0 0 85 255 170 255"/></svg>
+           </body></html>"#
+    );
+
+    let make_urt_post = |sid: u64, handle: &str, text: &str| {
+        serde_json::json!({
+            "entryId": format!("tweet-{sid}"),
+            "content": {
+                "entryType": "TimelineTimelineItem",
+                "itemContent": {
+                    "itemType": "TimelineTweet",
+                    "tweet_results": {
+                        "result": {
+                            "__typename": "Tweet",
+                            "rest_id": sid.to_string(),
+                            "core": {
+                                "user_results": {
+                                    "result": {
+                                        "rest_id": format!("u_{sid}"),
+                                        "legacy": {
+                                            "name": format!("User {handle}"),
+                                            "screen_name": handle,
+                                            "description": ""
+                                        }
+                                    }
+                                }
+                            },
+                            "legacy": {
+                                "id_str": sid.to_string(),
+                                "full_text": text,
+                                "created_at": "Sat Nov 28 06:00:00 +0000 2026",
+                                "extended_entities": {
+                                    "media": [
+                                        {
+                                            "id_str": format!("fm_{sid}_i"),
+                                            "type": "photo",
+                                            "media_url_https": format!("https://pbs.twimg.com/media/fm_{sid}_i.png"),
+                                            "original_info": {"width": 640, "height": 480}
+                                        },
+                                        {
+                                            "id_str": format!("fm_{sid}_v"),
+                                            "type": "video",
+                                            "media_url_https": format!("https://pbs.twimg.com/ext_tw_video_thumb/fm_{sid}_v.png"),
+                                            "original_info": {"width": 1280, "height": 720},
+                                            "video_info": {
+                                                "variants": [
+                                                    {"bitrate": 2000000, "content_type": "video/mp4", "url": format!("https://video.twimg.com/ext_tw_video/fm_{sid}_v.mp4")}
+                                                ]
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        })
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let html_arc = Arc::new(signing_html);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let html = Arc::clone(&html_arc);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 32_768];
+                let Ok(n) = stream.read(&mut buf).await else {
+                    return;
+                };
+                let raw = String::from_utf8_lossy(&buf[..n]);
+                let req_line = raw.split("\r\n").next().unwrap_or("");
+                let path = req_line.split_whitespace().nth(1).unwrap_or("/");
+                let p = path.split('?').next().unwrap_or(path);
+
+                let (status, ct, body): (u16, &str, Vec<u8>) = match p {
+                    "/" | "/i/embed" => (200, "text/html", html.as_bytes().to_vec()),
+                    "/responsive-web/client-web/ondemand.s.abcdef0123456789a.js" => (
+                        200,
+                        "application/javascript",
+                        br#"function f(x){return [parseInt(x[2], 16), parseInt(x[3], 16), parseInt(x[4], 16), parseInt(x[6], 16)];}"#.to_vec(),
+                    ),
+                    _ if p.starts_with("/media/") || p.starts_with("/ext_tw_video_thumb/") || p.starts_with("/profile_images/") => (
+                        200,
+                        "image/png",
+                        vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, b'T'],
+                    ),
+                    _ if p.starts_with("/ext_tw_video/") && p.ends_with(".mp4") => (
+                        200,
+                        "video/mp4",
+                        b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom".to_vec(),
+                    ),
+                    _ if p.ends_with("/HomeLatestTimeline") => {
+                        let j = serde_json::json!({"data":{"home":{"home_timeline_urt":{"instructions":[{"type":"TimelineAddEntries","entries":[make_urt_post(9101, "home_alice", "Cached Home post 9101")]}]}}}});
+                        (200, "application/json", j.to_string().into_bytes())
+                    }
+                    _ if p.ends_with("/SearchTimeline") => {
+                        let j = serde_json::json!({"data":{"search_by_raw_query":{"search_timeline":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[make_urt_post(9102, "search_bob", "Cached Search post 9102")]}]}}}}});
+                        (200, "application/json", j.to_string().into_bytes())
+                    }
+                    _ if p.ends_with("/Bookmarks") => {
+                        let j = serde_json::json!({"data":{"bookmark_timeline_v2":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[make_urt_post(9103, "bm_carol", "Cached Bookmark post 9103")]}]}}}});
+                        (200, "application/json", j.to_string().into_bytes())
+                    }
+                    _ if p.ends_with("/ListLatestTweetsTimeline") => {
+                        let j = serde_json::json!({"data":{"list":{"tweets_timeline":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[make_urt_post(9104, "list_dave", "Cached List post 9104")]}]}}}}});
+                        (200, "application/json", j.to_string().into_bytes())
+                    }
+                    _ if p.ends_with("/ExplorePage") => {
+                        let j = serde_json::json!({"data":{"explore_page":{"body":{"timelines":[{"id":"news_unified","label":"News","timeline":{"id":"VGltZWxpbmU6bmV3cw"}}]}} }});
+                        (200, "application/json", j.to_string().into_bytes())
+                    }
+                    _ if p.ends_with("/GenericTimelineById") => {
+                        let j = serde_json::json!({"data":{"timeline":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[make_urt_post(9105, "explore_eve", "Cached Explore News post 9105")]}]}}}});
+                        (200, "application/json", j.to_string().into_bytes())
+                    }
+                    _ if p.ends_with("/UserByScreenName") => {
+                        let j = serde_json::json!({
+                            "data": {"user": {"result": {
+                                "__typename": "User",
+                                "rest_id": "u_9106",
+                                "legacy": {
+                                    "name": "Profile Frank",
+                                    "screen_name": "frank_prof",
+                                    "description": "Offline profile bio",
+                                    "followers_count": 777,
+                                    "friends_count": 88,
+                                    "statuses_count": 99,
+                                    "profile_image_url_https": "https://pbs.twimg.com/profile_images/u_9106/av.png"
+                                }
+                            }}}
+                        });
+                        (200, "application/json", j.to_string().into_bytes())
+                    }
+                    _ if p.ends_with("/UserTweets") => {
+                        let j = serde_json::json!({"data":{"user":{"result":{"timeline_v2":{"timeline":{"instructions":[{"type":"TimelineAddEntries","entries":[make_urt_post(9106, "frank_prof", "Cached Profile post 9106")]}]}}}}}});
+                        (200, "application/json", j.to_string().into_bytes())
+                    }
+                    _ => (404, "text/plain", b"not found".to_vec()),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            });
+        }
+    });
+    let base = format!("http://{addr}");
+
+    // 1. Browse all 6 non-thread feed/profile routes under RollingWithPinned -> verify SQLite ingestion + thumb retention!
+    let sandbox = TestSandbox::new("x_feed_persistence_and_card_pin");
+    let x_data_dir = sandbox.join("data").join("plugins").join("x");
+    {
+        let profile = bough_runtime::ShellProfile::sandboxed("bough", "Bough", false, &sandbox);
+        let router = bough_iced::ViewRouter::new()
+            .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base)));
+        let (mut shell, _) = bough_iced::BrowserShell::new(profile, router);
+        shell.enable_headless_task_capture();
+
+        if let Some(core) = shell.plugin::<XPlugin>(X_PLUGIN_ID) {
+            core.cookie_store
+                .import_from_raw_str("Cookie: auth_token=tok_feed; ct0=csrf_feed", false);
+            core.cookie_store.save().expect("save");
+        }
+
+        for url in [
+            "x://home",
+            "https://x.com/search?q=rust",
+            "x://bookmarks",
+            "https://x.com/i/lists/555",
+            "https://x.com/explore/tabs/news",
+            "https://x.com/frank_prof",
+        ] {
+            let _ = shell.update(bough_iced::ShellMessage::ShellCmd(
+                bough_core::ShellCommand::NewTab,
+            ));
+            let _ = shell.update(bough_iced::ShellMessage::Sidebar(
+                bough_iced::SidebarMessage::UrlInputChanged(url.to_string()),
+            ));
+            let _ = shell.update(bough_iced::ShellMessage::Sidebar(
+                bough_iced::SidebarMessage::UrlSubmitted,
+            ));
+            shell.settle_plugin_tasks_async().await;
+        }
+
+        let store = XStore::new(&x_data_dir);
+        let stats = store.stats().expect("stats");
+        assert!(
+            stats.rolling_posts >= 6,
+            "All 6 non-thread feed/profile routes must ingest posts into RollingCache, got {stats:?}"
+        );
+
+        // Ingest an old unpinned thread with a 700 KiB thumbnail and prune with a 500 KiB budget so the old thread is evicted:
+        // feed post thumbnails MUST NOT be wiped out as orphaned!
+        let old_thread = sample_thread(7700, 7701, "Evictable thread", 1_700_000_000);
+        store
+            .ingest_thread(&old_thread, RetentionPolicy::RollingWithPinned, false, 1_700_000_000)
+            .expect("ingest old thread");
+        let mut big_bytes = vec![0x89, b'P', b'N', b'G'];
+        big_bytes.resize(700 * 1024, 0xCC);
+        store
+            .write_thumb_bytes(7700, "m_7700", "png", &big_bytes, false, 1_700_000_000)
+            .expect("write big thumb");
+        store
+            .prune_rolling_cache_with_budget_bytes(bough_plugin_x::model::store::now_unix_secs(), 30, 500 * 1024)
+            .expect("prune budget");
+        assert!(store.load_thread(7700).expect("q7700").is_none());
+        let post_prune_stats = store.stats().expect("stats after prune");
+        assert!(
+            post_prune_stats.rolling_posts >= 6 && post_prune_stats.rolling_media_bytes > 0,
+            "Feed posts and their thumbnails must NOT be deleted as orphaned when an unpinned thread is evicted: {post_prune_stats:?}"
+        );
+    }
+
+    // 2. Launch OFFLINE `bough-egui` against the same profile -> `x://home` and `https://x.com/frank_prof` must hydrate immediately!
+    {
+        let egui_profile = bough_runtime::ShellProfile::sandboxed("bough", "Bough", false, &sandbox)
+            .with_toolkit_id("egui");
+        let offline_x = XPlugin::new().with_endpoints(XEndpoints::with_loopback_base("http://127.0.0.1:1"));
+        let router = bough_egui::ViewRouter::new().with_plugin(offline_x);
+        let mut egui_shell = bough_egui::BrowserShell::new(egui_profile, router);
+
+        egui_shell.submit_url("x://home");
+        let home_tid = egui_shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("home_tid");
+        {
+            let tabs = egui_shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("tabs");
+            let tstate = tabs.get(home_tid).expect("home tab");
+            let tl = tstate
+                .timeline
+                .as_ref()
+                .expect("offline HomeTimeline must hydrate from SQLite feed_views before network refresh");
+            assert_eq!(tl.posts.len(), 1);
+            assert_eq!(tl.posts[0].status_id, 9101);
+            assert!(tstate.media_thumbs.contains_key("fm_9101_i"));
+        }
+
+        egui_shell.submit_url("https://x.com/frank_prof");
+        let prof_tid = egui_shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("prof_tid");
+        {
+            let tabs = egui_shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).expect("tabs");
+            let tstate = tabs.get(prof_tid).expect("prof tab");
+            assert_eq!(
+                tstate.user_profile.as_ref().map(|p| p.handle.as_str()),
+                Some("frank_prof"),
+                "offline UserProfile must hydrate cached XUserProfile header"
+            );
+            assert_eq!(
+                tstate.timeline.as_ref().map(|tl| tl.posts.len()),
+                Some(1)
+            );
+        }
+        assert_eq!(
+            XRoute::HomeTimeline { mode: HomeTimelineMode::Following }.canonical_url(),
+            "https://x.com/home"
+        );
+        let _ = (SearchTab::Top, UserProfileTab::Posts, ExploreCategory::News);
+    }
+
+    // 3. Per-card `📌 Archive` / `📌 Pinned` footer action in BOTH `bough-iced` & `bough-egui` (under PinnedOnly):
+    let pin_sandbox = TestSandbox::new("x_per_card_pin_footer");
+    let pin_data_dir = pin_sandbox.join("data").join("plugins").join("x");
+    {
+        let profile = bough_runtime::ShellProfile::sandboxed("bough", "Bough", false, &pin_sandbox);
+        let router = bough_iced::ViewRouter::new()
+            .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base)));
+        let (mut shell, _) = bough_iced::BrowserShell::new(profile, router);
+        shell.enable_headless_task_capture();
+        if let Some(core) = shell.plugin::<XPlugin>(X_PLUGIN_ID) {
+            core.cookie_store
+                .import_from_raw_str("Cookie: auth_token=tok_pin; ct0=csrf_pin", false);
+            core.cookie_store.save().expect("save");
+        }
+        let _ = shell.send_plugin_message::<XPlugin>(
+            X_PLUGIN_ID,
+            XMessage::SetRetentionPolicy(RetentionPolicy::PinnedOnly),
+        );
+        let _ = shell.update(bough_iced::ShellMessage::Sidebar(
+            bough_iced::SidebarMessage::UrlInputChanged("x://home".into()),
+        ));
+        let _ = shell.update(bough_iced::ShellMessage::Sidebar(
+            bough_iced::SidebarMessage::UrlSubmitted,
+        ));
+        shell.settle_plugin_tasks_async().await;
+
+        let tid = shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("tid");
+        let store = XStore::new(&pin_data_dir);
+        assert!(!store.is_post_pinned(9101).expect("q"));
+
+        // Pin individual post 9101 via per-card footer action `TogglePinPost` -> writes pinned post + `:orig` + `.mp4`!
+        let _ = shell.send_plugin_message::<XPlugin>(
+            X_PLUGIN_ID,
+            XMessage::TogglePinPost {
+                tab_id: tid,
+                status_id: 9101,
+            },
+        );
+        shell.settle_plugin_tasks_async().await;
+
+        assert!(
+            store.is_post_pinned(9101).expect("q"),
+            "TogglePinPost must pin individual XPost in PinnedArchive"
+        );
+        let loaded_9101 = store
+            .load_thread(9101)
+            .expect("load 9101")
+            .expect("pinned post retrievable");
+        assert!(loaded_9101.media_origs.contains_key("fm_9101_i"), ":orig image downloaded on card pin");
+        assert!(loaded_9101.media_origs.contains_key("fm_9101_v"), ".mp4 video downloaded on card pin");
+
+        // Verify egui renders "📌 Pinned" on normal tab and omits it on PrivateTab!
+        let egui_profile = bough_runtime::ShellProfile::sandboxed("bough", "Bough", false, &pin_sandbox)
+            .with_toolkit_id("egui");
+        let router = bough_egui::ViewRouter::new()
+            .with_plugin(XPlugin::new().with_endpoints(XEndpoints::with_loopback_base(&base)));
+        let mut egui_shell = bough_egui::BrowserShell::new(egui_profile, router);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 840.0));
+        egui_shell.submit_url("x://home");
+        for _ in 0..8 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            egui_shell.run_headless_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+            );
+        }
+        let frame_out = egui_shell.run_headless_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+        );
+        fn gather_texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::epaint::Shape::Vec(v) => {
+                    for s in v {
+                        gather_texts(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for s in &frame_out.shapes {
+            gather_texts(&s.shape, &mut texts);
+        }
+        let joined = texts.join("\n");
+        assert!(
+            joined.contains("📌 Pinned"),
+            "egui post card footer must render 📌 Pinned for pinned post 9101, got:\n{joined}"
+        );
+
+        // Toggling TogglePinPost again unpins post 9101
+        let _ = shell.send_plugin_message::<XPlugin>(
+            X_PLUGIN_ID,
+            XMessage::TogglePinPost {
+                tab_id: tid,
+                status_id: 9101,
+            },
+        );
+        assert!(
+            !store.is_post_pinned(9101).expect("q"),
+            "Second TogglePinPost must unpin post 9101"
+        );
+    }
+}

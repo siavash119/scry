@@ -23,17 +23,8 @@ pub fn auth_recovery_import_cookies_btn_id(scope: &str) -> Id {
     Id::from(format!("bough_auth_recovery_import_cookies_{scope}"))
 }
 
-pub fn auth_recovery_paste_cookies_btn_id(scope: &str) -> Id {
-    Id::from(format!("bough_auth_recovery_paste_cookies_{scope}"))
-}
-
-pub fn auth_recovery_retry_btn_id(scope: &str) -> Id {
-    Id::from(format!("bough_auth_recovery_retry_{scope}"))
-}
-
 /// Reusable inline session/challenge recovery banner for `bough-iced` rendering an explanation,
-/// external browser launch button, 1-click browser cookie import button, and optional clipboard
-/// paste / retry actions.
+/// external browser launch button, and 1-click browser cookie import button.
 pub struct AuthRecoveryBanner<'a, Message> {
     state: &'a AuthRecoveryState,
     palette: AppPalette,
@@ -41,8 +32,6 @@ pub struct AuthRecoveryBanner<'a, Message> {
     font_scale: f32,
     on_open_browser: Option<Message>,
     on_import_cookies: Option<Message>,
-    on_paste_clipboard: Option<Message>,
-    on_retry: Option<Message>,
 }
 
 impl<'a, Message: Clone> AuthRecoveryBanner<'a, Message> {
@@ -54,8 +43,6 @@ impl<'a, Message: Clone> AuthRecoveryBanner<'a, Message> {
             font_scale: 1.0,
             on_open_browser: None,
             on_import_cookies: None,
-            on_paste_clipboard: None,
-            on_retry: None,
         }
     }
 
@@ -86,16 +73,6 @@ impl<'a, Message: Clone> AuthRecoveryBanner<'a, Message> {
 
     pub fn on_import_cookies_maybe(mut self, msg: Option<Message>) -> Self {
         self.on_import_cookies = msg;
-        self
-    }
-
-    pub fn on_paste_clipboard(mut self, msg: Message) -> Self {
-        self.on_paste_clipboard = Some(msg);
-        self
-    }
-
-    pub fn on_retry(mut self, msg: Message) -> Self {
-        self.on_retry = Some(msg);
         self
     }
 
@@ -180,7 +157,7 @@ impl<'a, Message: Clone> AuthRecoveryBanner<'a, Message> {
             container(btn).id(id).boxed()
         };
 
-        let mut btn_items = vec![
+        let btn_items = vec![
             make_btn(
                 auth_recovery_open_browser_btn_id(&self.scope),
                 self.state.open_browser_label(),
@@ -194,23 +171,6 @@ impl<'a, Message: Clone> AuthRecoveryBanner<'a, Message> {
                 self.on_import_cookies,
             ),
         ];
-
-        if let Some(paste_msg) = self.on_paste_clipboard {
-            btn_items.push(make_btn(
-                auth_recovery_paste_cookies_btn_id(&self.scope),
-                self.state.paste_clipboard_label(),
-                true,
-                Some(paste_msg),
-            ));
-        }
-        if let Some(retry_msg) = self.on_retry {
-            btn_items.push(make_btn(
-                auth_recovery_retry_btn_id(&self.scope),
-                self.state.retry_label(),
-                false,
-                Some(retry_msg),
-            ));
-        }
 
         col = col.push(row(btn_items).spacing(8).wrap().boxed());
 
