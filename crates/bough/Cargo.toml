@@ -5,27 +5,31 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["iced", "chan", "notes"]
+default = ["iced", "chan", "notes", "x"]
 iced = [
     "dep:bough-iced",
     "dep:iced",
     "bough-plugin-chan?/iced",
     "bough-plugin-notes?/iced",
+    "bough-plugin-x?/iced",
 ]
 egui = [
     "dep:bough-egui",
     "bough-egui/wgpu",
     "bough-plugin-chan?/egui",
     "bough-plugin-notes?/egui",
+    "bough-plugin-x?/egui",
 ]
 egui-glow = [
     "dep:bough-egui",
     "bough-egui/glow",
     "bough-plugin-chan?/egui",
     "bough-plugin-notes?/egui",
+    "bough-plugin-x?/egui",
 ]
 chan = ["dep:bough-plugin-chan"]
 notes = ["dep:bough-plugin-notes"]
+x = ["dep:bough-plugin-x"]
 
 [dependencies]
 bough-core.workspace = true
@@ -34,4 +38,5 @@ bough-iced = { workspace = true, optional = true }
 bough-egui = { workspace = true, optional = true, default-features = false }
 bough-plugin-chan = { workspace = true, optional = true }
 bough-plugin-notes = { workspace = true, optional = true }
+bough-plugin-x = { workspace = true, optional = true }
 iced = { workspace = true, optional = true }

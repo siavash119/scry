@@ -665,6 +665,7 @@ dependencies = [
  "bough-iced",
  "bough-plugin-chan",
  "bough-plugin-notes",
+ "bough-plugin-x",
  "bough-runtime",
  "iced",
 ]
@@ -760,6 +761,31 @@ dependencies = [
  "iced",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "bough-plugin-x"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bough-core",
+ "bough-egui",
+ "bough-iced",
+ "bough-runtime",
+ "chrono",
+ "egui",
+ "egui_virtual_list",
+ "iced",
+ "image",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

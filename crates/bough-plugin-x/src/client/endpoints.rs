@@ -1,0 +1,123 @@
+use url::Url;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XEndpoints {
+    pub web_origin: String,
+    pub api_origin: String,
+    pub upload_origin: String,
+    pub syndication_origin: String,
+    pub abs_origin: String,
+    pub pbs_origin: String,
+    pub video_origin: String,
+}
+
+impl Default for XEndpoints {
+    fn default() -> Self {
+        Self {
+            web_origin: "https://x.com".to_string(),
+            api_origin: "https://api.x.com".to_string(),
+            upload_origin: "https://upload.x.com".to_string(),
+            syndication_origin: "https://cdn.syndication.twimg.com".to_string(),
+            abs_origin: "https://abs.twimg.com".to_string(),
+            pbs_origin: "https://pbs.twimg.com".to_string(),
+            video_origin: "https://video.twimg.com".to_string(),
+        }
+    }
+}
+
+fn trim_trailing_slash(s: &str) -> &str {
+    s.trim().trim_end_matches('/')
+}
+
+impl XEndpoints {
+    pub fn with_loopback_base(base: &str) -> Self {
+        let b = trim_trailing_slash(base).to_string();
+        Self {
+            web_origin: b.clone(),
+            api_origin: b.clone(),
+            upload_origin: b.clone(),
+            syndication_origin: b.clone(),
+            abs_origin: b.clone(),
+            pbs_origin: b.clone(),
+            video_origin: b,
+        }
+    }
+
+    /// Returns `true` if `url` targets an authenticated X web/API/upload origin (and NOT
+    /// `twimg.com` CDN/syndication origins, preventing session leakage).
+    pub fn is_session_cookie_origin(&self, url: &str) -> bool {
+        let u = url.trim();
+        for (non_session_origin, same_as_web) in [
+            (
+                trim_trailing_slash(&self.pbs_origin),
+                trim_trailing_slash(&self.pbs_origin) == trim_trailing_slash(&self.web_origin),
+            ),
+            (
+                trim_trailing_slash(&self.video_origin),
+                trim_trailing_slash(&self.video_origin) == trim_trailing_slash(&self.web_origin),
+            ),
+            (
+                trim_trailing_slash(&self.syndication_origin),
+                trim_trailing_slash(&self.syndication_origin)
+                    == trim_trailing_slash(&self.web_origin),
+            ),
+            (
+                trim_trailing_slash(&self.abs_origin),
+                trim_trailing_slash(&self.abs_origin) == trim_trailing_slash(&self.web_origin),
+            ),
+        ] {
+            if !same_as_web && !non_session_origin.is_empty() && u.starts_with(non_session_origin) {
+                return false;
+            }
+        }
+
+        if let Ok(parsed) = Url::parse(u)
+            && let Some(host) = parsed.host_str()
+        {
+            let h = host.to_ascii_lowercase();
+            if h == "twimg.com" || h.ends_with(".twimg.com") {
+                return false;
+            }
+            if h == "x.com" || h.ends_with(".x.com") {
+                return true;
+            }
+        }
+
+        for origin in [&self.web_origin, &self.api_origin, &self.upload_origin] {
+            let trimmed = trim_trailing_slash(origin);
+            if !trimmed.is_empty() && u.starts_with(trimmed) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn graphql_url(&self, query_id: &str, operation_name: &str) -> String {
+        format!(
+            "{}/i/api/graphql/{query_id}/{operation_name}",
+            trim_trailing_slash(&self.web_origin)
+        )
+    }
+
+    pub fn graphql_path(query_id: &str, operation_name: &str) -> String {
+        format!("/i/api/graphql/{query_id}/{operation_name}")
+    }
+
+    pub fn web_home_url(&self) -> String {
+        format!("{}/", trim_trailing_slash(&self.web_origin))
+    }
+
+    pub fn status_ssr_url(&self, status_id: u64) -> String {
+        format!(
+            "{}/i/status/{status_id}",
+            trim_trailing_slash(&self.web_origin)
+        )
+    }
+
+    pub fn syndication_tweet_url(&self, status_id: u64, token: &str) -> String {
+        format!(
+            "{}/tweet-result?id={status_id}&token={token}",
+            trim_trailing_slash(&self.syndication_origin)
+        )
+    }
+}
