@@ -1328,8 +1328,8 @@ async fn unindented_nested_vs_flat_load_more_keybinds_pre_op_ad_filter_and_iced_
         );
     }
 
-    // 7. Toggle `t` -> Flat mode displays all posts (100, 200, 300, 400, 301, 350) flat in chronological order!
-    let _ = press_key(&mut shell, 't', DomainKeyCode::KeyT, false);
+    // 7. Toggle `v` -> Flat mode displays all posts (100, 200, 300, 400, 301, 350) flat in chronological order!
+    let _ = press_key(&mut shell, 'v', DomainKeyCode::KeyV, false);
     {
         let core = shell.plugin::<XPlugin>(X_PLUGIN_ID).expect("core");
         let tab = shell

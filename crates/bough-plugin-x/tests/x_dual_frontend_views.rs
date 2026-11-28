@@ -406,7 +406,7 @@ async fn iced_browser_shell_renders_authenticated_and_private_conversation_threa
             '3' => DomainKeyCode::Digit3,
             '4' => DomainKeyCode::Digit4,
             'z' => DomainKeyCode::KeyZ,
-            't' => DomainKeyCode::KeyT,
+            'v' => DomainKeyCode::KeyV,
             'o' => DomainKeyCode::KeyO,
             'i' => DomainKeyCode::KeyI,
             _ => DomainKeyCode::Other,
@@ -525,7 +525,7 @@ async fn iced_browser_shell_renders_authenticated_and_private_conversation_threa
         bough_iced::SidebarMessage::TabSelected(tab_id),
     ));
 
-    // 5. Expand inline "Show more replies" cursor & toggle Threaded Tree <-> Flat Chronological ('t')
+    // 5. Expand inline "Show more replies" cursor & toggle Threaded Tree <-> Flat Chronological ('v')
     let _ = shell.send_plugin_message::<XPlugin>(
         X_PLUGIN_ID,
         XMessage::ExpandReplyCursor {
@@ -534,7 +534,7 @@ async fn iced_browser_shell_renders_authenticated_and_private_conversation_threa
         },
     );
     shell.settle_plugin_tasks_async().await;
-    press_char(&mut shell, 't', false);
+    press_char(&mut shell, 'v', false);
     {
         let tabs = shell.plugin_tabs::<XPlugin>(X_PLUGIN_ID).unwrap();
         let tstate = tabs.get(tab_id).unwrap();
@@ -750,7 +750,7 @@ async fn egui_browser_shell_renders_authenticated_and_guest_conversation_threads
     pump_frames(&mut shell, &ctx, screen).await;
     send_egui_key(&mut shell, &ctx, egui::Key::Z, "z");
     pump_frames(&mut shell, &ctx, screen).await;
-    send_egui_key(&mut shell, &ctx, egui::Key::T, "t");
+    send_egui_key(&mut shell, &ctx, egui::Key::V, "v");
     pump_frames(&mut shell, &ctx, screen).await;
 
     {

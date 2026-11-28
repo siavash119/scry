@@ -595,9 +595,9 @@ async fn iced_and_egui_composer_dockable_panel_target_chips_media_publish_and_ca
         },
     );
 
-    // Toggle Like ('f') + Bookmark ('b') via keyboard in egui!
+    // Toggle Like ('f') + Bookmark ('s') via keyboard in egui!
     paths_hit.lock().expect("lock").clear();
-    for (key, txt) in [(egui::Key::F, "f"), (egui::Key::B, "b")] {
+    for (key, txt) in [(egui::Key::F, "f"), (egui::Key::S, "s")] {
         egui_shell.run_headless_frame(
             &ctx,
             egui::RawInput {
