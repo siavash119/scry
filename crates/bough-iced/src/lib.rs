@@ -8513,4 +8513,305 @@ mod tests {
         // Media stack height = 90 + 8 + 120 = 218px (+ header + padding > 250px)
         assert!(sz_none.height >= 250.0, "expected stacked media height in card, got {sz_none:?}");
     }
+
+    #[tokio::test]
+    async fn test_iced_unified_feed_jump_list_scroll_media_expand_copy_refresh_and_handle_stream_keybind() {
+        use bough_core::{
+            ContainerViewMode, DomainKeyCode, DomainNamedKey, FeedItem, KeyPressInput,
+            MediaExpansionMode, MediaKey, NavAction, ShellTabKind, TabModifyOp, TestSandbox,
+        };
+
+        #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        struct UfRoute(String);
+
+        struct UfTestPlugin {
+            id: &'static str,
+            thumb: Option<MediaKey>,
+            refreshed: Vec<TabId>,
+        }
+
+        struct UfTestView;
+
+        impl PluginCore for UfTestPlugin {
+            type Route = UfRoute;
+            type Settings = ();
+            type Message = ();
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                self.id
+            }
+
+            fn name(&self) -> &'static str {
+                self.id
+            }
+
+            fn supports_shared_stream_keybinds(&self) -> bool {
+                true
+            }
+
+            fn route_meta(&self, r: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("{}://{}", self.id, r.0)),
+                    default_title: format!("{} {}", self.id, r.0),
+                    icon: "📰".to_string(),
+                    display_type: "Feed".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active: Option<&Self::Route>,
+                _priv: bool,
+            ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
+                let pfx = format!("{}://", self.id);
+                input.strip_prefix(&pfx).map(|s| {
+                    (
+                        NavAction::FocusOrOpen {
+                            title: format!("{} {s}", self.id),
+                            route: UfRoute(s.to_string()),
+                            focus: true,
+                        },
+                        PluginTask::none(),
+                    )
+                })
+            }
+
+            fn feed_items(
+                &self,
+                tab_id: TabId,
+                _route: &Self::Route,
+                _snap: CorePluginSnapshot<'_, Self::Route, Self::TabState>,
+            ) -> Vec<FeedItem> {
+                (0..3)
+                    .map(|i| FeedItem {
+                        id: format!("{}-{i}", self.id),
+                        plugin_id: self.id.to_string(),
+                        plugin_badge: "📰".to_string(),
+                        source_tab_id: tab_id,
+                        source_label: self.id.to_string(),
+                        author: Some("Bob".to_string()),
+                        title: Some(format!("Post {} #{i}", self.id)),
+                        body_summary: format!("Summary {} #{i}", self.id),
+                        timestamp_unix: (if self.id == "alpha" { 1000 } else { 500 }) + i as i64,
+                        timestamp_display: "now".to_string(),
+                        thumbnail_path: self.thumb.clone(),
+                        is_unread: false,
+                        is_highlighted: false,
+                        target_url: format!("https://example.org/{}/{i}", self.id),
+                    })
+                    .collect()
+            }
+
+            fn update(
+                &mut self,
+                _ctx: CoreUpdateContext,
+                _state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: Self::Message,
+            ) -> CorePluginOutcome<Self::Route, Self::Message> {
+                CorePluginOutcome::none()
+            }
+
+            fn on_event(
+                &mut self,
+                ctx: CoreUpdateContext,
+                _state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
+                event: PluginEvent<Self::Route>,
+            ) -> CorePluginOutcome<Self::Route, Self::Message> {
+                if let PluginEvent::KeybindAction(act) = event
+                    && act == bough_core::STREAM_ACTION_REFRESH
+                    && let Some(tid) = ctx.active_tab
+                {
+                    self.refreshed.push(tid);
+                }
+                CorePluginOutcome::none()
+            }
+        }
+
+        impl PluginView<UfTestPlugin> for UfTestView {
+            type ViewMessage = ();
+
+            fn view<'a>(
+                &'a self,
+                core: &'a UfTestPlugin,
+                _tab_id: TabId,
+                _route: &UfRoute,
+                _snap: PluginSnapshot<'a, UfRoute, ()>,
+                _ctx: PluginViewContext<'a>,
+            ) -> Element<'a, ViewEvent<()>> {
+                iced::widget::text(core.id).boxed()
+            }
+        }
+
+        // 1. VirtualStreamController::handle_stream_keybind emits non-empty Tasks for align & scroll actions
+        {
+            let mut ctrl = VirtualStreamController::<()>::new();
+            ctrl.stream.viewport_height = 500.0;
+            for act in [
+                bough_core::STREAM_ACTION_ALIGN_TOP,
+                bough_core::STREAM_ACTION_ALIGN_BOTTOM,
+                bough_core::STREAM_ACTION_SCROLL_UP,
+                bough_core::STREAM_ACTION_SCROLL_DOWN,
+                bough_core::STREAM_ACTION_PAGE_UP,
+                bough_core::STREAM_ACTION_PAGE_DOWN,
+            ] {
+                let (_, t) = ctrl.handle_stream_keybind(
+                    act,
+                    5,
+                    "test_scroller",
+                    |idx, _| iced::widget::Id::from(format!("card_{idx}")),
+                    |m| m,
+                );
+                assert!(
+                    t.units() > 0,
+                    "VirtualStreamController::handle_stream_keybind('{act}') must emit a scroll Task"
+                );
+            }
+        }
+
+        // 2. Iced BrowserShell UnifiedFeed end-to-end stream actions
+        let sandbox = TestSandbox::new("bough_iced_uf_full_parity");
+        let thumb_path = sandbox.path().join("thumb.png");
+        image::RgbaImage::from_pixel(160, 120, image::Rgba([20, 80, 160, 255]))
+            .save(&thumb_path)
+            .expect("save png");
+
+        let profile = ShellProfile::sandboxed("bough-iced-uf", "UF", false, &sandbox);
+        let router = ViewRouter::new()
+            .with_plugin((
+                UfTestPlugin {
+                    id: "alpha",
+                    thumb: Some(MediaKey::disk(&thumb_path)),
+                    refreshed: Vec::new(),
+                },
+                UfTestView,
+            ))
+            .with_plugin((
+                UfTestPlugin {
+                    id: "beta",
+                    thumb: Some(MediaKey::disk(&thumb_path)),
+                    refreshed: Vec::new(),
+                },
+                UfTestView,
+            ));
+        let (mut shell, _) = BrowserShell::new(profile, router);
+        let win_id = shell.focused_window_id();
+
+        let cid = shell
+            .modify_focused_tab(TabModifyOp::AddContainer {
+                parent_id: None,
+                title: "Feed".to_string(),
+                select: true,
+            })
+            .0
+            .unwrap();
+        let a_route = UfRoute("one".to_string());
+        let a_meta = shell.plugin::<UfTestPlugin>("alpha").unwrap().route_meta(&a_route);
+        let a_tid = shell
+            .modify_focused_tab(TabModifyOp::AddTab {
+                parent_id: Some(cid),
+                title: "alpha".to_string(),
+                kind: ShellTabKind::View(PluginRoute::from_typed("alpha", a_meta, &a_route).unwrap()),
+                force_private: false,
+                select: false,
+            })
+            .0
+            .unwrap();
+        let b_route = UfRoute("two".to_string());
+        let b_meta = shell.plugin::<UfTestPlugin>("beta").unwrap().route_meta(&b_route);
+        let b_tid = shell
+            .modify_focused_tab(TabModifyOp::AddTab {
+                parent_id: Some(cid),
+                title: "beta".to_string(),
+                kind: ShellTabKind::View(PluginRoute::from_typed("beta", b_meta, &b_route).unwrap()),
+                force_private: false,
+                select: false,
+            })
+            .0
+            .unwrap();
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(cid)));
+        let _ = shell.update(ShellMessage::DefaultView(
+            DefaultViewMessage::SetContainerMode(cid, ContainerViewMode::UnifiedFeed),
+        ));
+
+        // ArrowDown & Ctrl+d must return real Iced scroll Tasks (units() > 0)!
+        let scroll_down_task = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: KeyPressInput::named(DomainNamedKey::ArrowDown, DomainKeyCode::ArrowDown),
+            is_input_focused: false,
+        });
+        assert!(scroll_down_task.units() > 0, "ArrowDown on UnifiedFeed must emit Iced scroll_by Task");
+
+        let page_down_task = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: KeyPressInput::char("d", DomainKeyCode::KeyD).with_ctrl(),
+            is_input_focused: false,
+        });
+        assert!(page_down_task.units() > 0, "Ctrl+d on UnifiedFeed must emit Iced page scroll Task");
+
+        // Step to idx 3, record scroll_y = 260.0, press 'g' -> idx 0, then 'Ctrl+o' -> restores idx 3 & ScrollToY(260.0)!
+        for _ in 0..3 {
+            let _ = shell.update(ShellMessage::KeyPressed {
+                window_id: win_id,
+                input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+                is_input_focused: false,
+            });
+        }
+        shell.shell_core_mut().unified_feed_stream_mut(cid, false).scroll_y = 260.0;
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: KeyPressInput::char("g", DomainKeyCode::KeyG),
+            is_input_focused: false,
+        });
+        assert_eq!(shell.unified_feed_focused_idx(cid), Some(0));
+
+        let jb_task = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: KeyPressInput::char("o", DomainKeyCode::KeyO).with_ctrl(),
+            is_input_focused: false,
+        });
+        assert!(jb_task.units() > 0, "Ctrl+o JumpBack on UnifiedFeed must emit Iced scroll_to Task");
+        assert_eq!(shell.unified_feed_focused_idx(cid), Some(3));
+        assert_eq!(shell.unified_feed_scroll_y(cid), Some(260.0));
+
+        // 'e' expands focused card media; 'E' expands all 6 items; 'y' copies summary; 'w' opens external URL; 'r' refreshes children
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: KeyPressInput::char("E", DomainKeyCode::KeyE).with_shift(),
+            is_input_focused: false,
+        });
+        assert_eq!(
+            shell.shell_core().unified_feed_stream(cid).unwrap().expanded_media.len(),
+            6
+        );
+        let first_key = shell
+            .shell_core()
+            .unified_feed_stream(cid)
+            .unwrap()
+            .expanded_media
+            .iter()
+            .next()
+            .unwrap()
+            .item_key;
+        assert_eq!(
+            shell.unified_feed_media_expansion_mode(cid, first_key),
+            Some(MediaExpansionMode::Fit)
+        );
+
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: KeyPressInput::char("r", DomainKeyCode::KeyR),
+            is_input_focused: false,
+        });
+        assert_eq!(shell.plugin::<UfTestPlugin>("alpha").unwrap().refreshed, vec![a_tid]);
+        assert_eq!(shell.plugin::<UfTestPlugin>("beta").unwrap().refreshed, vec![b_tid]);
+
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: KeyPressInput::char("w", DomainKeyCode::KeyW),
+            is_input_focused: false,
+        });
+        assert_eq!(shell.shell_core().recorded_external_urls().len(), 1);
+    }
 }

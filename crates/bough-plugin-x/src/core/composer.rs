@@ -73,6 +73,7 @@ pub fn composer_keybind_specs() -> Vec<PluginKeybindSpec> {
         default_sequences: vec![key.to_string()],
         allow_while_input_focused: false,
         category: Some("X Composer & Actions".to_string()),
+        scope: bough_core::KeybindScope::Tab,
     })
     .collect();
 
@@ -104,6 +105,7 @@ pub fn composer_keybind_specs() -> Vec<PluginKeybindSpec> {
             default_sequences: seqs,
             allow_while_input_focused: true,
             category: Some("X Composer & Actions".to_string()),
+            scope: bough_core::KeybindScope::Panel(X_COMPOSER_PANEL_KEY.to_string()),
         });
     }
     specs

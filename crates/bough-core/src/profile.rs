@@ -371,7 +371,114 @@ impl ShellSettings {
         for prefs in self.dockable_panels.values_mut() {
             *prefs = std::mem::take(prefs).normalized();
         }
+        self.migrate_legacy_keybinds();
         self
+    }
+
+    /// Migrates legacy per-plugin keybind overrides (`plugin_keybinds["chan" | "x" | "notes"]`)
+    /// for promoted shared stream & composer actions into `stream_keybinds` (when `stream_keybinds`
+    /// does not already define that target action) and removes the obsolete plugin entries.
+    pub fn migrate_legacy_keybinds(&mut self) {
+        use crate::keybind::{
+            STREAM_ACTION_ACTIVATE, STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP,
+            STREAM_ACTION_ATTACH_COMPOSER, STREAM_ACTION_BOTTOM, STREAM_ACTION_CLOSE_NESTED,
+            STREAM_ACTION_COPY_TEXT, STREAM_ACTION_DELETE_POST, STREAM_ACTION_JUMP_BACK,
+            STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT, STREAM_ACTION_NEXT_ATTACHMENT,
+            STREAM_ACTION_NEXT_NESTED, STREAM_ACTION_OPEN_COMPOSER,
+            STREAM_ACTION_OPEN_EXTERNAL_MEDIA, STREAM_ACTION_OPEN_IN_BROWSER,
+            STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP, STREAM_ACTION_PASTE_COMPOSER,
+            STREAM_ACTION_PREV, STREAM_ACTION_PREV_ATTACHMENT, STREAM_ACTION_PREV_NESTED,
+            STREAM_ACTION_REFRESH, STREAM_ACTION_REPLY_POST, STREAM_ACTION_SCROLL_DOWN,
+            STREAM_ACTION_SCROLL_UP, STREAM_ACTION_SUBMIT_COMPOSER, STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
+            STREAM_ACTION_TOGGLE_AUTO_REFRESH, STREAM_ACTION_TOGGLE_INLINE_EXPAND,
+            STREAM_ACTION_TOGGLE_MEDIA_ONLY, STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND,
+            STREAM_ACTION_TOGGLE_POST_NESTING, STREAM_ACTION_TOGGLE_SUB_NESTING,
+            STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA, deduplicate_keybind_sequences,
+        };
+
+        fn map_legacy_plugin_action(action_id: &str) -> Option<&'static str> {
+            match action_id {
+                "navigate_next" | "stream_next" => Some(STREAM_ACTION_NEXT),
+                "navigate_prev" | "stream_prev" => Some(STREAM_ACTION_PREV),
+                "navigate_top" | "scroll_top" | "stream_top" => Some(STREAM_ACTION_TOP),
+                "navigate_bottom" | "scroll_bottom" | "stream_bottom" => Some(STREAM_ACTION_BOTTOM),
+                "scroll_selected_to_top" | "stream_align_top" => Some(STREAM_ACTION_ALIGN_TOP),
+                "scroll_selected_to_bottom" | "stream_align_bottom" => {
+                    Some(STREAM_ACTION_ALIGN_BOTTOM)
+                }
+                "scroll_view_up" | "stream_scroll_up" => Some(STREAM_ACTION_SCROLL_UP),
+                "scroll_view_down" | "stream_scroll_down" => Some(STREAM_ACTION_SCROLL_DOWN),
+                "scroll_view_page_up" | "stream_page_up" => Some(STREAM_ACTION_PAGE_UP),
+                "scroll_view_page_down" | "stream_page_down" => Some(STREAM_ACTION_PAGE_DOWN),
+                "jump_backward" | "stream_jump_back" => Some(STREAM_ACTION_JUMP_BACK),
+                "jump_forward" | "stream_jump_forward" => Some(STREAM_ACTION_JUMP_FORWARD),
+                "toggle_post_nesting" => Some(STREAM_ACTION_TOGGLE_POST_NESTING),
+                "toggle_sub_nesting" => Some(STREAM_ACTION_TOGGLE_SUB_NESTING),
+                "navigate_next_nested" => Some(STREAM_ACTION_NEXT_NESTED),
+                "navigate_prev_nested" => Some(STREAM_ACTION_PREV_NESTED),
+                "close_focused_nested_post" => Some(STREAM_ACTION_CLOSE_NESTED),
+                "open_selected" | "stream_activate" => Some(STREAM_ACTION_ACTIVATE),
+                "toggle_inline_expand" => Some(STREAM_ACTION_TOGGLE_INLINE_EXPAND),
+                "toggle_post_attachments_expand" => Some(STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND),
+                "toggle_all_inline_expand" => Some(STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND),
+                "toggle_media_zoom" | "stream_zoom_media" => Some(STREAM_ACTION_ZOOM_MEDIA),
+                "media_tile_prev" | "navigate_prev_attachment" => {
+                    Some(STREAM_ACTION_PREV_ATTACHMENT)
+                }
+                "media_tile_next" | "navigate_next_attachment" => {
+                    Some(STREAM_ACTION_NEXT_ATTACHMENT)
+                }
+                "open_image_external" | "open_external_player" | "open_external_media" => {
+                    Some(STREAM_ACTION_OPEN_EXTERNAL_MEDIA)
+                }
+                "open_in_browser" => Some(STREAM_ACTION_OPEN_IN_BROWSER),
+                "refresh_view" | "refresh_stream" => Some(STREAM_ACTION_REFRESH),
+                "toggle_auto_update" | "toggle_auto_refresh" => {
+                    Some(STREAM_ACTION_TOGGLE_AUTO_REFRESH)
+                }
+                "toggle_images_only" | "toggle_media_only" => Some(STREAM_ACTION_TOGGLE_MEDIA_ONLY),
+                "copy_post_text" => Some(STREAM_ACTION_COPY_TEXT),
+                "delete_selected_post" | "delete_focused_post" => Some(STREAM_ACTION_DELETE_POST),
+                "new_note" | "open_composer" => Some(STREAM_ACTION_OPEN_COMPOSER),
+                "quote_selected_post" | "reply_focused_post" => Some(STREAM_ACTION_REPLY_POST),
+                "submit_post" | "submit_composer" => Some(STREAM_ACTION_SUBMIT_COMPOSER),
+                "paste_composer_clipboard" => Some(STREAM_ACTION_PASTE_COMPOSER),
+                "attach_composer_file" => Some(STREAM_ACTION_ATTACH_COMPOSER),
+                _ => None,
+            }
+        }
+
+        for seqs in self.shell_keybinds.values_mut() {
+            *seqs = deduplicate_keybind_sequences(seqs);
+        }
+        for seqs in self.stream_keybinds.values_mut() {
+            *seqs = deduplicate_keybind_sequences(seqs);
+        }
+
+        for pid in ["chan", "x", "notes"] {
+            let Some(mut plug_map) = self.plugin_keybinds.remove(pid) else {
+                continue;
+            };
+            let mut keys: Vec<String> = plug_map.keys().cloned().collect();
+            keys.sort();
+            for legacy_key in keys {
+                if let Some(target_stream_key) = map_legacy_plugin_action(&legacy_key)
+                    && let Some(seqs) = plug_map.remove(&legacy_key)
+                    && !self.stream_keybinds.contains_key(target_stream_key)
+                {
+                    self.stream_keybinds.insert(
+                        target_stream_key.to_string(),
+                        deduplicate_keybind_sequences(&seqs),
+                    );
+                }
+            }
+            for seqs in plug_map.values_mut() {
+                *seqs = deduplicate_keybind_sequences(seqs);
+            }
+            if !plug_map.is_empty() {
+                self.plugin_keybinds.insert(pid.to_string(), plug_map);
+            }
+        }
     }
 
     /// Resets `default_user_agent` to [`DEFAULT_SHELL_USER_AGENT`].

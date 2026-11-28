@@ -6728,24 +6728,11 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
     let mut ui_tree = Tree::empty();
     pump_redraw(&mut shell, &mut ui_tree);
 
-    // 2. Step down 12 times with 'j' and twice with 'ArrowDown' -> focused_idx == 14, scrolled into view
-    for _ in 0..12 {
+    // 2. Step down 14 times with 'j' -> focused_idx == 14, scrolled into view
+    for _ in 0..14 {
         let _ = shell.update(ShellMessage::KeyPressed {
             window_id: None,
             input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
-            is_input_focused: false,
-        });
-        settle_step(
-            &mut shell,
-            &mut ui_tree,
-            container_id,
-            ScrollAlignmentMode::FocusStep { is_down: true },
-        );
-    }
-    for _ in 0..2 {
-        let _ = shell.update(ShellMessage::KeyPressed {
-            window_id: None,
-            input: KeyPressInput::named(DomainNamedKey::ArrowDown, DomainKeyCode::ArrowDown),
             is_input_focused: false,
         });
         settle_step(
@@ -6770,18 +6757,42 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
         card14
     );
 
-    // Step backward with 'k' and 'ArrowUp' -> focused_idx == 12
-    let _ = shell.update(ShellMessage::KeyPressed {
+    // Step backward twice with 'k' -> focused_idx == 12, and ArrowDown/ArrowUp scroll viewport +/-80px
+    for _ in 0..2 {
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: None,
+            input: KeyPressInput::char("k", DomainKeyCode::KeyK),
+            is_input_focused: false,
+        });
+    }
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(12));
+    let scroll_before_arrow = shell
+        .shell_core()
+        .unified_feed_stream(container_id)
+        .map_or(0.0, |s| s.scroll_y);
+    let arrow_down_task = shell.update(ShellMessage::KeyPressed {
         window_id: None,
-        input: KeyPressInput::char("k", DomainKeyCode::KeyK),
+        input: KeyPressInput::named(DomainNamedKey::ArrowDown, DomainKeyCode::ArrowDown),
         is_input_focused: false,
     });
-    let _ = shell.update(ShellMessage::KeyPressed {
+    assert!(
+        arrow_down_task.units() > 0,
+        "ArrowDown on UnifiedFeed must emit a scrollable::scroll_by Task"
+    );
+    assert!(
+        shell
+            .shell_core()
+            .unified_feed_stream(container_id)
+            .map_or(0.0, |s| s.scroll_y)
+            > scroll_before_arrow,
+        "ArrowDown must scroll UnifiedFeed viewport downward"
+    );
+    let arrow_up_task = shell.update(ShellMessage::KeyPressed {
         window_id: None,
         input: KeyPressInput::named(DomainNamedKey::ArrowUp, DomainKeyCode::ArrowUp),
         is_input_focused: false,
     });
-    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(12));
+    assert!(arrow_up_task.units() > 0);
 
     // Jump to bottom with 'G' -> focused_idx == 320 (last of 321 items) and tail card mounted in view
     let _ = shell.update(ShellMessage::KeyPressed {
@@ -6798,17 +6809,7 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
             <= card320.viewport_screen_bounds.y + card320.viewport_screen_bounds.height + 2.0
     );
 
-    // Jump to top with 'g g' (first 'g' stays at 320, second 'g' jumps to 0)
-    let _ = shell.update(ShellMessage::KeyPressed {
-        window_id: None,
-        input: KeyPressInput::char("g", DomainKeyCode::KeyG),
-        is_input_focused: false,
-    });
-    assert_eq!(
-        shell.unified_feed_focused_idx(container_id),
-        Some(320),
-        "Single 'g' on UnifiedFeed must wait for second 'g' in 'g g' sequence"
-    );
+    // Jump to top with single-stroke 'g' -> focused_idx == 0
     let _ = shell.update(ShellMessage::KeyPressed {
         window_id: None,
         input: KeyPressInput::char("g", DomainKeyCode::KeyG),

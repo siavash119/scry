@@ -416,11 +416,13 @@ fn unified_feed_state_hash(
     newest_first: bool,
     items: &[FeedItem],
     highlight_query: Option<&str>,
+    expansion_hash: u64,
 ) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     newest_first.hash(&mut hasher);
     items.len().hash(&mut hasher);
     highlight_query.hash(&mut hasher);
+    expansion_hash.hash(&mut hasher);
     let mut content_mix: u64 = 0;
     for (i, it) in items.iter().enumerate() {
         let len_sig = (it.body_summary.len() as u64)
@@ -468,7 +470,12 @@ pub fn estimate_unified_feed_item_heights_with_search(
     let max_exp_h = (vp_h * 0.82).max(200.0);
     let mut cfg = VirtualStreamConfig::new("unified_feed_est");
     cfg.width_mode = CardWidthMode::Expand;
-    cfg.state_hash = unified_feed_state_hash(newest_first, items, highlight_query);
+    cfg.state_hash = unified_feed_state_hash(
+        newest_first,
+        items,
+        highlight_query,
+        stream_ctrl.stream.expansion_state_hash(),
+    );
     let geometry_key = stream_ctrl.effective_geometry_key(&cfg, vp_w, vp_h);
 
     let mut heights = Vec::with_capacity(items.len());
@@ -594,7 +601,12 @@ pub fn view_container_unified_feed<'a>(
         let mut cfg = VirtualStreamConfig::new(unified_feed_scroller_id(container_id))
             .focused(Some(focused_idx));
         cfg.width_mode = CardWidthMode::Expand;
-        cfg.state_hash = unified_feed_state_hash(newest_first, items, highlight_query);
+        cfg.state_hash = unified_feed_state_hash(
+            newest_first,
+            items,
+            highlight_query,
+            stream_ctrl.stream.expansion_state_hash(),
+        );
         cfg.cache_item_layouts = true;
 
         stream_ctrl.view_cards_with_keys(

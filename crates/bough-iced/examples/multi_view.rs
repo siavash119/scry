@@ -1381,14 +1381,12 @@ mod tests {
         });
         assert_eq!(focused(&shell), Some(1));
 
-        // g g -> index 0 (top)
-        for _ in 0..2 {
-            let _ = shell.update(ShellMessage::KeyPressed {
-                window_id: win_id,
-                input: KeyPressInput::char("g", DomainKeyCode::KeyG),
-                is_input_focused: false,
-            });
-        }
+        // g -> index 0 (top)
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: KeyPressInput::char("g", DomainKeyCode::KeyG),
+            is_input_focused: false,
+        });
         assert_eq!(focused(&shell), Some(0));
 
         // j -> index 1 ("note://architecture"), then Enter activates bookmark #1 into a child tab

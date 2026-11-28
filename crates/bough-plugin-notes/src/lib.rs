@@ -333,6 +333,7 @@ impl NotesCore {
                 default_sequences: vec!["g g".to_string()],
                 allow_while_input_focused: false,
                 category: Some("Note Navigation".to_string()),
+                scope: bough_core::KeybindScope::Tab,
             },
             PluginKeybindSpec {
                 action_id: "scroll_bottom".to_string(),
@@ -340,6 +341,7 @@ impl NotesCore {
                 default_sequences: vec!["G".to_string()],
                 allow_while_input_focused: false,
                 category: Some("Note Navigation".to_string()),
+                scope: bough_core::KeybindScope::Tab,
             },
             PluginKeybindSpec {
                 action_id: "new_note".to_string(),
@@ -347,6 +349,7 @@ impl NotesCore {
                 default_sequences: vec!["a".to_string()],
                 allow_while_input_focused: false,
                 category: Some("Note Actions".to_string()),
+                scope: bough_core::KeybindScope::Tab,
             },
             PluginKeybindSpec {
                 action_id: "toggle_scratchpad".to_string(),
@@ -354,6 +357,7 @@ impl NotesCore {
                 default_sequences: vec!["q".to_string()],
                 allow_while_input_focused: false,
                 category: Some("Note Actions".to_string()),
+                scope: bough_core::KeybindScope::Tab,
             },
         ]
     }

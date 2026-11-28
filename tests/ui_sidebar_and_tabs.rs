@@ -2267,18 +2267,14 @@ fn test_close_child_tabs_and_close_404_threads_commands_keybinds_and_context_men
         CompiledKeybinds, DomainKeyCode, KeyPressInput, TabBadge, default_shell_keybinds,
     };
 
-    // 1. Verify factory defaults:
-    //    - CloseChildTabs -> ["X", "Shift+x", "Ctrl+Alt+w"]
+    // 1. Verify factory defaults (deduplicated canonical sequences):
+    //    - CloseChildTabs -> ["X", "Ctrl+Alt+w"]
     //    - CloseSubtreeDeadTabs -> ["Alt+x"]
     //    - CloseWindowDeadTabs -> [] (unbound by default)
     let defaults = default_shell_keybinds();
     assert_eq!(
         defaults.get("close_child_tabs").cloned(),
-        Some(vec![
-            "X".to_string(),
-            "Shift+x".to_string(),
-            "Ctrl+Alt+w".to_string()
-        ])
+        Some(vec!["X".to_string(), "Ctrl+Alt+w".to_string()])
     );
     assert_eq!(
         defaults.get("close_subtree_dead_tabs").cloned(),

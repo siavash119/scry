@@ -400,6 +400,7 @@ trait ErasedPluginCore: Send + 'static {
     fn sync_open_panels_erased(&mut self, panels: Vec<OpenPanelInfo>);
     fn open_panels(&self) -> &[OpenPanelInfo];
     fn keybind_specs(&self) -> Vec<PluginKeybindSpec>;
+    fn supports_shared_stream_keybinds(&self) -> bool;
     fn settings_sections(&self) -> Vec<PluginSettingsSection>;
     fn settings_section_spec_erased(&self, section_id: &str) -> SettingsSectionSpec<RouterMessage>;
 
@@ -773,6 +774,10 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
         self.core.keybind_specs()
     }
 
+    fn supports_shared_stream_keybinds(&self) -> bool {
+        self.core.supports_shared_stream_keybinds()
+    }
+
     fn settings_sections(&self) -> Vec<PluginSettingsSection> {
         self.core.settings_sections()
     }
@@ -1058,6 +1063,7 @@ impl<C: PluginCore> ErasedPluginCore for CoreSlotWrapper<C> {
 struct RuntimePluginSlot {
     plugin: Box<dyn ErasedPluginCore>,
     compiled_keybinds: CompiledPluginKeybinds,
+    compiled_scoped_keybinds: bough_core::CompiledScopedKeybinds,
 }
 
 /// Toolkit-free multi-plugin runtime coordinator managing registered [`PluginCore`]s,
@@ -1091,9 +1097,11 @@ impl RuntimeRouter {
         let specs = core.keybind_specs();
         let empty = HashMap::new();
         let compiled = CompiledPluginKeybinds::compile(&specs, &empty);
+        let compiled_scoped = bough_core::CompiledScopedKeybinds::compile(&specs, &empty);
         self.entries.push(RuntimePluginSlot {
             plugin: Box::new(CoreSlotWrapper::new(core)),
             compiled_keybinds: compiled,
+            compiled_scoped_keybinds: compiled_scoped,
         });
     }
 
@@ -1541,6 +1549,8 @@ impl RuntimeRouter {
             let specs = entry.plugin.keybind_specs();
             let overrides = shell_settings.plugin_keybinds.get(pid).unwrap_or(&empty);
             entry.compiled_keybinds = CompiledPluginKeybinds::compile(&specs, overrides);
+            entry.compiled_scoped_keybinds =
+                bough_core::CompiledScopedKeybinds::compile(&specs, overrides);
         }
     }
 
@@ -1549,6 +1559,37 @@ impl RuntimeRouter {
             .iter()
             .find(|e| e.plugin.id() == plugin_id)
             .map(|e| &e.compiled_keybinds)
+    }
+
+    pub fn compiled_scoped_keybinds_for(
+        &self,
+        plugin_id: &str,
+    ) -> Option<&bough_core::CompiledScopedKeybinds> {
+        self.entries
+            .iter()
+            .find(|e| e.plugin.id() == plugin_id)
+            .map(|e| &e.compiled_scoped_keybinds)
+    }
+
+    pub fn compiled_tab_keybinds_for(&self, plugin_id: &str) -> Option<&CompiledPluginKeybinds> {
+        self.compiled_scoped_keybinds_for(plugin_id)
+            .map(|s| &s.tab_map)
+    }
+
+    pub fn compiled_panel_keybinds_for(
+        &self,
+        plugin_id: &str,
+        panel_key: &str,
+    ) -> Option<&CompiledPluginKeybinds> {
+        self.compiled_scoped_keybinds_for(plugin_id)
+            .and_then(|s| s.panel_maps.get(panel_key))
+    }
+
+    pub fn plugin_supports_shared_stream_keybinds(&self, plugin_id: &str) -> bool {
+        self.entries
+            .iter()
+            .find(|e| e.plugin.id() == plugin_id)
+            .is_some_and(|e| e.plugin.supports_shared_stream_keybinds())
     }
 
     pub fn plugin_keybind_specs(&self, plugin_id: &str) -> Vec<PluginKeybindSpec> {

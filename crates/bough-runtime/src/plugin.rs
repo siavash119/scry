@@ -1822,6 +1822,12 @@ pub trait PluginCore: Any + Send + 'static {
         Vec::new()
     }
 
+    /// Whether `ShellCore` should dispatch `SharedKeybind` (`ShellSettings::stream_keybinds`) actions
+    /// as `PluginEvent::KeybindAction(action_id)` to this plugin when its tab or composer panel is active.
+    fn supports_shared_stream_keybinds(&self) -> bool {
+        false
+    }
+
     fn update(
         &mut self,
         ctx: PluginUpdateContext,

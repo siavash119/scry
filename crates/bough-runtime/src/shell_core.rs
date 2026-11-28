@@ -14,8 +14,13 @@ use bough_core::{
     ContainerViewMode, CustomColors, DomainKey, DomainKeyCode, DomainNamedKey, ExternalOpenRequest,
     FeedItem, HistoryDirection, HistoryPruneOp, KeyModifiers, KeyPressInput, KeySequenceState,
     MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH, MediaKey, NavAction, PluginTabStore,
-    RouteMeta, STREAM_ACTION_ACTIVATE, STREAM_ACTION_BOTTOM, STREAM_ACTION_NEXT,
-    STREAM_ACTION_PREV, STREAM_ACTION_TOP, STREAM_ACTION_ZOOM_MEDIA, SequenceMatchOutcome,
+    RouteMeta, STREAM_ACTION_ACTIVATE, STREAM_ACTION_ALIGN_BOTTOM, STREAM_ACTION_ALIGN_TOP,
+    STREAM_ACTION_BOTTOM, STREAM_ACTION_COPY_TEXT, STREAM_ACTION_JUMP_BACK,
+    STREAM_ACTION_JUMP_FORWARD, STREAM_ACTION_NEXT, STREAM_ACTION_OPEN_IN_BROWSER,
+    STREAM_ACTION_PAGE_DOWN, STREAM_ACTION_PAGE_UP, STREAM_ACTION_PREV, STREAM_ACTION_REFRESH,
+    STREAM_ACTION_SCROLL_DOWN, STREAM_ACTION_SCROLL_UP, STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND,
+    STREAM_ACTION_TOGGLE_INLINE_EXPAND, STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND, STREAM_ACTION_TOP,
+    STREAM_ACTION_ZOOM_MEDIA, SequenceMatchOutcome,
     ShellCommand, ShellTabKind, Size2D, SubtreeDropPos, TabId, TabModifyOp, TabStep, TabTree,
     TestSandbox, TreeArrange, UI_SCALE_STEP, VirtualStream, WindowGeometry, WorkspaceEffects,
     matching_feed_item_indices, sort_feed_items_chronologically,
@@ -802,6 +807,7 @@ pub struct ShellCore<R = RuntimeRouter> {
     dockable_panels: HashMap<LogicalPanelId, LogicalPanelState>,
     search_states: HashMap<TabId, TabSearchState>,
     unified_feeds: PluginTabStore<VirtualStream<()>>,
+    unified_feed_jumps: PluginTabStore<bough_core::StreamJumpList<()>>,
     folder_overview_scrolls: PluginTabStore<f32>,
     current_modifiers: KeyModifiers,
     key_seq_state: KeySequenceState,
@@ -892,6 +898,7 @@ where
             dockable_panels: HashMap::new(),
             search_states: HashMap::new(),
             unified_feeds: PluginTabStore::new(),
+            unified_feed_jumps: PluginTabStore::new(),
             folder_overview_scrolls: PluginTabStore::new(),
             current_modifiers: KeyModifiers::default(),
             key_seq_state: KeySequenceState::default(),
@@ -1098,6 +1105,22 @@ where
 
     pub fn unified_feeds_mut(&mut self) -> &mut PluginTabStore<VirtualStream<()>> {
         &mut self.unified_feeds
+    }
+
+    pub fn unified_feed_jump_list(
+        &self,
+        container_id: TabId,
+    ) -> Option<&bough_core::StreamJumpList<()>> {
+        self.unified_feed_jumps.get(container_id)
+    }
+
+    pub fn unified_feed_jump_list_mut(
+        &mut self,
+        container_id: TabId,
+        is_private: bool,
+    ) -> &mut bough_core::StreamJumpList<()> {
+        self.unified_feed_jumps
+            .entry_or_default(container_id, is_private)
     }
 
     pub fn folder_overview_scroll(&self, container_id: TabId) -> f32 {
@@ -1892,6 +1915,20 @@ where
                     });
                     fx.merge(self.apply_plugin_outcome_internal(Some(pid), pout));
                     return fx;
+                }
+                if active_pid.is_none()
+                    && let Some(cid) = self.active_unified_feed_container(eff_wid)
+                {
+                    let jump_action = if forward {
+                        STREAM_ACTION_JUMP_FORWARD
+                    } else {
+                        STREAM_ACTION_JUMP_BACK
+                    };
+                    let jump_fx = self.handle_unified_feed_stream_action_internal(cid, jump_action);
+                    if !jump_fx.unified_feed_scroll_ops.is_empty() {
+                        fx.merge(jump_fx);
+                        return fx;
+                    }
                 }
                 if let Some(wid) = eff_wid
                     && let Some(active_id) = self.workspace.window(wid).and_then(|w| w.active_tab_id())
@@ -3358,6 +3395,70 @@ where
         pids
     }
 
+    fn docked_open_panels_in_window(
+        &self,
+        wid: Option<RuntimeWindowId>,
+        active_pid: Option<&str>,
+    ) -> Vec<(String, String)> {
+        let Some(target_wid) = wid else {
+            return Vec::new();
+        };
+        let Some(win) = self.workspace.window(target_wid) else {
+            return Vec::new();
+        };
+        let tree = win.tab_tree();
+        let active_tab = win.active_tab_id();
+        let is_focused_win = self.workspace.focused_id() == Some(target_wid);
+        let can_detach = self.can_detach_panels();
+        let is_standalone = self.settings.profile().is_standalone;
+
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        for (id, st) in &self.dockable_panels {
+            if !st.is_open || (st.is_detached && can_detach) {
+                continue;
+            }
+            if !self
+                .router
+                .as_ref()
+                .is_plugin_enabled(&id.plugin_id, &self.settings, is_standalone)
+            {
+                continue;
+            }
+            let visible_here = if let Some(tid) = id.tab_id {
+                active_tab == Some(tid)
+            } else if let Some(ptid) = st.pinned_tab_id {
+                tree.nodes.contains_key(&ptid)
+            } else {
+                is_focused_win
+            };
+            if visible_here
+                && self.router.as_ref().is_plugin_panel_active(
+                    &self.workspace,
+                    &id.plugin_id,
+                    &id.panel_key,
+                    id.tab_id.or(st.pinned_tab_id).or(active_tab),
+                    &self.media,
+                    &self.settings,
+                    is_standalone,
+                )
+            {
+                let pair = (id.plugin_id.clone(), id.panel_key.clone());
+                if !pairs.contains(&pair) {
+                    pairs.push(pair);
+                }
+            }
+        }
+        pairs.sort_by(|a, b| {
+            let a_active = active_pid == Some(a.0.as_str());
+            let b_active = active_pid == Some(b.0.as_str());
+            b_active
+                .cmp(&a_active)
+                .then_with(|| a.0.cmp(&b.0))
+                .then_with(|| a.1.cmp(&b.1))
+        });
+        pairs
+    }
+
     fn handle_key_pressed_internal(
         &mut self,
         window_id: Option<RuntimeWindowId>,
@@ -3473,118 +3574,189 @@ where
         let has_modal = eff_wid.and_then(|w| self.chrome.get(&w)).is_some_and(|c| {
             c.renaming_tab.is_some() || c.context_menu_tab.is_some() || c.is_history_open
         });
+
+        #[derive(Clone)]
+        enum DispatchStage {
+            PanelSpecific { plugin_id: String, panel_key: String },
+            SharedAnyPanel { plugin_id: String },
+            UnifiedFeed { container_id: TabId },
+            PluginTab { plugin_id: String },
+            SharedStreamTab { plugin_id: String },
+        }
+
+        impl DispatchStage {
+            fn scope_key(&self) -> String {
+                match self {
+                    Self::PanelSpecific {
+                        plugin_id,
+                        panel_key,
+                    } => format!("panel:{plugin_id}:{panel_key}"),
+                    Self::SharedAnyPanel { .. } => "__shared_panel__".to_string(),
+                    Self::UnifiedFeed { .. } => UNIFIED_FEED_KEYBIND_SCOPE.to_string(),
+                    Self::PluginTab { plugin_id } => plugin_id.clone(),
+                    Self::SharedStreamTab { .. } => "__shared_stream__".to_string(),
+                }
+            }
+        }
+
+        let mut stages: Vec<DispatchStage> = Vec::new();
+        let open_panels = self.docked_open_panels_in_window(eff_wid, active_pid.as_deref());
+        // Stage 3: Open DockablePanel PanelKeybinds (`Panel(panel_key)` then `AnyOpenPanel`)
+        for (panel_pid, panel_key) in &open_panels {
+            stages.push(DispatchStage::PanelSpecific {
+                plugin_id: panel_pid.clone(),
+                panel_key: panel_key.clone(),
+            });
+        }
+        if let Some((shared_panel_pid, _)) = open_panels.iter().find(|(pid, _)| {
+            self.router
+                .as_ref()
+                .plugin_supports_shared_stream_keybinds(pid)
+        }) {
+            stages.push(DispatchStage::SharedAnyPanel {
+                plugin_id: shared_panel_pid.clone(),
+            });
+        }
+        // Stage 4: Active Tab Surface (`UnifiedFeed` OR active plugin `Tab` -> `SharedKeybind` `Tab`)
         if active_pid.is_none()
             && !has_modal
             && let Some(cid) = self.active_unified_feed_container(eff_wid)
         {
-            match self.settings.compiled_stream_keybinds().match_input(
-                UNIFIED_FEED_KEYBIND_SCOPE,
-                &input,
-                is_input_focused,
-                &mut self.key_seq_state,
-            ) {
-                SequenceMatchOutcome::Matched(action_id) => {
-                    fx.merge(self.handle_unified_feed_stream_action_internal(cid, &action_id));
-                    fx.key_consumed = true;
-                    return fx;
-                }
-                SequenceMatchOutcome::PendingPrefix => {
-                    fx.key_consumed = true;
-                    return fx;
-                }
-                _ => {}
+            stages.push(DispatchStage::UnifiedFeed { container_id: cid });
+        } else if let Some(ref pid) = active_pid {
+            stages.push(DispatchStage::PluginTab {
+                plugin_id: pid.clone(),
+            });
+            if self
+                .router
+                .as_ref()
+                .plugin_supports_shared_stream_keybinds(pid)
+            {
+                stages.push(DispatchStage::SharedStreamTab {
+                    plugin_id: pid.clone(),
+                });
             }
         }
 
-        let active_pid_has_open_panel = active_pid.as_ref().is_some_and(|apid| {
-            !self
-                .docked_panel_plugin_ids_in_window(eff_wid, None)
-                .into_iter()
-                .filter(|p| p == apid)
-                .collect::<Vec<_>>()
-                .is_empty()
-        });
-        let prioritize_open_panels =
-            is_input_focused && !open_panel_pids.is_empty() && !active_pid_has_open_panel;
-
-        if prioritize_open_panels {
-            for panel_pid in &open_panel_pids {
-                if let Some(compiled) = self.router.as_ref().compiled_keybinds_for(panel_pid) {
-                    match compiled.match_input(
-                        panel_pid,
-                        &input,
-                        is_input_focused,
-                        &mut self.key_seq_state,
-                    ) {
-                        SequenceMatchOutcome::Matched(action_id) => {
-                            fx.merge(self.dispatch_plugin_event_and_record(
-                                panel_pid,
-                                ctx,
-                                PluginEvent::KeybindAction(action_id),
-                            ));
-                            fx.key_consumed = true;
-                            return fx;
-                        }
-                        SequenceMatchOutcome::PendingPrefix => {
-                            fx.key_consumed = true;
-                            return fx;
-                        }
-                        _ => {}
+        let eval_stage = |this: &Self,
+                          stage: &DispatchStage,
+                          seq_state: &mut KeySequenceState|
+         -> SequenceMatchOutcome {
+            let scope_key = stage.scope_key();
+            match stage {
+                DispatchStage::PanelSpecific {
+                    plugin_id,
+                    panel_key,
+                } => {
+                    if let Some(c) = this
+                        .router
+                        .as_ref()
+                        .compiled_panel_keybinds_for(plugin_id, panel_key)
+                    {
+                        c.match_input(&scope_key, &input, is_input_focused, seq_state)
+                    } else if is_input_focused
+                        && !this
+                            .router
+                            .as_ref()
+                            .plugin_supports_shared_stream_keybinds(plugin_id)
+                        && this
+                            .router
+                            .as_ref()
+                            .compiled_scoped_keybinds_for(plugin_id)
+                            .is_some_and(|s| s.panel_maps.is_empty())
+                        && let Some(legacy_c) =
+                            this.router.as_ref().compiled_keybinds_for(plugin_id)
+                    {
+                        legacy_c.match_input(&scope_key, &input, true, seq_state)
+                    } else {
+                        SequenceMatchOutcome::None
                     }
                 }
+                DispatchStage::SharedAnyPanel { .. } => this
+                    .settings
+                    .compiled_shared_panel_keybinds()
+                    .match_input(&scope_key, &input, is_input_focused, seq_state),
+                DispatchStage::UnifiedFeed { .. } | DispatchStage::SharedStreamTab { .. } => this
+                    .settings
+                    .compiled_stream_keybinds()
+                    .match_input(&scope_key, &input, is_input_focused, seq_state),
+                DispatchStage::PluginTab { plugin_id } => this
+                    .router
+                    .as_ref()
+                    .compiled_tab_keybinds_for(plugin_id)
+                    .map_or(SequenceMatchOutcome::None, |c| {
+                        c.match_input(&scope_key, &input, is_input_focused, seq_state)
+                    }),
             }
-        }
+        };
 
-        if let Some(ref pid) = active_pid
-            && let Some(compiled) = self.router.as_ref().compiled_keybinds_for(pid)
-        {
-            match compiled.match_input(pid, &input, is_input_focused, &mut self.key_seq_state) {
-                SequenceMatchOutcome::Matched(action_id) => {
-                    fx.merge(self.dispatch_plugin_event_and_record(
-                        pid,
+        let execute_matched = |this: &mut Self, stage: &DispatchStage, action_id: String| -> HostEffects {
+            match stage {
+                DispatchStage::UnifiedFeed { container_id } => {
+                    this.handle_unified_feed_stream_action_internal(*container_id, &action_id)
+                }
+                DispatchStage::PanelSpecific { plugin_id, .. }
+                | DispatchStage::SharedAnyPanel { plugin_id }
+                | DispatchStage::PluginTab { plugin_id }
+                | DispatchStage::SharedStreamTab { plugin_id } => this
+                    .dispatch_plugin_event_and_record(
+                        plugin_id,
                         ctx,
                         PluginEvent::KeybindAction(action_id),
-                    ));
+                    ),
+            }
+        };
+
+        // Continue any active multi-chord prefix in its originating stage first
+        if !self.key_seq_state.pending.is_empty() {
+            let pending_scope = self.key_seq_state.plugin_id.clone();
+            if let Some(pending_stage) = stages
+                .iter()
+                .find(|s| Some(s.scope_key()) == pending_scope)
+                .cloned()
+            {
+                let mut seq_copy = self.key_seq_state.clone();
+                let outcome = eval_stage(self, &pending_stage, &mut seq_copy);
+                self.key_seq_state = seq_copy;
+                match outcome {
+                    SequenceMatchOutcome::Matched(action_id) => {
+                        self.key_seq_state.clear();
+                        fx.merge(execute_matched(self, &pending_stage, action_id));
+                        fx.key_consumed = true;
+                        return fx;
+                    }
+                    SequenceMatchOutcome::PendingPrefix => {
+                        fx.key_consumed = true;
+                        return fx;
+                    }
+                    SequenceMatchOutcome::None => {
+                        self.key_seq_state.clear();
+                    }
+                }
+            } else {
+                self.key_seq_state.clear();
+            }
+        }
+
+        for stage in &stages {
+            let mut local_seq = KeySequenceState::default();
+            match eval_stage(self, stage, &mut local_seq) {
+                SequenceMatchOutcome::Matched(action_id) => {
+                    self.key_seq_state.clear();
+                    fx.merge(execute_matched(self, stage, action_id));
                     fx.key_consumed = true;
                     return fx;
                 }
                 SequenceMatchOutcome::PendingPrefix => {
+                    self.key_seq_state = local_seq;
                     fx.key_consumed = true;
                     return fx;
                 }
-                _ => {}
+                SequenceMatchOutcome::None => {}
             }
         }
 
-        if !prioritize_open_panels {
-            for panel_pid in &open_panel_pids {
-                if let Some(compiled) = self.router.as_ref().compiled_keybinds_for(panel_pid) {
-                    match compiled.match_input(
-                        panel_pid,
-                        &input,
-                        is_input_focused,
-                        &mut self.key_seq_state,
-                    ) {
-                        SequenceMatchOutcome::Matched(action_id) => {
-                            fx.merge(self.dispatch_plugin_event_and_record(
-                                panel_pid,
-                                ctx,
-                                PluginEvent::KeybindAction(action_id),
-                            ));
-                            fx.key_consumed = true;
-                            return fx;
-                        }
-                        SequenceMatchOutcome::PendingPrefix => {
-                            fx.key_consumed = true;
-                            return fx;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-
-        if active_pid.is_none() && open_panel_pids.is_empty() {
+        if stages.is_empty() {
             self.key_seq_state.clear();
         }
 
@@ -3733,18 +3905,33 @@ where
             return close_fx;
         }
 
-        if let Some(compiled) = self
+        let panel_scope = format!("detached_panel:{}:{}", panel_id.plugin_id, panel_id.panel_key);
+        let detached_panel_compiled = self
             .router
             .as_ref()
-            .compiled_keybinds_for(&panel_id.plugin_id)
-        {
-            match compiled.match_input(
-                &panel_id.plugin_id,
-                &input,
-                is_input_focused,
-                &mut self.key_seq_state,
-            ) {
+            .compiled_panel_keybinds_for(&panel_id.plugin_id, &panel_id.panel_key)
+            .or_else(|| {
+                (!self
+                    .router
+                    .as_ref()
+                    .plugin_supports_shared_stream_keybinds(&panel_id.plugin_id)
+                    && self
+                        .router
+                        .as_ref()
+                        .compiled_scoped_keybinds_for(&panel_id.plugin_id)
+                        .is_some_and(|s| s.panel_maps.is_empty()))
+                .then(|| self.router.as_ref().compiled_keybinds_for(&panel_id.plugin_id))
+                .flatten()
+            });
+        if let Some(compiled) = detached_panel_compiled {
+            let mut local_seq = if self.key_seq_state.plugin_id.as_deref() == Some(panel_scope.as_str()) {
+                self.key_seq_state.clone()
+            } else {
+                KeySequenceState::default()
+            };
+            match compiled.match_input(&panel_scope, &input, is_input_focused, &mut local_seq) {
                 SequenceMatchOutcome::Matched(action_id) => {
+                    self.key_seq_state.clear();
                     fx.merge(self.dispatch_plugin_event_and_record(
                         &panel_id.plugin_id,
                         ctx,
@@ -3754,10 +3941,55 @@ where
                     return fx;
                 }
                 SequenceMatchOutcome::PendingPrefix => {
+                    self.key_seq_state = local_seq;
                     fx.key_consumed = true;
                     return fx;
                 }
-                _ => {}
+                SequenceMatchOutcome::None => {
+                    if self.key_seq_state.plugin_id.as_deref() == Some(panel_scope.as_str()) {
+                        self.key_seq_state.clear();
+                    }
+                }
+            }
+        }
+
+        if self
+            .router
+            .as_ref()
+            .plugin_supports_shared_stream_keybinds(&panel_id.plugin_id)
+        {
+            let shared_scope = format!("detached_shared_panel:{}", panel_id.plugin_id);
+            let mut local_seq = if self.key_seq_state.plugin_id.as_deref() == Some(shared_scope.as_str()) {
+                self.key_seq_state.clone()
+            } else {
+                KeySequenceState::default()
+            };
+            match self.settings.compiled_shared_panel_keybinds().match_input(
+                &shared_scope,
+                &input,
+                is_input_focused,
+                &mut local_seq,
+            ) {
+                SequenceMatchOutcome::Matched(action_id) => {
+                    self.key_seq_state.clear();
+                    fx.merge(self.dispatch_plugin_event_and_record(
+                        &panel_id.plugin_id,
+                        ctx,
+                        PluginEvent::KeybindAction(action_id),
+                    ));
+                    fx.key_consumed = true;
+                    return fx;
+                }
+                SequenceMatchOutcome::PendingPrefix => {
+                    self.key_seq_state = local_seq;
+                    fx.key_consumed = true;
+                    return fx;
+                }
+                SequenceMatchOutcome::None => {
+                    if self.key_seq_state.plugin_id.as_deref() == Some(shared_scope.as_str()) {
+                        self.key_seq_state.clear();
+                    }
+                }
             }
         }
 
@@ -3896,13 +4128,16 @@ where
                     .any(|entry| entry.window.nodes.contains_key(tid));
                 if in_closed_private_window {
                     self.unified_feeds.stash_tab(*tid, true);
+                    self.unified_feed_jumps.stash_tab(*tid, true);
                     self.folder_overview_scrolls.stash_tab(*tid, true);
                 } else {
                     self.unified_feeds.remove(*tid);
+                    self.unified_feed_jumps.remove(*tid);
                     self.folder_overview_scrolls.remove(*tid);
                 }
             } else {
                 self.unified_feeds.stash_tab(*tid, false);
+                self.unified_feed_jumps.stash_tab(*tid, false);
                 self.folder_overview_scrolls.stash_tab(*tid, false);
             }
             for ch in self.chrome.values_mut() {
@@ -3938,6 +4173,7 @@ where
         for tid in &ws_fx.discarded_tabs {
             self.search_states.remove(tid);
             self.unified_feeds.remove(*tid);
+            self.unified_feed_jumps.remove(*tid);
             self.folder_overview_scrolls.remove(*tid);
             for ch in self.chrome.values_mut() {
                 ch.clear_tab_ephemeral(*tid);
@@ -3955,6 +4191,7 @@ where
                 .is_some_and(|n| n.is_container())
             {
                 let _ = self.unified_feeds.restore_tab(*tid, *is_priv);
+                let _ = self.unified_feed_jumps.restore_tab(*tid, *is_priv);
                 let _ = self.folder_overview_scrolls.restore_tab(*tid, *is_priv);
             }
         }
@@ -3965,6 +4202,7 @@ where
                     if node.is_container() {
                         let is_priv = tree.is_private_window || node.is_private;
                         let _ = self.unified_feeds.activate_or_open(tid, is_priv, false);
+                        let _ = self.unified_feed_jumps.restore_tab(tid, is_priv);
                         let _ = self.folder_overview_scrolls.restore_tab(tid, is_priv);
                     }
                 }
@@ -4021,17 +4259,33 @@ where
                 }
             }
         }
+        for tid in self.unified_feed_jumps.live_ids() {
+            if !live_tab_ids.contains(&tid) {
+                if retained.contains(&tid) {
+                    let in_priv_win = self
+                        .workspace
+                        .private_closed_windows()
+                        .iter()
+                        .any(|entry| entry.window.nodes.contains_key(&tid));
+                    self.unified_feed_jumps.stash_tab(tid, in_priv_win);
+                } else {
+                    self.unified_feed_jumps.remove(tid);
+                }
+            }
+        }
         if ws_fx.closed_history_changed
             || !ws_fx.stashed_tabs.is_empty()
             || !ws_fx.discarded_tabs.is_empty()
         {
             self.unified_feeds.prune_closed(&retained);
+            self.unified_feed_jumps.prune_closed(&retained);
             self.folder_overview_scrolls.prune_closed(&retained);
             fx.view_events.push(ViewLifecycleStep::PruneClosed);
         }
         if ws_fx.all_private_closed {
             self.sandbox_clipboard = None;
             self.unified_feeds.purge_all_private();
+            self.unified_feed_jumps.purge_all_private();
             self.folder_overview_scrolls.purge_all_private();
             let purged = self.media.clear_private();
             fx.purged_private_media_keys.extend(purged);
@@ -4923,6 +5177,52 @@ where
         let Some(wid) = self.workspace.window_containing_tab(container_id) else {
             return fx;
         };
+
+        if action_id == STREAM_ACTION_REFRESH {
+            let is_standalone = self.settings.profile().is_standalone;
+            let descendants: Vec<(TabId, PluginRoute, bool)> = self
+                .workspace
+                .container_descendants(container_id)
+                .into_iter()
+                .map(|(tid, r, _, child_priv)| (tid, r.clone(), child_priv))
+                .collect();
+            for (child_tid, child_route, child_priv) in descendants {
+                let pid = child_route.plugin_id.as_str();
+                if pid == SYSTEM_PLUGIN_ID
+                    || !self
+                        .router
+                        .as_ref()
+                        .is_plugin_enabled(pid, &self.settings, is_standalone)
+                {
+                    continue;
+                }
+                let mut child_ctx = self.make_plugin_update_ctx(Some(wid));
+                child_ctx.active_tab = Some(child_tid);
+                child_ctx.is_private = child_priv;
+                let refresh_act = if !self
+                    .router
+                    .as_ref()
+                    .plugin_supports_shared_stream_keybinds(pid)
+                    && self
+                        .router
+                        .as_ref()
+                        .plugin_keybind_specs(pid)
+                        .iter()
+                        .any(|s| s.action_id == "refresh_view")
+                {
+                    "refresh_view"
+                } else {
+                    STREAM_ACTION_REFRESH
+                };
+                fx.merge(self.dispatch_plugin_event_and_record(
+                    pid,
+                    child_ctx,
+                    PluginEvent::KeybindAction(refresh_act.to_string()),
+                ));
+            }
+            return fx;
+        }
+
         let Some((feed_items, is_priv)) = self.workspace.window(wid).map(|win| {
             let tree = win.tab_tree();
             let priv_flag = tree.is_private_window
@@ -4952,6 +5252,97 @@ where
             return fx;
         }
 
+        if action_id == STREAM_ACTION_OPEN_IN_BROWSER {
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            uf.clamp_focus_index(len);
+            if let Some(item) = feed_items
+                .get(uf.focused_idx)
+                .filter(|it| !it.target_url.trim().is_empty())
+            {
+                return self.handle_cross_url_internal(CrossUrlRequest {
+                    source_tab: Some(item.source_tab_id),
+                    url: item.target_url.clone(),
+                    mode: CrossUrlMode::ForceExternal,
+                });
+            }
+            return fx;
+        }
+
+        if action_id == STREAM_ACTION_COPY_TEXT {
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            uf.clamp_focus_index(len);
+            if let Some(item) = feed_items.get(uf.focused_idx) {
+                let text = if !item.body_summary.trim().is_empty() {
+                    item.body_summary.clone()
+                } else {
+                    item.target_url.clone()
+                };
+                if !text.is_empty() {
+                    let payload = ClipboardPayload::Text(text);
+                    self.sandbox_clipboard = Some(payload.clone());
+                    fx.clipboard_writes.push(payload);
+                }
+            }
+            return fx;
+        }
+
+        if action_id == STREAM_ACTION_TOGGLE_INLINE_EXPAND
+            || action_id == STREAM_ACTION_TOGGLE_POST_MEDIA_EXPAND
+        {
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            uf.clamp_focus_index(len);
+            if let Some(item) = feed_items
+                .get(uf.focused_idx)
+                .filter(|it| it.thumbnail_path.is_some())
+            {
+                let item_key = item.stable_u64_key();
+                let is_expanded = uf.toggle_media_expanded(item_key, None);
+                fx.unified_feed_scroll_ops.push((
+                    container_id,
+                    ScrollOp::AlignItem {
+                        item_key,
+                        sub_path: None,
+                        slot: ScrollSlot::Media,
+                        mode: ScrollAlignMode::ExpandedMedia {
+                            is_expanded,
+                            is_selected: true,
+                        },
+                    },
+                ));
+            }
+            return fx;
+        }
+
+        if action_id == STREAM_ACTION_TOGGLE_ALL_MEDIA_EXPAND {
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            uf.clamp_focus_index(len);
+            let media_keys: Vec<u64> = feed_items
+                .iter()
+                .filter(|it| it.thumbnail_path.is_some())
+                .map(FeedItem::stable_u64_key)
+                .collect();
+            if !media_keys.is_empty() {
+                let all_expanded = media_keys.iter().all(|&k| uf.is_root_media_expanded(k));
+                let target_expanded = !all_expanded;
+                for &k in &media_keys {
+                    uf.set_media_expanded(k, None, target_expanded);
+                }
+                let focused_key = feed_items
+                    .get(uf.focused_idx)
+                    .map_or(uf.focused_idx as u64, FeedItem::stable_u64_key);
+                fx.unified_feed_scroll_ops.push((
+                    container_id,
+                    ScrollOp::AlignItem {
+                        item_key: focused_key,
+                        sub_path: None,
+                        slot: ScrollSlot::Card,
+                        mode: ScrollAlignMode::AlignEdge { align_top: true },
+                    },
+                ));
+            }
+            return fx;
+        }
+
         if action_id == STREAM_ACTION_ZOOM_MEDIA {
             let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
             uf.clamp_focus_index(len);
@@ -4977,13 +5368,106 @@ where
             return fx;
         }
 
+        if action_id == STREAM_ACTION_JUMP_BACK || action_id == STREAM_ACTION_JUMP_FORWARD {
+            let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
+            uf.clamp_focus_index(len);
+            let cur_key = feed_items
+                .get(uf.focused_idx)
+                .map_or(uf.focused_idx as u64, FeedItem::stable_u64_key);
+            let cur_entry = bough_core::StreamJumpEntry::root(cur_key, uf.scroll_y);
+            let jump_list = self
+                .unified_feed_jumps
+                .entry_or_default(container_id, is_priv);
+            let mut stepped = if action_id == STREAM_ACTION_JUMP_BACK {
+                jump_list.jump_backward(cur_entry)
+            } else {
+                jump_list.jump_forward()
+            };
+            while let Some(target_entry) = stepped {
+                if let Some(idx) = feed_items.iter().position(|it| {
+                    bough_core::clamp_stream_item_key(it.stable_u64_key()) == target_entry.item_key
+                }) {
+                    let _ = uf.set_focus(idx, None);
+                    uf.scroll_y = target_entry.scroll_y;
+                    uf.suppress_next_scroll_focus_clamp = true;
+                    fx.unified_feed_scroll_ops
+                        .push((container_id, ScrollOp::ScrollToY(target_entry.scroll_y)));
+                    break;
+                }
+                stepped = if action_id == STREAM_ACTION_JUMP_BACK {
+                    if jump_list.cursor() > 0 {
+                        let cur = jump_list.entries()[jump_list.cursor()].clone();
+                        jump_list.jump_backward(cur)
+                    } else {
+                        None
+                    }
+                } else {
+                    jump_list.jump_forward()
+                };
+            }
+            return fx;
+        }
+
         let uf = self.unified_feeds.entry_or_default(container_id, is_priv);
         uf.clamp_focus_index(len);
+
+        match action_id {
+            STREAM_ACTION_SCROLL_UP => {
+                uf.scroll_y = (uf.scroll_y - 80.0).max(0.0);
+                fx.unified_feed_scroll_ops
+                    .push((container_id, ScrollOp::ScrollBy(-80.0)));
+                return fx;
+            }
+            STREAM_ACTION_SCROLL_DOWN => {
+                uf.scroll_y = (uf.scroll_y + 80.0).max(0.0);
+                fx.unified_feed_scroll_ops
+                    .push((container_id, ScrollOp::ScrollBy(80.0)));
+                return fx;
+            }
+            STREAM_ACTION_PAGE_UP => {
+                let dy = (uf.viewport_height.max(240.0) * 0.8).max(80.0);
+                uf.scroll_y = (uf.scroll_y - dy).max(0.0);
+                fx.unified_feed_scroll_ops
+                    .push((container_id, ScrollOp::ScrollBy(-dy)));
+                return fx;
+            }
+            STREAM_ACTION_PAGE_DOWN => {
+                let dy = (uf.viewport_height.max(240.0) * 0.8).max(80.0);
+                uf.scroll_y = (uf.scroll_y + dy).max(0.0);
+                fx.unified_feed_scroll_ops
+                    .push((container_id, ScrollOp::ScrollBy(dy)));
+                return fx;
+            }
+            _ => {}
+        }
+
+        if action_id == STREAM_ACTION_TOP && uf.focused_idx > 0
+            && let Some(cur_item) = feed_items.get(uf.focused_idx)
+        {
+            self.unified_feed_jumps
+                .entry_or_default(container_id, is_priv)
+                .record_jump(bough_core::StreamJumpEntry::root(
+                    cur_item.stable_u64_key(),
+                    uf.scroll_y,
+                ));
+        } else if action_id == STREAM_ACTION_BOTTOM && uf.focused_idx + 1 < len
+            && let Some(cur_item) = feed_items.get(uf.focused_idx)
+        {
+            self.unified_feed_jumps
+                .entry_or_default(container_id, is_priv)
+                .record_jump(bough_core::StreamJumpEntry::root(
+                    cur_item.stable_u64_key(),
+                    uf.scroll_y,
+                ));
+        }
+
         let maybe_target = match action_id {
             STREAM_ACTION_NEXT => uf.navigate_next(len, None),
             STREAM_ACTION_PREV => uf.navigate_prev(len, None),
             STREAM_ACTION_TOP => uf.navigate_top(len),
             STREAM_ACTION_BOTTOM => uf.navigate_bottom(len),
+            STREAM_ACTION_ALIGN_TOP => Some(uf.align_focused(true)),
+            STREAM_ACTION_ALIGN_BOTTOM => Some(uf.align_focused(false)),
             _ => None,
         };
         if let Some(target) = maybe_target {
@@ -5074,9 +5558,28 @@ where
             if !hits.is_empty() {
                 let uf = self.unified_feeds.entry_or_default(active_id, is_priv);
                 uf.clamp_focus_index(feed_items.len());
-                if let Some(bough_core::StreamScrollTarget::FocusStep { index, is_down, .. }) =
-                    uf.step_search_match(&hits, forward)
-                {
+                let prev_idx = uf.focused_idx;
+                let prev_scroll_y = uf.scroll_y;
+                if let Some(target) = uf.step_search_match(&hits, forward) {
+                    let (index, mode) = match target {
+                        bough_core::StreamScrollTarget::AlignEdge {
+                            index, align_top, ..
+                        } => (index, ScrollAlignMode::AlignEdge { align_top }),
+                        bough_core::StreamScrollTarget::FocusStep { index, is_down, .. } => {
+                            (index, ScrollAlignMode::FocusStep { is_down })
+                        }
+                        _ => (uf.focused_idx, ScrollAlignMode::AlignEdge { align_top: true }),
+                    };
+                    if index != prev_idx
+                        && let Some(prev_item) = feed_items.get(prev_idx)
+                    {
+                        self.unified_feed_jumps
+                            .entry_or_default(active_id, is_priv)
+                            .record_jump(bough_core::StreamJumpEntry::root(
+                                prev_item.stable_u64_key(),
+                                prev_scroll_y,
+                            ));
+                    }
                     let item_key = feed_items
                         .get(index)
                         .map_or(index as u64, FeedItem::stable_u64_key);
@@ -5086,7 +5589,7 @@ where
                             item_key,
                             sub_path: None,
                             slot: ScrollSlot::Card,
-                            mode: ScrollAlignMode::FocusStep { is_down },
+                            mode,
                         },
                     ));
                 }
